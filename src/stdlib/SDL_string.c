@@ -223,7 +223,7 @@ static Uint32 StepUTF8(const char **_str, const size_t slen)
         }
     } else if (((octet & 0xF0) == 0xE0) && (slen >= 3)) {  // 1110xxxx 10xxxxxx 10xxxxxx: three byte codepoint.
         const Uint8 str1 = str[1];
-        const Uint8 str2 = str[2];
+        const Uint8 str2 = ((str1 & 0xC0) == 0x80) ? str[2] : 0;  // str1 might be the null terminator, don't read past it.
         if (((str1 & 0xC0) == 0x80) && ((str2 & 0xC0) == 0x80)) {  // If trailing bytes aren't 10xxxxxx, sequence is bogus.
             const Uint32 octet2 = ((Uint32) (str1 & 0x3F)) << 6;
             const Uint32 octet3 = ((Uint32) (str2 & 0x3F));
@@ -237,14 +237,14 @@ static Uint32 StepUTF8(const char **_str, const size_t slen)
         }
     } else if (((octet & 0xF8) == 0xF0) && (slen >= 4)) {  // 11110xxxx 10xxxxxx 10xxxxxx 10xxxxxx: four byte codepoint.
         const Uint8 str1 = str[1];
-        const Uint8 str2 = str[2];
-        const Uint8 str3 = str[3];
+        const Uint8 str2 = ((str1 & 0xC0) == 0x80) ? str[2] : 0;  // str1 might be the null terminator, don't read past it.
+        const Uint8 str3 = ((str2 & 0xC0) == 0x80) ? str[3] : 0;
         if (((str1 & 0xC0) == 0x80) && ((str2 & 0xC0) == 0x80) && ((str3 & 0xC0) == 0x80)) {  // If trailing bytes aren't 10xxxxxx, sequence is bogus.
             const Uint32 octet2 = ((Uint32) (str1 & 0x3F)) << 12;
             const Uint32 octet3 = ((Uint32) (str2 & 0x3F)) << 6;
             const Uint32 octet4 = ((Uint32) (str3 & 0x3F));
             const Uint32 result = ((octet & 0x07) << 18) | octet2 | octet3 | octet4;
-            if (result >= 0x10000) {  // rfc3629 says you can't use overlong sequences for smaller values.
+            if ((result >= 0x10000) && (result <= 0x10FFFF)) {  // rfc3629 says you can't use overlong sequences for smaller values, or go above 0x10FFFF.
                 *_str += 4;
                 return result;
             }
@@ -274,22 +274,32 @@ Uint32 SDL_StepBackUTF8(const char *start, const char **pstr)
     }
 
     // Step back over the previous UTF-8 character
-    const char *str = *pstr;
+    const char *end = *pstr;
+    const char *str = end;
     do {
         if (str == start) {
             break;
         }
         --str;
-    } while ((*str & 0xC0) == 0x80);
+    } while (((*str & 0xC0) == 0x80) && ((end - str) < 4));  // 4 == max codepoint size.
 
-    size_t length = (*pstr - str);
+    size_t length = (end - str);
     *pstr = str;
-    return StepUTF8(&str, length);
+    const Uint32 result = StepUTF8(&str, length);
+    if ((length > 1) && (str != end)) {  // The last byte isn't part of a valid sequence.
+        *pstr = end - 1;
+        return SDL_INVALID_UNICODE_CODEPOINT;
+    }
+    return result;
 }
 
 #if (SDL_SIZEOF_WCHAR_T == 2)
 static Uint32 StepUTF16(const Uint16 **_str, const size_t slen)
 {
+    if (!slen) {
+        return 0;
+    }
+
     const Uint16 *str = *_str;
     Uint32 cp = (Uint32) *(str++);
     if (cp == 0) {
@@ -297,7 +307,7 @@ static Uint32 StepUTF16(const Uint16 **_str, const size_t slen)
     } else if ((cp >= 0xDC00) && (cp <= 0xDFFF)) {
         cp = SDL_INVALID_UNICODE_CODEPOINT;  // Orphaned second half of surrogate pair
     } else if ((cp >= 0xD800) && (cp <= 0xDBFF)) {  // start of surrogate pair!
-        const Uint32 pair = (Uint32) *str;
+        const Uint32 pair = (slen >= 2) ? (Uint32) *str : 0;
         if ((pair == 0) || ((pair < 0xDC00) || (pair > 0xDFFF))) {
             cp = SDL_INVALID_UNICODE_CODEPOINT;
         } else {
@@ -347,6 +357,9 @@ static size_t UTF8_GetTrailingBytes(unsigned char c)
 /**
  * Parses an unsigned long long and returns the unsigned value and sign bit.
  *
+ * `count` is the maximum number of characters for sscanf(), or 0 for strtol()
+ * and similar functions.
+ *
  * Positive values are clamped to ULLONG_MAX.
  * The result `value == 0 && negative` indicates negative overflow
  * and might need to be handled differently depending on whether a
@@ -370,19 +383,19 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
             negative = *text == '-';
             ++text;
         }
-        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X') &&
+            (count == 0 || (text - text_start) + 2 <= count)) {
             text += 2;
             radix = 16;
         } else if (radix == 0 && *text == '0' && (text[1] >= '0' && text[1] <= '9')) {
-            ++text;
             radix = 8;
         } else if (radix == 0) {
             radix = 10;
         }
         number_start = text;
-        do {
+        while (count == 0 || (text - text_start) < count) {
             unsigned long long digit;
-            if (*text >= '0' && *text <= '9') {
+            if (*text >= '0' && *text < '0' + SDL_min(radix, 10)) {
                 digit = *text - '0';
             } else if (radix > 10) {
                 if (*text >= 'A' && *text < 'A' + (radix - 10)) {
@@ -406,10 +419,10 @@ static size_t SDL_ScanUnsignedLongLongInternal(const char *text, int count, int 
                 }
             }
             ++text;
-        } while (count == 0 || (text - text_start) != count);
+        }
     }
     if (text == number_start) {
-        if (radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
+        if (count == 0 && radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
             // the string was "0x"; consume the '0' but not the 'x'
             --text;
         } else {
@@ -439,6 +452,9 @@ SDL_COMPILE_TIME_ASSERT(wchar_t_int, sizeof(wchar_t) <= sizeof(int));
 /**
  * Parses an unsigned long long and returns the unsigned value and sign bit.
  *
+ * `count` is the maximum number of characters for sscanf(), or 0 for strtol()
+ * and similar functions.
+ *
  * Positive values are clamped to ULLONG_MAX.
  * The result `value == 0 && negative` indicates negative overflow
  * and might need to be handled differently depending on whether a
@@ -462,19 +478,19 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
             negative = *text == '-';
             ++text;
         }
-        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        if ((radix == 0 || radix == 16) && *text == '0' && (text[1] == 'x' || text[1] == 'X') &&
+            (count == 0 || (text - text_start) + 2 <= count)) {
             text += 2;
             radix = 16;
         } else if (radix == 0 && *text == '0' && (text[1] >= '0' && text[1] <= '9')) {
-            ++text;
             radix = 8;
         } else if (radix == 0) {
             radix = 10;
         }
         number_start = text;
-        do {
+        while (count == 0 || (text - text_start) < count) {
             unsigned long long digit;
-            if (*text >= '0' && *text <= '9') {
+            if (*text >= '0' && *text < '0' + SDL_min(radix, 10)) {
                 digit = *text - '0';
             } else if (radix > 10) {
                 if (*text >= 'A' && *text < 'A' + (radix - 10)) {
@@ -498,10 +514,10 @@ static size_t SDL_ScanUnsignedLongLongInternalW(const wchar_t *text, int count, 
                 }
             }
             ++text;
-        } while (count == 0 || (text - text_start) != count);
+        }
     }
     if (text == number_start) {
-        if (radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
+        if (count == 0 && radix == 16 && text > text_start && (*(text - 1) == 'x' || *(text - 1) == 'X')) {
             // the string was "0x"; consume the '0' but not the 'x'
             --text;
         } else {
@@ -615,12 +631,12 @@ static size_t SDL_ScanUnsignedLongW(const wchar_t *text, int count, int radix, u
 #endif
 
 #ifndef HAVE_VSSCANF
-static size_t SDL_ScanUintPtrT(const char *text, uintptr_t *valuep)
+static size_t SDL_ScanUintPtrT(const char *text, int count, uintptr_t *valuep)
 {
     const uintptr_t uintptr_max = ~(uintptr_t)0;
     unsigned long long value;
     bool negative;
-    size_t len = SDL_ScanUnsignedLongLongInternal(text, 0, 16, &value, &negative);
+    size_t len = SDL_ScanUnsignedLongLongInternal(text, count, 16, &value, &negative);
     if (negative) {
         if (value == 0 || value > uintptr_max) {
             value = uintptr_max;
@@ -716,10 +732,11 @@ static size_t SDL_ScanUnsignedLongLongW(const wchar_t *text, int count, int radi
 #endif
 
 #if !defined(HAVE_VSSCANF) || !defined(HAVE_STRTOD)
-static size_t SDL_ScanFloat(const char *text, double *valuep)
+static size_t SDL_ScanFloat(const char *text, int count, double *valuep)
 {
     const char *text_start = text;
     const char *number_start = text_start;
+    int left = count ? count : SDL_MAX_SINT32;
     double value = 0.0;
     bool negative = false;
 
@@ -729,17 +746,35 @@ static size_t SDL_ScanFloat(const char *text, double *valuep)
     if (*text == '-' || *text == '+') {
         negative = *text == '-';
         ++text;
+        --left;
     }
     number_start = text;
-    if (SDL_isdigit(*text)) {
-        value += SDL_strtoull(text, (char **)(&text), 10);
-        if (*text == '.') {
+    if ((left > 0 && SDL_isdigit(*text)) || (left > 1 && *text == '.' && SDL_isdigit(text[1]))) {
+        if (*text != '.') {
+            // An integer is more precise, so this uses one for all of the digits that fit.
+            const unsigned long long ullong_max = ~0ULL;
+            unsigned long long integer = 0;
+            while (left > 0 && SDL_isdigit(*text) && integer <= (ullong_max - (*text - '0')) / 10) {
+                integer = integer * 10 + (*text - '0');
+                ++text;
+                --left;
+            }
+            value = (double)integer;
+            while (left > 0 && SDL_isdigit(*text)) {
+                value = value * 10 + (*text - '0');
+                ++text;
+                --left;
+            }
+        }
+        if (left > 0 && *text == '.') {
             double denom = 10;
             ++text;
-            while (SDL_isdigit(*text)) {
+            --left;
+            while (left > 0 && SDL_isdigit(*text)) {
                 value += (double)(*text - '0') / denom;
                 denom *= 10;
                 ++text;
+                --left;
             }
         }
     }
@@ -770,8 +805,8 @@ int SDL_memcmp(const void *s1, const void *s2, size_t len)
 #elif defined(HAVE_MEMCMP)
     return memcmp(s1, s2, len);
 #else
-    char *s1p = (char *)s1;
-    char *s2p = (char *)s2;
+    const Uint8 *s1p = (const Uint8 *)s1;
+    const Uint8 *s2p = (const Uint8 *)s2;
     while (len--) {
         if (*s1p != *s2p) {
             return *s1p - *s2p;
@@ -1057,11 +1092,11 @@ size_t SDL_utf8strlcpy(SDL_OUT_Z_CAP(dst_bytes) char *dst, const char *src, size
 			if (UTF8_IsLeadByte(c)) {
 				--bytes;
 			} else if (UTF8_IsTrailingByte(c)) {
-				for (i = bytes - 1; i != 0; --i) {
+				for (i = bytes; i-- > 0; ) {
 					c = (unsigned char)src[i];
 					trailing_bytes = UTF8_GetTrailingBytes(c);
 					if (trailing_bytes) {
-						if ((bytes - i) != (trailing_bytes + 1)) {
+						if ((bytes - i) < (trailing_bytes + 1)) {
 							bytes = i;
 						}
 
@@ -1175,13 +1210,14 @@ char *SDL_strchr(const char *string, int c)
 #elif defined(HAVE_INDEX)
     return SDL_const_cast(char *, index(string, c));
 #else
+    const char ch = (char)c;
     while (*string) {
-        if (*string == c) {
+        if (*string == ch) {
             return (char *)string;
         }
         ++string;
     }
-    if (c == '\0') {
+    if (ch == '\0') {
         return (char *)string;
     }
     return NULL;
@@ -1195,9 +1231,10 @@ char *SDL_strrchr(const char *string, int c)
 #elif defined(HAVE_RINDEX)
     return SDL_const_cast(char *, rindex(string, c));
 #else
+    const char ch = (char)c;
     const char *bufp = string + SDL_strlen(string);
     while (bufp >= string) {
-        if (*bufp == c) {
+        if (*bufp == ch) {
             return (char *)bufp;
         }
         --bufp;
@@ -1235,11 +1272,34 @@ char *SDL_strstr(const char *haystack, const char *needle)
 #endif // HAVE_STRSTR
 }
 
+// Case-folded text can have a different length, so SDL_strncasecmp() can't compare the start of a string.
+static bool StartsWithCaseFolded(const char *str, const char *prefix)
+{
+    Uint32 folded1[3], folded2[3];
+    int head1 = 0, tail1 = 0, head2 = 0, tail2 = 0;
+    while (true) {
+        if (head2 == tail2) {
+            const Uint32 cp = StepUTF8(&prefix, 4);
+            if (cp == 0) {
+                return (head1 == tail1);  // `str` must not have more of an expanded codepoint.
+            }
+            head2 = SDL_CaseFoldUnicode(cp, folded2);
+            tail2 = 0;
+        }
+        if (head1 == tail1) {
+            head1 = SDL_CaseFoldUnicode(StepUTF8(&str, 4), folded1);
+            tail1 = 0;
+        }
+        if (folded1[tail1++] != folded2[tail2++]) {
+            return false;
+        }
+    }
+}
+
 char *SDL_strcasestr(const char *haystack, const char *needle)
 {
-    const size_t length = SDL_strlen(needle);
     do {
-        if (SDL_strncasecmp(haystack, needle, length) == 0) {
+        if (StartsWithCaseFolded(haystack, needle)) {
             return (char *)haystack;
         }
     } while (SDL_StepUTF8(&haystack, NULL));  // move ahead by a full codepoint at a time, regardless of bytes.
@@ -1284,7 +1344,7 @@ char *SDL_ltoa(long value, char *string, int radix)
 
     if (value < 0) {
         *bufp++ = '-';
-        SDL_ultoa(-value, bufp, radix);
+        SDL_ultoa(0UL - (unsigned long)value, bufp, radix);
     } else {
         SDL_ultoa(value, bufp, radix);
     }
@@ -1326,7 +1386,7 @@ char *SDL_lltoa(long long value, char *string, int radix)
 
     if (value < 0) {
         *bufp++ = '-';
-        SDL_ulltoa(-value, bufp, radix);
+        SDL_ulltoa(0ULL - (unsigned long long)value, bufp, radix);
     } else {
         SDL_ulltoa(value, bufp, radix);
     }
@@ -1442,7 +1502,7 @@ double SDL_strtod(const char *string, char **endp)
     return strtod(string, endp);
 #else
     double value;
-    size_t len = SDL_ScanFloat(string, &value);
+    size_t len = SDL_ScanFloat(string, 0, &value);
     if (endp) {
         *endp = (char *)string + len;
     }
@@ -1550,6 +1610,12 @@ static bool CharacterMatchesSet(char c, const char *set, size_t set_len)
     return result;
 }
 
+// Returns the result of a scan that ends early. Running out of text before the first conversion is an error.
+static int GetEarlyScanResult(const char *text, int result)
+{
+    return (*text || result > 0) ? result : -1;
+}
+
 // NOLINTNEXTLINE(readability-non-const-parameter)
 int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_list ap)
 {
@@ -1561,7 +1627,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
     }
 
     while (*fmt) {
-        if (*fmt == ' ') {
+        if (SDL_isspace((unsigned char)*fmt)) {
             while (SDL_isspace((unsigned char)*text)) {
                 ++text;
             }
@@ -1574,23 +1640,27 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
             int radix = 10;
             enum
             {
+                DO_CHAR,
                 DO_SHORT,
                 DO_INT,
                 DO_LONG,
                 DO_LONGLONG,
                 DO_SIZE_T
             } inttype = DO_INT;
-            size_t advance;
+            size_t advance = 1; // 0 if the text doesn't match the conversion
             bool suppress = false;
 
             ++fmt;
             if (*fmt == '%') {
+                while (SDL_isspace((unsigned char)*text)) {
+                    ++text;
+                }
                 if (*text == '%') {
                     ++text;
                     ++fmt;
                     continue;
                 }
-                break;
+                return GetEarlyScanResult(text, result);
             }
             if (*fmt == '*') {
                 suppress = true;
@@ -1601,6 +1671,9 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
             if (*fmt == 'c') {
                 if (!count) {
                     count = 1;
+                }
+                if (SDL_strnlen(text, (size_t)count) < (size_t)count) {
+                    return GetEarlyScanResult(text, result);
                 }
                 if (suppress) {
                     while (count--) {
@@ -1613,11 +1686,16 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     }
                     ++result;
                 }
+                ++fmt;
                 continue;
             }
 
+            const char *before_space = text; // "%[" and "%n" don't skip white space
             while (SDL_isspace((unsigned char)*text)) {
                 ++text;
+            }
+            if (!count) {
+                count = SDL_MAX_SINT32;
             }
 
             // FIXME: implement more of the format specifiers
@@ -1627,10 +1705,8 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     suppress = true;
                     break;
                 case 'h':
-                    if (inttype == DO_INT) {
-                        inttype = DO_SHORT;
-                    } else if (inttype > DO_SHORT) {
-                        ++inttype;
+                    if (inttype > DO_CHAR && inttype <= DO_INT) {
+                        --inttype;
                     }
                     break;
                 case 'l':
@@ -1644,13 +1720,17 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         inttype = DO_LONGLONG;
                     }
                     break;
+                case 'j':
+                    inttype = DO_LONGLONG;
+                    break;
                 case 'z':
+                case 't':
                     inttype = DO_SIZE_T;
                     break;
                 case 'i':
                 {
                     int index = 0;
-                    if (text[index] == '-') {
+                    if (text[index] == '-' || text[index] == '+') {
                         ++index;
                     }
                     if (text[index] == '0') {
@@ -1687,6 +1767,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         text += advance;
                         if (advance && !suppress) {
                             switch (inttype) {
+                            case DO_CHAR:
+                            {
+                                signed char *valuep = va_arg(ap, signed char *);
+                                *valuep = (signed char)value;
+                            } break;
                             case DO_SHORT:
                             {
                                 short *valuep = va_arg(ap, short *);
@@ -1748,6 +1833,11 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         text += advance;
                         if (advance && !suppress) {
                             switch (inttype) {
+                            case DO_CHAR:
+                            {
+                                signed char *valuep = va_arg(ap, signed char *);
+                                *valuep = (signed char)value;
+                            } break;
                             case DO_SHORT:
                             {
                                 short *valuep = va_arg(ap, short *);
@@ -1776,7 +1866,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 case 'p':
                 {
                     uintptr_t value = 0;
-                    advance = SDL_ScanUintPtrT(text, &value);
+                    advance = SDL_ScanUintPtrT(text, count, &value);
                     text += advance;
                     if (advance && !suppress) {
                         void **valuep = va_arg(ap, void **);
@@ -1786,22 +1876,40 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 }
                     done = true;
                     break;
+                case 'a':
+                case 'A':
+                case 'e':
+                case 'E':
                 case 'f':
+                case 'F':
+                case 'g':
+                case 'G':
                 {
                     double value = 0.0;
-                    advance = SDL_ScanFloat(text, &value);
+                    advance = SDL_ScanFloat(text, count, &value);
                     text += advance;
                     if (advance && !suppress) {
-                        float *valuep = va_arg(ap, float *);
-                        *valuep = (float)value;
+                        if (inttype == DO_LONG) {
+                            double *valuep = va_arg(ap, double *);
+                            *valuep = value;
+                        } else {
+                            float *valuep = va_arg(ap, float *);
+                            *valuep = (float)value;
+                        }
                         ++result;
                     }
                 }
                     done = true;
                     break;
                 case 's':
+                    if (inttype > DO_INT && !suppress) {
+                        return result; // wide strings aren't implemented
+                    }
+                    if (!*text) {
+                        return GetEarlyScanResult(text, result);
+                    }
                     if (suppress) {
-                        while (!SDL_isspace((unsigned char)*text)) {
+                        while (*text && !SDL_isspace((unsigned char)*text)) {
                             ++text;
                             if (count) {
                                 if (--count == 0) {
@@ -1811,7 +1919,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                         }
                     } else {
                         char *valuep = va_arg(ap, char *);
-                        while (!SDL_isspace((unsigned char)*text)) {
+                        while (*text && !SDL_isspace((unsigned char)*text)) {
                             *valuep++ = *text++;
                             if (count) {
                                 if (--count == 0) {
@@ -1825,7 +1933,13 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     done = true;
                     break;
                 case 'n':
+                    text = before_space;
                     switch (inttype) {
+                    case DO_CHAR:
+                    {
+                        signed char *valuep = va_arg(ap, signed char *);
+                        *valuep = (signed char)(text - start);
+                    } break;
                     case DO_SHORT:
                     {
                         short *valuep = va_arg(ap, short *);
@@ -1856,14 +1970,27 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 case '[':
                 {
-                    const char *set = fmt + 1;
+                    if (inttype > DO_INT && !suppress) {
+                        return result; // wide strings aren't implemented
+                    }
+                    text = before_space;
+                    const char *set = ++fmt;
+                    if (*fmt == '^') {
+                        ++fmt;
+                    }
+                    if (*fmt == ']') {
+                        ++fmt; // it's a member of the set here
+                    }
                     while (*fmt && *fmt != ']') {
                         ++fmt;
                     }
                     if (*fmt) {
                         size_t set_len = (fmt - set);
+                        if (!*text || !CharacterMatchesSet(*text, set, set_len)) {
+                            return GetEarlyScanResult(text, result);
+                        }
                         if (suppress) {
-                            while (CharacterMatchesSet(*text, set, set_len)) {
+                            while (*text && CharacterMatchesSet(*text, set, set_len)) {
                                 ++text;
                                 if (count) {
                                     if (--count == 0) {
@@ -1872,10 +1999,8 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                                 }
                             }
                         } else {
-                            bool had_match = false;
                             char *valuep = va_arg(ap, char *);
-                            while (CharacterMatchesSet(*text, set, set_len)) {
-                                had_match = true;
+                            while (*text && CharacterMatchesSet(*text, set, set_len)) {
                                 *valuep++ = *text++;
                                 if (count) {
                                     if (--count == 0) {
@@ -1884,19 +2009,22 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                                 }
                             }
                             *valuep = '\0';
-                            if (had_match) {
-                                ++result;
-                            }
+                            ++result;
                         }
+                    } else {
+                        return result; // the format ends inside of the set
                     }
                 }
                     done = true;
                     break;
                 default:
-                    done = true;
-                    break;
+                    // The type of the argument isn't known, so there is no way to go on.
+                    return result;
                 }
                 ++fmt;
+            }
+            if (!advance) {
+                return GetEarlyScanResult(text, result);
             }
             continue;
         }
@@ -1906,7 +2034,7 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
             continue;
         }
         // Text didn't match format specifier
-        break;
+        return GetEarlyScanResult(text, result);
     }
 
     return result;
@@ -1960,6 +2088,7 @@ typedef struct
 {
     bool left_justify;
     bool force_sign;
+    bool space_sign; // a space in place of the '+' of force_sign.
     bool force_type; // for now: used only by float printer, ignored otherwise.
     bool pad_zeroes;
     SDL_letter_case force_case;
@@ -1972,54 +2101,51 @@ static size_t SDL_PrintString(char *text, size_t maxlen, SDL_FormatInfo *info, c
 {
     const char fill = (info && info->pad_zeroes) ? '0' : ' ';
     size_t width = 0;
-    size_t filllen = 0;
     size_t length = 0;
-    size_t slen, sz;
+    size_t sz;
 
     if (!string) {
         string = "(null)";
     }
 
-    sz = SDL_strlen(string);
+    // The string doesn't need a null terminator if the precision ends it.
+    if (info && info->precision >= 0) {
+        sz = SDL_strnlen(string, (size_t)info->precision);
+    } else {
+        sz = SDL_strlen(string);
+    }
     if (info && info->width > 0 && (size_t)info->width > sz) {
         width = info->width - sz;
-        if (info->precision >= 0 && (size_t)info->precision < sz) {
-            width += sz - (size_t)info->precision;
-        }
-
-        filllen = SDL_min(width, maxlen);
         if (!info->left_justify) {
-            SDL_memset(text, fill, filllen);
-            text += filllen;
-            maxlen -= filllen;
+            const size_t filllen = SDL_min(width, maxlen);
+            if (filllen > 0) {
+                SDL_memset(text, fill, filllen);
+                text += filllen;
+                maxlen -= filllen;
+            }
             length += width;
-            filllen = 0;
+            width = 0;
         }
     }
 
-    SDL_strlcpy(text, string, maxlen);
+    if (maxlen > 0) {
+        const size_t copylen = SDL_min(sz, maxlen - 1);
+        SDL_memcpy(text, string, copylen);
+        text[copylen] = '\0';
+        // The padding overwrites the null terminator, so this has to be done first.
+        if (info && info->force_case == SDL_CASE_LOWER) {
+            SDL_strlwr(text);
+        } else if (info && info->force_case == SDL_CASE_UPPER) {
+            SDL_strupr(text);
+        }
+    }
     length += sz;
 
-    if (filllen > 0) {
-        SDL_memset(text + sz, fill, filllen);
+    if (width > 0) {
+        if (sz < maxlen) {
+            SDL_memset(text + sz, fill, SDL_min(width, maxlen - sz));
+        }
         length += width;
-    }
-
-    if (info) {
-        if (info->precision >= 0 && (size_t)info->precision < sz) {
-            slen = (size_t)info->precision;
-            if (slen < maxlen) {
-                text[slen] = '\0';
-            }
-            length -= (sz - slen);
-        }
-        if (maxlen > 1) {
-            if (info->force_case == SDL_CASE_LOWER) {
-                SDL_strlwr(text);
-            } else if (info->force_case == SDL_CASE_UPPER) {
-                SDL_strupr(text);
-            }
-        }
     }
     return length;
 }
@@ -2028,7 +2154,20 @@ static size_t SDL_PrintStringW(char *text, size_t maxlen, SDL_FormatInfo *info, 
 {
     size_t length = 0;
     if (wide_string) {
-        char *string = SDL_iconv_string("UTF-8", "WCHAR_T", (char *)(wide_string), (SDL_wcslen(wide_string) + 1) * sizeof(*wide_string));
+        size_t wide_length;
+        if (info && info->precision >= 0) {
+            // Every wide character becomes at least one byte, so the precision limits what has to be read here, too.
+            wide_length = SDL_wcsnlen(wide_string, (size_t)info->precision);
+        } else {
+            wide_length = SDL_wcslen(wide_string);
+        }
+        char *string = SDL_iconv_string("UTF-8", "WCHAR_T", (const char *)wide_string, wide_length * sizeof(*wide_string));
+        if (string && info && info->precision > 0 && SDL_strlen(string) > (size_t)info->precision) {
+            // The precision is a number of bytes, but only whole characters are printed.
+            while (info->precision > 0 && UTF8_IsTrailingByte((unsigned char)string[info->precision])) {
+                --info->precision;
+            }
+        }
         length = SDL_PrintString(TEXT_AND_LEN_ARGS, info, string);
         SDL_free(string);
     } else {
@@ -2046,10 +2185,13 @@ static void SDL_IntPrecisionAdjust(char *num, size_t maxlen, SDL_FormatInfo *inf
     }
 
     have_sign = 0;
-    if (*num == '-' || *num == '+') {
+    if (*num == '-' || *num == '+' || *num == ' ') {
         have_sign = 1;
         ++num;
         --maxlen;
+    }
+    if (info->precision == 0 && *num == '0') {
+        *num = '\0'; // with a precision of zero, the number zero has no digits.
     }
     sz = SDL_strlen(num);
     if (info->precision > 0 && sz < (size_t)info->precision) {
@@ -2078,8 +2220,8 @@ static size_t SDL_PrintLong(char *text, size_t maxlen, SDL_FormatInfo *info, lon
 {
     char num[130], *p = num;
 
-    if (info->force_sign && value >= 0L) {
-        *p++ = '+';
+    if ((info->force_sign || info->space_sign) && value >= 0L) {
+        *p++ = info->force_sign ? '+' : ' ';
     }
 
     SDL_ltoa(value, p, info ? info->radix : 10);
@@ -2100,8 +2242,8 @@ static size_t SDL_PrintLongLong(char *text, size_t maxlen, SDL_FormatInfo *info,
 {
     char num[130], *p = num;
 
-    if (info->force_sign && value >= (Sint64)0) {
-        *p++ = '+';
+    if ((info->force_sign || info->space_sign) && value >= (Sint64)0) {
+        *p++ = info->force_sign ? '+' : ' ';
     }
 
     SDL_lltoa(value, p, info ? info->radix : 10);
@@ -2120,10 +2262,12 @@ static size_t SDL_PrintUnsignedLongLong(char *text, size_t maxlen, SDL_FormatInf
 
 static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, double arg, bool g)
 {
-    char num[327];
+    char smallnum[327];
+    char *num = smallnum;
     size_t length = 0;
     size_t integer_length;
     int precision = info->precision;
+    int exponent = 0;
 
     // This isn't especially accurate, but hey, it's easy. :)
     unsigned long long value;
@@ -2131,11 +2275,40 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     if (arg < 0.0 || (arg == 0.0 && 1.0 / arg < 0.0)) { // additional check for signed zero
         num[length++] = '-';
         arg = -arg;
-    } else if (info->force_sign) {
-        num[length++] = '+';
+    } else if (info->force_sign || info->space_sign) {
+        num[length++] = info->force_sign ? '+' : ' ';
+    }
+
+    if (SDL_isinf(arg) || SDL_isnan(arg)) {
+        SDL_strlcpy(&num[length], SDL_isnan(arg) ? "nan" : "inf", sizeof(smallnum) - length);
+        info->precision = -1;
+        info->pad_zeroes = false;
+        return SDL_PrintString(text, maxlen, info, num);
+    }
+
+    // Halving a number that is too large for the integer is exact, and it is doubled again in decimal.
+    while (arg >= 18446744073709551616.0) {
+        arg *= 0.5;
+        ++exponent;
     }
     value = (unsigned long long)arg;
-    integer_length = SDL_PrintUnsignedLongLong(&num[length], sizeof(num) - length, NULL, value);
+    integer_length = SDL_PrintUnsignedLongLong(&num[length], sizeof(smallnum) - length, NULL, value);
+    for (; exponent > 0; --exponent) {
+        char *digits = &num[length];
+        int carry = 0;
+        size_t i;
+
+        for (i = integer_length; i--; ) {
+            const int doubled = (digits[i] - '0') * 2 + carry;
+            digits[i] = (char)('0' + doubled % 10);
+            carry = doubled / 10;
+        }
+        if (carry) {
+            SDL_memmove(&digits[1], digits, integer_length);
+            digits[0] = '1';
+            ++integer_length;
+        }
+    }
     length += integer_length;
     arg -= value;
     if (precision < 0) {
@@ -2145,16 +2318,31 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
         // The precision includes the integer portion
         precision -= SDL_min((int)integer_length, precision);
     }
+    if (precision == 0 && (arg > 0.5 || (arg == 0.5 && (value & 1)))) {
+        // No digit follows, so the integer has to be rounded. A tie goes to the even number.
+        length -= integer_length;
+        length += SDL_PrintUnsignedLongLong(&num[length], sizeof(smallnum) - length, NULL, value + 1);
+    }
+
+    // The fraction needs room for the decimal separator, a carried digit and the null terminator, too.
+    if (length + (size_t)precision + 3 > sizeof(smallnum)) {
+        num = (char *)SDL_malloc(length + (size_t)precision + 3);
+        if (num) {
+            SDL_memcpy(num, smallnum, length);
+        } else {
+            num = smallnum;
+            precision = (int)(sizeof(smallnum) - length - 3);
+        }
+    }
+
     if (info->force_type || precision > 0) {
         const char decimal_separator = '.';
         double integer_value;
 
-        SDL_assert(length < sizeof(num));
         num[length++] = decimal_separator;
         while (precision > 1) {
             arg *= 10.0;
             arg = SDL_modf(arg, &integer_value);
-            SDL_assert(length < sizeof(num));
             num[length++] = '0' + (char)integer_value;
             --precision;
         }
@@ -2171,7 +2359,7 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
                     }
                     if (num[i] == '9') {
                         num[i] = '0';
-                        if (i == 0 || num[i - 1] == '-' || num[i - 1] == '+') {
+                        if (i == 0 || num[i - 1] == '-' || num[i - 1] == '+' || num[i - 1] == ' ') {
                             SDL_memmove(&num[i+1], &num[i], length - i);
                             num[i] = '1';
                             ++length;
@@ -2182,10 +2370,8 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
                         break;
                     }
                 }
-                SDL_assert(length < sizeof(num));
                 num[length++] = '0';
             } else {
-                SDL_assert(length < sizeof(num));
                 num[length++] = '0' + (char)integer_value;
             }
         }
@@ -2209,34 +2395,39 @@ static size_t SDL_PrintFloat(char *text, size_t maxlen, SDL_FormatInfo *info, do
     num[length] = '\0';
 
     info->precision = -1;
-    length = SDL_PrintString(text, maxlen, info, num);
+    if (info->pad_zeroes && info->width > 0 && (num[0] == '-' || num[0] == '+' || num[0] == ' ')) {
+        // The zeroes must be placed _after_ the sign.
+        if (maxlen > 0) {
+            *text++ = num[0];
+            --maxlen;
+        }
+        --info->width;
+        length = 1 + SDL_PrintString(text, maxlen, info, &num[1]);
+    } else {
+        length = SDL_PrintString(text, maxlen, info, num);
+    }
 
-    if (info->width > 0 && (size_t)info->width > length) {
-        const char fill = info->pad_zeroes ? '0' : ' ';
-        size_t width = info->width - length;
-        size_t filllen, movelen;
-
-        filllen = SDL_min(width, maxlen);
-        movelen = SDL_min(length, (maxlen - filllen));
-        SDL_memmove(&text[filllen], text, movelen);
-        SDL_memset(text, fill, filllen);
-        length += width;
+    if (num != smallnum) {
+        SDL_free(num);
     }
     return length;
 }
 
 static size_t SDL_PrintPointer(char *text, size_t maxlen, SDL_FormatInfo *info, const void *value)
 {
-    char num[130];
-    size_t length;
+    char num[130] = "0x";
 
     if (!value) {
         return SDL_PrintString(text, maxlen, info, NULL);
     }
 
-    SDL_ulltoa((unsigned long long)(uintptr_t)value, num, 16);
-    length = SDL_PrintString(text, maxlen, info, "0x");
-    return length + SDL_PrintString(TEXT_AND_LEN_ARGS, info, num);
+    SDL_ulltoa((unsigned long long)(uintptr_t)value, &num[2], 16);
+
+    // Zeroes must be placed after the prefix, which counts for the width.
+    info->width -= 2;
+    SDL_IntPrecisionAdjust(&num[2], sizeof(num) - 2, info);
+    info->width += 2;
+    return SDL_PrintString(text, maxlen, info, num);
 }
 
 // NOLINTNEXTLINE(readability-non-const-parameter)
@@ -2254,9 +2445,12 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
         if (*fmt == '%') {
             bool done = false;
             bool check_flag;
+            bool long_double = false;
             SDL_FormatInfo info;
             enum
             {
+                DO_CHAR,
+                DO_SHORT,
                 DO_INT,
                 DO_LONG,
                 DO_LONGLONG,
@@ -2277,6 +2471,9 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                 case '+':
                     info.force_sign = true;
                     break;
+                case ' ':
+                    info.space_sign = true;
+                    break;
                 case '#':
                     info.force_type = true;
                     break;
@@ -2294,19 +2491,24 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
             } else if (*fmt == '*') {
                 ++fmt;
                 info.width = va_arg(ap, int);
+                if (info.width < 0) {
+                    // This is the '-' flag followed by a positive width.
+                    info.left_justify = true;
+                    info.width = -SDL_max(info.width, -SDL_MAX_SINT32);
+                }
+            }
+            if (info.left_justify) {
+                info.pad_zeroes = false; // the '-' flag overrides the '0' flag.
             }
 
             if (*fmt == '.') {
                 ++fmt;
                 if (*fmt >= '0' && *fmt <= '9') {
-                    info.precision = SDL_strtol(fmt, (char **)&fmt, 0);
+                    info.precision = SDL_strtol(fmt, (char **)&fmt, 10);
                 } else if (*fmt == '*') {
                     ++fmt;
-                    info.precision = va_arg(ap, int);
+                    info.precision = va_arg(ap, int); // a negative value is the same as no precision.
                 } else {
-                    info.precision = 0;
-                }
-                if (info.precision < 0) {
                     info.precision = 0;
                 }
             }
@@ -2320,16 +2522,42 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     ++length;
                     done = true;
                     break;
+                case 'C':
+                    inttype = DO_LONG;
+                    SDL_FALLTHROUGH;
                 case 'c':
-                    // char is promoted to int when passed through (...)
+                {
+                    // char is promoted to int when passed through (...), and wint_t is int or promoted to int
+                    const int value = va_arg(ap, int);
+                    const char c = (char)value;
+                    info.pad_zeroes = false;
+                    if (inttype > DO_INT && (value < 0 || value > 0x7F)) {
+                        const wchar_t wide[2] = { (wchar_t)value, 0 };
+                        info.precision = -1;
+                        length += SDL_PrintStringW(TEXT_AND_LEN_ARGS, &info, wide);
+                        done = true;
+                        break;
+                    }
+                    // The padding is an empty string, because the character can be a null terminator.
+                    --info.width;
+                    if (!info.left_justify) {
+                        length += SDL_PrintString(TEXT_AND_LEN_ARGS, &info, "");
+                    }
                     if (length < maxlen) {
-                        text[length] = (char)va_arg(ap, int);
+                        text[length] = c;
                     }
                     ++length;
+                    if (info.left_justify) {
+                        length += SDL_PrintString(TEXT_AND_LEN_ARGS, &info, "");
+                    }
                     done = true;
                     break;
+                }
                 case 'h':
-                    // short is promoted to int when passed through (...)
+                    // char and short are promoted to int when passed through (...)
+                    if (inttype > DO_CHAR && inttype <= DO_INT) {
+                        --inttype;
+                    }
                     break;
                 case 'l':
                     if (inttype < DO_LONGLONG) {
@@ -2342,8 +2570,15 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         inttype = DO_LONGLONG;
                     }
                     break;
+                case 'j':
+                    inttype = DO_LONGLONG;
+                    break;
                 case 'z':
+                case 't':
                     inttype = DO_SIZE_T;
+                    break;
+                case 'L':
+                    long_double = true;
                     break;
                 case 'i':
                 case 'd':
@@ -2351,6 +2586,14 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         info.pad_zeroes = false;
                     }
                     switch (inttype) {
+                    case DO_CHAR:
+                        length += SDL_PrintLong(TEXT_AND_LEN_ARGS, &info,
+                                                (signed char)va_arg(ap, int));
+                        break;
+                    case DO_SHORT:
+                        length += SDL_PrintLong(TEXT_AND_LEN_ARGS, &info,
+                                                (short)va_arg(ap, int));
+                        break;
                     case DO_INT:
                         length += SDL_PrintLong(TEXT_AND_LEN_ARGS, &info,
                                                 (long)va_arg(ap, int));
@@ -2365,13 +2608,16 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         break;
                     case DO_SIZE_T:
                         length += SDL_PrintLongLong(TEXT_AND_LEN_ARGS, &info,
-                                                    va_arg(ap, size_t));
+                                                    (ptrdiff_t)va_arg(ap, size_t));
                         break;
                     }
                     done = true;
                     break;
                 case 'p':
                     info.force_case = SDL_CASE_LOWER;
+                    if (info.precision >= 0) {
+                        info.pad_zeroes = false;
+                    }
                     length += SDL_PrintPointer(TEXT_AND_LEN_ARGS, &info, va_arg(ap, void *));
                     done = true;
                     break;
@@ -2397,6 +2643,14 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                         info.pad_zeroes = false;
                     }
                     switch (inttype) {
+                    case DO_CHAR:
+                        length += SDL_PrintUnsignedLong(TEXT_AND_LEN_ARGS, &info,
+                                                        (unsigned char)va_arg(ap, unsigned int));
+                        break;
+                    case DO_SHORT:
+                        length += SDL_PrintUnsignedLong(TEXT_AND_LEN_ARGS, &info,
+                                                        (unsigned short)va_arg(ap, unsigned int));
+                        break;
                     case DO_INT:
                         length += SDL_PrintUnsignedLong(TEXT_AND_LEN_ARGS, &info,
                                                         va_arg(ap, unsigned int));
@@ -2416,12 +2670,21 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     }
                     done = true;
                     break;
+                case 'A':
+                case 'E':
+                case 'F':
+                case 'G':
+                    info.force_case = SDL_CASE_UPPER;
+                    SDL_FALLTHROUGH;
+                case 'a':
+                case 'e':
                 case 'f':
-                    length += SDL_PrintFloat(TEXT_AND_LEN_ARGS, &info, va_arg(ap, double), false);
-                    done = true;
-                    break;
                 case 'g':
-                    length += SDL_PrintFloat(TEXT_AND_LEN_ARGS, &info, va_arg(ap, double), true);
+                {
+                    // FIXME: there is no exponent and no hexadecimal notation, all of them print a decimal number.
+                    const double value = long_double ? (double)va_arg(ap, long double) : va_arg(ap, double);
+                    length += SDL_PrintFloat(TEXT_AND_LEN_ARGS, &info, value, (*fmt == 'g' || *fmt == 'G'));
+                }
                     done = true;
                     break;
                 case 'S':
@@ -2442,7 +2705,9 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
                     done = true;
                     break;
                 }
-                ++fmt;
+                if (*fmt) { // the format can end in the middle of a conversion.
+                    ++fmt;
+                }
             }
         } else {
             if (length < maxlen) {
@@ -2463,9 +2728,293 @@ int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, SDL_PRINTF_FO
 #undef TEXT_AND_LEN_ARGS
 #endif // HAVE_VSNPRINTF
 
+typedef enum
+{
+    SDL_ARGTYPE_UNKNOWN,
+    SDL_ARGTYPE_NONE,
+    SDL_ARGTYPE_INT,
+    SDL_ARGTYPE_LONG,
+    SDL_ARGTYPE_LONGLONG,
+    SDL_ARGTYPE_SIZE_T,
+    SDL_ARGTYPE_DOUBLE,
+    SDL_ARGTYPE_LONGDOUBLE,
+    SDL_ARGTYPE_POINTER,
+    SDL_ARGTYPE_WCHAR,
+    SDL_ARGTYPE_WSTRING
+} SDL_ArgType;
+
+typedef struct
+{
+    bool left_justify;
+    bool width_from_arg;
+    bool precision_from_arg;
+    int width;
+    int precision;
+} SDL_ConversionInfo;
+
+// Parses what follows a '%', moves the pointer behind it and returns the type of the argument.
+static SDL_ArgType SDL_ParseConversion(char **fmt, SDL_ConversionInfo *info)
+{
+    SDL_ArgType type = SDL_ARGTYPE_INT;
+    char *p = *fmt;
+
+    SDL_zerop(info);
+    info->precision = -1;
+
+    for (; *p && SDL_strchr("-+ #0'", *p); ++p) {
+        if (*p == '-') {
+            info->left_justify = true;
+        }
+    }
+    if (*p == '*') {
+        info->width_from_arg = true;
+        ++p;
+    } else if (*p >= '0' && *p <= '9') {
+        info->width = (int)SDL_strtol(p, &p, 10);
+    }
+    if (*p == '.') {
+        ++p;
+        if (*p == '*') {
+            info->precision_from_arg = true;
+            ++p;
+        } else if (*p >= '0' && *p <= '9') {
+            info->precision = (int)SDL_strtol(p, &p, 10);
+        } else {
+            info->precision = 0;
+        }
+    }
+
+    switch (*p) {
+    case 'h':
+        // char and short are promoted to int when passed through (...)
+        p += (p[1] == 'h') ? 2 : 1;
+        if (*p == 'C' || *p == 'S') {
+            return SDL_ARGTYPE_UNKNOWN; // not wide on Windows, and undefined elsewhere.
+        }
+        break;
+    case 'l':
+        type = (p[1] == 'l') ? SDL_ARGTYPE_LONGLONG : SDL_ARGTYPE_LONG;
+        p += (p[1] == 'l') ? 2 : 1;
+        break;
+    case 'j':
+        type = SDL_ARGTYPE_LONGLONG;
+        ++p;
+        break;
+    case 'I':
+        if (SDL_strncmp(p, "I64", 3) == 0) {
+            type = SDL_ARGTYPE_LONGLONG;
+            p += 3;
+        }
+        break;
+    case 'z':
+    case 't':
+        type = SDL_ARGTYPE_SIZE_T;
+        ++p;
+        break;
+    case 'L':
+        type = SDL_ARGTYPE_LONGDOUBLE;
+        ++p;
+        break;
+    default:
+        break;
+    }
+
+    const bool has_size = (type != SDL_ARGTYPE_INT);
+    const bool is_long = (type == SDL_ARGTYPE_LONG);
+    switch (*p) {
+    case 'd':
+    case 'i':
+    case 'o':
+    case 'u':
+    case 'x':
+    case 'X':
+        if (type == SDL_ARGTYPE_LONGDOUBLE) {
+            return SDL_ARGTYPE_UNKNOWN;
+        }
+        break;
+    case 'a':
+    case 'A':
+    case 'e':
+    case 'E':
+    case 'f':
+    case 'F':
+    case 'g':
+    case 'G':
+        if (type != SDL_ARGTYPE_LONGDOUBLE) {
+            type = (!has_size || is_long) ? SDL_ARGTYPE_DOUBLE : SDL_ARGTYPE_UNKNOWN;
+        }
+        break;
+    case 'c':
+        if (has_size) {
+            type = is_long ? SDL_ARGTYPE_WCHAR : SDL_ARGTYPE_UNKNOWN;
+        }
+        break;
+    case 's':
+        if (has_size) {
+            type = is_long ? SDL_ARGTYPE_WSTRING : SDL_ARGTYPE_UNKNOWN;
+        } else {
+            type = SDL_ARGTYPE_POINTER;
+        }
+        break;
+    case 'C':
+        type = (!has_size || is_long) ? SDL_ARGTYPE_WCHAR : SDL_ARGTYPE_UNKNOWN;
+        break;
+    case 'S':
+        type = (!has_size || is_long) ? SDL_ARGTYPE_WSTRING : SDL_ARGTYPE_UNKNOWN;
+        break;
+    case 'p':
+        type = has_size ? SDL_ARGTYPE_UNKNOWN : SDL_ARGTYPE_POINTER;
+        break;
+    case '%':
+        type = has_size ? SDL_ARGTYPE_UNKNOWN : SDL_ARGTYPE_NONE;
+        break;
+    default:
+        return SDL_ARGTYPE_UNKNOWN;
+    }
+
+    *fmt = p + 1;
+    return type;
+}
+
+/* The C runtime converts wide arguments to the encoding of the current locale, which fails for most characters in the
+   default locale. This converts them to UTF-8, and leaves the rest of the format string to SDL_vsnprintf(). */
+static int SDL_vsnprintf_utf8(char *text, size_t maxlen, char *fmt, va_list ap)
+{
+    SDL_ConversionInfo info;
+    bool has_wide_args = false;
+    char *next;
+
+    for (next = fmt ? SDL_strchr(fmt, '%') : NULL; next; next = SDL_strchr(next, '%')) {
+        ++next;
+        const SDL_ArgType type = SDL_ParseConversion(&next, &info);
+        if (type == SDL_ARGTYPE_UNKNOWN) {
+            has_wide_args = false;
+            break;
+        } else if (type == SDL_ARGTYPE_WCHAR || type == SDL_ARGTYPE_WSTRING) {
+            has_wide_args = true;
+        }
+    }
+    if (!has_wide_args) {
+        return SDL_vsnprintf(text, maxlen, fmt, ap);
+    }
+
+    size_t length = 0;
+    char *section = fmt; // what SDL_vsnprintf() still has to print, with its arguments.
+    va_list args, section_args;
+    va_copy(args, ap);
+    va_copy(section_args, ap);
+    next = fmt;
+
+    while (true) {
+        char *conversion = SDL_strchr(next, '%');
+        const wchar_t *wide = NULL;
+        wchar_t wide_char[2] = { 0, 0 };
+        int result;
+
+        if (conversion) {
+            next = conversion + 1;
+            const SDL_ArgType type = SDL_ParseConversion(&next, &info);
+            if (info.width_from_arg) {
+                info.width = va_arg(args, int);
+                if (info.width < 0) {
+                    info.left_justify = true;
+                    info.width = -SDL_max(info.width, -SDL_MAX_SINT32);
+                }
+            }
+            if (info.precision_from_arg) {
+                info.precision = va_arg(args, int);
+            }
+
+            switch (type) {
+            case SDL_ARGTYPE_INT:
+                (void)va_arg(args, int);
+                break;
+            case SDL_ARGTYPE_LONG:
+                (void)va_arg(args, long);
+                break;
+            case SDL_ARGTYPE_LONGLONG:
+                (void)va_arg(args, long long);
+                break;
+            case SDL_ARGTYPE_SIZE_T:
+                (void)va_arg(args, size_t);
+                break;
+            case SDL_ARGTYPE_DOUBLE:
+                (void)va_arg(args, double);
+                break;
+            case SDL_ARGTYPE_LONGDOUBLE:
+                (void)va_arg(args, long double);
+                break;
+            case SDL_ARGTYPE_POINTER:
+                (void)va_arg(args, void *);
+                break;
+            case SDL_ARGTYPE_WCHAR:
+                // wint_t is int, or promoted to int when passed through (...)
+                wide_char[0] = (wchar_t)va_arg(args, int);
+                if (wide_char[0]) { // a null character isn't a string, but SDL_vsnprintf() can print it.
+                    wide = wide_char;
+                }
+                info.precision = -1;
+                break;
+            case SDL_ARGTYPE_WSTRING:
+                wide = va_arg(args, const wchar_t *);
+                if (!wide) {
+                    wide = L"(null)";
+                }
+                break;
+            default:
+                break;
+            }
+            if (!wide) {
+                continue;
+            }
+            *conversion = '\0';
+        }
+
+        result = SDL_vsnprintf((length < maxlen) ? &text[length] : NULL, (length < maxlen) ? (maxlen - length) : 0, section, section_args);
+        va_end(section_args);
+        if (conversion) {
+            *conversion = '%';
+        }
+
+        if (wide && result >= 0) {
+            // The width and precision count wide characters, not bytes.
+            const size_t wide_length = (info.precision >= 0) ? SDL_wcsnlen(wide, (size_t)info.precision) : SDL_wcslen(wide);
+            char *utf8 = SDL_iconv_string("UTF-8", "WCHAR_T", (const char *)wide, wide_length * sizeof(*wide));
+
+            length += result;
+            result = -1;
+            if (utf8) {
+                if ((size_t)info.width > wide_length) {
+                    info.width = (int)SDL_min((size_t)info.width - wide_length + SDL_strlen(utf8), (size_t)SDL_MAX_SINT32);
+                } else {
+                    info.width = 0;
+                }
+                result = SDL_snprintf((length < maxlen) ? &text[length] : NULL, (length < maxlen) ? (maxlen - length) : 0,
+                                      info.left_justify ? "%-*s" : "%*s", info.width, utf8);
+                SDL_free(utf8);
+            }
+        }
+
+        if (result < 0) {
+            va_end(args);
+            return -1;
+        }
+        length += result;
+
+        if (!wide) {
+            break;
+        }
+        section = next;
+        va_copy(section_args, args);
+    }
+
+    va_end(args);
+    return (int)length;
+}
+
 int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wchar_t *fmt, va_list ap)
 {
-    if (text) {
+    if (text && maxlen > 0) {
         text[0] = 0;
     }
 
@@ -2482,7 +3031,7 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
     // generate the text to find the final text length
     va_list aq;
     va_copy(aq, ap);
-    const int utf8len = SDL_vsnprintf(tinybuf, sizeof (tinybuf), fmt_utf8, aq);
+    int utf8len = SDL_vsnprintf_utf8(tinybuf, sizeof (tinybuf), fmt_utf8, aq);
     va_end(aq);
 
     if (utf8len < 0) {
@@ -2503,24 +3052,48 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
             SDL_free(fmt_utf8);
             return -1;  // oh well.
         }
-        const int utf8len2 = SDL_vsnprintf(smallbuf, utf8len + 1, fmt_utf8, ap);
-        if (utf8len2 > utf8len) {
+        const int utf8len2 = SDL_vsnprintf_utf8(smallbuf, utf8len + 1, fmt_utf8, ap);
+        if (utf8len2 < 0) {
+            SDL_small_free(smallbuf, isstack);
             SDL_free(fmt_utf8);
-            return SDL_SetError("Formatted output changed between two runs");  // race condition on the parameters, and we no longer have room...yikes.
+            return -1;
         }
+        if (utf8len2 > utf8len) {
+            SDL_small_free(smallbuf, isstack);
+            SDL_free(fmt_utf8);
+            SDL_SetError("Formatted output changed between two runs");  // race condition on the parameters, and we no longer have room...yikes.
+            return -1;
+        }
+        utf8len = utf8len2;
     }
 
     SDL_free(fmt_utf8);
 
-    wchar_t *wbuf = (wchar_t *)SDL_iconv_string("WCHAR_T", "UTF-8", utf8buf, utf8len + 1);
-    if (wbuf) {
-        if (text) {
-            SDL_wcslcpy(text, wbuf, maxlen);
+    // the text can contain null characters, so this converts one string after the other.
+    size_t length = 0;
+    const char *string = utf8buf;
+    while (true) {
+        const size_t string_len = SDL_strlen(string);
+        wchar_t *wbuf = (wchar_t *)SDL_iconv_string("WCHAR_T", "UTF-8", string, string_len + 1);
+        if (!wbuf) {
+            if (text && maxlen > 0) {
+                text[0] = 0;  // don't leave the first part of the text.
+            }
+            result = -1;
+            break;
         }
-        result = (int)SDL_wcslen(wbuf);
+        if (text && length < maxlen) {
+            SDL_wcslcpy(&text[length], wbuf, maxlen - length);
+        }
+        length += SDL_wcslen(wbuf);
         SDL_free(wbuf);
-    } else {
-        result = -1;
+
+        string += string_len + 1;
+        if (string > utf8buf + utf8len) {
+            result = (int)length;
+            break;
+        }
+        ++length;  // this null character is a part of the text.
     }
 
     if (smallbuf != NULL) {

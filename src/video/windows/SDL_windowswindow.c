@@ -645,6 +645,12 @@ static void CleanupWindowData(SDL_VideoDevice *_this, SDL_Window *window)
         RemoveProp(data->hwnd, TEXT("SDL_WindowData"));
 #endif
         if (!(window->flags & SDL_WINDOW_EXTERNAL)) {
+            // There are only children left if the window is being recreated. Windows would destroy them along with their owner.
+            for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
+                if (child->internal) {
+                    WIN_SetWindowParent(_this, child, NULL);
+                }
+            }
             DestroyWindow(data->hwnd);
             if (data->destroy_parent_with_window && data->parent) {
                 DestroyWindow(data->parent);
@@ -757,10 +763,10 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
         int x, y;
         int w, h;
 
-        if (window->flags & SDL_WINDOW_UTILITY) {
-            parent = CreateWindow(SDL_Appname, TEXT(""), STYLE_BASIC, 0, 0, 32, 32, NULL, NULL, SDL_Instance, NULL);
-        } else if (window->parent) {
+        if (window->parent) {
             parent = window->parent->internal->hwnd;
+        } else if (window->flags & SDL_WINDOW_UTILITY) {
+            parent = CreateWindow(SDL_Appname, TEXT(""), STYLE_BASIC, 0, 0, 32, 32, NULL, NULL, SDL_Instance, NULL);
         }
 
         style |= GetWindowStyle(window);
@@ -773,7 +779,11 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
         hwnd = CreateWindowEx(styleEx, SDL_Appname, TEXT(""), style,
                               x, y, w, h, parent, NULL, SDL_Instance, NULL);
         if (!hwnd) {
-            return WIN_SetError("Couldn't create window");
+            WIN_SetError("Couldn't create window");
+            if (parent && !window->parent) {
+                DestroyWindow(parent);
+            }
+            return false;
         }
 
         WIN_UpdateDarkModeForHWND(hwnd);
@@ -782,10 +792,17 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
 
         if (!SetupWindowData(_this, window, hwnd, parent)) {
             DestroyWindow(hwnd);
-            if (parent) {
+            if (parent && !window->parent) {
                 DestroyWindow(parent);
             }
             return false;
+        }
+
+        // Take the children back if the window is being recreated
+        for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
+            if (child->internal) {
+                WIN_SetWindowParent(_this, child, window);
+            }
         }
 
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
@@ -2009,7 +2026,9 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                     SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                  ". In Drop, Supported format is %08x, Predefined", fetc.cfFormat);
                 }
+                CoTaskMemFree(fetc.ptd);
             }
+            pEnumFormatEtc->lpVtbl->Release(pEnumFormatEtc);
         }
     }
 
@@ -2038,10 +2057,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
                     char *text = (char *)SDL_malloc(bsize + sizeof(Uint32));
-                    SDL_memcpy((Uint8 *)text, buffer, bsize);
-                    SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    if (text) {
+                        SDL_memcpy((Uint8 *)text, buffer, bsize);
+                        SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    }
                     char *saveptr = NULL;
-                    char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                    char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                     while (token != NULL) {
                         if (SDL_URIToLocal(token, token) >= 0) {
                             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
@@ -2086,10 +2107,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
                     char *text = (char *)SDL_malloc(bsize + sizeof(Uint32));
-                    SDL_memcpy((Uint8 *)text, buffer, bsize);
-                    SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    if (text) {
+                        SDL_memcpy((Uint8 *)text, buffer, bsize);
+                        SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    }
                     char *saveptr = NULL;
-                    char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                    char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                     while (token != NULL) {
                         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                      ". In Drop Text, text (%lu of %lu) '%s'",
@@ -2131,17 +2154,29 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              ". In Drop Text for   GlobalLock, format %08x '%s', memory (%lu) %p",
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
-                    buffer = WIN_StringToUTF8W((const wchar_t *)buffer);
+                    // This comes from another program, and may not be terminated
+                    const size_t length = bsize / sizeof(WCHAR);
+                    WCHAR *wide = (WCHAR *)SDL_malloc((length + 1) * sizeof(WCHAR));
+                    if (wide) {
+                        SDL_memcpy(wide, buffer, length * sizeof(WCHAR));
+                        wide[length] = 0;
+                        buffer = WIN_StringToUTF8W(wide);
+                        SDL_free(wide);
+                    } else {
+                        buffer = NULL;
+                    }
                     if (buffer) {
                         const size_t lbuffer = SDL_strlen((const char *)buffer);
                         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                      ". In Drop Text for StringToUTF8, format %08x '%s', memory (%lu) %p",
                                      fetc.cfFormat, format_mime, (unsigned long)lbuffer, buffer);
                         char *text = (char *)SDL_malloc(lbuffer + sizeof(Uint32));
-                        SDL_memcpy((Uint8 *)text, buffer, lbuffer);
-                        SDL_memset((Uint8 *)text + lbuffer, 0, sizeof(Uint32));
+                        if (text) {
+                            SDL_memcpy((Uint8 *)text, buffer, lbuffer);
+                            SDL_memset((Uint8 *)text + lbuffer, 0, sizeof(Uint32));
+                        }
                         char *saveptr = NULL;
-                        char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                        char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                         while (token != NULL) {
                             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                          ". In Drop Text, text (%lu of %lu) '%s'",
@@ -2186,10 +2221,12 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                              fetc.cfFormat, format_mime, (unsigned long)bsize, buffer);
                 if (buffer) {
                     char *text = (char *)SDL_malloc(bsize + sizeof(Uint32));
-                    SDL_memcpy((Uint8 *)text, buffer, bsize);
-                    SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    if (text) {
+                        SDL_memcpy((Uint8 *)text, buffer, bsize);
+                        SDL_memset((Uint8 *)text + bsize, 0, sizeof(Uint32));
+                    }
                     char *saveptr = NULL;
-                    char *token = SDL_strtok_r(text, "\r\n", &saveptr);
+                    char *token = text ? SDL_strtok_r(text, "\r\n", &saveptr) : NULL;
                     while (token != NULL) {
                         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                                      ". In Drop Text, text (%lu of %lu) '%s'",
@@ -2237,11 +2274,13 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                     if (buffer) {
                         if (DragQueryFile(drop, i, buffer, size)) {
                             char *file = WIN_StringToUTF8(buffer);
-                            SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                                         ". In Drop File, file (%lu of %lu) '%s'",
-                                         (unsigned long)SDL_strlen(file), (unsigned long)bsize, file);
-                            SDL_SendDropFile(target->window, NULL, file);
-                            SDL_free(file);
+                            if (file) {
+                                SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
+                                             ". In Drop File, file (%lu of %lu) '%s'",
+                                             (unsigned long)SDL_strlen(file), (unsigned long)bsize, file);
+                                SDL_SendDropFile(target->window, NULL, file);
+                                SDL_free(file);
+                            }
                         }
                         SDL_free(buffer);
                     }
@@ -2401,24 +2440,30 @@ bool WIN_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool foc
         HWND hwnd = data->hwnd;
         const LONG style = GetWindowLong(hwnd, GWL_EXSTYLE);
 
-        SDL_assert(style != 0);
-
+        // SetWindowLong() returns the previous style, which can legitimately be 0
+        SetLastError(0);
         if (focusable) {
             if (style & WS_EX_NOACTIVATE) {
-                if (SetWindowLong(hwnd, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE) == 0) {
+                if (SetWindowLong(hwnd, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE) == 0 && GetLastError() != 0) {
                     return WIN_SetError("SetWindowLong()");
                 }
             }
         } else {
             if (!(style & WS_EX_NOACTIVATE)) {
-                if (SetWindowLong(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE) == 0) {
+                if (SetWindowLong(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE) == 0 && GetLastError() != 0) {
                     return WIN_SetError("SetWindowLong()");
                 }
             }
         }
     } else if (window->flags & SDL_WINDOW_POPUP_MENU) {
         if (!(window->flags & SDL_WINDOW_HIDDEN)) {
-            if (!focusable && (window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            SDL_Window *toplevel = window->parent;
+            while (SDL_WINDOW_IS_POPUP(toplevel)) {
+                toplevel = toplevel->parent;
+            }
+
+            // If the toplevel isn't active, it gives the focus to keyboard_focus when it is activated
+            if (!focusable && ((window->flags & SDL_WINDOW_INPUT_FOCUS) || toplevel->keyboard_focus == window)) {
                 SDL_Window *new_focus;
                 const bool set_focus = SDL_ShouldRelinquishPopupFocus(window, &new_focus);
                 WIN_SetKeyboardFocus(new_focus, set_focus);
@@ -2467,6 +2512,13 @@ bool WIN_SetWindowModal(SDL_VideoDevice *_this, SDL_Window *window, bool modal)
         // Disable the parent window.
         EnableWindow(parent_hwnd, FALSE);
     } else if (!(window->flags & SDL_WINDOW_HIDDEN)) {
+        // The parent stays disabled as long as there is another modal window
+        for (SDL_Window *sibling = window->parent->first_child; sibling; sibling = sibling->next_sibling) {
+            if (sibling != window && (sibling->flags & SDL_WINDOW_MODAL) && !(sibling->flags & SDL_WINDOW_HIDDEN)) {
+                return true;
+            }
+        }
+
         // Re-enable the parent window
         EnableWindow(parent_hwnd, TRUE);
     }

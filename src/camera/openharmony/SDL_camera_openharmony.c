@@ -211,6 +211,9 @@ static Camera_Format ConvertSDLFormatToOpenHarmony(SDL_PixelFormat fmt)
 
 static bool FindOpenHarmonyCameraByDevicePtr(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // the app hasn't closed it yet, but it's gone. If it's available again, that's a new camera.
+    }
     const Camera_Device *ohdevice = (const Camera_Device *) userdata;
     return (SDL_strcmp(ohdevice->cameraId, ((const Camera_Device *) device->handle)->cameraId) == 0);
 }

@@ -121,6 +121,7 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
                 temp.driver = drivers[i];
                 temp.joystick = joystick;
                 temp.driver->Close(&temp);
+                SDL_free(ctx);
                 return SDL_OutOfMemory();
             }
 
@@ -132,6 +133,7 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             list_node = SDL_malloc(sizeof(haptic_list_node));
             if (list_node == NULL) {
                 device->driver->Close(device);
+                SDL_free(ctx);
                 SDL_free(device);
                 return SDL_OutOfMemory();
             }
@@ -149,13 +151,14 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             if (haptic->effects == NULL) {
                 SDL_free(list_node);
                 device->driver->Close(device);
+                SDL_free(ctx);
                 SDL_free(device);
                 return SDL_OutOfMemory();
             }
             SDL_memset(haptic->effects, 0, sizeof(struct haptic_effect) * haptic->neffects);
 
             // outside of SYS_HAPTIC
-            haptic->instance_id = 255;
+            haptic->instance_id = joystick->instance_id; // unique among all devices, and the same if it's opened again
 
             list_node->haptic = haptic;
             list_node->next = NULL;
@@ -294,7 +297,14 @@ bool SDL_HIDAPI_HapticSetGain(SDL_Haptic *haptic, int gain)
 bool SDL_HIDAPI_HapticSetAutocenter(SDL_Haptic *haptic, int autocenter)
 {
     SDL_HIDAPI_HapticDevice *device = (SDL_HIDAPI_HapticDevice *)haptic->hwdata;
-    return device->driver->SetAutocenter(device, autocenter);
+    bool result;
+
+    // The driver sends commands to the joystick, lock the joysticks before it locks its own mutex
+    SDL_LockJoysticks();
+    result = device->driver->SetAutocenter(device, autocenter);
+    SDL_UnlockJoysticks();
+
+    return result;
 }
 
 bool SDL_HIDAPI_HapticPause(SDL_Haptic *haptic)

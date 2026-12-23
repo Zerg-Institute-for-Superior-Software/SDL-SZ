@@ -93,6 +93,7 @@ static bool get_x11_window_handle(SDL_PropertiesID props, char *out)
 static zenityArgs *create_zenity_args(SDL_FileDialogType type, SDL_DialogFileCallback callback, void *userdata, SDL_PropertiesID props)
 {
     zenityArgs *args = SDL_calloc(1, sizeof(*args));
+    const SDL_DialogFileFilter *filters = SDL_GetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, NULL);
     int zenity_major = 0, zenity_minor = 0;
     if (!args) {
         return NULL;
@@ -100,6 +101,9 @@ static zenityArgs *create_zenity_args(SDL_FileDialogType type, SDL_DialogFileCal
     args->callback = callback;
     args->userdata = userdata;
     args->nfilters = SDL_GetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 0);
+    if (!filters || args->nfilters < 0) {
+        args->nfilters = 0;
+    }
 
     const char **argv = SDL_malloc(
         sizeof(*argv) * (3   /* zenity --file-selection --separator=\n */
@@ -220,14 +224,15 @@ static zenityArgs *create_zenity_args(SDL_FileDialogType type, SDL_DialogFileCal
         argv[argc++] = args->cancel;
     }
 
-    const SDL_DialogFileFilter *filters = SDL_GetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, NULL);
     if (filters) {
         args->filters_slice = (char **)&argv[argc];
         for (int i = 0; i < args->nfilters; i++) {
+            // "*" matches all files, "*.*" only those with a dot in the name.
+            const char *ext_prefix = (SDL_strcmp(filters[i].pattern, "*") == 0) ? "" : "*.";
             char *filter_str = convert_filter(filters[i],
                                               zenity_clean_name,
                                               "--file-filter=", " | ", "",
-                                              "*.", " *.", "", true);
+                                              ext_prefix, " *.", "", true);
 
             if (!filter_str) {
                 while (i--) {

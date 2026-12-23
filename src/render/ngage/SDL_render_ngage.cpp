@@ -50,14 +50,14 @@ void NGAGE_Clear(const Uint32 color)
     gRenderer->Clear(color);
 }
 
-bool NGAGE_Copy(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Rect *srcrect, SDL_Rect *dstrect)
+bool NGAGE_Copy(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Rect *srcrect, SDL_Rect *dstrect, const SDL_FColor *color, SDL_BlendMode blend)
 {
-    return gRenderer->Copy(renderer, texture, srcrect, dstrect);
+    return gRenderer->Copy(renderer, texture, srcrect, dstrect, color, blend);
 }
 
-bool NGAGE_CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, NGAGE_CopyExData *copydata)
+bool NGAGE_CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, NGAGE_CopyExData *copydata, const SDL_FColor *color, SDL_BlendMode blend)
 {
-    return gRenderer->CopyEx(renderer, texture, copydata);
+    return gRenderer->CopyEx(renderer, texture, copydata, color, blend);
 }
 
 bool NGAGE_CreateTextureData(NGAGE_TextureData *data, const int width, const int height, const int access)
@@ -168,7 +168,7 @@ void *NGAGE_GetBackbufferAddress(void)
 
 int NGAGE_GetBackbufferPitch(void)
 {
-    return CFbsBitmap::ScanLineLength(NGAGE_SCREEN_WIDTH, EColor4K) / 2;
+    return CFbsBitmap::ScanLineLength(gRenderer->GetCurrentBitmap()->SizeInPixels().iWidth, EColor4K);
 }
 
 #ifdef __cplusplus
@@ -356,7 +356,7 @@ Uint32 NGAGE_ConvertColor(float r, float g, float b, float a, float color_scale)
 }
 #endif
 
-bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *srcrect, const SDL_Rect *dstrect)
+bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *srcrect, const SDL_Rect *dstrect, const SDL_FColor *color, SDL_BlendMode blend)
 {
     if (!texture) {
         return false;
@@ -367,7 +367,6 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
         return false;
     }
 
-    SDL_FColor *c = &texture->color;
     const int bytes_per_pixel = 2;
 
     int sw = srcrect->w;
@@ -376,13 +375,11 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
     // Fast path: render target texture with no color mod.
     // BitBlt directly from its bitmap — DataAddress() is unreliable
     // for bitmaps that have been drawn into via a CFbsBitGc.
-    bool no_color_mod = (c->a == 1.f && c->r == 1.f && c->g == 1.f && c->b == 1.f);
+    bool no_color_mod = (color->a == 1.f && color->r == 1.f && color->g == 1.f && color->b == 1.f);
     float sx, sy;
     SDL_GetRenderScale(renderer, &sx, &sy);
     bool no_scale = (sx == 1.f && sy == 1.f);
 
-    SDL_BlendMode blend;
-    SDL_GetTextureBlendMode(texture, &blend);
     bool no_color_key = (blend != SDL_BLENDMODE_BLEND);
 
     if (phdata->gc && no_color_mod && no_scale && no_color_key) {
@@ -403,7 +400,7 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
         if (dst_bmp && tex_data_ck) {
             int tex_stride_ck = CFbsBitmap::ScanLineLength(phdata->bitmap->SizeInPixels().iWidth, EColor4K) / 2;
             TUint16 *src_base = static_cast<TUint16 *>(tex_data_ck) + srcrect->y * tex_stride_ck + srcrect->x;
-            BlitWithAlphaKey(dst_bmp, dstrect->x, dstrect->y, src_base, sw, sh, tex_stride_ck);
+            BlitWithAlphaKey(dst_bmp, dstrect->x, dstrect->y, src_base, sw, sh, tex_stride_ck, iClipRect);
         }
         return true;
     }
@@ -466,7 +463,7 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
     void *dest = iPixelBufferB;
 
     if (!no_color_mod) {
-        ApplyColorMod(dest, source, src_pitch, sw, sh, texture->color);
+        ApplyColorMod(dest, source, src_pitch, sw, sh, *color);
         void *tmp = source;
         source = dest;
         dest = tmp;
@@ -505,7 +502,7 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
             if (!no_color_key && phdata->has_color_key) {
                 CFbsBitmap *dst_bmp = GetCurrentBitmap();
                 if (dst_bmp) {
-                    BlitWithAlphaKey(dst_bmp, dstrect->x, dstrect->y, res_pixels, sw, sh, sw);
+                    BlitWithAlphaKey(dst_bmp, dstrect->x, dstrect->y, res_pixels, sw, sh, sw, iClipRect);
                 }
             } else {
                 gc->BitBlt(aDest, iScratchBitmap, aSource);
@@ -516,14 +513,13 @@ bool CRenderer::Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rec
     return true;
 }
 
-bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE_CopyExData *copydata)
+bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE_CopyExData *copydata, const SDL_FColor *color, SDL_BlendMode blend)
 {
     NGAGE_TextureData *phdata = (NGAGE_TextureData *)texture->internal;
     if (!phdata || !phdata->bitmap) {
         return false;
     }
 
-    SDL_FColor *c = &texture->color;
     const int bytes_per_pixel = 2;
 
     int sw = copydata->srcrect.w;
@@ -605,8 +601,8 @@ bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE
         dest = tmp;
     }
 
-    if (c->a != 1.f || c->r != 1.f || c->g != 1.f || c->b != 1.f) {
-        ApplyColorMod(dest, source, src_pitch, sw, sh, texture->color);
+    if (color->a != 1.f || color->r != 1.f || color->g != 1.f || color->b != 1.f) {
+        ApplyColorMod(dest, source, src_pitch, sw, sh, *color);
         void *tmp = source;
         source = dest;
         dest = tmp;
@@ -615,8 +611,6 @@ bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE
     // Copy the final result into the scratch bitmap and blit from there.
     // The source texture is never modified.
     {
-        SDL_BlendMode blend;
-        SDL_GetTextureBlendMode(texture, &blend);
         bool has_color_key = (blend == SDL_BLENDMODE_BLEND);
 
         TUint16 *scratch_pixels = (TUint16 *)iScratchBitmap->DataAddress();
@@ -638,7 +632,7 @@ bool CRenderer::CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE
             if (has_color_key && phdata->has_color_key) {
                 CFbsBitmap *dst_bmp = GetCurrentBitmap();
                 if (dst_bmp) {
-                    BlitWithAlphaKey(dst_bmp, copydata->dstrect.x, copydata->dstrect.y, res_pixels, sw, sh, sw);
+                    BlitWithAlphaKey(dst_bmp, copydata->dstrect.x, copydata->dstrect.y, res_pixels, sw, sh, sw, iClipRect);
                 }
             } else {
                 gc->BitBlt(aDest, iScratchBitmap, aSource);
@@ -699,8 +693,8 @@ void CRenderer::DrawLines(NGAGE_Vertex *aVerts, const TInt aCount)
     if (gc) {
         gc->SetPenStyle(CGraphicsContext::ESolidPen);
 
-        // Draw lines as pairs of points (start, end)
-        for (TInt i = 0; i < aCount - 1; i += 2) {
+        // Every point is the end of a line and the start of the next one.
+        for (TInt i = 0; i < aCount - 1; i++) {
             TPoint start(aVerts[i].x, aVerts[i].y);
             TPoint end(aVerts[i + 1].x, aVerts[i + 1].y);
 
@@ -731,7 +725,7 @@ void CRenderer::DrawPoints(NGAGE_Vertex *aVerts, const TInt aCount)
 // Gouraud-shaded triangle scanline fill directly into an EColor4K (XRGB4444) framebuffer.
 // Colors are interpolated per-scanline endpoint and per-pixel.
 static void FillTriangle(TUint16 *aPixels, TInt aStride,
-                         TInt aBmpW, TInt aBmpH,
+                         const TRect &aClip,
                          TInt aX0, TInt aY0, TInt aR0, TInt aG0, TInt aB0,
                          TInt aX1, TInt aY1, TInt aR1, TInt aG1, TInt aB1,
                          TInt aX2, TInt aY2, TInt aR2, TInt aG2, TInt aB2)
@@ -784,7 +778,7 @@ static void FillTriangle(TUint16 *aPixels, TInt aStride,
         TInt yEnd = (part == 0) ? aY1 : aY2;
 
         for (TInt y = yStart; y <= yEnd; ++y) {
-            if (y < 0 || y >= aBmpH) {
+            if (y < aClip.iTl.iY || y >= aClip.iBr.iY) {
                 continue;
             }
 
@@ -837,12 +831,11 @@ static void FillTriangle(TUint16 *aPixels, TInt aStride,
                 bRight = bLong;
             }
 
-            // Clamp X to bitmap width.
-            if (xLeft < 0) {
-                xLeft = 0;
-            }
-            if (xRight >= aBmpW) {
-                xRight = aBmpW - 1;
+            // Clamp X to the clip rectangle. The colors still depend on the whole span.
+            TInt xFirst = SDL_max(xLeft, aClip.iTl.iX);
+            TInt xLast = SDL_min(xRight, aClip.iBr.iX - 1);
+            if (xFirst > xLast) {
+                continue;
             }
 
             TInt spanWidth = xRight - xLeft;
@@ -851,13 +844,13 @@ static void FillTriangle(TUint16 *aPixels, TInt aStride,
             // Compute per-pixel color deltas once per span (one division each)
             // then step incrementally; avoids a division per pixel.
             if (spanWidth > 0) {
-                TInt dr = ((rRight - rLeft) << 16) / spanWidth;
-                TInt dg = ((gRight - gLeft) << 16) / spanWidth;
-                TInt db = ((bRight - bLeft) << 16) / spanWidth;
-                TInt r = rLeft << 16;
-                TInt g = gLeft << 16;
-                TInt b = bLeft << 16;
-                for (TInt x = xLeft; x <= xRight; ++x) {
+                TInt dr = ((rRight - rLeft) * 65536) / spanWidth;
+                TInt dg = ((gRight - gLeft) * 65536) / spanWidth;
+                TInt db = ((bRight - bLeft) * 65536) / spanWidth;
+                TInt r = (rLeft << 16) + dr * (xFirst - xLeft);
+                TInt g = (gLeft << 16) + dg * (xFirst - xLeft);
+                TInt b = (bLeft << 16) + db * (xFirst - xLeft);
+                for (TInt x = xFirst; x <= xLast; ++x) {
                     // Pack to XRGB4444.
                     row[x] = (TUint16)((((r >> 16) >> 4) << 8) | (((g >> 16) >> 4) << 4) | ((b >> 16) >> 4));
                     r += dr;
@@ -883,10 +876,11 @@ void CRenderer::DrawGeometry(NGAGE_Vertex *aVerts, const TInt aCount)
         if (pixels) {
             TSize bmpSize = bmp->SizeInPixels();
             TInt stride = CFbsBitmap::ScanLineLength(bmpSize.iWidth, EColor4K) / 2;
+            TRect clip(SDL_max(iClipRect.iTl.iX, 0), SDL_max(iClipRect.iTl.iY, 0),
+                       SDL_min(iClipRect.iBr.iX, bmpSize.iWidth), SDL_min(iClipRect.iBr.iY, bmpSize.iHeight));
 
             for (TInt i = 0; i + 2 < aCount; i += 3) {
-                FillTriangle(pixels, stride,
-                             bmpSize.iWidth, bmpSize.iHeight,
+                FillTriangle(pixels, stride, clip,
                              aVerts[i].x, aVerts[i].y,
                              aVerts[i].color.r, aVerts[i].color.g, aVerts[i].color.b,
                              aVerts[i + 1].x, aVerts[i + 1].y,
@@ -989,10 +983,11 @@ void CRenderer::SetDrawColor(TUint32 iColor)
 
 void CRenderer::SetClipRect(TInt aX, TInt aY, TInt aWidth, TInt aHeight)
 {
+    iClipRect = TRect(aX, aY, aX + aWidth, aY + aHeight);
+
     CFbsBitGc *gc = GetCurrentGc();
     if (gc) {
-        TRect viewportRect(aX, aY, aX + aWidth, aY + aHeight);
-        gc->SetClippingRect(viewportRect);
+        gc->SetClippingRect(iClipRect);
     }
 }
 

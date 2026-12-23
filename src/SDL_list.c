@@ -76,10 +76,11 @@ bool SDL_ListInsertAtPosition(SDL_ListNode **head, int pos, void *ent)
         }
 
         *head = node;
+        return true;
     }
 
     cursor = *head;
-    for (i = 1; i < pos - 1 && cursor; i++) {
+    for (i = 1; i < pos && cursor; i++) {
         cursor = cursor->next;
     }
 

@@ -351,6 +351,13 @@ static const char GLES2_Fragment_TextureABGR_PixelArt[] =
 "varying mediump vec4 v_color;\n"                               \
 "varying SDL_TEXCOORD_PRECISION vec2 v_texCoord;\n"             \
 "\n"                                                            \
+"#ifdef SDL_ODD_SIZE\n"                                         \
+"uniform SDL_TEXCOORD_PRECISION vec2 u_uv_padding;\n"           \
+"#define uv_texCoord (v_texCoord - fract(v_texCoord) * u_uv_padding)\n" \
+"#else\n"                                                       \
+"#define uv_texCoord v_texCoord\n"                              \
+"#endif\n"                                                      \
+"\n"                                                            \
 
 #define YUV_SHADER_BODY                                         \
 "void main()\n"                                                 \
@@ -360,8 +367,8 @@ static const char GLES2_Fragment_TextureABGR_PixelArt[] =
 "\n"                                                            \
 "    // Get the YUV values \n"                                  \
 "    yuv.x = texture2D(u_texture,   v_texCoord).r;\n"           \
-"    yuv.y = texture2D(u_texture_u, v_texCoord).r;\n"           \
-"    yuv.z = texture2D(u_texture_v, v_texCoord).r;\n"           \
+"    yuv.y = texture2D(u_texture_u, uv_texCoord).r;\n"          \
+"    yuv.z = texture2D(u_texture_v, uv_texCoord).r;\n"          \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
 "    yuv += u_offset;\n"                                        \
@@ -380,7 +387,7 @@ static const char GLES2_Fragment_TextureABGR_PixelArt[] =
 "\n"                                                            \
 "    // Get the YUV values \n"                                  \
 "    yuv.x = texture2D(u_texture,   v_texCoord).r;\n"           \
-"    yuv.yz = texture2D(u_texture_u, v_texCoord).ra;\n"         \
+"    yuv.yz = texture2D(u_texture_u, uv_texCoord).ra;\n"        \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
 "    yuv += u_offset;\n"                                        \
@@ -399,7 +406,7 @@ static const char GLES2_Fragment_TextureABGR_PixelArt[] =
 "\n"                                                            \
 "    // Get the YUV values \n"                                  \
 "    yuv.x = texture2D(u_texture,   v_texCoord).r;\n"           \
-"    yuv.yz = texture2D(u_texture_u, v_texCoord).rg;\n"         \
+"    yuv.yz = texture2D(u_texture_u, uv_texCoord).rg;\n"        \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
 "    yuv += u_offset;\n"                                        \
@@ -418,7 +425,7 @@ static const char GLES2_Fragment_TextureABGR_PixelArt[] =
 "\n"                                                            \
 "    // Get the YUV values \n"                                  \
 "    yuv.x = texture2D(u_texture,   v_texCoord).r;\n"           \
-"    yuv.yz = texture2D(u_texture_u, v_texCoord).ar;\n"         \
+"    yuv.yz = texture2D(u_texture_u, uv_texCoord).ar;\n"        \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
 "    yuv += u_offset;\n"                                        \
@@ -437,7 +444,7 @@ static const char GLES2_Fragment_TextureABGR_PixelArt[] =
 "\n"                                                            \
 "    // Get the YUV values \n"                                  \
 "    yuv.x = texture2D(u_texture,   v_texCoord).r;\n"           \
-"    yuv.yz = texture2D(u_texture_u, v_texCoord).gr;\n"         \
+"    yuv.yz = texture2D(u_texture_u, uv_texCoord).gr;\n"        \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
 "    yuv += u_offset;\n"                                        \
@@ -474,6 +481,13 @@ static const char GLES2_Fragment_TextureNV21_RG[] =
     NV21_RG_SHADER_BODY
 ;
 
+// The size of the U and V planes is rounded up, so with an odd size they extend past the edge of the Y plane.
+// The calculation for that would lose precision of a mediump texture coordinate, so other sizes have shaders without it.
+static const char GLES2_Fragment_TextureYUV_Odd_Prologue[] =
+"#define SDL_ODD_SIZE\n"
+"\n"
+;
+
 // Custom Android video format texture
 static const char GLES2_Fragment_TextureExternalOES_Prologue[] =
 "#extension GL_OES_EGL_image_external : require\n"
@@ -490,6 +504,17 @@ static const char GLES2_Fragment_TextureExternalOES[] =
 "    gl_FragColor *= v_color;\n"
 "}\n"
 ;
+static const char GLES2_Fragment_TextureExternalOES_Colorswap[] =
+"uniform samplerExternalOES u_texture;\n"
+"varying mediump vec4 v_color;\n"
+"varying SDL_TEXCOORD_PRECISION vec2 v_texCoord;\n"
+"\n"
+"void main()\n"
+"{\n"
+"    gl_FragColor = texture2D(u_texture, v_texCoord).bgra;\n"
+"    gl_FragColor *= v_color;\n"
+"}\n"
+;
 
 /* *INDENT-ON* */ // clang-format on
 
@@ -501,7 +526,14 @@ const char *GLES2_GetShaderPrologue(GLES2_ShaderType type)
 {
     switch (type) {
     case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP:
         return GLES2_Fragment_TextureExternalOES_Prologue;
+    case GLES2_SHADER_FRAGMENT_TEXTURE_YUV_ODD:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RA_ODD:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RG_ODD:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RA_ODD:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RG_ODD:
+        return GLES2_Fragment_TextureYUV_Odd_Prologue;
     default:
         return "";
     }
@@ -577,17 +609,24 @@ const char *GLES2_GetShader(GLES2_ShaderType type)
     case GLES2_SHADER_FRAGMENT_TEXTURE_ABGR_PIXELART:
         return GLES2_Fragment_TextureABGR_PixelArt;
     case GLES2_SHADER_FRAGMENT_TEXTURE_YUV:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_YUV_ODD:
         return GLES2_Fragment_TextureYUV;
     case GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RA:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RA_ODD:
         return GLES2_Fragment_TextureNV12_RA;
     case GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RG:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RG_ODD:
         return GLES2_Fragment_TextureNV12_RG;
     case GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RA:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RA_ODD:
         return GLES2_Fragment_TextureNV21_RA;
     case GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RG:
+    case GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RG_ODD:
         return GLES2_Fragment_TextureNV21_RG;
     case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES:
         return GLES2_Fragment_TextureExternalOES;
+    case GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP:
+        return GLES2_Fragment_TextureExternalOES_Colorswap;
     default:
         return NULL;
     }

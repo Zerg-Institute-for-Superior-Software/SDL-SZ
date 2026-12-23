@@ -63,25 +63,37 @@
 #define LCS_GM_GRAPHICS 0x00000002
 #endif
 
+static void SetRlePixel(SDL_Surface *surface, int isRle8, Sint64 x, Sint64 y, Uint8 pixelvalue)
+{
+    const Sint64 ofs = (isRle8 ? x : (x / 2));
+
+    if (x >= surface->w || y < 0) {
+        return;
+    }
+
+    Uint8 *spot = (Uint8 *)surface->pixels + ((size_t)y * surface->pitch) + (size_t)ofs;
+    if (isRle8) {
+        *spot = pixelvalue;
+    } else if (x & 1) {
+        *spot = (Uint8)((*spot & 0xF0) | (pixelvalue & 0x0F));
+    } else {
+        *spot = (Uint8)((*spot & 0x0F) | (pixelvalue << 4));
+    }
+}
+
 static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
 {
     /*
     | Sets the surface pixels from src.  A bmp image is upside down.
+    | All lengths and offsets in the data are counted in pixels.  For 4-bit
+    | images the pixels of a run alternate between the high and the low half
+    | of a byte, no matter where the run starts.
     */
-    int pitch = surface->pitch;
-    int height = surface->h;
-    Uint8 *start = (Uint8 *)surface->pixels;
-    Uint8 *end = start + (height * pitch);
-    Uint8 *bits = end - pitch, *spot;
-    int ofs = 0;
+    Sint64 x = 0;
+    Sint64 y = surface->h - 1;
     Uint8 ch;
-    Uint8 needsPad;
-    const int pixels_per_byte = (isRle8 ? 1 : 2);
-
-#define COPY_PIXEL(x)                \
-    spot = &bits[ofs++];             \
-    if (spot >= start && spot < end) \
-        *spot = (x)
+    Uint8 pixelvalue = 0;
+    int i, length;
 
     for (;;) {
         if (!SDL_ReadU8(src, &ch)) {
@@ -92,15 +104,12 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
         | with two colour indexes to alternate between for the run
         */
         if (ch) {
-            Uint8 pixelvalue;
             if (!SDL_ReadU8(src, &pixelvalue)) {
                 return false;
             }
-            int ich = (int) ch;
-            do {
-                COPY_PIXEL(pixelvalue);
-                ich -= pixels_per_byte;
-            } while (ich > 0);
+            for (i = 0; i < ch; ++i) {
+                SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4));
+            }
         } else {
             /*
             | A leading zero is an escape; it may signal the end of the bitmap,
@@ -112,8 +121,8 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
             }
             switch (ch) {
             case 0: // end of line
-                ofs = 0;
-                bits -= pitch; // go to previous
+                x = 0;
+                --y; // go to previous
                 break;
             case 1:               // end of bitmap
                 return true; // success!
@@ -121,35 +130,23 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
                 if (!SDL_ReadU8(src, &ch)) {
                     return false;
                 }
-                ofs += ch / pixels_per_byte;
-                if (ch & pixels_per_byte) {
-                    ofs++;
-                }
+                x += ch;
                 if (!SDL_ReadU8(src, &ch)) {
                     return false;
                 }
-                bits -= (ch * pitch);
+                y -= ch;
                 break;
             default: // no compression
-                // !!! FIXME: this needsPad calculation can probably be simpler than this.
-                if (pixels_per_byte == 1) {
-                    needsPad = (ch & 1) != 0;
-                } else {
-                    needsPad = (((ch + (pixels_per_byte-1)) / pixels_per_byte) & (pixels_per_byte-1)) != 0;
-                }
-
-                int ich = (int) ch;
-                do {
-                    Uint8 pixelvalue;
-                    if (!SDL_ReadU8(src, &pixelvalue)) {
+                for (i = 0; i < ch; ++i) {
+                    if ((isRle8 || !(i & 1)) && !SDL_ReadU8(src, &pixelvalue)) {
                         return false;
                     }
-                    COPY_PIXEL(pixelvalue);
-                    ich -= pixels_per_byte;
-                } while (ich > 0);
+                    SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4));
+                }
 
                 // pad at even boundary
-                if (needsPad && !SDL_ReadU8(src, &ch)) {
+                length = (isRle8 ? ch : ((ch + 1) / 2));
+                if ((length & 1) && !SDL_ReadU8(src, &ch)) {
                     return false;
                 }
                 break;
@@ -168,7 +165,7 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
     int alphaChannelOffset = 3;
 #endif
     Uint8 *alpha = ((Uint8 *)surface->pixels) + alphaChannelOffset;
-    Uint8 *end = alpha + surface->h * surface->pitch;
+    Uint8 *end = alpha + (size_t)surface->h * surface->pitch;
 
     while (alpha < end) {
         if (*alpha != 0) {
@@ -432,6 +429,14 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
     case BI_BITFIELDS:
         break; // we handled this in the info header.
 
+    case BI_RLE8:
+    case BI_RLE4:
+        if (biBitCount != ((biCompression == BI_RLE8) ? 8 : 4)) {
+            SDL_SetError("%u bpp BMP images with RLE%d compression are not supported", biBitCount, (biCompression == BI_RLE8) ? 8 : 4);
+            goto done;
+        }
+        break;
+
     default:
         break;
     }
@@ -442,7 +447,12 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
 
         // Get the pixel format
         format = SDL_GetPixelFormatForMasks(biBitCount, Rmask, Gmask, Bmask, Amask);
-        surface = SDL_CreateSurfaceUninitialized(biWidth, biHeight, format);
+        if (biCompression == BI_RLE4 || biCompression == BI_RLE8) {
+            // RLE data doesn't have to set all pixels
+            surface = SDL_CreateSurfaceZeroed(biWidth, biHeight, format);
+        } else {
+            surface = SDL_CreateSurfaceUninitialized(biWidth, biHeight, format);
+        }
 
         if (!surface) {
             goto done;
@@ -522,7 +532,7 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
         goto done;
     }
     top = (Uint8 *)surface->pixels;
-    end = (Uint8 *)surface->pixels + (surface->h * surface->pitch);
+    end = (Uint8 *)surface->pixels + ((size_t)surface->h * surface->pitch);
     pad = ((surface->pitch % 4) ? (4 - (surface->pitch % 4)) : 0);
     if (topDown) {
         bits = top;
@@ -589,6 +599,10 @@ SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
 
 done:
     if (was_error) {
+        // SDL_ReadIO() doesn't set an error at the end of the stream
+        if (*SDL_GetError() == '\0') {
+            SDL_SetError("Error reading from datastream");
+        }
         if (src) {
             SDL_SeekIO(src, fp_offset, SDL_IO_SEEK_SET);
         }
@@ -624,6 +638,11 @@ static bool InitBMPSaveState(BMPSaveState *state, SDL_Surface *surface)
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         return SDL_InvalidParamError("surface");
+    }
+
+    // An RLE encoded surface has pixels, but they aren't available before it's locked
+    if (surface->w > 0 && surface->h > 0 && !surface->pixels && !(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
+        return SDL_SetError("Surface doesn't have any pixels");
     }
 
 #ifdef SAVE_32BIT_BMP
@@ -690,6 +709,7 @@ SDL_Surface *SDL_LoadBMP(const char *file)
 static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool closeio)
 {
     bool was_error = true;
+    bool locked = false;
     Sint64 fp_offset, new_offset;
     int i, pad;
     Uint8 *bits;
@@ -732,7 +752,10 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
     Uint32 bV5Reserved = 0;
 
     if (SDL_LockSurface(state->intermediate_surface)) {
-        const size_t bw = (state->intermediate_surface->w * SDL_BITSPERPIXEL(state->intermediate_surface->format) + 7) / 8;
+        const size_t bw = (size_t)(((Uint64)state->intermediate_surface->w * SDL_BITSPERPIXEL(state->intermediate_surface->format) + 7) / 8);
+        const Uint64 image_size = (Uint64)state->intermediate_surface->h * ((bw + 3) & ~(size_t)3); // the rows are padded to 4 bytes
+
+        locked = true;
 
         // Set the BMP file header values
         bfSize = 0; // We'll write this when we're done
@@ -760,7 +783,7 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         biPlanes = 1;
         biBitCount = state->intermediate_surface->fmt->bits_per_pixel;
         biCompression = BI_RGB;
-        biSizeImage = state->intermediate_surface->h * state->intermediate_surface->pitch;
+        biSizeImage = (Uint32)image_size;
         biXPelsPerMeter = 0;
         biYPelsPerMeter = 0;
         if (state->intermediate_surface->palette) {
@@ -853,7 +876,15 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         }
 
         // Write the bitmap offset
-        bfOffBits = (Uint32)(SDL_TellIO(dst) - fp_offset);
+        new_offset = SDL_TellIO(dst);
+        if (new_offset < 0) {
+            goto done;
+        }
+        bfOffBits = (Uint32)(new_offset - fp_offset);
+        if (bfOffBits + image_size > SDL_MAX_UINT32) {
+            SDL_SetError("Surface is too large for a BMP file");
+            goto done;
+        }
         if (SDL_SeekIO(dst, fp_offset + 10, SDL_IO_SEEK_SET) < 0) {
             goto done;
         }
@@ -865,7 +896,7 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         }
 
         // Write the bitmap image upside down
-        bits = (Uint8 *)state->intermediate_surface->pixels + (state->intermediate_surface->h * state->intermediate_surface->pitch);
+        bits = (Uint8 *)state->intermediate_surface->pixels + ((size_t)state->intermediate_surface->h * state->intermediate_surface->pitch);
         pad = ((bw % 4) ? (4 - (bw % 4)) : 0);
         while (bits > (Uint8 *)state->intermediate_surface->pixels) {
             bits -= state->intermediate_surface->pitch;
@@ -898,13 +929,14 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
             goto done;
         }
 
-        // Close it up..
-        SDL_UnlockSurface(state->intermediate_surface);
-
         was_error = false;
     }
 
 done:
+    // Close it up..
+    if (locked) {
+        SDL_UnlockSurface(state->intermediate_surface);
+    }
     if (closeio && dst) {
         if (!SDL_CloseIO(dst)) {
             was_error = true;
@@ -921,6 +953,9 @@ bool SDL_SaveBMP_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
     bool result = true;
     BMPSaveState state;
     if (!InitBMPSaveState(&state, surface)) {
+        if (closeio && dst) {
+            SDL_CloseIO(dst);
+        }
         return false;
     }
     CHECK_PARAM(!dst) {
@@ -942,6 +977,7 @@ bool SDL_SaveBMP(SDL_Surface *surface, const char *file)
 
     SDL_IOStream *stream = SDL_IOFromFile(file, "wb");
     if (!stream) {
+        FreeBMPSaveState(&state);
         return false;
     }
 

@@ -107,6 +107,7 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
                           SDL_FunctionPointer pfnEndThread)
 {
     pthread_attr_t type;
+    int result;
 
     // do this here before any threads exist, so there's no race condition.
     CheckThreadNameAPIs();
@@ -123,7 +124,9 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     }
 
     // Create the thread and go!
-    if (pthread_create(&thread->handle, &type, RunThread, thread) != 0) {
+    result = pthread_create(&thread->handle, &type, RunThread, thread);
+    pthread_attr_destroy(&type);
+    if (result != 0) {
         return SDL_SetError("Not enough resources to create thread");
     }
 

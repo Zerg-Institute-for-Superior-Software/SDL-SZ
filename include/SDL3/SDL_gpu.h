@@ -2906,6 +2906,11 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
  * order, in order of how they are bound via
  * `SDL_BindGPUComputeStorageTextures()`.
  *
+ * Read-only storage textures must be declared as sampled images (for example
+ * `texture2D`), not as storage images (for example `image2D`). They are read
+ * with `texelFetch()`, which needs the
+ * `GL_EXT_samplerless_texture_functions` extension.
+ *
  * All read-only storage buffers must come after all read-only storage
  * textures in the binding order, in order of how they are bound via
  * `SDL_BindGPUComputeStorageBuffers()`.
@@ -2927,8 +2932,8 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
  * layout(set = 0, binding = 0) uniform sampler2D samplerBoundToSlot0;
  * layout(set = 0, binding = 1) uniform sampler2D samplerBoundToSlot1;
  * // Any read-only storage textures come next in Set 0, in SDL bind slot order
- * layout(set = 0, binding = 2) uniform image2D storageTextureBoundToSlot0;
- * layout(set = 0, binding = 3) uniform image2D storageTextureBoundToSlot1;
+ * layout(set = 0, binding = 2) uniform texture2D storageTextureBoundToSlot0;
+ * layout(set = 0, binding = 3) uniform texture2D storageTextureBoundToSlot1;
  * // Any read-only storage buffers come next in Set 0, in SDL bind slot order
  * layout(set = 0, binding = 4) buffer storageBufferBoundToSlot0 { ... };
  * layout(set = 0, binding = 5) buffer storageBufferBoundToSlot1 { ... };
@@ -3222,6 +3227,11 @@ extern SDL_DECLSPEC SDL_GPUSampler * SDLCALL SDL_CreateGPUSampler(
  * All storage textures must come after all samplers in the binding order, in
  * order of how they are bound via `SDL_Bind*StorageTextures()`.
  *
+ * Read-only storage textures must be declared as sampled images (for example
+ * `texture2D`), not as storage images (for example `image2D`). They are read
+ * with `texelFetch()`, which needs the
+ * `GL_EXT_samplerless_texture_functions` extension.
+ *
  * All storage buffers must come after all storage textures in the binding
  * order, in order of how they are bound via `SDL_Bind*StorageBuffers()`.
  *
@@ -3235,8 +3245,8 @@ extern SDL_DECLSPEC SDL_GPUSampler * SDLCALL SDL_CreateGPUSampler(
  * layout(set = 0, binding = 0) uniform sampler2D samplerBoundToSlot0;
  * layout(set = 0, binding = 1) uniform sampler2D samplerBoundToSlot1;
  * // Any storage textures come next in the set, in SDL bind slot order
- * layout(set = 0, binding = 2) uniform image2D storageTextureBoundToSlot0;
- * layout(set = 0, binding = 3) uniform image2D storageTextureBoundToSlot1;
+ * layout(set = 0, binding = 2) uniform texture2D storageTextureBoundToSlot0;
+ * layout(set = 0, binding = 3) uniform texture2D storageTextureBoundToSlot1;
  * // Any storage buffers come next in the set, in SDL bind slot order
  * layout(set = 0, binding = 4) buffer storageBufferBoundToSlot0 { ... };
  * layout(set = 0, binding = 5) buffer storageBufferBoundToSlot1 { ... };
@@ -3470,6 +3480,11 @@ extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader(
  * All storage textures must come after all samplers in the binding order, in
  * order of how they are bound via `SDL_Bind*StorageTextures()`.
  *
+ * Read-only storage textures must be declared as sampled images (for example
+ * `texture2D`), not as storage images (for example `image2D`). They are read
+ * with `texelFetch()`, which needs the
+ * `GL_EXT_samplerless_texture_functions` extension.
+ *
  * All storage buffers must come after all storage textures in the binding
  * order, in order of how they are bound via `SDL_Bind*StorageBuffers()`.
  *
@@ -3483,8 +3498,8 @@ extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader(
  * layout(set = 0, binding = 0) uniform sampler2D samplerBoundToSlot0;
  * layout(set = 0, binding = 1) uniform sampler2D samplerBoundToSlot1;
  * // Any readonly storage textures come next in the set, in SDL bind slot order
- * layout(set = 0, binding = 2) uniform image2D storageTextureBoundToSlot0;
- * layout(set = 0, binding = 3) uniform image2D storageTextureBoundToSlot1;
+ * layout(set = 0, binding = 2) uniform texture2D storageTextureBoundToSlot0;
+ * layout(set = 0, binding = 3) uniform texture2D storageTextureBoundToSlot1;
  * // Any readonly storage buffers come next in the set, in SDL bind slot order
  * layout(set = 0, binding = 4) buffer storageBufferBoundToSlot0 { ... };
  * layout(set = 0, binding = 5) buffer storageBufferBoundToSlot1 { ... };
@@ -4152,6 +4167,10 @@ extern SDL_DECLSPEC SDL_GPUCommandBuffer * SDLCALL SDL_AcquireGPUCommandBuffer(
  * terms this means you must ensure that vec3 and vec4 fields are 16-byte
  * aligned.
  *
+ * You can't push more than 32 KiB (32768 bytes) at once. If the data is larger
+ * than that, it is ignored, an error is set, and the slot keeps the data that
+ * it had before.
+ *
  * For detailed information about accessing uniform data from a shader, please
  * refer to SDL_CreateGPUShader.
  *
@@ -4177,6 +4196,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_PushGPUVertexUniformData(
  * terms this means you must ensure that vec3 and vec4 fields are 16-byte
  * aligned.
  *
+ * You can't push more than 32 KiB (32768 bytes) at once. If the data is larger
+ * than that, it is ignored, an error is set, and the slot keeps the data that
+ * it had before.
+ *
  * \param command_buffer a command buffer.
  * \param slot_index the fragment uniform slot to push data to.
  * \param data client data to write.
@@ -4198,6 +4221,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_PushGPUFragmentUniformData(
  * The data being pushed must respect std140 layout conventions. In practical
  * terms this means you must ensure that vec3 and vec4 fields are 16-byte
  * aligned.
+ *
+ * You can't push more than 32 KiB (32768 bytes) at once. If the data is larger
+ * than that, it is ignored, an error is set, and the slot keeps the data that
+ * it had before.
  *
  * \param command_buffer a command buffer.
  * \param slot_index the uniform slot to push data to.
@@ -5058,6 +5085,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_UploadToGPUTexture(
  * The upload occurs on the GPU timeline. You may assume that the upload has
  * finished in subsequent commands.
  *
+ * With the WebGPU backend, both offsets must be multiples of 4. If they aren't,
+ * the upload can fail, which means that nothing is copied and an error is set.
+ * The size doesn't have to be a multiple of 4.
+ *
  * \param copy_pass a copy pass handle.
  * \param source the source transfer buffer with offset.
  * \param destination the destination buffer with offset and size.
@@ -5127,6 +5158,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_CopyGPUTextureToBuffer(
  *
  * This copy occurs on the GPU timeline. You may assume the copy has finished
  * in subsequent commands.
+ *
+ * With the WebGPU backend, both offsets must be multiples of 4. If they aren't,
+ * nothing is copied and an error is set. The size doesn't have to be a multiple
+ * of 4.
  *
  * \param copy_pass a copy pass handle.
  * \param source the buffer and offset to copy from.
@@ -5203,6 +5238,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_DownloadFromGPUTexture(
  *
  * This data is not guaranteed to be copied until the command buffer fence is
  * signaled.
+ *
+ * With the WebGPU backend, both offsets must be multiples of 4. If they aren't,
+ * nothing is copied and an error is set. The size doesn't have to be a multiple
+ * of 4.
  *
  * \param copy_pass a copy pass handle.
  * \param source the source buffer with offset and size.
@@ -5327,6 +5366,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ClaimWindowForGPUDevice(
 /**
  * Unclaims a window, destroying its swapchain structure.
  *
+ * Every command buffer that has acquired a swapchain texture of this window
+ * must be submitted before calling this function.
+ *
  * \param device a GPU context.
  * \param window an SDL_Window that has been claimed.
  *
@@ -5348,6 +5390,9 @@ extern SDL_DECLSPEC void SDLCALL SDL_ReleaseWindowFromGPUDevice(
  *
  * SDL_GPU_PRESENTMODE_VSYNC with SDL_GPU_SWAPCHAINCOMPOSITION_SDR is always
  * supported.
+ *
+ * This function can also fail if a command buffer that has acquired a
+ * swapchain texture of this window hasn't been submitted yet.
  *
  * \param device a GPU context.
  * \param window an SDL_Window that has been claimed.
@@ -5384,6 +5429,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetGPUSwapchainParameters(
  *
  * The minimum value of allowed frames in flight is 1, and the maximum is 3.
  *
+ * This function can fail if a command buffer that has acquired a swapchain
+ * texture hasn't been submitted yet.
+ *
  * \param device a GPU context.
  * \param allowed_frames_in_flight the maximum number of frames that can be
  *                                 pending on the GPU.
@@ -5418,6 +5466,9 @@ extern SDL_DECLSPEC SDL_GPUTextureFormat SDLCALL SDL_GetGPUSwapchainTextureForma
  * automatically be submitted for presentation when the command buffer is
  * submitted. The swapchain texture should only be referenced by the command
  * buffer used to acquire it.
+ *
+ * After a swapchain texture is acquired, its command buffer must be submitted
+ * before another texture of the same window can be acquired.
  *
  * If too many frames are in flight, this function will fill the swapchain
  * texture handle with NULL and return true. This is not an error. This NULL
@@ -5504,6 +5555,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUSwapchain(
  * submitted. The swapchain texture should only be referenced by the command
  * buffer used to acquire it. It is an error to call
  * SDL_CancelGPUCommandBuffer() after a swapchain texture is acquired.
+ *
+ * After a swapchain texture is acquired, its command buffer must be submitted
+ * before another texture of the same window can be acquired.
  *
  * This function can fill the swapchain texture handle with NULL in certain
  * cases, for example if the window is minimized. This is not an error. You

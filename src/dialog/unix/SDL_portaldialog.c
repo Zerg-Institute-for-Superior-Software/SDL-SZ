@@ -48,7 +48,32 @@ typedef struct {
     SDL_DialogFileCallback callback;
     void *userdata;
     const char *path;
+    char *match_rule;
 } SignalCallback;
+
+static void DBus_FreeSignalCallback(void *data)
+{
+    SignalCallback *signal_data = (SignalCallback *)data;
+
+    SDL_free(signal_data->match_rule);
+    SDL_free((void *)signal_data->path);
+    SDL_free(signal_data);
+}
+
+static bool IsValidUTF8(const char *str)
+{
+    size_t length = SDL_strlen(str);
+
+    while (length > 0) {
+        const char *start = str;
+        const Uint32 codepoint = SDL_StepUTF8(&str, &length);
+        // An invalid byte is reported as a replacement character, but that can also be part of the string.
+        if (codepoint > 0x10FFFF || (codepoint == SDL_INVALID_UNICODE_CODEPOINT && str == start + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static void DBus_AppendStringOption(SDL_DBusContext *dbus, DBusMessageIter *options, const char *key, const char *value)
 {
@@ -179,11 +204,12 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         uint32_t result;
         size_t length = 2, current = 0;
         const char **path = NULL;
+        bool has_uris = false;
 
         dbus->message_iter_init(msg, &signal_iter);
         // Check if the parameters are what we expect
         if (dbus->message_iter_get_arg_type(&signal_iter) != DBUS_TYPE_UINT32) {
-            goto not_our_signal;
+            goto invalid_response;
         }
         dbus->message_iter_get_basic(&signal_iter, &result);
 
@@ -200,11 +226,11 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         }
 
         if (!dbus->message_iter_next(&signal_iter)) {
-            goto not_our_signal;
+            goto invalid_response;
         }
 
         if (dbus->message_iter_get_arg_type(&signal_iter) != DBUS_TYPE_ARRAY) {
-            goto not_our_signal;
+            goto invalid_response;
         }
 
         dbus->message_iter_recurse(&signal_iter, &result_array);
@@ -214,31 +240,32 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
 
             dbus->message_iter_recurse(&result_array, &array_entry);
             if (dbus->message_iter_get_arg_type(&array_entry) != DBUS_TYPE_STRING) {
-                goto not_our_signal;
+                goto invalid_response;
             }
 
             dbus->message_iter_get_basic(&array_entry, &method);
             if (!SDL_strcmp(method, "uris")) {
                 // we only care about the selected file paths
+                has_uris = true;
                 break;
             }
 
             if (!dbus->message_iter_next(&result_array)) {
-                goto not_our_signal;
+                goto invalid_response;
             }
         }
 
-        if (!dbus->message_iter_next(&array_entry)) {
-            goto not_our_signal;
+        if (!has_uris || !dbus->message_iter_next(&array_entry)) {
+            goto invalid_response;
         }
 
         if (dbus->message_iter_get_arg_type(&array_entry) != DBUS_TYPE_VARIANT) {
-            goto not_our_signal;
+            goto invalid_response;
         }
         dbus->message_iter_recurse(&array_entry, &value_entry);
 
         if (dbus->message_iter_get_arg_type(&value_entry) != DBUS_TYPE_ARRAY) {
-            goto not_our_signal;
+            goto invalid_response;
         }
         dbus->message_iter_recurse(&value_entry, &uri_entry);
 
@@ -266,7 +293,11 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
             // https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html
             // Returned paths will always start with 'file://'; SDL_URIToLocal() truncates it.
             char *decoded_uri = SDL_malloc(SDL_strlen(uri) + 1);
-            if (SDL_URIToLocal(uri, decoded_uri)) {
+            if (!decoded_uri) {
+                signal_data->callback(signal_data->userdata, NULL, -1);
+                goto done;
+            }
+            if (SDL_URIToLocal(uri, decoded_uri) > 0) {
                 path[current] = decoded_uri;
             } else {
                 SDL_free(decoded_uri);
@@ -280,8 +311,18 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         }
         path[current] = NULL;
         signal_data->callback(signal_data->userdata, path, -1); // TODO: Fetch the index of the filter that was used
+        goto done;
+
+invalid_response:
+        SDL_SetError("Portal dialogs: Invalid response");
+        signal_data->callback(signal_data->userdata, NULL, -1);
+
 done:
-        dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data);
+        // The callback may have shut down D-Bus with SDL_Quit(), which removes the filter with its connection
+        if (dbus->session_conn == conn) {
+            dbus->bus_remove_match(conn, signal_data->match_rule, NULL);
+            dbus->connection_remove_filter(conn, &DBus_MessageFilter, signal_data); // This frees signal_data
+        }
 
         if (path) {
             for (size_t i = 0; i < current; ++i) {
@@ -289,12 +330,9 @@ done:
             }
             SDL_free(path);
         }
-        SDL_free((void *)signal_data->path);
-        SDL_free(signal_data);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
-not_our_signal:
     return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
 
@@ -314,6 +352,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     struct stat statbuf;
     bool open_folders = false;
     bool save_file_existing = false;
+    DBusMessage *msg = NULL, *reply = NULL;
 
     switch (type) {
     case SDL_FILEDIALOG_OPENFILE:
@@ -361,11 +400,17 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
         if (type == SDL_FILEDIALOG_SAVEFILE && location_name && stat(default_location, &statbuf) == 0) {
             save_file_existing = S_ISREG(statbuf.st_mode);
         }
+
+        /* The name is sent as a string, and libdbus aborts if a string isn't UTF-8.
+         * File names can have any bytes, so open the dialog without a suggested name in this case.
+         */
+        if (location_name && !IsValidUTF8(location_name)) {
+            location_name = NULL;
+        }
     }
 
     SDL_DBusContext *dbus = SDL_DBus_GetContext();
     DBusError error;
-    DBusMessage *msg;
     DBusMessageIter params, options;
     const char *signal_id = NULL;
     char *handle_str, *filter;
@@ -375,8 +420,6 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     SDL_PropertiesID window_props = SDL_GetWindowProperties(window);
 
     const char *err_msg = validate_filters(filters, nfilters);
-
-    dbus->error_init(&error);
 
     if (err_msg) {
         SDL_SetError("%s", err_msg);
@@ -389,6 +432,8 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
         callback(userdata, NULL, -1);
         goto cleanup;
     }
+
+    dbus->error_init(&error);
 
     msg = dbus->message_new_method_call(PORTAL_DESTINATION, PORTAL_PATH, PORTAL_INTERFACE, method);
     if (msg == NULL) {
@@ -479,7 +524,7 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     }
     dbus->message_iter_close_container(&params, &options);
 
-    DBusMessage *reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, DBUS_TIMEOUT_INFINITE, &error);
+    reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, DBUS_TIMEOUT_INFINITE, &error);
     if (dbus->error_is_set(&error)) {
         SDL_SetError("Failed to open dialog via DBus, %s: %s", error.name, error.message);
         dbus->error_free(&error);
@@ -499,54 +544,60 @@ void SDL_Portal_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_Dialog
     if (!signal_id) {
         SDL_SetError("Invalid response received by DBus");
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
-
-    dbus->message_unref(msg);
 
     filter_len = SDL_strlen(SIGNAL_FILTER) + SDL_strlen(signal_id) + 2;
     filter = SDL_malloc(sizeof(char) * filter_len);
     if (!filter) {
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
 
     SDL_snprintf(filter, filter_len, SIGNAL_FILTER"%s'", signal_id);
     dbus->bus_add_match(dbus->session_conn, filter, &error);
-    SDL_free(filter);
 
     if (dbus->error_is_set(&error)) {
         SDL_SetError("Failed to set up DBus listener for dialog, %s: %s", error.name, error.message);
         dbus->error_free(&error);
+        SDL_free(filter);
         callback(userdata, NULL, -1);
         goto cleanup;
     }
 
     SignalCallback *data = SDL_malloc(sizeof(SignalCallback));
     if (!data) {
+        dbus->bus_remove_match(dbus->session_conn, filter, NULL);
+        SDL_free(filter);
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
     data->callback = callback;
     data->userdata = userdata;
     data->path = SDL_strdup(signal_id);
+    data->match_rule = filter;
     if (!data->path) {
+        dbus->bus_remove_match(dbus->session_conn, filter, NULL);
+        SDL_free(filter);
         SDL_free(data);
         callback(userdata, NULL, -1);
-        goto incorrect_type;
+        goto cleanup;
     }
 
     /* TODO: This should be registered before opening the portal, or the filter will not catch
              the message if it is sent before we register the filter.
     */
     dbus->connection_add_filter(dbus->session_conn,
-                                &DBus_MessageFilter, data, NULL);
+                                &DBus_MessageFilter, data, DBus_FreeSignalCallback);
     dbus->connection_flush(dbus->session_conn);
 
-incorrect_type:
-    dbus->message_unref(reply);
-
 cleanup:
+    if (reply) {
+        dbus->message_unref(reply);
+    }
+    if (msg) {
+        dbus->message_unref(msg);
+    }
     SDL_free(location_folder);
 }
 

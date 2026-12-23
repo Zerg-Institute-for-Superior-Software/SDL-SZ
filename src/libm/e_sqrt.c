@@ -114,7 +114,7 @@ double attribute_hidden __ieee754_sqrt(double x)
 	    }
 	    for(i=0;(ix0&0x00100000)==0;i++) ix0<<=1;
 	    m -= i-1;
-	    ix0 |= (ix1>>(32-i));
+	    if(i>0) ix0 |= (ix1>>(32-i));
 	    ix1 <<= i;
 	}
 	m -= 1023;	/* unbias exponent */
@@ -176,7 +176,7 @@ double attribute_hidden __ieee754_sqrt(double x)
 	ix0 = (q>>1)+0x3fe00000;
 	ix1 =  q1>>1;
 	if ((q&1)==1) ix1 |= sign;
-	ix0 += (m <<20);
+	ix0 += (int32_t)((u_int32_t)m<<20);
 	INSERT_WORDS(z,ix0,ix1);
 	return z;
 }

@@ -1550,6 +1550,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UpdateNVTexture(SDL_Texture *texture,
  * You must use SDL_UnlockTexture() to unlock the pixels and apply any
  * changes.
  *
+ * Locking an area that is empty or extends outside of the texture succeeds;
+ * only the part that lies inside the texture is updated when unlocked.
+ *
  * \param texture the texture to lock for access, which was created with
  *                `SDL_TEXTUREACCESS_STREAMING`.
  * \param rect an SDL_Rect structure representing the area to lock for access;
@@ -2033,13 +2036,16 @@ extern SDL_DECLSPEC bool SDLCALL SDL_RenderViewportSet(SDL_Renderer *renderer);
  *
  * \param renderer the rendering context.
  * \param rect a pointer filled in with the area that is safe for interactive
- *             content.
+ *             content, in the same coordinates as the viewport itself (see
+ *             SDL_GetRenderViewport()), not relative to it.
  * \returns true on success or false on failure; call SDL_GetError() for more
  *          information.
  *
  * \threadsafety This function should only be called on the main thread.
  *
  * \since This function is available since SDL 3.2.0.
+ *
+ * \sa SDL_GetRenderViewport
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderSafeArea(SDL_Renderer *renderer, SDL_Rect *rect);
 

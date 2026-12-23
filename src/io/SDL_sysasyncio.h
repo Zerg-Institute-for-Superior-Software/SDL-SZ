@@ -101,6 +101,7 @@ struct SDL_AsyncIOQueue
     SDL_AsyncIOQueueInterface iface;
     void *userdata;
     SDL_AtomicInt tasks_inflight;
+    SDL_AtomicInt refcount;  // the app has one until it destroys the queue, and each close task that waits for other tasks of its file has one.
 };
 
 // this interface is kept per-object, even though generally it's going to decide

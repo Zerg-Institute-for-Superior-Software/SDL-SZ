@@ -26,6 +26,10 @@
 #define SDL_hints_c_h_
 
 extern void SDL_InitHints(void);
+
+// Lock the hints, like it's done while calling a hint callback. Unlock them with SDL_UnlockProperties(), which ignores 0.
+extern SDL_PropertiesID SDL_LockHints(void);
+
 extern bool SDL_GetStringBoolean(const char *value, bool default_value);
 extern int SDL_GetStringInteger(const char *value, int default_value);
 extern void SDL_QuitHints(void);

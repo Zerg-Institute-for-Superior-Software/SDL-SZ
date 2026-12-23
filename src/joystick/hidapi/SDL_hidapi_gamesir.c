@@ -196,6 +196,28 @@ static bool SendGameSirModeSwitch(SDL_HIDAPI_Device *device)
     return false;
 }
 
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+// SDL_hid.h can't be included together with hidsdi.h
+extern char *WIN_GetContainerIDFromInterfacePath(const char *path);
+
+// Several controllers of the same model may be connected, this tells if an interface belongs to this one
+static bool IsSameController(SDL_HIDAPI_Device *device, const char *container_id, const char *path)
+{
+    if (container_id) {
+        char *path_container_id = WIN_GetContainerIDFromInterfacePath(path);
+        bool same = (path_container_id && SDL_strcmp(path_container_id, container_id) == 0);
+        SDL_free(path_container_id);
+        return same;
+    }
+
+    // Without a container ID we can only recognize the interface that we already have
+    if (device->interface_number == 1 || device->interface_number == -1) {
+        return (SDL_strcmp(path, device->path) == 0);
+    }
+    return true;
+}
+#endif
+
 /* ========================================================================= */
 /*  Win32 HID helper                                                         */
 /* ========================================================================= */
@@ -215,7 +237,7 @@ static bool SendGameSirModeSwitch(SDL_HIDAPI_Device *device)
 #pragma comment(lib, "hid.lib")
 #endif
 
-static char *FindHIDInterfacePath(Uint16 vid, Uint16 pid, int collection_index)
+static char *FindHIDInterfacePath(SDL_HIDAPI_Device *device, const char *container_id, int collection_index)
 {
     GUID hidGuid;
     HidD_GetHidGuid(&hidGuid);
@@ -275,8 +297,8 @@ static char *FindHIDInterfacePath(Uint16 vid, Uint16 pid, int collection_index)
         attributes.Size = sizeof(attributes);
 
         if (!HidD_GetAttributes(hDevice, &attributes) ||
-            attributes.VendorID != vid ||
-            attributes.ProductID != pid) {
+            attributes.VendorID != device->vendor_id ||
+            attributes.ProductID != device->product_id) {
             CloseHandle(hDevice);
             SDL_free(deviceDetail);
             continue;
@@ -303,7 +325,8 @@ static char *FindHIDInterfacePath(Uint16 vid, Uint16 pid, int collection_index)
             char col_str[16];
             SDL_snprintf(col_str, sizeof(col_str), "col%02d", collection_index);
 
-            if (SDL_strcasestr(deviceDetail->DevicePath, col_str)) {
+            if (SDL_strcasestr(deviceDetail->DevicePath, col_str) &&
+                IsSameController(device, container_id, deviceDetail->DevicePath)) {
                 char *result = SDL_strdup(deviceDetail->DevicePath);
                 HidD_FreePreparsedData(preparsedData);
                 CloseHandle(hDevice);
@@ -329,11 +352,19 @@ static SDL_hid_device *GetOutputHandle(SDL_HIDAPI_Device *device)
     Uint16 vendor_id = device->vendor_id;
     Uint16 product_id = device->product_id;
     SDL_hid_device *output_handle = NULL;
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+    char *container_id = WIN_GetContainerIDFromInterfacePath(device->path);
+#endif
     struct SDL_hid_device_info *devs = SDL_hid_enumerate(vendor_id, product_id);
     for (struct SDL_hid_device_info *info = devs; info && !output_handle; info = info->next) {
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+        if (!IsSameController(device, container_id, info->path)) {
+            continue;
+        }
+#endif
         if (info->interface_number == 0) {
 #if defined(SDL_PLATFORM_WIN32) && !defined(SDL_PLATFORM_GDK)
-            char *col02_path = FindHIDInterfacePath(vendor_id, product_id, 2);
+            char *col02_path = FindHIDInterfacePath(device, container_id, 2);
             if (col02_path) {
                 output_handle = SDL_hid_open_path(col02_path);
                 SDL_free(col02_path);
@@ -350,6 +381,9 @@ static SDL_hid_device *GetOutputHandle(SDL_HIDAPI_Device *device)
         }
     }
     SDL_hid_free_enumeration(devs);
+#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
+    SDL_free(container_id);
+#endif
 
     return output_handle;
 }
@@ -661,90 +695,82 @@ static void HIDAPI_DriverGameSir_HandleStatePacket(SDL_Joystick *joystick, SDL_D
         //SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GAMESIR_R8, buttons & BTN_R8);
     }
 
-    if (is_initial_packet) {
-        // Initialize all joystick axes to center positions
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, 0);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, 0);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, 0);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, 0);
-    } else {
-        // Left stick handling
-        // Left stick: payload bytes 4-7 (16-bit values)
-        // Bytes 4-5: X axis (Hi/Low combined into a signed 16-bit value, e.g. 0x7df6)
-        // Bytes 6-7: Y axis (Hi/Low combined into a signed 16-bit value)
-        if (size >= 8) {
-            // Combine bytes 4-5 into a 16-bit value, e.g.: data[4]=0x7d, data[5]=0xf6 -> 0x7df6
-            Uint16 raw_x_unsigned = ((Uint16)data[4] << 8) | data[5];
-            Uint16 raw_y_unsigned = ((Uint16)data[6] << 8) | data[7];
+    // Left stick handling
+    // Left stick: payload bytes 4-7 (16-bit values)
+    // Bytes 4-5: X axis (Hi/Low combined into a signed 16-bit value, e.g. 0x7df6)
+    // Bytes 6-7: Y axis (Hi/Low combined into a signed 16-bit value)
+    if (size >= 8) {
+        // Combine bytes 4-5 into a 16-bit value, e.g.: data[4]=0x7d, data[5]=0xf6 -> 0x7df6
+        Uint16 raw_x_unsigned = ((Uint16)data[4] << 8) | data[5];
+        Uint16 raw_y_unsigned = ((Uint16)data[6] << 8) | data[7];
 
-            // Interpret the unsigned 16-bit value as a signed 16-bit value
-            Sint16 raw_x = (Sint16)raw_x_unsigned;
-            Sint16 raw_y = (Sint16)raw_y_unsigned;
+        // Interpret the unsigned 16-bit value as a signed 16-bit value
+        Sint16 raw_x = (Sint16)raw_x_unsigned;
+        Sint16 raw_y = (Sint16)raw_y_unsigned;
 
-            Sint16 left_x, left_y;
-            // Use signed 16-bit values directly; invert Y-axis (SDL convention: up is negative)
-            // Clamp -(-32768) to 32767 to avoid Sint16 overflow wrapping back to -32768
-            left_x = raw_x;
-            left_y = (raw_y == SDL_MIN_SINT16) ? SDL_MAX_SINT16 : -raw_y;
+        Sint16 left_x, left_y;
+        // Use signed 16-bit values directly; invert Y-axis (SDL convention: up is negative)
+        // Clamp -(-32768) to 32767 to avoid Sint16 overflow wrapping back to -32768
+        left_x = raw_x;
+        left_y = (raw_y == SDL_MIN_SINT16) ? SDL_MAX_SINT16 : -raw_y;
 
-            Uint16 last_raw_x_unsigned = ((Uint16)last[4] << 8) | last[5];
-            Uint16 last_raw_y_unsigned = ((Uint16)last[6] << 8) | last[7];
-            Sint16 last_raw_x = (Sint16)last_raw_x_unsigned;
-            Sint16 last_raw_y = (Sint16)last_raw_y_unsigned;
-            bool raw_changed = (raw_x != last_raw_x || raw_y != last_raw_y);
+        Uint16 last_raw_x_unsigned = ((Uint16)last[4] << 8) | last[5];
+        Uint16 last_raw_y_unsigned = ((Uint16)last[6] << 8) | last[7];
+        Sint16 last_raw_x = (Sint16)last_raw_x_unsigned;
+        Sint16 last_raw_y = (Sint16)last_raw_y_unsigned;
+        bool raw_changed = (is_initial_packet || raw_x != last_raw_x || raw_y != last_raw_y);
 
-            if (raw_changed) {
-                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, left_x);
-                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, left_y);
-            }
+        if (raw_changed) {
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, left_x);
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, left_y);
         }
+    }
 
-        // Right stick handling
-        // Right stick: payload bytes 8-11 (16-bit values)
-        // Bytes 8-9: X axis (Hi/Low combined into a signed 16-bit value)
-        // Bytes 10-11: Y axis (Hi/Low combined into a signed 16-bit value)
-        if (size >= 12) {
-            // Combine bytes 8-9 into a 16-bit value
-            Uint16 raw_x_unsigned = ((Uint16)data[8] << 8) | data[9];
-            // Combine bytes 10-11 into a 16-bit value
-            Uint16 raw_y_unsigned = ((Uint16)data[10] << 8) | data[11];
+    // Right stick handling
+    // Right stick: payload bytes 8-11 (16-bit values)
+    // Bytes 8-9: X axis (Hi/Low combined into a signed 16-bit value)
+    // Bytes 10-11: Y axis (Hi/Low combined into a signed 16-bit value)
+    if (size >= 12) {
+        // Combine bytes 8-9 into a 16-bit value
+        Uint16 raw_x_unsigned = ((Uint16)data[8] << 8) | data[9];
+        // Combine bytes 10-11 into a 16-bit value
+        Uint16 raw_y_unsigned = ((Uint16)data[10] << 8) | data[11];
 
-            // Interpret the unsigned 16-bit value as a signed 16-bit value
-            Sint16 raw_x = (Sint16)raw_x_unsigned;
-            Sint16 raw_y = (Sint16)raw_y_unsigned;
+        // Interpret the unsigned 16-bit value as a signed 16-bit value
+        Sint16 raw_x = (Sint16)raw_x_unsigned;
+        Sint16 raw_y = (Sint16)raw_y_unsigned;
 
-            Sint16 right_x, right_y;
-            // Use signed 16-bit values directly; invert Y-axis (SDL convention: up is negative)
-            // Clamp -(-32768) to 32767 to avoid Sint16 overflow wrapping back to -32768
-            right_x = raw_x;
-            right_y = (raw_y == SDL_MIN_SINT16) ? SDL_MAX_SINT16 : -raw_y;
+        Sint16 right_x, right_y;
+        // Use signed 16-bit values directly; invert Y-axis (SDL convention: up is negative)
+        // Clamp -(-32768) to 32767 to avoid Sint16 overflow wrapping back to -32768
+        right_x = raw_x;
+        right_y = (raw_y == SDL_MIN_SINT16) ? SDL_MAX_SINT16 : -raw_y;
 
-            Uint16 last_raw_x_unsigned = ((Uint16)last[8] << 8) | last[9];
-            Uint16 last_raw_y_unsigned = ((Uint16)last[10] << 8) | last[11];
-            Sint16 last_raw_x = (Sint16)last_raw_x_unsigned;
-            Sint16 last_raw_y = (Sint16)last_raw_y_unsigned;
-            bool raw_changed = (raw_x != last_raw_x || raw_y != last_raw_y);
+        Uint16 last_raw_x_unsigned = ((Uint16)last[8] << 8) | last[9];
+        Uint16 last_raw_y_unsigned = ((Uint16)last[10] << 8) | last[11];
+        Sint16 last_raw_x = (Sint16)last_raw_x_unsigned;
+        Sint16 last_raw_y = (Sint16)last_raw_y_unsigned;
+        bool raw_changed = (is_initial_packet || raw_x != last_raw_x || raw_y != last_raw_y);
 
-            if (raw_changed) {
-                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, right_x);
-                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, right_y);
-            }
+        if (raw_changed) {
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, right_x);
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, right_y);
         }
+    }
 
-        // Handle trigger axes
-        // Protocol: L2 (payload byte 12) - analog left trigger 0-255, 0 = released, 255 = fully pressed
-        //           R2 (payload byte 13) - analog right trigger 0-255, 0 = released, 255 = fully pressed
-        // SDL range: -32768 to 32767 (-32768 = released, 32767 = fully pressed)
-        // Linear mapping: 0-255 -> -32768..32767, formula: data * 257 - 32768 (same as PS4)
-        if (last[12] != data[12]) {
-            axis = ((int)data[12] * 257) - 32768;
-            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, axis);
-        }
+    // Handle trigger axes
+    // Protocol: L2 (payload byte 12) - analog left trigger 0-255, 0 = released, 255 = fully pressed
+    //           R2 (payload byte 13) - analog right trigger 0-255, 0 = released, 255 = fully pressed
+    // SDL range: -32768 to 32767 (-32768 = released, 32767 = fully pressed)
+    // Linear mapping: 0-255 -> -32768..32767, formula: data * 257 - 32768 (same as PS4)
+    if (is_initial_packet || last[12] != data[12]) {
+        axis = ((int)data[12] * 257) - 32768;
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, axis);
+    }
 
-        if (last[13] != data[13]) {
-            axis = ((int)data[13] * 257) - 32768;
-            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
-        }
+    if (is_initial_packet || last[13] != data[13]) {
+        axis = ((int)data[13] * 257) - 32768;
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
     }
 
     if (ctx->sensors_enabled && !is_initial_packet && size >= 26) {

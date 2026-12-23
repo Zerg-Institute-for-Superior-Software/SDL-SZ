@@ -361,13 +361,30 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
         return (*blit_pipelines)[source_texture_type].pipeline;
     }
 
+    SDL_LockMutex(device->blit_pipeline_lock);
+
     for (Uint32 i = 0; i < *blit_pipeline_count; i += 1) {
         if ((*blit_pipelines)[i].type == source_texture_type && (*blit_pipelines)[i].format == destination_format) {
-            return (*blit_pipelines)[i].pipeline;
+            pipeline = (*blit_pipelines)[i].pipeline;
+            SDL_UnlockMutex(device->blit_pipeline_lock);
+            return pipeline;
         }
     }
 
-    // No pipeline found, we'll need to make one!
+    // No pipeline found, we'll need to make one! Make room for it first, so that it can't get lost.
+    if (*blit_pipeline_count + 1 >= *blit_pipeline_capacity) {
+        BlitPipelineCacheEntry *new_blit_pipelines = (BlitPipelineCacheEntry *)SDL_realloc(
+            *blit_pipelines,
+            sizeof(BlitPipelineCacheEntry) * *blit_pipeline_capacity * 2);
+
+        if (new_blit_pipelines == NULL) {
+            SDL_UnlockMutex(device->blit_pipeline_lock);
+            return NULL;
+        }
+        *blit_pipelines = new_blit_pipelines;
+        *blit_pipeline_capacity *= 2;
+    }
+
     SDL_zero(blit_pipeline_create_info);
 
     SDL_zero(color_target_desc);
@@ -403,22 +420,18 @@ SDL_GPUGraphicsPipeline *SDL_GPU_FetchBlitPipeline(
         &blit_pipeline_create_info);
 
     if (pipeline == NULL) {
+        SDL_UnlockMutex(device->blit_pipeline_lock);
         SDL_SetError("Failed to create GPU pipeline for blit");
         return NULL;
     }
 
     // Cache the new pipeline
-    EXPAND_ARRAY_IF_NEEDED(
-        (*blit_pipelines),
-        BlitPipelineCacheEntry,
-        *blit_pipeline_count + 1,
-        *blit_pipeline_capacity,
-        *blit_pipeline_capacity * 2);
-
     (*blit_pipelines)[*blit_pipeline_count].pipeline = pipeline;
     (*blit_pipelines)[*blit_pipeline_count].type = source_texture_type;
     (*blit_pipelines)[*blit_pipeline_count].format = destination_format;
     *blit_pipeline_count += 1;
+
+    SDL_UnlockMutex(device->blit_pipeline_lock);
 
     return pipeline;
 }
@@ -447,8 +460,7 @@ void SDL_GPU_BlitCommon(
     SDL_GPUViewport viewport;
     SDL_GPUTextureSamplerBinding texture_sampler_binding;
     BlitFragmentUniforms blit_fragment_uniforms;
-    Uint32 src_width, src_height;
-    Uint32 layer_divisor;
+    Uint32 src_width, src_height, src_depth;
 
     blit_pipeline = SDL_GPU_FetchBlitPipeline(
         cmdbufHeader->device,
@@ -464,7 +476,9 @@ void SDL_GPU_BlitCommon(
         blit_pipeline_count,
         blit_pipeline_capacity);
 
-    SDL_assert(blit_pipeline != NULL);
+    if (blit_pipeline == NULL) {
+        return; // The error is set already
+    }
 
     color_target_info.load_op = info->load_op;
     color_target_info.clear_color = info->clear_color;
@@ -514,8 +528,13 @@ void SDL_GPU_BlitCommon(
     blit_fragment_uniforms.height = (float)info->source.h / src_height;
     blit_fragment_uniforms.mip_level = info->source.mip_level;
 
-    layer_divisor = (src_header->info.type == SDL_GPU_TEXTURETYPE_3D) ? src_header->info.layer_count_or_depth : 1;
-    blit_fragment_uniforms.layer_or_depth = (float)info->source.layer_or_depth_plane / layer_divisor;
+    if (src_header->info.type == SDL_GPU_TEXTURETYPE_3D) {
+        // The texture coordinate of the center of the slice
+        src_depth = SDL_max(1u, src_header->info.layer_count_or_depth >> info->source.mip_level);
+        blit_fragment_uniforms.layer_or_depth = (info->source.layer_or_depth_plane + 0.5f) / src_depth;
+    } else {
+        blit_fragment_uniforms.layer_or_depth = (float)info->source.layer_or_depth_plane;
+    }
 
     if (info->flip_mode & SDL_FLIP_HORIZONTAL) {
         blit_fragment_uniforms.left += blit_fragment_uniforms.width;
@@ -802,8 +821,14 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
         debug_mode = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
         preferLowPower = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, false);
 
+        SDL_Mutex *blit_pipeline_lock = SDL_CreateMutex();
+        if (blit_pipeline_lock == NULL) {
+            return NULL;
+        }
+
         result = selectedBackend->CreateDevice(debug_mode, preferLowPower, props);
         if (result != NULL) {
+            result->blit_pipeline_lock = blit_pipeline_lock;
             result->backend = selectedBackend->name;
             result->debug_mode = debug_mode;
             if (SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, true)) {
@@ -818,6 +843,8 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
             if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, true)) {
                 result->validate_feature_vertex_storage_write_disabled = true;
             }
+        } else {
+            SDL_DestroyMutex(blit_pipeline_lock);
         }
     }
     return result;
@@ -830,7 +857,10 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
 void SDL_DestroyGPUDevice(SDL_GPUDevice *device)
 {
     CHECK_DEVICE_MAGIC(device, );
+
+    SDL_Mutex *blit_pipeline_lock = device->blit_pipeline_lock;
     device->DestroyDevice(device);
+    SDL_DestroyMutex(blit_pipeline_lock);
 }
 
 XrResult SDL_DestroyGPUXRSwapchain(SDL_GPUDevice *device, XrSwapchain swapchain, SDL_GPUTexture **swapchainImages)
@@ -1277,6 +1307,13 @@ SDL_GPUShader *SDL_CreateGPUShader(
     SDL_GPUDevice *device,
     const SDL_GPUShaderCreateInfo *createinfo)
 {
+    CHECK_DEVICE_MAGIC(device, NULL);
+
+    CHECK_PARAM(createinfo == NULL) {
+        SDL_InvalidParamError("createinfo");
+        return NULL;
+    }
+
     return SDL_CreateGPUShader2(
         device,
         &(SDL_GPUShaderCreateInfo2){
@@ -2033,13 +2070,18 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
                 }
             }
 
-            if (render_pass_info->color_target_infos[i].layer_or_depth_plane >= textureHeader->info.layer_count_or_depth) {
-                SDL_assert_release(!"Color target layer index must be less than the texture's layer count!");
+            if (render_pass_info->color_target_infos[i].mip_level >= textureHeader->info.num_levels) {
+                SDL_assert_release(!"Color target mip level must be less than the texture's level count!");
                 return NULL;
             }
 
-            if (render_pass_info->color_target_infos[i].mip_level >= textureHeader->info.num_levels) {
-                SDL_assert_release(!"Color target mip level must be less than the texture's level count!");
+            if (textureHeader->info.type == SDL_GPU_TEXTURETYPE_3D) {
+                if (render_pass_info->color_target_infos[i].layer_or_depth_plane >= SDL_max(1u, textureHeader->info.layer_count_or_depth >> render_pass_info->color_target_infos[i].mip_level)) {
+                    SDL_assert_release(!"Color target depth plane must be less than the depth of the texture's mip level!");
+                    return NULL;
+                }
+            } else if (render_pass_info->color_target_infos[i].layer_or_depth_plane >= textureHeader->info.layer_count_or_depth) {
+                SDL_assert_release(!"Color target layer index must be less than the texture's layer count!");
                 return NULL;
             }
         }
@@ -2089,8 +2131,9 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
             commandBufferHeader->render_pass.color_targets[i] = render_pass_info->color_target_infos[i].texture;
 
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)render_pass_info->color_target_infos[i].texture;
-            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
-            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
+            Uint32 mip_level = render_pass_info->color_target_infos[i].mip_level;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, SDL_max(1u, textureHeader->info.width >> mip_level));
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, SDL_max(1u, textureHeader->info.height >> mip_level));
         }
         commandBufferHeader->render_pass.num_color_targets = render_pass_info->num_color_targets;
 
@@ -2098,8 +2141,9 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
             commandBufferHeader->render_pass.depth_stencil_target = render_pass_info->depth_stencil_target_info->texture;
 
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)render_pass_info->depth_stencil_target_info->texture;
-            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
-            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
+            Uint32 mip_level = render_pass_info->depth_stencil_target_info->mip_level;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, SDL_max(1u, textureHeader->info.width >> mip_level));
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, SDL_max(1u, textureHeader->info.height >> mip_level));
         } else {
             commandBufferHeader->render_pass.depth_stencil_target = NULL;
         }
@@ -2179,9 +2223,14 @@ void SDL_SetGPUScissor(
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
 
+        if (scissor->x < 0 || scissor->y < 0 || scissor->w < 0 || scissor->h < 0) {
+            SDL_assert_release(!"Scissor rectangle position and size cannot be negative");
+            return;
+        }
+
         RenderPass *pass = (RenderPass *)render_pass;
-        if (((Uint32) (scissor->x + scissor->w) > pass->max_viewport_width) ||
-            ((Uint32) (scissor->y + scissor->h) > pass->max_viewport_height)) {
+        if (((Uint32)scissor->x + (Uint32)scissor->w > pass->max_viewport_width) ||
+            ((Uint32)scissor->y + (Uint32)scissor->h > pass->max_viewport_height)) {
             SDL_assert_release(!"Scissor rectangle size exceeds current render target dimensions");
             return;
         }
@@ -2804,7 +2853,9 @@ SDL_GPUComputePass *SDL_BeginGPUComputePass2(
                 return NULL;
             }
 
-            if (compute_pass_info->readwrite_storage_texture_bindings[i].layer >= header->info.layer_count_or_depth) {
+            // 3D textures are bound with all of their depth planes, as a single layer
+            Uint32 layer_count = (header->info.type == SDL_GPU_TEXTURETYPE_3D) ? 1 : header->info.layer_count_or_depth;
+            if (compute_pass_info->readwrite_storage_texture_bindings[i].layer >= layer_count) {
                 SDL_assert_release(!"Storage texture layer index must be less than the texture's layer count!");
                 return NULL;
             }

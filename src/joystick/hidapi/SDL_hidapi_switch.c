@@ -302,6 +302,7 @@ typedef struct
     bool m_bSwitch2;
     bool m_bUseButtonLabels;
     bool m_bPlayerLights;
+    SDL_AtomicInt m_PlayerLightsHint;
     int m_nPlayerIndex;
     bool m_bSyncWrite;
     int m_nMaxWriteAttempts;
@@ -311,6 +312,8 @@ typedef struct
     Uint8 m_rgucMACAddress[6];
     Uint8 m_nCommandNumber;
     HIDAPI_Switch_EnhancedReportHint m_eEnhancedReportHint;
+    SDL_AtomicInt m_PendingEnhancedReportHint; // -1 if there is no new value
+    SDL_AtomicInt m_PendingHomeLEDHint;        // -1 if there is no new value
     bool m_bEnhancedMode;
     bool m_bEnhancedModeAvailable;
     SwitchCommonOutputPacket_t m_RumblePacket;
@@ -426,7 +429,7 @@ static SwitchSubcommandInputPacket_t *ReadSubcommandReply(SDL_DriverSwitch_Conte
                     continue;
                 }
                 if (reply->ucSubcommandID == k_eSwitchSubcommandIDs_SPIFlashRead) {
-                    SDL_assert(ucLen == sizeof(SwitchSPIOpData_t));
+                    SDL_assert(ucLen >= sizeof(SwitchSPIOpData_t));
                     const SwitchSPIOpData_t *request = (const SwitchSPIOpData_t *)pBuf;
                     if (reply->spiReadData.opData.unAddress != request->unAddress ||
                         reply->spiReadData.opData.ucLength < request->ucLength) {
@@ -760,6 +763,9 @@ static bool SetInputMode(SDL_DriverSwitch_Context *ctx, Uint8 input_mode)
     } else {
         ctx->m_nCurrentInputMode = input_mode;
 
+        // The simple mode only reports changes, so the last input may be older than the timeout of the other modes
+        ctx->m_ulLastInput = SDL_GetTicks();
+
         return WriteSubcommand(ctx, k_eSwitchSubcommandIDs_SetInputReportMode, &input_mode, sizeof(input_mode), NULL);
     }
 }
@@ -785,6 +791,15 @@ static bool SetHomeLED(SDL_DriverSwitch_Context *ctx, Uint8 brightness)
     return WriteSubcommandAsync(ctx, k_eSwitchSubcommandIDs_SetHomeLight, rgucBuffer, sizeof(rgucBuffer));
 }
 
+static void ApplyHomeLEDHint(SDL_DriverSwitch_Context *ctx)
+{
+    int value = SDL_SetAtomicInt(&ctx->m_PendingHomeLEDHint, -1);
+
+    if (value >= 0) {
+        SetHomeLED(ctx, (Uint8)value);
+    }
+}
+
 static void SDLCALL SDL_HomeLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
@@ -802,7 +817,15 @@ static void SDLCALL SDL_HomeLEDHintChanged(void *userdata, const char *name, con
         } else {
             value = 0;
         }
-        SetHomeLED(ctx, (Uint8)value);
+
+        SDL_SetAtomicInt(&ctx->m_PendingHomeLEDHint, (Uint8)value);
+
+        // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+        // The next update applies the new value then.
+        if (SDL_TryLockJoysticks()) {
+            ApplyHomeLEDHint(ctx);
+            SDL_UnlockJoysticks();
+        }
     }
 }
 
@@ -819,16 +842,29 @@ static void UpdateSlotLED(SDL_DriverSwitch_Context *ctx)
     }
 }
 
-static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+static void ApplyPlayerLEDHint(SDL_DriverSwitch_Context *ctx)
 {
-    SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
-    bool bPlayerLights = SDL_GetStringBoolean(hint, true);
+    bool bPlayerLights = (SDL_GetAtomicInt(&ctx->m_PlayerLightsHint) != 0);
 
     if (bPlayerLights != ctx->m_bPlayerLights) {
         ctx->m_bPlayerLights = bPlayerLights;
 
         UpdateSlotLED(ctx);
         HIDAPI_UpdateDeviceProperties(ctx->device);
+    }
+}
+
+static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->m_PlayerLightsHint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -971,16 +1007,35 @@ static void UpdateEnhancedModeOnApplicationUsage(SDL_DriverSwitch_Context *ctx)
     }
 }
 
+static void ApplyEnhancedReportHint(SDL_DriverSwitch_Context *ctx)
+{
+    int value = SDL_SetAtomicInt(&ctx->m_PendingEnhancedReportHint, -1);
+
+    if (value >= 0) {
+        SetEnhancedReportHint(ctx, (HIDAPI_Switch_EnhancedReportHint)value);
+    }
+}
+
 static void SDLCALL SDL_EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)userdata;
+    HIDAPI_Switch_EnhancedReportHint eEnhancedReportHint;
 
     if (hint && SDL_strcasecmp(hint, "auto") == 0) {
-        SetEnhancedReportHint(ctx, SWITCH_ENHANCED_REPORT_HINT_AUTO);
+        eEnhancedReportHint = SWITCH_ENHANCED_REPORT_HINT_AUTO;
     } else if (SDL_GetStringBoolean(hint, true)) {
-        SetEnhancedReportHint(ctx, SWITCH_ENHANCED_REPORT_HINT_ON);
+        eEnhancedReportHint = SWITCH_ENHANCED_REPORT_HINT_ON;
     } else {
-        SetEnhancedReportHint(ctx, SWITCH_ENHANCED_REPORT_HINT_OFF);
+        eEnhancedReportHint = SWITCH_ENHANCED_REPORT_HINT_OFF;
+    }
+
+    SDL_SetAtomicInt(&ctx->m_PendingEnhancedReportHint, eEnhancedReportHint);
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyEnhancedReportHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -1646,6 +1701,9 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
 
     ctx->joystick = joystick;
 
+    SDL_SetAtomicInt(&ctx->m_PendingEnhancedReportHint, -1);
+    SDL_SetAtomicInt(&ctx->m_PendingHomeLEDHint, -1);
+
     ctx->m_bSyncWrite = true;
 
     if (!ctx->m_bInputOnly) {
@@ -1662,8 +1720,8 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
 
         if (!device->is_bluetooth) {
             if (!BTrySetupUSB(ctx)) {
-                SDL_SetError("Couldn't setup USB mode");
-                return false;
+                ctx->joystick = NULL;
+                return SDL_SetError("Couldn't setup USB mode");
             }
         }
 
@@ -1693,8 +1751,12 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
         if (!device->is_bluetooth) {
             // ForceUSB doesn't generate an ACK, so don't wait for a reply
             if (!WriteProprietary(ctx, k_eSwitchProprietaryCommandIDs_ForceUSB, NULL, 0, false)) {
-                SDL_SetError("Couldn't start USB reports");
-                return false;
+                SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,
+                                       SDL_EnhancedReportsChanged, ctx);
+                ctx->joystick = NULL;
+                ctx->m_bEnhancedMode = false;
+                ctx->m_bEnhancedModeAvailable = false;
+                return SDL_SetError("Couldn't start USB reports");
             }
         }
 
@@ -1738,6 +1800,11 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
     ctx->m_bSyncWrite = false;
     ctx->m_ulLastIMUReset = ctx->m_ulLastInput = SDL_GetTicks();
     ctx->m_ulIMUUpdateIntervalNS = SDL_MS_TO_NS(5); // Start off at 5 ms update rate
+    SDL_zero(ctx->m_lastInputOnlyState);
+    SDL_zero(ctx->m_lastSimpleState);
+    SDL_zero(ctx->m_lastFullState);
+    ctx->m_lastInputOnlyState.ucStickHat = 0xFF; // 0 is up, so use a value that no controller sends
+    ctx->m_lastSimpleState.ucStickHat = 0xFF;
 
     // Set up for vertical mode
     ctx->m_bVerticalMode = SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS, false);
@@ -1916,10 +1983,13 @@ static bool HIDAPI_DriverSwitch_SendJoystickEffect(SDL_HIDAPI_Device *device, SD
         ctx->m_bRumblePending = false;
         ctx->m_bRumbleZeroPending = false;
         return true;
-    } else if (size >= 2 && size <= 256) {
+    } else if (size >= 2 && size <= 1 + (int)sizeof(((SwitchSubcommandOutputPacket_t *)NULL)->rgucSubcommandData)) {
         const Uint8 *payload = (const Uint8 *)data;
         ESwitchSubcommandIDs cmd = (ESwitchSubcommandIDs)payload[0];
 
+        if (cmd == k_eSwitchSubcommandIDs_SPIFlashRead && size < 1 + (int)sizeof(SwitchSPIOpData_t)) {
+            return SDL_SetError("SPI flash read without address and length");
+        }
         if (cmd == k_eSwitchSubcommandIDs_SetInputReportMode && !device->is_bluetooth) {
             // Going into simple mode over USB disables input reports, so don't do that
             return true;
@@ -2027,25 +2097,17 @@ static void HandleInputOnlyControllerState(SDL_Joystick *joystick, SDL_DriverSwi
     axis = (packet->rgucButtons[0] & 0x80) ? 32767 : -32768;
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
 
-    if (packet->rgucJoystickLeft[0] != ctx->m_lastInputOnlyState.rgucJoystickLeft[0]) {
-        axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickLeft[0], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
-    }
+    axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickLeft[0], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
+    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
 
-    if (packet->rgucJoystickLeft[1] != ctx->m_lastInputOnlyState.rgucJoystickLeft[1]) {
-        axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickLeft[1], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, axis);
-    }
+    axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickLeft[1], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
+    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, axis);
 
-    if (packet->rgucJoystickRight[0] != ctx->m_lastInputOnlyState.rgucJoystickRight[0]) {
-        axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickRight[0], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
-    }
+    axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickRight[0], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
+    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
 
-    if (packet->rgucJoystickRight[1] != ctx->m_lastInputOnlyState.rgucJoystickRight[1]) {
-        axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickRight[1], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, axis);
-    }
+    axis = (Sint16)HIDAPI_RemapVal(packet->rgucJoystickRight[1], SDL_MIN_UINT8, SDL_MAX_UINT8, SDL_MIN_SINT16, SDL_MAX_SINT16);
+    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, axis);
 
     ctx->m_lastInputOnlyState = *packet;
 }
@@ -2857,6 +2919,10 @@ static bool HIDAPI_DriverSwitch_UpdateDevice(SDL_HIDAPI_Device *device)
     }
 
     if (joystick) {
+        ApplyEnhancedReportHint(ctx);
+        ApplyHomeLEDHint(ctx);
+        ApplyPlayerLEDHint(ctx);
+
         if (packet_count == 0) {
             if (!ctx->m_bInputOnly && !device->is_bluetooth &&
                 ctx->device->product_id != USB_PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) {

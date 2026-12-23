@@ -87,6 +87,7 @@ typedef struct IOStreamWindowsData
     bool writable;
     bool append;
     bool autoclose;
+    bool is_disk;
 } IOStreamWindowsData;
 
 
@@ -97,6 +98,7 @@ typedef struct IOStreamWindowsData
 
 #define READAHEAD_BUFFER_SIZE   1024
 #define WRITEBEHIND_BUFFER_SIZE 1024
+#define MAX_TRANSFER_SIZE       0x40000000  // for one ReadFile() or WriteFile(), which take a 32-bit size.
 
 static HANDLE SDLCALL windows_file_open(const char *filename, const char *mode)
 {
@@ -187,17 +189,28 @@ static bool windows_flush_write_buffer(IOStreamWindowsData *iodata,
         }
     }
 
-    DWORD bytes;
-    if (!WriteFile(iodata->h, iodata->write_data,
-                   (DWORD)iodata->write_pos, &bytes, NULL)) {
-        if (status) {
-            *status = SDL_IO_STATUS_ERROR;
+    while (iodata->write_pos > 0) {
+        DWORD bytes = 0;
+        if (!WriteFile(iodata->h, iodata->write_data,
+                       (DWORD)iodata->write_pos, &bytes, NULL)) {
+            if (status) {
+                *status = SDL_IO_STATUS_ERROR;
+            }
+            WIN_SetError("Error writing to datastream");
+            return false;
+        } else if (bytes == 0) {
+            if (status) {
+                *status = SDL_IO_STATUS_ERROR;
+            }
+            SDL_SetError("Error writing to datastream");
+            return false;
         }
-        WIN_SetError("Error writing to datastream");
-        return false;
-    }
 
-    iodata->write_pos = 0;
+        // Keep what wasn't written
+        iodata->write_pos -= bytes;
+        SDL_memmove(iodata->write_data, (char *)iodata->write_data + bytes,
+                    iodata->write_pos);
+    }
     return true;
 }
 
@@ -206,8 +219,13 @@ static Sint64 SDLCALL windows_file_size(void *userdata)
     IOStreamWindowsData *iodata = (IOStreamWindowsData *) userdata;
     LARGE_INTEGER size;
 
+    if (!windows_flush_write_buffer(iodata, NULL)) {
+        return -1;
+    }
+
     if (!GetFileSizeEx(iodata->h, &size)) {
-        return WIN_SetError("windows_file_size");
+        WIN_SetError("windows_file_size");
+        return -1;
     }
 
     return size.QuadPart;
@@ -227,7 +245,6 @@ static Sint64 SDLCALL windows_file_seek(void *userdata, Sint64 offset, SDL_IOWhe
     if ((whence == SDL_IO_SEEK_CUR) && (iodata->left)) {
         offset -= iodata->left;
     }
-    iodata->left = 0;
 
     switch (whence) {
     case SDL_IO_SEEK_SET:
@@ -246,8 +263,10 @@ static Sint64 SDLCALL windows_file_seek(void *userdata, Sint64 offset, SDL_IOWhe
 
     windowsoffset.QuadPart = offset;
     if (!SetFilePointerEx(iodata->h, windowsoffset, &windowsoffset, windowswhence)) {
-        return WIN_SetError("Error seeking in datastream");
+        WIN_SetError("Error seeking in datastream");
+        return -1;
     }
+    iodata->left = 0;
     return windowsoffset.QuadPart;
 }
 
@@ -294,9 +313,9 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
                 WIN_SetError("Error reading from datastream");
                 break;
             }
-            return 0;  // !!! FIXME: this should return the bytes read from any readahead we finished out before this (the `iodata->left > 0` code above). In that case, fail on the next read.
-        } else if (bytes == 0) {
-            *status = SDL_IO_STATUS_EOF;
+            return total_read;  // there may be data from the read-ahead buffer. The next read will fail then.
+        } else if (bytes == 0 || (bytes < total_need && iodata->is_disk)) {
+            *status = SDL_IO_STATUS_EOF;  // a file has no more data now, but a pipe may get some later.
         }
         read_ahead = SDL_min(total_need, bytes);
         SDL_memcpy(ptr, iodata->data, read_ahead);
@@ -304,25 +323,34 @@ static size_t SDLCALL windows_file_read(void *userdata, void *ptr, size_t size, 
         iodata->left = bytes - read_ahead;
         total_read += read_ahead;
     } else {
-        if (!ReadFile(iodata->h, ptr, (DWORD)total_need, &bytes, NULL)) {
-            DWORD error = GetLastError();
-            switch (error) {
-            case ERROR_BROKEN_PIPE:
-                *status = SDL_IO_STATUS_EOF;
-                break;
-            case ERROR_NO_DATA:
-                *status = SDL_IO_STATUS_NOT_READY;
-                break;
-            default:
-                *status = SDL_IO_STATUS_ERROR;
-                WIN_SetError("Error reading from datastream");
+        while (total_need > 0) {
+            const DWORD amount = (DWORD)SDL_min(total_need, MAX_TRANSFER_SIZE);
+            if (!ReadFile(iodata->h, ptr, amount, &bytes, NULL)) {
+                DWORD error = GetLastError();
+                switch (error) {
+                case ERROR_BROKEN_PIPE:
+                    *status = SDL_IO_STATUS_EOF;
+                    break;
+                case ERROR_NO_DATA:
+                    *status = SDL_IO_STATUS_NOT_READY;
+                    break;
+                default:
+                    *status = SDL_IO_STATUS_ERROR;
+                    WIN_SetError("Error reading from datastream");
+                    break;
+                }
+                return total_read;  // there may be data from before this error. The next read will fail then.
+            }
+            total_read += bytes;
+            if (bytes < amount) {
+                if (bytes == 0 || iodata->is_disk) {
+                    *status = SDL_IO_STATUS_EOF;  // a file has no more data now, but a pipe may get some later.
+                }
                 break;
             }
-            return 0;  // !!! FIXME: this should return the bytes read from any readahead we finished out before this (the `iodata->left > 0` code above). In that case, fail on the next read.
-        } else if (bytes == 0) {
-            *status = SDL_IO_STATUS_EOF;
+            ptr = (char *)ptr + bytes;
+            total_need -= bytes;
         }
-        total_read += bytes;
     }
     return total_read;
 }
@@ -339,10 +367,11 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
         return 0;
     }
 
-    // Invalidate read-ahead buffer if it has data
-    if (iodata->left) {
-        if (!SetFilePointer(iodata->h, -(LONG)iodata->left,
-                            NULL, FILE_CURRENT)) {
+    // Invalidate read-ahead buffer if it has data. Pipes and devices have no position that reads and writes share.
+    if (iodata->left && iodata->is_disk) {
+        LARGE_INTEGER windowsoffset;
+        windowsoffset.QuadPart = -(LONGLONG)iodata->left;
+        if (!SetFilePointerEx(iodata->h, windowsoffset, NULL, FILE_CURRENT)) {
             *status = SDL_IO_STATUS_ERROR;
             WIN_SetError("Error seeking in datastream");
             return 0;
@@ -350,8 +379,9 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
         iodata->left = 0;
     }
 
-    // For large writes, flush buffer and write directly
-    if (size >= WRITEBEHIND_BUFFER_SIZE) {
+    // For large writes, flush buffer and write directly.
+    // Pipes and devices may not take all the data, and the app has to know about that right away.
+    if (size >= WRITEBEHIND_BUFFER_SIZE || !iodata->is_disk) {
         if (!windows_flush_write_buffer(iodata, status)) {
             return 0;
         }
@@ -368,15 +398,23 @@ static size_t SDLCALL windows_file_write(void *userdata, const void *ptr, size_t
             }
         }
 
-        DWORD bytes;
-        if (!WriteFile(iodata->h, ptr, (DWORD)size, &bytes, NULL)) {
-            *status = SDL_IO_STATUS_ERROR;
-            WIN_SetError("Error writing to datastream");
-            return 0;
-        } else if (bytes == 0 && size > 0) {
-            *status = SDL_IO_STATUS_NOT_READY;
+        while (remaining > 0) {
+            const DWORD amount = (DWORD)SDL_min(remaining, MAX_TRANSFER_SIZE);
+            DWORD bytes;
+            if (!WriteFile(iodata->h, src, amount, &bytes, NULL)) {
+                *status = SDL_IO_STATUS_ERROR;
+                WIN_SetError("Error writing to datastream");
+                return total_written;
+            }
+            total_written += bytes;
+            if (bytes < amount) {
+                *status = SDL_IO_STATUS_NOT_READY;
+                break;
+            }
+            src += bytes;
+            remaining -= bytes;
         }
-        return bytes;
+        return total_written;
     }
 
     // Buffer small writes
@@ -409,9 +447,12 @@ static bool SDLCALL windows_file_flush(void *userdata, SDL_IOStatus *status)
         return false;
     }
 
-    // Sync to disk
-    if (!FlushFileBuffers(iodata->h)) {
-        return WIN_SetError("Error flushing datastream");
+    // Sync to disk. This fails for read-only files, and for devices like NUL or a console, but they have nothing to sync.
+    if (iodata->writable && !FlushFileBuffers(iodata->h)) {
+        const DWORD error = GetLastError();
+        if (iodata->is_disk || (error != ERROR_INVALID_FUNCTION && error != ERROR_INVALID_HANDLE)) {
+            return WIN_SetError("Error flushing datastream");
+        }
     }
     return true;
 }
@@ -455,7 +496,8 @@ SDL_IOStream *SDL_IOFromHandle(HANDLE handle, const char *mode, bool autoclose)
 
     SDL_IOStreamInterface iface;
     SDL_INIT_INTERFACE(&iface);
-    if (GetFileType(handle) == FILE_TYPE_DISK) {
+    iodata->is_disk = (GetFileType(handle) == FILE_TYPE_DISK);
+    if (iodata->is_disk) {
         iface.size = windows_file_size;
         iface.seek = windows_file_seek;
     }
@@ -803,7 +845,7 @@ static size_t SDLCALL stdio_write(void *userdata, const void *ptr, size_t size, 
 {
     IOStreamStdioData *iodata = (IOStreamStdioData *) userdata;
     const size_t bytes = fwrite(ptr, 1, size, iodata->fp);
-    if (bytes == 0 && ferror(iodata->fp)) {
+    if (bytes < size && ferror(iodata->fp)) {
         if (errno == EAGAIN) {
             *status = SDL_IO_STATUS_NOT_READY;
             clearerr(iodata->fp);
@@ -833,7 +875,8 @@ static bool SDLCALL stdio_flush(void *userdata, SDL_IOStatus *status)
         result = SDL_fdatasync(fd);
     } while (result < 0 && errno == EINTR);
 
-    if (result < 0) {
+    // We get EINVAL when flushing a pipe or a device, just make that a no-op
+    if (result < 0 && errno != EINVAL) {
         return SDL_SetError("Error flushing datastream: %s", strerror(errno));
     }
     return true;
@@ -913,30 +956,30 @@ static Sint64 SDLCALL mem_size(void *userdata)
 static Sint64 SDLCALL mem_seek(void *userdata, Sint64 offset, SDL_IOWhence whence)
 {
     IOStreamMemData *iodata = (IOStreamMemData *) userdata;
-    Uint8 *newpos;
+    const size_t size = (iodata->stop - iodata->base);
+    size_t pos;
 
     switch (whence) {
     case SDL_IO_SEEK_SET:
-        newpos = iodata->base + offset;
+        pos = 0;
         break;
     case SDL_IO_SEEK_CUR:
-        newpos = iodata->here + offset;
+        pos = (iodata->here - iodata->base);
         break;
     case SDL_IO_SEEK_END:
-        newpos = iodata->stop + offset;
+        pos = size;
         break;
     default:
         SDL_SetError("Unknown value for 'whence'");
         return -1;
     }
-    if (newpos < iodata->base) {
-        newpos = iodata->base;
-    }
-    if (newpos > iodata->stop) {
-        newpos = iodata->stop;
-    }
-    iodata->here = newpos;
-    return (Sint64)(iodata->here - iodata->base);
+
+    // Clamp the offset and not the result, which can be out of range for a pointer or even for Sint64
+    offset = SDL_clamp(offset, -(Sint64)pos, (Sint64)(size - pos));
+    pos = (size_t)((Sint64)pos + offset);
+
+    iodata->here = iodata->base + pos;
+    return (Sint64)pos;
 }
 
 static size_t mem_io(void *userdata, void *dst, const void *src, size_t size)
@@ -946,8 +989,10 @@ static size_t mem_io(void *userdata, void *dst, const void *src, size_t size)
     if (size > mem_available) {
         size = mem_available;
     }
-    SDL_memcpy(dst, src, size);
-    iodata->here += size;
+    if (size > 0) {  // an empty stream may have no memory at all
+        SDL_memcpy(dst, src, size);
+        iodata->here += size;
+    }
     return size;
 }
 
@@ -1073,7 +1118,7 @@ SDL_IOStream *SDL_IOFromFile(const char *file, const char *mode)
             if (fp) {
                 if (IsStdioFileADirectory(fp)) {
                     fclose(fp);
-                    SDL_SetError("%s is a directory", path);
+                    SDL_SetError("%s is a directory", file);
                     return NULL;
                 }
                 return SDL_IOFromFP(fp, true);
@@ -1439,8 +1484,9 @@ void *SDL_LoadFile_IO(SDL_IOStream *src, size_t *datasize, bool closeio)
         goto done;
     }
 
+    // Files whose content is generated on demand, like those in /proc on Linux, report a size of 0
     size = SDL_GetIOSize(src);
-    if (size < 0) {
+    if (size <= 0) {
         size = FILE_CHUNK_SIZE;
         loading_chunks = true;
     }
@@ -1516,18 +1562,23 @@ bool SDL_SaveFile_IO(SDL_IOStream *src, const void *data, size_t datasize, bool 
     bool success = true;
 
     CHECK_PARAM(!src) {
-        SDL_InvalidParamError("src");
+        success = SDL_InvalidParamError("src");
         goto done;
     }
 
     CHECK_PARAM(!data && datasize > 0) {
-        SDL_InvalidParamError("data");
+        success = SDL_InvalidParamError("data");
         goto done;
     }
 
     if (datasize > 0) {
         while (size_total < datasize) {
-            size_written = SDL_WriteIO(src, ((const char *) data) + size_written, datasize - size_written);
+            size_written = SDL_WriteIO(src, ((const char *) data) + size_total, datasize - size_total);
+
+            if (size_written < (datasize - size_total) && SDL_GetIOStatus(src) == SDL_IO_STATUS_ERROR) {
+                success = false;
+                goto done;
+            }
 
             if (size_written <= 0) {
                 if (SDL_GetIOStatus(src) == SDL_IO_STATUS_NOT_READY) {
@@ -1545,8 +1596,9 @@ bool SDL_SaveFile_IO(SDL_IOStream *src, const void *data, size_t datasize, bool 
     }
 
 done:
-    if (closeio && src) {
-        SDL_CloseIO(src);
+    // buffered data may not be written until the stream is closed
+    if (closeio && src && !SDL_CloseIO(src)) {
+        success = false;
     }
 
     return success;

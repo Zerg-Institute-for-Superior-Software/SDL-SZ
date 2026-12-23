@@ -243,6 +243,62 @@ bool SDL_SYS_RenamePath(const char *oldpath, const char *newpath)
     return true;
 }
 
+// Get the stat() data of a path. Relative paths are looked up where SDL_IOFromFile() creates files.
+static bool StatPath(const char *path, struct stat *statbuf)
+{
+    int rc;
+
+    SDL_zerop(statbuf);
+
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_OPENHARMONY)
+    if (*path != '/') {
+        char *apath = NULL;
+        #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_OPENHARMONY)
+        SDL_asprintf(&apath, "%s/%s", SDL_GetPlatformInternalStoragePath(), path);
+        #elif defined(SDL_PLATFORM_IOS)
+        char *base = SDL_GetPrefPath("", "");
+        if (!base) {
+            return false;
+        }
+
+        SDL_asprintf(&apath, "%s%s", base, path);
+        SDL_free(base);
+        #endif
+        if (!apath) {
+            return false;
+        }
+        rc = stat(apath, statbuf);
+        SDL_free(apath);
+        return (rc == 0);
+    }
+#endif
+
+    rc = stat(path, statbuf);
+    return (rc == 0);
+}
+
+// This also finds out about different names of one file, like links.
+static bool IsSameFile(const char *path1, const char *path2)
+{
+    struct stat stat1, stat2;
+
+    if (!StatPath(path1, &stat1) || !StatPath(path2, &stat2)) {
+        return false;
+    }
+    return (stat1.st_ino != 0) && (stat1.st_ino == stat2.st_ino) && (stat1.st_dev == stat2.st_dev);  // zero if the platform doesn't have inode numbers.
+}
+
+bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *inode)
+{
+    struct stat statbuf;
+    if (!StatPath(path, &statbuf) || (statbuf.st_ino == 0)) {
+        return false;
+    }
+    *device = (Uint64) statbuf.st_dev;
+    *inode = (Uint64) statbuf.st_ino;
+    return true;
+}
+
 bool SDL_SYS_CopyFile(const char *oldpath, const char *newpath)
 {
     char *buffer = NULL;
@@ -254,6 +310,11 @@ bool SDL_SYS_CopyFile(const char *oldpath, const char *newpath)
 
     input = SDL_IOFromFile(oldpath, "rb");
     if (!input) {
+        goto done;
+    }
+
+    if (IsSameFile(oldpath, newpath)) {  // opening it for writing would erase the data that we want to read.
+        SDL_SetError("Can't copy a file to itself");
         goto done;
     }
 

@@ -363,6 +363,44 @@ static int SDLCALL storage_testRecurse(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Writing to a full disk has to fail, even if the data still fits into the buffer of the stream
+ */
+static int SDLCALL storage_testWriteFullDisk(void *arg)
+{
+    static char data[65536];
+    static const Uint64 lengths[] = { 1, 8, 4096, sizeof(data) };
+    SDL_PathInfo info;
+    SDL_Storage *devices;
+    int i;
+    bool result;
+
+    if (!SDL_GetPathInfo("/dev/full", &info) || info.type != SDL_PATHTYPE_OTHER) {
+        SDLTest_Log("There is no /dev/full on this system");
+        return TEST_SKIPPED;
+    }
+
+    devices = SDL_OpenFileStorage("/dev");
+    SDLTest_AssertCheck(devices != NULL, "Verify SDL_OpenFileStorage(\"/dev\") succeeded: %s", devices ? "" : SDL_GetError());
+    if (!devices) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(lengths); ++i) {
+        SDL_ClearError();
+        result = SDL_WriteStorageFile(devices, "full", data, lengths[i]);
+        SDLTest_AssertCheck(!result, "Verify writing %d bytes to a full disk failed", (int)lengths[i]);
+        SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify the error is set, got \"%s\"", SDL_GetError());
+
+        result = SDL_WriteStorageFile(devices, "null", data, lengths[i]);
+        SDLTest_AssertCheck(result, "Verify writing %d bytes to /dev/null succeeded: %s", (int)lengths[i], result ? "" : SDL_GetError());
+    }
+
+    SDL_CloseStorage(devices);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 static const SDLTest_TestCaseReference storageTest1 = {
@@ -381,8 +419,12 @@ static const SDLTest_TestCaseReference storageTest4 = {
     storage_testRecurse, "storage_testRecurse", "Test recursive storage enumeration and globbing", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference storageTest5 = {
+    storage_testWriteFullDisk, "storage_testWriteFullDisk", "Test writing a storage file to a full disk", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *storageTests[] = {
-    &storageTest1, &storageTest2, &storageTest3, &storageTest4, NULL
+    &storageTest1, &storageTest2, &storageTest3, &storageTest4, &storageTest5, NULL
 };
 
 SDLTest_TestSuiteReference storageTestSuite = {

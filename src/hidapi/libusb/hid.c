@@ -202,6 +202,9 @@ static int return_data(hid_device *dev, unsigned char *data, size_t length);
 static hid_device *new_hid_device(void)
 {
 	hid_device *dev = (hid_device*) calloc(1, sizeof(hid_device));
+	if (!dev)
+		return NULL;
+
 	dev->blocking = 1;
 
 	hidapi_thread_state_init(&dev->thread_state);
@@ -681,7 +684,7 @@ static void *event_thread(void *param)
 	return NULL;
 }
 
-static void start_event_thread(void)
+static int start_event_thread(void)
 {
 	if (libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG)) {
 		int res = libusb_hotplug_register_callback(usb_context, LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED | LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT, 0, LIBUSB_HOTPLUG_MATCH_ANY, LIBUSB_HOTPLUG_MATCH_ANY, LIBUSB_HOTPLUG_MATCH_ANY, hotplug_callback, NULL, &hotplug_callback_handle);
@@ -690,7 +693,7 @@ static void start_event_thread(void)
 		}
 	}
 
-	hidapi_thread_create(&event_thread_state, event_thread, NULL);
+	return hidapi_thread_create(&event_thread_state, event_thread, NULL);
 }
 
 static void stop_event_thread(void)
@@ -723,7 +726,12 @@ int HID_API_EXPORT hid_init(void)
 			(void) setlocale(LC_CTYPE, "");
 
 #ifdef HIDAPI_USING_SDL_RUNTIME
-		start_event_thread();
+		if (start_event_thread() < 0) {
+			stop_event_thread();
+			libusb_exit(usb_context);
+			usb_context = NULL;
+			return -1;
+		}
 #endif
 	}
 
@@ -749,6 +757,8 @@ int HID_API_EXPORT hid_exit(void)
 static int hid_get_report_descriptor_libusb(libusb_device_handle *handle, int interface_num, uint16_t expected_report_descriptor_size, unsigned char *buf, size_t buf_size)
 {
 	unsigned char *tmp = (unsigned char *)malloc(HID_API_MAX_REPORT_DESCRIPTOR_SIZE);
+	if (!tmp)
+		return -1;
 
 	if (expected_report_descriptor_size > HID_API_MAX_REPORT_DESCRIPTOR_SIZE)
 		expected_report_descriptor_size = HID_API_MAX_REPORT_DESCRIPTOR_SIZE;
@@ -777,8 +787,10 @@ static void fill_device_info_usage(struct hid_device_info *cur_dev, libusb_devic
 {
 	unsigned char *hid_report_descriptor = malloc(HID_API_MAX_REPORT_DESCRIPTOR_SIZE);
 	unsigned short page = 0, usage = 0;
+	int res = -1;
 
-	int res = hid_get_report_descriptor_libusb(handle, interface_num, expected_report_descriptor_size, hid_report_descriptor, HID_API_MAX_REPORT_DESCRIPTOR_SIZE);
+	if (hid_report_descriptor)
+		res = hid_get_report_descriptor_libusb(handle, interface_num, expected_report_descriptor_size, hid_report_descriptor, HID_API_MAX_REPORT_DESCRIPTOR_SIZE);
 	if (res >= 0) {
 		/* Parse the usage and usage page
 		   out of the report descriptor. */
@@ -1267,6 +1279,17 @@ hid_device * hid_open(unsigned short vendor_id, unsigned short product_id, const
 	return handle;
 }
 
+/* Wakes any threads which are waiting on data in hid_read_timeout(). hid_close() may free
+   the device as soon as the mutex is unlocked, so it can't be used after this. */
+static void finish_transfer_loop(hid_device *dev)
+{
+	hidapi_thread_mutex_lock(&dev->thread_state);
+	dev->shutdown_thread = 1;
+	dev->transfer_loop_finished = 1;
+	hidapi_thread_cond_broadcast(&dev->thread_state);
+	hidapi_thread_mutex_unlock(&dev->thread_state);
+}
+
 static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 {
 	hid_device *dev = transfer->user_data;
@@ -1275,7 +1298,13 @@ static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 	if (transfer->status == LIBUSB_TRANSFER_COMPLETED) {
 
 		struct input_report *rpt = (struct input_report*) malloc(sizeof(*rpt));
-		rpt->data = (uint8_t*) malloc(transfer->actual_length);
+		if (rpt)
+			rpt->data = (uint8_t*) malloc(transfer->actual_length);
+		if (!rpt || !rpt->data) {
+			/* There is no memory for this report, so go on with the next one. */
+			free(rpt);
+			goto resubmit;
+		}
 		memcpy(rpt->data, transfer->buffer, transfer->actual_length);
 		rpt->len = transfer->actual_length;
 		rpt->next = NULL;
@@ -1320,8 +1349,9 @@ static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 		LOG("Unknown transfer code: %d\n", transfer->status);
 	}
 
+resubmit:
 	if (dev->shutdown_thread) {
-		dev->transfer_loop_finished = 1;
+		finish_transfer_loop(dev);
 		return;
 	}
 
@@ -1329,13 +1359,12 @@ static void LIBUSB_CALL read_callback(struct libusb_transfer *transfer)
 	res = libusb_submit_transfer(transfer);
 	if (res != 0) {
 		LOG("Unable to submit URB: (%d) %s\n", res, libusb_error_name(res));
-		dev->shutdown_thread = 1;
-		dev->transfer_loop_finished = 1;
+		finish_transfer_loop(dev);
 	}
 }
 
 
-static void start_read_operations(hid_device *dev)
+static int start_read_operations(hid_device *dev)
 {
 	int res;
 	uint8_t *buf;
@@ -1344,6 +1373,14 @@ static void start_read_operations(hid_device *dev)
 	/* Set up the transfer object. */
 	buf = (uint8_t*) malloc(length);
 	dev->transfer = libusb_alloc_transfer(0);
+	if (!buf || !dev->transfer) {
+		free(buf);
+		if (dev->transfer) {
+			libusb_free_transfer(dev->transfer);
+			dev->transfer = NULL;
+		}
+		return -1;
+	}
 	libusb_fill_interrupt_transfer(dev->transfer,
 		dev->device_handle,
 		(unsigned char)dev->input_endpoint,
@@ -1361,6 +1398,7 @@ static void start_read_operations(hid_device *dev)
 		dev->shutdown_thread = 1;
 		dev->transfer_loop_finished = 1;
 	}
+	return 0;
 }
 
 
@@ -1608,7 +1646,18 @@ static int hidapi_initialize_device(hid_device *dev, const struct libusb_interfa
 	calculate_device_quirks(dev, desc.idVendor, desc.idProduct);
 
 #ifdef HIDAPI_USING_SDL_RUNTIME
-	start_read_operations(dev);
+	if (start_read_operations(dev) < 0) {
+		LOG("can't allocate the input transfer\n");
+		libusb_release_interface(dev->device_handle, intf_desc->bInterfaceNumber);
+#ifdef DETACH_KERNEL_DRIVER
+		if (dev->is_driver_detached) {
+			res = libusb_attach_kernel_driver(dev->device_handle, intf_desc->bInterfaceNumber);
+			if (res < 0)
+				LOG("Failed to reattach the driver to kernel: (%d) %s\n", res, libusb_error_name(res));
+		}
+#endif
+		return 0;
+	}
 #else
 	hidapi_thread_create(&dev->thread_state, read_thread, dev);
 
@@ -1633,8 +1682,13 @@ HID_API_EXPORT hid_device *hid_open_path(const char *path)
 		return NULL;
 
 	dev = new_hid_device();
+	if (!dev)
+		return NULL;
 
-	libusb_get_device_list(usb_context, &devs);
+	if (libusb_get_device_list(usb_context, &devs) < 0) {
+		free_hid_device(dev);
+		return NULL;
+	}
 	while ((usb_dev = devs[d++]) != NULL && !good_open) {
 		struct libusb_device_descriptor desc;
 		struct libusb_config_descriptor *conf_desc = NULL;
@@ -1708,6 +1762,8 @@ HID_API_EXPORT hid_device * HID_API_CALL hid_libusb_wrap_sys_device(intptr_t sys
 		return NULL;
 
 	dev = new_hid_device();
+	if (!dev)
+		return NULL;
 
 	res = libusb_wrap_sys_device(usb_context, sys_dev, &dev->device_handle);
 	if (res < 0) {
@@ -2085,19 +2141,29 @@ void HID_API_EXPORT hid_close(hid_device *dev)
 }
 
 
+/* The index in a descriptor is 0 if the device doesn't have the string */
+static int get_descriptor_string(hid_device *dev, int string_index, wchar_t *string, size_t maxlen)
+{
+	if (string_index == 0 && string && maxlen) {
+		string[0] = L'\0';
+		return 0;
+	}
+	return hid_get_indexed_string(dev, string_index, string, maxlen);
+}
+
 int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	return hid_get_indexed_string(dev, dev->manufacturer_index, string, maxlen);
+	return get_descriptor_string(dev, dev->manufacturer_index, string, maxlen);
 }
 
 int HID_API_EXPORT_CALL hid_get_product_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	return hid_get_indexed_string(dev, dev->product_index, string, maxlen);
+	return get_descriptor_string(dev, dev->product_index, string, maxlen);
 }
 
 int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	return hid_get_indexed_string(dev, dev->serial_index, string, maxlen);
+	return get_descriptor_string(dev, dev->serial_index, string, maxlen);
 }
 
 HID_API_EXPORT struct hid_device_info *HID_API_CALL hid_get_device_info(hid_device *dev) {
@@ -2120,6 +2186,9 @@ HID_API_EXPORT struct hid_device_info *HID_API_CALL hid_get_device_info(hid_devi
 int HID_API_EXPORT_CALL hid_get_indexed_string(hid_device *dev, int string_index, wchar_t *string, size_t maxlen)
 {
 	wchar_t *str;
+
+	if (!string || !maxlen)
+		return -1;
 
 	str = get_usb_string(dev->device_handle, (uint8_t)string_index);
 	if (str) {

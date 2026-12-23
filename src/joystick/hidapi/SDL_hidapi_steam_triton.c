@@ -241,11 +241,11 @@ static void HIDAPI_DriverSteamTriton_HandleGenericState(SDL_DriverSteamTriton_Co
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX,
                          pTritonReport->sLeftStickX);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY,
-                         -pTritonReport->sLeftStickY);
+                         SDL_min(-pTritonReport->sLeftStickY, SDL_MAX_SINT16));
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX,
                          pTritonReport->sRightStickX);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY,
-                         -pTritonReport->sRightStickY);
+                         SDL_min(-pTritonReport->sRightStickY, SDL_MAX_SINT16));
 }
 
 static void HIDAPI_DriverSteamTriton_HandleState(SDL_HIDAPI_Device *device,
@@ -345,7 +345,7 @@ static void HIDAPI_DriverSteamTriton_HandleState_Timestamp(SDL_HIDAPI_Device *de
 
     if (ctx->report_sensors && pTritonReport->imu.timestamp != ctx->last_sensor_tick16) {
         // The timestamp is in units of 32 microseconds
-        Uint32 delta_us = (Uint32)(pTritonReport->imu.timestamp - ctx->last_sensor_tick16) * 32;
+        Uint32 delta_us = (Uint32)(Uint16)(pTritonReport->imu.timestamp - ctx->last_sensor_tick16) * 32;
 
         ctx->sensor_timestamp_ns += SDL_US_TO_NS(delta_us);
 
@@ -384,7 +384,7 @@ static void HIDAPI_DriverSteamTriton_HandleBatteryStatus(SDL_HIDAPI_Device *devi
         state = SDL_POWERSTATE_UNKNOWN;
         break;
     }
-    SDL_SendJoystickPowerInfo(joystick, state, pTritonBatteryStatus->ucBatteryLevel);
+    SDL_SendJoystickPowerInfo(joystick, state, SDL_min(pTritonBatteryStatus->ucBatteryLevel, 100));
 }
 
 static bool HIDAPI_DriverSteamTriton_SetControllerConnected(SDL_HIDAPI_Device *device, bool connected)
@@ -454,7 +454,7 @@ static bool HIDAPI_DriverSteamTriton_IsSupportedDevice(
     int interface_protocol)
 {
 
-    if (IsProteusDongle(product_id)) {
+    if (vendor_id == USB_VENDOR_VALVE && IsProteusDongle(product_id)) {
         if (interface_number >= 2 && interface_number <= 5) {
             // The set of controller interfaces for Proteus & Nereid...currently
             return true;
@@ -575,9 +575,16 @@ static bool HIDAPI_DriverSteamTriton_UpdateDevice(SDL_HIDAPI_Device *device)
 
 static bool HIDAPI_DriverSteamTriton_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
+    SDL_DriverSteamTriton_Context *ctx = (SDL_DriverSteamTriton_Context *)device->context;
     float update_rate_in_hz = 1000000.0f / TRITON_SENSOR_UPDATE_INTERVAL_US;
 
     SDL_AssertJoysticksLocked();
+
+    ctx->last_button_state = 0;
+
+    // The rumble of a controller that has disconnected from the dongle is still set
+    ctx->low_frequency_rumble = 0;
+    ctx->high_frequency_rumble = 0;
 
     // Initialize the joystick capabilities
     joystick->nbuttons = SDL_GAMEPAD_NUM_TRITON_BUTTONS;

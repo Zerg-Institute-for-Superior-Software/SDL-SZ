@@ -289,6 +289,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_DelayNS(Uint64 ns);
  * will attempt to wait as close to the requested time as possible, busy
  * waiting if necessary, but could return later due to OS scheduling.
  *
+ * This function always sleeps before it starts busy waiting, so very short
+ * delays last at least as long as the shortest sleep of the system. This can
+ * be about half a millisecond, for example on Windows.
+ *
  * \param ns the number of nanoseconds to delay.
  *
  * \threadsafety It is safe to call this function from any thread.

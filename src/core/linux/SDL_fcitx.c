@@ -57,7 +57,7 @@ static FcitxClient fcitx_client;
 // !!! FIXME: should this just be dumped for src/core/unix's SDL_GetAppID()?
 static const char *GetAppName(void)
 {
-    const char *exe_name = SDL_GetExeName();
+    const char *exe_name = SDL_GetExeNameUTF8();
     if (exe_name) {
         return exe_name;
     }
@@ -173,9 +173,10 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         const char *text = NULL;
 
         dbus->message_iter_init(msg, &iter);
-        dbus->message_iter_get_basic(&iter, &text);
-
-        SDL_SendKeyboardText(text);
+        if (dbus->message_iter_get_arg_type(&iter) == DBUS_TYPE_STRING) {
+            dbus->message_iter_get_basic(&iter, &text);
+            SDL_SendKeyboardText(text);
+        }
 
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -232,10 +233,11 @@ static void SDLCALL Fcitx_SetCapabilities(void *data,
     SDL_DBus_CallVoidMethod(FCITX_DBUS_SERVICE, client->ic_path, FCITX_IC_DBUS_INTERFACE, "SetCapability", DBUS_TYPE_UINT64, &caps, DBUS_TYPE_INVALID);
 }
 
-static bool FcitxCreateInputContext(SDL_DBusContext *dbus, const char *appname, char **ic_path)
+// Returns the path of the input context, which must be freed with SDL_free()
+static char *FcitxCreateInputContext(SDL_DBusContext *dbus, const char *appname)
 {
     const char *program = "program";
-    bool result = false;
+    char *result = NULL;
 
     if (dbus && dbus->session_conn) {
         DBusMessage *msg = dbus->message_new_method_call(FCITX_DBUS_SERVICE, FCITX_IM_DBUS_PATH, FCITX_IM_DBUS_INTERFACE, "CreateInputContext");
@@ -251,8 +253,10 @@ static bool FcitxCreateInputContext(SDL_DBusContext *dbus, const char *appname, 
             dbus->message_iter_close_container(&args, &array);
             reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, 300, NULL);
             if (reply) {
-                if (dbus->message_get_args(reply, NULL, DBUS_TYPE_OBJECT_PATH, ic_path, DBUS_TYPE_INVALID)) {
-                    result = true;
+                const char *ic_path = NULL;
+                if (dbus->message_get_args(reply, NULL, DBUS_TYPE_OBJECT_PATH, &ic_path, DBUS_TYPE_INVALID)) {
+                    // The string belongs to the reply
+                    result = SDL_strdup(ic_path);
                 }
                 dbus->message_unref(reply);
             }
@@ -265,17 +269,13 @@ static bool FcitxCreateInputContext(SDL_DBusContext *dbus, const char *appname, 
 static bool FcitxClientCreateIC(FcitxClient *client)
 {
     const char *appname = GetAppName();
-    char *ic_path = NULL;
     SDL_DBusContext *dbus = client->dbus;
 
     // SDL_DBus_CallMethod cannot handle a(ss) type, call dbus function directly
-    if (!FcitxCreateInputContext(dbus, appname, &ic_path)) {
-        ic_path = NULL; // just in case.
-    }
-
+    char *ic_path = FcitxCreateInputContext(dbus, appname);
     if (ic_path) {
         SDL_free(client->ic_path);
-        client->ic_path = SDL_strdup(ic_path);
+        client->ic_path = ic_path;
 
         dbus->bus_add_match(dbus->session_conn,
                             "type='signal', interface='org.fcitx.Fcitx.InputContext1'",

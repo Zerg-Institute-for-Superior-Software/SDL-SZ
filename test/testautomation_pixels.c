@@ -986,6 +986,67 @@ static int SDLCALL pixels_allocFreePalette(void *arg)
 }
 
 /**
+ * Call to SDL_SetPaletteColors with ranges that are not inside of the palette
+ *
+ * \sa SDL_SetPaletteColors
+ */
+static int SDLCALL pixels_setPaletteColorsRange(void *arg)
+{
+    const struct
+    {
+        int firstcolor;
+        int ncolors;
+        bool result;
+        int first_changed;
+        int num_changed;
+    } tests[] = {
+        { 0, 4, true, 0, 4 },
+        { 1, 2, true, 1, 2 },
+        { 3, 1, true, 3, 1 },
+        { 2, 0, true, 0, 0 },
+        /* The number of colors is truncated */
+        { 0, 8, true, 0, 4 },
+        { 2, 8, true, 2, 2 },
+        { 4, 1, true, 0, 0 },
+        { 5, 1, true, 0, 0 },
+        { SDL_MAX_SINT32, SDL_MAX_SINT32, true, 0, 0 },
+        /* These are invalid */
+        { -1, 1, false, 0, 0 },
+        { -1, 8, false, 0, 0 },
+        { 0, -1, false, 0, 0 },
+        { 2, SDL_MIN_SINT32, false, 0, 0 },
+        { SDL_MIN_SINT32, 1, false, 0, 0 },
+    };
+    SDL_Color colors[8];
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(colors); ++i) {
+        colors[i].r = colors[i].g = colors[i].b = colors[i].a = (Uint8)(i + 1);
+    }
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Palette *palette = SDL_CreatePalette(4);
+        bool result;
+
+        SDLTest_AssertCheck(palette != NULL, "SDL_CreatePalette(4)");
+        if (!palette) {
+            break;
+        }
+
+        result = SDL_SetPaletteColors(palette, colors, tests[i].firstcolor, tests[i].ncolors);
+        SDLTest_AssertCheck(result == tests[i].result, "SDL_SetPaletteColors(%d, %d), expected: %d, got: %d", tests[i].firstcolor, tests[i].ncolors, tests[i].result, result);
+        for (j = 0; j < palette->ncolors; ++j) {
+            const int index = j - tests[i].first_changed;
+            const Uint8 expected = (index >= 0 && index < tests[i].num_changed) ? colors[index].r : 255;
+            SDLTest_AssertCheck(palette->colors[j].r == expected, "Color %d, expected: %d, got: %d", j, expected, palette->colors[j].r);
+        }
+        SDL_DestroyPalette(palette);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Call to SDL_SaveBMP and SDL_LoadBMP
  *
  * \sa SDL_SaveBMP
@@ -1236,6 +1297,10 @@ static const SDLTest_TestCaseReference pixelsTestAllocFreePalette = {
     pixels_allocFreePalette, "pixels_allocFreePalette", "Call to SDL_CreatePalette and SDL_DestroyPalette", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference pixelsTestSetPaletteColorsRange = {
+    pixels_setPaletteColorsRange, "pixels_setPaletteColorsRange", "Call to SDL_SetPaletteColors with ranges outside of the palette", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference pixelsTestSaveLoadBMP = {
     pixels_saveLoadBMP, "pixels_saveLoadBMP", "Call to SDL_SaveBMP and SDL_LoadBMP", TEST_ENABLED
 };
@@ -1249,6 +1314,7 @@ static const SDLTest_TestCaseReference *pixelsTests[] = {
     &pixelsTestGetPixelFormatName,
     &pixelsTestGetPixelFormatDetails,
     &pixelsTestAllocFreePalette,
+    &pixelsTestSetPaletteColorsRange,
     &pixelsTestSaveLoadBMP,
     &pixelsTestSaveLoadPNG,
     NULL

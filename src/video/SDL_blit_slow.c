@@ -48,6 +48,17 @@ static SlowBlitPixelAccess GetPixelAccessMethod(SDL_PixelFormat format)
     }
 }
 
+// Pixels may have an index that isn't in the palette, it's transparent black like in the lookup tables of the other blitters
+static SDL_Color ReadPaletteColor(const SDL_Palette *pal, Uint32 index)
+{
+    SDL_Color color = { 0, 0, 0, 0 };
+
+    if (pal && index < (Uint32)pal->ncolors) {
+        color = pal->colors[index];
+    }
+    return color;
+}
+
 /* The ONE TRUE BLITTER
  * This puppy has to handle all the unoptimized cases - yes, it's slow.
  */
@@ -62,6 +73,7 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
     Uint32 srcR = 0, srcG = 0, srcB = 0, srcA = 0;
     Uint32 dstpixel = 0;
     Uint32 dstR = 0, dstG = 0, dstB = 0, dstA = 0;
+    SDL_Color color;
     Uint64 srcy, srcx;
     Uint64 posy, posx;
     Uint64 incy, incx;
@@ -74,7 +86,8 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
     int dstbpp = dst_fmt->bytes_per_pixel;
     SlowBlitPixelAccess src_access;
     SlowBlitPixelAccess dst_access;
-    Uint32 rgbmask = src_fmt->Rmask | src_fmt->Gmask | src_fmt->Bmask;
+    // The color key of a surface with a palette is an index
+    Uint32 rgbmask = SDL_ISPIXELFORMAT_INDEXED(src_fmt->format) ? 0xFFFFFFFF : (src_fmt->Rmask | src_fmt->Gmask | src_fmt->Bmask);
     Uint32 ckey = info->colorkey & rgbmask;
     Uint32 last_pixel = 0;
     Uint8 last_index = 0;
@@ -102,10 +115,11 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
             switch (src_access) {
             case SlowBlitPixelAccess_Index8:
                 srcpixel = *src;
-                srcR = src_pal->colors[srcpixel].r;
-                srcG = src_pal->colors[srcpixel].g;
-                srcB = src_pal->colors[srcpixel].b;
-                srcA = src_pal->colors[srcpixel].a;
+                color = ReadPaletteColor(src_pal, srcpixel);
+                srcR = color.r;
+                srcG = color.g;
+                srcB = color.b;
+                srcA = color.a;
                 break;
             case SlowBlitPixelAccess_RGB:
                 DISEMBLE_RGB(src, srcbpp, src_fmt, srcpixel, srcR, srcG, srcB);
@@ -156,10 +170,11 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
                 switch (dst_access) {
                 case SlowBlitPixelAccess_Index8:
                     dstpixel = *dst;
-                    dstR = dst_pal->colors[dstpixel].r;
-                    dstG = dst_pal->colors[dstpixel].g;
-                    dstB = dst_pal->colors[dstpixel].b;
-                    dstA = dst_pal->colors[dstpixel].a;
+                    color = ReadPaletteColor(dst_pal, dstpixel);
+                    dstR = color.r;
+                    dstG = color.g;
+                    dstB = color.b;
+                    dstA = color.a;
                     break;
                 case SlowBlitPixelAccess_RGB:
                     DISEMBLE_RGB(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB);
@@ -428,14 +443,15 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
     Uint32 R, G, B, A;
     float fR = 0.0f, fG = 0.0f, fB = 0.0f, fA = 0.0f;
     float v[4];
+    SDL_Color color;
 
     switch (access) {
     case SlowBlitPixelAccess_Index8:
-        pixelvalue = *pixels;
-        fR = (float)pal->colors[pixelvalue].r / 255.0f;
-        fG = (float)pal->colors[pixelvalue].g / 255.0f;
-        fB = (float)pal->colors[pixelvalue].b / 255.0f;
-        fA = (float)pal->colors[pixelvalue].a / 255.0f;
+        color = ReadPaletteColor(pal, *pixels);
+        fR = (float)color.r / 255.0f;
+        fG = (float)color.g / 255.0f;
+        fB = (float)color.b / 255.0f;
+        fA = (float)color.a / 255.0f;
         break;
     case SlowBlitPixelAccess_RGB:
         DISEMBLE_RGB(pixels, fmt->bytes_per_pixel, fmt, pixelvalue, R, G, B);
@@ -583,12 +599,9 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
     *outA = fA;
 }
 
-static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_PixelFormatDetails *fmt, SDL_Colorspace colorspace, float SDR_white_point,
-                            float fR, float fG, float fB, float fA)
+static void ConvertFloatPixelFromLinear(SDL_Colorspace colorspace, float SDR_white_point, float *r, float *g, float *b)
 {
-    Uint32 R, G, B, A;
-    Uint32 pixelvalue;
-    float v[4];
+    float fR = *r, fG = *g, fB = *b;
 
     // We converted to nits so src and dst are guaranteed to be linear and in the same units
     switch (SDL_COLORSPACETRANSFER(colorspace)) {
@@ -611,6 +624,20 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
         // Unknown, leave it alone
         break;
     }
+
+    *r = fR;
+    *g = fG;
+    *b = fB;
+}
+
+static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_PixelFormatDetails *fmt, SDL_Colorspace colorspace, float SDR_white_point,
+                            float fR, float fG, float fB, float fA)
+{
+    Uint32 R, G, B, A;
+    Uint32 pixelvalue;
+    float v[4];
+
+    ConvertFloatPixelFromLinear(colorspace, SDR_white_point, &fR, &fG, &fB);
 
     switch (access) {
     case SlowBlitPixelAccess_Index8:
@@ -836,6 +863,10 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
     float dst_headroom;
     float src_headroom;
     SDL_TonemapContext tonemap;
+    // The color key of a surface with a palette is an index
+    Uint32 rgbmask = SDL_ISPIXELFORMAT_INDEXED(src_fmt->format) ? 0xFFFFFFFF : (src_fmt->Rmask | src_fmt->Gmask | src_fmt->Bmask);
+    Uint32 ckey = info->colorkey & rgbmask;
+    bool has_colorkey;
     Uint32 last_pixel = 0;
     Uint8 last_index = 0;
 
@@ -892,8 +923,11 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
         last_index = SDL_LookupRGBAColor(palette_map, last_pixel, dst_pal);
     }
 
-    incy = ((Uint64)info->src_h << 16) / info->dst_h;
-    incx = ((Uint64)info->src_w << 16) / info->dst_w;
+    // Pixels with more than 32 bits can't match a color key
+    has_colorkey = (flags & SDL_COPY_COLORKEY) && src_access != SlowBlitPixelAccess_Large;
+
+    incy = info->dst_h ? ((Uint64)info->src_h << 16) / info->dst_h : 0;
+    incx = info->dst_w ? ((Uint64)info->src_w << 16) / info->dst_w : 0;
     posy = incy / 2; // start at the middle of pixel
 
     while (info->dst_h--) {
@@ -906,6 +940,20 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             srcx = posx >> 16;
             src = (info->src + (srcy * info->src_pitch) + (srcx * srcbpp));
 
+            if (has_colorkey) {
+                Uint32 srcpixel;
+                if (src_access == SlowBlitPixelAccess_Index8) {
+                    srcpixel = *src;
+                } else {
+                    RETRIEVE_RGB_PIXEL(src, srcbpp, srcpixel);
+                }
+                if ((srcpixel & rgbmask) == ckey) {
+                    posx += incx;
+                    dst += dstbpp;
+                    continue;
+                }
+            }
+
             ReadFloatPixel(src, src_access, src_fmt, src_pal, src_colorspace, src_white_point, &srcR, &srcG, &srcB, &srcA);
 
             if (tonemap.op) {
@@ -916,10 +964,7 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                 SDL_ConvertColorPrimaries(&srcR, &srcG, &srcB, color_primaries_matrix);
             }
 
-            if (flags & SDL_COPY_COLORKEY) {
-                // colorkey isn't supported
-            }
-            if ((flags & (SDL_COPY_BLEND | SDL_COPY_ADD | SDL_COPY_MOD | SDL_COPY_MUL))) {
+            if (flags & SDL_COPY_BLEND_MASK) {
                 ReadFloatPixel(dst, dst_access, dst_fmt, dst_pal, dst_colorspace, dst_white_point, &dstR, &dstG, &dstB, &dstA);
             } else {
                 // don't care
@@ -941,7 +986,7 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                     srcB = (srcB * srcA);
                 }
             }
-            switch (flags & (SDL_COPY_BLEND | SDL_COPY_ADD | SDL_COPY_MOD | SDL_COPY_MUL)) {
+            switch (flags & SDL_COPY_BLEND_MASK) {
             case 0:
                 dstR = srcR;
                 dstG = srcG;
@@ -949,12 +994,14 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                 dstA = srcA;
                 break;
             case SDL_COPY_BLEND:
+            case SDL_COPY_BLEND_PREMULTIPLIED:
                 dstR = srcR + ((1.0f - srcA) * dstR);
                 dstG = srcG + ((1.0f - srcA) * dstG);
                 dstB = srcB + ((1.0f - srcA) * dstB);
                 dstA = srcA + ((1.0f - srcA) * dstA);
                 break;
             case SDL_COPY_ADD:
+            case SDL_COPY_ADD_PREMULTIPLIED:
                 dstR = srcR + dstR;
                 dstG = srcG + dstG;
                 dstB = srcB + dstB;
@@ -972,11 +1019,13 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             }
 
             if (dst_access == SlowBlitPixelAccess_Index8) {
-                Uint32 R = (Uint8)SDL_roundf(SDL_clamp(SDL_sRGBfromLinear(dstR), 0.0f, 1.0f) * 255.0f);
-                Uint32 G = (Uint8)SDL_roundf(SDL_clamp(SDL_sRGBfromLinear(dstG), 0.0f, 1.0f) * 255.0f);
-                Uint32 B = (Uint8)SDL_roundf(SDL_clamp(SDL_sRGBfromLinear(dstB), 0.0f, 1.0f) * 255.0f);
-                Uint32 A = (Uint8)SDL_roundf(SDL_clamp(dstA, 0.0f, 1.0f) * 255.0f);
-                Uint32 dstpixel = ((R << 24) | (G << 16) | (B << 8) | A);
+                Uint32 R, G, B, A, dstpixel;
+                ConvertFloatPixelFromLinear(dst_colorspace, dst_white_point, &dstR, &dstG, &dstB);
+                R = (Uint8)SDL_roundf(SDL_clamp(dstR, 0.0f, 1.0f) * 255.0f);
+                G = (Uint8)SDL_roundf(SDL_clamp(dstG, 0.0f, 1.0f) * 255.0f);
+                B = (Uint8)SDL_roundf(SDL_clamp(dstB, 0.0f, 1.0f) * 255.0f);
+                A = (Uint8)SDL_roundf(SDL_clamp(dstA, 0.0f, 1.0f) * 255.0f);
+                dstpixel = ((R << 24) | (G << 16) | (B << 8) | A);
                 if (dstpixel != last_pixel) {
                     last_pixel = dstpixel;
                     last_index = SDL_LookupRGBAColor(palette_map, dstpixel, dst_pal);

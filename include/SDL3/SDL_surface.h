@@ -1099,7 +1099,11 @@ extern SDL_DECLSPEC bool SDLCALL SDL_FlipSurface(SDL_Surface *surface, SDL_FlipM
  *
  * When the rotation isn't a multiple of 90 degrees, the resulting surface is
  * larger than the original, with the background filled in with the colorkey,
- * if available, or RGBA 255/255/255/0 if not.
+ * if available, or transparent black (RGBA 0/0/0/0) if not. A format that
+ * can't store this color gets the closest one, which is opaque black if there
+ * is no alpha channel. If the blend mode of `surface` is SDL_BLENDMODE_MOD or
+ * SDL_BLENDMODE_MUL, the background can be white instead, so that it doesn't
+ * darken the destination.
  *
  * If `surface` has the SDL_PROP_SURFACE_ROTATION_FLOAT property set on it,
  * the new copy will have the adjusted value set: if the rotation property is

@@ -482,14 +482,15 @@ void Wayland_RegisterOutput(struct wl_output *output)
     wl_proxy_set_tag((struct wl_proxy *)output, &WAYLAND_OUTPUT_TAG);
 }
 
+// libwayland passes NULL to the event handlers for objects that the client has already destroyed.
 bool Wayland_OwnsSurface(struct wl_surface *surface)
 {
-    return wl_proxy_get_tag((struct wl_proxy *)surface) == &WAYLAND_SURFACE_TAG;
+    return surface && wl_proxy_get_tag((struct wl_proxy *)surface) == &WAYLAND_SURFACE_TAG;
 }
 
 bool Wayland_OwnsOutput(struct wl_output *output)
 {
-    return wl_proxy_get_tag((struct wl_proxy *)output) == &WAYLAND_OUTPUT_TAG;
+    return output && wl_proxy_get_tag((struct wl_proxy *)output) == &WAYLAND_OUTPUT_TAG;
 }
 
 /* External surfaces may have their own user data attached, the modification of which
@@ -950,6 +951,10 @@ static void AddEmulatedModes(SDL_DisplayData *dispdata, int native_width, int na
         { 640, 480 }
     };
 
+    if (native_width <= 0 || native_height <= 0) {
+        return; // The output has no current mode, and thus no aspect ratio.
+    }
+
     const bool rot_90 = native_width < native_height; // Reverse width/height for portrait displays.
 
     /* Generate smaller variants of the native mode for ultra-wide, high-density, and very high resolution
@@ -1346,7 +1351,16 @@ static void ReleaseDisplay(SDL_VideoDisplay *display, bool send_event)
          * so ensure that no window continues to hold a reference to a removed output.
          */
         for (SDL_Window *window = SDL_GetVideoDevice()->windows; window; window = window->next) {
-            Wayland_RemoveOutputFromWindow(window->internal, display_data);
+            SDL_WindowData *window_data = window->internal;
+
+            if (window_data) {
+                Wayland_RemoveOutputFromWindow(window_data, display_data);
+
+                // The window may not be on any other display yet.
+                if (window_data->last_displayID == display->id) {
+                    window_data->last_displayID = 0;
+                }
+            }
         }
 
         SDL_free(display_data->wl_output_name);
@@ -1422,7 +1436,7 @@ static void handle_xdg_session_replaced(void *data, struct xdg_session_v1 *xdg_s
     for (SDL_Window *w = viddev->windows; w; w = w->next) {
         SDL_WindowData *d = w->internal;
 
-        if (d->xdg_toplevel_session) {
+        if (d && d->xdg_toplevel_session) {
             xdg_toplevel_session_v1_destroy(d->xdg_toplevel_session);
             d->xdg_toplevel_session = NULL;
 

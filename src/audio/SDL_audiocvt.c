@@ -223,6 +223,19 @@ static void SwizzleAudio(const int num_frames, void *dst, const void *src, int c
 }
 
 
+// See if swizzling twice with the same map leaves everything where it was. This is not the case for maps that drop channels, for example.
+static bool ChannelMapIsSelfInverse(const int *chmap, int channels)
+{
+    if (chmap) {
+        for (int i = 0; i < channels; i++) {
+            if ((chmap[i] == -1) || (chmap[chmap[i]] != i)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // This does type and channel conversions _but not resampling_ (resampling happens in SDL_AudioStream).
 // This does not check parameter validity, (beyond asserts), it expects you did that already!
 // All of this has to function as if src==dst==scratch (conversion in-place), but as a convenience
@@ -258,7 +271,7 @@ void ConvertAudio(int num_frames,
     const int dst_sample_frame_size = (dst_bitsize / 8) * dst_channels;
 
     const bool chmaps_match = (src_channels == dst_channels) && SDL_AudioChannelMapsEqual(src_channels, src_map, dst_map);
-    if (chmaps_match) {
+    if (chmaps_match && ChannelMapIsSelfInverse(src_map, src_channels)) {
         src_map = dst_map = NULL;  // NULL both these out so we don't do any unnecessary swizzling.
     }
 
@@ -401,10 +414,19 @@ static int CalculateMaxFrameSize(SDL_AudioFormat src_format, int src_channels, S
 
 static Sint64 GetAudioStreamResampleRate(SDL_AudioStream *stream, int src_freq, Sint64 resample_offset)
 {
-    src_freq = (int)((float)src_freq * stream->freq_ratio);
+    const int dst_freq = stream->dst_spec.freq;
+    Sint64 resample_rate;
 
-    Sint64 resample_rate = SDL_GetResampleRate(src_freq, stream->dst_spec.freq);
-
+    if (stream->freq_ratio == 1.0f) {
+        resample_rate = SDL_GetResampleRate(src_freq, dst_freq);
+    } else {
+        // Don't store the scaled frequency in an int: it can have a fraction, be less than 1, or be too large.
+        // Other than that, this does the same as SDL_GetResampleRate().
+        const float scaled_freq = (float)src_freq * stream->freq_ratio;
+        const double rate = SDL_ceil(((double)scaled_freq * 4294967296.0) / dst_freq);
+        const double max_rate = (double)SDL_MAX_SINT32 * 4294967296.0;
+        resample_rate = (Sint64)SDL_min(rate, max_rate);
+    }
     // If src_freq == dst_freq, and we aren't between frames, don't resample
     if ((resample_rate == 0x100000000) && (resample_offset == 0)) {
         resample_rate = 0;
@@ -457,7 +479,7 @@ SDL_AudioStream *SDL_CreateAudioStream(const SDL_AudioSpec *src_spec, const SDL_
 
     result->lock = SDL_CreateMutex();
     if (!result->lock) {
-        SDL_free(result->queue);
+        SDL_DestroyAudioQueue(result->queue);
         SDL_free(result);
         return NULL;
     }
@@ -739,7 +761,7 @@ bool SDL_SetAudioStreamFrequencyRatio(SDL_AudioStream *stream, float freq_ratio)
     const float min_freq_ratio = 0.01f;
     const float max_freq_ratio = 100.0f;
 
-    if (freq_ratio < min_freq_ratio) {
+    if (!(freq_ratio >= min_freq_ratio)) {  // this is true for NaN, too.
         return SDL_SetError("Frequency ratio is too low");
     } else if (freq_ratio > max_freq_ratio) {
         return SDL_SetError("Frequency ratio is too high");
@@ -771,7 +793,7 @@ bool SDL_SetAudioStreamGain(SDL_AudioStream *stream, float gain)
     CHECK_PARAM(!stream) {
         return SDL_InvalidParamError("stream");
     }
-    CHECK_PARAM(gain < 0.0f) {
+    CHECK_PARAM(!(gain >= 0.0f)) {  // this is true for NaN, too.
         return SDL_InvalidParamError("gain");
     }
 
@@ -797,6 +819,10 @@ static bool CheckAudioStreamIsFullySetup(SDL_AudioStream *stream)
 static bool PutAudioStreamBufferInternal(SDL_AudioStream *stream, const SDL_AudioSpec *spec, const int *chmap, const void *buf, int len, SDL_ReleaseAudioBufferCallback callback, void *userdata)
 {
     SDL_AudioTrack *track = NULL;
+
+    if (stream->destroying) {
+        return SDL_SetError("Stream is being destroyed");
+    }
 
     if (callback) {
         track = SDL_CreateAudioTrack(stream->queue, spec, chmap, (Uint8 *)buf, len, len, callback, userdata);
@@ -1010,7 +1036,11 @@ bool SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *c
     }
     SDL_UnlockMutex(stream->lock);
 
-    if (spec.channels == 1) {  // nothing to interleave, just use the usual function.
+    if (num_samples > (SDL_INT_MAX / (int) SDL_AUDIO_FRAMESIZE(spec))) {
+        return SDL_InvalidParamError("num_samples");
+    }
+
+    if ((spec.channels == 1) && (num_channels != 0) && channel_buffers[0]) {  // nothing to interleave, just use the usual function.
         return SDL_PutAudioStreamData(stream, channel_buffers[0], SDL_AUDIO_FRAMESIZE(spec) * num_samples);
     }
 
@@ -1047,6 +1077,9 @@ bool SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *c
     retval = PutAudioStreamBufferInternal(stream, &spec, chmap, data, len, callback, NULL);
     SDL_UnlockMutex(stream->lock);
 
+    if (!retval && callback) {
+        SDL_free(data);  // it didn't get into the queue, so the callback won't do this.
+    }
     return retval;
 }
 
@@ -1164,15 +1197,21 @@ static Sint64 NextAudioStreamIter(SDL_AudioStream *stream, void **inout_iter,
     return output_frames;
 }
 
-static Sint64 GetAudioStreamAvailableFrames(SDL_AudioStream *stream, Sint64 *out_resample_offset)
+// If out_new_track isn't NULL, it says whether data that is added now would start a new track, instead of continuing the last one.
+static Sint64 GetAudioStreamAvailableFrames(SDL_AudioStream *stream, Sint64 *out_resample_offset, bool *out_new_track)
 {
     void *iter = SDL_BeginAudioQueueIter(stream->queue);
 
     Sint64 resample_offset = stream->resample_offset;
     Sint64 output_frames = 0;
+    SDL_AudioSpec spec;
+    int *chmap = NULL;
+    bool flushed = true;
+
+    SDL_zero(spec);
 
     while (iter) {
-        output_frames += NextAudioStreamIter(stream, &iter, &resample_offset, NULL, NULL, NULL);
+        output_frames += NextAudioStreamIter(stream, &iter, &resample_offset, &spec, &chmap, &flushed);
 
         // Already got loads of frames. Just clamp it to something reasonable
         if (output_frames >= SDL_MAX_SINT32) {
@@ -1183,6 +1222,10 @@ static Sint64 GetAudioStreamAvailableFrames(SDL_AudioStream *stream, Sint64 *out
 
     if (out_resample_offset) {
         *out_resample_offset = resample_offset;
+    }
+
+    if (out_new_track) {
+        *out_new_track = flushed || !SDL_AudioSpecsEqual(&spec, &stream->src_spec, chmap, stream->src_chmap);
     }
 
     return output_frames;
@@ -1202,8 +1245,30 @@ static Sint64 GetAudioStreamHead(SDL_AudioStream *stream, SDL_AudioSpec *out_spe
     return NextAudioStreamIter(stream, &iter, &resample_offset, out_spec, out_chmap, out_flushed);
 }
 
+// Take the work buffer away from the stream, so that something else that runs in the meantime uses its own.
+static Uint8 *DetachAudioStreamWorkBuffer(SDL_AudioStream *stream, size_t *allocation)
+{
+    Uint8 *work_buffer = stream->work_buffer;
+
+    *allocation = stream->work_buffer_allocation;
+    stream->work_buffer = NULL;
+    stream->work_buffer_allocation = 0;
+
+    return work_buffer;
+}
+
+static void ReattachAudioStreamWorkBuffer(SDL_AudioStream *stream, Uint8 *work_buffer, size_t allocation)
+{
+    SDL_aligned_free(stream->work_buffer);
+    stream->work_buffer = work_buffer;
+    stream->work_buffer_allocation = allocation;
+}
+
 // You must hold stream->lock and validate your parameters before calling this!
 // Enough input data MUST be available!
+//
+// SDL_ReadFromAudioQueue() can call completion callbacks of the app, which can use this stream for anything but destroying it.
+// So nothing in here can depend on the state of the stream after that.
 static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int output_frames, float gain)
 {
     const SDL_AudioSpec *src_spec = &stream->input_spec;
@@ -1214,7 +1279,12 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
 
     const SDL_AudioFormat dst_format = dst_spec->format;
     const int dst_channels = dst_spec->channels;
-    const int *dst_map = stream->dst_chmap;
+    int dst_map_copy[SDL_MAX_CHANNELMAP_CHANNELS];
+    const int *dst_map = NULL;
+    if (stream->dst_chmap) {
+        SDL_memcpy(dst_map_copy, stream->dst_chmap, sizeof (*dst_map_copy) * dst_channels);
+        dst_map = dst_map_copy;
+    }
 
     const int max_frame_size = CalculateMaxFrameSize(src_format, src_channels, dst_format, dst_channels);
     const Sint64 resample_rate = GetAudioStreamResampleRate(stream, src_spec->freq, stream->resample_offset);
@@ -1251,6 +1321,11 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     // can require a different number of input_frames, depending on the resample_offset.
     // In fact, input_frames can sometimes even be zero when upsampling.
     const int input_frames = (int) SDL_GetResamplerInputFrames(output_frames, resample_rate, stream->resample_offset);
+
+    // Make sure that no size overflows an int below. This leaves more than enough room for the padding and the output.
+    if (input_frames > ((SDL_INT_MAX / 2) / max_frame_size)) {
+        return SDL_SetError("Input sample rate is too high to resample");
+    }
 
     const int padding_frames = SDL_GetResamplerPaddingFrames(resample_rate);
 
@@ -1297,11 +1372,16 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
         work_buffer_capacity += resample_bytes;
     }
 
-    Uint8 *work_buffer = EnsureAudioStreamWorkBufferSize(stream, work_buffer_capacity);
-
-    if (!work_buffer) {
+    if (!EnsureAudioStreamWorkBufferSize(stream, work_buffer_capacity)) {
         return false;
     }
+
+    size_t work_buffer_allocation;
+    Uint8 *work_buffer = DetachAudioStreamWorkBuffer(stream, &work_buffer_allocation);
+
+    // This is where SDL_ResampleAudio() will arrive.
+    Sint64 resample_offset = stream->resample_offset;
+    stream->resample_offset += (output_frames * resample_rate) - ((Sint64)input_frames << 32);
 
     // adjust gain either before resampling or after, depending on which point has less
     // samples to process.
@@ -1314,6 +1394,7 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
         padding_frames, input_frames, padding_frames, work_buffer, preresample_gain);
 
     if (!input_buffer) {
+        ReattachAudioStreamWorkBuffer(stream, work_buffer, work_buffer_allocation);
         return SDL_SetError("Not enough data in queue (resample)");
     }
 
@@ -1325,11 +1406,12 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     SDL_ResampleAudio(resample_channels,
                   (const float *)input_buffer, input_frames,
                   (float *)resample_buffer, output_frames,
-                  resample_rate, &stream->resample_offset);
+                  resample_rate, &resample_offset);
 
     // Convert to the final format, if necessary (src channel map is NULL because SDL_ReadFromAudioQueue already handled this).
     ConvertAudio(output_frames, resample_buffer, resample_format, resample_channels, NULL, buf, dst_format, dst_channels, dst_map, work_buffer, postresample_gain);
 
+    ReattachAudioStreamWorkBuffer(stream, work_buffer, work_buffer_allocation);
     return true;
 }
 
@@ -1367,23 +1449,30 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
     }
 
     const float gain = stream->gain * extra_gain;
-    const int dst_frame_size = SDL_AUDIO_FRAMESIZE(stream->dst_spec);
-
-    len -= len % dst_frame_size;  // chop off any fractional sample frame.
 
     // give the callback a chance to fill in more stream data if it wants.
     if (stream->get_callback) {
-        Sint64 total_request = len / dst_frame_size;  // start with sample frames desired
+        Sint64 total_request = len / SDL_AUDIO_FRAMESIZE(stream->dst_spec);  // start with sample frames desired
         Sint64 additional_request = total_request;
 
         Sint64 resample_offset = 0;
-        Sint64 available_frames = GetAudioStreamAvailableFrames(stream, &resample_offset);
+        bool new_track = false;
+        Sint64 available_frames = GetAudioStreamAvailableFrames(stream, &resample_offset, &new_track);
 
         additional_request -= SDL_min(additional_request, available_frames);
+
+        if (new_track) {
+            resample_offset = 0;
+        }
 
         Sint64 resample_rate = GetAudioStreamResampleRate(stream, stream->src_spec.freq, resample_offset);
 
         if (resample_rate) {
+            // The resampler can't output anything before it has the padding on the right, so a new track needs that, too.
+            // If more data gets added to the last track, the offset includes what is missing.
+            if (new_track && (additional_request > 0)) {
+                resample_offset += (Sint64)SDL_GetResamplerPaddingFrames(resample_rate) << 32;
+            }
             total_request = SDL_GetResamplerInputFrames(total_request, resample_rate, resample_offset);
             additional_request = SDL_GetResamplerInputFrames(additional_request, resample_rate, resample_offset);
         }
@@ -1395,10 +1484,17 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
 
     // Process the data in chunks to avoid allocating too much memory (and potential integer overflows)
     const int chunk_size = 4096;
+    const int max_input_frames = 1024 * 1024;  // one output frame can need many input frames, if the input rate is a lot higher.
 
     int total = 0;
 
     while (total < len) {
+        // The get callback, and the completion callback of any track, might have changed the output format.
+        const int dst_frame_size = SDL_AUDIO_FRAMESIZE(stream->dst_spec);
+        if ((len - total) < dst_frame_size) {
+            break;  // no room for another sample frame.
+        }
+
         // Audio is processed a track at a time.
         SDL_AudioSpec input_spec;
         int *input_chmap;
@@ -1407,10 +1503,11 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
 
         if (available_frames == 0) {
             if (flushed) {
-                SDL_PopAudioQueueHead(stream->queue);
+                // Do this first, because the completion callbacks of the track might read what comes next.
                 SDL_zero(stream->input_spec);
                 stream->resample_offset = 0;
                 stream->input_chmap = NULL;
+                SDL_PopAudioQueueHead(stream->queue);
                 continue;
             }
             // There are no frames available, but the track hasn't been flushed, so more might be added later.
@@ -1428,11 +1525,30 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
         output_frames = SDL_min(output_frames, chunk_size);
         output_frames = (int) SDL_min(output_frames, available_frames);
 
-        if (!GetAudioStreamDataInternal(stream, &buf[total], output_frames, gain)) {
+        // The app can give us any address, but the converters need one that is aligned to the size of a sample.
+        Uint32 aligned_buffer[256];
+        void *dst = &buf[total];
+        const bool unaligned = ((uintptr_t)dst % SDL_AUDIO_BYTESIZE(stream->dst_spec.format)) != 0;
+        if (unaligned) {
+            dst = aligned_buffer;
+            output_frames = SDL_min(output_frames, (int)sizeof(aligned_buffer) / dst_frame_size);
+        }
+
+        const Sint64 resample_rate = GetAudioStreamResampleRate(stream, stream->input_spec.freq, stream->resample_offset);
+        if (resample_rate) {
+            Sint64 resample_offset = stream->resample_offset;
+            const Sint64 max_output_frames = SDL_GetResamplerOutputFrames(max_input_frames, resample_rate, &resample_offset);
+            output_frames = (int) SDL_clamp(max_output_frames, 1, output_frames);
+        }
+
+        if (!GetAudioStreamDataInternal(stream, dst, output_frames, gain)) {
             total = total ? total : -1;
             break;
         }
 
+        if (unaligned) {
+            SDL_memcpy(&buf[total], dst, output_frames * dst_frame_size);
+        }
         total += output_frames * dst_frame_size;
     }
 
@@ -1465,7 +1581,7 @@ int SDL_GetAudioStreamAvailable(SDL_AudioStream *stream)
         return 0;
     }
 
-    Sint64 count = GetAudioStreamAvailableFrames(stream, NULL);
+    Sint64 count = GetAudioStreamAvailableFrames(stream, NULL, NULL);
 
     // convert from sample frames to bytes in destination format.
     count *= SDL_AUDIO_FRAMESIZE(stream->dst_spec);
@@ -1502,10 +1618,11 @@ bool SDL_ClearAudioStream(SDL_AudioStream *stream)
 
     SDL_LockMutex(stream->lock);
 
-    SDL_ClearAudioQueue(stream->queue);
+    // Do this first, because the completion callbacks of the data might use the stream.
     SDL_zero(stream->input_spec);
     stream->input_chmap = NULL;
     stream->resample_offset = 0;
+    SDL_ClearAudioQueue(stream->queue);
 
     SDL_UnlockMutex(stream->lock);
     return true;
@@ -1523,18 +1640,30 @@ void SDL_DestroyAudioStream(SDL_AudioStream *stream)
 
     const bool simplified = stream->simplified;
     if (simplified) {
+        // Another thread might close the device at any time, which unbinds the stream and frees the device, so this needs the lock.
+        SDL_AudioDeviceID devid = 0;
+        SDL_LockMutex(stream->lock);
         if (stream->bound_device) {
             SDL_assert(stream->bound_device->simplified);
-            SDL_CloseAudioDevice(stream->bound_device->instance_id);  // this will unbind the stream.
+            devid = stream->bound_device->instance_id;
+        }
+        SDL_UnlockMutex(stream->lock);
+
+        if (devid) {
+            SDL_CloseAudioDevice(devid);  // this will unbind the stream.
         }
     } else {
         SDL_UnbindAudioStream(stream);
     }
 
+    // This calls the completion callbacks of the data that is still queued. They can use the stream, but
+    // they can't add more data, because nobody would free that.
+    stream->destroying = true;
+    SDL_DestroyAudioQueue(stream->queue);
+
     SDL_aligned_free(stream->work_buffer);
     SDL_free(stream->src_chmap);
     SDL_free(stream->dst_chmap);
-    SDL_DestroyAudioQueue(stream->queue);
     SDL_DestroyMutex(stream->lock);
 
     SDL_free(stream);

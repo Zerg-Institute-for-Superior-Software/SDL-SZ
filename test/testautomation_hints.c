@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 static const char *HintsEnum[] = {
     SDL_HINT_FRAMEBUFFER_ACCELERATION,
@@ -271,6 +272,281 @@ static int SDLCALL hints_setHint(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check that SDL_GetHint() returns the new value in a callback
+ */
+typedef struct {
+    int calls;
+    char newValue[16];
+    char currentValue[16];
+} HintQueryContext;
+
+static void SDLCALL hints_testHintQueried(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    HintQueryContext *context = (HintQueryContext *)userdata;
+    const char *value = SDL_GetHint(name);
+
+    ++context->calls;
+    SDL_strlcpy(context->newValue, hint ? hint : "NULL", sizeof(context->newValue));
+    SDL_strlcpy(context->currentValue, value ? value : "NULL", sizeof(context->currentValue));
+}
+
+static void hints_checkQuery(HintQueryContext *context, const char *expected)
+{
+    SDLTest_AssertCheck(context->calls == 1, "Callback was called %d times, expected 1", context->calls);
+    SDLTest_AssertCheck(SDL_strcmp(context->newValue, expected) == 0,
+        "Callback was called with \"%s\", expected \"%s\"", context->newValue, expected);
+    SDLTest_AssertCheck(SDL_strcmp(context->currentValue, expected) == 0,
+        "SDL_GetHint() returned \"%s\" in the callback, expected \"%s\"", context->currentValue, expected);
+    SDL_zerop(context);
+}
+
+static int SDLCALL hints_testCallbackGetHint(void *arg)
+{
+    const char *testHint = "SDL_AUTOMATED_TEST_QUERY_HINT";
+    HintQueryContext context;
+
+    SDL_zero(context);
+    SDL_AddHintCallback(testHint, hints_testHintQueried, &context);
+    SDLTest_AssertPass("Call to SDL_AddHintCallback()");
+    hints_checkQuery(&context, "NULL");
+
+    SDL_SetHint(testHint, "value");
+    SDLTest_AssertPass("Call to SDL_SetHint(\"value\")");
+    hints_checkQuery(&context, "value");
+
+    SDL_ResetHint(testHint);
+    SDLTest_AssertPass("Call to SDL_ResetHint()");
+    hints_checkQuery(&context, "NULL");
+
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), testHint, "environment", true);
+    SDL_SetHintWithPriority(testHint, "override", SDL_HINT_OVERRIDE);
+    SDLTest_AssertPass("Call to SDL_SetHintWithPriority(\"override\", SDL_HINT_OVERRIDE) with an environment variable");
+    hints_checkQuery(&context, "override");
+
+    SDL_ResetHint(testHint);
+    SDLTest_AssertPass("Call to SDL_ResetHint() with an environment variable");
+    hints_checkQuery(&context, "environment");
+
+    SDL_RemoveHintCallback(testHint, hints_testHintQueried, &context);
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), testHint);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Check that a callback can remove any callback of the hint
+ */
+typedef struct HintWatcher {
+    int calls;
+    const char *trigger; /* the value that this watcher reacts to */
+    struct HintWatcher *remove;
+    const char *set;
+} HintWatcher;
+
+static void SDLCALL hints_testHintWatched(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    HintWatcher *watcher = (HintWatcher *)userdata;
+
+    ++watcher->calls;
+    if (hint && watcher->trigger && SDL_strcmp(hint, watcher->trigger) == 0) {
+        watcher->trigger = NULL;
+        if (watcher->set) {
+            SDL_SetHint(name, watcher->set);
+        }
+        if (watcher->remove) {
+            SDL_RemoveHintCallback(name, hints_testHintWatched, watcher->remove);
+        }
+    }
+}
+
+static void hints_addWatchers(const char *name, HintWatcher *watchers, int count)
+{
+    int i;
+
+    /* The newest one is called first */
+    for (i = count - 1; i >= 0; --i) {
+        SDL_AddHintCallback(name, hints_testHintWatched, &watchers[i]);
+        watchers[i].calls = 0;
+    }
+}
+
+static void hints_removeWatchers(const char *name, HintWatcher *watchers, int count)
+{
+    int i;
+
+    for (i = 0; i < count; ++i) {
+        SDL_RemoveHintCallback(name, hints_testHintWatched, &watchers[i]);
+    }
+}
+
+static int SDLCALL hints_testRemoveCallbackFromCallback(void *arg)
+{
+    const char *testHint = "SDL_AUTOMATED_TEST_WATCHED_HINT";
+    HintWatcher watchers[4];
+    int i, removed;
+
+    /* The first watcher removes each of the others and itself, all others have to be called */
+    for (removed = 0; removed < SDL_arraysize(watchers); ++removed) {
+        SDL_zeroa(watchers);
+        SDL_SetHint(testHint, "initial");
+        hints_addWatchers(testHint, watchers, SDL_arraysize(watchers));
+        watchers[0].trigger = "changed";
+        watchers[0].remove = &watchers[removed];
+
+        SDL_SetHint(testHint, "changed");
+        SDLTest_AssertPass("Call to SDL_SetHint(), the first callback removes callback %d", removed);
+        for (i = 0; i < SDL_arraysize(watchers); ++i) {
+            const int expected = (i == removed && i != 0) ? 0 : 1;
+            SDLTest_AssertCheck(watchers[i].calls == expected,
+                "Callback %d was called %d times, expected %d", i, watchers[i].calls, expected);
+        }
+        hints_removeWatchers(testHint, watchers, SDL_arraysize(watchers));
+    }
+
+    /* The same for the last change in a reset, which is to the value of the environment variable */
+    SDL_zeroa(watchers);
+    SDL_SetHint(testHint, "initial");
+    hints_addWatchers(testHint, watchers, SDL_arraysize(watchers));
+    watchers[0].trigger = "environment";
+    watchers[0].remove = &watchers[1];
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), testHint, "environment", true);
+    SDL_ResetHint(testHint);
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), testHint);
+    SDLTest_AssertPass("Call to SDL_ResetHint(), the first callback removes callback 1");
+    for (i = 0; i < SDL_arraysize(watchers); ++i) {
+        const int expected = (i == 1) ? 0 : 1;
+        SDLTest_AssertCheck(watchers[i].calls == expected,
+            "Callback %d was called %d times, expected %d", i, watchers[i].calls, expected);
+    }
+    hints_removeWatchers(testHint, watchers, SDL_arraysize(watchers));
+
+    /* The first watcher sets the hint again, and the last one removes the second one during the inner change */
+    SDL_zeroa(watchers);
+    SDL_SetHint(testHint, "initial");
+    hints_addWatchers(testHint, watchers, SDL_arraysize(watchers));
+    watchers[0].trigger = "outer";
+    watchers[0].set = "inner";
+    watchers[3].trigger = "inner";
+    watchers[3].remove = &watchers[1];
+    SDL_SetHint(testHint, "outer");
+    SDLTest_AssertPass("Call to SDL_SetHint(), callback 1 is removed during a nested call");
+    for (i = 0; i < SDL_arraysize(watchers); ++i) {
+        const int expected = (i == 1) ? 1 : 2;
+        SDLTest_AssertCheck(watchers[i].calls == expected,
+            "Callback %d was called %d times, expected %d", i, watchers[i].calls, expected);
+    }
+    hints_removeWatchers(testHint, watchers, SDL_arraysize(watchers));
+    SDL_ResetHint(testHint);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Check that a callback is not registered if SDL_AddHintCallback() runs out of memory
+ */
+static void SDLCALL hints_countCalls(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    int *calls = (int *)userdata;
+    ++*calls;
+}
+
+static int SDLCALL hints_testAddCallbackOutOfMemory(void *arg)
+{
+    char testHint[64];
+    const char *value;
+    bool result, failed;
+    int calls, expected;
+    int i = 0;
+
+    /* Make sure that the storage for hints exists */
+    SDL_SetHint("SDL_AUTOMATED_TEST_HINT", NULL);
+
+    do {
+        SDL_snprintf(testHint, sizeof(testHint), "SDL_AUTOMATED_TEST_ADD_CALLBACK_HINT_%d", i);
+        calls = 0;
+        FailAllocation(i);
+        result = SDL_AddHintCallback(testHint, hints_countCalls, &calls);
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_AddHintCallback(), allocation %d %s", i, failed ? "fails" : "is not reached");
+        SDLTest_AssertCheck(result == !failed, "Verify result, got %d, expected %d", result, !failed);
+        expected = result ? 1 : 0;
+        SDLTest_AssertCheck(calls == expected, "Callback was called %d times, expected %d", calls, expected);
+
+        result = SDL_SetHint(testHint, "value");
+        SDLTest_AssertPass("Call to SDL_SetHint()");
+        SDLTest_AssertCheck(result, "Verify result, got %d, expected 1", result);
+        value = SDL_GetHint(testHint);
+        SDLTest_AssertCheck(value && SDL_strcmp(value, "value") == 0, "Verify hint, got \"%s\", expected \"value\"", value);
+        expected *= 2;
+        SDLTest_AssertCheck(calls == expected, "Callback was called %d times, expected %d", calls, expected);
+
+        SDL_RemoveHintCallback(testHint, hints_countCalls, &calls);
+        SDL_ResetHint(testHint);
+        ++i;
+    } while (failed);
+    SDLTest_AssertCheck(i > 1, "Verify that an allocation failed");
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Check that a hint keeps its value if SDL_SetHint() runs out of memory
+ */
+static int SDLCALL hints_testSetHintOutOfMemory(void *arg)
+{
+    const char *testHint = "SDL_AUTOMATED_TEST_CHANGED_HINT";
+    const char *newHint = "SDL_AUTOMATED_TEST_NEW_HINT";
+    const char *value, *expected;
+    bool result, failed;
+    int calls;
+    int i = 0;
+
+    /* Change an existing hint */
+    SDL_AddHintCallback(testHint, hints_countCalls, &calls);
+    do {
+        SDL_SetHint(testHint, "old");
+        calls = 0;
+        FailAllocation(i);
+        result = SDL_SetHint(testHint, "new");
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_SetHint() for an existing hint, allocation %d %s", i, failed ? "fails" : "is not reached");
+        SDLTest_AssertCheck(result == !failed, "Verify result, got %d, expected %d", result, !failed);
+        value = SDL_GetHint(testHint);
+        expected = result ? "new" : "old";
+        SDLTest_AssertCheck(value && SDL_strcmp(value, expected) == 0,
+            "Verify hint, got \"%s\", expected \"%s\"", value, expected);
+        SDLTest_AssertCheck(calls == (result ? 1 : 0),
+            "Callback was called %d times, expected %d", calls, result ? 1 : 0);
+        ++i;
+    } while (failed);
+    SDLTest_AssertCheck(i > 1, "Verify that an allocation failed");
+    SDL_RemoveHintCallback(testHint, hints_countCalls, &calls);
+    SDL_ResetHint(testHint);
+
+    /* Add a new hint */
+    i = 0;
+    do {
+        FailAllocation(i);
+        result = SDL_SetHint(newHint, "new");
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_SetHint() for a new hint, allocation %d %s", i, failed ? "fails" : "is not reached");
+        SDLTest_AssertCheck(result == !failed, "Verify result, got %d, expected %d", result, !failed);
+        value = SDL_GetHint(newHint);
+        if (result) {
+            SDLTest_AssertCheck(value && SDL_strcmp(value, "new") == 0,
+                "Verify hint, got \"%s\", expected \"new\"", value);
+        } else {
+            SDLTest_AssertCheck(!value, "Verify hint, got \"%s\", expected NULL", value);
+        }
+        ++i;
+    } while (failed);
+    SDLTest_AssertCheck(i > 1, "Verify that an allocation failed");
+    SDL_ResetHint(newHint);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Hints test cases */
@@ -282,10 +558,30 @@ static const SDLTest_TestCaseReference hintsSetHint = {
     hints_setHint, "hints_setHint", "Call to SDL_SetHint", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference hintsTestCallbackGetHint = {
+    hints_testCallbackGetHint, "hints_testCallbackGetHint", "Call to SDL_GetHint from a callback", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference hintsTestRemoveCallbackFromCallback = {
+    hints_testRemoveCallbackFromCallback, "hints_testRemoveCallbackFromCallback", "Call to SDL_RemoveHintCallback from a callback", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference hintsTestAddCallbackOutOfMemory = {
+    hints_testAddCallbackOutOfMemory, "hints_testAddCallbackOutOfMemory", "Call to SDL_AddHintCallback without enough memory", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference hintsTestSetHintOutOfMemory = {
+    hints_testSetHintOutOfMemory, "hints_testSetHintOutOfMemory", "Call to SDL_SetHint without enough memory", TEST_ENABLED
+};
+
 /* Sequence of Hints test cases */
 static const SDLTest_TestCaseReference *hintsTests[] = {
     &hintsGetHint,
     &hintsSetHint,
+    &hintsTestCallbackGetHint,
+    &hintsTestRemoveCallbackFromCallback,
+    &hintsTestAddCallbackOutOfMemory,
+    &hintsTestSetHintOutOfMemory,
     NULL
 };
 

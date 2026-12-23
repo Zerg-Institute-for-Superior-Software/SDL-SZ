@@ -1,0 +1,38 @@
+add_sdl_regression_test(gpu_vulkan_swapchain
+    SOURCES regress_gpu_vulkan_swapchain.c
+    CASES
+        recreation_during_cleanup
+        released_fence_in_use
+        minimized_window
+        failed_swapchain_recreation
+        incomplete_swapchain
+        out_of_memory_swapchain
+        lost_surface
+        window_without_surface
+        window_claimed_twice
+        present_to_many_windows
+        out_of_memory_claim
+        out_of_memory_acquire
+        surface_lost_during_recreation
+        swapchain_texture_names
+        failed_submission
+        change_swapchain_with_unfinished_frame
+        change_swapchain_after_frame
+        change_swapchain_after_lost_device
+        acquire_with_unfinished_frame
+        acquire_second_texture
+        destroy_lost_device
+        destroy_lost_device_out_of_memory
+        failed_reset
+)
+
+# SDL_stack_alloc() uses the heap here
+add_sdl_regression_test(gpu_vulkan_swapchain/no_alloca
+    SOURCES
+        regress_gpu_vulkan_swapchain.c
+        "${SDL3_SOURCE_DIR}/src/gpu/vulkan/SDL_gpu_vulkan.c"
+    DEFINITIONS SDL_DISABLE_ALLOCA
+    CASES
+        incomplete_swapchain
+        out_of_memory_swapchain
+)

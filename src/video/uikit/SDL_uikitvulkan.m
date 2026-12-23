@@ -36,8 +36,9 @@
 
 #include <dlfcn.h>
 
-const char *defaultPaths[] = {
+static const char *defaultPaths[] = {
     "libvulkan.dylib",
+    "libMoltenVK.dylib",
 };
 
 /* Since libSDL is static, could use RTLD_SELF. Using RTLD_DEFAULT is future
@@ -81,26 +82,33 @@ bool UIKit_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
             paths = &path;
             numPaths = 1;
         } else {
-            // Look for the .dylib packaged with the application instead.
+            // Look for a .dylib packaged with the application instead.
             paths = defaultPaths;
             numPaths = SDL_arraysize(defaultPaths);
         }
 
-        for (i = 0; i < numPaths && _this->vulkan_config.loader_handle == NULL; i++) {
+        for (i = 0; i < numPaths && !vkGetInstanceProcAddr; i++) {
+            SDL_SharedObject *handle = SDL_LoadObject(paths[i]);
+            if (!handle) {
+                continue;
+            }
+
+            // Unload the previous library, it wasn't a Vulkan loader
+            UIKit_Vulkan_UnloadLibrary(_this);
             foundPath = paths[i];
-            _this->vulkan_config.loader_handle = SDL_LoadObject(foundPath);
+            _this->vulkan_config.loader_handle = handle;
+            vkGetInstanceProcAddr =
+                (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(
+                    _this->vulkan_config.loader_handle,
+                    "vkGetInstanceProcAddr");
         }
 
         if (_this->vulkan_config.loader_handle == NULL) {
             return SDL_SetError("Failed to load Vulkan Portability library");
         }
 
-        SDL_strlcpy(_this->vulkan_config.loader_path, path,
+        SDL_strlcpy(_this->vulkan_config.loader_path, foundPath,
                     SDL_arraysize(_this->vulkan_config.loader_path));
-        vkGetInstanceProcAddr =
-            (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(
-                _this->vulkan_config.loader_handle,
-                "vkGetInstanceProcAddr");
     }
 
     if (!vkGetInstanceProcAddr) {
@@ -153,7 +161,7 @@ bool UIKit_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
     return true;
 
 fail:
-    _this->vulkan_config.loader_handle = NULL;
+    UIKit_Vulkan_UnloadLibrary(_this);
     return false;
 }
 

@@ -43,6 +43,7 @@
 #include "../../thread/SDL_systhread.h"
 #include "../../core/linux/SDL_evdev_capabilities.h"
 #include "../../core/linux/SDL_udev.h"
+#include "../../core/unix/SDL_poll.h"
 
 #ifndef SDL_USE_LIBUDEV
 #include <dirent.h>
@@ -95,15 +96,7 @@ static bool V4L2_WaitDevice(SDL_Camera *device)
     int rc;
 
     do {
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(fd, &fds);
-
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 100 * 1000;
-
-        rc = select(fd + 1, &fds, NULL, NULL, &tv);
+        rc = SDL_IOReady(fd, SDL_IOR_READ | SDL_IOR_NO_RETRY, SDL_MS_TO_NS(100));
         if ((rc == -1) && (errno == EINTR)) {
             rc = 0;  // pretend it was a timeout, keep looping.
         } else if (rc > 0) {
@@ -724,6 +717,14 @@ static bool V4L2_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
         return false;
     }
 
+    // The driver might want larger buffers, because it adds padding to each line, or compresses the image.
+    size_t padded_size = (size_t)fmt.fmt.pix.bytesperline * spec->height;
+    if (spec->format == SDL_PIXELFORMAT_IYUV) {
+        padded_size += 2 * (((size_t)fmt.fmt.pix.bytesperline + 1) / 2) * ((spec->height + 1) / 2);
+    }
+    size = SDL_max(size, padded_size);  // some old drivers don't set sizeimage.
+    size = SDL_max(size, fmt.fmt.pix.sizeimage);
+
     bool rc = true;
     switch (io) {
         case IO_METHOD_READ:
@@ -762,6 +763,9 @@ static bool V4L2_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
 
 static bool FindV4L2CameraByBusInfoCallback(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // the app hasn't closed it yet, but it's gone. If it was plugged in again, that's a new camera.
+    }
     const V4L2DeviceHandle *handle = (const V4L2DeviceHandle *) device->handle;
     return (SDL_strcmp(handle->bus_info, (const char *) userdata) == 0);
 }
@@ -1023,6 +1027,9 @@ static bool V4L2_udev_initialized;
 
 static bool FindV4L2CameraByPathCallback(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // this is gone already, and a new camera might have the same path.
+    }
     const V4L2DeviceHandle *handle = (const V4L2DeviceHandle *) device->handle;
     return (SDL_strcmp(handle->path, (const char *) userdata) == 0);
 }

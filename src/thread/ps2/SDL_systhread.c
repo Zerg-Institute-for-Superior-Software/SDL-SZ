@@ -31,27 +31,65 @@
 #include "../SDL_thread_c.h"
 #include <kernel.h>
 
-static void FinishThread(SDL_Thread *thread)
+typedef struct DetachedThread
+{
+    int handle;
+    int sema;
+    struct DetachedThread *next;
+} DetachedThread;
+
+// The detached threads that haven't been cleaned up
+static void *detached_threads;
+
+static void FinishThread(int handle, int sema)
 {
     ee_thread_status_t info;
     int res;
 
-    res = ReferThreadStatus(thread->handle, &info);
-    TerminateThread(thread->handle);
-    DeleteThread(thread->handle);
-    DeleteSema((int)thread->endfunc);
+    res = ReferThreadStatus(handle, &info);
+    TerminateThread(handle);
+    DeleteThread(handle);
+    DeleteSema(sema);
 
     if (res > 0) {
         SDL_free(info.stack);
     }
 }
 
+static void AddDetachedThread(DetachedThread *detached)
+{
+    do {
+        detached->next = (DetachedThread *)SDL_GetAtomicPointer(&detached_threads);
+    } while (!SDL_CompareAndSwapAtomicPointer(&detached_threads, detached->next, detached));
+}
+
+// A thread can't free its own stack, so this is done when another one is created
+static void CleanupDetachedThreads(void)
+{
+    DetachedThread *detached = (DetachedThread *)SDL_SetAtomicPointer(&detached_threads, NULL);
+
+    while (detached) {
+        DetachedThread *next = detached->next;
+        if (PollSema(detached->sema) >= 0) {
+            FinishThread(detached->handle, detached->sema);
+            SDL_free(detached);
+        } else {
+            AddDetachedThread(detached);
+        }
+        detached = next;
+    }
+}
+
 static int childThread(void *arg)
 {
     SDL_Thread *thread = (SDL_Thread *)arg;
-    int res = thread->userfunc(thread->userdata);
-    SignalSema((int)thread->endfunc);
-    return res;
+    const int sema = (int)thread->endfunc;
+
+    SDL_RunThread(thread);
+
+    // The SDL_Thread may be gone now
+    SignalSema(sema);
+    return 0;
 }
 
 bool SDL_SYS_CreateThread(SDL_Thread *thread,
@@ -61,8 +99,11 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     ee_thread_status_t status;
     ee_thread_t eethread;
     ee_sema_t sema;
+    int sema_id;
     size_t stack_size;
     int priority = 32;
+
+    CleanupDetachedThreads();
 
     // Set priority of new thread to the same as the current thread
     // status.size = sizeof(ee_thread_t);
@@ -77,12 +118,16 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     eethread.option = 0;
     eethread.func = &childThread;
     eethread.stack = SDL_malloc(stack_size);
+    if (!eethread.stack) {
+        return false;
+    }
     eethread.stack_size = stack_size;
     eethread.gp_reg = &_gp;
     eethread.initial_priority = priority;
     thread->handle = CreateThread(&eethread);
 
     if (thread->handle < 0) {
+        SDL_free(eethread.stack);
         return SDL_SetError("CreateThread() failed");
     }
 
@@ -90,9 +135,18 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     sema.init_count = 0;
     sema.max_count = 1;
     sema.option = 0;
-    thread->endfunc = (void *)CreateSema(&sema);
+    sema_id = CreateSema(&sema);
+    if (sema_id < 0) {
+        DeleteThread(thread->handle);
+        SDL_free(eethread.stack);
+        return SDL_SetError("CreateSema() failed");
+    }
+    thread->endfunc = (void *)sema_id;
 
     if (StartThread(thread->handle, thread) < 0) {
+        DeleteSema(sema_id);
+        DeleteThread(thread->handle);
+        SDL_free(eethread.stack);
         return SDL_SetError("StartThread() failed");
     }
 
@@ -115,12 +169,18 @@ void SDL_SYS_WaitThread(SDL_Thread *thread)
 {
     WaitSema((int)thread->endfunc);
     ReleaseWaitThread(thread->handle);
-    FinishThread(thread);
+    FinishThread(thread->handle, (int)thread->endfunc);
 }
 
 void SDL_SYS_DetachThread(SDL_Thread *thread)
 {
-    // Do nothing.
+    DetachedThread *detached = (DetachedThread *)SDL_malloc(sizeof(*detached));
+
+    if (detached) {
+        detached->handle = thread->handle;
+        detached->sema = (int)thread->endfunc;
+        AddDetachedThread(detached);
+    }
 }
 
 bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)

@@ -137,6 +137,7 @@ bool SDL_INTERSECTRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
 bool SDL_UNIONRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
 {
     SCALARTYPE Amin, Amax, Bmin, Bmax;
+    RECTTYPE rect;
 
     CHECK_PARAM(!A) {
         return SDL_InvalidParamError("A");
@@ -171,11 +172,14 @@ bool SDL_UNIONRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
     if (Bmin < Amin) {
         Amin = Bmin;
     }
-    result->x = Amin;
     if (Bmax > Amax) {
         Amax = Bmax;
     }
-    result->w = Amax - Amin;
+    if (((BIGSCALARTYPE)Amax - Amin) > SCALARTYPE_MAX) {
+        return SDL_SetError("Potential rect math overflow");
+    }
+    rect.x = Amin;
+    rect.w = Amax - Amin;
 
     // Vertical union
     Amin = A->y;
@@ -185,11 +189,16 @@ bool SDL_UNIONRECT(const RECTTYPE *A, const RECTTYPE *B, RECTTYPE *result)
     if (Bmin < Amin) {
         Amin = Bmin;
     }
-    result->y = Amin;
     if (Bmax > Amax) {
         Amax = Bmax;
     }
-    result->h = Amax - Amin;
+    if (((BIGSCALARTYPE)Amax - Amin) > SCALARTYPE_MAX) {
+        return SDL_SetError("Potential rect math overflow");
+    }
+    rect.y = Amin;
+    rect.h = Amax - Amin;
+
+    *result = rect;
     return true;
 }
 
@@ -215,8 +224,10 @@ bool SDL_ENCLOSEPOINTS(const POINTTYPE *points, int count, const RECTTYPE *clip,
         bool added = false;
         const SCALARTYPE clip_minx = clip->x;
         const SCALARTYPE clip_miny = clip->y;
-        const SCALARTYPE clip_maxx = clip->x + clip->w - ENCLOSEPOINTS_EPSILON;
-        const SCALARTYPE clip_maxy = clip->y + clip->h - ENCLOSEPOINTS_EPSILON;
+        const BIGSCALARTYPE clip_right = (BIGSCALARTYPE)clip->x + clip->w - ENCLOSEPOINTS_EPSILON;
+        const BIGSCALARTYPE clip_bottom = (BIGSCALARTYPE)clip->y + clip->h - ENCLOSEPOINTS_EPSILON;
+        const SCALARTYPE clip_maxx = (SCALARTYPE)SDL_min(clip_right, SCALARTYPE_MAX);
+        const SCALARTYPE clip_maxy = (SCALARTYPE)SDL_min(clip_bottom, SCALARTYPE_MAX);
 
         // Special case for empty rectangle
         if (SDL_RECTEMPTY(clip)) {
@@ -285,6 +296,10 @@ bool SDL_ENCLOSEPOINTS(const POINTTYPE *points, int count, const RECTTYPE *clip,
     }
 
     if (result) {
+        if (((BIGSCALARTYPE)maxx - minx + ENCLOSEPOINTS_EPSILON) > SCALARTYPE_MAX ||
+            ((BIGSCALARTYPE)maxy - miny + ENCLOSEPOINTS_EPSILON) > SCALARTYPE_MAX) {
+            return SDL_SetError("Potential rect math overflow");
+        }
         result->x = minx;
         result->y = miny;
         result->w = (maxx - minx) + ENCLOSEPOINTS_EPSILON;
@@ -411,16 +426,16 @@ bool SDL_INTERSECTRECTANDLINE(const RECTTYPE *rect, SCALARTYPE *X1, SCALARTYPE *
         if (outcode1) {
             if (outcode1 & CODE_TOP) {
                 y = recty1;
-                x = (SCALARTYPE) (x1 + ((BIGSCALARTYPE)(x2 - x1) * (y - y1)) / (y2 - y1));
+                x = (SCALARTYPE) (x1 + SCALEDIFFERENCE((BIGSCALARTYPE)x2 - x1, (BIGSCALARTYPE)y - y1, (BIGSCALARTYPE)y2 - y1));
             } else if (outcode1 & CODE_BOTTOM) {
                 y = recty2;
-                x = (SCALARTYPE) (x1 + ((BIGSCALARTYPE)(x2 - x1) * (y - y1)) / (y2 - y1));
+                x = (SCALARTYPE) (x1 + SCALEDIFFERENCE((BIGSCALARTYPE)x2 - x1, (BIGSCALARTYPE)y - y1, (BIGSCALARTYPE)y2 - y1));
             } else if (outcode1 & CODE_LEFT) {
                 x = rectx1;
-                y = (SCALARTYPE) (y1 + ((BIGSCALARTYPE)(y2 - y1) * (x - x1)) / (x2 - x1));
+                y = (SCALARTYPE) (y1 + SCALEDIFFERENCE((BIGSCALARTYPE)y2 - y1, (BIGSCALARTYPE)x - x1, (BIGSCALARTYPE)x2 - x1));
             } else if (outcode1 & CODE_RIGHT) {
                 x = rectx2;
-                y = (SCALARTYPE) (y1 + ((BIGSCALARTYPE)(y2 - y1) * (x - x1)) / (x2 - x1));
+                y = (SCALARTYPE) (y1 + SCALEDIFFERENCE((BIGSCALARTYPE)y2 - y1, (BIGSCALARTYPE)x - x1, (BIGSCALARTYPE)x2 - x1));
             }
 
             // The new point lies between the current endpoints. Clamp it there so
@@ -436,23 +451,23 @@ bool SDL_INTERSECTRECTANDLINE(const RECTTYPE *rect, SCALARTYPE *X1, SCALARTYPE *
             if (outcode2 & CODE_TOP) {
                 SDL_assert(y2 != y1); // if equal: division by zero.
                 y = recty1;
-                x = (SCALARTYPE) (x1 + ((BIGSCALARTYPE)(x2 - x1) * (y - y1)) / (y2 - y1));
+                x = (SCALARTYPE) (x1 + SCALEDIFFERENCE((BIGSCALARTYPE)x2 - x1, (BIGSCALARTYPE)y - y1, (BIGSCALARTYPE)y2 - y1));
             } else if (outcode2 & CODE_BOTTOM) {
                 SDL_assert(y2 != y1); // if equal: division by zero.
                 y = recty2;
-                x = (SCALARTYPE) (x1 + ((BIGSCALARTYPE)(x2 - x1) * (y - y1)) / (y2 - y1));
+                x = (SCALARTYPE) (x1 + SCALEDIFFERENCE((BIGSCALARTYPE)x2 - x1, (BIGSCALARTYPE)y - y1, (BIGSCALARTYPE)y2 - y1));
             } else if (outcode2 & CODE_LEFT) {
                 /* If this assertion ever fires, here's the static analysis that warned about it:
                    http://buildbot.libsdl.org/sdl-static-analysis/sdl-macosx-static-analysis/sdl-macosx-static-analysis-1101/report-b0d01a.html#EndPath */
                 SDL_assert(x2 != x1); // if equal: division by zero.
                 x = rectx1;
-                y = (SCALARTYPE) (y1 + ((BIGSCALARTYPE)(y2 - y1) * (x - x1)) / (x2 - x1));
+                y = (SCALARTYPE) (y1 + SCALEDIFFERENCE((BIGSCALARTYPE)y2 - y1, (BIGSCALARTYPE)x - x1, (BIGSCALARTYPE)x2 - x1));
             } else if (outcode2 & CODE_RIGHT) {
                 /* If this assertion ever fires, here's the static analysis that warned about it:
                    http://buildbot.libsdl.org/sdl-static-analysis/sdl-macosx-static-analysis/sdl-macosx-static-analysis-1101/report-39b114.html#EndPath */
                 SDL_assert(x2 != x1); // if equal: division by zero.
                 x = rectx2;
-                y = (SCALARTYPE) (y1 + ((BIGSCALARTYPE)(y2 - y1) * (x - x1)) / (x2 - x1));
+                y = (SCALARTYPE) (y1 + SCALEDIFFERENCE((BIGSCALARTYPE)y2 - y1, (BIGSCALARTYPE)x - x1, (BIGSCALARTYPE)x2 - x1));
             }
 
             // The new point lies between the current endpoints. Clamp it there so
@@ -477,7 +492,9 @@ bool SDL_INTERSECTRECTANDLINE(const RECTTYPE *rect, SCALARTYPE *X1, SCALARTYPE *
 #undef POINTTYPE
 #undef SCALARTYPE
 #undef BIGSCALARTYPE
+#undef SCALARTYPE_MAX
 #undef COMPUTEOUTCODE
+#undef SCALEDIFFERENCE
 #undef ENCLOSEPOINTS_EPSILON
 #undef SDL_RECT_CAN_OVERFLOW
 #undef SDL_HASINTERSECTION

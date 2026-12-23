@@ -123,6 +123,7 @@ struct SDL_Texture
     int pitch;
     SDL_Rect locked_rect;
     SDL_Surface *locked_surface; // Locked region exposed as a SDL surface
+    void *locked_outside;        // Memory for a locked region without pixels of the texture, which the renderer doesn't know about
 
     Uint32 last_command_generation; // last command queue generation this texture was in.
 
@@ -280,6 +281,7 @@ struct SDL_Renderer
     SDL_Surface *(*RenderReadPixels)(SDL_Renderer *renderer, const SDL_Rect *rect);
     bool (*RenderPresent)(SDL_Renderer *renderer);
     void (*DestroyTexture)(SDL_Renderer *renderer, SDL_Texture *texture);
+    void (*DestroyGPURenderState)(SDL_Renderer *renderer, SDL_GPURenderState *state);
 
     void (*DestroyRenderer)(SDL_Renderer *renderer);
 
@@ -441,6 +443,9 @@ extern SDL_BlendOperation SDL_GetBlendModeAlphaOperation(SDL_BlendMode blendMode
    for a vertex buffer during RunCommandQueue(). Pointers returned here are only valid until
    the next call, because it might be in an array that gets realloc()'d. */
 extern void *SDL_AllocateRenderVertices(SDL_Renderer *renderer, size_t numbytes, size_t alignment, size_t *offset);
+
+// Get the whole number that a scaled position or size should be, if it is only off by the rounding errors of the scale
+extern float SDL_RemoveScaleError(float value);
 
 // Let the video subsystem destroy a renderer without making its pointer invalid.
 extern void SDL_DestroyRendererWithoutFreeing(SDL_Renderer *renderer);

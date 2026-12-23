@@ -42,6 +42,7 @@ typedef struct GenericAsyncIOQueueData
     SDL_Mutex *lock;
     SDL_Condition *condition;
     SDL_AsyncIOTask completed_tasks;
+    SDL_AsyncIOTask *last_completed_task;  // only valid if completed_tasks isn't empty.
 } GenericAsyncIOQueueData;
 
 typedef struct GenericAsyncIOData
@@ -55,7 +56,10 @@ static void AsyncIOTaskComplete(SDL_AsyncIOTask *task)
     SDL_assert(task->queue);
     GenericAsyncIOQueueData *data = (GenericAsyncIOQueueData *) task->queue->userdata;
     SDL_LockMutex(data->lock);
-    LINKED_LIST_PREPEND(task, data->completed_tasks, queue);
+    // results are taken from the start of the list, so put this at the end, to report them in order of completion.
+    SDL_AsyncIOTask *tail = LINKED_LIST_START(data->completed_tasks, queue) ? data->last_completed_task : &data->completed_tasks;
+    LINKED_LIST_PREPEND(task, (*tail), queue);
+    data->last_completed_task = task;
     SDL_SignalCondition(data->condition);  // wake a thread waiting on the queue.
     SDL_UnlockMutex(data->lock);
 }
@@ -271,7 +275,10 @@ static void ShutdownThreadpool(void)
 static Sint64 generic_asyncio_size(void *userdata)
 {
     GenericAsyncIOData *data = (GenericAsyncIOData *) userdata;
-    return SDL_GetIOSize(data->io);
+    SDL_LockMutex(data->lock);  // this might seek, so it can't run while a task uses the stream.
+    const Sint64 retval = SDL_GetIOSize(data->io);
+    SDL_UnlockMutex(data->lock);
+    return retval;
 }
 
 static bool generic_asyncio_io(void *userdata, SDL_AsyncIOTask *task)

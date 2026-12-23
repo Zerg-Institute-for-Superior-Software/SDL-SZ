@@ -91,12 +91,13 @@ static const struct
 } fmtmappings[] = {
     // This is not every possible format, just popular ones that SDL can reasonably handle.
     // (and we should probably trim this list more.)
+    // The names of RGB24 and A2R10G10B10 are misleading: in memory, blue is first in RGB24 (D3DFMT_R8G8B8), and red is in the lowest bits of A2R10G10B10 (D3DFMT_A2B10G10R10).
     { &SDL_MFVideoFormat_RGB555, SDL_PIXELFORMAT_XRGB1555, SDL_COLORSPACE_SRGB },
     { &SDL_MFVideoFormat_RGB565, SDL_PIXELFORMAT_RGB565, SDL_COLORSPACE_SRGB },
-    { &SDL_MFVideoFormat_RGB24, SDL_PIXELFORMAT_RGB24, SDL_COLORSPACE_SRGB },
+    { &SDL_MFVideoFormat_RGB24, SDL_PIXELFORMAT_BGR24, SDL_COLORSPACE_SRGB },
     { &SDL_MFVideoFormat_RGB32, SDL_PIXELFORMAT_XRGB8888, SDL_COLORSPACE_SRGB },
     { &SDL_MFVideoFormat_ARGB32, SDL_PIXELFORMAT_ARGB8888, SDL_COLORSPACE_SRGB },
-    { &SDL_MFVideoFormat_A2R10G10B10, SDL_PIXELFORMAT_ARGB2101010, SDL_COLORSPACE_SRGB },
+    { &SDL_MFVideoFormat_A2R10G10B10, SDL_PIXELFORMAT_ABGR2101010, SDL_COLORSPACE_SRGB },
     { &SDL_MFVideoFormat_YV12, SDL_PIXELFORMAT_YV12, SDL_COLORSPACE_BT709_LIMITED },
     { &SDL_MFVideoFormat_IYUV, SDL_PIXELFORMAT_IYUV, SDL_COLORSPACE_BT709_LIMITED },
     { &SDL_MFVideoFormat_YUY2,  SDL_PIXELFORMAT_YUY2, SDL_COLORSPACE_BT709_LIMITED },
@@ -358,6 +359,8 @@ typedef struct SDL_PrivateCameraData
     IMFSourceReader *srcreader;
     IMFSample *current_sample;
     int pitch;
+    bool has_clock_offset;
+    Uint64 clock_offset; // from the clock of the camera to SDL_GetTicksNS()
 } SDL_PrivateCameraData;
 
 static bool MEDIAFOUNDATION_WaitDevice(SDL_Camera *device)
@@ -392,6 +395,24 @@ static bool MEDIAFOUNDATION_WaitDevice(SDL_Camera *device)
     return true;
 }
 
+
+// Not every sample has a time. If it has none, this is the time when it arrived.
+static Uint64 MEDIAFOUNDATION_GetSampleTime(SDL_Camera *device, IMFSample *sample)
+{
+    const Uint64 now = SDL_GetTicksNS();
+    LONGLONG timestamp100NS = 0;
+
+    if (FAILED(IMFSample_GetSampleTime(sample, &timestamp100NS))) {
+        return now;
+    }
+
+    const Uint64 timestampNS = (Uint64)timestamp100NS * 100;  // the timestamps are in 100-nanosecond increments; move to full nanoseconds.
+    if (!device->hidden->has_clock_offset) {
+        device->hidden->clock_offset = now - timestampNS;
+        device->hidden->has_clock_offset = true;
+    }
+    return timestampNS + device->hidden->clock_offset;
+}
 
 #ifdef KEEP_ACQUIRED_BUFFERS_LOCKED
 
@@ -440,7 +461,6 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
 
     SDL_CameraFrameResult result = SDL_CAMERA_FRAME_READY;
     HRESULT ret;
-    LONGLONG timestamp100NS = 0;
     SDL_IMFObjects *objs = (SDL_IMFObjects *) SDL_calloc(1, sizeof (SDL_IMFObjects));
 
     if (objs == NULL) {
@@ -454,12 +474,7 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
     if (!surfprops) {
         result = SDL_CAMERA_FRAME_ERROR;
     } else {
-        ret = IMFSample_GetSampleTime(objs->sample, &timestamp100NS);
-        if (FAILED(ret)) {
-            result = SDL_CAMERA_FRAME_ERROR;
-        }
-
-        *timestampNS = timestamp100NS * 100;  // the timestamps are in 100-nanosecond increments; move to full nanoseconds.
+        *timestampNS = MEDIAFOUNDATION_GetSampleTime(device, objs->sample);
     }
 
     ret = (result == SDL_CAMERA_FRAME_ERROR) ? E_FAIL : IMFSample_ConvertToContiguousBuffer(objs->sample, &objs->buffer); // IMFSample_GetBufferByIndex(objs->sample, 0, &objs->buffer);
@@ -482,9 +497,6 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                 if (frame->format == SDL_PIXELFORMAT_MJPG) {
                     pitch = (LONG)buflen;
                 }
-                if (pitch < 0) { // image rows are reversed.
-                    pixels += -pitch * (frame->h - 1);
-                }
                 frame->pixels = pixels;
                 frame->pitch = (int)pitch;
                 if (!SDL_SetPointerPropertyWithCleanup(surfprops, PROP_SURFACE_IMFOBJS_POINTER, objs, CleanupIMF2DBuffer2, NULL)) {
@@ -498,9 +510,6 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                 CleanupIMF2DBuffer(NULL, objs);
                 result = SDL_CAMERA_FRAME_ERROR;
             } else {
-                if (pitch < 0) { // image rows are reversed.
-                    pixels += -pitch * (frame->h - 1);
-                }
                 frame->pixels = pixels;
                 frame->pitch = (int)pitch;
                 if (!SDL_SetPointerPropertyWithCleanup(surfprops, PROP_SURFACE_IMFOBJS_POINTER, objs, CleanupIMF2DBuffer, NULL)) {
@@ -549,19 +558,28 @@ static void MEDIAFOUNDATION_ReleaseFrame(SDL_Camera *device, SDL_Surface *frame)
 
 #else
 
+// `pixels` is the top row of the image, and `pitch` is what leads to the next one, so it's negative if the image rows are reversed.
 static SDL_CameraFrameResult MEDIAFOUNDATION_CopyFrame(SDL_Surface *frame, const BYTE *pixels, LONG pitch, DWORD buflen)
 {
+    const int framepitch = SDL_abs((int)pitch);
+    if (pitch < 0) {
+        buflen = (DWORD)framepitch * frame->h;
+    }
+
     frame->pixels = SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
     if (!frame->pixels) {
         return SDL_CAMERA_FRAME_ERROR;
     }
 
-    const BYTE *start = pixels;
-    if (pitch < 0) { // image rows are reversed.
-        start += -pitch * (frame->h - 1);
+    if (pitch < 0) {
+        const size_t rowlen = SDL_min(framepitch, frame->w * SDL_BYTESPERPIXEL(frame->format));
+        for (int y = 0; y < frame->h; y++) {
+            SDL_memcpy((BYTE *)frame->pixels + (y * framepitch), pixels + (y * pitch), rowlen);
+        }
+    } else {
+        SDL_memcpy(frame->pixels, pixels, buflen);
     }
-    SDL_memcpy(frame->pixels, start, buflen);
-    frame->pitch = (int)pitch;
+    frame->pitch = framepitch;
 
     return SDL_CAMERA_FRAME_READY;
 }
@@ -572,25 +590,14 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
 
     SDL_CameraFrameResult result = SDL_CAMERA_FRAME_READY;
     HRESULT ret;
-    LONGLONG timestamp100NS = 0;
 
     IMFSample *sample = device->hidden->current_sample;
     device->hidden->current_sample = NULL;
 
-    const SDL_PropertiesID surfprops = SDL_GetSurfaceProperties(frame);
-    if (!surfprops) {
-        result = SDL_CAMERA_FRAME_ERROR;
-    } else {
-        ret = IMFSample_GetSampleTime(sample, &timestamp100NS);
-        if (FAILED(ret)) {
-            result = SDL_CAMERA_FRAME_ERROR;
-        }
-
-        *timestampNS = timestamp100NS * 100; // the timestamps are in 100-nanosecond increments; move to full nanoseconds.
-    }
+    *timestampNS = MEDIAFOUNDATION_GetSampleTime(device, sample);
 
     IMFMediaBuffer *buffer = NULL;
-    ret = (result < 0) ? E_FAIL : IMFSample_ConvertToContiguousBuffer(sample, &buffer); // IMFSample_GetBufferByIndex(sample, 0, &buffer);
+    ret = IMFSample_ConvertToContiguousBuffer(sample, &buffer); // IMFSample_GetBufferByIndex(sample, 0, &buffer);
 
     if (FAILED(ret)) {
         result = SDL_CAMERA_FRAME_ERROR;
@@ -621,6 +628,10 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                 result = SDL_CAMERA_FRAME_ERROR;
             } else {
                 buflen = SDL_abs((int)pitch) * frame->h;
+                if (frame->format == SDL_PIXELFORMAT_YV12 || frame->format == SDL_PIXELFORMAT_IYUV ||
+                    frame->format == SDL_PIXELFORMAT_NV12 || frame->format == SDL_PIXELFORMAT_NV21) {
+                    buflen += buflen / 2; // the chroma planes follow the luma plane.
+                }
                 result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
                 IMF2DBuffer_Unlock2D(buffer2d);
             }
@@ -635,6 +646,9 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                     pitch = (LONG)buflen;
                 } else {
                     pitch = (LONG)device->hidden->pitch;
+                }
+                if (pitch < 0) { // image rows are reversed, the last one in memory is the top row.
+                    pixels += -pitch * (frame->h - 1);
                 }
                 result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
                 IMFMediaBuffer_Unlock(buffer);
@@ -830,6 +844,13 @@ static bool MEDIAFOUNDATION_OpenDevice(SDL_Camera *device, SDL_CameraSpec *spec)
     presentdesc = NULL;
     #endif
 
+    // the media type that the reader uses knows more about the format than ours, for example if RGB images are top-down.
+    IMFMediaType_Release(mediatype);
+    mediatype = NULL;
+
+    ret = IMFSourceReader_GetCurrentMediaType(srcreader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &mediatype);
+    CHECK_HRESULT("IMFSourceReader_GetCurrentMediaType", ret);
+
     ret = GetDefaultStride(mediatype, &lstride);
     CHECK_HRESULT("GetDefaultStride", ret);
 
@@ -1001,6 +1022,7 @@ static void MaybeAddDevice(IMFActivate *activation)
         return;  // already have this one.
     }
 
+    SDL_Camera *device = NULL;
     char *name = QueryActivationObjectString(activation, &SDL_MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
     if (name && symlink) {
         IMFMediaSource *source = NULL;
@@ -1010,7 +1032,7 @@ static void MaybeAddDevice(IMFActivate *activation)
             CameraFormatAddData add_data;
             GatherCameraSpecs(source, &add_data);
             if (add_data.num_specs > 0) {
-                SDL_AddCamera(name, SDL_CAMERA_POSITION_UNKNOWN, add_data.num_specs, add_data.specs, symlink);
+                device = SDL_AddCamera(name, SDL_CAMERA_POSITION_UNKNOWN, add_data.num_specs, add_data.specs, symlink);
             }
             SDL_free(add_data.specs);
             IMFActivate_ShutdownObject(activation);
@@ -1018,6 +1040,9 @@ static void MaybeAddDevice(IMFActivate *activation)
         }
     }
 
+    if (!device) {
+        SDL_free(symlink);  // otherwise the device keeps it as its handle.
+    }
     SDL_free(name);
 }
 

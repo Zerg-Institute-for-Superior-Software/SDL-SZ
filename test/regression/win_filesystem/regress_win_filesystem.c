@@ -1,0 +1,482 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+#include "SDL_internal.h"
+#include "core/windows/SDL_windows.h"
+#include "filesystem/SDL_sysfilesystem.h"
+
+#include <objbase.h>
+#include <objidl.h>
+
+/* A server isn't always at hand, so this can stand in for the file system. It only knows the names of folders. */
+static bool fake_folders = false;
+static char fake_names[8][64];
+static int num_fake_names;
+
+static bool CreateFakeFolder(const char *path)
+{
+    const char *separator = SDL_strrchr(path, '\\');
+    bool has_parent = false;
+    int i;
+
+    for (i = 0; i < num_fake_names; ++i) {
+        if (SDL_strcmp(path, fake_names[i]) == 0) {
+            return true;
+        }
+        if (separator && SDL_strlen(fake_names[i]) == (size_t)(separator - path) &&
+            SDL_strncmp(path, fake_names[i], separator - path) == 0) {
+            has_parent = true;
+        }
+    }
+    if (!has_parent || !separator[1] || num_fake_names == SDL_arraysize(fake_names)) {
+        return SDL_SetError("The system cannot find the path specified.");
+    }
+    SDL_strlcpy(fake_names[num_fake_names++], path, sizeof(fake_names[0]));
+    return true;
+}
+
+static bool CreateDirectoryOrFake(const char *path)
+{
+    return fake_folders ? CreateFakeFolder(path) : SDL_SYS_CreateDirectory(path);
+}
+
+#define SDL_SYS_CreateDirectory CreateDirectoryOrFake
+#include "filesystem/SDL_filesystem.c"
+#undef SDL_SYS_CreateDirectory
+
+#include "regression.h"
+
+/* The current directory without the separator at the end, for example C:\build */
+static const char *GetWorkingDirectory(void)
+{
+    static char result[1024];
+    char *path = SDL_GetCurrentDirectory();
+
+    REQUIRE(path && SDL_strlen(path) > 3 && SDL_strlen(path) < 512);
+    REQUIRE(path[1] == ':'); /* the tests need a build folder on a drive */
+    SDL_strlcpy(result, path, sizeof(result));
+    result[SDL_strlen(result) - 1] = '\0';
+    SDL_free(path);
+    return result;
+}
+
+static void create_missing_parents(void)
+{
+    static const char * const prefixes[] = {
+        "",         /* with a drive letter */
+        NULL,       /* from the root of the current drive */
+        "\\\\?\\",
+        "\\\\.\\",
+    };
+    static const char * const shares[] = {
+        "\\\\server\\share",
+        "//server/share",
+        "\\\\?\\UNC\\server\\share",
+        "\\\\.\\unc\\server\\share",
+        "//?/UNC/server/share",
+    };
+    const char *cwd = GetWorkingDirectory();
+    char parent[1024], path[1024];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(prefixes); ++i) {
+        if (prefixes[i]) {
+            SDL_snprintf(parent, sizeof(parent), "%s%s\\regress_parent", prefixes[i], cwd);
+        } else {
+            SDL_snprintf(parent, sizeof(parent), "%s\\regress_parent", cwd + 2);
+        }
+        SDL_snprintf(path, sizeof(path), "%s\\middle\\child", parent);
+        printf("creating %s\n", path);
+        CHECK(!SDL_GetPathInfo(parent, NULL));
+        CHECK(SDL_CreateDirectory(path));
+        CHECK(SDL_GetPathInfo(path, NULL));
+
+        SDL_RemovePath(path);
+        SDL_snprintf(path, sizeof(path), "%s\\middle", parent);
+        SDL_RemovePath(path);
+        SDL_RemovePath(parent);
+    }
+
+    fake_folders = true;
+    for (i = 0; i < SDL_arraysize(shares); ++i) {
+        SDL_strlcpy(fake_names[0], shares[i], sizeof(fake_names[0]));
+        num_fake_names = 1;
+        SDL_snprintf(path, sizeof(path), "%s\\parent\\middle\\child", shares[i]);
+        printf("creating %s\n", path);
+        CHECK(SDL_CreateDirectory(path));
+        CHECK_INT(num_fake_names, 4);
+        CHECK(SDL_strcmp(fake_names[num_fake_names - 1], path) == 0);
+    }
+    fake_folders = false;
+}
+
+typedef struct FindName
+{
+    const char *name;
+    int count;
+    bool found;
+    bool good_folder;
+} FindName;
+
+static SDL_EnumerationResult SDLCALL FindNameCallback(void *userdata, const char *dirname, const char *fname)
+{
+    FindName *data = (FindName *)userdata;
+
+    ++data->count;
+    if (SDL_strcasecmp(fname, data->name) == 0) {
+        char path[1024];
+
+        SDL_snprintf(path, sizeof(path), "%s%s", dirname, fname);
+        data->found = true;
+        data->good_folder = SDL_GetPathInfo(path, NULL);
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static void enumerate_root(void)
+{
+    static const char * const paths[] = { NULL, "/", "\\" };
+    const char *cwd = GetWorkingDirectory();
+    char drive[] = "C:/";
+    char name[1024];
+    FindName any = { "", 0, false, false };
+    int i;
+
+    /* A single character that isn't a separator */
+    CHECK(SDL_EnumerateDirectory(".", FindNameCallback, &any));
+    CHECK(any.count > 0);
+
+    /* The first folder in the path of the current directory has to be in the root of the current drive */
+    drive[0] = cwd[0];
+    SDL_strlcpy(name, cwd + 3, sizeof(name));
+    if (SDL_strchr(name, '\\')) {
+        *SDL_strchr(name, '\\') = '\0';
+    }
+
+    for (i = 0; i < SDL_arraysize(paths); ++i) {
+        const char *path = paths[i] ? paths[i] : drive;
+        FindName data = { name, 0, false, false };
+        char **files;
+        int count = 0;
+        int j;
+
+        printf("enumerating %s\n", path);
+        CHECK(SDL_EnumerateDirectory(path, FindNameCallback, &data));
+        CHECK(data.count > 0);
+        CHECK(data.found);
+        CHECK(data.good_folder);
+
+        files = SDL_GlobDirectory(path, "*", SDL_GLOB_CASEINSENSITIVE, &count);
+        CHECK(files != NULL);
+        for (j = 0; j < count; ++j) {
+            if (SDL_strcasecmp(files[j], name) == 0) {
+                break;
+            }
+        }
+        CHECK(j < count);
+        SDL_free(files);
+    }
+}
+
+#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
+#endif
+
+static void path_info_symlink(void)
+{
+    SDL_PathInfo file, link;
+
+    REQUIRE(SDL_SaveFile("regress_link_target", "0123456789", 10));
+    SDL_RemovePath("regress_link");
+    SDL_RemovePath("regress_loop");
+    if (!CreateSymbolicLinkW(L"regress_link", L"regress_link_target", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        SDL_RemovePath("regress_link_target");
+        SKIP("not allowed to create symbolic links");
+    }
+
+    CHECK(SDL_GetPathInfo("regress_link_target", &file));
+    CHECK(SDL_GetPathInfo("regress_link", &link));
+    CHECK_INT(link.type, SDL_PATHTYPE_FILE);
+    CHECK_INT(link.size, 10);
+    CHECK_INT(link.create_time, file.create_time);
+    CHECK_INT(link.modify_time, file.modify_time);
+
+    /* A link to nothing, and one that never gets anywhere */
+    CHECK(SDL_RemovePath("regress_link_target"));
+    CHECK(!SDL_GetPathInfo("regress_link", &link));
+    CHECK(CreateSymbolicLinkW(L"regress_loop", L"regress_loop", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE));
+    CHECK(!SDL_GetPathInfo("regress_loop", &link));
+
+    CHECK(SDL_RemovePath("regress_link"));
+    CHECK(SDL_RemovePath("regress_loop"));
+}
+
+/* Creates a junction that leads to the new folder 'target'. Unlike symbolic links, everyone can do that. */
+static bool CreateJunction(const char *name, const char *target)
+{
+    char command[128];
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    int exit_code = -1;
+
+    SDL_RemovePath(name);
+    REQUIRE(SDL_CreateDirectory(target));
+    SDL_snprintf(command, sizeof(command), "cmd.exe /d /c mklink /j %s %s", name, target);
+    SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_CMDLINE_STRING, command);
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    REQUIRE(SDL_WaitProcess(process, true, &exit_code));
+    SDL_DestroyProcess(process);
+    if (exit_code != 0) {
+        SDL_RemovePath(target);
+        return false;
+    }
+    return true;
+}
+
+static void path_info_junction(void)
+{
+    SDL_PathInfo info;
+
+    if (!CreateJunction("regress_junction", "regress_junction_target")) {
+        SKIP("can't create a junction here");
+    }
+
+    CHECK(SDL_GetPathInfo("regress_junction", &info));
+    CHECK_INT(info.type, SDL_PATHTYPE_DIRECTORY);
+
+    CHECK(SDL_RemovePath("regress_junction_target"));
+    CHECK(!SDL_GetPathInfo("regress_junction", &info));
+
+    CHECK(SDL_RemovePath("regress_junction"));
+}
+
+static void create_directory_junction(void)
+{
+    /* A file isn't a directory */
+    REQUIRE(SDL_SaveFile("regress_file", "0123456789", 10));
+    CHECK(!SDL_CreateDirectory("regress_file"));
+    CHECK(SDL_RemovePath("regress_file"));
+
+    if (!CreateJunction("regress_dir_junction", "regress_dir_junction_target")) {
+        SKIP("can't create a junction here");
+    }
+
+    CHECK(SDL_CreateDirectory("regress_dir_junction_target"));
+    CHECK(SDL_CreateDirectory("regress_dir_junction"));
+    CHECK(SDL_CreateDirectory("regress_dir_junction/child"));
+    CHECK(SDL_GetPathInfo("regress_dir_junction_target/child", NULL));
+    CHECK(SDL_RemovePath("regress_dir_junction_target/child"));
+
+    /* There is no directory anymore, and it can't be created */
+    CHECK(SDL_RemovePath("regress_dir_junction_target"));
+    SDL_ClearError();
+    CHECK(!SDL_CreateDirectory("regress_dir_junction"));
+    printf("error: %s\n", SDL_GetError());
+    CHECK(*SDL_GetError() != '\0');
+
+    CHECK(SDL_RemovePath("regress_dir_junction"));
+}
+
+static int CountGlob(const char *path)
+{
+    int count = -1;
+    char **files = SDL_GlobDirectory(path, NULL, 0, &count);
+
+    CHECK(files != NULL);
+    SDL_free(files);
+    return count;
+}
+
+static void glob_junction_cycle(void)
+{
+    int count;
+
+    if (!CreateJunction("regress_link", "regress_tree")) {
+        SKIP("can't create a junction here");
+    }
+    CHECK(SDL_RemovePath("regress_link"));
+    REQUIRE(SDL_SaveFile("regress_tree/file.txt", "1", 1));
+    REQUIRE(CreateJunction("regress_tree\\sub", "regress_other"));
+    REQUIRE(SDL_SaveFile("regress_other/other.txt", "1", 1));
+
+    /* A junction to another directory is followed */
+    CHECK_INT(CountGlob("regress_tree"), 3);
+
+    /* One to a parent isn't. If it was, two of them would take forever. */
+    REQUIRE(CreateJunction("regress_tree\\loop", "regress_tree"));
+    count = CountGlob("regress_tree");
+    CHECK_INT(count, 4);
+    if (count == 4) {
+        REQUIRE(CreateJunction("regress_other\\up", "regress_tree"));
+        REQUIRE(CreateJunction("regress_tree\\again", "regress_other"));
+        /* file.txt, loop, sub, sub/other.txt, sub/up, again, again/other.txt, again/up */
+        CHECK_INT(CountGlob("regress_tree"), 8);
+        CHECK(SDL_RemovePath("regress_tree/again"));
+        CHECK(SDL_RemovePath("regress_other/up"));
+    }
+
+    CHECK(SDL_RemovePath("regress_tree/loop"));
+    CHECK(SDL_RemovePath("regress_tree/sub"));
+    CHECK(SDL_RemovePath("regress_tree/file.txt"));
+    CHECK(SDL_RemovePath("regress_other/other.txt"));
+    CHECK(SDL_RemovePath("regress_tree"));
+    CHECK(SDL_RemovePath("regress_other"));
+
+#ifdef HAVE_DIRECTORY_ID
+    /* A glob uses "C:" for the root directory, so it isn't the current directory of that drive */
+    {
+        const char *cwd = GetWorkingDirectory();
+        const char name[] = { cwd[0], ':', '\0' };
+        const char root[] = { cwd[0], ':', '\\', '\0' };
+        Uint64 device[3], inode[3];
+
+        CHECK(SDL_SYS_GetDirectoryID(name, &device[0], &inode[0]));
+        CHECK(SDL_SYS_GetDirectoryID(root, &device[1], &inode[1]));
+        CHECK(SDL_SYS_GetDirectoryID(cwd, &device[2], &inode[2]));
+        CHECK(device[0] == device[1] && inode[0] == inode[1]);
+        CHECK(device[0] != device[2] || inode[0] != inode[2]);
+    }
+#endif
+}
+
+/* Counts the blocks of COM task memory that are in use */
+static LONG num_task_blocks;
+
+static HRESULT STDMETHODCALLTYPE Spy_QueryInterface(IMallocSpy *This, REFIID riid, void **object)
+{
+    *object = This;
+    return S_OK;
+}
+
+static ULONG STDMETHODCALLTYPE Spy_AddRefOrRelease(IMallocSpy *This)
+{
+    return 1;
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PreAlloc(IMallocSpy *This, SIZE_T size)
+{
+    return size;
+}
+
+static void * STDMETHODCALLTYPE Spy_PostAlloc(IMallocSpy *This, void *block)
+{
+    if (block) {
+        InterlockedIncrement(&num_task_blocks);
+    }
+    return block;
+}
+
+static void * STDMETHODCALLTYPE Spy_PreFree(IMallocSpy *This, void *block, BOOL spied)
+{
+    if (block && spied) {
+        InterlockedDecrement(&num_task_blocks);
+    }
+    return block;
+}
+
+static void STDMETHODCALLTYPE Spy_PostFree(IMallocSpy *This, BOOL spied)
+{
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PreRealloc(IMallocSpy *This, void *block, SIZE_T size, void **new_block, BOOL spied)
+{
+    *new_block = block;
+    return size;
+}
+
+static void * STDMETHODCALLTYPE Spy_PassBlock(IMallocSpy *This, void *block, BOOL spied)
+{
+    return block;
+}
+
+static SIZE_T STDMETHODCALLTYPE Spy_PostGetSize(IMallocSpy *This, SIZE_T size, BOOL spied)
+{
+    return size;
+}
+
+static int STDMETHODCALLTYPE Spy_PostDidAlloc(IMallocSpy *This, void *block, BOOL spied, int actual)
+{
+    return actual;
+}
+
+static void STDMETHODCALLTYPE Spy_HeapMinimize(IMallocSpy *This)
+{
+}
+
+static IMallocSpyVtbl spy_vtbl = {
+    Spy_QueryInterface,
+    Spy_AddRefOrRelease,
+    Spy_AddRefOrRelease,
+    Spy_PreAlloc,
+    Spy_PostAlloc,
+    Spy_PreFree,
+    Spy_PostFree,
+    Spy_PreRealloc,
+    Spy_PassBlock, /* PostRealloc */
+    Spy_PassBlock, /* PreGetSize */
+    Spy_PostGetSize,
+    Spy_PassBlock, /* PreDidAlloc */
+    Spy_PostDidAlloc,
+    Spy_HeapMinimize,
+    Spy_HeapMinimize
+};
+static IMallocSpy spy = { &spy_vtbl };
+
+static void user_folder_leak(void)
+{
+    LONG before;
+    void *block;
+    char *folder;
+    int i;
+
+    if (FAILED(CoRegisterMallocSpy(&spy))) {
+        SKIP("can't watch the COM task memory");
+    }
+
+    before = num_task_blocks;
+    block = CoTaskMemAlloc(16);
+    CHECK_INT(num_task_blocks - before, 1);
+    CoTaskMemFree(block);
+    CHECK_INT(num_task_blocks - before, 0);
+
+    /* The first call may set up things that stay */
+    folder = SDL_SYS_GetUserFolder(SDL_FOLDER_HOME);
+    CHECK(folder != NULL);
+    SDL_free(folder);
+
+    before = num_task_blocks;
+    for (i = 0; i < 10; ++i) {
+        SDL_free(SDL_SYS_GetUserFolder(SDL_FOLDER_HOME));
+    }
+    printf("%ld more blocks after 10 calls\n", num_task_blocks - before);
+    CHECK(num_task_blocks - before < 10);
+
+    CoRevokeMallocSpy();
+}
+
+static const RegressionCase cases[] = {
+    { "create_missing_parents", create_missing_parents },
+    { "enumerate_root", enumerate_root },
+    { "path_info_symlink", path_info_symlink },
+    { "path_info_junction", path_info_junction },
+    { "create_directory_junction", create_directory_junction },
+    { "glob_junction_cycle", glob_junction_cycle },
+    { "user_folder_leak", user_folder_leak },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

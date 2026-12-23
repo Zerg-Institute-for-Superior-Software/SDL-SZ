@@ -25,7 +25,7 @@ static bool IsFRectEqual(const SDL_FRect *r1, const SDL_FRect *r2) {
     return -MAX_DELTA <= delta.x && delta.x <= MAX_DELTA
         && -MAX_DELTA <= delta.y && delta.y <= MAX_DELTA
         && -MAX_DELTA <= delta.w && delta.w <= MAX_DELTA
-        && -MAX_DELTA <= delta.w && delta.h <= MAX_DELTA;
+        && -MAX_DELTA <= delta.h && delta.h <= MAX_DELTA;
 }
 
 /* !
@@ -361,6 +361,63 @@ static int SDLCALL rect_testIntersectRectAndLineEmpty(void *arg)
     rect = refRect;
     intersected = SDL_GetRectAndLineIntersection(&rect, &x1, &y1, &x2, &y2);
     validateIntersectRectAndLineResults(intersected, false, &rect, &refRect, x1, y1, x2, y2, x1Ref, y1Ref, x2Ref, y2Ref);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_GetRectAndLineIntersection() with lines that are longer than the largest int
+ *
+ * \sa SDL_GetRectAndLineIntersection
+ */
+static int SDLCALL rect_testIntersectRectAndLineLong(void *arg)
+{
+    const int max = SDL_MAX_SINT32, min = SDL_MIN_SINT32;
+    const struct
+    {
+        SDL_Rect rect;
+        SDL_Point line[2];
+        SDL_Point expected[2];
+        int tolerance; /* This is 1 if the exact value is not an integer, it is rounded towards the first point */
+    } tests[] = {
+        /* A line that isn't too long */
+        { { 0, 0, 32, 32 }, { { -10, -10 }, { 50, 50 } }, { { 0, 0 }, { 31, 31 } }, 0 },
+        /* Only the difference of the x or y coordinates is too large */
+        { { 0, 0, 100, 100 }, { { -1000000000, 25 }, { 2000000000, 100 } }, { { 0, 50 }, { 99, 50 } }, 1 },
+        { { 0, 0, 100, 100 }, { { 25, -1000000000 }, { 100, 2000000000 } }, { { 50, 0 }, { 50, 99 } }, 1 },
+        { { 0, 0, 16, 16 }, { { -1500000000, 1 }, { 1500000000, 14 } }, { { 0, 7 }, { 15, 7 } }, 1 },
+        { { 0, 0, 16, 16 }, { { 1, -1500000000 }, { 14, 1500000000 } }, { { 7, 0 }, { 7, 15 } }, 1 },
+        { { 0, 0, 16, 16 }, { { -1500000000, 14 }, { 1500000000, 1 } }, { { 0, 7 }, { 15, 7 } }, 1 },
+        /* Both differences are too large */
+        { { -10, -10, 20, 20 }, { { min, min }, { max, max } }, { { -10, -10 }, { 9, 9 } }, 0 },
+        { { -10, -10, 20, 20 }, { { min, max }, { max, min } }, { { -10, 9 }, { 9, -10 } }, 0 },
+        /* The product of the differences is larger than SDL_MAX_SINT64 */
+        { { 899999000, 1000000000, 2000, 101 }, { { -2100000000, -1400000000 }, { 2100000000, 1960000000 } }, { { 900000000, 1000000000 }, { 900000125, 1000000100 } }, 0 },
+        { { 1000000000, 899999000, 101, 2000 }, { { -1400000000, -2100000000 }, { 1960000000, 2100000000 } }, { { 1000000000, 900000000 }, { 1000000100, 900000125 } }, 0 },
+        { { 20, 0, 20, 100 }, { { -2000000000, -1000000000 }, { 2000000000, 1000000000 } }, { { 20, 10 }, { 39, 19 } }, 1 },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const int tolerance = tests[i].tolerance;
+
+        /* Check both directions of the line */
+        for (j = 0; j < 2; ++j) {
+            const SDL_Point *expected1 = &tests[i].expected[j];
+            const SDL_Point *expected2 = &tests[i].expected[1 - j];
+            SDL_Point p1 = tests[i].line[j];
+            SDL_Point p2 = tests[i].line[1 - j];
+            bool intersected;
+
+            SDLTest_AssertPass("Intersect rect (%d,%d,%d,%d) with line (%d,%d - %d,%d)", tests[i].rect.x, tests[i].rect.y, tests[i].rect.w, tests[i].rect.h, p1.x, p1.y, p2.x, p2.y);
+            intersected = SDL_GetRectAndLineIntersection(&tests[i].rect, &p1.x, &p1.y, &p2.x, &p2.y);
+            SDLTest_AssertCheck(intersected, "Check for correct intersection result, expected: true, got: %s", intersected ? "true" : "false");
+            SDLTest_AssertCheck(SDL_abs(p1.x - expected1->x) <= tolerance && SDL_abs(p1.y - expected1->y) <= tolerance &&
+                                SDL_abs(p2.x - expected2->x) <= tolerance && SDL_abs(p2.y - expected2->y) <= tolerance,
+                                "Check the clipped line, expected: (%d,%d - %d,%d) +/- %d, got: (%d,%d - %d,%d)",
+                                expected1->x, expected1->y, expected2->x, expected2->y, tolerance, p1.x, p1.y, p2.x, p2.y);
+        }
+    }
 
     return TEST_COMPLETED;
 }
@@ -1480,6 +1537,101 @@ static int SDLCALL rect_testEnclosePointsWithClipping(void *arg)
 }
 
 /**
+ * Tests SDL_GetRectEnclosingPoints() with a clipping rectangle that ends after the largest int
+ *
+ * \sa SDL_GetRectEnclosingPoints
+ */
+static int SDLCALL rect_testEnclosePointsWithLargeClipping(void *arg)
+{
+    const int max = SDL_MAX_SINT32;
+    const SDL_Point points[] = { { 20, 25 }, { 30, 45 }, { 9, 9 }, { max, max }, { -5, 50 } };
+    const struct
+    {
+        SDL_Rect clip;
+        int count;
+        bool enclosed;
+        SDL_Rect result;
+    } tests[] = {
+        { { 10, 10, max, max }, 3, true, { 20, 25, 11, 21 } },
+        { { 10, 10, max, 30 }, 3, true, { 20, 25, 1, 1 } },
+        { { 10, 10, 15, max }, 3, true, { 20, 25, 1, 1 } },
+        { { 10, 10, max, max }, 4, true, { 20, 25, max - 19, max - 24 } },
+        /* The last pixel is max - 1, and max */
+        { { 25, 30, max - 25, max - 30 }, 4, true, { 30, 45, 1, 1 } },
+        { { 25, 30, max - 24, max - 29 }, 4, true, { 30, 45, max - 29, max - 44 } },
+        { { max, max, max, max }, 5, true, { max, max, 1, 1 } },
+        { { max, max, max, max }, 3, false, { 0, 0, 0, 0 } },
+        { { 31, 10, max, max }, 3, false, { 0, 0, 0, 0 } },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_Rect *clip = &tests[i].clip;
+        SDL_Rect result = { 0, 0, 0, 0 };
+        bool enclosed;
+
+        enclosed = SDL_GetRectEnclosingPoints(points, tests[i].count, clip, &result);
+        SDLTest_AssertCheck(enclosed == tests[i].enclosed, "Enclose %d points with clip (%d,%d,%d,%d), expected: %s, got: %s",
+                            tests[i].count, clip->x, clip->y, clip->w, clip->h, tests[i].enclosed ? "true" : "false", enclosed ? "true" : "false");
+        SDLTest_AssertCheck(SDL_RectsEqual(&result, &tests[i].result), "Check the result, expected: (%d,%d,%d,%d), got: (%d,%d,%d,%d)",
+                            tests[i].result.x, tests[i].result.y, tests[i].result.w, tests[i].result.h, result.x, result.y, result.w, result.h);
+
+        enclosed = SDL_GetRectEnclosingPoints(points, tests[i].count, clip, NULL);
+        SDLTest_AssertCheck(enclosed == tests[i].enclosed, "Without a result, expected: %s, got: %s", tests[i].enclosed ? "true" : "false", enclosed ? "true" : "false");
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_GetRectEnclosingPoints() with points that are so far apart that the rectangle is larger than an int
+ *
+ * \sa SDL_GetRectEnclosingPoints
+ */
+static int SDLCALL rect_testEnclosePointsTooFarApart(void *arg)
+{
+    const int max = SDL_MAX_SINT32, min = SDL_MIN_SINT32;
+    const struct
+    {
+        SDL_Point points[2];
+        bool ok;
+        SDL_Rect result;
+    } tests[] = {
+        { { { 1, 5 }, { max, 6 } }, true, { 1, 5, max, 2 } },
+        { { { min, 5 }, { -2, 6 } }, true, { min, 5, max, 2 } },
+        { { { 5, 1 }, { 6, max } }, true, { 5, 1, 2, max } },
+        /* The size is max + 1 */
+        { { { 0, 5 }, { max, 6 } }, false, { 0, 0, 0, 0 } },
+        { { { 5, 0 }, { 6, max } }, false, { 0, 0, 0, 0 } },
+        { { { min, 5 }, { -1, 6 } }, false, { 0, 0, 0, 0 } },
+        { { { max, max }, { min, min } }, false, { 0, 0, 0, 0 } },
+    };
+    const SDL_Rect clip = { 10, 0, max, 10 };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        const SDL_Point *points = tests[i].points;
+        SDL_Rect result = { 0, 0, 0, 0 };
+        bool ok = SDL_GetRectEnclosingPoints(points, 2, NULL, &result);
+
+        SDLTest_AssertCheck(ok == tests[i].ok, "Enclose (%d,%d) and (%d,%d), expected: %s, got: %s", points[0].x, points[0].y, points[1].x, points[1].y, tests[i].ok ? "true" : "false", ok ? "true" : "false");
+        SDLTest_AssertCheck(SDL_RectsEqual(&result, &tests[i].result), "Check the result, expected: (%d,%d,%d,%d), got: (%d,%d,%d,%d)",
+                            tests[i].result.x, tests[i].result.y, tests[i].result.w, tests[i].result.h, result.x, result.y, result.w, result.h);
+    }
+
+    /* Points outside of the clipping rectangle don't matter */
+    {
+        const SDL_Point points[] = { { min, 5 }, { 11, 5 }, { max, 6 } };
+        SDL_Rect result = { 0, 0, 0, 0 };
+        bool ok = SDL_GetRectEnclosingPoints(points, 3, &clip, &result);
+        SDLTest_AssertCheck(ok && result.x == 11 && result.y == 5 && result.w == max - 10 && result.h == 2, "Enclose clipped points, expected: true (11,5,%d,2), got: %s (%d,%d,%d,%d)",
+                            max - 10, ok ? "true" : "false", result.x, result.y, result.w, result.h);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Negative tests against SDL_GetRectEnclosingPoints() with invalid parameters
  *
  * \sa SDL_GetRectEnclosingPoints
@@ -1742,6 +1894,58 @@ static int SDLCALL rect_testUnionRectParam(void *arg)
     SDLTest_AssertPass("Check that function returns  when 2nd and 3rd parameter are NULL");
     SDL_GetRectUnion((SDL_Rect *)NULL, (SDL_Rect *)NULL, (SDL_Rect *)NULL);
     SDLTest_AssertPass("Check that function returns  when all parameters are NULL");
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_GetRectUnion() with rectangles that are so far apart that the union is larger than an int
+ *
+ * \sa SDL_GetRectUnion
+ */
+static int SDLCALL rect_testUnionRectTooLarge(void *arg)
+{
+    const int far_away = SDL_MAX_SINT32 / 2 - 1000;
+    const SDL_Rect left = { -far_away, 10, 100, 20 };
+    const SDL_Rect right = { far_away, 10, 100, 20 };
+    const SDL_Rect wide = { far_away, 30, 2001, 20 };
+    const SDL_Rect wider = { far_away, 30, 2002, 20 };
+    const SDL_Rect top = { 10, -far_away, 20, 100 };
+    const SDL_Rect bottom = { 10, far_away, 20, 2002 };
+    const struct
+    {
+        const SDL_Rect *A;
+        const SDL_Rect *B;
+        bool ok;
+        SDL_Rect result;
+    } tests[] = {
+        /* This is 2 * far_away + 100 */
+        { &left, &right, true, { -far_away, 10, SDL_MAX_SINT32 - 1901, 20 } },
+        { &left, &wide, true, { -far_away, 10, SDL_MAX_SINT32, 40 } },
+        /* This is SDL_MAX_SINT32 + 1 */
+        { &left, &wider, false, { 0, 0, 0, 0 } },
+        { &top, &bottom, false, { 0, 0, 0, 0 } },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        for (j = 0; j < 3; ++j) {
+            const SDL_Rect unchanged = { 1, 2, 3, 4 };
+            SDL_Rect rectA = (j == 1) ? *tests[i].B : *tests[i].A;
+            SDL_Rect rectB = (j == 1) ? *tests[i].A : *tests[i].B;
+            /* The result can be one of the parameters */
+            SDL_Rect result = unchanged;
+            SDL_Rect *presult = (j == 2) ? &rectA : &result;
+            const SDL_Rect expected = tests[i].ok ? tests[i].result : *presult;
+            bool ok = SDL_GetRectUnion(&rectA, &rectB, presult);
+
+            SDLTest_AssertCheck(ok == tests[i].ok, "Union of (%d,%d,%d,%d) and (%d,%d,%d,%d), expected: %s, got: %s",
+                                tests[i].A->x, tests[i].A->y, tests[i].A->w, tests[i].A->h, tests[i].B->x, tests[i].B->y, tests[i].B->w, tests[i].B->h,
+                                tests[i].ok ? "true" : "false", ok ? "true" : "false");
+            SDLTest_AssertCheck(SDL_RectsEqual(presult, &expected), "Check the result, expected: (%d,%d,%d,%d), got: (%d,%d,%d,%d)",
+                                expected.x, expected.y, expected.w, expected.h, presult->x, presult->y, presult->w, presult->h);
+        }
+    }
 
     return TEST_COMPLETED;
 }
@@ -2188,6 +2392,42 @@ static int SDLCALL rect_testGetRectAndLineIntersectionFloat(void *arg)
     return TEST_COMPLETED;
 }
 
+/* !
+ * \brief Tests the private helper that checks SDL_FRect results in the tests above
+ */
+static int SDLCALL rect_testIsFRectEqual(void *arg)
+{
+    static const SDL_FRect rect = { 10.0f, 20.0f, 30.0f, 40.0f };
+    static const SDL_FRect differences[] = {
+        { 5.0f, 0.0f, 0.0f, 0.0f },
+        { 0.0f, 5.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 5.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 5.0f }
+    };
+    bool result;
+    size_t i;
+
+    result = IsFRectEqual(&rect, &rect);
+    SDLTest_AssertCheck(result == true, "Check that a rect is equal to itself");
+
+    for (i = 0; i < SDL_arraysize(differences); ++i) {
+        SDL_FRect other;
+        other.x = rect.x + differences[i].x;
+        other.y = rect.y + differences[i].y;
+        other.w = rect.w + differences[i].w;
+        other.h = rect.h + differences[i].h;
+
+        result = IsFRectEqual(&rect, &other);
+        SDLTest_AssertCheck(result == false, "Check that (%.0f,%.0f,%.0f,%.0f) is not equal to (%.0f,%.0f,%.0f,%.0f)",
+                            rect.x, rect.y, rect.w, rect.h, other.x, other.y, other.w, other.h);
+        result = IsFRectEqual(&other, &rect);
+        SDLTest_AssertCheck(result == false, "Check that (%.0f,%.0f,%.0f,%.0f) is not equal to (%.0f,%.0f,%.0f,%.0f)",
+                            other.x, other.y, other.w, other.h, rect.x, rect.y, rect.w, rect.h);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Rect test cases */
@@ -2212,6 +2452,10 @@ static const SDLTest_TestCaseReference rectTestIntersectRectAndLineOutside = {
 
 static const SDLTest_TestCaseReference rectTestIntersectRectAndLineEmpty = {
     rect_testIntersectRectAndLineEmpty, "rect_testIntersectRectAndLineEmpty", "Tests SDL_GetRectAndLineIntersection with empty rectangle ", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference rectTestIntersectRectAndLineLong = {
+    rect_testIntersectRectAndLineLong, "rect_testIntersectRectAndLineLong", "Tests SDL_GetRectAndLineIntersection with very long lines", TEST_ENABLED
 };
 
 static const SDLTest_TestCaseReference rectTestIntersectRectAndLineParam = {
@@ -2291,6 +2535,14 @@ static const SDLTest_TestCaseReference rectTestEnclosePointsRepeatedInput = {
     rect_testEnclosePointsRepeatedInput, "rect_testEnclosePointsRepeatedInput", "Tests SDL_GetRectEnclosingPoints with repeated input", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestEnclosePointsWithLargeClipping = {
+    rect_testEnclosePointsWithLargeClipping, "rect_testEnclosePointsWithLargeClipping", "Tests SDL_GetRectEnclosingPoints with a clipping rectangle that ends after the largest int", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference rectTestEnclosePointsTooFarApart = {
+    rect_testEnclosePointsTooFarApart, "rect_testEnclosePointsTooFarApart", "Tests SDL_GetRectEnclosingPoints where the result doesn't fit into a rect", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference rectTestEnclosePointsParam = {
     rect_testEnclosePointsParam, "rect_testEnclosePointsParam", "Negative tests against SDL_GetRectEnclosingPoints with invalid parameters", TEST_ENABLED
 };
@@ -2310,6 +2562,10 @@ static const SDLTest_TestCaseReference rectTestUnionRectEmpty = {
 
 static const SDLTest_TestCaseReference rectTestUnionRectParam = {
     rect_testUnionRectParam, "rect_testUnionRectParam", "Negative tests against SDL_GetRectUnion with invalid parameters", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference rectTestUnionRectTooLarge = {
+    rect_testUnionRectTooLarge, "rect_testUnionRectTooLarge", "Tests SDL_GetRectUnion where the union doesn't fit into a rect", TEST_ENABLED
 };
 
 /* SDL_RectEmptyFloat */
@@ -2364,6 +2620,10 @@ static const SDLTest_TestCaseReference rectTestGetRectAndLineIntersectionFloat =
     rect_testGetRectAndLineIntersectionFloat, "rect_testGetRectAndLineIntersectionFloat", "Tests SDL_GetRectAndLineIntersectionFloat", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestIsFRectEqual = {
+    rect_testIsFRectEqual, "rect_testIsFRectEqual", "Tests the helper that checks SDL_FRect results", TEST_ENABLED
+};
+
 /**
  * Sequence of Rect test cases; functions that handle simple rectangles including overlaps and merges.
  */
@@ -2373,6 +2633,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestIntersectRectAndLineInside,
     &rectTestIntersectRectAndLineOutside,
     &rectTestIntersectRectAndLineEmpty,
+    &rectTestIntersectRectAndLineLong,
     &rectTestIntersectRectAndLineParam,
     &rectTestIntersectRectFloat,
     &rectTestIntersectRectInside,
@@ -2390,12 +2651,15 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestEnclosePointsFloat,
     &rectTestEnclosePoints,
     &rectTestEnclosePointsWithClipping,
+    &rectTestEnclosePointsWithLargeClipping,
+    &rectTestEnclosePointsTooFarApart,
     &rectTestEnclosePointsRepeatedInput,
     &rectTestEnclosePointsParam,
     &rectTestUnionRectInside,
     &rectTestUnionRectOutside,
     &rectTestUnionRectEmpty,
     &rectTestUnionRectParam,
+    &rectTestUnionRectTooLarge,
     &rectTestRectEmptyFloat,
     &rectTestRectEmpty,
     &rectTestRectEmptyParam,
@@ -2408,6 +2672,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestGetRectUntionFloat,
     &rectTestGetRectEnclosingPointsFloat,
     &rectTestGetRectAndLineIntersectionFloat,
+    &rectTestIsFRectEqual,
     NULL
 };
 

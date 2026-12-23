@@ -126,26 +126,28 @@ void SDL_SYS_DelayNS(Uint64 ns)
     HANDLE timer = SDL_GetWaitableTimer();
     if (timer) {
         LARGE_INTEGER due_time;
-        due_time.QuadPart = -((LONGLONG)ns / 100);
-        if ((pSetWaitableTimerEx && pSetWaitableTimerEx(timer, &due_time, 0, NULL, NULL, NULL, 0)) || pSetWaitableTimer(timer, &due_time, 0, NULL, NULL, 0)) {
+        due_time.QuadPart = -(LONGLONG)(ns / 100);
+        if ((pSetWaitableTimerEx && pSetWaitableTimerEx(timer, &due_time, 0, NULL, NULL, NULL, 0)) ||
+            (pSetWaitableTimer && pSetWaitableTimer(timer, &due_time, 0, NULL, NULL, 0))) {
             WaitForSingleObject(timer, INFINITE);
+            return;
         }
-        return;
     }
 
-    const Uint64 max_delay = 0xffffffffLL * SDL_NS_PER_MS;
-    if (ns > max_delay) {
-        ns = max_delay;
-    }
-    const DWORD delay = (DWORD)SDL_NS_TO_MS(ns);
-
+    // These waits only take whole milliseconds, and can also end a bit early. Spin for the rest,
+    // because SDL_DelayPrecise() needs short delays that aren't rounded up.
     HANDLE event = SDL_GetWaitableEvent();
-    if (event) {
-        WaitForSingleObjectEx(event, delay, FALSE);
-        return;
-    }
-
-    Sleep(delay);
+    const Uint64 start = SDL_GetTicksNS();
+    Uint64 elapsed = 0;
+    do {
+        const DWORD delay = (DWORD)SDL_min(SDL_NS_TO_MS(ns - elapsed), INFINITE - 1);
+        if (event) {
+            WaitForSingleObjectEx(event, delay, FALSE);
+        } else {
+            Sleep(delay);
+        }
+        elapsed = SDL_GetTicksNS() - start;
+    } while (elapsed < ns);
 }
 
 #endif // SDL_TIMER_WINDOWS

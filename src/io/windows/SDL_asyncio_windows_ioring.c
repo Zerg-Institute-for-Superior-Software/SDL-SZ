@@ -80,14 +80,20 @@ typedef struct WinIoRingAsyncIOQueueData
     HANDLE event;
     HIORING ring;
     SDL_AtomicInt num_waiting;
+    int max_entries;                        // the IoRing needs room for the completion of every entry. If there is none, SubmitIoRing fails and the entry stays there.
+    SDL_AtomicInt num_entries;              // entries in the IoRing whose completion we haven't taken yet.
+    SDL_AtomicInt submit_failed;            // there are entries that still have to be submitted.
+    SDL_AtomicInt num_deferred;             // number of deferred_tasks.
+    SDL_AsyncIOTask deferred_tasks;         // tasks that wait for room in the IoRing, protected by sqe_lock.
+    SDL_AsyncIOTask *oldest_deferred_task;  // the last one in the list.
 } WinIoRingAsyncIOQueueData;
 
 
 static void UnloadWinIoRingLibrary(void)
 {
-    if (ioring_library) {
+    if (ioring_handle) {
         SDL_UnloadObject(ioring_handle);
-        ioring_library = NULL;
+        ioring_handle = NULL;
     }
     SDL_zero(ioring);
 }
@@ -150,7 +156,82 @@ static bool ioring_asyncioqueue_queue_task(void *userdata, SDL_AsyncIOTask *task
 {
     WinIoRingAsyncIOQueueData *queuedata = (WinIoRingAsyncIOQueueData *) userdata;
     const HRESULT hr = ioring.SubmitIoRing(queuedata->ring, 0, 0, NULL);
-    return (FAILED(hr) ? WIN_SetErrorFromHRESULT("SubmitIoRing", hr) : true);
+    // if this failed, the entries are still in the IoRing. There is no way to take them out, so the task has to stay alive, and we submit them again later.
+    SDL_SetAtomicInt(&queuedata->submit_failed, FAILED(hr) ? 1 : 0);
+    if (FAILED(hr)) {
+        SetEvent(queuedata->event);  // a thread that waits for results has to try it.
+    }
+    return true;
+}
+
+// you must hold sqe_lock when calling this!
+static bool BuildEntry(WinIoRingAsyncIOQueueData *queuedata, SDL_AsyncIOTask *task)
+{
+    IORING_HANDLE_REF href = IoRingHandleRefFromHandle((HANDLE) task->asyncio->userdata);
+    IORING_BUFFER_REF bref = IoRingBufferRefFromPointer(task->buffer);
+    HRESULT hr;
+
+    if (task->type == SDL_ASYNCIO_TASK_READ) {
+        hr = ioring.BuildIoRingReadFile(queuedata->ring, href, bref, (UINT32) task->requested_size, task->offset, (UINT_PTR) task, IOSQE_FLAGS_NONE);
+        if (FAILED(hr)) {
+            return WIN_SetErrorFromHRESULT("BuildIoRingReadFile", hr);
+        }
+    } else if (task->type == SDL_ASYNCIO_TASK_WRITE) {
+        hr = ioring.BuildIoRingWriteFile(queuedata->ring, href, bref, (UINT32) task->requested_size, task->offset, 0 /*FILE_WRITE_FLAGS_NONE*/, (UINT_PTR) task, IOSQE_FLAGS_NONE);
+        if (FAILED(hr)) {
+            return WIN_SetErrorFromHRESULT("BuildIoRingWriteFile", hr);
+        }
+    } else {
+        // current IoRing operations don't offer asynchronous closing, but let's assume most of the potential work is flushing to disk, so just do it for everything, explicit flush or not. We'll close when it finishes.
+        SDL_assert(task->type == SDL_ASYNCIO_TASK_CLOSE);
+        hr = ioring.BuildIoRingFlushFile(queuedata->ring, href, FILE_FLUSH_DEFAULT, (UINT_PTR) task, IOSQE_FLAGS_NONE);
+        if (FAILED(hr)) {
+            return WIN_SetErrorFromHRESULT("BuildIoRingFlushFile", hr);
+        }
+    }
+
+    SDL_AddAtomicInt(&queuedata->num_entries, 1);
+    return true;
+}
+
+// you must hold sqe_lock when calling this!
+static void StartDeferredTasks(WinIoRingAsyncIOQueueData *queuedata)
+{
+    while (queuedata->oldest_deferred_task && (SDL_GetAtomicInt(&queuedata->num_entries) < queuedata->max_entries)) {
+        SDL_AsyncIOTask *task = queuedata->oldest_deferred_task;
+        if (!BuildEntry(queuedata, task)) {
+            break;  // try again later.
+        }
+
+        // take it out of the list first, another thread can finish and free the task as soon as it's queued.
+        SDL_AsyncIOTask *next = LINKED_LIST_PREV(task, queue);
+        queuedata->oldest_deferred_task = (next == &queuedata->deferred_tasks) ? NULL : next;
+        LINKED_LIST_UNLINK(task, queue);
+        SDL_AddAtomicInt(&queuedata->num_deferred, -1);
+
+        ioring_asyncioqueue_queue_task(queuedata, task);
+    }
+}
+
+static bool StartTask(SDL_AsyncIOTask *task)
+{
+    WinIoRingAsyncIOQueueData *queuedata = (WinIoRingAsyncIOQueueData *) task->queue->userdata;
+    bool retval = true;
+
+    // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
+    SDL_LockMutex(queuedata->sqe_lock);
+    if (SDL_GetAtomicInt(&queuedata->num_entries) < queuedata->max_entries) {
+        retval = BuildEntry(queuedata, task) && ioring_asyncioqueue_queue_task(queuedata, task);
+    } else {
+        LINKED_LIST_PREPEND(task, queuedata->deferred_tasks, queue);
+        if (!queuedata->oldest_deferred_task) {
+            queuedata->oldest_deferred_task = task;
+        }
+        SDL_AddAtomicInt(&queuedata->num_deferred, 1);
+        StartDeferredTasks(queuedata);  // a thread that made room before we changed num_deferred didn't do this.
+    }
+    SDL_UnlockMutex(queuedata->sqe_lock);
+    return retval;
 }
 
 static void ioring_asyncioqueue_cancel_task(void *userdata, SDL_AsyncIOTask *task)
@@ -170,14 +251,15 @@ static void ioring_asyncioqueue_cancel_task(void *userdata, SDL_AsyncIOTask *tas
 
     // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
     SDL_LockMutex(queuedata->sqe_lock);
-    const HRESULT hr = ioring.BuildIoRingCancelRequest(queuedata->ring, href, (UINT_PTR) task, (UINT_PTR) cancel_task);
-    if (FAILED(hr)) {
+    const bool has_room = (SDL_GetAtomicInt(&queuedata->num_entries) < queuedata->max_entries);
+    if (!has_room || FAILED(ioring.BuildIoRingCancelRequest(queuedata->ring, href, (UINT_PTR) task, (UINT_PTR) cancel_task))) {
         SDL_UnlockMutex(queuedata->sqe_lock);
         SDL_free(cancel_task);  // oh well, the task can just finish on its own.
         return;
     }
 
     cancel_task->app_userdata = task;
+    SDL_AddAtomicInt(&queuedata->num_entries, 1);
     ioring_asyncioqueue_queue_task(userdata, task);
     SDL_UnlockMutex(queuedata->sqe_lock);
 }
@@ -204,6 +286,8 @@ static SDL_AsyncIOTask *ProcessCQE(WinIoRingAsyncIOQueueData *queuedata, IORING_
                 // we push all close requests through as flushes, as there is currently no async close operation and flushing writes to disk is the time-consuming part.
                 // However, flushing a read-only handle generates an error, so we catch this specific situation and ignore it. This approach still makes the task go
                 // through the IoRing so we can handle this all in the same place otherwise. The actual close happens below.
+            } else if ((task->type == SDL_ASYNCIO_TASK_READ) && (cqe->ResultCode == HRESULT_FROM_WIN32(ERROR_HANDLE_EOF))) {
+                // reading at the end of the file isn't a failure, there are just no bytes. The other backends do the same.
             } else {
                 task->result = SDL_ASYNCIO_FAILURE;
                 // !!! FIXME: fill in task->error.
@@ -245,11 +329,27 @@ static SDL_AsyncIOTask *ioring_asyncioqueue_get_results(void *userdata)
     const HRESULT hr = ioring.PopIoRingCompletion(queuedata->ring, &cqe);
     SDL_UnlockMutex(queuedata->cqe_lock);
 
-    if ((hr == S_FALSE) || FAILED(hr)) {
-        return NULL;  // nothing available at the moment.
+    const bool available = SUCCEEDED(hr) && (hr != S_FALSE);
+    if (available) {
+        const bool was_last_entry = (SDL_AddAtomicInt(&queuedata->num_entries, -1) == 1);
+
+        // the event only signals when the IoRing moves from empty to non-empty, so if there are more results, another waiting thread has to be woken from here.
+        if (!was_last_entry && (SDL_GetAtomicInt(&queuedata->num_waiting) > 0)) {
+            SetEvent(queuedata->event);
+        }
     }
 
-    return ProcessCQE(queuedata, &cqe);
+    // only take this lock if there is a reason, another thread can hold it for a while if the system does the i/o right away.
+    if ((SDL_GetAtomicInt(&queuedata->num_deferred) > 0) || SDL_GetAtomicInt(&queuedata->submit_failed)) {
+        SDL_LockMutex(queuedata->sqe_lock);
+        if (SDL_GetAtomicInt(&queuedata->submit_failed)) {
+            ioring_asyncioqueue_queue_task(queuedata, NULL);
+        }
+        StartDeferredTasks(queuedata);
+        SDL_UnlockMutex(queuedata->sqe_lock);
+    }
+
+    return available ? ProcessCQE(queuedata, &cqe) : NULL;
 }
 
 static SDL_AsyncIOTask *ioring_asyncioqueue_wait_results(void *userdata, Sint32 timeoutMS)
@@ -260,11 +360,17 @@ static SDL_AsyncIOTask *ioring_asyncioqueue_wait_results(void *userdata, Sint32 
     SDL_AsyncIOTask *task = ioring_asyncioqueue_get_results(userdata);
     if (!task) {
         SDL_AddAtomicInt(&queuedata->num_waiting, 1);
-        WaitForSingleObject(queuedata->event, (timeoutMS < 0) ? INFINITE : (DWORD) timeoutMS);
+        // try again, because a thread that took one of several results before we changed num_waiting didn't signal the event for us.
+        task = ioring_asyncioqueue_get_results(userdata);
+        if (!task) {
+            WaitForSingleObject(queuedata->event, (timeoutMS < 0) ? INFINITE : (DWORD) timeoutMS);
+        }
         SDL_AddAtomicInt(&queuedata->num_waiting, -1);
 
-        // (we don't care if the wait failed for any reason, as the upcoming get_results will report valid information. We just wanted the wait operation to block.)
-        task = ioring_asyncioqueue_get_results(userdata);
+        if (!task) {
+            // (we don't care if the wait failed for any reason, as the upcoming get_results will report valid information. We just wanted the wait operation to block.)
+            task = ioring_asyncioqueue_get_results(userdata);
+        }
     }
 
     return task;
@@ -298,6 +404,7 @@ static bool SDL_SYS_CreateAsyncIOQueue_ioring(SDL_AsyncIOQueue *queue)
 
     HRESULT hr;
     IORING_CREATE_FLAGS flags;
+    IORING_INFO info;
 
     SDL_SetAtomicInt(&queuedata->num_waiting, 0);
 
@@ -325,6 +432,13 @@ static bool SDL_SYS_CreateAsyncIOQueue_ioring(SDL_AsyncIOQueue *queue)
         WIN_SetErrorFromHRESULT("CreateIoRing", hr);
         goto failed;
     }
+
+    hr = ioring.GetIoRingInfo(queuedata->ring, &info);
+    if (FAILED(hr)) {
+        WIN_SetErrorFromHRESULT("GetIoRingInfo", hr);
+        goto failed;
+    }
+    queuedata->max_entries = (int) info.CompletionQueueSize;
 
     hr = ioring.SetIoRingCompletionEvent(queuedata->ring, queuedata->event);
     if (FAILED(hr)) {
@@ -385,22 +499,7 @@ static bool ioring_asyncio_read(void *userdata, SDL_AsyncIOTask *task)
         return SDL_SetError("ioring: i/o task is too large");
     }
 
-    HANDLE handle = (HANDLE) userdata;
-    WinIoRingAsyncIOQueueData *queuedata = (WinIoRingAsyncIOQueueData *) task->queue->userdata;
-    IORING_HANDLE_REF href = IoRingHandleRefFromHandle(handle);
-    IORING_BUFFER_REF bref = IoRingBufferRefFromPointer(task->buffer);
-
-    // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
-    SDL_LockMutex(queuedata->sqe_lock);
-    bool retval;
-    const HRESULT hr = ioring.BuildIoRingReadFile(queuedata->ring, href, bref, (UINT32) task->requested_size, task->offset, (UINT_PTR) task, IOSQE_FLAGS_NONE);
-    if (FAILED(hr)) {
-        retval = WIN_SetErrorFromHRESULT("BuildIoRingReadFile", hr);
-    } else {
-        retval = task->queue->iface.queue_task(task->queue->userdata, task);
-    }
-    SDL_UnlockMutex(queuedata->sqe_lock);
-    return retval;
+    return StartTask(task);
 }
 
 static bool ioring_asyncio_write(void *userdata, SDL_AsyncIOTask *task)
@@ -411,42 +510,12 @@ static bool ioring_asyncio_write(void *userdata, SDL_AsyncIOTask *task)
         return SDL_SetError("ioring: i/o task is too large");
     }
 
-    HANDLE handle = (HANDLE) userdata;
-    WinIoRingAsyncIOQueueData *queuedata = (WinIoRingAsyncIOQueueData *) task->queue->userdata;
-    IORING_HANDLE_REF href = IoRingHandleRefFromHandle(handle);
-    IORING_BUFFER_REF bref = IoRingBufferRefFromPointer(task->buffer);
-
-    // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
-    SDL_LockMutex(queuedata->sqe_lock);
-    bool retval;
-    const HRESULT hr = ioring.BuildIoRingWriteFile(queuedata->ring, href, bref, (UINT32) task->requested_size, task->offset, 0 /*FILE_WRITE_FLAGS_NONE*/, (UINT_PTR) task, IOSQE_FLAGS_NONE);
-    if (FAILED(hr)) {
-        retval = WIN_SetErrorFromHRESULT("BuildIoRingWriteFile", hr);
-    } else {
-        retval = task->queue->iface.queue_task(task->queue->userdata, task);
-    }
-    SDL_UnlockMutex(queuedata->sqe_lock);
-    return retval;
+    return StartTask(task);
 }
 
 static bool ioring_asyncio_close(void *userdata, SDL_AsyncIOTask *task)
 {
-    // current IoRing operations don't offer asynchronous closing, but let's assume most of the potential work is flushing to disk, so just do it for everything, explicit flush or not. We'll close when it finishes.
-    HANDLE handle = (HANDLE) userdata;
-    WinIoRingAsyncIOQueueData *queuedata = (WinIoRingAsyncIOQueueData *)task->queue->userdata;
-    IORING_HANDLE_REF href = IoRingHandleRefFromHandle(handle);
-
-    // have to hold a lock because otherwise two threads could get_sqe and submit while one request isn't fully set up.
-    SDL_LockMutex(queuedata->sqe_lock);
-    bool retval;
-    const HRESULT hr = ioring.BuildIoRingFlushFile(queuedata->ring, href, FILE_FLUSH_DEFAULT, (UINT_PTR) task, IOSQE_FLAGS_NONE);
-    if (FAILED(hr)) {
-        retval = WIN_SetErrorFromHRESULT("BuildIoRingFlushFile", hr);
-    } else {
-        retval = task->queue->iface.queue_task(task->queue->userdata, task);
-    }
-    SDL_UnlockMutex(queuedata->sqe_lock);
-    return retval;
+    return StartTask(task);
 }
 
 static void ioring_asyncio_destroy(void *userdata)
@@ -490,7 +559,7 @@ static bool SDL_SYS_AsyncIOFromFile_ioring(const char *file, const char *mode, S
 
     HANDLE handle = CreateFileW(wstr, access_mode, FILE_SHARE_READ, NULL, create_mode, FILE_ATTRIBUTE_NORMAL, NULL);
     SDL_free(wstr);
-    if (!handle) {
+    if (handle == INVALID_HANDLE_VALUE) {
         return WIN_SetError("CreateFileW");
     }
 

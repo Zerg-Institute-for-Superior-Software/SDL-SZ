@@ -1,0 +1,582 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* XInput2 events of the X11 driver.
+ *
+ * An X server for tests has no mouse that somebody clicks and no graphics tablet, so the devices and their events are
+ * made up here, in the form that libXi delivers them. No X server is needed, the windows belong to the dummy driver.
+ */
+#include "SDL_internal.h"
+
+#include "video/x11/SDL_x11xinput2.c"
+
+#include "regression.h"
+
+/* What the X server knows */
+enum
+{
+    MASTER_POINTER = 2,
+    MOUSE_DEVICE = 10,
+    PEN_DEVICE = 11
+};
+
+enum
+{
+    ATOM_ABS_X = 1000,
+    ATOM_ABS_Y,
+    ATOM_ABS_PRESSURE,
+    ATOM_ABS_TILT_X,
+    ATOM_ABS_TILT_Y,
+    ATOM_WACOM_SERIAL_IDS,
+    ATOM_WACOM_TOOL_TYPE,
+    ATOM_STYLUS,
+    ATOM_ERASER
+};
+
+/* The axes of the pen, with the ranges that the wacom driver uses. The tilt is in degrees. */
+static const struct
+{
+    Atom label;
+    double min;
+    double max;
+} pen_axes[] = {
+    { ATOM_ABS_X, 0.0, 44704.0 },
+    { ATOM_ABS_Y, 0.0, 27940.0 },
+    { ATOM_ABS_PRESSURE, 0.0, 2048.0 },
+    { ATOM_ABS_TILT_X, -64.0, 63.0 },
+    { ATOM_ABS_TILT_Y, -64.0, 63.0 }
+};
+
+static XIDeviceInfo *FakeXIQueryDevice(Display *display, int deviceid, int *count)
+{
+    static char name[] = "Test Pen";
+    static XIValuatorClassInfo valuators[SDL_arraysize(pen_axes)];
+    static XIAnyClassInfo *classes[SDL_arraysize(pen_axes)];
+    static XIDeviceInfo info;
+    int i;
+
+    REQUIRE(deviceid == PEN_DEVICE);
+    for (i = 0; i < SDL_arraysize(pen_axes); ++i) {
+        valuators[i].type = XIValuatorClass;
+        valuators[i].sourceid = PEN_DEVICE;
+        valuators[i].number = i;
+        valuators[i].label = pen_axes[i].label;
+        valuators[i].min = pen_axes[i].min;
+        valuators[i].max = pen_axes[i].max;
+        valuators[i].mode = XIModeAbsolute;
+        classes[i] = (XIAnyClassInfo *)&valuators[i];
+    }
+    info.deviceid = PEN_DEVICE;
+    info.name = name;
+    info.use = XISlavePointer;
+    info.attachment = MASTER_POINTER;
+    info.enabled = True;
+    info.num_classes = SDL_arraysize(classes);
+    info.classes = classes;
+    *count = 1;
+    return &info;
+}
+
+static void FakeXIFreeDeviceInfo(XIDeviceInfo *info)
+{
+}
+
+static XErrorHandler FakeXSetErrorHandler(XErrorHandler handler)
+{
+    return NULL;
+}
+
+/* Memory of Xlib that wasn't freed yet */
+static int x_allocations;
+
+/* A property of the pen */
+typedef struct
+{
+    Atom name;
+    Atom type;
+    int format;
+    int count;
+    const void *data;
+} Property;
+
+/* The last two numbers are the tool that is near the tablet, 0 if there is none */
+static Sint32 wacom_serial_ids[] = { 0x357, 0x1234, 0x823, 0x1234, 0x823 };
+
+static Uint32 wacom_tool_type = ATOM_STYLUS;
+
+static Property pen_properties[] = {
+    { ATOM_WACOM_SERIAL_IDS, XA_INTEGER, 32, SDL_arraysize(wacom_serial_ids), wacom_serial_ids },
+    { ATOM_WACOM_TOOL_TYPE, XA_ATOM, 32, 1, &wacom_tool_type }
+};
+
+/* Unlike XGetWindowProperty(), this has 32 bits for each item of a property with that format, even if long has 64 bits.
+ * There is a zero byte after the data, and then other data that nobody may use. */
+static Status FakeXIGetProperty(Display *display, int deviceid, Atom property, long offset, long length, Bool delete_property,
+                                Atom type, Atom *type_return, int *format_return, unsigned long *num_items_return,
+                                unsigned long *bytes_after_return, unsigned char **data)
+{
+    int i;
+
+    REQUIRE(deviceid == PEN_DEVICE);
+    REQUIRE(offset == 0);
+    for (i = 0; i < SDL_arraysize(pen_properties); ++i) {
+        const Property *p = &pen_properties[i];
+        if (p->name == property) {
+            const size_t size = SDL_min((size_t)p->count * p->format / 8, (size_t)length * 4);
+
+            *type_return = p->type;
+            *format_return = p->format;
+            *data = SDL_malloc(size + 1 + 16);
+            REQUIRE(*data != NULL);
+            ++x_allocations;
+            SDL_memset(*data, 0xA5, size + 1 + 16);
+            if (type != AnyPropertyType && type != p->type) {
+                (*data)[0] = 0;
+                *num_items_return = 0;
+                *bytes_after_return = p->count * p->format / 8;
+            } else {
+                SDL_memcpy(*data, p->data, size);
+                (*data)[size] = 0;
+                *num_items_return = size / (p->format / 8);
+                *bytes_after_return = p->count * p->format / 8 - size;
+            }
+            return Success;
+        }
+    }
+    *type_return = None;
+    *format_return = 0;
+    *num_items_return = 0;
+    *bytes_after_return = 0;
+    *data = NULL;
+    return Success;
+}
+
+/* The real one doesn't look at the upper half of the atom if that has 64 bits, which hides that it's wrong */
+static char *FakeXGetAtomName(Display *display, Atom atom)
+{
+    switch (atom) {
+    case ATOM_STYLUS:
+        ++x_allocations;
+        return SDL_strdup("STYLUS");
+    case ATOM_ERASER:
+        ++x_allocations;
+        return SDL_strdup("ERASER");
+    default:
+        return NULL;
+    }
+}
+
+static int FakeXFree(void *data)
+{
+    --x_allocations;
+    SDL_free(data);
+    return 1;
+}
+
+static SDL_VideoDevice x11_device;
+static SDL_VideoData x11_data;
+
+/* The IDs of two windows that SDL knows, and of one that it doesn't know */
+#define KNOWN_WINDOW   0x200001
+#define OTHER_WINDOW   0x200002
+#define UNKNOWN_WINDOW 0x300001
+
+static SDL_Window *window;
+static SDL_Window *other_window;
+static SDL_WindowData window_data;
+static SDL_WindowData other_window_data;
+static SDL_WindowData *window_list[] = { &window_data, &other_window_data };
+
+static SDL_Window *AddWindow(SDL_WindowData *data, Window xwindow)
+{
+    SDL_Window *result = SDL_CreateWindow("x11xinput2", 640, 480, 0);
+    REQUIRE(result != NULL);
+    data->window = result;
+    data->xwindow = xwindow;
+    data->videodata = &x11_data;
+    result->internal = data;
+    return result;
+}
+
+static void StartXInput2(void)
+{
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    other_window = AddWindow(&other_window_data, OTHER_WINDOW);
+    window = AddWindow(&window_data, KNOWN_WINDOW);
+
+    x11_data.windowlist = window_list;
+    x11_data.numwindows = SDL_arraysize(window_list);
+    x11_data.xinput_master_pointer_device = MASTER_POINTER;
+    x11_data.atoms.pen_atom_abs_pressure = ATOM_ABS_PRESSURE;
+    x11_data.atoms.pen_atom_abs_tilt_x = ATOM_ABS_TILT_X;
+    x11_data.atoms.pen_atom_abs_tilt_y = ATOM_ABS_TILT_Y;
+    x11_data.atoms.pen_atom_wacom_serial_ids = ATOM_WACOM_SERIAL_IDS;
+    x11_data.atoms.pen_atom_wacom_tool_type = ATOM_WACOM_TOOL_TYPE;
+    x11_device.internal = &x11_data;
+
+    X11_XIQueryDevice = FakeXIQueryDevice;
+    X11_XIFreeDeviceInfo = FakeXIFreeDeviceInfo;
+    X11_XSetErrorHandler = FakeXSetErrorHandler;
+    X11_XIGetProperty = FakeXIGetProperty;
+    X11_XGetAtomName = FakeXGetAtomName;
+    X11_XFree = FakeXFree;
+
+    xinput2_initialized = true;
+    xinput2_opcode = 131;
+
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+static void QuitXInput2(void)
+{
+    X11_QuitPen(&x11_device);
+    window->internal = NULL;
+    other_window->internal = NULL;
+    SDL_Quit();
+}
+
+static void SendXIEvent(int type, void *data)
+{
+    XGenericEventCookie cookie;
+
+    SDL_zero(cookie);
+    cookie.type = GenericEvent;
+    cookie.extension = xinput2_opcode;
+    cookie.evtype = type;
+    cookie.data = data;
+    X11_HandleXinput2Event(&x11_device, &cookie);
+}
+
+/* Presses and releases the left mouse button and returns how many button events there are for the window */
+static int Click(int deviceid, Window xwindow)
+{
+    XIDeviceEvent xev;
+    SDL_Event event;
+    int count = 0;
+
+    SDL_zero(xev);
+    xev.type = GenericEvent;
+    xev.serial = 1;
+    xev.extension = xinput2_opcode;
+    xev.deviceid = deviceid;
+    xev.sourceid = MOUSE_DEVICE;
+    xev.detail = Button1;
+    xev.event = xwindow;
+    xev.event_x = 20.0;
+    xev.event_y = 10.0;
+
+    xev.evtype = XI_ButtonPress;
+    SendXIEvent(XI_ButtonPress, &xev);
+    xev.evtype = XI_ButtonRelease;
+    SendXIEvent(XI_ButtonRelease, &xev);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            CHECK_INT(event.button.windowID, SDL_GetWindowID(window));
+            CHECK_INT(event.button.button, SDL_BUTTON_LEFT);
+            ++count;
+        }
+    }
+    return count;
+}
+
+static X11_PenHandle *AddPen(void)
+{
+    X11_PenHandle *pen = X11_MaybeAddPenByDeviceID(&x11_device, PEN_DEVICE);
+    REQUIRE(pen != NULL);
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    return pen;
+}
+
+/* The events for each axis of the pen that the last motion event has led to */
+static struct
+{
+    int count;
+    float value;
+} axis_events[SDL_PEN_AXIS_COUNT];
+
+/* Sends a motion event of the pen. The mask has a bit for each axis that is in the event, and there are only values
+ * for those axes. */
+static void MovePen(unsigned char mask, const double *values)
+{
+    XIDeviceEvent xev;
+    SDL_Event event;
+    double packed[SDL_arraysize(pen_axes)];
+
+    SDL_memcpy(packed, values, sizeof(packed));
+
+    SDL_zero(xev);
+    xev.type = GenericEvent;
+    xev.serial = 1;
+    xev.extension = xinput2_opcode;
+    xev.evtype = XI_Motion;
+    xev.deviceid = PEN_DEVICE;
+    xev.sourceid = PEN_DEVICE;
+    xev.event = KNOWN_WINDOW;
+    xev.event_x = 20.0;
+    xev.event_y = 10.0;
+    xev.valuators.mask_len = 1;
+    xev.valuators.mask = &mask;
+    xev.valuators.values = packed;
+    SendXIEvent(XI_Motion, &xev);
+
+    SDL_zeroa(axis_events);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_AXIS) {
+            ++axis_events[event.paxis.axis].count;
+            axis_events[event.paxis.axis].value = event.paxis.value;
+        }
+    }
+}
+
+/* Changes if the pen is near the tablet, and returns the window ID of the event for it, or -1 if there is none */
+static int SetPenProximity(bool in)
+{
+    /* The structure for this event is smaller than the one for buttons and motion */
+    union
+    {
+        XIPropertyEvent property;
+        XIDeviceEvent device;
+    } xev;
+    SDL_Event event;
+    int result = -1;
+
+    SDL_COMPILE_TIME_ASSERT(event_smaller, sizeof(XIPropertyEvent) <= offsetof(XIDeviceEvent, event));
+
+    wacom_serial_ids[3] = in ? 0x1234 : 0;
+    wacom_serial_ids[4] = in ? 0x823 : 0;
+
+    SDL_zero(xev);
+    xev.device.event = OTHER_WINDOW;
+    xev.property.type = GenericEvent;
+    xev.property.serial = 1;
+    xev.property.extension = xinput2_opcode;
+    xev.property.evtype = XI_PropertyEvent;
+    xev.property.deviceid = PEN_DEVICE;
+    xev.property.property = ATOM_WACOM_SERIAL_IDS;
+    xev.property.what = XIPropertyModified;
+    SendXIEvent(XI_PropertyEvent, &xev);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_PROXIMITY_IN || event.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+            CHECK_INT(event.type, in ? SDL_EVENT_PEN_PROXIMITY_IN : SDL_EVENT_PEN_PROXIMITY_OUT);
+            CHECK_INT(result, -1);
+            result = (int)event.pproximity.windowID;
+        }
+    }
+    return result;
+}
+
+/* SDL_DestroyWindow() leaves a window alone that the application has created with Xlib. Its events still arrive. */
+static void click_in_forgotten_window(void)
+{
+    StartXInput2();
+
+    CHECK_INT(Click(MASTER_POINTER, KNOWN_WINDOW), 2);
+    CHECK_INT(Click(MASTER_POINTER, UNKNOWN_WINDOW), 0);
+    CHECK_INT(Click(MOUSE_DEVICE, UNKNOWN_WINDOW), 0);
+    CHECK_INT(Click(MASTER_POINTER, KNOWN_WINDOW), 2);
+
+    QuitXInput2();
+}
+
+/* SDL_pen.h: the tilt goes from -90.0 to 90.0, in degrees */
+static void pen_tilt_in_degrees(void)
+{
+    static const double tilted[] = { 100.0, 200.0, 1024.0, 45.0, -30.0 };
+    static const double limits[] = { 100.0, 200.0, 1024.0, -64.0, 63.0 };
+    static const double upright[] = { 100.0, 200.0, 1024.0, 0.0, 0.0 };
+
+    StartXInput2();
+    AddPen();
+
+    MovePen(0x1F, tilted);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 45.0f);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == -30.0f);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.5f);
+
+    MovePen(0x1F, limits);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == -64.0f);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 63.0f);
+
+    MovePen(0x1F, upright);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 0.0f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 0.0f);
+
+    QuitXInput2();
+}
+
+/* The X server only sends the axes that have changed, or a range that contains them. The application must get the right
+ * axes, and nothing for the others. */
+static void pen_motion_with_missing_axes(void)
+{
+    static const double all[] = { 100.0, 200.0, 1024.0, 45.0, -30.0 };
+    static const double pressure[] = { 512.0, -1000.0, -1000.0, -1000.0, -1000.0 };
+    static const double tilt[] = { 10.0, 20.0, -1000.0, -1000.0, -1000.0 };
+    static const double y_and_tilt_y[] = { 300.0, 40.0, -1000.0, -1000.0, -1000.0 };
+    static const double position[] = { 110.0, 210.0, -1000.0, -1000.0, -1000.0 };
+
+    StartXInput2();
+    AddPen();
+
+    MovePen(0x1F, all);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.5f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 45.0f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == -30.0f);
+
+    MovePen(0x03, position);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 0);
+
+    MovePen(0x04, pressure);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.25f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 0);
+
+    MovePen(0x18, tilt);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_XTILT].value == 10.0f);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 20.0f);
+
+    MovePen(0x12, y_and_tilt_y);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_YTILT].value == 40.0f);
+
+    MovePen(0x00, position);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_XTILT].count, 0);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_YTILT].count, 0);
+
+    QuitXInput2();
+}
+
+/* A property event of a device doesn't have a window */
+static void pen_proximity_window(void)
+{
+    StartXInput2();
+    AddPen();
+
+    SDL_SetMouseFocus(window);
+    CHECK_INT(SetPenProximity(false), SDL_GetWindowID(window));
+    CHECK_INT(SetPenProximity(true), SDL_GetWindowID(window));
+
+    SDL_SetMouseFocus(NULL);
+    CHECK_INT(SetPenProximity(false), 0);
+    CHECK_INT(SetPenProximity(true), 0);
+    CHECK_INT(SetPenProximity(true), -1);
+
+    QuitXInput2();
+}
+
+/* The driver has a property with the type of the tool, the name of the device doesn't need to tell it */
+static void pen_eraser_tool_type(void)
+{
+    StartXInput2();
+
+    CHECK(!AddPen()->is_eraser);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    wacom_tool_type = ATOM_ERASER;
+    CHECK(AddPen()->is_eraser);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    /* Not an atom that has a name */
+    wacom_tool_type = None;
+    CHECK(!AddPen()->is_eraser);
+
+    QuitXInput2();
+}
+
+/* Xlib also allocates memory if a property is empty, has another type than requested or a value that isn't known */
+static void pen_properties_are_freed(void)
+{
+    static Property *serial_ids = &pen_properties[0];
+    static Property *tool_type = &pen_properties[1];
+
+    StartXInput2();
+
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    CHECK(SetPenProximity(false) != -1);
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    wacom_tool_type = None;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    tool_type->type = XA_INTEGER;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    tool_type->type = XA_STRING;
+    tool_type->format = 8;
+    tool_type->count = 0;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    tool_type->count = 6;
+    tool_type->data = "eraser";
+    CHECK(AddPen()->is_eraser);
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    serial_ids->type = XA_CARDINAL;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+    X11_RemovePenByDeviceID(PEN_DEVICE);
+
+    x_allocations = 0;
+    serial_ids->type = XA_INTEGER;
+    serial_ids->count = 0;
+    AddPen();
+    CHECK_INT(x_allocations, 0);
+
+    QuitXInput2();
+}
+
+static const RegressionCase cases[] = {
+    { "click_in_forgotten_window", click_in_forgotten_window },
+    { "pen_tilt_in_degrees", pen_tilt_in_degrees },
+    { "pen_motion_with_missing_axes", pen_motion_with_missing_axes },
+    { "pen_proximity_window", pen_proximity_window },
+    { "pen_eraser_tool_type", pen_eraser_tool_type },
+    { "pen_properties_are_freed", pen_properties_are_freed },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

@@ -70,6 +70,21 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 	wchar_t *ret = NULL;
 
 	if (utf8) {
+#ifdef HIDAPI_USING_SDL_RUNTIME
+		/* mbstowcs() depends on the locale, which isn't UTF-8 unless the program calls setlocale() */
+		const char *pos = utf8;
+		size_t wlen = 0;
+		while (SDL_StepUTF8(&pos, NULL)) {
+			wlen++;
+		}
+		ret = (wchar_t*) calloc(wlen+1, sizeof(wchar_t));
+		if (ret == NULL) {
+			return NULL;
+		}
+		for (size_t i = 0; i < wlen; i++) {
+			ret[i] = (wchar_t) SDL_StepUTF8(&utf8, NULL);
+		}
+#else
 		size_t wlen = mbstowcs(NULL, utf8, 0);
 		if ((size_t) -1 == wlen) {
 			return wcsdup(L"");
@@ -81,6 +96,7 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 		}
 		mbstowcs(ret, utf8, wlen+1);
 		ret[wlen] = 0x0000;
+#endif /* HIDAPI_USING_SDL_RUNTIME */
 	}
 
 	return ret;
@@ -92,8 +108,17 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
  * Use register_error_str(NULL) to free the error message completely. */
 static void register_error_str(wchar_t **error_str, const char *msg)
 {
+#ifdef HIDAPI_USING_SDL_RUNTIME
+	/* Thread-safe error handling */
+	if (msg) {
+		SDL_SetError("%s", msg);
+	} else {
+		SDL_ClearError();
+	}
+#else
 	free(*error_str);
 	*error_str = utf8_to_wchar_t(msg);
+#endif
 }
 
 /* Similar to register_error_str, but allows passing a format string with va_list args into this function. */
@@ -822,6 +847,11 @@ HID_API_EXPORT hid_device * HID_API_CALL hid_open_path(const char *path)
 	len = 0;
 	walk_device_tree(drvctl, path, 0, arr, &len, is_uhid_device);
 
+	if (len == 0) {
+		register_global_error_format("no uhid device found for %s", path);
+		goto err_2;
+	}
+
 	dev->poll_handles_length = 0;
 	memset(dev->poll_handles, 0x00, sizeof(dev->poll_handles));
 	memset(dev->report_handles, 0xff, sizeof(dev->report_handles));
@@ -862,6 +892,8 @@ HID_API_EXPORT hid_device * HID_API_CALL hid_open_path(const char *path)
 	dev->last_error_str = NULL;
 	dev->device_info = NULL;
 	strlcpy(dev->path, path, sizeof(dev->path));
+
+	close(drvctl);
 
 	register_global_error(NULL);
 	return dev;
@@ -976,7 +1008,7 @@ int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *st
 	}
 
 	hdi = hid_get_device_info(dev);
-	if (!dev)
+	if (!hdi)
 		return -1;
 
 	if (hdi->manufacturer_string) {
@@ -999,7 +1031,7 @@ int HID_API_EXPORT_CALL hid_get_product_string(hid_device *dev, wchar_t *string,
 	}
 
 	hdi = hid_get_device_info(dev);
-	if (!dev)
+	if (!hdi)
 		return -1;
 
 	if (hdi->product_string) {
@@ -1022,7 +1054,7 @@ int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *s
 	}
 
 	hdi = hid_get_device_info(dev);
-	if (!dev)
+	if (!hdi)
 		return -1;
 
 	if (hdi->serial_number) {
@@ -1076,6 +1108,11 @@ int HID_API_EXPORT_CALL hid_get_indexed_string(hid_device *dev, int string_index
 	char *dst;
 	size_t dstleft;
 	size_t ic_res;
+
+	if (!string || !maxlen) {
+		register_device_error(dev, "Zero buffer/length");
+		return -1;
+	}
 
 	/* First let us get the supported language IDs. */
 	usd.usd_string_index = 0;

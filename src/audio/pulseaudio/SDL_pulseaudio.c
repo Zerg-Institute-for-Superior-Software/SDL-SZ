@@ -441,36 +441,49 @@ static bool PULSEAUDIO_WaitDevice(SDL_AudioDevice *device)
     return result;
 }
 
+static void PULSEAUDIO_UnblockWaitDevice(SDL_AudioDevice *device)
+{
+    // A suspended sink or source doesn't signal the device thread, so do it here. Hold the lock,
+    // so this can't happen after the thread checked device->shutdown but before it waits.
+    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
+    PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+}
+
 static bool PULSEAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buffer_size)
 {
     struct SDL_PrivateAudioData *h = device->hidden;
 
     //SDL_Log("PULSEAUDIO PLAYDEVICE START! mixlen=%d", available);
 
+    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
+
     SDL_assert(h->bytes_requested >= buffer_size);
 
-    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
     const int rc = PULSEAUDIO_pa_stream_write(h->stream, buffer, buffer_size, NULL, 0LL, PA_SEEK_RELATIVE);
-    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
-
-    if (rc < 0) {
-        return false;
+    if (rc >= 0) {
+        //SDL_Log("PULSEAUDIO FEED! nbytes=%d", buffer_size);
+        h->bytes_requested -= buffer_size;  // WriteCallback changes this, too, so hold the lock.
     }
 
-    //SDL_Log("PULSEAUDIO FEED! nbytes=%d", buffer_size);
-    h->bytes_requested -= buffer_size;
+    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
 
     //SDL_Log("PULSEAUDIO PLAYDEVICE END! written=%d", written);
-    return true;
+    return (rc >= 0);
 }
 
 static Uint8 *PULSEAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 {
     struct SDL_PrivateAudioData *h = device->hidden;
+
+    PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
     const size_t reqsize = (size_t) SDL_min(*buffer_size, h->bytes_requested);
     size_t nbytes = reqsize;
     void *data = NULL;
-    if (PULSEAUDIO_pa_stream_begin_write(h->stream, &data, &nbytes) == 0) {
+    const int rc = PULSEAUDIO_pa_stream_begin_write(h->stream, &data, &nbytes);
+    PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+
+    if (rc == 0) {
         *buffer_size = (int) nbytes;
         return (Uint8 *) data;
     }
@@ -738,15 +751,6 @@ static bool PULSEAUDIO_OpenDevice(SDL_AudioDevice *device)
     // Calculate the final parameters for this audio specification
     SDL_UpdatedAudioDeviceFormat(device);
 
-    // Allocate mixing buffer
-    if (!recording) {
-        h->mixbuf = (Uint8 *)SDL_malloc(device->buffer_size);
-        if (!h->mixbuf) {
-            return false;
-        }
-        SDL_memset(h->mixbuf, device->silence_value, device->buffer_size);
-    }
-
     paspec.channels = device->spec.channels;
     paspec.rate = device->spec.freq;
 
@@ -818,6 +822,15 @@ static bool PULSEAUDIO_OpenDevice(SDL_AudioDevice *device)
     }
 
     PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
+
+    // Allocate mixing buffer, now that we know the size that the server granted
+    if (result && !recording) {
+        h->mixbuf = (Uint8 *)SDL_malloc(device->buffer_size);
+        if (!h->mixbuf) {
+            return false;
+        }
+        SDL_memset(h->mixbuf, device->silence_value, device->buffer_size);
+    }
 
     // We're (hopefully) ready to rock and roll. :-)
     return result;
@@ -897,7 +910,17 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
 {
     //SDL_Log("PULSEAUDIO ServerInfoCallback!");
 
-    if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
+    if (!i) {  // the server reported an error, keep what we have.
+        PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+        return;
+    }
+
+    // the names are NULL if there is no default, for example because there are no devices.
+    if (!i->default_sink_name) {
+        SDL_free(default_sink_path);
+        default_sink_path = NULL;
+        default_sink_changed = false;
+    } else if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
         char *str = SDL_strdup(i->default_sink_name);
         if (str) {
             SDL_free(default_sink_path);
@@ -906,7 +929,11 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
         }
     }
 
-    if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
+    if (!i->default_source_name) {
+        SDL_free(default_source_path);
+        default_source_path = NULL;
+        default_source_changed = false;
+    } else if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
         char *str = SDL_strdup(i->default_source_name);
         if (str) {
             SDL_free(default_source_path);
@@ -918,17 +945,27 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
 }
 
+typedef struct FindAudioDeviceByIndexData
+{
+    uint32_t device_index;
+    bool recording;
+} FindAudioDeviceByIndexData;
+
 static bool FindAudioDeviceByIndex(void *userdata, SDL_AudioDevice *device)
 {
-    const uint32_t idx = (uint32_t) (uintptr_t) userdata;
+    // PulseAudio numbers sinks and sources separately, so a sink and a source can have the same index.
+    const FindAudioDeviceByIndexData *data = (const FindAudioDeviceByIndexData *) userdata;
     const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
-    return (handle->device_index == idx);
+    return (device->recording == data->recording) && (handle->device_index == data->device_index);
 }
 
 static bool FindAudioDeviceByPath(void *userdata, SDL_AudioDevice *device)
 {
     const char *path = (const char *) userdata;
     const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // this was unplugged, but it's still open. If it was plugged in again, there's a new device with the same path.
+    }
     return (SDL_strcmp(handle->device_path, path) == 0);
 }
 
@@ -956,7 +993,8 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint3
             PULSEAUDIO_pa_operation_unref(PULSEAUDIO_pa_context_get_source_info_by_index(pulseaudio_context, idx, SourceInfoCallback, NULL));
         } else if (removed && (sink || source)) {
             // removes we can handle just with the device index.
-            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, (void *)(uintptr_t)idx));
+            FindAudioDeviceByIndexData find_data = { idx, source };
+            SDL_AudioDeviceDisconnected(SDL_FindPhysicalAudioDeviceByCallback(FindAudioDeviceByIndex, &find_data));
         }
     }
     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
@@ -1000,8 +1038,8 @@ static int SDLCALL HotplugThread(void *data)
         }
 
         // Update default devices; don't hold the pulse lock during this, since it could deadlock vs a playing device that we're about to lock here.
-        bool check_default_sink = default_sink_changed;
-        bool check_default_source = default_source_changed;
+        bool check_default_sink = default_sink_changed && default_sink_path;
+        bool check_default_source = default_source_changed && default_source_path;
         char *current_default_sink = check_default_sink ? SDL_strdup(default_sink_path) : NULL;
         char *current_default_source = check_default_source ? SDL_strdup(default_source_path) : NULL;
         default_sink_changed = default_source_changed = false;
@@ -1106,6 +1144,7 @@ static bool PULSEAUDIO_Init(SDL_AudioDriverImpl *impl)
     impl->OpenDevice = PULSEAUDIO_OpenDevice;
     impl->PlayDevice = PULSEAUDIO_PlayDevice;
     impl->WaitDevice = PULSEAUDIO_WaitDevice;
+    impl->UnblockWaitDevice = PULSEAUDIO_UnblockWaitDevice;
     impl->GetDeviceBuf = PULSEAUDIO_GetDeviceBuf;
     impl->CloseDevice = PULSEAUDIO_CloseDevice;
     impl->DeinitializeStart = PULSEAUDIO_DeinitializeStart;

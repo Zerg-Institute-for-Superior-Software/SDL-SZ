@@ -37,6 +37,7 @@ extern SDL_Camera *SDL_AddCamera(const char *name, SDL_CameraPosition position, 
 extern void SDL_CameraDisconnected(SDL_Camera *device);
 
 // Find an SDL_Camera, selected by a callback. NULL if not found. DOES NOT LOCK THE DEVICE.
+// This includes disconnected cameras (see `zombie`) that the app hasn't closed yet.
 extern SDL_Camera *SDL_FindPhysicalCameraByCallback(bool (*callback)(void *userdata, SDL_Camera *device), void *userdata);
 
 // Backends should call this when the user has approved/denied access to a camera.
@@ -87,6 +88,15 @@ struct SDL_Camera
 {
     // A mutex for locking
     SDL_Mutex *lock;
+
+    // Used with the lock to wait for changes of `iterating` and `closing`.
+    SDL_Condition *close_cond;
+
+    // Non-zero while SDL_CameraThreadIterate() works on a frame without holding the lock.
+    int iterating;
+
+    // true while ClosePhysicalCamera() works on the device without holding the lock.
+    bool closing;
 
     // Human-readable device name.
     char *name;
@@ -143,6 +153,7 @@ struct SDL_Camera
 
     // A fake video frame we allocate if the camera fails/disconnects.
     Uint8 *zombie_pixels;
+    int zombie_pitch;
 
     // non-zero if acquire_surface needs to be scaled for final output.
     int needs_scaling;  // -1: downscale, 0: no scaling, 1: upscale
@@ -176,7 +187,7 @@ typedef struct SDL_CameraDriverImpl
 {
     void (*DetectDevices)(void);
     bool (*OpenDevice)(SDL_Camera *device, SDL_CameraSpec *spec);
-    void (*CloseDevice)(SDL_Camera *device);
+    void (*CloseDevice)(SDL_Camera *device);  // Called without the device lock, so this can wait for a thread that's in SDL_CameraThreadIterate().
     bool (*WaitDevice)(SDL_Camera *device);
     SDL_CameraFrameResult (*AcquireFrame)(SDL_Camera *device, SDL_Surface *frame, Uint64 *timestampNS, float *rotation); // set frame->pixels, frame->pitch, *timestampNS, and *rotation!
     void (*ReleaseFrame)(SDL_Camera *device, SDL_Surface *frame); // Reclaim frame->pixels and frame->pitch!

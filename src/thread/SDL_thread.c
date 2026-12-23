@@ -54,14 +54,11 @@ void *SDL_GetTLS(SDL_TLSID *id)
     return storage->array[storage_index].data;
 }
 
-bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
+// This doesn't set an error if it fails, because SDL_GetErrBuf() needs it to do that
+static bool SDL_SetTLSWithoutError(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
 {
     SDL_TLSData *storage;
     int storage_index;
-
-    CHECK_PARAM(id == NULL) {
-        return SDL_InvalidParamError("id");
-    }
 
     /* Make sure TLS is initialized.
      * There's a race condition here if you are calling this from non-SDL threads
@@ -97,9 +94,16 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
         unsigned int i, oldlimit, newlimit;
         SDL_TLSData *new_storage;
 
+        /* Get the original memory functions for the storage, like for the error buffer that
+         * is stored in it. They work even if the ones of the app have no memory left.
+         */
+        SDL_realloc_func realloc_func;
+        SDL_free_func free_func;
+        SDL_GetOriginalMemoryFunctions(NULL, NULL, &realloc_func, &free_func);
+
         oldlimit = storage ? storage->limit : 0;
         newlimit = (storage_index + TLS_ALLOC_CHUNKSIZE);
-        new_storage = (SDL_TLSData *)SDL_realloc(storage, sizeof(*storage) + newlimit * sizeof(storage->array[0]));
+        new_storage = (SDL_TLSData *)realloc_func(storage, sizeof(*storage) + newlimit * sizeof(storage->array[0]));
         if (!new_storage) {
             return false;
         }
@@ -110,10 +114,13 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
             storage->array[i].destructor = NULL;
         }
         if (!SDL_SYS_SetTLSData(storage)) {
-            SDL_free(storage);
+            free_func(storage);
             return false;
         }
-        SDL_AtomicIncRef(&SDL_tls_allocated);
+        if (!oldlimit) {
+            // SDL_CleanupTLS() will decrement this once for the thread
+            SDL_AtomicIncRef(&SDL_tls_allocated);
+        }
     }
 
     storage->array[storage_index].data = SDL_const_cast(void *, value);
@@ -121,21 +128,56 @@ bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback dest
     return true;
 }
 
+bool SDL_SetTLS(SDL_TLSID *id, const void *value, SDL_TLSDestructorCallback destructor)
+{
+    CHECK_PARAM(id == NULL) {
+        return SDL_InvalidParamError("id");
+    }
+
+    if (!SDL_SetTLSWithoutError(id, value, destructor)) {
+        return SDL_OutOfMemory();
+    }
+    return true;
+}
+
 void SDL_CleanupTLS(void)
 {
-    SDL_TLSData *storage;
+    SDL_TLSData *storage = SDL_SYS_GetTLSData();
+    bool found = true;
 
-    // Cleanup the storage for the current thread
-    storage = SDL_SYS_GetTLSData();
-    if (storage) {
-        int i;
-        for (i = 0; i < storage->limit; ++i) {
-            if (storage->array[i].destructor) {
-                storage->array[i].destructor(storage->array[i].data);
+    /* A destructor may call any SDL function, which can set new values and move the storage.
+     * Repeat this until all values are gone, but give up if a destructor always sets another one.
+     */
+    for (int pass = 0; found && pass < TLS_MAX_CLEANUP_PASSES; ++pass) {
+        found = false;
+        for (int i = 0; storage && i < storage->limit; ++i) {
+            void *data = storage->array[i].data;
+            SDL_TLSDestructorCallback destructor = storage->array[i].destructor;
+
+            // Setting a value to NULL is no reason to call its destructor again
+            if (!destructor || (pass > 0 && !data)) {
+                continue;
+            }
+            found = true;
+
+            // The destructor can still get its own value, but it's gone for the ones that follow
+            storage->array[i].destructor = NULL;
+            destructor(data);
+
+            storage = SDL_SYS_GetTLSData();
+            if (storage && i < storage->limit && !storage->array[i].destructor && storage->array[i].data == data) {
+                storage->array[i].data = NULL;
             }
         }
+    }
+
+    // Cleanup the storage for the current thread
+    if (storage) {
+        SDL_free_func free_func;
+        SDL_GetOriginalMemoryFunctions(NULL, NULL, NULL, &free_func);
+
         SDL_SYS_SetTLSData(NULL);
-        SDL_free(storage);
+        free_func(storage);
         (void)SDL_AtomicDecRef(&SDL_tls_allocated);
     }
 }
@@ -167,12 +209,16 @@ typedef struct SDL_TLSEntry
 } SDL_TLSEntry;
 
 static SDL_Mutex *SDL_generic_TLS_mutex;
+static bool SDL_generic_TLS_creating_mutex;
 static SDL_TLSEntry *SDL_generic_TLS;
 
 void SDL_Generic_InitTLSData(void)
 {
-    if (!SDL_generic_TLS_mutex) {
+    if (!SDL_generic_TLS_mutex && !SDL_generic_TLS_creating_mutex) {
+        // If this fails it sets an error, and that needs thread-local storage
+        SDL_generic_TLS_creating_mutex = true;
         SDL_generic_TLS_mutex = SDL_CreateMutex();
+        SDL_generic_TLS_creating_mutex = false;
     }
 }
 
@@ -200,6 +246,15 @@ bool SDL_Generic_SetTLSData(SDL_TLSData *data)
     SDL_TLSEntry *prev, *entry;
     bool result = true;
 
+    if (SDL_generic_TLS_creating_mutex) {
+        // Don't store an error buffer here, the caller may be about to store another one
+        return false;
+    }
+
+    SDL_malloc_func malloc_func;
+    SDL_free_func free_func;
+    SDL_GetOriginalMemoryFunctions(&malloc_func, NULL, NULL, &free_func);
+
     SDL_LockMutex(SDL_generic_TLS_mutex);
     prev = NULL;
     for (entry = SDL_generic_TLS; entry; entry = entry->next) {
@@ -212,14 +267,14 @@ bool SDL_Generic_SetTLSData(SDL_TLSData *data)
                 } else {
                     SDL_generic_TLS = entry->next;
                 }
-                SDL_free(entry);
+                free_func(entry);
             }
             break;
         }
         prev = entry;
     }
     if (!entry && data) {
-        entry = (SDL_TLSEntry *)SDL_malloc(sizeof(*entry));
+        entry = (SDL_TLSEntry *)malloc_func(sizeof(*entry));
         if (entry) {
             entry->thread = thread;
             entry->storage = data;
@@ -241,11 +296,14 @@ void SDL_Generic_QuitTLSData(void)
     // This should have been cleaned up by the time we get here
     SDL_assert(!SDL_generic_TLS);
     if (SDL_generic_TLS) {
+        SDL_free_func free_func;
+        SDL_GetOriginalMemoryFunctions(NULL, NULL, NULL, &free_func);
+
         SDL_LockMutex(SDL_generic_TLS_mutex);
         for (entry = SDL_generic_TLS; entry; ) {
             SDL_TLSEntry *next = entry->next;
-            SDL_free(entry->storage);
-            SDL_free(entry);
+            free_func(entry->storage);
+            free_func(entry);
             entry = next;
         }
         SDL_generic_TLS = NULL;
@@ -314,7 +372,10 @@ SDL_error *SDL_GetErrBuf(bool create)
         SDL_zerop(errbuf);
         errbuf->realloc_func = realloc_func;
         errbuf->free_func = free_func;
-        SDL_SetTLS(&tls_errbuf, errbuf, SDL_FreeErrBuf);
+        if (!SDL_SetTLSWithoutError(&tls_errbuf, errbuf, SDL_FreeErrBuf)) {
+            free_func(errbuf);
+            return SDL_GetStaticErrBuf();
+        }
     }
     return errbuf;
 #endif // SDL_THREADS_DISABLED
@@ -409,7 +470,11 @@ SDL_Thread *SDL_CreateThreadWithPropertiesRuntime(SDL_PropertiesID props,
     thread->userdata = userdata;
     thread->stacksize = stacksize;
 
-    SDL_SetObjectValid(thread, SDL_OBJECT_TYPE_THREAD, true);
+    if (!SDL_SetObjectValid(thread, SDL_OBJECT_TYPE_THREAD, true)) {
+        SDL_free(thread->name);
+        SDL_free(thread);
+        return NULL;
+    }
 
     // Create the thread and go!
     if (!SDL_SYS_CreateThread(thread, pfnBeginThread, pfnEndThread)) {
@@ -424,15 +489,33 @@ SDL_Thread *SDL_CreateThreadWithPropertiesRuntime(SDL_PropertiesID props,
     return thread;
 }
 
+static SDL_PropertiesID SDL_CreateThreadProperties(SDL_ThreadFunction fn, const char *name, size_t stacksize, void *userdata)
+{
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) {
+        return 0;
+    }
+
+    // A property that is missing can't be told from a default value later
+    if (!SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *) fn) ||
+        !SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name) ||
+        !SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, userdata) ||
+        !SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, (Sint64) stacksize)) {
+        SDL_DestroyProperties(props);
+        return 0;
+    }
+    return props;
+}
+
 SDL_Thread *SDL_CreateThreadRuntime(SDL_ThreadFunction fn,
                  const char *name, void *userdata,
                  SDL_FunctionPointer pfnBeginThread,
                  SDL_FunctionPointer pfnEndThread)
 {
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *) fn);
-    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name);
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, userdata);
+    const SDL_PropertiesID props = SDL_CreateThreadProperties(fn, name, 0, userdata);
+    if (!props) {
+        return NULL;
+    }
     SDL_Thread *thread = SDL_CreateThreadWithPropertiesRuntime(props, pfnBeginThread, pfnEndThread);
     SDL_DestroyProperties(props);
     return thread;
@@ -441,11 +524,10 @@ SDL_Thread *SDL_CreateThreadRuntime(SDL_ThreadFunction fn,
 // internal helper function, not in the public API.
 SDL_Thread *SDL_CreateThreadWithStackSize(SDL_ThreadFunction fn, const char *name, size_t stacksize, void *userdata)
 {
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *) fn);
-    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, name);
-    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, userdata);
-    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, (Sint64) stacksize);
+    const SDL_PropertiesID props = SDL_CreateThreadProperties(fn, name, stacksize, userdata);
+    if (!props) {
+        return NULL;
+    }
     SDL_Thread *thread = SDL_CreateThreadWithProperties(props);
     SDL_DestroyProperties(props);
     return thread;

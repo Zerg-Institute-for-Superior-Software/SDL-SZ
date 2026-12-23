@@ -49,6 +49,9 @@ SDL_Window *Vita_Window;
 
 static void VITA_Destroy(SDL_VideoDevice *device)
 {
+#ifdef SDL_VIDEO_VITA_PIB
+    SDL_free(device->gl_data);
+#endif
     SDL_free(device->internal);
     SDL_free(device);
 }
@@ -171,6 +174,10 @@ bool VITA_VideoInit(SDL_VideoDevice *_this)
 #endif
     SDL_zero(mode);
 
+    // 544p
+    mode.w = 960;
+    mode.h = 544;
+
 #ifdef SDL_VIDEO_VITA_PVR
     if (res) {
         // 1088i for PSTV (Or Sharpscale)
@@ -183,13 +190,6 @@ bool VITA_VideoInit(SDL_VideoDevice *_this)
             mode.w = 1280;
             mode.h = 725;
         }
-    }
-    // 544p
-    else {
-#endif
-        mode.w = 960;
-        mode.h = 544;
-#ifdef SDL_VIDEO_VITA_PVR
     }
 #endif
 
@@ -330,7 +330,9 @@ void VITA_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_free(data);
 
     window->internal = NULL;
-    Vita_Window = NULL;
+    if (Vita_Window == window) {
+        Vita_Window = NULL;
+    }
 }
 
 bool VITA_HasScreenKeyboardSupport(SDL_VideoDevice *_this)
@@ -342,6 +344,7 @@ bool VITA_HasScreenKeyboardSupport(SDL_VideoDevice *_this)
 #define SCE_IME_LANGUAGE_ENGLISH_US SCE_IME_LANGUAGE_ENGLISH
 #endif
 
+// This writes up to 3 bytes for every element of src, and the terminator
 static void utf16_to_utf8(const uint16_t *src, uint8_t *dst)
 {
     int i;
@@ -352,9 +355,9 @@ static void utf16_to_utf8(const uint16_t *src, uint8_t *dst)
             *(dst++) = ((src[i] >> 6) & 0xFF) | 0xC0;
             *(dst++) = (src[i] & 0x3F) | 0x80;
         } else if ((src[i] & 0xFC00) == 0xD800 && (src[i + 1] & 0xFC00) == 0xDC00) {
-            *(dst++) = (((src[i] + 64) >> 8) & 0x3) | 0xF0;
+            *(dst++) = (((src[i] + 64) >> 8) & 0x7) | 0xF0;
             *(dst++) = (((src[i] >> 2) + 16) & 0x3F) | 0x80;
-            *(dst++) = ((src[i] >> 4) & 0x30) | 0x80 | ((src[i + 1] << 2) & 0xF);
+            *(dst++) = ((src[i] << 4) & 0x30) | 0x80 | ((src[i + 1] >> 6) & 0xF);
             *(dst++) = (src[i + 1] & 0x3F) | 0x80;
             i += 1;
         } else {
@@ -375,7 +378,7 @@ SceImeCaret caret_rev;
 void VITA_ImeEventHandler(void *arg, const SceImeEventData *e)
 {
     SDL_VideoData *videodata = (SDL_VideoData *)arg;
-    uint8_t utf8_buffer[SCE_IME_MAX_TEXT_LENGTH];
+    uint8_t utf8_buffer[(SCE_IME_MAX_PREEDIT_LENGTH + SCE_IME_MAX_TEXT_LENGTH) * 3 + 1];
     switch (e->id) {
     case SCE_IME_EVENT_UPDATE_TEXT:
         if (e->param.text.caretIndex == 0) {
@@ -551,7 +554,7 @@ void VITA_PumpEvents(SDL_VideoDevice *_this)
         // update IME status. Terminate, if finished
         SceCommonDialogStatus dialogStatus = sceImeDialogGetStatus();
         if (dialogStatus == SCE_COMMON_DIALOG_STATUS_FINISHED) {
-            uint8_t utf8_buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH];
+            uint8_t utf8_buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH * 3 + 1];
 
             SceImeDialogResult result;
             SDL_zero(result);

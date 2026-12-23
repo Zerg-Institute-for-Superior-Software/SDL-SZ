@@ -54,6 +54,8 @@ bool Wayland_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 {
     SDL_VideoData *data = _this->internal;
 
+    // The callback is called immediately, and sets this if there is a value.
+    swap_tear_hint_set = false;
     SDL_AddHintCallback(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT, Wayland_GLES_SwapTearHintCallback, NULL);
 
     const bool result = SDL_EGL_LoadLibrary(_this, path, (NativeDisplayType)data->display);
@@ -62,6 +64,18 @@ bool Wayland_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
     WAYLAND_wl_display_flush(data->display);
 
     return result;
+}
+
+void Wayland_GLES_UnloadLibrary(SDL_VideoDevice *_this)
+{
+    SDL_RemoveHintCallback(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT, Wayland_GLES_SwapTearHintCallback, NULL);
+
+    // Remove the value that was set locally, or it is taken for an external one when the library is loaded again.
+    if (!swap_tear_hint_set) {
+        SDL_ResetHint(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT);
+    }
+
+    SDL_EGL_UnloadLibrary(_this);
 }
 
 SDL_GLContext Wayland_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
@@ -175,13 +189,7 @@ bool Wayland_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
 bool Wayland_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
 {
-    bool result;
-
-    if (window && context) {
-        result = SDL_EGL_MakeCurrent(_this, window->internal->egl_surface, context);
-    } else {
-        result = SDL_EGL_MakeCurrent(_this, NULL, NULL);
-    }
+    const bool result = SDL_EGL_MakeCurrent(_this, window ? window->internal->egl_surface : EGL_NO_SURFACE, context);
 
     Wayland_GLES_SetSwapInterval(_this, _this->egl_data->egl_swapinterval);
     WAYLAND_wl_display_flush(_this->internal->display);

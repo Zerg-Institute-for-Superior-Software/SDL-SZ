@@ -316,7 +316,12 @@ static SDL_DisplayID X11_AddGenericDisplay(SDL_VideoDevice *_this, bool send_eve
     display.desktop_mode = mode;
     display.internal = displaydata;
     display.content_scale = X11_GetGlobalContentScaleForDevice(_this);
-    return SDL_AddVideoDisplay(&display, send_event);
+    SDL_DisplayID displayID = SDL_AddVideoDisplay(&display, send_event);
+    if (displayID == 0) {
+        SDL_free(modedata);
+        SDL_free(displaydata);
+    }
+    return displayID;
 }
 
 #ifdef SDL_VIDEO_DRIVER_X11_XRANDR
@@ -787,6 +792,8 @@ static bool X11_AddXRandRDisplay(SDL_VideoDevice *_this, Display *dpy, int scree
 
     SDL_DisplayID displayID = SDL_AddVideoDisplay(&display, false);
     if (displayID == 0) {
+        SDL_free(display.desktop_mode.internal);
+        SDL_free(display.internal);
         return false;
     }
 
@@ -1222,6 +1229,7 @@ bool X11_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *sdl_display, S
 
         output_info = X11_XRRGetOutputInfo(display, res, data->xrandr_output);
         if (!output_info || output_info->connection == RR_Disconnected) {
+            X11_XRRFreeOutputInfo(output_info);
             X11_XRRFreeScreenResources(res);
             return SDL_SetError("Couldn't get XRandR output info");
         }
@@ -1323,7 +1331,7 @@ bool X11_GetDisplayUsableBounds(SDL_VideoDevice *_this, SDL_VideoDisplay *sdl_di
                                     _NET_WORKAREA, 0L, 4L, False, XA_CARDINAL,
                                     &real_type, &real_format, &items_read,
                                     &items_left, &propdata);
-    if ((status == Success) && (items_read >= 4)) {
+    if ((status == Success) && (real_format == 32) && (items_read >= 4)) {
         const long *p = (long *)propdata;
         const SDL_Rect usable = { (int)p[0], (int)p[1], (int)p[2], (int)p[3] };
         result = true;

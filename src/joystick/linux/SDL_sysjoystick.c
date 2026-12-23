@@ -242,7 +242,9 @@ static bool GetSteamVirtualGamepadSlot(int fd, int *slot)
 {
     char name[128];
 
-    if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) > 0) {
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) > 0) {
         const char *digits = SDL_strstr(name, "pad ");
         if (digits) {
             digits += 4;
@@ -310,7 +312,9 @@ static bool IsJoystick(const char *path, dev_t devnum, int *fd, char **name_retu
         goto error;
     }
 
-    if (ioctl(*fd, JSIOCGNAME(sizeof(product_string)), product_string) <= 0) {
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(product_string);
+    if (ioctl(*fd, JSIOCGNAME(sizeof(product_string) - 1), product_string) <= 0) {
         // When udev enumeration or classification, we only got joysticks here, so no need to test
         if (enumeration_method != ENUMERATION_LIBUDEV && !class && !GuessIsJoystick(*fd)) {
             goto error;
@@ -321,7 +325,7 @@ static bool IsJoystick(const char *path, dev_t devnum, int *fd, char **name_retu
             goto error;
         }
 
-        if (ioctl(*fd, EVIOCGNAME(sizeof(product_string)), product_string) < 0) {
+        if (ioctl(*fd, EVIOCGNAME(sizeof(product_string) - 1), product_string) < 0) {
             goto error;
         }
     }
@@ -486,6 +490,7 @@ static void MaybeAddDevice(const char *path)
         item = (SDL_joylist_item *)SDL_calloc(1, sizeof(SDL_joylist_item));
         if (!item) {
             SDL_free(name);
+            SDL_free(driver);
             goto done;
         }
 
@@ -1196,7 +1201,7 @@ static bool GuessIfAxesAreDigitalHat(struct input_absinfo *absinfo_x, struct inp
 
 static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
 {
-    int i, t;
+    int i;
     unsigned long keybit[NBITS(KEY_MAX)] = { 0 };
     unsigned long absbit[NBITS(ABS_MAX)] = { 0 };
     unsigned long relbit[NBITS(REL_MAX)] = { 0 };
@@ -1213,7 +1218,7 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
         (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) >= 0)) {
 
         // Get the number of buttons, axes, and other thingamajigs
-        for (i = BTN_JOYSTICK; i < KEY_MAX; ++i) {
+        for (i = BTN_JOYSTICK; i < KEY_CNT; ++i) {
             if (test_bit(i, keybit)) {
 #ifdef DEBUG_INPUT_EVENTS
                 SDL_Log("Joystick has button: 0x%x", i);
@@ -1271,7 +1276,7 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
                 ++joystick->nhats;
             }
         }
-        for (i = 0; i < ABS_MAX; ++i) {
+        for (i = 0; i < ABS_CNT; ++i) {
             // Skip digital hats
             if (i >= ABS_HAT0X && i <= ABS_HAT3Y && joystick->hwdata->has_hat[(i - ABS_HAT0X) / 2]) {
                 continue;
@@ -1295,18 +1300,22 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
                 correct->minimum = absinfo.minimum;
                 correct->maximum = absinfo.maximum;
                 if (correct->minimum != correct->maximum) {
+                    // An axis can use all 32 bits, so its range doesn't always fit in an int
+                    const Sint64 minimum = correct->minimum;
+                    const Sint64 maximum = correct->maximum;
+
                     if (use_deadzones) {
+                        const Sint64 flat = absinfo.flat;
+
                         correct->use_deadzones = true;
-                        correct->coef[0] = (absinfo.maximum + absinfo.minimum) - 2 * absinfo.flat;
-                        correct->coef[1] = (absinfo.maximum + absinfo.minimum) + 2 * absinfo.flat;
-                        t = ((absinfo.maximum - absinfo.minimum) - 4 * absinfo.flat);
-                        if (t != 0) {
-                            correct->coef[2] = (1 << 28) / t;
-                        } else {
+                        correct->coef[0] = (maximum + minimum) - 2 * flat;
+                        correct->coef[1] = (maximum + minimum) + 2 * flat;
+                        correct->coef[2] = (maximum - minimum) - 4 * flat;
+                        if (maximum > minimum && correct->coef[2] < 0) {
                             correct->coef[2] = 0;
                         }
                     } else {
-                        float value_range = (correct->maximum - correct->minimum);
+                        float value_range = (maximum - minimum);
                         float output_range = (SDL_JOYSTICK_AXIS_MAX - SDL_JOYSTICK_AXIS_MIN);
 
                         correct->scale = (output_range / value_range);
@@ -1391,9 +1400,9 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
             joystick->hwdata->has_accelerometer = true;
             for (i = 0; i < 3; ++i) {
                 struct input_absinfo absinfo;
-                if (ioctl(fd_sensor, EVIOCGABS(ABS_X + i), &absinfo) < 0) {
+                if (ioctl(fd_sensor, EVIOCGABS(ABS_X + i), &absinfo) < 0 || absinfo.resolution == 0) {
                     joystick->hwdata->has_accelerometer = false;
-                    break; // do not report an accelerometer if we can't read all axes
+                    break; // do not report an accelerometer if we can't read all axes or don't know their scale
                 }
                 joystick->hwdata->accelerometer_scale[i] = absinfo.resolution;
 #ifdef DEBUG_INPUT_EVENTS
@@ -1409,9 +1418,9 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
             joystick->hwdata->has_gyro = true;
             for (i = 0; i < 3; ++i) {
                 struct input_absinfo absinfo;
-                if (ioctl(fd_sensor, EVIOCGABS(ABS_RX + i), &absinfo) < 0) {
+                if (ioctl(fd_sensor, EVIOCGABS(ABS_RX + i), &absinfo) < 0 || absinfo.resolution == 0) {
                     joystick->hwdata->has_gyro = false;
-                    break; // do not report a gyro if we can't read all axes
+                    break; // do not report a gyro if we can't read all axes or don't know their scale
                 }
                 joystick->hwdata->gyro_scale[i] = absinfo.resolution;
 #ifdef DEBUG_INPUT_EVENTS
@@ -1433,6 +1442,7 @@ static void ConfigJoystick(SDL_Joystick *joystick, int fd, int fd_sensor)
     if (joystick->nhats > 0) {
         if (!allocate_hatdata(joystick)) {
             joystick->nhats = 0;
+            SDL_zeroa(joystick->hwdata->has_hat);
         }
     }
 
@@ -1460,6 +1470,8 @@ static bool PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item
     joystick->hwdata->guid = item->guid;
     joystick->hwdata->vendor = item->vendor;
     joystick->hwdata->product = item->product;
+    joystick->hwdata->fd = -1;
+    joystick->hwdata->fd_sensor = -1;
     joystick->hwdata->effect.id = -1;
     SDL_memset(joystick->hwdata->key_map, 0xFF, sizeof(joystick->hwdata->key_map));
     SDL_memset(joystick->hwdata->abs_map, 0xFF, sizeof(joystick->hwdata->abs_map));
@@ -1479,8 +1491,6 @@ static bool PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item
         fd_sensor = open(item_sensor->path, O_RDONLY | O_CLOEXEC, 0);
     }
 
-    joystick->hwdata->fd = fd;
-    joystick->hwdata->fd_sensor = fd_sensor;
     joystick->hwdata->fname = SDL_strdup(item->path);
     if (!joystick->hwdata->fname) {
         close(fd);
@@ -1489,6 +1499,8 @@ static bool PrepareJoystickHwdata(SDL_Joystick *joystick, SDL_joylist_item *item
         }
         return false;
     }
+    joystick->hwdata->fd = fd;
+    joystick->hwdata->fd_sensor = fd_sensor;
 
     // Get the number of buttons and axes on the joystick
     ConfigJoystick(joystick, fd, fd_sensor);
@@ -1731,6 +1743,9 @@ static void HandleBall(SDL_Joystick *stick, Uint8 ball, int axis, int value)
 {
     SDL_AssertJoysticksLocked();
 
+    if (ball >= stick->nballs) {
+        return;
+    }
     stick->hwdata->balls[ball].axis[axis] += value;
 }
 
@@ -1743,19 +1758,24 @@ static int AxisCorrect(SDL_Joystick *joystick, int which, int value)
     correct = &joystick->hwdata->abs_correct[which];
     if (correct->minimum != correct->maximum) {
         if (correct->use_deadzones) {
-            value *= 2;
-            if (value > correct->coef[0]) {
-                if (value < correct->coef[1]) {
+            Sint64 position = (Sint64)value * 2;
+            if (position > correct->coef[0]) {
+                if (position < correct->coef[1]) {
                     return 0;
                 }
-                value -= correct->coef[1];
+                position -= correct->coef[1];
             } else {
-                value -= correct->coef[0];
+                position -= correct->coef[0];
             }
-            value *= correct->coef[2];
-            value >>= 13;
+            if (correct->coef[2] == 0) {
+                // Nothing is left between the deadzone and the ends of the axis
+                return (position < 0) ? SDL_JOYSTICK_AXIS_MIN : (position > 0) ? SDL_JOYSTICK_AXIS_MAX : 0;
+            }
+            position = position * 32768 / correct->coef[2];
+            value = (int)SDL_clamp(position, SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX);
         } else {
-            value = (int)SDL_floorf((value - correct->minimum) * correct->scale + SDL_JOYSTICK_AXIS_MIN + 0.5f);
+            float position = SDL_floorf(((Sint64)value - correct->minimum) * correct->scale + SDL_JOYSTICK_AXIS_MIN + 0.5f);
+            value = (int)SDL_clamp(position, SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX);
         }
     }
 
@@ -1778,7 +1798,7 @@ static void PollAllValues(Uint64 timestamp, SDL_Joystick *joystick)
     SDL_AssertJoysticksLocked();
 
     // Poll all axis
-    for (i = ABS_X; i < ABS_MAX; i++) {
+    for (i = ABS_X; i < ABS_CNT; i++) {
         // We don't need to test for digital hats here, they won't have has_abs[] set
         if (joystick->hwdata->has_abs[i]) {
             if (ioctl(joystick->hwdata->fd, EVIOCGABS(i), &absinfo) >= 0) {
@@ -1812,7 +1832,7 @@ static void PollAllValues(Uint64 timestamp, SDL_Joystick *joystick)
     // Poll all buttons
     SDL_zeroa(keyinfo);
     if (ioctl(joystick->hwdata->fd, EVIOCGKEY(sizeof(keyinfo)), keyinfo) >= 0) {
-        for (i = 0; i < KEY_MAX; i++) {
+        for (i = 0; i < KEY_CNT; i++) {
             if (joystick->hwdata->has_key[i]) {
                 bool down = test_bit(i, keyinfo);
 #ifdef DEBUG_INPUT_EVENTS
@@ -2035,13 +2055,9 @@ static void HandleInputEvents(SDL_Joystick *joystick)
                     break;
                 case EV_MSC:
                     if (code == MSC_TIMESTAMP) {
-                        Sint32 tick = event->value;
-                        Sint32 delta;
-                        if (joystick->hwdata->last_tick <= tick) {
-                            delta = (tick - joystick->hwdata->last_tick);
-                        } else {
-                            delta = (SDL_MAX_SINT32 - joystick->hwdata->last_tick + tick + 1);
-                        }
+                        // This is an unsigned 32-bit counter that wraps around
+                        Uint32 tick = (Uint32)event->value;
+                        Uint32 delta = (tick - joystick->hwdata->last_tick);
                         joystick->hwdata->sensor_tick += delta;
                         joystick->hwdata->last_tick = tick;
                     }
@@ -2100,14 +2116,21 @@ static void HandleClassicEvents(SDL_Joystick *joystick)
     while ((len = read(joystick->hwdata->fd, events, sizeof(events))) > 0) {
         len /= sizeof(events[0]);
         for (i = 0; i < len; ++i) {
-            switch (events[i].type) {
+            // The state at the time of opening comes as events with JS_EVENT_INIT
+            switch (events[i].type & ~JS_EVENT_INIT) {
             case JS_EVENT_BUTTON:
+                if (!joystick->hwdata->key_pam) {
+                    break;
+                }
                 code = joystick->hwdata->key_pam[events[i].number];
                 SDL_SendJoystickButton(timestamp, joystick,
                                        joystick->hwdata->key_map[code],
                                        (events[i].value != 0));
                 break;
             case JS_EVENT_AXIS:
+                if (!joystick->hwdata->abs_pam) {
+                    break;
+                }
                 code = joystick->hwdata->abs_pam[events[i].number];
                 switch (code) {
                 case ABS_HAT0X:
@@ -2177,7 +2200,8 @@ static void LINUX_JoystickClose(SDL_Joystick *joystick)
         if (joystick->hwdata->fd_sensor >= 0) {
             close(joystick->hwdata->fd_sensor);
         }
-        if (joystick->hwdata->item) {
+        // The fake joystick of LINUX_JoystickGetGamepadMapping() isn't the one that has the item open
+        if (joystick->hwdata->item && joystick->hwdata->item->hwdata == joystick->hwdata) {
             joystick->hwdata->item->hwdata = NULL;
         }
         if (joystick->hwdata->item_sensor) {
@@ -2284,7 +2308,11 @@ static bool LINUX_JoystickGetGamepadMapping(SDL_JoystickDevice *device, SDL_Game
         SDL_free(joystick);
         return false;
     }
-    SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true);
+    if (!SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true)) {
+        SDL_free(joystick->hwdata);
+        SDL_free(joystick);
+        return false;
+    }
 
     item->checked_mapping = true;
 

@@ -66,6 +66,9 @@ bool SDL_SetErrorV(SDL_PRINTF_FORMAT_STRING const char *fmt, va_list ap)
                 va_copy(ap2, ap);
                 (void)SDL_vsnprintf(errinfo->str, errinfo->len, fmt, ap2);
                 va_end(ap2);
+            } else if (!errinfo->str) {
+                // There isn't even an older text that could be overwritten
+                errinfo->error = SDL_ErrorCodeOutOfMemory;
             }
         }
 

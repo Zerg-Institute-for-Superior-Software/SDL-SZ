@@ -216,6 +216,9 @@ static DBusHandlerResult TrayHandleGetAllProps(SDL_Tray *tray, SDL_TrayDBus *tra
 
     empty = "";
     driver->dbus->message_iter_init(msg, &iter);
+    if (driver->dbus->message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
     driver->dbus->message_iter_get_basic(&iter, &interface);
     reply = driver->dbus->message_new_method_return(msg);
     driver->dbus->message_iter_init_append(reply, &iter);
@@ -356,8 +359,14 @@ static DBusHandlerResult TrayHandleGetProp(SDL_Tray *tray, SDL_TrayDBus *tray_db
 
     empty = "";
     driver->dbus->message_iter_init(msg, &iter);
+    if (driver->dbus->message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
     driver->dbus->message_iter_get_basic(&iter, &interface);
     driver->dbus->message_iter_next(&iter);
+    if (driver->dbus->message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
     driver->dbus->message_iter_get_basic(&iter, &property);
 
     reply = driver->dbus->message_new_method_return(msg);
@@ -700,6 +709,10 @@ SDL_Tray *CreateTray(SDL_TrayDriver *driver, SDL_PropertiesID props)
     } else {
         SDL_asprintf(&tray_dbus->service_name, "org.kde.StatusNotifierItem-%d-%d", getpid(), driver->count);
     }
+    if (!tray_dbus->service_name) {
+        CLEANUP2();
+        return NULL;
+    }
     status = dbus_driver->dbus->bus_request_name(tray_dbus->connection, tray_dbus->service_name, DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
     if (dbus_driver->dbus->error_is_set(&err)) {
         SDL_SetError("Unable to create tray: %s", err.message);
@@ -764,7 +777,6 @@ void DestroyDriver(SDL_TrayDriver *driver)
         SDL_tray_activation_token = NULL;
     }
 
-    SDL_DBus_Quit();
     SDL_free(driver->internal);
     SDL_free(driver);
 }
@@ -1065,6 +1077,11 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
     tray_dbus = (SDL_TrayDBus *)tray->internal;
     driver = (SDL_TrayDriverDBus *)tray->driver->internal;
 
+    CHECK_PARAM (pos < -1 || pos > SDL_ListCountEntries(&menu_dbus->menu)) {
+        SDL_InvalidParamError("pos");
+        return NULL;
+    }
+
     entry_dbus = SDL_malloc(sizeof(SDL_TrayEntryDBus));
     if (!entry_dbus) {
         SDL_SetError("Unable to create tray entry: allocation failure!");
@@ -1080,9 +1097,22 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
     entry->parent = menu;
     entry->internal = entry_dbus;
     entry_dbus->item = SDL_DBus_CreateMenuItem();
+    if (!entry_dbus->item) {
+        SDL_free(entry_dbus);
+        SDL_free(entry);
+        SDL_SetError("Unable to create tray entry: allocation failure!");
+        return NULL;
+    }
     
     if (label) {
         entry_dbus->item->utf8 = SDL_strdup(label);
+        if (!entry_dbus->item->utf8) {
+            SDL_free(entry_dbus->item);
+            SDL_free(entry_dbus);
+            SDL_free(entry);
+            SDL_SetError("Unable to create tray entry: allocation failure!");
+            return NULL;
+        }
     } else {
         entry_dbus->item->utf8 = NULL;
     }
@@ -1095,6 +1125,12 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
         entry_dbus->item->type = SDL_MENU_ITEM_TYPE_NORMAL;
     }
     entry_dbus->item->flags = SDL_MENU_ITEM_FLAGS_NONE;
+    if (flags & SDL_TRAYENTRY_DISABLED) {
+        entry_dbus->item->flags |= SDL_MENU_ITEM_FLAGS_DISABLED;
+    }
+    if (flags & SDL_TRAYENTRY_CHECKED) {
+        entry_dbus->item->flags |= SDL_MENU_ITEM_FLAGS_CHECKED;
+    }
     entry_dbus->item->cb_data = NULL;
     entry_dbus->item->cb = NULL;
     entry_dbus->item->sub_menu = NULL;
@@ -1111,7 +1147,16 @@ SDL_TrayEntry *InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *label,
         update = true;
     }
 
-    SDL_ListInsertAtPosition(&menu_dbus->menu, pos, entry_dbus->item);
+    if (!SDL_ListInsertAtPosition(&menu_dbus->menu, pos, entry_dbus->item)) {
+        SDL_free((void *)entry_dbus->item->utf8);
+        SDL_free(entry_dbus->item);
+        SDL_free(entry_dbus);
+        SDL_free(entry);
+        SDL_SetError("Unable to create tray entry: allocation failure!");
+        return NULL;
+    }
+    SDL_free(menu_dbus->array_representation);
+    menu_dbus->array_representation = NULL;
 
     if (menu->parent_entry) {
         SDL_TrayEntryDBus *parent_entry_dbus;
@@ -1146,9 +1191,12 @@ SDL_TrayEntry **GetTrayEntries(SDL_TrayMenu *menu, int *count)
 
     menu_dbus = (SDL_TrayMenuDBus *)menu->internal;
 
-    SDL_free(menu_dbus->array_representation);
-
     sz = SDL_ListCountEntries(&menu_dbus->menu);
+    if (menu_dbus->array_representation) {
+        *count = sz;
+        return menu_dbus->array_representation;
+    }
+
     array_representation = SDL_calloc(sz + 1, sizeof(SDL_TrayEntry *));
     if (!array_representation) {
         SDL_SetError("Memory allocation failure!");
@@ -1166,6 +1214,7 @@ SDL_TrayEntry **GetTrayEntries(SDL_TrayMenu *menu, int *count)
         i++;
     }
     array_representation[sz] = NULL;
+    menu_dbus->array_representation = array_representation;
 
     *count = sz;
     return array_representation;
@@ -1201,6 +1250,14 @@ void RemoveTrayEntry(SDL_TrayEntry *entry)
     driver->dbus->connection_flush(tray_dbus->connection);
     DestroyMenu(entry_dbus->sub_menu);
     SDL_ListRemove(&menu_dbus->menu, entry_dbus->item);
+    SDL_free(menu_dbus->array_representation);
+    menu_dbus->array_representation = NULL;
+    if (entry->parent->parent_entry) {
+        SDL_TrayEntryDBus *parent_entry_dbus;
+
+        parent_entry_dbus = (SDL_TrayEntryDBus *)entry->parent->parent_entry->internal;
+        parent_entry_dbus->item->sub_menu = menu_dbus->menu;
+    }
     if (entry_dbus->item->utf8) {
         SDL_free((void*)entry_dbus->item->utf8);
         entry_dbus->item->utf8 = NULL;
@@ -1253,6 +1310,7 @@ void SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
     SDL_TrayDriverDBus *driver;
     SDL_TrayDBus *tray_dbus;
     SDL_TrayMenuDBus *main_menu_dbus;
+    char *new_label;
 
     tray = entry->parent->parent_tray;
     tray_dbus = (SDL_TrayDBus *)tray->internal;
@@ -1260,15 +1318,19 @@ void SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
     entry_dbus = (SDL_TrayEntryDBus *)entry->internal;
     main_menu_dbus = (SDL_TrayMenuDBus *)tray->menu->internal;
 
-    if (entry_dbus->item->utf8) {
-        SDL_free((void*)entry_dbus->item->utf8);
+    // An entry can't change between a separator and an ordinary entry
+    if (!label || entry_dbus->item->type == SDL_MENU_ITEM_TYPE_SEPERATOR) {
+        return;
     }
 
-    if (label) {
-        entry_dbus->item->utf8 = (const char*)SDL_strdup(label);
-    } else {
-        entry_dbus->item->utf8 = NULL;
+    // The new label may be a part of the old one
+    new_label = SDL_strdup(label);
+    if (!new_label) {
+        return;
     }
+
+    SDL_free((void*)entry_dbus->item->utf8);
+    entry_dbus->item->utf8 = new_label;
 
     SDL_DBus_UpdateMenu(driver->dbus, tray_dbus->connection, main_menu_dbus->menu, main_menu_dbus->menu_path, TrayNewMenuOnMenuUpdateCallback, tray, SDL_DBUS_UPDATE_MENU_FLAGS_NONE);
 }
@@ -1337,7 +1399,6 @@ bool GetTrayEntryEnabled(SDL_TrayEntry *entry)
 void ClickTrayEntry(SDL_TrayEntry *entry)
 {
     SDL_TrayEntryDBus *dbus_entry;
-    SDL_TrayCallback entry_cb;
 
     dbus_entry = (SDL_TrayEntryDBus *)entry->internal;
     if (dbus_entry->item->type == SDL_MENU_ITEM_TYPE_CHECKBOX) {
@@ -1354,8 +1415,9 @@ void ClickTrayEntry(SDL_TrayEntry *entry)
         dbus_entry->item->flags ^= SDL_MENU_ITEM_FLAGS_CHECKED;
         SDL_DBus_UpdateMenu(driver->dbus, tray_dbus->connection, main_menu_dbus->menu, main_menu_dbus->menu_path, TrayNewMenuOnMenuUpdateCallback, tray, SDL_DBUS_UPDATE_MENU_FLAGS_NONE);
     }
-    entry_cb = dbus_entry->item->udata2;
-    entry_cb(dbus_entry->item->cb_data, dbus_entry->item->udata);
+    if (dbus_entry->item->cb) {
+        dbus_entry->item->cb(dbus_entry->item, dbus_entry->item->cb_data);
+    }
 }
 
 bool SetTrayVisible(SDL_Tray *tray, bool visible)
@@ -1411,13 +1473,11 @@ SDL_TrayDriver *SDL_Tray_CreateDBusDriver(void)
     /* Allocate the driver struct */
     dbus_driver = SDL_malloc(sizeof(SDL_TrayDriverDBus));
     if (!dbus_driver) {
-        SDL_DBus_Quit();
         return NULL;
     }
     driver = SDL_malloc(sizeof(SDL_TrayDriver));
     if (!driver) {
         SDL_free(dbus_driver);
-        SDL_DBus_Quit();
         return NULL;
     }
 

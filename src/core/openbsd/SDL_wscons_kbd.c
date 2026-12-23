@@ -41,11 +41,13 @@
 #define KS_Cmd_ScrollFwd  KS_Cmd_ScrollFastDown
 #endif
 
-#define RETIFIOCTLERR(x) \
-    if ((x) == -1) {     \
-        SDL_free(input); \
-        input = NULL;    \
-        return NULL;     \
+#define RETIFIOCTLERR(x)             \
+    if ((x) == -1) {                 \
+        close(input->fd);            \
+        SDL_free(input->keymap.map); \
+        SDL_free(input);             \
+        input = NULL;                \
+        return NULL;                 \
     }
 
 typedef struct SDL_WSCONS_mouse_input_data SDL_WSCONS_mouse_input_data;
@@ -432,11 +434,9 @@ static SDL_WSCONS_input_data *SDL_WSCONS_Init_Keyboard(const char *dev)
         return NULL;
     }
 
-    input->keyboardID = SDL_GetNextObjectID();
-    SDL_AddKeyboard(input->keyboardID, NULL);
-
     input->keymap.map = SDL_calloc(KS_NUMKEYCODES, sizeof(struct wscons_keymap));
     if (!input->keymap.map) {
+        close(input->fd);
         SDL_free(input);
         return NULL;
     }
@@ -449,6 +449,9 @@ static SDL_WSCONS_input_data *SDL_WSCONS_Init_Keyboard(const char *dev)
 #ifdef WSKBDIO_SETVERSION
     RETIFIOCTLERR(ioctl(input->fd, WSKBDIO_SETVERSION, &version));
 #endif
+
+    input->keyboardID = SDL_GetNextObjectID();
+    SDL_AddKeyboard(input->keyboardID, NULL);
     return input;
 }
 
@@ -478,6 +481,7 @@ void SDL_WSCONS_Quit(void)
                 close(input->fd);
                 input->fd = -1;
             }
+            SDL_free(input->keymap.map);
             SDL_free(input);
             input = NULL;
         }
@@ -817,10 +821,16 @@ static void updateKeyboard(SDL_WSCONS_input_data *input)
                 }
             } break;
             case WSCONS_EVENT_ALL_KEYS_UP:
-                for (i = 0; i < SDL_SCANCODE_COUNT; i++) {
-                    SDL_SendKeyboardKey(timestamp, input->keyboardID, 0, (SDL_Scancode)i, false);
+            {
+                int scancode;
+                for (scancode = 0; scancode < SDL_SCANCODE_COUNT; scancode++) {
+                    SDL_SendKeyboardKey(timestamp, input->keyboardID, 0, (SDL_Scancode)scancode, false);
                 }
-                break;
+                SDL_zeroa(input->shiftstate);
+                SDL_zeroa(input->shiftheldstate);
+                SDL_zeroa(input->lockheldstate);
+                continue;
+            }
             default:
                 break;
             }

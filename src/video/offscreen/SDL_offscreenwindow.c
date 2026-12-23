@@ -26,7 +26,23 @@
 #include "../../events/SDL_windowevents_c.h"
 #include "../SDL_egl_c.h"
 
+#include "SDL_offscreenopengles.h"
 #include "SDL_offscreenwindow.h"
+
+#ifdef SDL_VIDEO_OPENGL_EGL
+static bool SDLCALL OFFSCREEN_WindowEventWatch(void *userdata, SDL_Event *event)
+{
+    SDL_Window *window = (SDL_Window *)userdata;
+
+    // If the window is current on another thread, that thread takes care of it when it swaps the window
+    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
+        event->window.windowID == window->id &&
+        SDL_GL_GetCurrentWindow() == window) {
+        OFFSCREEN_GLES_ResizeSurface(SDL_GetVideoDevice(), window);
+    }
+    return true;
+}
+#endif // SDL_VIDEO_OPENGL_EGL
 
 bool OFFSCREEN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID create_props)
 {
@@ -61,6 +77,11 @@ bool OFFSCREEN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Prop
             return SDL_SetError("Failed to created an offscreen surface (EGL display: %p)",
                                 _this->egl_data->egl_display);
         }
+
+        offscreen_window->egl_config = _this->egl_data->egl_config;
+        offscreen_window->egl_surface_w = window->w;
+        offscreen_window->egl_surface_h = window->h;
+        SDL_AddWindowEventWatch(SDL_WINDOW_EVENT_WATCH_EARLY, OFFSCREEN_WindowEventWatch, window);
     } else {
         offscreen_window->egl_surface = EGL_NO_SURFACE;
     }
@@ -75,6 +96,7 @@ void OFFSCREEN_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
     if (offscreen_window) {
 #ifdef SDL_VIDEO_OPENGL_EGL
+        SDL_RemoveWindowEventWatch(SDL_WINDOW_EVENT_WATCH_EARLY, OFFSCREEN_WindowEventWatch, window);
         SDL_EGL_DestroySurface(_this, offscreen_window->egl_surface);
 #endif
         SDL_free(offscreen_window);
@@ -85,6 +107,12 @@ void OFFSCREEN_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
 void OFFSCREEN_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
 {
+    if (window->flags & SDL_WINDOW_FULLSCREEN) {
+        // Can't resize the window
+        window->last_size_pending = false;
+        return;
+    }
+
     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, window->pending.w, window->pending.h);
 }
 #endif // SDL_VIDEO_DRIVER_OFFSCREEN

@@ -701,6 +701,7 @@ static bool WIN_ShowOldMessageBox(const SDL_MessageBoxData *messageboxdata, int 
     WIN_DialogData *dialog;
     int i, x, y;
     HFONT DialogFont;
+    HGDIOBJ OldFont;
     SIZE Size;
     RECT TextSize;
     wchar_t *wmessage;
@@ -782,7 +783,7 @@ static bool WIN_ShowOldMessageBox(const SDL_MessageBoxData *messageboxdata, int 
     }
 
     // Select the font in to our DC
-    SelectObject(FontDC, DialogFont);
+    OldFont = SelectObject(FontDC, DialogFont);
 
     {
         // Get the metrics to try and figure our DLU conversion.
@@ -812,7 +813,9 @@ static bool WIN_ShowOldMessageBox(const SDL_MessageBoxData *messageboxdata, int 
     TextSize.top += TextMargin;
     TextSize.bottom += TextMargin + 2;
 
-    // Done with the DC, and the string
+    // Done with the DC, the font, and the string
+    SelectObject(FontDC, OldFont);
+    DeleteObject(DialogFont);
     DeleteDC(FontDC);
     SDL_free(wmessage);
 
@@ -1012,7 +1015,13 @@ bool WIN_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 
     TaskConfig.pszContent = wmessage;
     TaskConfig.cButtons = messageboxdata->numbuttons;
-    pButtons = (TASKDIALOG_BUTTON *)SDL_malloc(sizeof(TASKDIALOG_BUTTON) * messageboxdata->numbuttons);
+    pButtons = (TASKDIALOG_BUTTON *)SDL_calloc(messageboxdata->numbuttons, sizeof(TASKDIALOG_BUTTON));
+    if (!pButtons) {
+        FreeLibrary(hComctl32);
+        SDL_free(wmessage);
+        SDL_free(wtitle);
+        goto done;
+    }
     TaskConfig.nDefaultButton = 0;
     nCancelButton = 0;
     for (i = 0; i < messageboxdata->numbuttons; i++) {
@@ -1030,16 +1039,15 @@ bool WIN_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
         }
         buttontext = EscapeAmpersands(&ampescape, &ampescapesize, messageboxdata->buttons[i].text);
         if (!buttontext) {
-            int j;
             FreeLibrary(hComctl32);
             SDL_free(ampescape);
             SDL_free(wmessage);
             SDL_free(wtitle);
-            for (j = 0; j < i; j++) {
-                SDL_free((wchar_t *)pButtons[j].pszButtonText);
+            for (i = 0; i < messageboxdata->numbuttons; i++) {
+                SDL_free((wchar_t *)pButtons[i].pszButtonText);
             }
             SDL_free(pButtons);
-            return false;
+            goto done;
         }
         pButton->pszButtonText = WIN_UTF8ToStringW(buttontext);
         if (messageboxdata->buttons[i].flags & SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT) {

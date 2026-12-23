@@ -91,7 +91,11 @@ static char *GetHaikuPath(const directory_which which, const char *org, const ch
         retval = NULL;
     }
 
-    create_directory(retval, 0700);  // Haiku api: creates missing dirs
+    if (retval && create_directory(retval, 0700) != B_OK) {  // Haiku api: creates missing dirs
+        SDL_SetError("Couldn't create directory '%s'", retval);
+        SDL_free(retval);
+        retval = NULL;
+    }
     return retval;
 }
 

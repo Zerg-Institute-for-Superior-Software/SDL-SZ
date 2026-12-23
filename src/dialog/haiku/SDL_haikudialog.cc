@@ -86,7 +86,7 @@ public:
 
         for (int i = 0; i < m_nfilters; i++) {
             for (const auto& suffix : StringSplit(m_filters[i].pattern, ";")) {
-                if (StringEndsWith(result, std::string(".") + suffix)) {
+                if (suffix == "*" || StringEndsWith(result, std::string(".") + suffix)) {
                     return true;
                 }
             }
@@ -221,12 +221,6 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
         break;
     };
 
-    if (!SDL_InitBeApp()) {
-        SDL_SetError("Couldn't init Be app: %s", SDL_GetError());
-        callback(userdata, NULL, -1);
-        return;
-    }
-
     if (filters) {
         const char *msg = validate_filters(filters, nfilters);
 
@@ -243,6 +237,12 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
         return;
     }
 
+    if (!SDL_InitBeApp()) {
+        SDL_SetError("Couldn't init Be app: %s", SDL_GetError());
+        callback(userdata, NULL, -1);
+        return;
+    }
+
     // No unique_ptr's because they need to survive the end of the function
     CallbackLooper *looper = new(std::nothrow) CallbackLooper(callback, userdata);
     BMessenger *messenger = new(std::nothrow) BMessenger(NULL, looper);
@@ -252,6 +252,7 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
         delete looper;
         delete messenger;
         delete filter;
+        SDL_QuitBeApp();
         SDL_OutOfMemory();
         callback(userdata, NULL, -1);
         return;

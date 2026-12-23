@@ -173,7 +173,7 @@ bool SDL_SW_UpdateYUVTexture(SDL_SW_YUVTexture *swdata, const SDL_Rect *rect,
 
             // Copy the next plane
             src = (Uint8 *)pixels + rect->h * pitch + ((rect->h + 1) / 2) * UVpitch;
-            dst = swdata->pixels + swdata->h * swdata->pitches[0] + ((rect->h + 1) / 2) * swdata->pitches[1];
+            dst = swdata->pixels + swdata->h * swdata->pitches[0] + ((swdata->h + 1) / 2) * swdata->pitches[1];
             dst += (rect->y / 2) * swdata->pitches[2] + (rect->x / 2) * bpp;
             length = ((rect->w + 1) / 2) * bpp;
             for (row = 0; row < (rect->h + 1) / 2; ++row) {
@@ -232,14 +232,34 @@ bool SDL_SW_UpdateYUVTexture(SDL_SW_YUVTexture *swdata, const SDL_Rect *rect,
         size_t length;
 
         src = (Uint8 *)pixels;
-        dst =
-            swdata->planes[0] + rect->y * swdata->pitches[0] +
-            rect->x * 2;
-        length = 4 * (((size_t)rect->w + 1) / 2);
-        for (row = 0; row < rect->h; ++row) {
-            SDL_memcpy(dst, src, length);
-            src += pitch;
-            dst += swdata->pitches[0];
+        dst = swdata->planes[0] + rect->y * swdata->pitches[0];
+        if ((rect->x & 1) || ((rect->w & 1) && rect->x + rect->w < swdata->w)) {
+            // Only a part of a macropixel is updated, copy the luma and chroma samples separately
+            const int luma = (swdata->format == SDL_PIXELFORMAT_UYVY) ? 1 : 0;
+            const int chroma = 1 - luma;
+            Uint8 *dst_luma = dst + rect->x * 2 + luma;
+            Uint8 *dst_chroma = dst + (rect->x / 2) * 4 + chroma;
+            int i;
+
+            for (row = 0; row < rect->h; ++row) {
+                for (i = 0; i < rect->w; ++i) {
+                    dst_luma[i * 2] = src[i * 2 + luma];
+                }
+                for (i = 0; i < 2 * ((rect->w + 1) / 2); ++i) {
+                    dst_chroma[i * 2] = src[i * 2 + chroma];
+                }
+                src += pitch;
+                dst_luma += swdata->pitches[0];
+                dst_chroma += swdata->pitches[0];
+            }
+        } else {
+            dst += rect->x * 2;
+            length = 4 * (((size_t)rect->w + 1) / 2);
+            for (row = 0; row < rect->h; ++row) {
+                SDL_memcpy(dst, src, length);
+                src += pitch;
+                dst += swdata->pitches[0];
+            }
         }
     } break;
     case SDL_PIXELFORMAT_NV12:
@@ -267,7 +287,7 @@ bool SDL_SW_UpdateYUVTexture(SDL_SW_YUVTexture *swdata, const SDL_Rect *rect,
             // Copy the next plane
             src = (Uint8 *)pixels + rect->h * pitch;
             dst = swdata->pixels + swdata->h * swdata->w;
-            dst += 2 * ((rect->y + 1) / 2) * ((swdata->w + 1) / 2) + 2 * (rect->x / 2);
+            dst += (rect->y / 2) * swdata->pitches[1] + 2 * (rect->x / 2);
             length = 2 * (((size_t)rect->w + 1) / 2);
             for (row = 0; row < (rect->h + 1) / 2; ++row) {
                 SDL_memcpy(dst, src, length);
@@ -382,7 +402,7 @@ bool SDL_SW_UpdateNVTexturePlanar(SDL_SW_YUVTexture *swdata, const SDL_Rect *rec
     // Copy the UV or VU plane
     src = UVplane;
     dst = swdata->pixels + swdata->h * swdata->w;
-    dst += rect->y * ((swdata->w + 1) / 2) + rect->x;
+    dst += (rect->y / 2) * swdata->pitches[1] + 2 * (rect->x / 2);
     length = (rect->w + 1) / 2;
     length *= 2;
     for (row = 0; row < (rect->h + 1) / 2; ++row) {
@@ -401,11 +421,12 @@ bool SDL_SW_LockYUVTexture(SDL_SW_YUVTexture *swdata, const SDL_Rect *rect,
     case SDL_PIXELFORMAT_YV12:
     case SDL_PIXELFORMAT_IYUV:
     case SDL_PIXELFORMAT_I444:
+    case SDL_PIXELFORMAT_I0FL:
     case SDL_PIXELFORMAT_I4FL:
     case SDL_PIXELFORMAT_NV12:
     case SDL_PIXELFORMAT_NV21:
         if (rect && (rect->x != 0 || rect->y != 0 || rect->w != swdata->w || rect->h != swdata->h)) {
-            return SDL_SetError("YV12, IYUV, I444, I4FL, NV12, NV21 textures only support full surface locks");
+            return SDL_SetError("YV12, IYUV, I444, I0FL, I4FL, NV12, NV21 textures only support full surface locks");
         }
         break;
     default:

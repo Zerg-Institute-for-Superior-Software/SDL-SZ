@@ -23,6 +23,7 @@
 #ifdef SDL_VIDEO_RENDER_SW
 
 #include "SDL_draw.h"
+#include "SDL_blendfillrect.h"
 #include "SDL_blendline.h"
 #include "SDL_blendpoint.h"
 
@@ -387,6 +388,129 @@ static void SDL_BlendLine_RGB565(SDL_Surface *dst, int x1, int y1, int x2, int y
         default:
             AALINE(x1, y1, x2, y2,
                    DRAW_SETPIXELXY_RGB565, DRAW_SETPIXELXY_BLEND_RGB565,
+                   draw_end);
+            break;
+        }
+    }
+}
+
+static void SDL_BlendLine_RGBA2(SDL_Surface *dst, int x1, int y1, int x2, int y2,
+                                SDL_BlendMode blendMode, Uint8 _r, Uint8 _g, Uint8 _b, Uint8 _a,
+                                bool draw_end)
+{
+    const SDL_PixelFormatDetails *fmt = dst->fmt;
+    unsigned r, g, b, a, inva;
+
+    if (blendMode == SDL_BLENDMODE_BLEND || blendMode == SDL_BLENDMODE_ADD) {
+        r = DRAW_MUL(_r, _a);
+        g = DRAW_MUL(_g, _a);
+        b = DRAW_MUL(_b, _a);
+        a = _a;
+    } else {
+        r = _r;
+        g = _g;
+        b = _b;
+        a = _a;
+    }
+    inva = (a ^ 0xff);
+
+    if (y1 == y2) {
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            HLINE(Uint16, DRAW_SETPIXEL_BLEND_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            HLINE(Uint16, DRAW_SETPIXEL_BLEND_CLAMPED_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            HLINE(Uint16, DRAW_SETPIXEL_ADD_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_MOD:
+            HLINE(Uint16, DRAW_SETPIXEL_MOD_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_MUL:
+            HLINE(Uint16, DRAW_SETPIXEL_MUL_RGBA, draw_end);
+            break;
+        default:
+            HLINE(Uint16, DRAW_SETPIXEL_RGBA, draw_end);
+            break;
+        }
+    } else if (x1 == x2) {
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            VLINE(Uint16, DRAW_SETPIXEL_BLEND_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            VLINE(Uint16, DRAW_SETPIXEL_BLEND_CLAMPED_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            VLINE(Uint16, DRAW_SETPIXEL_ADD_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_MOD:
+            VLINE(Uint16, DRAW_SETPIXEL_MOD_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_MUL:
+            VLINE(Uint16, DRAW_SETPIXEL_MUL_RGBA, draw_end);
+            break;
+        default:
+            VLINE(Uint16, DRAW_SETPIXEL_RGBA, draw_end);
+            break;
+        }
+    } else if (ABS(x1 - x2) == ABS(y1 - y2)) {
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            DLINE(Uint16, DRAW_SETPIXEL_BLEND_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            DLINE(Uint16, DRAW_SETPIXEL_BLEND_CLAMPED_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            DLINE(Uint16, DRAW_SETPIXEL_ADD_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_MOD:
+            DLINE(Uint16, DRAW_SETPIXEL_MOD_RGBA, draw_end);
+            break;
+        case SDL_BLENDMODE_MUL:
+            DLINE(Uint16, DRAW_SETPIXEL_MUL_RGBA, draw_end);
+            break;
+        default:
+            DLINE(Uint16, DRAW_SETPIXEL_RGBA, draw_end);
+            break;
+        }
+    } else {
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            AALINE(x1, y1, x2, y2,
+                   DRAW_SETPIXELXY2_BLEND_RGBA, DRAW_SETPIXELXY2_BLEND_RGBA,
+                   draw_end);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            AALINE(x1, y1, x2, y2,
+                   DRAW_SETPIXELXY2_BLEND_CLAMPED_RGBA, DRAW_SETPIXELXY2_BLEND_CLAMPED_RGBA,
+                   draw_end);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            AALINE(x1, y1, x2, y2,
+                   DRAW_SETPIXELXY2_ADD_RGBA, DRAW_SETPIXELXY2_ADD_RGBA,
+                   draw_end);
+            break;
+        case SDL_BLENDMODE_MOD:
+            AALINE(x1, y1, x2, y2,
+                   DRAW_SETPIXELXY2_MOD_RGBA, DRAW_SETPIXELXY2_MOD_RGBA,
+                   draw_end);
+            break;
+        case SDL_BLENDMODE_MUL:
+            AALINE(x1, y1, x2, y2,
+                   DRAW_SETPIXELXY2_MUL_RGBA, DRAW_SETPIXELXY2_MUL_RGBA,
+                   draw_end);
+            break;
+        default:
+            AALINE(x1, y1, x2, y2,
+                   DRAW_SETPIXELXY2_RGBA, DRAW_SETPIXELXY2_BLEND_RGBA,
                    draw_end);
             break;
         }
@@ -883,6 +1007,31 @@ static void SDL_BlendLine_ARGB8888(SDL_Surface *dst, int x1, int y1, int x2, int
     }
 }
 
+#define BLEND_PIXELXY_RGB13(x, y)                                            \
+    do {                                                                     \
+        const SDL_Rect rect = { x, y, 1, 1 };                                \
+        SDL_BlendFillRect_RGB13(dst, &rect, blendMode, r, g, b, _a, &cache); \
+    } while (0)
+
+static void SDL_BlendLine_RGB13(SDL_Surface *dst, int x1, int y1, int x2, int y2,
+                                SDL_BlendMode blendMode, Uint8 _r, Uint8 _g, Uint8 _b, Uint8 _a,
+                                bool draw_end)
+{
+    Uint8 r = _r, g = _g, b = _b;
+    SDL_BlendCache cache;
+
+    if (blendMode == SDL_BLENDMODE_BLEND || blendMode == SDL_BLENDMODE_ADD) {
+        r = DRAW_MUL(_r, _a);
+        g = DRAW_MUL(_g, _a);
+        b = DRAW_MUL(_b, _a);
+    }
+
+    SDL_zeroa(cache.known);
+
+    // This draws the same pixels as the other macros for horizontal, vertical and diagonal lines
+    BLINE(x1, y1, x2, y2, BLEND_PIXELXY_RGB13, draw_end);
+}
+
 typedef void (*BlendLineFunc)(SDL_Surface *dst,
                               int x1, int y1, int x2, int y2,
                               SDL_BlendMode blendMode,
@@ -892,8 +1041,17 @@ typedef void (*BlendLineFunc)(SDL_Surface *dst,
 static BlendLineFunc SDL_CalculateBlendLineFunc(const SDL_PixelFormatDetails *fmt)
 {
     switch (fmt->bytes_per_pixel) {
+    case 1:
+        if (fmt->bits_per_pixel < 8) {
+            break;
+        }
+        return SDL_BlendLine_RGB13;
+    case 3:
+        return SDL_BlendLine_RGB13;
     case 2:
-        if (fmt->Rmask == 0x7C00) {
+        if (fmt->Amask) {
+            return SDL_BlendLine_RGBA2;
+        } else if (fmt->Rmask == 0x7C00) {
             return SDL_BlendLine_RGB555;
         } else if (fmt->Rmask == 0xF800) {
             return SDL_BlendLine_RGB565;
@@ -948,6 +1106,7 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
     int x1, y1;
     int x2, y2;
     bool draw_end;
+    bool single_point = true;
     BlendLineFunc func;
 
     if (!SDL_SurfaceValid(dst)) {
@@ -965,6 +1124,10 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
         x2 = points[i].x;
         y2 = points[i].y;
 
+        if (x1 != x2 || y1 != y2) {
+            single_point = false;
+        }
+
         // Perform clipping
         // FIXME: We don't actually want to clip, as it may change line slope
         if (!SDL_GetRectAndLineIntersection(&dst->clip_rect, &x1, &y1, &x2, &y2)) {
@@ -976,7 +1139,8 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
 
         func(dst, x1, y1, x2, y2, blendMode, r, g, b, a, draw_end);
     }
-    if (points[0].x != points[count - 1].x || points[0].y != points[count - 1].y) {
+    // The end of the last line is still missing, unless it's also the start of the first line
+    if (single_point || points[0].x != points[count - 1].x || points[0].y != points[count - 1].y) {
         SDL_BlendPoint(dst, points[count - 1].x, points[count - 1].y,
                        blendMode, r, g, b, a);
     }

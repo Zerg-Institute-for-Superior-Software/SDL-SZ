@@ -202,7 +202,7 @@ static Uint64 SDLTest_GenerateUnsignedBoundaryValues(const Uint64 maxValue, Uint
             do {
                 tempBuf[index] = b1 + index;
                 index++;
-            } while (index < delta);
+            } while (index <= delta);
         } else {
             tempBuf[index] = b1;
             index++;
@@ -303,7 +303,7 @@ Uint64 SDLTest_RandomUint64BoundaryValue(Uint64 boundary1, Uint64 boundary2, boo
 static Sint64 SDLTest_GenerateSignedBoundaryValues(const Sint64 minValue, const Sint64 maxValue, Sint64 boundary1, Sint64 boundary2, bool validDomain)
 {
     Sint64 b1, b2;
-    Sint64 delta;
+    Uint64 delta;
     Sint64 tempBuf[4];
     Uint8 index;
 
@@ -323,12 +323,12 @@ static Sint64 SDLTest_GenerateSignedBoundaryValues(const Sint64 minValue, const 
         }
 
         /* Generate up to 4 values within bounds */
-        delta = b2 - b1;
+        delta = (Uint64)b2 - (Uint64)b1;
         if (delta < 4) {
             do {
                 tempBuf[index] = b1 + index;
                 index++;
-            } while (index < delta);
+            } while (index <= delta);
         } else {
             tempBuf[index] = b1;
             index++;

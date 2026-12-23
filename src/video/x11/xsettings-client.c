@@ -99,9 +99,12 @@ notify_changes (XSettingsClient *client,
                           client->cb_data);
         }
 
-      if (old_iter)
+      /* The lists are sorted, so a setting that is only in one of them
+       * has to be passed by in that one only.
+       */
+      if (cmp <= 0)
         old_iter = old_iter->next;
-      if (new_iter)
+      if (cmp >= 0)
         new_iter = new_iter->next;
     }
 }

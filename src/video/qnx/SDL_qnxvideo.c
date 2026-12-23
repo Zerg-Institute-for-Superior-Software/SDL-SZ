@@ -192,7 +192,6 @@ static bool QNX_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Pro
     int             numbufs;
     int             format;
     int             usage;
-    int             has_focus_i;
 
     impl = SDL_calloc(1, sizeof(*impl));
     if (!impl) {
@@ -269,12 +268,8 @@ static bool QNX_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Pro
     // Initialized in QNX_VideoInit()
     SDL_assert(display_data != NULL);
 
-    // Get initial focus state. Fallback to true.
-    if(screen_get_window_property_iv(impl->window, SCREEN_PROPERTY_FOCUS, &has_focus_i) < 0){
-        impl->has_focus = true;
-    } else {
-        impl->has_focus = (bool)has_focus_i;
-    }
+    // QNX_PumpEvents() reports the initial focus.
+    impl->has_focus = false;
 
     SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_QNX_WINDOW_POINTER, impl->window);
 
@@ -305,28 +300,36 @@ static bool QNX_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window * win
     SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
     screen_buffer_t  *buffer;
     SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);
+    bool             result = false;
 
     if (screen_get_window_property_iv(impl->window, SCREEN_PROPERTY_BUFFER_COUNT, &buffer_count) < 0) {
         return false;
     }
     buffer = SDL_calloc(buffer_count, sizeof(screen_buffer_t));
-
-    // Get a pointer to the buffer's memory.
-    if (screen_get_window_property_pv(impl->window, SCREEN_PROPERTY_BUFFERS, (void **)buffer) < 0) {
+    if (!buffer) {
         return false;
     }
 
+    // Get a pointer to the buffer's memory.
+    if (screen_get_window_property_pv(impl->window, SCREEN_PROPERTY_BUFFERS, (void **)buffer) < 0) {
+        goto done;
+    }
+
     if (screen_get_buffer_property_pv(*buffer, SCREEN_PROPERTY_POINTER, pixels) < 0) {
-        return false;
+        goto done;
     }
 
     // Set format and pitch.
     if (screen_get_buffer_property_iv(*buffer, SCREEN_PROPERTY_STRIDE, pitch) < 0) {
-        return false;
+        goto done;
     }
 
     *format = display->desktop_mode.format;
-    return true;
+    result = true;
+
+done:
+    SDL_free(buffer);
+    return result;
 }
 
 /**
@@ -335,35 +338,93 @@ static bool QNX_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window * win
 static bool QNX_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window, const SDL_Rect *rects,
                         int numrects)
 {
-    int buffer_count, *rects_int;
+    int buffer_count, *rects_int = NULL;
     SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
     screen_buffer_t *buffer;
+    bool result = false;
 
     if (screen_get_window_property_iv(impl->window, SCREEN_PROPERTY_BUFFER_COUNT, &buffer_count) < 0) {
         return false;
     }
     buffer = SDL_calloc(buffer_count, sizeof(screen_buffer_t));
+    if (!buffer) {
+        return false;
+    }
 
     if (screen_get_window_property_pv(impl->window, SCREEN_PROPERTY_BUFFERS, (void **)buffer) < 0) {
-        return false;
+        goto done;
     }
 
     if(numrects>0){
         rects_int = SDL_calloc(4*numrects, sizeof(int));
+        if (!rects_int) {
+            goto done;
+        }
 
         for(int i = 0; i < numrects; i++){
             rects_int[4*i]   = rects[i].x;
             rects_int[4*i+1] = rects[i].y;
-            rects_int[4*i+2] = rects[i].w;
-            rects_int[4*i+3] = rects[i].h;
+            // An application may use very large rectangles for the whole window
+            rects_int[4*i+2] = (int)SDL_min((Sint64)rects[i].x + rects[i].w, SDL_MAX_SINT32);
+            rects_int[4*i+3] = (int)SDL_min((Sint64)rects[i].y + rects[i].h, SDL_MAX_SINT32);
         }
 
         if(screen_post_window(impl->window, buffer[0], numrects, rects_int, 0)) {
-            return false;
+            goto done;
         }
         if(screen_flush_context(context, 0)) {
-            return false;
+            goto done;
         }
+    }
+    result = true;
+
+done:
+    SDL_free(rects_int);
+    SDL_free(buffer);
+    return result;
+}
+
+/**
+ * Sets the size of the native window, and creates its buffers with this size.
+ */
+static bool QNX_CreateWindowBuffers(SDL_Window *window, const int *size)
+{
+    SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
+
+    if (screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SIZE, size) < 0) {
+        return false;
+    }
+
+    if (screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SOURCE_SIZE, size) < 0) {
+        return false;
+    }
+
+    return screen_create_window_buffers(impl->window, (window->flags & SDL_WINDOW_OPENGL) ? 2 : 1) >= 0;
+}
+
+/**
+ * Changes the size of the native window, which needs new buffers for it.
+ */
+static bool QNX_ResizeNativeWindow(SDL_Window *window, const int *size)
+{
+    SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
+    const int       old_size[2] = { window->w, window->h };
+
+    // The window surface uses the buffers, and stays valid if the size is the same.
+    if (size[0] == old_size[0] && size[1] == old_size[1]) {
+        return true;
+    }
+
+    if (screen_destroy_window_buffers(impl->window) < 0) {
+        return false;
+    }
+    impl->resize = true;
+    window->surface_valid = false;
+
+    if (!QNX_CreateWindowBuffers(window, size)) {
+        // Nothing can be drawn without buffers, so go back to the old size.
+        QNX_CreateWindowBuffers(window, old_size);
+        return false;
     }
     return true;
 }
@@ -389,25 +450,21 @@ static SDL_FullscreenResult QNX_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_
         size[0] = bounds.w;
         size[1] = bounds.h;
     } else {
-        position[0] = window->x;
-        position[1] = window->y;
-        size[0] = window->w;
-        size[1] = window->h;
+        position[0] = window->windowed.x;
+        position[1] = window->windowed.y;
+        size[0] = window->windowed.w;
+        size[1] = window->windowed.h;
     }
 
-    if (screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_SIZE, size) < 0) {
+    if (!QNX_ResizeNativeWindow(window, size)) {
         return SDL_FULLSCREEN_FAILED;
     }
 
-    if (screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_SOURCE_SIZE, size) < 0) {
-        return SDL_FULLSCREEN_FAILED;
-    }
-
-    if (screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_POSITION, position) < 0) {
-        return SDL_FULLSCREEN_FAILED;
-    }
+    // The size has changed already, so this is too late to fail.
+    screen_set_window_property_iv(window_data->window, SCREEN_PROPERTY_POSITION, position);
 
     SDL_SendWindowEvent(window, fullscreen ? SDL_EVENT_WINDOW_ENTER_FULLSCREEN : SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, size[0], size[1]);
 
     return SDL_FULLSCREEN_SUCCEEDED;
 }
@@ -459,11 +516,20 @@ static void QNX_PumpEvents(SDL_VideoDevice *_this)
         has_focus = (bool)has_focus_i;
 
         if (impl->has_focus != has_focus) {
-            SDL_SendWindowEvent(window, (has_focus ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST), 0, 0);
-            SDL_SendWindowEvent(window, (has_focus ? SDL_EVENT_WINDOW_MOUSE_ENTER : SDL_EVENT_WINDOW_MOUSE_LEAVE), 0, 0);
-            // Update the SDL mouse to track the window it's focused on.
-            SDL_SetMouseFocus(window);
-            SDL_SetKeyboardFocus(window);
+            impl->has_focus = has_focus;
+            if (has_focus) {
+                // Update the SDL mouse to track the window it's focused on.
+                SDL_SetMouseFocus(window);
+                SDL_SetKeyboardFocus(window);
+            } else {
+                // Another window may have gained the focus already.
+                if (SDL_GetMouseFocus() == window) {
+                    SDL_SetMouseFocus(NULL);
+                }
+                if (SDL_GetKeyboardFocus() == window) {
+                    SDL_SetKeyboardFocus(NULL);
+                }
+            }
         }
     }
 
@@ -501,22 +567,13 @@ static void QNX_PumpEvents(SDL_VideoDevice *_this)
  */
 static void QNX_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
 {
-    SDL_WindowData   *impl = (SDL_WindowData *)window->internal;
     int             size[2];
 
     size[0] = window->pending.w;
     size[1] = window->pending.h;
 
-    if (!(window->flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
-        if (screen_destroy_window_buffers(impl->window) < 0) {
-            return;
-        }
-        impl->resize = true;
-
-        screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SIZE, size);
-        screen_set_window_property_iv(impl->window, SCREEN_PROPERTY_SOURCE_SIZE, size);
-
-        screen_create_window_buffers(impl->window, (window->flags & SDL_WINDOW_OPENGL) ? 2 : 1);
+    if (!(window->flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) && QNX_ResizeNativeWindow(window, size)) {
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, size[0], size[1]);
     } else {
         window->last_size_pending = false;
     }
@@ -554,6 +611,7 @@ static void QNX_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if (impl) {
         SDL_EGL_DestroySurface(_this, impl->egl_surface);
         screen_destroy_window(impl->window);
+        SDL_free(impl);
         window->internal = NULL;
     }
 }

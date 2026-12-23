@@ -594,15 +594,29 @@ static unsigned int handle_diacr(SDL_EVDEV_keyboard_state *kbd, unsigned int ch)
 
     kbd->diacr = 0;
 
-    if (kbd->console_fd >= 0)
-        if (ioctl(kbd->console_fd, KDGKBDIACR, kbd->accents) < 0) {
-            // No worries, we'll use the default accent table
+#ifdef KDGKBDIACRUC
+    // The table of KDGKBDIACR only has room for 8 bits of each character
+    struct kbdiacrsuc accents;
+    if (kbd->console_fd >= 0 && ioctl(kbd->console_fd, KDGKBDIACRUC, &accents) == 0) {
+        for (i = 0; i < accents.kb_cnt; i++) {
+            if (accents.kbdiacruc[i].diacr == d &&
+                accents.kbdiacruc[i].base == ch) {
+                return accents.kbdiacruc[i].result;
+            }
         }
+    } else
+#endif
+    {
+        if (kbd->console_fd >= 0)
+            if (ioctl(kbd->console_fd, KDGKBDIACR, kbd->accents) < 0) {
+                // No worries, we'll use the default accent table
+            }
 
-    for (i = 0; i < kbd->accents->kb_cnt; i++) {
-        if (kbd->accents->kbdiacr[i].diacr == d &&
-            kbd->accents->kbdiacr[i].base == ch) {
-            return kbd->accents->kbdiacr[i].result;
+        for (i = 0; i < kbd->accents->kb_cnt; i++) {
+            if (kbd->accents->kbdiacr[i].diacr == d &&
+                kbd->accents->kbdiacr[i].base == ch) {
+                return kbd->accents->kbdiacr[i].result;
+            }
         }
     }
 
@@ -715,7 +729,7 @@ static void k_lowercase(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char
 {
 }
 
-static void k_self(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_flag)
+static void k_unicode(SDL_EVDEV_keyboard_state *kbd, unsigned int value, char up_flag)
 {
     if (up_flag) {
         return; // no action, if this is a key release
@@ -733,6 +747,11 @@ static void k_self(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_f
     put_utf8(kbd, value);
 }
 
+static void k_self(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_flag)
+{
+    k_unicode(kbd, value, up_flag);
+}
+
 static void k_deadunicode(SDL_EVDEV_keyboard_state *kbd, unsigned int value, char up_flag)
 {
     if (up_flag) {
@@ -744,8 +763,40 @@ static void k_deadunicode(SDL_EVDEV_keyboard_state *kbd, unsigned int value, cha
 
 static void k_dead(SDL_EVDEV_keyboard_state *kbd, unsigned char value, char up_flag)
 {
-    const unsigned char ret_diacr[NR_DEAD] = { '`', '\'', '^', '~', '"', ',' };
+    // This is the table from drivers/tty/vt/keyboard.c in the kernel, in the order of the K_D* symbols
+    static const unsigned char ret_diacr[] = {
+        '`',  // grave
+        '\'', // acute
+        '^',  // circumflex
+        '~',  // tilde
+        '"',  // diaeresis
+        ',',  // cedilla
+        '_',  // macron
+        'U',  // breve
+        '.',  // dot above
+        '*',  // ring above
+        '=',  // double acute
+        'c',  // caron
+        'k',  // ogonek
+        'i',  // iota
+        '#',  // voiced sound
+        'o',  // semi-voiced sound
+        '!',  // dot below
+        '?',  // hook above
+        '+',  // horn
+        '-',  // stroke
+        ')',  // comma above
+        '(',  // reversed comma above
+        ':',  // double grave
+        'n',  // inverted breve
+        ';',  // comma below
+        '$',  // currency
+        '@'   // Greek
+    };
 
+    if (value >= SDL_arraysize(ret_diacr)) {
+        return;
+    }
     k_deadunicode(kbd, ret_diacr[value], up_flag);
 }
 
@@ -923,9 +974,7 @@ void SDL_EVDEV_kbd_keycode(SDL_EVDEV_keyboard_state *state, unsigned int keycode
     type = KTYP(keysym);
 
     if (type < 0xf0) {
-        if (down) {
-            put_utf8(state, keysym);
-        }
+        k_unicode(state, keysym, !down);
     } else {
         type -= 0xf0;
 

@@ -265,7 +265,11 @@ extern SDL_NORETURN void SDL_ExitProcess(int exitcode);
 // Get just the process's binary name, no path. NULL if it doesn't make sense for a platform.
 // Can be something not a file, like a package ID on Android. Meant to be human-readable, not appended to a path, etc.
 // Calculates and caches the string on first call. String lives until SDL_Quit(). This is not a public API right now!
+// This is the name of a file on some platforms, and these can have any encoding.
 extern const char *SDL_GetExeName(void);
+
+// The same for code that needs valid UTF-8, for example D-Bus. Invalid characters are replaced with '?'.
+extern const char *SDL_GetExeNameUTF8(void);
 
 #ifdef HAVE_LIBC
 #define SDL_abort() abort()

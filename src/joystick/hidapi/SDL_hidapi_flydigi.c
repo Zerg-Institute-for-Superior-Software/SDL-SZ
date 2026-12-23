@@ -570,7 +570,7 @@ static void HIDAPI_DriverFlydigi_HandleInfoResponse(SDL_Joystick *joystick, SDL_
         percent = 0;
         break;
     }
-    SDL_SendJoystickPowerInfo(joystick, state, percent);
+    SDL_SendJoystickPowerInfo(joystick, state, SDL_min(percent, 100));
 }
 
 static bool SDL_HIDAPI_Flydigi_SendAcquireRequest(SDL_HIDAPI_Device *device, bool acquire)
@@ -1334,6 +1334,24 @@ static bool HIDAPI_DriverFlydigi_UpdateDevice(SDL_HIDAPI_Device *device)
 
 static void HIDAPI_DriverFlydigi_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
+    SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
+
+    if (ctx->rumble_pending) {
+        // This is the last chance to send the current values, which usually stop the rumble
+        const Uint64 now = SDL_GetTicks();
+        if (now < ctx->next_rumble) {
+            SDL_Delay((Uint32)(ctx->next_rumble - now));
+        }
+        ctx->pending_rumble = ctx->rumble;
+        ctx->next_rumble = 0;
+        HIDAPI_DriverFlydigi_UpdateRumble(ctx);
+
+        // HIDAPI_JoystickClose() has already waited for the rumble before this
+        for (int i = 0; i < 3 && SDL_GetAtomicInt(&device->rumble_pending) > 0; ++i) {
+            SDL_Delay(10);
+        }
+    }
+
     // Don't unacquire the controller, someone else might be using it too.
     // The controller will automatically unacquire itself after a little while
     //SDL_HIDAPI_Flydigi_SendAcquireRequest(device, false);

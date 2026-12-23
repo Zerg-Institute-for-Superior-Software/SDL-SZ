@@ -30,14 +30,19 @@ SDL_Process *SDL_CreateProcess(const char * const *args, bool pipe_stdio)
         return NULL;
     }
 
-    SDL_Process *process;
+    SDL_Process *process = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
-    if (pipe_stdio) {
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    if (!props) {
+        return NULL;
     }
-    process = SDL_CreateProcessWithProperties(props);
+    bool valid = SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    if (pipe_stdio) {
+        valid = valid && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
+        valid = valid && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    }
+    if (valid) {
+        process = SDL_CreateProcessWithProperties(props);
+    }
     SDL_DestroyProperties(props);
     return process;
 }
@@ -65,11 +70,11 @@ SDL_Process *SDL_CreateProcessWithProperties(SDL_PropertiesID props)
     process->background = SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, false);
 
     process->props = SDL_CreateProperties();
-    if (!process->props) {
+    if (!process->props ||
+        !SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, process->background)) {
         SDL_DestroyProcess(process);
         return NULL;
     }
-    SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, process->background);
 
     if (!SDL_SYS_CreateProcessWithProperties(process, props)) {
         SDL_DestroyProcess(process);
@@ -110,6 +115,18 @@ void *SDL_ReadProcess(SDL_Process *process, size_t *datasize, int *exitcode)
     }
 
     result = SDL_LoadFile_IO(io, datasize, false);
+    if (!result) {
+        // The process can't finish while it's blocked writing output that nobody reads
+        char buffer[1024];
+
+        SDL_PushError();
+        while (SDL_ReadIO(io, buffer, sizeof(buffer)) > 0 || SDL_GetIOStatus(io) == SDL_IO_STATUS_NOT_READY) {
+            if (SDL_GetIOStatus(io) == SDL_IO_STATUS_NOT_READY) {
+                SDL_Delay(1);
+            }
+        }
+        SDL_PopError();
+    }
 
     SDL_WaitProcess(process, true, exitcode);
 
@@ -176,10 +193,10 @@ bool SDL_WaitProcess(SDL_Process *process, bool block, int *exitcode)
 
     if (SDL_SYS_WaitProcess(process, block, &process->exitcode)) {
         process->alive = false;
+        if (process->background) {
+            process->exitcode = 0;
+        }
         if (exitcode) {
-            if (process->background) {
-                process->exitcode = 0;
-            }
             *exitcode = process->exitcode;
         }
         return true;

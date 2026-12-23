@@ -44,14 +44,15 @@ static void SDL_EMSCRIPTEN_AccelerometerCallback(const EmscriptenDeviceMotionEve
     double gravity[3];
 
     // Convert from browser specific gravity constant to SDL_STANDARD_GRAVITY.
-    total_gravity = 0.0;
-    total_gravity += SDL_fabs(event->accelerationIncludingGravityX - event->accelerationX);
-    total_gravity += SDL_fabs(event->accelerationIncludingGravityY - event->accelerationY);
-    total_gravity += SDL_fabs(event->accelerationIncludingGravityZ - event->accelerationZ);
-
-    gravity[0] = (event->accelerationIncludingGravityX - event->accelerationX) / total_gravity;
-    gravity[1] = (event->accelerationIncludingGravityY - event->accelerationY) / total_gravity;
-    gravity[2] = (event->accelerationIncludingGravityZ - event->accelerationZ) / total_gravity;
+    gravity[0] = event->accelerationIncludingGravityX - event->accelerationX;
+    gravity[1] = event->accelerationIncludingGravityY - event->accelerationY;
+    gravity[2] = event->accelerationIncludingGravityZ - event->accelerationZ;
+    total_gravity = SDL_sqrt(gravity[0] * gravity[0] + gravity[1] * gravity[1] + gravity[2] * gravity[2]);
+    if (total_gravity > 0.0) {
+        gravity[0] /= total_gravity;
+        gravity[1] /= total_gravity;
+        gravity[2] /= total_gravity;
+    }
 
     SDL_sensors[0].data[0] = (float)(event->accelerationX + gravity[0] * SDL_STANDARD_GRAVITY);
     SDL_sensors[0].data[1] = (float)(event->accelerationY + gravity[1] * SDL_STANDARD_GRAVITY);

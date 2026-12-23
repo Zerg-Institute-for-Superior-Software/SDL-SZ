@@ -55,6 +55,41 @@ bool SDL_CopyFile(const char *oldpath, const char *newpath)
     return SDL_SYS_CopyFile(oldpath, newpath);
 }
 
+#ifdef SDL_PLATFORM_WINDOWS
+static bool IsPathSeparator(char ch)
+{
+    return (ch == '/') || (ch == '\\');
+}
+
+// Find the end of the part that can't be created: a drive letter, the root of the current drive, or the server and
+// share of a network path. "\\?\C:\" and "\\.\C:\" have the same form as a server and a share.
+static char *SkipPathRoot(char *path)
+{
+    char *ptr = path;
+    if (path[0] && (path[1] == ':')) {
+        ptr += 2;
+    } else if (IsPathSeparator(path[0]) && IsPathSeparator(path[1])) {
+        ptr += 2;
+        if ((*ptr == '?' || *ptr == '.') && IsPathSeparator(ptr[1]) &&
+            (SDL_strncasecmp(ptr + 2, "UNC", 3) == 0) && IsPathSeparator(ptr[5])) {
+            ptr += 6;  // the server comes after "\\?\UNC\".
+        }
+        for (int i = 0; (i < 2) && *ptr; i++) {
+            while (*ptr && !IsPathSeparator(*ptr)) {
+                ptr++;
+            }
+            if (*ptr) {
+                ptr++;
+            }
+        }
+    }
+    while (IsPathSeparator(*ptr)) {
+        ptr++;
+    }
+    return ptr;
+}
+#endif
+
 bool SDL_CreateDirectory(const char *path)
 {
     CHECK_PARAM(!path) {
@@ -82,13 +117,15 @@ bool SDL_CreateDirectory(const char *path)
         }
 
         if (!retval) {
-            for (char *ptr = parents; *ptr; ptr++) {
+            #ifdef SDL_PLATFORM_WINDOWS
+            char *ptr = SkipPathRoot(parents);
+            #else
+            char *ptr = parents;
+            #endif
+            for (; *ptr; ptr++) {
                 const char ch = *ptr;
                 #ifdef SDL_PLATFORM_WINDOWS
-                const bool issep = (ch == '/') || (ch == '\\');
-                if (issep && ((ptr - parents) == 2) && (parents[1] == ':')) {
-                    continue;  // it's just the drive letter, skip it.
-                }
+                const bool issep = IsPathSeparator(ch);
                 #else
                 const bool issep = (ch == '/');
                 if (issep && ((ptr - parents) == 0)) {
@@ -178,7 +215,9 @@ static bool WildcardMatch(const char *pattern, const char *str, bool *matched_to
             sch = *(++str);
             pch = *(++pattern);
         } else if ((pch == '?') && (sch != '/')) {  // end of string (checked at `while`) or path separator do not match '?'.
-            sch = *(++str);
+            do {
+                sch = *(++str);
+            } while ((sch & 0xC0) == 0x80);  // '?' matches a whole character, so skip the rest of its UTF-8 bytes, too.
             pch = *(++pattern);
         } else if (!pattern_backtrack || (sch_backtrack == '/')) { // we didn't have a match. Are we in a '*' and NOT on a path separator? Keep going. Otherwise, fail.
             *matched_to_dir = false;
@@ -288,6 +327,14 @@ static char *CaseFoldUtf8String(const char *fname)
 }
 
 
+// The directories that we are currently inside of, starting with the innermost one.
+typedef struct GlobParentDirectory
+{
+    Uint64 device;
+    Uint64 inode;
+    const struct GlobParentDirectory *next;
+} GlobParentDirectory;
+
 typedef struct GlobDirCallbackData
 {
     bool (*matcher)(const char *pattern, const char *str, bool *matched_to_dir);
@@ -296,10 +343,14 @@ typedef struct GlobDirCallbackData
     SDL_GlobFlags flags;
     SDL_GlobEnumeratorFunc enumerator;
     SDL_GlobGetPathInfoFunc getpathinfo;
+    SDL_GlobGetDirectoryIDFunc getdirectoryid;
     void *fsuserdata;
+    const GlobParentDirectory *parents;
     size_t basedirlen;
     SDL_IOStream *string_stream;
 } GlobDirCallbackData;
+
+static bool EnumerateGlobDirectory(GlobDirCallbackData *data, const char *path);
 
 static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const char *dirname, const char *fname)
 {
@@ -319,21 +370,23 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
         return SDL_ENUM_FAILURE;
     }
 
+    const char *subpath = fullpath + data->basedirlen;
+
     char *folded = NULL;
     if (data->flags & SDL_GLOB_CASEINSENSITIVE) {
-        folded = CaseFoldUtf8String(fullpath);
+        folded = CaseFoldUtf8String(subpath);
         if (!folded) {
+            SDL_free(fullpath);
             return SDL_ENUM_FAILURE;
         }
     }
 
     bool matched_to_dir = false;
-    const bool matched = data->matcher(data->pattern, (folded ? folded : fullpath) + data->basedirlen, &matched_to_dir);
-    //SDL_Log("GlobDirectoryCallback: Considered %spath='%s' vs pattern='%s': %smatched (matched_to_dir=%s)", folded ? "(folded) " : "", (folded ? folded : fullpath) + data->basedirlen, data->pattern, matched ? "" : "NOT ", matched_to_dir ? "TRUE" : "FALSE");
+    const bool matched = data->matcher(data->pattern, folded ? folded : subpath, &matched_to_dir);
+    //SDL_Log("GlobDirectoryCallback: Considered %spath='%s' vs pattern='%s': %smatched (matched_to_dir=%s)", folded ? "(folded) " : "", folded ? folded : subpath, data->pattern, matched ? "" : "NOT ", matched_to_dir ? "TRUE" : "FALSE");
     SDL_free(folded);
 
     if (matched) {
-        const char *subpath = fullpath + data->basedirlen;
         const size_t slen = SDL_strlen(subpath) + 1;
         if (SDL_WriteIO(data->string_stream, subpath, slen) != slen) {
             SDL_free(fullpath);
@@ -347,7 +400,7 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
         SDL_PathInfo info;
         if (data->getpathinfo(fullpath, &info, data->fsuserdata) && (info.type == SDL_PATHTYPE_DIRECTORY)) {
             //SDL_Log("GlobDirectoryCallback: Descending into subdir '%s'", fname);
-            if (!data->enumerator(fullpath, GlobDirectoryCallback, data, data->fsuserdata)) {
+            if (!EnumerateGlobDirectory(data, fullpath)) {
                 result = SDL_ENUM_FAILURE;
             }
         }
@@ -358,7 +411,29 @@ static SDL_EnumerationResult SDLCALL GlobDirectoryCallback(void *userdata, const
     return result;
 }
 
-char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count, SDL_GlobEnumeratorFunc enumerator, SDL_GlobGetPathInfoFunc getpathinfo, void *userdata)
+static bool EnumerateGlobDirectory(GlobDirCallbackData *data, const char *path)
+{
+    GlobParentDirectory current;
+
+    // a pattern can't match anything deeper than the number of its path separators, so it never goes in circles forever.
+    if (data->pattern || !data->getdirectoryid || !data->getdirectoryid(path, &current.device, &current.inode, data->fsuserdata)) {
+        return data->enumerator(path, GlobDirectoryCallback, data, data->fsuserdata);
+    }
+
+    for (const GlobParentDirectory *i = data->parents; i; i = i->next) {
+        if ((i->inode == current.inode) && (i->device == current.device)) {
+            return true;  // this is a link to a directory that we are inside of, following it would never end.
+        }
+    }
+
+    current.next = data->parents;
+    data->parents = &current;
+    const bool result = data->enumerator(path, GlobDirectoryCallback, data, data->fsuserdata);
+    data->parents = current.next;
+    return result;
+}
+
+char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count, SDL_GlobEnumeratorFunc enumerator, SDL_GlobGetPathInfoFunc getpathinfo, SDL_GlobGetDirectoryIDFunc getdirectoryid, void *userdata)
 {
     int dummycount;
     if (!count) {
@@ -433,6 +508,7 @@ char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_Glob
     data.flags = flags;
     data.enumerator = enumerator;
     data.getpathinfo = getpathinfo;
+    data.getdirectoryid = getdirectoryid;
     data.fsuserdata = userdata;
 
     data.basedirlen = 0;
@@ -445,7 +521,7 @@ char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_Glob
     }
 
     char **result = NULL;
-    if (data.enumerator(path, GlobDirectoryCallback, &data, data.fsuserdata)) {
+    if (EnumerateGlobDirectory(&data, path)) {
         const size_t streamlen = (size_t) SDL_GetIOSize(data.string_stream);
         const size_t buflen = streamlen + ((data.num_entries + 1) * sizeof (char *));  // +1 for NULL terminator at end of array.
         result = (char **) SDL_malloc(buflen);
@@ -483,10 +559,19 @@ static bool GlobDirectoryEnumerator(const char *path, SDL_EnumerateDirectoryCall
     return SDL_EnumerateDirectory(path, cb, cbuserdata);
 }
 
+#ifdef HAVE_DIRECTORY_ID
+static bool GlobDirectoryGetID(const char *path, Uint64 *device, Uint64 *inode, void *userdata)
+{
+    return SDL_SYS_GetDirectoryID(path, device, inode);
+}
+#else
+#define GlobDirectoryGetID NULL
+#endif
+
 char **SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count)
 {
     //SDL_Log("SDL_GlobDirectory('%s', '%s') ...", path, pattern);
-    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobDirectoryEnumerator, GlobDirectoryGetPathInfo, NULL);
+    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobDirectoryEnumerator, GlobDirectoryGetPathInfo, GlobDirectoryGetID, NULL);
 }
 
 

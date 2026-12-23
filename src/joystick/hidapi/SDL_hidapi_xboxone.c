@@ -154,6 +154,7 @@ typedef struct
     Uint8 last_state[USB_PACKET_LENGTH];
     Uint8 *chunk_buffer;
     Uint32 chunk_length;
+    Uint32 chunk_received; // Without the bytes after a gap
 } SDL_DriverXboxOne_Context;
 
 static bool ControllerHasColorLED(Uint16 vendor_id, Uint16 product_id)
@@ -596,6 +597,14 @@ static void HIDAPI_DriverXboxOne_RumbleSent(void *userdata)
     ctx->rumble_time = SDL_GetTicks();
 }
 
+// The time when the controller is ready for the next rumble packet
+static Uint64 GetNextRumbleTime(SDL_DriverXboxOne_Context *ctx)
+{
+    const int RUMBLE_BUSY_TIME_MS = ctx->device->is_bluetooth ? 50 : 10;
+
+    return ctx->rumble_time + RUMBLE_BUSY_TIME_MS;
+}
+
 static bool HIDAPI_DriverXboxOne_UpdateRumble(SDL_DriverXboxOne_Context *ctx)
 {
     if (ctx->rumble_state == XBOX_ONE_RUMBLE_STATE_QUEUED) {
@@ -605,8 +614,7 @@ static bool HIDAPI_DriverXboxOne_UpdateRumble(SDL_DriverXboxOne_Context *ctx)
     }
 
     if (ctx->rumble_state == XBOX_ONE_RUMBLE_STATE_BUSY) {
-        const int RUMBLE_BUSY_TIME_MS = ctx->device->is_bluetooth ? 50 : 10;
-        if (SDL_GetTicks() >= (ctx->rumble_time + RUMBLE_BUSY_TIME_MS)) {
+        if (SDL_GetTicks() >= GetNextRumbleTime(ctx)) {
             ctx->rumble_time = 0;
             ctx->rumble_state = XBOX_ONE_RUMBLE_STATE_IDLE;
         }
@@ -1101,6 +1109,10 @@ static void HIDAPI_DriverXboxOne_HandleStatePacket(SDL_Joystick *joystick, SDL_D
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 2) {
+        return;
+    }
+
     // Enable paddles on the Xbox Elite controller when connected over USB
     if (ctx->has_paddles && !ctx->has_unmapped_state && size == 46) {
         Uint8 packet[] = { 0x4d, 0x00, 0x00, 0x02, 0x07, 0x00 };
@@ -1157,7 +1169,7 @@ static void HIDAPI_DriverXboxOne_HandleStatePacket(SDL_Joystick *joystick, SDL_D
          * ThrustMaster eSwap PRO Controller Xbox, report is 60 bytes, share button is in byte 42
          */
         if (size < 44) {
-            if (ctx->last_state[14] != data[14]) {
+            if (size > 14 && ctx->last_state[14] != data[14]) {
                 SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_XBOX_SHARE_BUTTON, ((data[14] & 0x01) != 0));
             }
         } else if (size == 44) {
@@ -1262,32 +1274,36 @@ static void HIDAPI_DriverXboxOne_HandleStatePacket(SDL_Joystick *joystick, SDL_D
         }
     }
 
-    axis = ((int)LOAD16(data[2], data[3]) * 64) - 32768;
-    if (axis == 32704) {
-        axis = 32767;
-    }
-    if (axis == -32768 && size == 26 && (data[18] & 0x80)) {
-        axis = 32767;
-    }
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, axis);
+    if (size >= 6) {
+        axis = ((int)LOAD16(data[2], data[3]) * 64) - 32768;
+        if (axis == 32704) {
+            axis = 32767;
+        }
+        if (axis == -32768 && size == 26 && (data[18] & 0x80)) {
+            axis = 32767;
+        }
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, axis);
 
-    axis = ((int)LOAD16(data[4], data[5]) * 64) - 32768;
-    if (axis == -32768 && size == 26 && (data[18] & 0x40)) {
-        axis = 32767;
+        axis = ((int)LOAD16(data[4], data[5]) * 64) - 32768;
+        if (axis == -32768 && size == 26 && (data[18] & 0x40)) {
+            axis = 32767;
+        }
+        if (axis == 32704) {
+            axis = 32767;
+        }
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
     }
-    if (axis == 32704) {
-        axis = 32767;
-    }
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
 
-    axis = LOAD16(data[6], data[7]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
-    axis = LOAD16(data[8], data[9]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, ~axis);
-    axis = LOAD16(data[10], data[11]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
-    axis = LOAD16(data[12], data[13]);
-    SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, ~axis);
+    if (size >= 14) {
+        axis = LOAD16(data[6], data[7]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
+        axis = LOAD16(data[8], data[9]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY, ~axis);
+        axis = LOAD16(data[10], data[11]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
+        axis = LOAD16(data[12], data[13]);
+        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, ~axis);
+    }
 
     SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
 
@@ -1305,6 +1321,10 @@ static void HIDAPI_DriverXboxOne_HandleStatusPacket(SDL_DriverXboxOne_Context *c
 static void HIDAPI_DriverXboxOne_HandleModePacket(SDL_Joystick *joystick, SDL_DriverXboxOne_Context *ctx, const Uint8 *data, int size)
 {
     Uint64 timestamp = SDL_GetTicksNS();
+
+    if (size < 1) {
+        return;
+    }
 
     SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[0] & 0x01) != 0));
 }
@@ -1534,12 +1554,20 @@ static void HIDAPI_DriverXboxOneBluetooth_HandleGuidePacket(SDL_Joystick *joysti
 {
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 2) {
+        return;
+    }
+
     ctx->has_guide_packet = true;
     SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[1] & 0x01) != 0));
 }
 
 static void HIDAPI_DriverXboxOneBluetooth_HandleBatteryPacket(SDL_Joystick *joystick, SDL_DriverXboxOne_Context *ctx, const Uint8 *data, int size)
 {
+    if (size < 2) {
+        return;
+    }
+
     HIDAPI_DriverXboxOne_HandleBatteryState(joystick, data[1]);
 }
 
@@ -1548,8 +1576,13 @@ static void HIDAPI_DriverXboxOne_HandleSerialIDPacket(SDL_DriverXboxOne_Context 
     char serial[29];
     int i;
 
+    if (size < 16) {
+        return;
+    }
+
     for (i = 0; i < 14; ++i) {
-        SDL_uitoa(data[2 + i], &serial[i * 2], 16);
+        serial[i * 2] = '0';
+        SDL_uitoa(data[2 + i], &serial[i * 2 + (data[2 + i] < 0x10)], 16);
     }
     serial[i * 2] = '\0';
 
@@ -1943,6 +1976,7 @@ static bool HIDAPI_GIP_CreateChunkBuffer(SDL_DriverXboxOne_Context *ctx, Uint32 
     ctx->chunk_buffer = (Uint8 *)SDL_malloc(size);
     if (ctx->chunk_buffer) {
         ctx->chunk_length = size;
+        ctx->chunk_received = 0;
         return true;
     } else {
         return false;
@@ -1963,10 +1997,13 @@ static bool HIDAPI_GIP_ProcessPacketChunked(SDL_Joystick *joystick, SDL_DriverXb
 
     if (hdr->packet_length) {
         SDL_memcpy(ctx->chunk_buffer + hdr->chunk_offset, data, hdr->packet_length);
+        if (hdr->chunk_offset <= ctx->chunk_received) {
+            ctx->chunk_received = SDL_max(ctx->chunk_received, hdr->chunk_offset + hdr->packet_length);
+        }
         return true;
     }
 
-    result = HIDAPI_GIP_DispatchPacket(joystick, ctx, hdr, ctx->chunk_buffer, ctx->chunk_length);
+    result = HIDAPI_GIP_DispatchPacket(joystick, ctx, hdr, ctx->chunk_buffer, ctx->chunk_received);
 
     HIDAPI_GIP_DestroyChunkBuffer(ctx);
 
@@ -2004,6 +2041,10 @@ static bool HIDAPI_GIP_ProcessData(SDL_Joystick *joystick, SDL_DriverXboxOne_Con
 
     while (size > GIP_HEADER_MIN_LENGTH) {
         hdr_len = HIDAPI_GIP_DecodeHeader(&hdr, data, size);
+        if (hdr_len > size) {
+            // The header is incomplete
+            return false;
+        }
         if ((hdr_len + hdr.packet_length) > (Uint32)size) {
             // On macOS we get a shortened version of the real report
             hdr.packet_length = (Uint32)(size - hdr_len);
@@ -2091,6 +2132,22 @@ static void HIDAPI_DriverXboxOne_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Jo
 {
     SDL_DriverXboxOne_Context *ctx = (SDL_DriverXboxOne_Context *)device->context;
 
+    if (ctx->rumble_pending) {
+        // This is the last chance to send the current values, which usually stop the rumble
+        const Uint64 now = SDL_GetTicks();
+        const Uint64 next_rumble = GetNextRumbleTime(ctx);
+        if (now < next_rumble) {
+            SDL_Delay((Uint32)(next_rumble - now));
+        }
+        ctx->rumble_state = XBOX_ONE_RUMBLE_STATE_IDLE;
+        HIDAPI_DriverXboxOne_UpdateRumble(ctx);
+
+        // HIDAPI_JoystickClose() has already waited for the rumble before this
+        for (int i = 0; i < 3 && SDL_GetAtomicInt(&device->rumble_pending) > 0; ++i) {
+            SDL_Delay(10);
+        }
+    }
+
     SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_XBOX_ONE_HOME_LED,
                         SDL_HomeLEDHintChanged, ctx);
 }
@@ -2098,6 +2155,10 @@ static void HIDAPI_DriverXboxOne_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Jo
 static void HIDAPI_DriverXboxOne_FreeDevice(SDL_HIDAPI_Device *device)
 {
     SDL_DriverXboxOne_Context *ctx = (SDL_DriverXboxOne_Context *)device->context;
+
+    if (!ctx) {
+        return;
+    }
 
     SDL_DestroyDescriptor(ctx->descriptor);
 

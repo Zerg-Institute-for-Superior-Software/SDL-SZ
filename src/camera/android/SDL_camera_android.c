@@ -667,7 +667,7 @@ static void GatherCameraSpecs(const char *devid, CameraFormatAddData *add_data, 
     }
 
     const int32_t *i32ptr = cfgentry.data.i32;
-    for (int i = 0; i < cfgentry.count; i++, i32ptr += 4) {
+    for (int i = 0; i < cfgentry.count; i += 4, i32ptr += 4) {  // count is the number of integers, each configuration has 4.
         const int32_t fmt = i32ptr[0];
         const int w = i32ptr[1];
         const int h = i32ptr[2];
@@ -688,7 +688,7 @@ static void GatherCameraSpecs(const char *devid, CameraFormatAddData *add_data, 
 
 #if 0 // !!! FIXME: these all come out with 0 durations on my test phone.  :(
         const int64_t *i64ptr = durentry.data.i64;
-        for (int j = 0; j < durentry.count; j++, i64ptr += 4) {
+        for (int j = 0; j < durentry.count; j += 4, i64ptr += 4) {
             const int32_t fpsfmt = (int32_t) i64ptr[0];
             const int fpsw = (int) i64ptr[1];
             const int fpsh = (int) i64ptr[2];
@@ -708,6 +708,9 @@ static void GatherCameraSpecs(const char *devid, CameraFormatAddData *add_data, 
 
 static bool FindAndroidCameraByID(void *userdata, SDL_Camera *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie)) {
+        return false;  // the app hasn't closed it yet, but it's gone. If it's available again, that's a new camera.
+    }
     const char *devid = (const char *) userdata;
     return (SDL_strcmp(devid, (const char *) device->handle) == 0);
 }

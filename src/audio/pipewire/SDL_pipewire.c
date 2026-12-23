@@ -260,8 +260,10 @@ static struct spa_hook hotplug_registry_listener;
 static struct spa_hook hotplug_core_listener;
 static struct spa_list hotplug_pending_list;
 static struct spa_list hotplug_io_list;
+static SDL_Mutex *hotplug_io_list_lock;  // only the hotplug thread changes the list. Don't take other locks while holding this.
 static int hotplug_init_seq_val;
 static bool hotplug_init_complete;
+static bool hotplug_init_failed;
 static bool hotplug_events_enabled;
 
 static bool pipewire_have_session_services;
@@ -285,6 +287,9 @@ static SDL_AudioDevice *AddPipewireAudioDevice(struct io_node *node)
 #ifdef SDL_PLATFORM_LINUX
     container_id = SDL_GetContainerIDFromALSACard(node->alsa_card);
 #endif
+    if (node->spec.format == SDL_AUDIO_UNKNOWN) {
+        node->spec.format = SDL_AUDIO_S16;  // we'll go conservative here if for some reason the format isn't known.
+    }
     SDL_AudioDevice *device = SDL_AddAudioDevice(node->recording, node->name, container_id, NULL, &node->spec, PW_ID_TO_HANDLE(node->id));
     SDL_free(container_id);
     return device;
@@ -303,7 +308,9 @@ static bool io_list_check_add(struct io_node *node)
     }
 
     // Add to the list if the node doesn't already exist
+    SDL_LockMutex(hotplug_io_list_lock);
     spa_list_append(&hotplug_io_list, &node->link);
+    SDL_UnlockMutex(hotplug_io_list_lock);
 
     if (hotplug_events_enabled) {
         SDL_AudioDevice *device = AddPipewireAudioDevice(node);
@@ -323,13 +330,15 @@ static void io_list_remove(Uint32 id)
     // Find and remove the node from the list
     spa_list_for_each_safe (n, temp, &hotplug_io_list, link) {
         if (n->id == id) {
+            SDL_LockMutex(hotplug_io_list_lock);
             spa_list_remove(&n->link);
+            SDL_UnlockMutex(hotplug_io_list_lock);
 
             if (hotplug_events_enabled) {
                 SDL_AudioDevice *device = SDL_FindPhysicalAudioDeviceByHandle(PW_ID_TO_HANDLE(id));
                 if (device) {
-                    SDL_AudioDeviceDisconnected(device);
                     device->handle = NULL;  // this handle is based on PipeWire IDs, and PipeWire might reuse the ID! So nuke this handle so we don't end up with a duplicate.
+                    SDL_AudioDeviceDisconnected(device);  // the main thread might free the device right away, so don't touch it after this.
                 }
             }
 
@@ -440,6 +449,15 @@ static void core_events_hotplug_init_callback(void *object, uint32_t id, int seq
     }
 }
 
+static void core_events_hotplug_error_callback(void *object, uint32_t id, int seq, int res, const char *message)
+{
+    // The core also reports harmless errors, -EPIPE means that the connection is lost.
+    if (id == PW_ID_CORE && res == -EPIPE) {
+        hotplug_init_failed = true;
+        PIPEWIRE_pw_thread_loop_signal(hotplug_loop, false);
+    }
+}
+
 static void core_events_hotplug_info_callback(void *data, const struct pw_core_info *info)
 {
     if (SDL_sscanf(info->version, "%d.%d.%d", &pipewire_version_major, &pipewire_version_minor, &pipewire_version_patch) < 3) {
@@ -476,7 +494,7 @@ static void core_events_generic_callback(void *object, uint32_t id, int seq)
     }
 }
 
-static const struct pw_core_events hotplug_init_core_events = { PW_VERSION_CORE_EVENTS, .info = core_events_hotplug_info_callback, .done = core_events_hotplug_init_callback };
+static const struct pw_core_events hotplug_init_core_events = { PW_VERSION_CORE_EVENTS, .info = core_events_hotplug_info_callback, .done = core_events_hotplug_init_callback, .error = core_events_hotplug_error_callback };
 static const struct pw_core_events interface_core_events = { PW_VERSION_CORE_EVENTS, .done = core_events_interface_callback };
 static const struct pw_core_events generic_core_events = { PW_VERSION_CORE_EVENTS, .done = core_events_generic_callback };
 
@@ -605,7 +623,7 @@ static void node_event_param(void *object, int seq, uint32_t id, uint32_t index,
     if ((id == SPA_PARAM_Format) && (io->spec.format == SDL_AUDIO_UNKNOWN)) {
         struct spa_audio_info_raw info;
         SDL_zero(info);
-        if (spa_format_audio_raw_parse(param, &info) == 0) {
+        if (spa_format_audio_raw_parse(param, &info) >= 0) {  // this returns the number of values it has found.
             //SDL_Log("Sink Format: %d, Rate: %d Hz, Channels: %d", info.format, info.rate, info.channels);
             io->spec.format = SPAFormatToSDL(info.format);
         }
@@ -654,7 +672,7 @@ static char *get_name_from_json(const char *json)
 
 static void change_default_device(const char *path)
 {
-    if (hotplug_events_enabled) {
+    if (hotplug_events_enabled && path) {  // the path is NULL if the metadata was malformed.
         struct io_node *n, *temp;
         spa_list_for_each_safe (n, temp, &hotplug_io_list, link) {
             if (SDL_strcmp(n->path, path) == 0) {
@@ -768,9 +786,6 @@ static void registry_event_global_callback(void *object, uint32_t id, uint32_t p
                 io->id = id;
                 io->recording = recording;
                 io->alsa_card = -1;
-                if (io->spec.format == SDL_AUDIO_UNKNOWN) {
-                    io->spec.format = SDL_AUDIO_S16;  // we'll go conservative here if for some reason the format isn't known.
-                }
                 io->name = io->buf;
                 io->path = io->buf + desc_buffer_len;
                 SDL_strlcpy(io->buf, node_desc, desc_buffer_len);
@@ -818,6 +833,11 @@ static bool hotplug_loop_init(void)
     spa_list_init(&hotplug_pending_list);
     spa_list_init(&hotplug_io_list);
 
+    hotplug_io_list_lock = SDL_CreateMutex();
+    if (!hotplug_io_list_lock) {
+        return false;
+    }
+
     hotplug_loop = PIPEWIRE_pw_thread_loop_new("SDLPwAudioPlug", NULL);
     if (!hotplug_loop) {
         return SDL_SetError("Pipewire: Failed to create hotplug detection loop (%i)", errno);
@@ -851,6 +871,18 @@ static bool hotplug_loop_init(void)
         return SDL_SetError("Pipewire: Failed to start hotplug detection loop");
     }
 
+    // Wait until the initial registry enumeration is complete
+    PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
+    while (!hotplug_init_complete && !hotplug_init_failed) {
+        PIPEWIRE_pw_thread_loop_wait(hotplug_loop);
+    }
+    const bool complete = hotplug_init_complete;
+    PIPEWIRE_pw_thread_loop_unlock(hotplug_loop);
+
+    if (!complete) {
+        return SDL_SetError("Pipewire: Lost the connection during the initial enumeration");
+    }
+
     return true;
 }
 
@@ -864,6 +896,7 @@ static void hotplug_loop_destroy(void)
     io_list_clear();
 
     hotplug_init_complete = false;
+    hotplug_init_failed = false;
     hotplug_events_enabled = false;
 
     if (pipewire_default_sink_id) {
@@ -894,6 +927,9 @@ static void hotplug_loop_destroy(void)
         PIPEWIRE_pw_thread_loop_destroy(hotplug_loop);
         hotplug_loop = NULL;
     }
+
+    SDL_DestroyMutex(hotplug_io_list_lock);
+    hotplug_io_list_lock = NULL;
 }
 
 static void PIPEWIRE_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevice **default_recording)
@@ -901,11 +937,6 @@ static void PIPEWIRE_DetectDevices(SDL_AudioDevice **default_playback, SDL_Audio
     struct io_node *io;
 
     PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
-
-    // Wait until the initial registry enumeration is complete
-    if (!hotplug_init_complete) {
-        PIPEWIRE_pw_thread_loop_wait(hotplug_loop);
-    }
 
     spa_list_for_each (io, &hotplug_io_list, link) {
         SDL_AudioDevice *device = AddPipewireAudioDevice(io);
@@ -931,13 +962,13 @@ static const enum spa_audio_channel PIPEWIRE_channel_map_2[] = { SPA_AUDIO_CHANN
 static const enum spa_audio_channel PIPEWIRE_channel_map_3[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_LFE };
 static const enum spa_audio_channel PIPEWIRE_channel_map_4[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_RL,
                                                                  SPA_AUDIO_CHANNEL_RR };
-static const enum spa_audio_channel PIPEWIRE_channel_map_5[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC,
+static const enum spa_audio_channel PIPEWIRE_channel_map_5[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_LFE,
                                                                  SPA_AUDIO_CHANNEL_RL, SPA_AUDIO_CHANNEL_RR };
 static const enum spa_audio_channel PIPEWIRE_channel_map_6[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC,
                                                                  SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RL, SPA_AUDIO_CHANNEL_RR };
 static const enum spa_audio_channel PIPEWIRE_channel_map_7[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC,
-                                                                 SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RC, SPA_AUDIO_CHANNEL_RL,
-                                                                 SPA_AUDIO_CHANNEL_RR };
+                                                                 SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RC, SPA_AUDIO_CHANNEL_SL,
+                                                                 SPA_AUDIO_CHANNEL_SR };
 static const enum spa_audio_channel PIPEWIRE_channel_map_8[] = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR, SPA_AUDIO_CHANNEL_FC,
                                                                  SPA_AUDIO_CHANNEL_LFE, SPA_AUDIO_CHANNEL_RL, SPA_AUDIO_CHANNEL_RR,
                                                                  SPA_AUDIO_CHANNEL_SL, SPA_AUDIO_CHANNEL_SR };
@@ -1066,35 +1097,43 @@ static void output_callback(void *data)
 static void PIPEWIRE_FlushRecording(SDL_AudioDevice *device)
 {
     struct pw_stream *stream = device->hidden->stream;
-    struct pw_buffer *pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
+    struct pw_buffer *pw_buf = device->hidden->pw_buf ? device->hidden->pw_buf : PIPEWIRE_pw_stream_dequeue_buffer(stream);
     if (pw_buf) {  // just requeue it without any further thought.
         PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+        device->hidden->pw_buf = NULL;
     }
 }
 
 static int PIPEWIRE_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
 {
-    struct pw_stream *stream = device->hidden->stream;
-    struct pw_buffer *pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
-    if (!pw_buf) {
-        return 0;
+    struct SDL_PrivateAudioData *priv = device->hidden;
+    struct pw_stream *stream = priv->stream;
+    if (!priv->pw_buf) {
+        priv->pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
+        priv->pw_buf_consumed = 0;
+        if (!priv->pw_buf) {
+            return 0;
+        }
     }
 
-    struct spa_buffer *spa_buf = pw_buf->buffer;
+    struct spa_buffer *spa_buf = priv->pw_buf->buffer;
     if (!spa_buf) {
-        PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+        PIPEWIRE_pw_stream_queue_buffer(stream, priv->pw_buf);
+        priv->pw_buf = NULL;
         return 0;
     }
 
     const Uint8 *src = (const Uint8 *)spa_buf->datas[0].data;
     const Uint32 offset = SPA_MIN(spa_buf->datas[0].chunk->offset, spa_buf->datas[0].maxsize);
     const Uint32 size = SPA_MIN(spa_buf->datas[0].chunk->size, spa_buf->datas[0].maxsize - offset);
-    const int cpy = SDL_min(buflen, (int) size);
+    const int cpy = SDL_min(buflen, (int) (size - priv->pw_buf_consumed));
 
-    SDL_assert(size <= buflen);  // We'll have to reengineer some stuff if this turns out to not be true.
-
-    SDL_memcpy(buffer, src + offset, cpy);
-    PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+    SDL_memcpy(buffer, src + offset + priv->pw_buf_consumed, cpy);
+    priv->pw_buf_consumed += cpy;
+    if (priv->pw_buf_consumed == size) {
+        PIPEWIRE_pw_stream_queue_buffer(stream, priv->pw_buf);
+        priv->pw_buf = NULL;
+    }
 
     return cpy;
 }
@@ -1110,7 +1149,13 @@ static void input_callback(void *data)
         return;
     }
 
-    SDL_RecordingAudioThreadIterate(device);
+    // The graph can run with a larger quantum than we asked for. There is only one callback per buffer, so read all of it now.
+    // Stop if nothing was read, this happens when the device was disconnected.
+    struct SDL_PrivateAudioData *priv = device->hidden;
+    Uint32 consumed;
+    do {
+        consumed = priv->pw_buf ? priv->pw_buf_consumed : 0;
+    } while (SDL_RecordingAudioThreadIterate(device) && priv->pw_buf && (priv->pw_buf_consumed != consumed));
 }
 
 static void stream_add_buffer_callback(void *data, struct pw_buffer *buffer)
@@ -1306,12 +1351,13 @@ static bool PIPEWIRE_OpenDevice(SDL_AudioDevice *device)
     //PIPEWIRE_pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true");  // Requesting a specific device, don't migrate to new default hardware.
 
     if (node_id != PW_ID_ANY) {
-        PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
+        // This thread holds the device lock, and the hotplug thread waits for device locks with its loop locked. So don't lock the loop here.
+        SDL_LockMutex(hotplug_io_list_lock);
         const struct io_node *node = io_list_get_by_id(node_id);
         if (node) {
             PIPEWIRE_pw_properties_set(props, PW_KEY_TARGET_OBJECT, node->path);
         }
-        PIPEWIRE_pw_thread_loop_unlock(hotplug_loop);
+        SDL_UnlockMutex(hotplug_io_list_lock);
     }
 
     // add this early so it will do its initial trigger when we aren't setup--skipping the attempt to update the name--since we're already explicitly setting it here.
@@ -1456,11 +1502,6 @@ static bool PIPEWIRE_PREFERRED_Init(SDL_AudioDriverImpl *impl)
 
     // run device detection but don't add any devices to SDL; we're just waiting to see if PipeWire sees any devices. If not, fall back to the next backend.
     PIPEWIRE_pw_thread_loop_lock(hotplug_loop);
-
-    // Wait until the initial registry enumeration is complete
-    if (!hotplug_init_complete) {
-        PIPEWIRE_pw_thread_loop_wait(hotplug_loop);
-    }
 
     const bool no_devices = spa_list_is_empty(&hotplug_io_list);
 

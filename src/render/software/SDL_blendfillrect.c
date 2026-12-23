@@ -141,6 +141,88 @@ static bool SDL_BlendFillRect_ARGB8888(SDL_Surface *dst, const SDL_Rect *rect,
     return true;
 }
 
+static SDL_Color SDL_BlendColor(SDL_Color color, SDL_BlendMode blendMode, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
+{
+    unsigned inva = 0xff - a;
+    Uint32 pixel;
+    Uint32 *pixels = &pixel;
+
+    ARGB8888_FROM_RGBA(pixel, color.r, color.g, color.b, (Uint32)color.a);
+
+    switch (blendMode) {
+    case SDL_BLENDMODE_BLEND:
+        DRAW_SETPIXEL_BLEND_ARGB8888;
+        break;
+    case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+        DRAW_SETPIXEL_BLEND_CLAMPED_ARGB8888;
+        break;
+    case SDL_BLENDMODE_ADD:
+    case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+        DRAW_SETPIXEL_ADD_ARGB8888;
+        break;
+    case SDL_BLENDMODE_MOD:
+        DRAW_SETPIXEL_MOD_ARGB8888;
+        break;
+    case SDL_BLENDMODE_MUL:
+        DRAW_SETPIXEL_MUL_ARGB8888;
+        break;
+    default:
+        DRAW_SETPIXEL_ARGB8888;
+        break;
+    }
+
+    RGBA_FROM_ARGB8888(pixel, color.r, color.g, color.b, color.a);
+    return color;
+}
+
+/* Blend with the pixels of a format that has 1 or 3 bytes per pixel. This doesn't clip the rectangle, and the color
+ * has to be premultiplied for SDL_BLENDMODE_BLEND and SDL_BLENDMODE_ADD. The cache can be used again with the same color.
+ */
+bool SDL_BlendFillRect_RGB13(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode blendMode, Uint8 r, Uint8 g, Uint8 b, Uint8 a, SDL_BlendCache *cache)
+{
+    const SDL_PixelFormatDetails *fmt = dst->fmt;
+    const SDL_Palette *palette = dst->palette;
+    const int bpp = fmt->bytes_per_pixel;
+    Uint8 *row = (Uint8 *)dst->pixels + (size_t)rect->y * dst->pitch + (size_t)rect->x * bpp;
+    SDL_Color color;
+    int x, y;
+
+    if (bpp == 1 && (palette || !SDL_ISPIXELFORMAT_INDEXED(fmt->format))) {
+        for (y = 0; y < rect->h; ++y) {
+            for (x = 0; x < rect->w; ++x) {
+                const Uint8 value = row[x];
+                if (!cache->known[value]) {
+                    SDL_GetRGBA(value, fmt, palette, &color.r, &color.g, &color.b, &color.a);
+                    color = SDL_BlendColor(color, blendMode, r, g, b, a);
+                    cache->values[value] = (Uint8)SDL_MapRGBA(fmt, palette, color.r, color.g, color.b, color.a);
+                    cache->known[value] = true;
+                }
+                row[x] = cache->values[value];
+            }
+            row += dst->pitch;
+        }
+        return true;
+    } else if (bpp == 3) {
+        for (y = 0; y < rect->h; ++y) {
+            Uint8 *pixel = row;
+            for (x = 0; x < rect->w; ++x) {
+                color.r = GET_RGB24_COMPONENT(pixel, fmt, Rshift);
+                color.g = GET_RGB24_COMPONENT(pixel, fmt, Gshift);
+                color.b = GET_RGB24_COMPONENT(pixel, fmt, Bshift);
+                color.a = SDL_ALPHA_OPAQUE;
+                color = SDL_BlendColor(color, blendMode, r, g, b, a);
+                GET_RGB24_COMPONENT(pixel, fmt, Rshift) = color.r;
+                GET_RGB24_COMPONENT(pixel, fmt, Gshift) = color.g;
+                GET_RGB24_COMPONENT(pixel, fmt, Bshift) = color.b;
+                pixel += 3;
+            }
+            row += dst->pitch;
+        }
+        return true;
+    }
+    return SDL_Unsupported();
+}
+
 static bool SDL_BlendFillRect_RGB(SDL_Surface *dst, const SDL_Rect *rect,
                                  SDL_BlendMode blendMode, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
 {
@@ -195,7 +277,11 @@ static bool SDL_BlendFillRect_RGB(SDL_Surface *dst, const SDL_Rect *rect,
         }
         return true;
     default:
-        return SDL_Unsupported();
+    {
+        SDL_BlendCache cache;
+        SDL_zeroa(cache.known);
+        return SDL_BlendFillRect_RGB13(dst, rect, blendMode, r, g, b, a, &cache);
+    }
     }
 }
 
@@ -206,6 +292,29 @@ static bool SDL_BlendFillRect_RGBA(SDL_Surface *dst, const SDL_Rect *rect,
     unsigned inva = 0xff - a;
 
     switch (fmt->bytes_per_pixel) {
+    case 2:
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            FILLRECT(Uint16, DRAW_SETPIXEL_BLEND_RGBA);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            FILLRECT(Uint16, DRAW_SETPIXEL_BLEND_CLAMPED_RGBA);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            FILLRECT(Uint16, DRAW_SETPIXEL_ADD_RGBA);
+            break;
+        case SDL_BLENDMODE_MOD:
+            FILLRECT(Uint16, DRAW_SETPIXEL_MOD_RGBA);
+            break;
+        case SDL_BLENDMODE_MUL:
+            FILLRECT(Uint16, DRAW_SETPIXEL_MUL_RGBA);
+            break;
+        default:
+            FILLRECT(Uint16, DRAW_SETPIXEL_RGBA);
+            break;
+        }
+        return true;
     case 4:
         switch (blendMode) {
         case SDL_BLENDMODE_BLEND:
@@ -250,7 +359,7 @@ bool SDL_BlendFillRect(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode ble
     // If 'rect' == NULL, then fill the whole surface
     if (rect) {
         // Perform clipping
-        if (!SDL_GetRectIntersection(rect, &dst->clip_rect, &clipped)) {
+        if (!SDL_ClipRect(rect, &dst->clip_rect, &clipped)) {
             return true;
         }
         rect = &clipped;
@@ -274,7 +383,10 @@ bool SDL_BlendFillRect(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode ble
     case 16:
         switch (dst->fmt->Rmask) {
         case 0xF800:
-            return SDL_BlendFillRect_RGB565(dst, rect, blendMode, r, g, b, a);
+            if (!dst->fmt->Amask) {
+                return SDL_BlendFillRect_RGB565(dst, rect, blendMode, r, g, b, a);
+            }
+            break;
         }
         break;
     case 32:
@@ -332,7 +444,10 @@ bool SDL_BlendFillRects(SDL_Surface *dst, const SDL_Rect *rects, int count, SDL_
     case 16:
         switch (dst->fmt->Rmask) {
         case 0xF800:
-            func = SDL_BlendFillRect_RGB565;
+            if (!dst->fmt->Amask) {
+                func = SDL_BlendFillRect_RGB565;
+            }
+            break;
         }
         break;
     case 32:
@@ -360,7 +475,7 @@ bool SDL_BlendFillRects(SDL_Surface *dst, const SDL_Rect *rects, int count, SDL_
 
     for (i = 0; i < count; ++i) {
         // Perform clipping
-        if (!SDL_GetRectIntersection(&rects[i], &dst->clip_rect, &rect)) {
+        if (!SDL_ClipRect(&rects[i], &dst->clip_rect, &rect)) {
             continue;
         }
         result = func(dst, &rect, blendMode, r, g, b, a);

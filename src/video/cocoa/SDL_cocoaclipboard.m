@@ -83,12 +83,13 @@ static void *GetTextURIsFromURLs(NSPasteboard *pasteboard, size_t *size)
         }
 
         if ([string length]) {
-            // Copy to the destination.
+            // Copy to the destination, trimming the trailing "\r\n".
             const char *utf8_str = [string UTF8String];
-            *size = SDL_strlen(utf8_str) + 1;
-            char *buf = SDL_malloc(*size);
+            size_t utf8_len = SDL_strlen(utf8_str);
+            *size = (utf8_len >= 2) ? (utf8_len - 2) : utf8_len;
+            char *buf = SDL_malloc(*size + 1);
             if (buf) {
-                SDL_strlcpy(buf, utf8_str, *size);
+                SDL_strlcpy(buf, utf8_str, *size + 1);
                 return buf;
             }
         }
@@ -104,7 +105,7 @@ static void SetURLsFromTextURIs(SDL_VideoDevice *_this, NSPasteboard *pasteboard
         size_t size = 0;
         const char *urls = _this->clipboard_callback(_this->clipboard_userdata, "text/uri-list", &size);
         if (urls) {
-            char *str = SDL_strdup(urls);
+            char *str = SDL_strndup(urls, size);
             if (str) {
                 NSMutableArray *array = [NSMutableArray new];
                 char *saveptr = NULL;
@@ -236,10 +237,15 @@ bool Cocoa_SetClipboardData(SDL_VideoDevice *_this)
         // SetClipboardText specialization so text is available after the app quits
         if (_this->clipboard_callback && _this->num_clipboard_mime_types == 1) {
             if (SDL_strncmp(_this->clipboard_mime_types[0], "text/plain;charset=utf-8", 24) == 0) {
-                [pasteboard declareTypes:@[ NSPasteboardTypeString ] owner:nil];
-                [pasteboard setString:@((char *)_this->clipboard_userdata) forType:NSPasteboardTypeString];
-                data.clipboard_count = [pasteboard changeCount];
-                return true;
+                size_t size = 0;
+                const void *text = _this->clipboard_callback(_this->clipboard_userdata, _this->clipboard_mime_types[0], &size);
+                NSString *string = text ? [[NSString alloc] initWithBytes:text length:size encoding:NSUTF8StringEncoding] : nil;
+                if (string) {
+                    [pasteboard declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+                    [pasteboard setString:string forType:NSPasteboardTypeString];
+                    data.clipboard_count = [pasteboard changeCount];
+                    return true;
+                }
             }
         }
 

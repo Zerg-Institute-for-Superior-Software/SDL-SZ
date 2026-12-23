@@ -52,7 +52,6 @@ SDL_FriBidi *SDL_FriBidi_Create(void)
     }
 
     SDL_FRIBIDI_LOAD_SYM(fribidi->unicode_to_charset, "fribidi_unicode_to_charset", SDL_FriBidiUnicodeToCharset);
-    SDL_FRIBIDI_LOAD_SYM(fribidi->charset_to_unicode, "fribidi_charset_to_unicode", SDL_FriBidiCharsetToUnicode);
     SDL_FRIBIDI_LOAD_SYM(fribidi->get_bidi_types, "fribidi_get_bidi_types", SDL_FriBidiGetBidiTypes);
     SDL_FRIBIDI_LOAD_SYM(fribidi->get_par_direction, "fribidi_get_par_direction", SDL_FriBidiGetParDirection);
     SDL_FRIBIDI_LOAD_SYM(fribidi->get_par_embedding_levels, "fribidi_get_par_embedding_levels", SDL_FriBidiGetParEmbeddingLevels);
@@ -62,7 +61,6 @@ SDL_FriBidi *SDL_FriBidi_Create(void)
     SDL_FRIBIDI_LOAD_SYM(fribidi->reorder_line, "fribidi_reorder_line", SDL_FriBidiReorderLine);
 #else
     fribidi->unicode_to_charset = fribidi_unicode_to_charset;
-    fribidi->charset_to_unicode = fribidi_charset_to_unicode;
     fribidi->get_bidi_types = fribidi_get_bidi_types;
     fribidi->get_par_direction = fribidi_get_par_direction;
     fribidi->get_par_embedding_levels = fribidi_get_par_embedding_levels;
@@ -83,6 +81,9 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
     FriBidiChar *str;
     char *result;
     FriBidiStrIndex len;
+    const char *src;
+    size_t src_len;
+    Uint32 cp;
     FriBidiLevel max_level;
     FriBidiStrIndex start;
     FriBidiStrIndex end;
@@ -100,7 +101,16 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
         utf8_len = SDL_strlen(utf8);
     }
     str = SDL_calloc(SDL_utf8strnlen(utf8, utf8_len), sizeof(FriBidiChar));
-    len = fribidi->charset_to_unicode(FRIBIDI_CHAR_SET_UTF8, utf8, utf8_len, str);
+    if (!str) {
+        return NULL;
+    }
+    /* FriBidi has a decoder too, but it doesn't check for invalid UTF-8 and can read past the end */
+    len = 0;
+    src = utf8;
+    src_len = utf8_len;
+    while ((cp = SDL_StepUTF8(&src, &src_len)) != 0) {
+        str[len++] = cp;
+    }
 
     /* Setup various BIDI structures */
     direction = FRIBIDI_PAR_LTR;
@@ -109,6 +119,10 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
     props = SDL_calloc(len + 1, sizeof(FriBidiArabicProp));
     levels = SDL_calloc(len + 1, sizeof(FriBidiLevel));
     types = SDL_calloc(len + 1, sizeof(FriBidiCharType));
+    result = NULL;
+    if (!props || !levels || !types) {
+        goto done;
+    }
 
     /* Shape */
     fribidi->get_bidi_types(str, len, types);
@@ -141,17 +155,22 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
 
     /* Convert back to UTF8 */
     result = SDL_malloc(len * 4 + 1);
+    if (!result) {
+        goto done;
+    }
     fribidi->unicode_to_charset(FRIBIDI_CHAR_SET_UTF8, str, len, result);
 
+    if (out_par_type) {
+        *out_par_type = str_direction;
+    }
+
+done:
     /* Cleanup */
     SDL_free(levels);
     SDL_free(props);
     SDL_free(types);
+    SDL_free(str);
 
-    /* Return */
-    if (out_par_type) {
-        *out_par_type = str_direction;
-    }
     return result;
 }
 

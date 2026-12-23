@@ -35,8 +35,8 @@ class CRenderer : public MDirectScreenAccess
 
     // Rendering functions.
     void Clear(TUint32 iColor);
-    bool Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *srcrect, const SDL_Rect *dstrect);
-    bool CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE_CopyExData *copydata);
+    bool Copy(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *srcrect, const SDL_Rect *dstrect, const SDL_FColor *color, SDL_BlendMode blend);
+    bool CopyEx(SDL_Renderer *renderer, SDL_Texture *texture, const NGAGE_CopyExData *copydata, const SDL_FColor *color, SDL_BlendMode blend);
     bool CreateTextureData(NGAGE_TextureData *aTextureData, const TInt aWidth, const TInt aHeight, const TInt aAccess);
     void DrawLines(NGAGE_Vertex *aVerts, const TInt aCount);
     void DrawPoints(NGAGE_Vertex *aVerts, const TInt aCount);
@@ -96,6 +96,7 @@ class CRenderer : public MDirectScreenAccess
 
     // Render target.
     NGAGE_TextureData *iCurrentRenderTarget;
+    TRect iClipRect;
 
     // Persistent buffers to avoid per-frame allocations.
     void *iPixelBufferA;

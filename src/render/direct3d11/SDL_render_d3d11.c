@@ -124,7 +124,6 @@ typedef struct
 // Per-texture data
 typedef struct
 {
-    int w, h;
     ID3D11Texture2D *mainTexture;
     ID3D11ShaderResourceView *mainTextureResourceView;
     ID3D11RenderTargetView *mainTextureRenderTargetView;
@@ -976,6 +975,7 @@ static void D3D11_ReleaseMainRenderTargetView(SDL_Renderer *renderer)
 {
     D3D11_RenderData *data = (D3D11_RenderData *)renderer->internal;
     ID3D11DeviceContext_OMSetRenderTargets(data->d3dContext, 0, NULL, NULL);
+    data->currentRenderTargetView = NULL;
     SAFE_RELEASE(data->mainRenderTargetView);
 }
 
@@ -989,7 +989,7 @@ static void D3D11_UpdatePresentFlags(SDL_Renderer *renderer)
         data->presentFlags = DXGI_PRESENT_DO_NOT_WAIT;
 #ifdef HAVE_DXGI1_5_H
         // Present tearing requires sync interval 0, a swap chain flag, and not in exclusive fullscreen mode.
-        if ((data->swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) {
+        if (data->swapChain && (data->swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) {
             HRESULT result = S_OK;
             BOOL fullscreenState = FALSE;
             result = IDXGISwapChain_GetFullscreenState(data->swapChain, &fullscreenState, NULL);
@@ -1086,6 +1086,8 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
     data->viewportDirty = true;
 
 done:
+    // If this failed, there is no back buffer, so try it again before drawing the next frame
+    data->pixelSizeChanged = FAILED(result);
     SAFE_RELEASE(backBuffer);
     return result;
 }
@@ -1302,8 +1304,6 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         textureDesc.Width = (textureDesc.Width + 1) & ~1;
         textureDesc.Height = (textureDesc.Height + 1) & ~1;
     }
-    textureData->w = (int)textureDesc.Width;
-    textureData->h = (int)textureDesc.Height;
 
     if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
         textureDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -1727,6 +1727,8 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     const Uint8 *src;
     Uint8 *dst;
     int w, h, row;
+    int left, top, right, bottom;
+    bool extraColumn, extraRow, keepPixels;
     UINT length;
     HRESULT result;
     D3D11_TEXTURE2D_DESC stagingTextureDesc;
@@ -1740,19 +1742,32 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     w = rect->w;
     h = rect->h;
 
+    // NV12 and P010 textures can only be copied in blocks of 2x2 pixels
+    left = rect->x & ~1;
+    top = rect->y & ~1;
+    right = (rect->x + w + 1) & ~1;
+    bottom = (rect->y + h + 1) & ~1;
+
+    // If the size of the texture was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
+    extraColumn = (right > texture->w);
+    extraRow = (bottom > texture->h);
+
+    // Other pixels that are in these blocks but not in the rect must not change
+    keepPixels = (left < rect->x || top < rect->y ||
+                  (right > rect->x + w && !extraColumn) ||
+                  (bottom > rect->y + h && !extraRow));
+
     // Create a 'staging' texture, which will be used to write to a portion of the main texture.
     ID3D11Texture2D_GetDesc(textureData->mainTexture, &stagingTextureDesc);
-    stagingTextureDesc.Width = w;
-    stagingTextureDesc.Height = h;
+    stagingTextureDesc.Width = right - left;
+    stagingTextureDesc.Height = bottom - top;
     stagingTextureDesc.BindFlags = 0;
     stagingTextureDesc.MiscFlags = 0;
     stagingTextureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    stagingTextureDesc.Usage = D3D11_USAGE_STAGING;
-    if (stagingTextureDesc.Format == DXGI_FORMAT_NV12 ||
-        stagingTextureDesc.Format == DXGI_FORMAT_P010) {
-        stagingTextureDesc.Width = (stagingTextureDesc.Width + 1) & ~1;
-        stagingTextureDesc.Height = (stagingTextureDesc.Height + 1) & ~1;
+    if (keepPixels) {
+        stagingTextureDesc.CPUAccessFlags |= D3D11_CPU_ACCESS_READ;
     }
+    stagingTextureDesc.Usage = D3D11_USAGE_STAGING;
     result = ID3D11Device_CreateTexture2D(rendererData->d3dDevice,
                                           &stagingTextureDesc,
                                           NULL,
@@ -1761,11 +1776,31 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         return WIN_SetErrorFromHRESULT("ID3D11Device1::CreateTexture2D [create staging texture]", result);
     }
 
-    // Get a write-only pointer to data in the staging texture:
+    if (keepPixels) {
+        D3D11_BOX box;
+
+        box.left = left;
+        box.top = top;
+        box.front = 0;
+        box.right = right;
+        box.bottom = bottom;
+        box.back = 1;
+        ID3D11DeviceContext_CopySubresourceRegion(rendererData->d3dContext,
+                                                  (ID3D11Resource *)stagingTexture,
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  0,
+                                                  (ID3D11Resource *)textureData->mainTexture,
+                                                  0,
+                                                  &box);
+    }
+
+    // Get a pointer to data in the staging texture:
     result = ID3D11DeviceContext_Map(rendererData->d3dContext,
                                      (ID3D11Resource *)stagingTexture,
                                      0,
-                                     D3D11_MAP_WRITE,
+                                     keepPixels ? D3D11_MAP_READ_WRITE : D3D11_MAP_WRITE,
                                      0,
                                      &textureMemory);
     if (FAILED(result)) {
@@ -1774,10 +1809,11 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     }
 
     src = Yplane;
-    dst = (Uint8 *)textureMemory.pData;
+    dst = (Uint8 *)textureMemory.pData + (rect->y - top) * textureMemory.RowPitch + (rect->x - left) * bpp;
     length = w * bpp;
     if (length == (UINT)Ypitch && length == textureMemory.RowPitch) {
         SDL_memcpy(dst, src, (size_t)length * h);
+        dst += (size_t)length * h;
     } else {
         if (length > (UINT)Ypitch) {
             length = Ypitch;
@@ -1787,9 +1823,15 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         }
         for (row = 0; row < h; ++row) {
             SDL_memcpy(dst, src, length);
+            if (extraColumn) {
+                SDL_memcpy(dst + w * bpp, dst + (w - 1) * bpp, bpp);
+            }
             src += Ypitch;
             dst += textureMemory.RowPitch;
         }
+    }
+    if (extraRow) {
+        SDL_memcpy(dst, dst - textureMemory.RowPitch, (extraColumn ? w + 1 : w) * bpp);
     }
 
     src = UVplane;
@@ -1818,8 +1860,8 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     ID3D11DeviceContext_CopySubresourceRegion(rendererData->d3dContext,
                                               (ID3D11Resource *)textureData->mainTexture,
                                               0,
-                                              rect->x,
-                                              rect->y,
+                                              left,
+                                              top,
                                               0,
                                               (ID3D11Resource *)stagingTexture,
                                               0,
@@ -1845,20 +1887,19 @@ static bool D3D11_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (textureData->yuv || textureData->nv12) {
         // It's more efficient to upload directly...
         if (!textureData->pixels) {
-            size_t size, calculated_calculated_pitch;
-            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, &calculated_calculated_pitch)) {
+            size_t size;
+            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, NULL)) {
                 return false;
             }
-            textureData->pitch = (int)calculated_calculated_pitch;
             textureData->pixels = (Uint8 *)SDL_malloc(size);
             if (!textureData->pixels) {
                 return false;
             }
         }
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
         textureData->locked_rect = *rect;
-        *pixels =
-            (void *)(textureData->pixels + rect->y * textureData->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+        textureData->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+        *pixels = textureData->pixels;
         *pitch = textureData->pitch;
         return true;
     }
@@ -1922,11 +1963,7 @@ static void D3D11_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
         return;
     }
     if (textureData->yuv || textureData->nv12) {
-        const SDL_Rect *rect = &textureData->locked_rect;
-        void *pixels =
-            (void *)(textureData->pixels + rect->y * textureData->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
-        D3D11_UpdateTexture(renderer, texture, rect, pixels, textureData->pitch);
+        D3D11_UpdateTexture(renderer, texture, &textureData->locked_rect, textureData->pixels, textureData->pitch);
         return;
     }
     // Commit the pixel buffer's changes back to the staging texture:
@@ -1959,6 +1996,10 @@ static bool D3D11_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     }
 
     textureData = (D3D11_TextureData *)texture->internal;
+
+    if (!textureData) {
+        return SDL_SetError("Texture is not currently available");
+    }
 
     if (!textureData->mainTextureRenderTargetView) {
         return SDL_SetError("specified texture is not a render target");
@@ -2012,9 +2053,6 @@ static bool D3D11_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
     int count = indices ? num_indices : num_vertices;
     D3D11_VertexPositionColor *verts = (D3D11_VertexPositionColor *)SDL_AllocateRenderVertices(renderer, count * sizeof(D3D11_VertexPositionColor), 0, &cmd->data.draw.first);
     bool convert_color = SDL_RenderingLinearSpace(renderer);
-    D3D11_TextureData *textureData = texture ? (D3D11_TextureData *)texture->internal : NULL;
-    float u_scale = textureData ? (float)texture->w / textureData->w : 0.0f;
-    float v_scale = textureData ? (float)texture->h / textureData->h : 0.0f;
 
     if (!verts) {
         return false;
@@ -2047,8 +2085,8 @@ static bool D3D11_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
         if (texture) {
             float *uv_ = (float *)((char *)uv + j * uv_stride);
-            verts->tex.x = uv_[0] * u_scale;
-            verts->tex.y = uv_[1] * v_scale;
+            verts->tex.x = uv_[0];
+            verts->tex.y = uv_[1];
         } else {
             verts->tex.x = 0.0f;
             verts->tex.y = 0.0f;
@@ -2337,7 +2375,11 @@ static void D3D11_SetupShaderConstants(SDL_Renderer *renderer, const SDL_RenderC
 
         if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
             constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
-            constants->texture_type == TEXTURETYPE_RGB_PIXELART) {
+            constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
+            constants->texture_type == TEXTURETYPE_NV12 ||
+            constants->texture_type == TEXTURETYPE_NV21 ||
+            (constants->texture_type == TEXTURETYPE_YUV &&
+             texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
             constants->texture_width = texture->w;
             constants->texture_height = texture->h;
             constants->texel_width = 1.0f / constants->texture_width;
@@ -2693,8 +2735,9 @@ static bool D3D11_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
     }
 
     if (rendererData->pixelSizeChanged) {
-        D3D11_UpdateForWindowSizeChange(renderer);
-        rendererData->pixelSizeChanged = false;
+        if (FAILED(D3D11_UpdateForWindowSizeChange(renderer))) {
+            return false;
+        }
     }
 
     if (rendererData->currentViewportRotation != viewportRotation) {
@@ -3003,9 +3046,11 @@ static bool D3D11_RenderPresent(SDL_Renderer *renderer)
 
     if (FAILED(result) && result != DXGI_ERROR_WAS_STILL_DRAWING) {
         /* If the device was removed either by a disconnect or a driver upgrade, we
-         * must recreate all device resources.
+         * must recreate all device resources. If the swap chain couldn't be resized
+         * after that, it reports an invalid call instead, so ask the device as well.
          */
-        if (result == DXGI_ERROR_DEVICE_REMOVED) {
+        if (result == DXGI_ERROR_DEVICE_REMOVED ||
+            FAILED(ID3D11Device_GetDeviceRemovedReason(data->d3dDevice))) {
             if (D3D11_HandleDeviceLost(renderer)) {
                 SDL_SetError("Present failed, device lost");
             } else {

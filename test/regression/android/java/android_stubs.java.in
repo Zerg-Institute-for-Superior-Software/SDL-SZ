@@ -1,0 +1,776 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Small stand-ins for the Android classes that SDL's HIDAPI code uses.
+ *
+ * regress_android_java.py makes a source file of each part that starts with a "package" line.
+ */
+
+package android;
+
+public class Manifest {
+    public static class permission {
+        public static final String BLUETOOTH = "android.permission.BLUETOOTH";
+        public static final String BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT";
+    }
+}
+
+package android.app;
+
+public class Activity extends android.content.Context {
+}
+
+package android.app;
+
+public class AlertDialog {
+}
+
+package android.app;
+
+public class PendingIntent {
+    public static PendingIntent getBroadcast(android.content.Context context, int requestCode, android.content.Intent intent, int flags) {
+        return new PendingIntent();
+    }
+}
+
+package android.content;
+
+public abstract class BroadcastReceiver {
+    public abstract void onReceive(Context context, Intent intent);
+}
+
+package android.content;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+
+public class Context {
+    public static final int MODE_PRIVATE = 0;
+    public static final int RECEIVER_EXPORTED = 2;
+    public static final String USB_SERVICE = "usb";
+    public static final String BLUETOOTH_SERVICE = "bluetooth";
+
+    public final HashMap<String, Object> services = new HashMap<>();
+    private final SharedPreferences preferences = new SharedPreferences();
+    private final ArrayList<BroadcastReceiver> receivers = new ArrayList<>();
+    private final ArrayList<IntentFilter> filters = new ArrayList<>();
+
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return preferences;
+    }
+
+    public Object getSystemService(String name) {
+        return services.get(name);
+    }
+
+    public android.content.pm.PackageManager getPackageManager() {
+        return new android.content.pm.PackageManager();
+    }
+
+    public String getPackageName() {
+        return "org.libsdl.regression";
+    }
+
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        receivers.add(receiver);
+        filters.add(filter);
+        return null;
+    }
+
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        return registerReceiver(receiver, filter);
+    }
+
+    public void unregisterReceiver(BroadcastReceiver receiver) {
+        int i = receivers.indexOf(receiver);
+        if (i < 0) {
+            throw new IllegalArgumentException("Receiver not registered");
+        }
+        receivers.remove(i);
+        filters.remove(i);
+    }
+
+    // Returns the number of receivers
+    public int sendBroadcast(Intent intent) {
+        int count = 0;
+        for (int i = 0; i < receivers.size(); i++) {
+            if (filters.get(i).actions.contains(intent.getAction())) {
+                receivers.get(i).onReceive(this, intent);
+                ++count;
+            }
+        }
+        return count;
+    }
+}
+
+package android.content;
+
+public interface DialogInterface {
+}
+
+package android.content;
+
+import java.util.HashMap;
+
+public class Intent {
+    private final String action;
+    private final HashMap<String, Object> extras = new HashMap<>();
+
+    public Intent(String action) {
+        this.action = action;
+    }
+
+    public String getAction() {
+        return action;
+    }
+
+    public Intent setPackage(String name) {
+        return this;
+    }
+
+    public Intent putExtra(String name, Object value) {
+        extras.put(name, value);
+        return this;
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> T getParcelableExtra(String name) {
+        return (T) extras.get(name);
+    }
+
+    public boolean getBooleanExtra(String name, boolean defaultValue) {
+        return extras.containsKey(name) ? (Boolean) extras.get(name) : defaultValue;
+    }
+}
+
+package android.content;
+
+import java.util.HashSet;
+
+public class IntentFilter {
+    final HashSet<String> actions = new HashSet<>();
+
+    public void addAction(String action) {
+        actions.add(action);
+    }
+}
+
+package android.content;
+
+import java.util.HashMap;
+
+public class SharedPreferences {
+    private final HashMap<String, Integer> values = new HashMap<>();
+
+    public int getInt(String key, int defaultValue) {
+        return values.containsKey(key) ? values.get(key) : defaultValue;
+    }
+
+    public Editor edit() {
+        return new Editor();
+    }
+
+    public class Editor {
+        public Editor putInt(String key, int value) {
+            values.put(key, value);
+            return this;
+        }
+
+        public void apply() {
+        }
+    }
+}
+
+package android.content.pm;
+
+public class PackageManager {
+    public static final int PERMISSION_GRANTED = 0;
+    public static final String FEATURE_BLUETOOTH_LE = "android.hardware.bluetooth_le";
+
+    public int checkPermission(String permission, String packageName) {
+        return PERMISSION_GRANTED;
+    }
+
+    public boolean hasSystemFeature(String name) {
+        return true;
+    }
+}
+
+package android.os;
+
+public class Build {
+    public static class VERSION {
+        public static int SDK_INT = 35;
+    }
+}
+
+package android.os;
+
+import java.util.ArrayList;
+
+// All handlers share a clock that only moves in advance()
+public class Handler {
+    private static class Message {
+        long time;
+        Runnable callback;
+    }
+
+    private static final ArrayList<Message> messages = new ArrayList<>();
+    private static long now;
+
+    public Handler(Looper looper) {
+    }
+
+    public boolean post(Runnable callback) {
+        return postDelayed(callback, 0);
+    }
+
+    public boolean postDelayed(Runnable callback, long delay) {
+        Message message = new Message();
+        message.time = now + delay;
+        message.callback = callback;
+
+        int i = messages.size();
+        while (i > 0 && messages.get(i - 1).time > message.time) {
+            --i;
+        }
+        messages.add(i, message);
+        return true;
+    }
+
+    public static void advance(long ms) {
+        final long end = now + ms;
+        while (!messages.isEmpty() && messages.get(0).time <= end) {
+            Message message = messages.remove(0);
+            now = message.time;
+            message.callback.run();
+        }
+        now = end;
+    }
+}
+
+package android.os;
+
+public class Looper {
+    public static Looper getMainLooper() {
+        return new Looper();
+    }
+}
+
+package android.util;
+
+public class Log {
+    private static int print(String tag, String message) {
+        System.out.println(tag + ": " + message);
+        return 0;
+    }
+
+    public static int v(String tag, String message) {
+        return print(tag, message);
+    }
+
+    public static int d(String tag, String message) {
+        return print(tag, message);
+    }
+
+    public static int i(String tag, String message) {
+        return print(tag, message);
+    }
+
+    public static int w(String tag, String message) {
+        return print(tag, message);
+    }
+
+    public static int e(String tag, String message) {
+        return print(tag, message);
+    }
+
+    public static String getStackTraceString(Throwable throwable) {
+        java.io.StringWriter writer = new java.io.StringWriter();
+        throwable.printStackTrace(new java.io.PrintWriter(writer, true));
+        return writer.toString();
+    }
+}
+
+package android.hardware.usb;
+
+public class UsbConstants {
+    public static final int USB_CLASS_HID = 3;
+    public static final int USB_CLASS_VENDOR_SPEC = 0xff;
+    public static final int USB_DIR_IN = 0x80;
+    public static final int USB_DIR_OUT = 0;
+    public static final int USB_TYPE_CLASS = 0x20;
+}
+
+package android.hardware.usb;
+
+// A HID device with a single interface
+public class UsbDevice {
+    private final String name;
+
+    public UsbDevice(String name) {
+        this.name = name;
+    }
+
+    public String getDeviceName() {
+        return name;
+    }
+
+    public int getVendorId() {
+        return 0x054c;
+    }
+
+    public int getProductId() {
+        return 0x05c4;
+    }
+
+    public String getManufacturerName() {
+        return "Manufacturer";
+    }
+
+    public String getProductName() {
+        return "Product";
+    }
+
+    public String getSerialNumber() {
+        return "Serial";
+    }
+
+    public int getInterfaceCount() {
+        return 1;
+    }
+
+    public UsbInterface getInterface(int index) {
+        return new UsbInterface();
+    }
+}
+
+package android.hardware.usb;
+
+import java.util.ArrayList;
+
+public class UsbDeviceConnection {
+    // The setup packets: request type, request, value, index and length
+    public final ArrayList<int[]> controlTransfers = new ArrayList<>();
+
+    public boolean claimInterface(UsbInterface intf, boolean force) {
+        return true;
+    }
+
+    public boolean releaseInterface(UsbInterface intf) {
+        return true;
+    }
+
+    public void close() {
+    }
+
+    public int controlTransfer(int requestType, int request, int value, int index, byte[] buffer, int offset, int length, int timeout) {
+        // UsbDeviceConnection passes these on to the 8 and 16 bit fields of the kernel's usbdevfs_ctrltransfer
+        controlTransfers.add(new int[] { requestType & 0xff, request & 0xff, value & 0xffff, index & 0xffff, length & 0xffff });
+        return length;
+    }
+
+    public int bulkTransfer(UsbEndpoint endpoint, byte[] buffer, int length, int timeout) {
+        try {
+            Thread.sleep(10); // No input
+        } catch (InterruptedException e) {
+        }
+        return -1;
+    }
+}
+
+package android.hardware.usb;
+
+public class UsbEndpoint {
+    private final int direction;
+
+    UsbEndpoint(int direction) {
+        this.direction = direction;
+    }
+
+    public int getDirection() {
+        return direction;
+    }
+
+    public int getMaxPacketSize() {
+        return 64;
+    }
+}
+
+package android.hardware.usb;
+
+public class UsbInterface {
+    public int getId() {
+        return 0;
+    }
+
+    public int getInterfaceClass() {
+        return UsbConstants.USB_CLASS_HID;
+    }
+
+    public int getInterfaceSubclass() {
+        return 0;
+    }
+
+    public int getInterfaceProtocol() {
+        return 0;
+    }
+
+    public int getEndpointCount() {
+        return 2;
+    }
+
+    public UsbEndpoint getEndpoint(int index) {
+        return new UsbEndpoint(index == 0 ? UsbConstants.USB_DIR_IN : UsbConstants.USB_DIR_OUT);
+    }
+}
+
+package android.hardware.usb;
+
+import java.util.HashMap;
+
+public class UsbManager {
+    public static final String ACTION_USB_DEVICE_ATTACHED = "android.hardware.usb.action.USB_DEVICE_ATTACHED";
+    public static final String ACTION_USB_DEVICE_DETACHED = "android.hardware.usb.action.USB_DEVICE_DETACHED";
+    public static final String EXTRA_DEVICE = "device";
+    public static final String EXTRA_PERMISSION_GRANTED = "permission";
+
+    public final HashMap<String, UsbDevice> devices = new HashMap<>();
+    public final UsbDeviceConnection connection = new UsbDeviceConnection();
+    public boolean permission = true;
+
+    public HashMap<String, UsbDevice> getDeviceList() {
+        return devices;
+    }
+
+    public boolean hasPermission(UsbDevice device) {
+        return permission;
+    }
+
+    public void requestPermission(UsbDevice device, android.app.PendingIntent intent) {
+    }
+
+    public UsbDeviceConnection openDevice(UsbDevice device) {
+        return connection;
+    }
+}
+
+package android.bluetooth;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+public class BluetoothAdapter {
+    public final Set<BluetoothDevice> devices = new LinkedHashSet<>();
+
+    public Set<BluetoothDevice> getBondedDevices() {
+        return devices;
+    }
+}
+
+package android.bluetooth;
+
+public class BluetoothDevice {
+    public static final String ACTION_ACL_CONNECTED = "android.bluetooth.device.action.ACL_CONNECTED";
+    public static final String ACTION_ACL_DISCONNECTED = "android.bluetooth.device.action.ACL_DISCONNECTED";
+    public static final String EXTRA_DEVICE = "android.bluetooth.device.extra.DEVICE";
+    public static final int DEVICE_TYPE_LE = 2;
+
+    public final BluetoothGatt gatt;
+    private final String name;
+
+    public BluetoothDevice(String name, BluetoothGatt gatt) {
+        this.name = name;
+        this.gatt = gatt;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public String getAddress() {
+        return "00:11:22:33:44:55";
+    }
+
+    public int getType() {
+        return DEVICE_TYPE_LE;
+    }
+
+    public BluetoothGatt connectGatt(android.content.Context context, boolean autoConnect, BluetoothGattCallback callback) {
+        gatt.callback = callback;
+        return gatt;
+    }
+
+    public BluetoothGatt connectGatt(android.content.Context context, boolean autoConnect, BluetoothGattCallback callback, int transport) {
+        return connectGatt(context, autoConnect, callback);
+    }
+}
+
+package android.bluetooth;
+
+import android.os.Handler;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+
+// As on Android, only one request can be on its way. Others are refused until the callback for it has been called.
+public class BluetoothGatt {
+    public final BluetoothGattService service = new BluetoothGattService();
+    public final ArrayList<byte[]> writes = new ArrayList<>(); // The values that were sent to characteristics
+    public int descriptorWrites;
+    public int refuse;             // This many requests are refused
+    public int lose;               // This many requests are accepted, but there is never an answer
+    public long answerDelay = 15;  // Milliseconds until the answer
+    BluetoothGattCallback callback;
+    private final Handler handler = new Handler(null);
+    private boolean busy;
+    private boolean closed;
+
+    private boolean startRequest(final Runnable answer) {
+        if (closed || busy) {
+            return false;
+        }
+        if (refuse > 0) {
+            --refuse;
+            return false;
+        }
+        if (lose > 0) {
+            --lose;
+            return true;
+        }
+        busy = true;
+        handler.postDelayed(() -> {
+            busy = false;
+            if (!closed) {
+                answer.run();
+            }
+        }, answerDelay);
+        return true;
+    }
+
+    public void connect() {
+        callback.onConnectionStateChange(this, 0, BluetoothProfile.STATE_CONNECTED);
+    }
+
+    public void sendInput(BluetoothGattCharacteristic characteristic, byte[] value) {
+        characteristic.setValue(value);
+        callback.onCharacteristicChanged(this, characteristic);
+    }
+
+    public boolean discoverServices() {
+        handler.post(() -> callback.onServicesDiscovered(this, 0));
+        return true;
+    }
+
+    public List<BluetoothGattService> getServices() {
+        return Collections.singletonList(service);
+    }
+
+    public BluetoothGattService getService(UUID uuid) {
+        return service.getUuid().equals(uuid) ? service : null;
+    }
+
+    public boolean requestMtu(int mtu) {
+        return true;
+    }
+
+    public boolean setCharacteristicNotification(BluetoothGattCharacteristic characteristic, boolean enable) {
+        return true;
+    }
+
+    public boolean readCharacteristic(final BluetoothGattCharacteristic characteristic) {
+        return startRequest(() -> callback.onCharacteristicRead(this, characteristic, 0));
+    }
+
+    public boolean writeCharacteristic(final BluetoothGattCharacteristic characteristic) {
+        if (!startRequest(() -> callback.onCharacteristicWrite(this, characteristic, 0))) {
+            return false;
+        }
+        writes.add(characteristic.getValue().clone());
+        return true;
+    }
+
+    public boolean writeDescriptor(final BluetoothGattDescriptor descriptor) {
+        if (!startRequest(() -> callback.onDescriptorWrite(this, descriptor, 0))) {
+            return false;
+        }
+        ++descriptorWrites;
+        return true;
+    }
+
+    public void disconnect() {
+    }
+
+    public void close() {
+        closed = true;
+    }
+}
+
+package android.bluetooth;
+
+public abstract class BluetoothGattCallback {
+    public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
+    }
+
+    public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+    }
+
+    public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
+    }
+
+    public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
+    }
+
+    public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic) {
+    }
+
+    public void onDescriptorRead(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+    }
+
+    public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+    }
+
+    public void onReliableWriteCompleted(BluetoothGatt gatt, int status) {
+    }
+
+    public void onReadRemoteRssi(BluetoothGatt gatt, int rssi, int status) {
+    }
+
+    public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
+    }
+}
+
+package android.bluetooth;
+
+import java.util.UUID;
+
+public class BluetoothGattCharacteristic {
+    public static final int PROPERTY_NOTIFY = 0x10;
+    public static final int PROPERTY_INDICATE = 0x20;
+
+    private final UUID uuid;
+    private final BluetoothGattDescriptor descriptor = new BluetoothGattDescriptor(this);
+    private byte[] value = {};
+
+    public BluetoothGattCharacteristic(String uuid) {
+        this.uuid = UUID.fromString(uuid);
+    }
+
+    public UUID getUuid() {
+        return uuid;
+    }
+
+    public int getProperties() {
+        return PROPERTY_NOTIFY;
+    }
+
+    public BluetoothGattDescriptor getDescriptor(UUID uuid) {
+        return descriptor;
+    }
+
+    public byte[] getValue() {
+        return value;
+    }
+
+    public boolean setValue(byte[] value) {
+        this.value = value;
+        return true;
+    }
+}
+
+package android.bluetooth;
+
+public class BluetoothGattDescriptor {
+    public static final byte[] ENABLE_NOTIFICATION_VALUE = { 1, 0 };
+    public static final byte[] ENABLE_INDICATION_VALUE = { 2, 0 };
+
+    private final BluetoothGattCharacteristic characteristic;
+
+    BluetoothGattDescriptor(BluetoothGattCharacteristic characteristic) {
+        this.characteristic = characteristic;
+    }
+
+    public BluetoothGattCharacteristic getCharacteristic() {
+        return characteristic;
+    }
+
+    public boolean setValue(byte[] value) {
+        return true;
+    }
+}
+
+package android.bluetooth;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+// The service of Steam Controllers
+public class BluetoothGattService {
+    public final ArrayList<BluetoothGattCharacteristic> characteristics = new ArrayList<>();
+
+    public UUID getUuid() {
+        return UUID.fromString("100F6C32-1735-4313-B402-38567131E5F3");
+    }
+
+    public List<BluetoothGattCharacteristic> getCharacteristics() {
+        return characteristics;
+    }
+
+    public BluetoothGattCharacteristic getCharacteristic(UUID uuid) {
+        for (BluetoothGattCharacteristic characteristic : characteristics) {
+            if (characteristic.getUuid().equals(uuid)) {
+                return characteristic;
+            }
+        }
+        return null;
+    }
+}
+
+package android.bluetooth;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class BluetoothManager {
+    public final BluetoothAdapter adapter = new BluetoothAdapter();
+
+    public BluetoothAdapter getAdapter() {
+        return adapter;
+    }
+
+    public int getConnectionState(BluetoothDevice device, int profile) {
+        return BluetoothProfile.STATE_CONNECTED;
+    }
+
+    public List<BluetoothDevice> getConnectedDevices(int profile) {
+        return new ArrayList<>(adapter.devices);
+    }
+}
+
+package android.bluetooth;
+
+public interface BluetoothProfile {
+    int STATE_DISCONNECTED = 0;
+    int STATE_CONNECTING = 1;
+    int STATE_CONNECTED = 2;
+    int GATT = 7;
+}
+
+package org.libsdl.app;
+
+class SDLActivity {
+    static boolean isChromebook() {
+        return false;
+    }
+}

@@ -319,7 +319,7 @@ static char *GetUnixPath(const char *envrvar, const char *fallback, const char *
     const char *envr = SDL_getenv(envrvar);
     const char *prepend = NULL;
 
-    if (!envr || !*envr) {
+    if (!envr || *envr != '/') {  // the spec says to ignore relative paths.
         // You end up with "$HOME/.local/share/Game Name 2" (or whatever)
         envr = SDL_getenv("HOME");
         if (!envr || !*envr) {
@@ -399,7 +399,7 @@ static char *xdg_user_dir_lookup_with_fallback (const char *type, const char *fa
     goto error;
 
   config_home = SDL_getenv("XDG_CONFIG_HOME");
-  if (!config_home || config_home[0] == 0)
+  if (!config_home || config_home[0] != '/')
     {
       l = SDL_strlen (home_dir) + SDL_strlen ("/.config/user-dirs.dirs") + 1;
       config_file = (char *)SDL_malloc (l);
@@ -566,6 +566,9 @@ char *SDL_SYS_GetUserFolder(SDL_Folder folder)
         }
 
         result = SDL_strdup(param);
+        if (!result) {
+            return NULL;
+        }
         goto append_slash;
 
     case SDL_FOLDER_DESKTOP:

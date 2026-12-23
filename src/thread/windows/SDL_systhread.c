@@ -102,6 +102,17 @@ typedef struct tagTHREADNAME_INFO
 } THREADNAME_INFO;
 #pragma pack(pop)
 
+/* AddressSanitizer adds shadow memory in its own exception handler. This one is called before that, so it must not
+   use shadow memory, or it causes the next exception itself. */
+#if defined(__clang__) || defined(__GNUC__)
+#define SDL_NO_SANITIZE_ADDRESS __attribute__((no_sanitize_address))
+#elif defined(_MSC_VER) && defined(__SANITIZE_ADDRESS__)
+#define SDL_NO_SANITIZE_ADDRESS __declspec(no_sanitize_address)
+#else
+#define SDL_NO_SANITIZE_ADDRESS
+#endif
+
+SDL_NO_SANITIZE_ADDRESS
 static LONG NTAPI EmptyVectoredExceptionHandler(EXCEPTION_POINTERS *info)
 {
     if (info != NULL && info->ExceptionRecord != NULL && info->ExceptionRecord->ExceptionCode == SDL_DEBUGGER_NAME_EXCEPTION_CODE) {
@@ -116,23 +127,29 @@ typedef HRESULT (WINAPI *pfnGetThreadDescription)(HANDLE, PWSTR *);
 
 static pfnSetThreadDescription pSetThreadDescription = NULL;
 static pfnGetThreadDescription pGetThreadDescription = NULL;
-static HMODULE kernel32 = NULL;
+static SDL_AtomicInt checked_thread_name_APIs;
 
 static void CheckThreadNameAPIs(void)
 {
-    if (!kernel32) {
-        kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
+    // Several threads may do this at the same time, so only the final results are stored, and the flag is set after that.
+    if (!SDL_GetAtomicInt(&checked_thread_name_APIs)) {
+        pfnSetThreadDescription set_description = NULL;
+        pfnGetThreadDescription get_description = NULL;
+        HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
         if (kernel32) {
-            pSetThreadDescription = (pfnSetThreadDescription)GetProcAddress(kernel32, "SetThreadDescription");
-            pGetThreadDescription = (pfnGetThreadDescription)GetProcAddress(kernel32, "GetThreadDescription");
+            set_description = (pfnSetThreadDescription)GetProcAddress(kernel32, "SetThreadDescription");
+            get_description = (pfnGetThreadDescription)GetProcAddress(kernel32, "GetThreadDescription");
         }
-        if (!kernel32 || !pSetThreadDescription) {
+        if (!set_description) {
             HMODULE kernelBase = GetModuleHandle(TEXT("KernelBase.dll"));
             if (kernelBase) {
-                pSetThreadDescription = (pfnSetThreadDescription)GetProcAddress(kernelBase, "SetThreadDescription");
-                pGetThreadDescription = (pfnGetThreadDescription)GetProcAddress(kernelBase, "GetThreadDescription");
+                set_description = (pfnSetThreadDescription)GetProcAddress(kernelBase, "SetThreadDescription");
+                get_description = (pfnGetThreadDescription)GetProcAddress(kernelBase, "GetThreadDescription");
             }
         }
+        pSetThreadDescription = set_description;
+        pGetThreadDescription = get_description;
+        SDL_SetAtomicInt(&checked_thread_name_APIs, 1);
     }
 }
 

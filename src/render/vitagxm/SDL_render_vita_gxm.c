@@ -142,6 +142,7 @@ void StartDrawing(SDL_Renderer *renderer)
     data->drawstate.fragment_program = NULL;
     data->drawstate.last_command = -1;
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true; // every target has its own stencil buffer
 
     // reset blend mode
     //    data->currentBlendMode = SDL_BLENDMODE_BLEND;
@@ -404,7 +405,7 @@ static bool VITA_GXM_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
         // skip Y plane
         Uint8 *Dpixels = (Uint8 *)gxm_texture_get_datap(vita_texture->tex) + (vita_texture->pitch * vita_texture->h);
-        UVdst = Dpixels + (UVrect.y * uv_pitch) + UVrect.x;
+        UVdst = Dpixels + (UVrect.y * uv_pitch) + UVrect.x * 2;
 
         length = UVrect.w * 2;
 
@@ -537,7 +538,7 @@ static bool VITA_GXM_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *textur
         // skip Y plane
         Uint8 *pixels = (Uint8 *)gxm_texture_get_datap(vita_texture->tex) + (vita_texture->pitch * vita_texture->h);
 
-        UVdst = pixels + (UVrect.y * uv_pitch) + UVrect.x;
+        UVdst = pixels + (UVrect.y * uv_pitch) + UVrect.x * 2;
 
         length = UVrect.w * 2;
 
@@ -602,8 +603,14 @@ static void VITA_GXM_SetBlendMode(VITA_GXM_RenderData *data, int blendMode)
         case SDL_BLENDMODE_BLEND:
             in = &data->blendFragmentPrograms.blend_mode_blend;
             break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            in = &data->blendFragmentPrograms.blend_mode_blend_premultiplied;
+            break;
         case SDL_BLENDMODE_ADD:
             in = &data->blendFragmentPrograms.blend_mode_add;
+            break;
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            in = &data->blendFragmentPrograms.blend_mode_add_premultiplied;
             break;
         case SDL_BLENDMODE_MOD:
             in = &data->blendFragmentPrograms.blend_mode_mod;
@@ -645,6 +652,10 @@ static bool VITA_GXM_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *
         data,
         count * sizeof(color_vertex));
 
+    if (!vertex) {
+        return false;
+    }
+
     cmd->data.draw.first = (size_t)vertex;
     cmd->data.draw.count = count;
 
@@ -665,6 +676,10 @@ static bool VITA_GXM_QueueDrawLines(SDL_Renderer *renderer, SDL_RenderCommand *c
     color_vertex *vertex = (color_vertex *)pool_malloc(
         data,
         (count - 1) * 2 * sizeof(color_vertex));
+
+    if (!vertex) {
+        return false;
+    }
 
     cmd->data.draw.first = (size_t)vertex;
     cmd->data.draw.count = (count - 1) * 2;
@@ -787,7 +802,14 @@ static bool VITA_GXM_RenderClear(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
     SDL_FColor color;
 
     VITA_GXM_RenderData *data = (VITA_GXM_RenderData *)renderer->internal;
+    const float half_w = data->drawstate.drawablew / 2.0f;
+    const float half_h = data->drawstate.drawableh / 2.0f;
+
     unset_clip_rectangle(data);
+
+    // all of the target is cleared, not only the viewport
+    sceGxmSetViewport(data->gxm_context, half_w, half_w, half_h, -half_h, 0.5f, 0.5f);
+    data->drawstate.viewport_dirty = true;
 
     // set clear shaders
     data->drawstate.fragment_program = data->clearFragmentProgram;
@@ -826,8 +848,6 @@ static SceGxmTextureAddrMode TranslateAddressMode(SDL_TextureAddressMode mode)
 
 static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
 {
-    int max_x_v, max_y_v, max_x_c, max_y_c;
-
     if (clip->x < 0) {
         clip->w += clip->x;
         clip->x = 0;
@@ -838,19 +858,9 @@ static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
         clip->y = 0;
     }
 
-    max_x_c = clip->x + clip->w;
-    max_y_c = clip->y + clip->h;
-
-    max_x_v = viewport->x + viewport->w;
-    max_y_v = viewport->y + viewport->h;
-
-    if (max_x_c > max_x_v) {
-        clip->w -= (max_x_v - max_x_c);
-    }
-
-    if (max_y_c > max_y_v) {
-        clip->h -= (max_y_v - max_y_c);
-    }
+    // The clip rectangle is relative to the viewport, and it can be completely outside of it
+    clip->w = SDL_max(SDL_min(clip->w, viewport->w - clip->x), 0);
+    clip->h = SDL_max(SDL_min(clip->h, viewport->h - clip->y), 0);
 }
 
 static bool SetDrawState(VITA_GXM_RenderData *data, const SDL_RenderCommand *cmd)
@@ -901,7 +911,10 @@ static bool SetDrawState(VITA_GXM_RenderData *data, const SDL_RenderCommand *cmd
         if (data->drawstate.viewport_is_set) {
             ClampCliprectToViewport(&rect, &data->drawstate.viewport);
         }
-        set_clip_rectangle(data, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+        if (!set_clip_rectangle(data, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)) {
+            data->drawstate.viewport_dirty = true; // the new matrix wasn't used
+            return false;
+        }
         data->drawstate.cliprect_dirty = false;
     }
 
@@ -955,6 +968,7 @@ static bool SetDrawState(VITA_GXM_RenderData *data, const SDL_RenderCommand *cmd
                 break;
             }
             vita_texture->scale_mode = cmd->data.draw.texture_scale_mode;
+            data->drawstate.texture = NULL; // GXM copied the old settings
         }
 
         if (cmd->data.draw.texture_address_mode_u != vita_texture->address_mode_u ||
@@ -964,6 +978,7 @@ static bool SetDrawState(VITA_GXM_RenderData *data, const SDL_RenderCommand *cmd
             gxm_texture_set_address_mode(vita_texture->tex, mode_u, mode_v);
             vita_texture->address_mode_u = cmd->data.draw.texture_address_mode_u;
             vita_texture->address_mode_v = cmd->data.draw.texture_address_mode_v;
+            data->drawstate.texture = NULL;
         }
     }
 
@@ -1020,7 +1035,8 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
         case SDL_RENDERCMD_SETVIEWPORT:
         {
             SDL_Rect *viewport = &data->drawstate.viewport;
-            if (SDL_memcmp(viewport, &cmd->data.viewport.rect, sizeof(cmd->data.viewport.rect)) != 0) {
+            // the same viewport can be all of one target, and only a part of the next one
+            if (data->drawstate.viewport_dirty || SDL_memcmp(viewport, &cmd->data.viewport.rect, sizeof(cmd->data.viewport.rect)) != 0) {
                 SDL_copyp(viewport, &cmd->data.viewport.rect);
                 data->drawstate.viewport_dirty = true;
                 data->drawstate.cliprect_dirty = true;
@@ -1045,6 +1061,7 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
             if (data->drawstate.cliprect_enabled != cmd->data.cliprect.enabled) {
                 data->drawstate.cliprect_enabled = cmd->data.cliprect.enabled;
                 data->drawstate.cliprect_enabled_dirty = true;
+                data->drawstate.cliprect_dirty = true;
                 if (!data->drawstate.cliprect_enabled && data->drawstate.viewport_is_set) {
                     SDL_copyp(&data->drawstate.cliprect, viewport);
                     data->drawstate.cliprect.x = 0;
@@ -1085,6 +1102,9 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
         {
             SDL_Texture *thistexture = cmd->data.draw.texture;
             SDL_BlendMode thisblend = cmd->data.draw.blend;
+            SDL_ScaleMode thisscalemode = cmd->data.draw.texture_scale_mode;
+            SDL_TextureAddressMode thisaddressmode_u = cmd->data.draw.texture_address_mode_u;
+            SDL_TextureAddressMode thisaddressmode_v = cmd->data.draw.texture_address_mode_v;
             const SDL_RenderCommandType thiscmdtype = cmd->command;
             SDL_RenderCommand *finalcmd = cmd;
             SDL_RenderCommand *nextcmd = cmd->next;
@@ -1094,7 +1114,11 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
                 const SDL_RenderCommandType nextcmdtype = nextcmd->command;
                 if (nextcmdtype != thiscmdtype) {
                     break; // can't go any further on this draw call, different render command up next.
-                } else if (nextcmd->data.draw.texture != thistexture || nextcmd->data.draw.blend != thisblend) {
+                } else if (nextcmd->data.draw.texture != thistexture ||
+                           nextcmd->data.draw.texture_scale_mode != thisscalemode ||
+                           nextcmd->data.draw.texture_address_mode_u != thisaddressmode_u ||
+                           nextcmd->data.draw.texture_address_mode_v != thisaddressmode_v ||
+                           nextcmd->data.draw.blend != thisblend) {
                     break; // can't go any further on this draw call, different texture/blendmode copy up next.
                 } else {
                     finalcmd = nextcmd; // we can combine copy operations here. Mark this one as the furthest okay command.
@@ -1106,6 +1130,8 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
             ret = SetDrawState(data, cmd);
 
             if (ret) {
+                const size_t stride = thistexture ? sizeof(texture_vertex) : sizeof(color_vertex);
+                const Uint8 *stream = (const Uint8 *)cmd->data.draw.first;
                 int op = SCE_GXM_PRIMITIVE_TRIANGLES;
 
                 if (thiscmdtype == SDL_RENDERCMD_DRAW_POINTS) {
@@ -1116,6 +1142,12 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
                     op = SCE_GXM_PRIMITIVE_LINES;
                 }
 
+                while (count > VITA_GXM_MAX_DRAW_COUNT) {
+                    sceGxmDraw(data->gxm_context, op, SCE_GXM_INDEX_FORMAT_U16, data->linearIndices, VITA_GXM_MAX_DRAW_COUNT);
+                    count -= VITA_GXM_MAX_DRAW_COUNT;
+                    stream += VITA_GXM_MAX_DRAW_COUNT * stride;
+                    sceGxmSetVertexStream(data->gxm_context, 0, stream);
+                }
                 sceGxmDraw(data->gxm_context, op, SCE_GXM_INDEX_FORMAT_U16, data->linearIndices, count);
 
                 if (thiscmdtype == SDL_RENDERCMD_DRAW_POINTS || thiscmdtype == SDL_RENDERCMD_DRAW_LINES) {
@@ -1140,32 +1172,31 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
     return true;
 }
 
-void read_pixels(int x, int y, size_t width, size_t height, void *data)
+void read_pixels(VITA_GXM_RenderData *data, int x, int y, size_t width, size_t height, void *pixels)
 {
-    SceDisplayFrameBuf pParam;
     int i, j;
     Uint32 *out32;
     Uint32 *in32;
 
-    pParam.size = sizeof(SceDisplayFrameBuf);
+    // make sure that rendering is finished
+    sceGxmFinish(data->gxm_context);
 
-    sceDisplayGetFrameBuf(&pParam, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    out32 = (Uint32 *)pixels;
+    in32 = (Uint32 *)data->displayBufferData[data->backBufferIndex];
 
-    out32 = (Uint32 *)data;
-    in32 = (Uint32 *)pParam.base;
-
-    in32 += (x + y * pParam.pitch);
+    in32 += (x + y * VITA_GXM_SCREEN_STRIDE);
 
     for (i = 0; i < height; i++) {
         for (j = 0; j < width; j++) {
-            out32[(height - (i + 1)) * width + j] = in32[j];
+            out32[i * width + j] = in32[j];
         }
-        in32 += pParam.pitch;
+        in32 += VITA_GXM_SCREEN_STRIDE;
     }
 }
 
 static SDL_Surface *VITA_GXM_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
+    VITA_GXM_RenderData *data = (VITA_GXM_RenderData *)renderer->internal;
     Uint32 format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_ABGR8888;
     SDL_Surface *surface;
 
@@ -1180,19 +1211,7 @@ static SDL_Surface *VITA_GXM_RenderReadPixels(SDL_Renderer *renderer, const SDL_
         return NULL;
     }
 
-    int y = rect->y;
-    if (!renderer->target) {
-        int w, h;
-        SDL_GetRenderOutputSize(renderer, &w, &h);
-        y = (h - y) - rect->h;
-    }
-
-    read_pixels(rect->x, y, rect->w, rect->h, surface->pixels);
-
-    // Flip the rows to be top-down if necessary
-    if (!renderer->target) {
-        SDL_FlipSurface(surface, SDL_FLIP_VERTICAL);
-    }
+    read_pixels(data, rect->x, rect->y, rect->w, rect->h, surface->pixels);
     return surface;
 }
 

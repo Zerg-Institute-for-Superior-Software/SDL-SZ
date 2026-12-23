@@ -22,10 +22,9 @@
 
 #ifdef SDL_VIDEO_RENDER_SW
 
-#include <limits.h>
-
 #include "SDL_triangle.h"
 
+#include "../../video/SDL_pixels_c.h"
 #include "../../video/SDL_surface_c.h"
 
 /* fixed points bits precision
@@ -36,12 +35,17 @@
  */
 #define FP_BITS 1
 
+/* Positions are limited to this number of pixels, so that the differences of two fixed point positions fit into 32 bits,
+ * and the products of two differences fit into 64 bits.
+ */
+#define MAX_POSITION ((1 << (30 - FP_BITS)) - 32)
+
 #define COLOR_EQ(c1, c2) ((c1).r == (c2).r && (c1).g == (c2).g && (c1).b == (c2).b && (c1).a == (c2).a)
 
 static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
-                                  SDL_Point s2_x_area, SDL_Rect dstrect, int area, int bias_w0, int bias_w1, int bias_w2,
-                                  int d2d1_y, int d1d2_x, int d0d2_y, int d2d0_x, int d1d0_y, int d0d1_x,
-                                  int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, int w0_row, int w1_row, int w2_row,
+                                  Sint64 s2_x_area, Sint64 s2_y_area, SDL_Rect dstrect, Sint64 area, int weight_shift, int bias_w0, int bias_w1, int bias_w2,
+                                  Sint64 d2d1_y, Sint64 d1d2_x, Sint64 d0d2_y, Sint64 d2d0_x, Sint64 d1d0_y, Sint64 d0d1_x,
+                                  int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, Sint64 w0_row, Sint64 w1_row, Sint64 w2_row,
                                   SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
                                   SDL_TextureAddressMode texture_address_mode_u,
                                   SDL_TextureAddressMode texture_address_mode_v);
@@ -69,7 +73,7 @@ bool SDL_BlitTriangle(SDL_Surface *src, const SDL_Point srcpoints[3], SDL_Surfac
     points[4] = srcpoints[2];
     points[5] = dstpoints[2];
     for (i = 0; i < 3; i++) {
-        trianglepoint_2_fixedpoint(&points[2 * i + 1]);
+        trianglepoint_2_fixedpoint(&points[2 * i + 1], 0, 0);
     }
     return SDL_SW_BlitTriangle(src, dst, points);
 }
@@ -83,7 +87,7 @@ bool SDL_FillTriangle(SDL_Surface *dst, const SDL_Point points[3], Uint32 color)
     }
     for (i = 0; i < 3; i++) {
         points_tmp[i] = points[i];
-        trianglepoint_2_fixedpoint(&points_tmp[i]);
+        trianglepoint_2_fixedpoint(&points_tmp[i], 0, 0);
     }
     return SDL_SW_FillTriangle(dst, points_tmp, SDL_BLENDMODE_NONE, color);
 }
@@ -128,25 +132,60 @@ static bool is_top_left(const SDL_Point *a, const SDL_Point *b, int is_clockwise
             x *= -1;                \
         }
 
-void trianglepoint_2_fixedpoint(SDL_Point *a)
+static int position_2_fixedpoint(int pos, int offset)
 {
-    int val;
-    PRECOMP(a->x, a->x);
-    PRECOMP(a->y, a->y);
+    int val = (int)SDL_clamp((Sint64)pos + offset, -MAX_POSITION, MAX_POSITION);
+    int result;
+    PRECOMP(result, val);
+    return result;
 }
 
-// bounding rect of three points (in fixed point)
-static void bounding_rect_fixedpoint(const SDL_Point *a, const SDL_Point *b, const SDL_Point *c, SDL_Rect *r)
+void trianglepoint_2_fixedpoint(SDL_Point *a, int offset_x, int offset_y)
 {
-    int min_x = SDL_min(a->x, SDL_min(b->x, c->x));
-    int max_x = SDL_max(a->x, SDL_max(b->x, c->x));
-    int min_y = SDL_min(a->y, SDL_min(b->y, c->y));
-    int max_y = SDL_max(a->y, SDL_max(b->y, c->y));
+    a->x = position_2_fixedpoint(a->x, offset_x);
+    a->y = position_2_fixedpoint(a->y, offset_y);
+}
+
+// bounding rect of three points (in fixed point) inside of a clip rect, returns false if it's empty
+static bool bounding_rect_fixedpoint(const SDL_Point *a, const SDL_Point *b, const SDL_Point *c, const SDL_Rect *clip, SDL_Rect *r)
+{
     // points are in fixed point, shift back
-    r->x = min_x >> FP_BITS;
-    r->y = min_y >> FP_BITS;
-    r->w = (max_x - min_x) >> FP_BITS;
-    r->h = (max_y - min_y) >> FP_BITS;
+    int min_x = SDL_min(a->x, SDL_min(b->x, c->x)) >> FP_BITS;
+    int max_x = SDL_max(a->x, SDL_max(b->x, c->x)) >> FP_BITS;
+    int min_y = SDL_min(a->y, SDL_min(b->y, c->y)) >> FP_BITS;
+    int max_y = SDL_max(a->y, SDL_max(b->y, c->y)) >> FP_BITS;
+
+    min_x = SDL_max(min_x, clip->x);
+    max_x = SDL_min(max_x, clip->x + clip->w);
+    min_y = SDL_max(min_y, clip->y);
+    max_y = SDL_min(max_y, clip->y + clip->h);
+    if (min_x >= max_x || min_y >= max_y) {
+        return false;
+    }
+
+    r->x = min_x;
+    r->y = min_y;
+    r->w = max_x - min_x;
+    r->h = max_y - min_y;
+    return true;
+}
+
+/* The weights are multiplied by values of up to 'range', and the sum of these products has to fit into 64 bits.
+ * Returns how many bits of the weights have to be dropped for that, which is 0 unless the triangle is huge.
+ */
+static int get_weight_shift(Sint64 area, Sint64 range)
+{
+    int shift = 0;
+    while ((area >> shift) > SDL_MAX_SINT64 / 2 / range) {
+        ++shift;
+    }
+    return shift;
+}
+
+// The texel at a position that is multiplied with the area, positions can be negative
+static SDL_INLINE int get_texel(Sint64 pos, Sint64 area)
+{
+    return (int)((pos >= 0) ? (pos / area) : -((area - 1 - pos) / area));
 }
 
 /* Triangle rendering, using Barycentric coordinates (w0, w1, w2)
@@ -170,46 +209,46 @@ static void bounding_rect_fixedpoint(const SDL_Point *a, const SDL_Point *b, con
                     Uint8 *dptr = (Uint8 *)dst_ptr + x * dstbpp;
 
 // Use 64 bits precision to prevent overflow when interpolating color / texture with wide triangles
-#define TRIANGLE_GET_TEXTCOORD                                                          \
-    int srcx = (int)(((Sint64)w0 * s2s0_x + (Sint64)w1 * s2s1_x + s2_x_area.x) / area); \
-    int srcy = (int)(((Sint64)w0 * s2s0_y + (Sint64)w1 * s2s1_y + s2_x_area.y) / area); \
-    if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_CLAMP) {                          \
-        if (srcx < 0) {                                                                 \
-            srcx = 0;                                                                   \
-        } else if (srcx >= src_surface->w) {                                            \
-            srcx = src_surface->w - 1;                                                  \
-        }                                                                               \
-    } else if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_WRAP) {                    \
-        srcx %= src_surface->w;                                                         \
-        if (srcx < 0) {                                                                 \
-            srcx += (src_surface->w - 1);                                               \
-        }                                                                               \
-    }                                                                                   \
-    if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_CLAMP) {                          \
-        if (srcy < 0) {                                                                 \
-            srcy = 0;                                                                   \
-        } else if (srcy >= src_surface->h) {                                            \
-            srcy = src_surface->h - 1;                                                  \
-        }                                                                               \
-    } else if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_WRAP) {                    \
-        srcy %= src_surface->h;                                                         \
-        if (srcy < 0) {                                                                 \
-            srcy += (src_surface->h - 1);                                               \
-        }                                                                               \
+#define TRIANGLE_GET_TEXTCOORD                                                                             \
+    int srcx = get_texel((w0 >> weight_shift) * s2s0_x + (w1 >> weight_shift) * s2s1_x + s2_x_area, area); \
+    int srcy = get_texel((w0 >> weight_shift) * s2s0_y + (w1 >> weight_shift) * s2s1_y + s2_y_area, area); \
+    if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_CLAMP) {                                             \
+        if (srcx < 0) {                                                                                    \
+            srcx = 0;                                                                                      \
+        } else if (srcx >= src_surface->w) {                                                               \
+            srcx = src_surface->w - 1;                                                                     \
+        }                                                                                                  \
+    } else if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_WRAP) {                                       \
+        srcx %= src_surface->w;                                                                            \
+        if (srcx < 0) {                                                                                    \
+            srcx += src_surface->w;                                                                        \
+        }                                                                                                  \
+    }                                                                                                      \
+    if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_CLAMP) {                                             \
+        if (srcy < 0) {                                                                                    \
+            srcy = 0;                                                                                      \
+        } else if (srcy >= src_surface->h) {                                                               \
+            srcy = src_surface->h - 1;                                                                     \
+        }                                                                                                  \
+    } else if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_WRAP) {                                       \
+        srcy %= src_surface->h;                                                                            \
+        if (srcy < 0) {                                                                                    \
+            srcy += src_surface->h;                                                                        \
+        }                                                                                                  \
     }
 
-#define TRIANGLE_GET_MAPPED_COLOR                                                      \
-    Uint8 r = (Uint8)(((Sint64)w0 * c0.r + (Sint64)w1 * c1.r + (Sint64)w2 * c2.r) / area); \
-    Uint8 g = (Uint8)(((Sint64)w0 * c0.g + (Sint64)w1 * c1.g + (Sint64)w2 * c2.g) / area); \
-    Uint8 b = (Uint8)(((Sint64)w0 * c0.b + (Sint64)w1 * c1.b + (Sint64)w2 * c2.b) / area); \
-    Uint8 a = (Uint8)(((Sint64)w0 * c0.a + (Sint64)w1 * c1.a + (Sint64)w2 * c2.a) / area); \
+#define TRIANGLE_GET_MAPPED_COLOR                                                                                        \
+    Uint8 r = (Uint8)(((w0 >> weight_shift) * c0.r + (w1 >> weight_shift) * c1.r + (w2 >> weight_shift) * c2.r) / area); \
+    Uint8 g = (Uint8)(((w0 >> weight_shift) * c0.g + (w1 >> weight_shift) * c1.g + (w2 >> weight_shift) * c2.g) / area); \
+    Uint8 b = (Uint8)(((w0 >> weight_shift) * c0.b + (w1 >> weight_shift) * c1.b + (w2 >> weight_shift) * c2.b) / area); \
+    Uint8 a = (Uint8)(((w0 >> weight_shift) * c0.a + (w1 >> weight_shift) * c1.a + (w2 >> weight_shift) * c2.a) / area); \
     Uint32 color = SDL_MapRGBA(format, palette, r, g, b, a);
 
-#define TRIANGLE_GET_COLOR                                                             \
-    int r = (int)(((Sint64)w0 * c0.r + (Sint64)w1 * c1.r + (Sint64)w2 * c2.r) / area); \
-    int g = (int)(((Sint64)w0 * c0.g + (Sint64)w1 * c1.g + (Sint64)w2 * c2.g) / area); \
-    int b = (int)(((Sint64)w0 * c0.b + (Sint64)w1 * c1.b + (Sint64)w2 * c2.b) / area); \
-    int a = (int)(((Sint64)w0 * c0.a + (Sint64)w1 * c1.a + (Sint64)w2 * c2.a) / area);
+#define TRIANGLE_GET_COLOR                                                                                           \
+    int r = (int)(((w0 >> weight_shift) * c0.r + (w1 >> weight_shift) * c1.r + (w2 >> weight_shift) * c2.r) / area); \
+    int g = (int)(((w0 >> weight_shift) * c0.g + (w1 >> weight_shift) * c1.g + (w2 >> weight_shift) * c2.g) / area); \
+    int b = (int)(((w0 >> weight_shift) * c0.b + (w1 >> weight_shift) * c1.b + (w2 >> weight_shift) * c2.b) / area); \
+    int a = (int)(((w0 >> weight_shift) * c0.a + (w1 >> weight_shift) * c1.a + (w2 >> weight_shift) * c2.a) / area);
 
 #define TRIANGLE_END_LOOP \
     }                     \
@@ -231,7 +270,7 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
     bool result = true;
     int dst_locked = 0;
 
-    SDL_Rect dstrect;
+    SDL_Rect clip_rect, dstrect;
 
     int dstbpp;
     Uint8 *dst_ptr;
@@ -239,8 +278,9 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
 
     Sint64 area;
     int is_clockwise;
+    int weight_shift;
 
-    int d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x;
+    Sint64 d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x;
     Sint64 w0_row, w1_row, w2_row;
     int bias_w0, bias_w1, bias_w2;
 
@@ -271,30 +311,17 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
         }
     }
 
-    bounding_rect_fixedpoint(d0, d1, d2, &dstrect);
-
-    {
-        // Clip triangle rect with surface rect
-        SDL_Rect rect;
-        rect.x = 0;
-        rect.y = 0;
-        rect.w = dst->w;
-        rect.h = dst->h;
-        SDL_GetRectIntersection(&dstrect, &rect, &dstrect);
-    }
-
-    {
-        // Clip triangle with surface clip rect
-        SDL_Rect rect;
-        SDL_GetSurfaceClipRect(dst, &rect);
-        SDL_GetRectIntersection(&dstrect, &rect, &dstrect);
+    // The clip rect is always inside of the surface
+    SDL_GetSurfaceClipRect(dst, &clip_rect);
+    if (!bounding_rect_fixedpoint(d0, d1, d2, &clip_rect, &dstrect)) {
+        goto end;
     }
 
     if (blend != SDL_BLENDMODE_NONE) {
         SDL_PixelFormat format = dst->format;
 
-        // need an alpha format
-        if (!SDL_ISPIXELFORMAT_ALPHA(format)) {
+        // need a format that can store the alpha of the colors
+        if (dst->fmt->Abits < 8) {
             format = SDL_PIXELFORMAT_ARGB8888;
         }
 
@@ -304,6 +331,9 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
             result = false;
             goto end;
         }
+
+        // The colors are already in the colorspace of the destination
+        SDL_SetSurfaceColorspace(tmp, SDL_GetSurfaceColorspace(dst));
 
         if (blend == SDL_BLENDMODE_MOD) {
             Uint32 c = SDL_MapSurfaceRGBA(tmp, 255, 255, 255, 255);
@@ -329,7 +359,7 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
     }
 
     {
-        int val;
+        Sint64 val;
         PRECOMP(d2d1_y, d1->y - d2->y);
         PRECOMP(d0d2_y, d2->y - d0->y);
         PRECOMP(d1d0_y, d0->y - d1->y);
@@ -343,7 +373,7 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
         SDL_Point p;
         p.x = dstrect.x;
         p.y = dstrect.y;
-        trianglepoint_2_fixedpoint(&p);
+        trianglepoint_2_fixedpoint(&p, 0, 0);
         p.x += (1 << FP_BITS) / 2;
         p.y += (1 << FP_BITS) / 2;
         w0_row = cross_product(d1, d2, p.x, p.y);
@@ -408,6 +438,10 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
     } else {
         const SDL_PixelFormatDetails *format;
         SDL_Palette *palette;
+
+        weight_shift = get_weight_shift(area, 255);
+        area >>= weight_shift;
+
         if (tmp) {
             format = tmp->fmt;
             palette = tmp->palette;
@@ -478,9 +512,9 @@ bool SDL_SW_BlitTriangle(
 
     SDL_BlendMode blend;
 
-    SDL_Rect dstrect;
+    SDL_Rect clip_rect, dstrect;
 
-    SDL_Point s2_x_area;
+    Sint64 s2_x_area, s2_y_area;
 
     int dstbpp;
     Uint8 *dst_ptr;
@@ -489,10 +523,11 @@ bool SDL_SW_BlitTriangle(
     const int *src_ptr;
     int src_pitch;
 
-    Sint64 area, tmp64;
+    Sint64 area;
     int is_clockwise;
+    int min_s, max_s, weight_shift;
 
-    int d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x;
+    Sint64 d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x;
     int s2s0_x, s2s1_x, s2s0_y, s2s1_y;
 
     Sint64 w0_row, w1_row, w2_row;
@@ -538,7 +573,11 @@ bool SDL_SW_BlitTriangle(
 
     is_uniform = COLOR_EQ(c0, c1) && COLOR_EQ(c1, c2);
 
-    bounding_rect_fixedpoint(d0, d1, d2, &dstrect);
+    // The clip rect is always inside of the surface
+    SDL_GetSurfaceClipRect(dst, &clip_rect);
+    if (!bounding_rect_fixedpoint(d0, d1, d2, &clip_rect, &dstrect)) {
+        goto end;
+    }
 
     SDL_GetSurfaceBlendMode(src, &blend);
 
@@ -547,13 +586,6 @@ bool SDL_SW_BlitTriangle(
         has_modulation = c0.r != 255 || c0.g != 255 || c0.b != 255 || c0.a != 255;
     } else {
         has_modulation = true;
-    }
-
-    {
-        // Clip triangle with surface clip rect
-        SDL_Rect rect;
-        SDL_GetSurfaceClipRect(dst, &rect);
-        SDL_GetRectIntersection(&dstrect, &rect, &dstrect);
     }
 
     // Set destination pointer
@@ -571,7 +603,7 @@ bool SDL_SW_BlitTriangle(
     }
 
     {
-        int val;
+        Sint64 val;
         PRECOMP(d2d1_y, d1->y - d2->y);
         PRECOMP(d0d2_y, d2->y - d0->y);
         PRECOMP(d1d0_y, d0->y - d1->y);
@@ -590,7 +622,7 @@ bool SDL_SW_BlitTriangle(
         SDL_Point p;
         p.x = dstrect.x;
         p.y = dstrect.y;
-        trianglepoint_2_fixedpoint(&p);
+        trianglepoint_2_fixedpoint(&p, 0, 0);
         p.x += (1 << FP_BITS) / 2;
         p.y += (1 << FP_BITS) / 2;
         w0_row = cross_product(d1, d2, p.x, p.y);
@@ -616,23 +648,18 @@ bool SDL_SW_BlitTriangle(
     bias_w1 = (is_top_left(d2, d0, is_clockwise) ? 0 : -1);
     bias_w2 = (is_top_left(d0, d1, is_clockwise) ? 0 : -1);
 
-    /* precompute constant 's2->x * area' used in TRIANGLE_GET_TEXTCOORD */
-    tmp64 = s2->x * area;
-    if (tmp64 >= INT_MIN && tmp64 <= INT_MAX) {
-        s2_x_area.x = (int)tmp64;
-    } else {
-        result = SDL_SetError("triangle area overflow");
-        goto end;
-    }
-    tmp64 = s2->y * area;
-    if (tmp64 >= INT_MIN && tmp64 <= INT_MAX) {
-        s2_x_area.y = (int)tmp64;
-    } else {
-        result = SDL_SetError("triangle area overflow");
-        goto end;
-    }
+    // Range of the texture coordinates and colors, and of the differences between them
+    min_s = SDL_min(SDL_min(s0->x, s0->y), SDL_min(SDL_min(s1->x, s1->y), SDL_min(s2->x, s2->y)));
+    max_s = SDL_max(SDL_max(s0->x, s0->y), SDL_max(SDL_max(s1->x, s1->y), SDL_max(s2->x, s2->y)));
+    weight_shift = get_weight_shift(area, (Sint64)SDL_max(max_s, 255) - SDL_min(min_s, 0));
+    area >>= weight_shift;
 
-    if (blend != SDL_BLENDMODE_NONE || src->format != dst->format || has_modulation || !is_uniform) {
+    /* precompute constant 's2->x * area' used in TRIANGLE_GET_TEXTCOORD */
+    s2_x_area = s2->x * area;
+    s2_y_area = s2->y * area;
+
+    if (blend != SDL_BLENDMODE_NONE || src->format != dst->format || has_modulation || !is_uniform ||
+        (src->palette && dst->palette && !SDL_IsSamePalette(src->palette, dst->palette))) {
         // Use SDL_BlitTriangle_Slow
 
         SDL_BlitInfo *info = &src->map.info;
@@ -676,21 +703,17 @@ bool SDL_SW_BlitTriangle(
         // dst
         tmp_info.dst = dst_ptr;
         tmp_info.dst_pitch = dst_pitch;
+        tmp_info.dst_pal = dst->palette;
+        if (SDL_ISPIXELFORMAT_INDEXED(dst->format)) {
+            tmp_info.palette_map = SDL_CreateHashTable(0, false, SDL_HashID, SDL_KeyMatchID, NULL, NULL);
+        }
 
-#define CHECK_INT_RANGE(X) \
-    if ((X) < INT_MIN || (X) > INT_MAX) { \
-        result = SDL_SetError("integer overflow (%s = %" SDL_PRIs64 ")", #X, X); \
-        goto end; \
-    }
-        CHECK_INT_RANGE(area);
-        CHECK_INT_RANGE(w0_row);
-        CHECK_INT_RANGE(w1_row);
-        CHECK_INT_RANGE(w2_row);
-        SDL_BlitTriangle_Slow(&tmp_info, s2_x_area, dstrect, (int)area, bias_w0, bias_w1, bias_w2,
+        SDL_BlitTriangle_Slow(&tmp_info, s2_x_area, s2_y_area, dstrect, area, weight_shift, bias_w0, bias_w1, bias_w2,
                               d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x,
-                              s2s0_x, s2s1_x, s2s0_y, s2s1_y, (int)w0_row, (int)w1_row, (int)w2_row,
+                              s2s0_x, s2s1_x, s2s0_y, s2s1_y, w0_row, w1_row, w2_row,
                               c0, c1, c2, is_uniform, texture_address_mode_u, texture_address_mode_v);
 
+        SDL_DestroyHashTable(tmp_info.palette_map);
         goto end;
     }
 
@@ -744,7 +767,8 @@ end:
 #define FORMAT_ALPHA                0
 #define FORMAT_NO_ALPHA             -1
 #define FORMAT_INDEX8               -2
-#define FORMAT_2101010              1
+#define FORMAT_ARGB2101010          1
+#define FORMAT_ABGR2101010          2
 #define FORMAT_INDEXED(format)      format == FORMAT_INDEX8
 #define FORMAT_HAS_ALPHA(format)    format == 0
 #define FORMAT_HAS_NO_ALPHA(format) format < 0
@@ -752,8 +776,10 @@ static int detect_format(const SDL_PixelFormatDetails *pf)
 {
     if (SDL_ISPIXELFORMAT_INDEXED(pf->format)) {
         return FORMAT_INDEX8;
-    } if (pf->format == SDL_PIXELFORMAT_ARGB2101010) {
-        return FORMAT_2101010;
+    } else if (pf->format == SDL_PIXELFORMAT_XRGB2101010 || pf->format == SDL_PIXELFORMAT_ARGB2101010) {
+        return FORMAT_ARGB2101010;
+    } else if (pf->format == SDL_PIXELFORMAT_XBGR2101010 || pf->format == SDL_PIXELFORMAT_ABGR2101010) {
+        return FORMAT_ABGR2101010;
     } else if (pf->Amask) {
         return FORMAT_ALPHA;
     } else {
@@ -761,16 +787,17 @@ static int detect_format(const SDL_PixelFormatDetails *pf)
     }
 }
 
-static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
-                                  SDL_Point s2_x_area, SDL_Rect dstrect, int area, int bias_w0, int bias_w1, int bias_w2,
-                                  int d2d1_y, int d1d2_x, int d0d2_y, int d2d0_x, int d1d0_y, int d0d1_x,
-                                  int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, int w0_row, int w1_row, int w2_row,
-                                  SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
-                                  SDL_TextureAddressMode texture_address_mode_u,
-                                  SDL_TextureAddressMode texture_address_mode_v)
+SDL_FORCE_INLINE void SDL_BlitTriangle_Body(SDL_BlitInfo *info, const bool dst_indexed,
+                                            Sint64 s2_x_area, Sint64 s2_y_area, SDL_Rect dstrect, Sint64 area, int weight_shift, int bias_w0, int bias_w1, int bias_w2,
+                                            Sint64 d2d1_y, Sint64 d1d2_x, Sint64 d0d2_y, Sint64 d2d0_x, Sint64 d1d0_y, Sint64 d0d1_x,
+                                            int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, Sint64 w0_row, Sint64 w1_row, Sint64 w2_row,
+                                            SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
+                                            SDL_TextureAddressMode texture_address_mode_u,
+                                            SDL_TextureAddressMode texture_address_mode_v)
 {
     SDL_Surface *src_surface = info->src_surface;
     SDL_Palette *palette = src_surface->palette;
+    const SDL_Palette *dst_palette = info->dst_pal;
     const int flags = info->flags;
     Uint32 modulateR = info->r;
     Uint32 modulateG = info->g;
@@ -786,6 +813,8 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
     int dstbpp = dst_fmt->bytes_per_pixel;
     int srcfmt_val;
     int dstfmt_val;
+    Uint32 last_pixel = 0;
+    Uint8 last_index = 0;
     Uint32 rgbmask = ~src_fmt->Amask;
     Uint32 ckey = info->colorkey & rgbmask;
 
@@ -794,6 +823,9 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
 
     srcfmt_val = detect_format(src_fmt);
     dstfmt_val = detect_format(dst_fmt);
+    if (dst_indexed) {
+        last_index = SDL_LookupRGBAColor(info->palette_map, last_pixel, dst_palette);
+    }
 
     TRIANGLE_BEGIN_LOOP
     {
@@ -814,9 +846,16 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
             DISEMBLE_RGB(src, srcbpp, src_fmt, srcpixel, srcR, srcG, srcB);
             srcA = 0xFF;
         } else {
-            // SDL_PIXELFORMAT_ARGB2101010
+            // 10 bits per channel
             srcpixel = *((Uint32 *)(src));
-            RGBA_FROM_ARGB2101010(srcpixel, srcR, srcG, srcB, srcA);
+            if (srcfmt_val == FORMAT_ARGB2101010) {
+                RGBA_FROM_ARGB2101010(srcpixel, srcR, srcG, srcB, srcA);
+            } else {
+                RGBA_FROM_ABGR2101010(srcpixel, srcR, srcG, srcB, srcA);
+            }
+            if (!src_fmt->Amask) {
+                srcA = 0xFF;
+            }
         }
         if (flags & SDL_COPY_COLORKEY) {
             // srcpixel isn't set for 24 bpp
@@ -829,15 +868,33 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
             }
         }
         if (flags & SDL_COPY_BLEND_MASK) {
-            if (FORMAT_HAS_ALPHA(dstfmt_val)) {
+            if (dst_indexed) {
+                dstpixel = *dst;
+                if (dst_palette && dstpixel < (Uint32)dst_palette->ncolors) {
+                    const SDL_Color *color = &dst_palette->colors[dstpixel];
+                    dstR = color->r;
+                    dstG = color->g;
+                    dstB = color->b;
+                    dstA = color->a;
+                } else {
+                    dstR = dstG = dstB = dstA = 0;
+                }
+            } else if (FORMAT_HAS_ALPHA(dstfmt_val)) {
                 DISEMBLE_RGBA(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB, dstA);
             } else if (FORMAT_HAS_NO_ALPHA(dstfmt_val)) {
                 DISEMBLE_RGB(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB);
                 dstA = 0xFF;
             } else {
-                // SDL_PIXELFORMAT_ARGB2101010
+                // 10 bits per channel
                 dstpixel = *((Uint32 *) (dst));
-                RGBA_FROM_ARGB2101010(dstpixel, dstR, dstG, dstB, dstA);
+                if (dstfmt_val == FORMAT_ARGB2101010) {
+                    RGBA_FROM_ARGB2101010(dstpixel, dstR, dstG, dstB, dstA);
+                } else {
+                    RGBA_FROM_ABGR2101010(dstpixel, dstR, dstG, dstB, dstA);
+                }
+                if (!dst_fmt->Amask) {
+                    dstA = 0xFF;
+                }
             }
         } else {
             // don't care
@@ -934,18 +991,53 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
             }
             break;
         }
-        if (FORMAT_HAS_ALPHA(dstfmt_val)) {
+        if (dst_indexed) {
+            dstpixel = ((dstR << 24) | (dstG << 16) | (dstB << 8) | dstA);
+            if (dstpixel != last_pixel) {
+                last_pixel = dstpixel;
+                last_index = SDL_LookupRGBAColor(info->palette_map, dstpixel, dst_palette);
+            }
+            *dst = last_index;
+        } else if (FORMAT_HAS_ALPHA(dstfmt_val)) {
             ASSEMBLE_RGBA(dst, dstbpp, dst_fmt, dstR, dstG, dstB, dstA);
         } else if (FORMAT_HAS_NO_ALPHA(dstfmt_val)) {
             ASSEMBLE_RGB(dst, dstbpp, dst_fmt, dstR, dstG, dstB);
         } else {
-            // SDL_PIXELFORMAT_ARGB2101010
+            // 10 bits per channel
             Uint32 pixelvalue;
-            ARGB2101010_FROM_RGBA(pixelvalue, dstR, dstG, dstB, dstA);
+            if (dstfmt_val == FORMAT_ARGB2101010) {
+                ARGB2101010_FROM_RGBA(pixelvalue, dstR, dstG, dstB, dstA);
+            } else {
+                ABGR2101010_FROM_RGBA(pixelvalue, dstR, dstG, dstB, dstA);
+            }
             *(Uint32 *)dst = pixelvalue;
         }
     }
     TRIANGLE_END_LOOP
+}
+
+static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
+                                  Sint64 s2_x_area, Sint64 s2_y_area, SDL_Rect dstrect, Sint64 area, int weight_shift, int bias_w0, int bias_w1, int bias_w2,
+                                  Sint64 d2d1_y, Sint64 d1d2_x, Sint64 d0d2_y, Sint64 d2d0_x, Sint64 d1d0_y, Sint64 d0d1_x,
+                                  int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, Sint64 w0_row, Sint64 w1_row, Sint64 w2_row,
+                                  SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
+                                  SDL_TextureAddressMode texture_address_mode_u,
+                                  SDL_TextureAddressMode texture_address_mode_v)
+{
+    // Finding colors in the palette of the destination would slow down the loop for the other formats
+    if (SDL_ISPIXELFORMAT_INDEXED(info->dst_fmt->format)) {
+        SDL_BlitTriangle_Body(info, true,
+                              s2_x_area, s2_y_area, dstrect, area, weight_shift, bias_w0, bias_w1, bias_w2,
+                              d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x,
+                              s2s0_x, s2s1_x, s2s0_y, s2s1_y, w0_row, w1_row, w2_row,
+                              c0, c1, c2, is_uniform, texture_address_mode_u, texture_address_mode_v);
+    } else {
+        SDL_BlitTriangle_Body(info, false,
+                              s2_x_area, s2_y_area, dstrect, area, weight_shift, bias_w0, bias_w1, bias_w2,
+                              d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x,
+                              s2s0_x, s2s1_x, s2s0_y, s2s1_y, w0_row, w1_row, w2_row,
+                              c0, c1, c2, is_uniform, texture_address_mode_u, texture_address_mode_v);
+    }
 }
 
 #endif // SDL_VIDEO_RENDER_SW

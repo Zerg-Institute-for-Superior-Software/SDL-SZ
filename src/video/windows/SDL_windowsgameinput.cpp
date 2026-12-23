@@ -227,6 +227,7 @@ static void CALLBACK GAMEINPUT_InternalDeviceCallback(
     {
         GAMEINPUT_InternalAddOrFind(data, pDevice);
     } else {
+        SDL_LockMutex(data->lock);
         for (idx = 0; idx < data->num_devices; ++idx) {
             device = data->devices[idx];
             if (device && device->pDevice == pDevice) {
@@ -235,6 +236,7 @@ static void CALLBACK GAMEINPUT_InternalDeviceCallback(
                 break;
             }
         }
+        SDL_UnlockMutex(data->lock);
     }
 }
 
@@ -358,6 +360,16 @@ static SDL_Scancode GetScancodeFromKeyState(const GameInputKeyState *state)
     return windows_scancode_table[index];
 }
 
+static int GetRawScancode(SDL_Scancode scancode)
+{
+    for (int i = 0; i < (int)SDL_arraysize(windows_scancode_table); ++i) {
+        if (windows_scancode_table[i] == scancode) {
+            return (i & 0x80) ? (0xE000 | (i & 0x7F)) : i;
+        }
+    }
+    return 0;
+}
+
 static bool KeysHaveScancode(const GameInputKeyState *keys, uint32_t count, SDL_Scancode scancode)
 {
     for (uint32_t i = 0; i < count; ++i) {
@@ -397,7 +409,7 @@ static void GAMEINPUT_InitialKeyboardReading(WIN_GameInputData *data, SDL_Window
     const bool *keyboard_state = SDL_GetKeyboardState(&num_scancodes);
     for (int i = 0; i < num_scancodes; ++i) {
         if (keyboard_state[i] && !KeysHaveScancode(keys, num_keys, (SDL_Scancode)i)) {
-            SDL_SendKeyboardKey(timestamp, keyboardID, keys[i].scanCode, (SDL_Scancode)i, false);
+            SDL_SendKeyboardKey(timestamp, keyboardID, GetRawScancode((SDL_Scancode)i), (SDL_Scancode)i, false);
         }
     }
 

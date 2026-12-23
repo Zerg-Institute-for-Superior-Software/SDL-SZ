@@ -185,6 +185,8 @@ bool SDL_CloseAsyncIO(SDL_AsyncIO *asyncio, bool flush, SDL_AsyncIOQueue *queue,
                 SDL_free(task);
                 task = asyncio->closing = NULL;
             }
+        } else {
+            SDL_AtomicIncRef(&queue->refcount);  // the app might destroy the queue before the close task is queued.
         }
     }
 
@@ -198,6 +200,7 @@ SDL_AsyncIOQueue *SDL_CreateAsyncIOQueue(void)
     SDL_AsyncIOQueue *queue = SDL_calloc(1, sizeof (*queue));
     if (queue) {
         SDL_SetAtomicInt(&queue->tasks_inflight, 0);
+        SDL_SetAtomicInt(&queue->refcount, 1);
         if (!SDL_SYS_CreateAsyncIOQueue(queue)) {
             SDL_free(queue);
             return NULL;
@@ -205,6 +208,8 @@ SDL_AsyncIOQueue *SDL_CreateAsyncIOQueue(void)
     }
     return queue;
 }
+
+static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue);
 
 static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *outcome)
 {
@@ -230,13 +235,15 @@ static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *out
     LINKED_LIST_UNLINK(task, asyncio);
     // see if it's time to queue a pending close request (close requested and no other pending tasks)
     SDL_AsyncIOTask *closing = asyncio->closing;
+    SDL_AsyncIOQueue *closing_queue = NULL;
     if (closing && (task != closing) && (LINKED_LIST_START(asyncio->tasks, asyncio) == NULL)) {
+        closing_queue = closing->queue;
         LINKED_LIST_PREPEND(closing, asyncio->tasks, asyncio);
-        SDL_AddAtomicInt(&closing->queue->tasks_inflight, 1);
+        SDL_AddAtomicInt(&closing_queue->tasks_inflight, 1);
         const bool async_close_task_was_queued = asyncio->iface.close(asyncio->userdata, closing);
         SDL_assert(async_close_task_was_queued);  // !!! FIXME: if this fails to queue the task, we're leaking resources!
         if (!async_close_task_was_queued) {
-            SDL_AddAtomicInt(&closing->queue->tasks_inflight, -1);
+            SDL_AddAtomicInt(&closing_queue->tasks_inflight, -1);
         }
     }
     SDL_UnlockMutex(lock);
@@ -255,7 +262,36 @@ static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *out
     SDL_AddAtomicInt(&task->queue->tasks_inflight, -1);
     SDL_free(task);
 
+    if (closing_queue) {
+        UnrefAsyncIOQueue(closing_queue);  // the close task is counted in tasks_inflight now.
+    }
+
     return retval;
+}
+
+// block until any pending tasks complete.
+static void DrainAsyncIOQueue(SDL_AsyncIOQueue *queue)
+{
+    while (SDL_GetAtomicInt(&queue->tasks_inflight) > 0) {
+        SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, -1);
+        if (task) {
+            if (task->asyncio->oneshot) {
+                SDL_free(task->buffer);  // throw away the buffer from SDL_LoadFileAsync that will never be consumed/freed by app.
+                task->buffer = NULL;
+            }
+            SDL_AsyncIOOutcome outcome;
+            GetAsyncIOTaskOutcome(task, &outcome);  // this frees the task, and does other upkeep.
+        }
+    }
+}
+
+static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue)
+{
+    if (SDL_AtomicDecRef(&queue->refcount)) {
+        DrainAsyncIOQueue(queue);
+        queue->iface.destroy(queue->userdata);
+        SDL_free(queue);
+    }
 }
 
 bool SDL_GetAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
@@ -263,7 +299,15 @@ bool SDL_GetAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
     if (!queue || !outcome) {
         return false;
     }
-    return GetAsyncIOTaskOutcome(queue->iface.get_results(queue->userdata), outcome);
+
+    SDL_AsyncIOTask *task;
+    while ((task = queue->iface.get_results(queue->userdata)) != NULL) {
+        if (GetAsyncIOTaskOutcome(task, outcome)) {
+            return true;
+        }
+        // this was the close task of an SDL_LoadFileAsync, which isn't reported. There might be other results.
+    }
+    return false;
 }
 
 bool SDL_WaitAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome, Sint32 timeoutMS)
@@ -284,21 +328,8 @@ void SDL_SignalAsyncIOQueue(SDL_AsyncIOQueue *queue)
 void SDL_DestroyAsyncIOQueue(SDL_AsyncIOQueue *queue)
 {
     if (queue) {
-        // block until any pending tasks complete.
-        while (SDL_GetAtomicInt(&queue->tasks_inflight) > 0) {
-            SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, -1);
-            if (task) {
-                if (task->asyncio->oneshot) {
-                    SDL_free(task->buffer);  // throw away the buffer from SDL_LoadFileAsync that will never be consumed/freed by app.
-                    task->buffer = NULL;
-                }
-                SDL_AsyncIOOutcome outcome;
-                GetAsyncIOTaskOutcome(task, &outcome);  // this frees the task, and does other upkeep.
-            }
-        }
-
-        queue->iface.destroy(queue->userdata);
-        SDL_free(queue);
+        DrainAsyncIOQueue(queue);
+        UnrefAsyncIOQueue(queue);  // this keeps the queue for close tasks that still wait for tasks in other queues. The last one destroys it.
     }
 }
 
@@ -324,8 +355,11 @@ bool SDL_LoadFileAsync(const char *file, SDL_AsyncIOQueue *queue, void *userdata
         Uint8 *ptr = NULL;
         const Sint64 flen = SDL_GetAsyncIOSize(asyncio);
         if (flen >= 0) {
-            // !!! FIXME: check if flen > address space, since it'll truncate and we'll just end up with an incomplete buffer or a crash.
-            ptr = (Uint8 *) SDL_malloc((size_t) (flen + 1));  // over-allocate by one so we can add a null-terminator.
+            if ((Uint64) flen >= SDL_SIZE_MAX) {
+                SDL_SetError("File is too large for the address space");
+            } else {
+                ptr = (Uint8 *) SDL_malloc((size_t) flen + 1);  // over-allocate by one so we can add a null-terminator.
+            }
             if (ptr) {
                 ptr[flen] = '\0';
                 retval = SDL_ReadAsyncIO(asyncio, ptr, 0, (Uint64) flen, queue, userdata);

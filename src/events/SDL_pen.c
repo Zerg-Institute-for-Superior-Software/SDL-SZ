@@ -27,6 +27,7 @@
 #include "SDL_pen_c.h"
 
 static SDL_PenID pen_touching = 0;  // used for synthetic mouse/touch events.
+static SDL_MouseButtonFlags pen_mouse_buttons = 0;  // synthetic mouse buttons that are pressed.
 
 typedef struct SDL_Pen
 {
@@ -365,7 +366,25 @@ void SDL_RemoveAllPenDevices(void (*callback)(SDL_PenID instance_id, void *handl
     pen_devices = NULL;
     pen_device_count = 0;
     pen_touching = 0;
+    pen_mouse_buttons = 0;
     SDL_UnlockRWLock(pen_device_rwlock);
+}
+
+static void SendPenMouseButton(Uint64 timestamp, SDL_Window *window, Uint8 button, bool down)
+{
+    const SDL_MouseButtonFlags flag = SDL_BUTTON_MASK(button);
+
+    // SDL_HINT_PEN_MOUSE_EVENTS: if not set, buttons that were pressed before that are still released.
+    if (down ? !SDL_GetMouse()->pen_mouse_events : !(pen_mouse_buttons & flag)) {
+        return;
+    }
+
+    if (down) {
+        pen_mouse_buttons |= flag;
+    } else {
+        pen_mouse_buttons &= ~flag;
+    }
+    SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, button, down);
 }
 
 void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *window, bool eraser, bool down)
@@ -432,24 +451,25 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
         }
 
         SDL_Mouse *mouse = SDL_GetMouse();
-        if (mouse && window) {
-            if (mouse->pen_mouse_events) {
-                if (down) {
-                    if (!pen_touching) {
+        // There may be no window if the pen was removed while it was touching
+        if (mouse && (window || !down)) {
+            if (down) {
+                if (!pen_touching) {
+                    if (mouse->pen_mouse_events) {
                         SDL_SendMouseMotion(timestamp, window, SDL_PEN_MOUSEID, false, x, y);
-                        SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, SDL_BUTTON_LEFT, true);
                     }
-                } else {
-                    if (pen_touching == instance_id) {
-                        SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, SDL_BUTTON_LEFT, false);
-                    }
+                    SendPenMouseButton(timestamp, window, SDL_BUTTON_LEFT, true);
+                }
+            } else {
+                if (pen_touching == instance_id) {
+                    SendPenMouseButton(timestamp, window, SDL_BUTTON_LEFT, false);
                 }
             }
 
             if (mouse->pen_touch_events) {
                 const SDL_EventType touchtype = down ? SDL_EVENT_FINGER_DOWN : SDL_EVENT_FINGER_UP;
-                const float normalized_x = x / (float)window->w;
-                const float normalized_y = y / (float)window->h;
+                const float normalized_x = window ? (x / (float)window->w) : 0.0f;
+                const float normalized_y = window ? (y / (float)window->h) : 0.0f;
                 if (!pen_touching || (pen_touching == instance_id)) {
                     SDL_SendTouch(timestamp, SDL_PEN_TOUCHID, SDL_BUTTON_LEFT, window, touchtype, normalized_x, normalized_y, pen->axes[SDL_PEN_AXIS_PRESSURE]);
                 }
@@ -500,20 +520,22 @@ void SDL_SendPenAxis(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *window
         return;
     }
 
-    if (send_event && SDL_EventEnabled(SDL_EVENT_PEN_AXIS)) {
-        SDL_Event event;
-        SDL_zero(event);
-        event.paxis.type = SDL_EVENT_PEN_AXIS;
-        event.paxis.timestamp = timestamp;
-        event.paxis.windowID = window ? window->id : 0;
-        event.paxis.which = instance_id;
-        event.paxis.pen_state = input_state;
-        event.paxis.x = x;
-        event.paxis.y = y;
-        event.paxis.axis = axis;
-        event.paxis.value = value;
-        event.paxis.device_type = device_type;
-        SDL_PushEvent(&event);
+    if (send_event) {
+        if (SDL_EventEnabled(SDL_EVENT_PEN_AXIS)) {
+            SDL_Event event;
+            SDL_zero(event);
+            event.paxis.type = SDL_EVENT_PEN_AXIS;
+            event.paxis.timestamp = timestamp;
+            event.paxis.windowID = window ? window->id : 0;
+            event.paxis.which = instance_id;
+            event.paxis.pen_state = input_state;
+            event.paxis.x = x;
+            event.paxis.y = y;
+            event.paxis.axis = axis;
+            event.paxis.value = value;
+            event.paxis.device_type = device_type;
+            SDL_PushEvent(&event);
+        }
 
         if (window && (axis == SDL_PEN_AXIS_PRESSURE) && (pen_touching == instance_id)) {
             SDL_Mouse *mouse = SDL_GetMouse();
@@ -564,18 +586,20 @@ void SDL_SendPenMotion(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *wind
         return;
     }
 
-    if (send_event && SDL_EventEnabled(SDL_EVENT_PEN_MOTION)) {
-        SDL_Event event;
-        SDL_zero(event);
-        event.pmotion.type = SDL_EVENT_PEN_MOTION;
-        event.pmotion.timestamp = timestamp;
-        event.pmotion.windowID = window ? window->id : 0;
-        event.pmotion.which = instance_id;
-        event.pmotion.pen_state = input_state;
-        event.pmotion.x = x;
-        event.pmotion.y = y;
-        event.pmotion.device_type = device_type;
-        SDL_PushEvent(&event);
+    if (send_event) {
+        if (SDL_EventEnabled(SDL_EVENT_PEN_MOTION)) {
+            SDL_Event event;
+            SDL_zero(event);
+            event.pmotion.type = SDL_EVENT_PEN_MOTION;
+            event.pmotion.timestamp = timestamp;
+            event.pmotion.windowID = window ? window->id : 0;
+            event.pmotion.which = instance_id;
+            event.pmotion.pen_state = input_state;
+            event.pmotion.x = x;
+            event.pmotion.y = y;
+            event.pmotion.device_type = device_type;
+            SDL_PushEvent(&event);
+        }
 
         if (window) {
             SDL_Mouse *mouse = SDL_GetMouse();
@@ -618,14 +642,11 @@ static void SendPenButtonEvents(Uint64 timestamp, SDL_PenID instance_id, SDL_Win
         event.pbutton.down = down;
         event.pbutton.device_type = device_type;
         SDL_PushEvent(&event);
+    }
 
-        if (window && (!pen_touching || (pen_touching == instance_id))) {
-            SDL_Mouse *mouse = SDL_GetMouse();
-            if (mouse && mouse->pen_mouse_events) {
-                if (button < SDL_arraysize(default_mouse_buttons)) {
-                    SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, mouse_buttons[button], down);
-                }
-            }
+    if ((window || !down) && (!pen_touching || (pen_touching == instance_id))) {
+        if (button < SDL_arraysize(default_mouse_buttons)) {
+            SendPenMouseButton(timestamp, window, mouse_buttons[button], down);
         }
     }
 }
@@ -689,6 +710,14 @@ void SDL_SendPenProximity(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *w
     // Pens leaving proximity after mouse passthrough was enabled still go through, so they don't get stuck
     if (in && SDL_IsMousePassthroughWindow(window)) {
         return;
+    }
+
+    if (!in && immediate) {
+        // Lift the pen first if it is removed while it is touching, nothing else will.
+        const SDL_PenInputFlags state = SDL_GetPenStatus(instance_id, NULL, 0);
+        if (state & SDL_PEN_INPUT_DOWN) {
+            SDL_SendPenTouch(timestamp, instance_id, window, (state & SDL_PEN_INPUT_ERASER_TIP) != 0, false);
+        }
     }
 
     // note that this locks for _reading_ because the lock protects the
@@ -762,13 +791,10 @@ void SDL_SendPendingPenProximity(void)
             if (pen->pending_proximity_out) {
                 pen->pending_proximity_out = false;
 
+                // The window may already be gone, but the pen has to leave it anyway
                 SDL_Window *window = NULL;
                 if (pen->pending_proximity_window_id) {
                     window = SDL_GetWindowFromID(pen->pending_proximity_window_id);
-                    if (!window) {
-                        // The window is already gone, ignore this event
-                        continue;
-                    }
                 }
                 SDL_SendPenProximity(0, pen->instance_id, window, false, true);
             }

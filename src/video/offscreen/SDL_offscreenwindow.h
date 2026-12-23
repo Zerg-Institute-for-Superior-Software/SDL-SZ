@@ -30,6 +30,9 @@ struct SDL_WindowData
     SDL_Window *sdl_window;
 #ifdef SDL_VIDEO_OPENGL_EGL
     EGLSurface egl_surface;
+    EGLConfig egl_config;
+    int egl_surface_w;
+    int egl_surface_h;
 #endif
 };
 

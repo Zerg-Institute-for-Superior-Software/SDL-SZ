@@ -1,0 +1,513 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The GPU renderer with SDL_GPU's Vulkan backend, on a Vulkan driver that draws nothing */
+#include "SDL_internal.h"
+
+#include "regression.h"
+
+#include "../render_vulkan/fake_render_vulkan.h"
+#include "gpu/SDL_sysgpu.h"
+
+static SDL_Renderer *CreateRenderer(void)
+{
+    /* On Windows, SDL_GPU would choose Direct3D 12 */
+    SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan");
+    return CreateRendererWithDriver("gpu");
+}
+
+/* The vertices need a buffer for the GPU and one for the upload, this lets one of them fail */
+static void FailToDrawLargeGeometry(SDL_Renderer *renderer, int num_created_buffers)
+{
+    DrawLargeGeometry(renderer, 1.0f, 2.0f);
+    fake.failing_function = "vkCreateBuffer";
+    fake.failing_after = num_created_buffers;
+    CHECK(!SDL_FlushRenderer(renderer));
+    fake.failing_function = NULL;
+}
+
+/* If there is no memory for the vertices, the draws fail, and later ones work again */
+static void out_of_memory_vertices(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        SDL_Texture *texture = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 4, 4);
+
+        FailToDrawLargeGeometry(renderer, i);
+        fake.num_draws = 0;
+        DrawRect(renderer, texture, 3.0f, 4.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        DrawLargeGeometry(renderer, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(fake.num_draws, 2);
+        CHECK(SDL_RenderPresent(renderer));
+        SDL_DestroyRenderer(renderer);
+
+        renderer = SDL_CreateRenderer(window, "gpu");
+        REQUIRE(renderer != NULL);
+        FailToDrawLargeGeometry(renderer, i);
+        SDL_DestroyRenderer(renderer);
+
+        renderer = SDL_CreateRenderer(window, "gpu");
+        REQUIRE(renderer != NULL);
+    }
+
+    DestroyRenderer(renderer);
+}
+
+/* The Direct3D 12 and Metal backends free a shader as soon as it is released, so the next one can get its address. The
+ * Vulkan backend keeps it for the pipelines. To behave like the others, this gives the same address to all shaders, and
+ * counts them to tell them apart.
+ */
+static struct
+{
+    SDL_GPUShader *shader; /* what the Vulkan backend has created */
+    int shader_number;
+    SDL_GPUGraphicsPipeline *pipelines[64];
+    int pipeline_shader_numbers[64];
+    int num_pipelines;
+    int bound_shader_number;
+} same_address;
+
+static SDL_GPUDevice vulkan_backend;
+
+static SDL_GPUShader *SameAddress_CreateShader(SDL_GPURenderer *driver_data, const SDL_GPUShaderCreateInfo2 *info)
+{
+    REQUIRE(same_address.shader == NULL);
+    same_address.shader = vulkan_backend.CreateShader(driver_data, info);
+    ++same_address.shader_number;
+    return same_address.shader ? (SDL_GPUShader *)&same_address : NULL;
+}
+
+static void SameAddress_ReleaseShader(SDL_GPURenderer *driver_data, SDL_GPUShader *shader)
+{
+    if (shader == (SDL_GPUShader *)&same_address) {
+        shader = same_address.shader;
+        same_address.shader = NULL;
+    }
+    vulkan_backend.ReleaseShader(driver_data, shader);
+}
+
+static SDL_GPUGraphicsPipeline *SameAddress_CreateGraphicsPipeline(SDL_GPURenderer *driver_data, const SDL_GPUGraphicsPipelineCreateInfo *info)
+{
+    SDL_GPUGraphicsPipelineCreateInfo real_info = *info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    int number = 0;
+
+    if (info->fragment_shader == (SDL_GPUShader *)&same_address) {
+        real_info.fragment_shader = same_address.shader;
+        number = same_address.shader_number;
+    }
+    pipeline = vulkan_backend.CreateGraphicsPipeline(driver_data, &real_info);
+    REQUIRE(same_address.num_pipelines < SDL_arraysize(same_address.pipelines));
+    same_address.pipelines[same_address.num_pipelines] = pipeline;
+    same_address.pipeline_shader_numbers[same_address.num_pipelines] = number;
+    ++same_address.num_pipelines;
+    return pipeline;
+}
+
+static void SameAddress_BindGraphicsPipeline(SDL_GPUCommandBuffer *command_buffer, SDL_GPUGraphicsPipeline *pipeline)
+{
+    int i;
+
+    /* The last one, because pipelines can have the address of an earlier one too */
+    same_address.bound_shader_number = -1;
+    for (i = 0; i < same_address.num_pipelines; ++i) {
+        if (same_address.pipelines[i] == pipeline) {
+            same_address.bound_shader_number = same_address.pipeline_shader_numbers[i];
+        }
+    }
+    vulkan_backend.BindGraphicsPipeline(command_buffer, pipeline);
+}
+
+static SDL_GPURenderState *CreateRenderState(SDL_Renderer *renderer, SDL_GPUDevice *device, SDL_GPUShader **shader)
+{
+    static const Uint32 code[] = { 0x07230203 };
+    SDL_GPUShaderCreateInfo shader_info;
+    SDL_GPURenderStateCreateInfo state_info;
+    SDL_GPURenderState *state;
+
+    SDL_zero(shader_info);
+    shader_info.code = (const Uint8 *)code;
+    shader_info.code_size = sizeof(code);
+    shader_info.entrypoint = "main";
+    shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    *shader = SDL_CreateGPUShader(device, &shader_info);
+    REQUIRE(*shader != NULL);
+
+    SDL_zero(state_info);
+    state_info.fragment_shader = *shader;
+    state = SDL_CreateGPURenderState(renderer, &state_info);
+    REQUIRE(state != NULL);
+    return state;
+}
+
+/* A new custom shader must be used even if it has the address of a shader that was released before */
+static void custom_shader_address_reused(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_GPUDevice *device = (SDL_GPUDevice *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, NULL);
+    SDL_Texture *texture = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 4, 4);
+    SDL_GPURenderState *state;
+    SDL_GPUShader *shader;
+    int num_vulkan_pipelines = 0;
+    int i, num_pipelines;
+
+    REQUIRE(device != NULL);
+    vulkan_backend = *device;
+    device->CreateShader = SameAddress_CreateShader;
+    device->ReleaseShader = SameAddress_ReleaseShader;
+    device->CreateGraphicsPipeline = SameAddress_CreateGraphicsPipeline;
+    device->BindGraphicsPipeline = SameAddress_BindGraphicsPipeline;
+
+    for (i = 1; i <= 10; ++i) {
+        state = CreateRenderState(renderer, device, &shader);
+        CHECK(SDL_SetGPURenderState(renderer, state));
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(same_address.bound_shader_number, i);
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(same_address.bound_shader_number, i);
+
+        /* The same state doesn't need another pipeline */
+        same_address.bound_shader_number = 0;
+        num_pipelines = same_address.num_pipelines;
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(same_address.bound_shader_number, i);
+        CHECK_INT(same_address.num_pipelines, num_pipelines);
+
+        CHECK(SDL_SetGPURenderState(renderer, NULL));
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(same_address.bound_shader_number, 0);
+
+        SDL_DestroyGPURenderState(state);
+        SDL_ReleaseGPUShader(device, shader);
+        CHECK(SDL_RenderPresent(renderer));
+
+        /* The pipelines of old states must not pile up */
+        if (i == 5) {
+            num_vulkan_pipelines = FakeCountObjects(VK_OBJECT_TYPE_PIPELINE);
+        }
+    }
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_PIPELINE), num_vulkan_pipelines);
+
+    /* The window destroys most of the renderer, a state can still be destroyed after that */
+    state = CreateRenderState(renderer, device, &shader);
+    SDL_ReleaseGPUShader(device, shader);
+    SDL_DestroyWindow(window);
+    window = NULL;
+    SDL_DestroyGPURenderState(state);
+    DestroyRenderer(renderer);
+}
+
+/* The properties of a YUV texture must give the application the three planes */
+static void planar_texture_properties(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_I444, SDL_PIXELFORMAT_I0FL, SDL_PIXELFORMAT_I4FL
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Texture *texture = CreatePlanarTexture(renderer, formats[i], 16, 8);
+        const SDL_PropertiesID props = SDL_GetTextureProperties(texture);
+        const void *y = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL);
+        const void *u = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_U_POINTER, NULL);
+        const void *v = SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_V_POINTER, NULL);
+        if (!y || !u || !v || u == y || v == y || u == v) {
+            printf("%s: Y %p, U %p, V %p\n", SDL_GetPixelFormatName(formats[i]), y, u, v);
+        }
+        CHECK(y != NULL && u != NULL && v != NULL);
+        CHECK(u != y && v != y && u != v);
+        SDL_DestroyTexture(texture);
+    }
+
+    DestroyRenderer(renderer);
+}
+
+static void lock_part_of_yuv_texture(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    CheckLockedPartsOfYUVTextures(renderer);
+    DestroyRenderer(renderer);
+}
+
+/* Vulkan can't render to every format that it can sample */
+static void render_target_formats(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ABGR2101010,
+        SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_ARGB4444
+    };
+    static const Uint8 pixels[4 * 4 * 8];
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < 2; ++j) {
+            const int errors = fake.num_errors;
+            SDL_Texture *texture = CreateTexture(renderer, formats[i], j ? SDL_TEXTUREACCESS_TARGET : SDL_TEXTUREACCESS_STATIC, 4, 4);
+            CHECK_INT(texture->format, formats[i]);
+            CHECK(SDL_UpdateTexture(texture, NULL, pixels, 4 * SDL_BYTESPERPIXEL(formats[i])));
+            if (j) {
+                CHECK(SDL_SetRenderTarget(renderer, texture));
+                CHECK(SDL_RenderClear(renderer));
+                DrawRect(renderer, NULL, 1.0f, 2.0f);
+                CHECK(SDL_SetRenderTarget(renderer, NULL));
+            }
+            DrawRect(renderer, texture, 1.0f, 2.0f);
+            CHECK(SDL_RenderPresent(renderer));
+            SDL_DestroyTexture(texture);
+            if (fake.num_errors != errors) {
+                printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+            }
+            CHECK_INT(fake.num_errors, errors);
+        }
+    }
+
+    DestroyRenderer(renderer);
+}
+
+/* A texture of the application was replaced by another one if its format can only be sampled */
+static void wrap_existing_texture(void)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB4444 };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_GPUDevice *device = SDL_GetGPURendererDevice(renderer);
+    int i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_GPUTextureCreateInfo info;
+        SDL_GPUTexture *gpu_texture;
+        SDL_Texture *texture;
+
+        printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+        SDL_zero(info);
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GetGPUTextureFormatFromPixelFormat(formats[i]);
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = 4;
+        info.height = 4;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        gpu_texture = SDL_CreateGPUTexture(device, &info);
+        REQUIRE(gpu_texture != NULL);
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 4);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 4);
+        SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, gpu_texture);
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+        REQUIRE(texture != NULL);
+        CHECK(SDL_GetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, NULL) == gpu_texture);
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+        CHECK(SDL_RenderPresent(renderer));
+        SDL_DestroyTexture(texture);
+
+        if (formats[i] == SDL_PIXELFORMAT_ARGB4444) {
+            /* It can't be a render target */
+            SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_TARGET);
+            CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+        }
+        SDL_DestroyProperties(props);
+        SDL_ReleaseGPUTexture(device, gpu_texture);
+    }
+    CHECK_INT(fake.num_errors, 0);
+
+    DestroyRenderer(renderer);
+}
+
+/* Textures with an alpha channel must not be drawn with the shader for those without one */
+static void texture_alpha(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_ARGB4444,
+        SDL_PIXELFORMAT_ABGR2101010, SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_BGRX32, SDL_PIXELFORMAT_RGBX32
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    fake_render.num_draws = 0;
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_Texture *texture;
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 4);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 4);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+        SDL_DestroyProperties(props);
+        REQUIRE(texture != NULL);
+        CHECK(SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND));
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+    }
+    CHECK(SDL_RenderPresent(renderer));
+
+    /* Only the shader can be different, so the same pipeline means the same shader */
+    REQUIRE(fake_render.num_draws == SDL_arraysize(formats));
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool uses_alpha = (fake_render.draws[i].pipeline == fake_render.draws[0].pipeline);
+        if (uses_alpha != SDL_ISPIXELFORMAT_ALPHA(formats[i])) {
+            printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+        }
+        CHECK(uses_alpha == SDL_ISPIXELFORMAT_ALPHA(formats[i]));
+    }
+
+    DestroyRenderer(renderer);
+}
+
+static void SetViewport(SDL_Renderer *renderer, int x, int y, int w, int h)
+{
+    const SDL_Rect rect = { x, y, w, h };
+    CHECK(SDL_SetRenderViewport(renderer, &rect));
+}
+
+static void SetClipRect(SDL_Renderer *renderer, int x, int y, int w, int h)
+{
+    const SDL_Rect rect = { x, y, w, h };
+    CHECK(SDL_SetRenderClipRect(renderer, &rect));
+}
+
+/* The clip rectangle is relative to the viewport, whichever is set first */
+static void clip_rect_in_viewport(void)
+{
+    static const SDL_Rect expected[] = {
+        { 4, 5, 10, 11 },   /* a clip rectangle, */
+        { 36, 5, 10, 11 },  /* then a viewport, */
+        { 4, 37, 10, 11 },  /* then another one */
+        { 5, 38, 7, 8 },    /* a clip rectangle in this viewport, */
+        { 5, 6, 7, 8 },     /* and without one */
+        { 38, 40, 9, 9 },   /* both at once */
+        { 32, 32, 32, 32 }, /* no clip rectangle, so at least the viewport, */
+        { 34, 40, 9, 9 }    /* and with one again */
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int flush, i;
+
+    /* It must not matter how much is drawn at once */
+    for (flush = 0; flush < 2; ++flush) {
+        fake_render.num_draws = 0;
+        for (i = 0; i < SDL_arraysize(expected); ++i) {
+            switch (i) {
+            case 0:
+                SetClipRect(renderer, 4, 5, 10, 11);
+                break;
+            case 1:
+                SetViewport(renderer, 32, 0, 32, 64);
+                break;
+            case 2:
+                SetViewport(renderer, 0, 32, 64, 32);
+                break;
+            case 3:
+                SetClipRect(renderer, 5, 6, 7, 8);
+                break;
+            case 4:
+                CHECK(SDL_SetRenderViewport(renderer, NULL));
+                break;
+            case 5:
+                SetClipRect(renderer, 6, 8, 9, 9);
+                SetViewport(renderer, 32, 32, 32, 32);
+                break;
+            case 6:
+                CHECK(SDL_SetRenderClipRect(renderer, NULL));
+                break;
+            default:
+                SetViewport(renderer, 28, 32, 30, 32);
+                SetClipRect(renderer, 6, 8, 9, 9);
+                break;
+            }
+            DrawRect(renderer, NULL, 1.0f, 2.0f);
+            if (flush) {
+                CHECK(SDL_FlushRenderer(renderer));
+            }
+        }
+        CHECK(SDL_SetRenderViewport(renderer, NULL));
+        CHECK(SDL_SetRenderClipRect(renderer, NULL));
+        CHECK(SDL_RenderPresent(renderer));
+
+        CHECK_INT(fake_render.num_draws, SDL_arraysize(expected));
+        for (i = 0; i < SDL_arraysize(expected); ++i) {
+            const VkRect2D *scissor = &fake_render.draws[i].scissor;
+            const SDL_Rect rect = { scissor->offset.x, scissor->offset.y, (int)scissor->extent.width, (int)scissor->extent.height };
+            if (i == 6) {
+                SDL_Rect visible;
+                CHECK(SDL_GetRectIntersection(&rect, &expected[i], &visible));
+                CHECK(SDL_RectsEqual(&visible, &expected[i]));
+            } else {
+                CHECK_INT(rect.x, expected[i].x);
+                CHECK_INT(rect.y, expected[i].y);
+                CHECK_INT(rect.w, expected[i].w);
+                CHECK_INT(rect.h, expected[i].h);
+            }
+        }
+    }
+
+    DestroyRenderer(renderer);
+}
+
+/* Without a clip rectangle, everything in the viewport must be drawn, also if there was one before */
+static void viewport_after_clip_rect(void)
+{
+    static const SDL_Rect viewports[] = {
+        { 32, 32, 32, 32 }, { 0, 0, 32, 32 }, { 0, 0, 64, 64 }
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    fake_render.num_draws = 0;
+    SetClipRect(renderer, 4, 5, 10, 11);
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_SetRenderClipRect(renderer, NULL));
+    for (i = 0; i < SDL_arraysize(viewports); ++i) {
+        SetViewport(renderer, viewports[i].x, viewports[i].y, viewports[i].w, viewports[i].h);
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+    }
+    CHECK(SDL_RenderPresent(renderer));
+
+    CHECK_INT(fake_render.num_draws, 1 + SDL_arraysize(viewports));
+    for (i = 0; i < SDL_arraysize(viewports); ++i) {
+        const VkRect2D *scissor = &fake_render.draws[1 + i].scissor;
+        const SDL_Rect rect = { scissor->offset.x, scissor->offset.y, (int)scissor->extent.width, (int)scissor->extent.height };
+        SDL_Rect visible;
+        SDL_GetRectIntersection(&rect, &viewports[i], &visible);
+        CHECK(SDL_RectsEqual(&visible, &viewports[i]));
+    }
+
+    DestroyRenderer(renderer);
+}
+
+static const RegressionCase cases[] = {
+    { "out_of_memory_vertices", out_of_memory_vertices },
+    { "custom_shader_address_reused", custom_shader_address_reused },
+    { "planar_texture_properties", planar_texture_properties },
+    { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
+    { "render_target_formats", render_target_formats },
+    { "wrap_existing_texture", wrap_existing_texture },
+    { "texture_alpha", texture_alpha },
+    { "clip_rect_in_viewport", clip_rect_in_viewport },
+    { "viewport_after_clip_rect", viewport_after_clip_rect },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

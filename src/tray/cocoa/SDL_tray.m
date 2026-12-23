@@ -68,6 +68,7 @@ struct SDL_TrayMenu {
 struct SDL_TrayEntry {
     NSMenuItem *nsitem;
 
+    bool separator;
     SDL_TrayEntryFlags flags;
     SDL_TrayCallback callback;
     void *userdata;
@@ -88,6 +89,16 @@ struct SDL_Tray {
     SDL_TrayActivateCallback context_menu_callback;
     SDL_TrayActivateCallback secondary_activate_callback;
 };
+
+// The callbacks may destroy the tray while Cocoa still works with its objects, this keeps an object
+// until the current event is over. A local variable can't do that, because the optimizer may drop its
+// reference before the last method that uses it returns.
+static void KeepDuringEvent(id object)
+{
+    if (object) {
+        CFAutorelease(CFBridgingRetain(object));
+    }
+}
 
 @implementation SDLTrayCallbackHandler
 
@@ -137,22 +148,31 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
     }
 
     if (callback) {
+        KeepDuringEvent(self.tray->statusItem);
+
         // The callback may destroy the tray, so don't touch it after this
         callback(self.tray->userdata, self.tray, &position);
-    } else if (self.tray->menu) {
-        [self.tray->statusItem popUpStatusItemMenu:self.tray->menu->nsmenu];
+    } else {
+        [self showMenu];
     }
 }
 
 - (void)showMenu
 {
     if (self.tray && self.tray->menu) {
+        KeepDuringEvent(self.tray->statusItem);
+        KeepDuringEvent(self.tray->menu->nsmenu);
         [self.tray->statusItem popUpStatusItemMenu:self.tray->menu->nsmenu];
     }
 }
 
 - (void)menu:(id)sender
 {
+    // An open menu can outlive the tray, its entries are gone then
+    if (!self.tray) {
+        return;
+    }
+
     if ([sender isKindOfClass:[NSMenuItem class]]) {
         NSValue *val = [(NSMenuItem *)sender representedObject];
         if (val) {
@@ -197,6 +217,7 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
                 SDL_FPoint position;
                 ConvertScreenCoords(screenCoords, &position);
 
+                KeepDuringEvent(strongSelf.tray->statusItem);
                 strongSelf.tray->secondary_activate_callback(strongSelf.tray->userdata, strongSelf.tray, &position);
             }
         }
@@ -241,13 +262,17 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
 
 @end
 
+// SDL_free() doesn't release the objects in a structure, so the functions below set them to nil first
 static void DestroySDLMenu(SDL_TrayMenu *menu)
 {
     for (int i = 0; i < menu->nEntries; i++) {
-        if (menu->entries[i] && menu->entries[i]->submenu) {
-            DestroySDLMenu(menu->entries[i]->submenu);
+        if (menu->entries[i]) {
+            if (menu->entries[i]->submenu) {
+                DestroySDLMenu(menu->entries[i]->submenu);
+            }
+            menu->entries[i]->nsitem = nil;
+            SDL_free(menu->entries[i]);
         }
-        SDL_free(menu->entries[i]);
     }
 
     SDL_free(menu->entries);
@@ -258,6 +283,8 @@ static void DestroySDLMenu(SDL_TrayMenu *menu)
         [menu->parent_tray->statusItem setMenu:nil];
     }
 
+    menu->nsmenu = nil;
+    menu->delegate = nil;
     SDL_free(menu);
 }
 
@@ -291,7 +318,8 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
     const char *tooltip = SDL_GetStringProperty(props, SDL_PROP_TRAY_CREATE_TOOLTIP_STRING, NULL);
 
     SDL_Tray *tray = (SDL_Tray *)SDL_calloc(1, sizeof(*tray));
-    if (!tray) {
+    if (!tray || !SDL_RegisterTray(tray)) {
+        SDL_free(tray);
         return NULL;
     }
 
@@ -327,8 +355,6 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
 
     /* Start monitoring for middle clicks since status items don't receive them via the normal action mechanism */
     [tray->cbHandler startMonitoringEvents];
-
-    SDL_RegisterTray(tray);
 
     return tray;
 }
@@ -529,6 +555,7 @@ void SDL_RemoveTrayEntry(SDL_TrayEntry *entry)
 
     [menu->nsmenu removeItem:entry->nsitem];
 
+    entry->nsitem = nil;
     SDL_free(entry);
 }
 
@@ -585,6 +612,7 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
     [menu->nsmenu insertItem:nsitem atIndex:pos];
 
     entry->nsitem = nsitem;
+    entry->separator = (label == NULL);
     entry->flags = flags;
     entry->callback = NULL;
     entry->userdata = NULL;
@@ -596,7 +624,8 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
 
 void SDL_SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
 {
-    if (!entry) {
+    // An entry can't change between a separator and an ordinary entry
+    if (!entry || entry->separator || !label) {
         return;
     }
 
@@ -610,12 +639,12 @@ const char *SDL_GetTrayEntryLabel(SDL_TrayEntry *entry)
         return NULL;
     }
 
-    return [[entry->nsitem title] UTF8String];
+    return entry->separator ? NULL : [[entry->nsitem title] UTF8String];
 }
 
 void SDL_SetTrayEntryChecked(SDL_TrayEntry *entry, bool checked)
 {
-    if (!entry) {
+    if (!entry || !(entry->flags & SDL_TRAYENTRY_CHECKBOX)) {
         return;
     }
 
@@ -624,7 +653,7 @@ void SDL_SetTrayEntryChecked(SDL_TrayEntry *entry, bool checked)
 
 bool SDL_GetTrayEntryChecked(SDL_TrayEntry *entry)
 {
-    if (!entry) {
+    if (!entry || !(entry->flags & SDL_TRAYENTRY_CHECKBOX)) {
         return false;
     }
 
@@ -633,7 +662,7 @@ bool SDL_GetTrayEntryChecked(SDL_TrayEntry *entry)
 
 void SDL_SetTrayEntryEnabled(SDL_TrayEntry *entry, bool enabled)
 {
-    if (!entry || !(entry->flags & SDL_TRAYENTRY_CHECKBOX)) {
+    if (!entry) {
         return;
     }
 
@@ -642,7 +671,7 @@ void SDL_SetTrayEntryEnabled(SDL_TrayEntry *entry, bool enabled)
 
 bool SDL_GetTrayEntryEnabled(SDL_TrayEntry *entry)
 {
-    if (!entry || !(entry->flags & SDL_TRAYENTRY_CHECKBOX)) {
+    if (!entry) {
         return false;
     }
 
@@ -788,6 +817,8 @@ void SDL_DestroyTray(SDL_Tray *tray)
         tray->cbHandler = nil;
     }
 
+    tray->statusItem = nil;
+    tray->statusBar = nil;
     SDL_free(tray);
 }
 

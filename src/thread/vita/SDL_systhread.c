@@ -44,7 +44,17 @@
 
 static int ThreadEntry(SceSize args, void *argp)
 {
-    SDL_RunThread(*(SDL_Thread **)argp);
+    SDL_Thread *thread = *(SDL_Thread **)argp;
+    SDL_AtomicInt *done = (SDL_AtomicInt *)thread->data;
+
+    SDL_RunThread(thread);
+
+    // The SDL_Thread may be gone now
+    if (!SDL_CompareAndSwapAtomicInt(done, 0, 1)) {
+        // Nobody waits for a detached thread, so it has to delete itself
+        SDL_free(done);
+        sceKernelExitDeleteThread(0);
+    }
     return 0;
 }
 
@@ -71,6 +81,12 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
         stack_size = thread->stacksize;
     }
 
+    // Whichever comes first sets this, the end of the thread or SDL_SYS_DetachThread()
+    thread->data = SDL_calloc(1, sizeof(SDL_AtomicInt));
+    if (!thread->data) {
+        return false;
+    }
+
     // Create new thread with the same priority as the current thread
     thread->handle = sceKernelCreateThread(
         thread_name, // name
@@ -83,6 +99,7 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     );
 
     if (thread->handle < 0) {
+        SDL_free(thread->data);
         return SDL_SetError("sceKernelCreateThread() failed");
     }
 
@@ -106,11 +123,15 @@ void SDL_SYS_WaitThread(SDL_Thread *thread)
 {
     sceKernelWaitThreadEnd(thread->handle, NULL, NULL);
     sceKernelDeleteThread(thread->handle);
+    SDL_free(thread->data);
 }
 
 void SDL_SYS_DetachThread(SDL_Thread *thread)
 {
-    // Do nothing.
+    if (!SDL_CompareAndSwapAtomicInt((SDL_AtomicInt *)thread->data, 0, 1)) {
+        // The thread has already ended, or is about to
+        SDL_SYS_WaitThread(thread);
+    }
 }
 
 bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)

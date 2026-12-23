@@ -30,6 +30,7 @@
 
 // Simple log messages in SDL
 
+#include "SDL_hints_c.h"
 #include "SDL_log_c.h"
 
 #ifdef HAVE_STDIO_H
@@ -147,7 +148,12 @@ static void SDLCALL SDL_LoggingChanged(void *userdata, const char *name, const c
 
 void SDL_InitLog(void)
 {
+    // SDL_AddHintCallback() needs this lock. Take it before others have to wait for the initialization,
+    //  because a hint callback in another thread, which is called with the lock held, might log something.
+    const SDL_PropertiesID hints = SDL_LockHints();
+
     if (!SDL_ShouldInit(&SDL_log_init)) {
+        SDL_UnlockProperties(hints);
         return;
     }
 
@@ -158,15 +164,18 @@ void SDL_InitLog(void)
     SDL_AddHintCallback(SDL_HINT_LOGGING, SDL_LoggingChanged, NULL);
 
     SDL_SetInitialized(&SDL_log_init, true);
+
+    SDL_UnlockProperties(hints);
 }
 
 void SDL_QuitLog(void)
 {
+    // This locks the hints, so it also has to happen before others have to wait
+    SDL_RemoveHintCallback(SDL_HINT_LOGGING, SDL_LoggingChanged, NULL);
+
     if (!SDL_ShouldQuit(&SDL_log_init)) {
         return;
     }
-
-    SDL_RemoveHintCallback(SDL_HINT_LOGGING, SDL_LoggingChanged, NULL);
 
     CleanupLogPriorities();
     CleanupLogPrefixes();
@@ -295,6 +304,10 @@ static bool ParseLogCategory(const char *string, size_t length, int *category)
 {
     int i;
 
+    if (length == 0) {
+        return false;
+    }
+
     if (SDL_isdigit(*string)) {
         *category = SDL_atoi(string);
         return true;
@@ -317,6 +330,10 @@ static bool ParseLogCategory(const char *string, size_t length, int *category)
 static bool ParseLogPriority(const char *string, size_t length, SDL_LogPriority *priority)
 {
     int i;
+
+    if (length == 0) {
+        return false;
+    }
 
     if (SDL_isdigit(*string)) {
         i = SDL_atoi(string);
@@ -346,20 +363,24 @@ static bool ParseLogPriority(const char *string, size_t length, SDL_LogPriority 
     return false;
 }
 
-static void ParseLogPriorities(const char *hint)
+static void ParseLogPriorities(const char *hint, SDL_LogPriority *priorities)
 {
     const char *name, *next;
     int category = DEFAULT_CATEGORY;
     SDL_LogPriority priority = SDL_LOG_PRIORITY_INVALID;
 
+    SDL_LockMutex(SDL_log_lock);
+
     if (SDL_strchr(hint, '=') == NULL) {
         if (ParseLogPriority(hint, SDL_strlen(hint), &priority)) {
-            SDL_SetLogPriorities(priority);
+            SDL_log_default_priority = priority;
+            for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
+                priorities[i] = priority;
+            }
         }
+        SDL_UnlockMutex(SDL_log_lock);
         return;
     }
-
-    SDL_LockMutex(SDL_log_lock);
 
     for (name = hint; name; name = next) {
         const char *sep = SDL_strchr(name, '=');
@@ -382,11 +403,13 @@ static void ParseLogPriorities(const char *hint)
             if (ParseLogPriority(value, len, &priority)) {
                 if (category == DEFAULT_CATEGORY) {
                     for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
-                        if (SDL_log_priorities[i] == SDL_LOG_PRIORITY_INVALID) {
-                            SDL_log_priorities[i] = priority;
+                        if (priorities[i] == SDL_LOG_PRIORITY_INVALID) {
+                            priorities[i] = priority;
                         }
                     }
                     SDL_log_default_priority = priority;
+                } else if (category >= 0 && category < SDL_arraysize(SDL_log_priorities)) {
+                    priorities[category] = priority;
                 } else {
                     SDL_SetLogPriority(category, priority);
                 }
@@ -397,60 +420,80 @@ static void ParseLogPriorities(const char *hint)
     SDL_UnlockMutex(SDL_log_lock);
 }
 
-void SDL_ResetLogPriorities(void)
+static void ResetLogPriorities(const char *hint)
 {
-    SDL_CheckInitLog();
-
     SDL_LockMutex(SDL_log_lock);
     {
         const char *env = SDL_getenv("DEBUG_INVOCATION");
         bool debug = (env && *env && *env != '0');
 
+        // SDL_GetLogPriority() reads SDL_log_priorities without the lock, so only store the final values there
+        SDL_LogPriority priorities[SDL_arraysize(SDL_log_priorities)];
+
         CleanupLogPriorities();
 
         SDL_log_default_priority = SDL_LOG_PRIORITY_INVALID;
         for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
-            SDL_log_priorities[i] = SDL_LOG_PRIORITY_INVALID;
+            priorities[i] = SDL_LOG_PRIORITY_INVALID;
         }
 
-        const char *hint = SDL_GetHint(SDL_HINT_LOGGING);
         if (hint) {
-            ParseLogPriorities(hint);
+            ParseLogPriorities(hint, priorities);
         }
 
         if (SDL_log_default_priority == SDL_LOG_PRIORITY_INVALID) {
-            SDL_log_default_priority = SDL_LOG_PRIORITY_ERROR;
+            SDL_log_default_priority = debug ? SDL_LOG_PRIORITY_DEBUG : SDL_LOG_PRIORITY_ERROR;
         }
         for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
-            if (SDL_log_priorities[i] != SDL_LOG_PRIORITY_INVALID) {
+            if (priorities[i] != SDL_LOG_PRIORITY_INVALID) {
                 continue;
             }
 
             switch (i) {
             case SDL_LOG_CATEGORY_APPLICATION:
                 if (debug) {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    priorities[i] = SDL_LOG_PRIORITY_DEBUG;
                 } else {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_INFO;
+                    priorities[i] = SDL_LOG_PRIORITY_INFO;
                 }
                 break;
             case SDL_LOG_CATEGORY_ASSERT:
-                SDL_log_priorities[i] = SDL_LOG_PRIORITY_WARN;
+                priorities[i] = SDL_LOG_PRIORITY_WARN;
                 break;
             case SDL_LOG_CATEGORY_TEST:
-                SDL_log_priorities[i] = SDL_LOG_PRIORITY_VERBOSE;
+                priorities[i] = SDL_LOG_PRIORITY_VERBOSE;
                 break;
             default:
                 if (debug) {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    priorities[i] = SDL_LOG_PRIORITY_DEBUG;
                 } else {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_ERROR;
+                    priorities[i] = SDL_LOG_PRIORITY_ERROR;
                 }
                 break;
             }
         }
+
+        for (int i = 0; i < SDL_arraysize(SDL_log_priorities); ++i) {
+            SDL_log_priorities[i] = priorities[i];
+        }
     }
     SDL_UnlockMutex(SDL_log_lock);
+}
+
+void SDL_ResetLogPriorities(void)
+{
+    SDL_CheckInitLog();
+
+    // SDL_LoggingChanged() takes SDL_log_lock while the hints are locked, so don't call SDL_GetHint() with SDL_log_lock held
+    const char *hint = SDL_GetHint(SDL_HINT_LOGGING);
+    const char *used_hint;
+    do {
+        used_hint = hint;
+        ResetLogPriorities(used_hint);
+
+        // Do it again if another thread has changed the hint, or the old value could replace the new one
+        hint = SDL_GetHint(SDL_HINT_LOGGING);
+    } while (hint != used_hint && (!hint || !used_hint || SDL_strcmp(hint, used_hint) != 0));
 }
 
 static void CleanupLogPrefixes(void)
@@ -664,6 +707,7 @@ void SDL_LogMessageV(int category, SDL_LogPriority priority, SDL_PRINTF_FORMAT_S
 
     SDL_LockMutex(SDL_log_function_lock);
     {
+        // Another thread might have removed the function since the check at the start
         if (SDL_log_function) {
             SDL_log_function(SDL_log_userdata, category, priority, message);
         }

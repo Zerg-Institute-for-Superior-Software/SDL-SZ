@@ -30,7 +30,7 @@ static SDL_AudioDevice *devptr = NULL;
 
 SDL_AudioDevice *NGAGE_GetAudioDeviceAddr()
 {
-    return devptr;
+    return (SDL_AudioDevice *)SDL_GetAtomicPointer((void **)&devptr);
 }
 
 static bool NGAGEAUDIO_OpenDevice(SDL_AudioDevice *device)
@@ -42,26 +42,23 @@ static bool NGAGEAUDIO_OpenDevice(SDL_AudioDevice *device)
     }
     device->hidden = phdata;
 
-    phdata->buffer[0] = SDL_calloc(1, device->buffer_size);
-    phdata->buffer[1] = SDL_calloc(1, device->buffer_size);
-    if (!phdata->buffer[0] || !phdata->buffer[1])
-    {
-        SDL_Log("Error: Failed to allocate audio buffers");
-        SDL_free(phdata->buffer[0]);
-        SDL_free(phdata->buffer[1]);
-        SDL_free(phdata);
-        return false;
-    }
-
-    phdata->fill_index = 0;
-
-    devptr = device;
-
     device->spec.format = SDL_AUDIO_S16LE;
     device->spec.channels = 1;
     device->spec.freq = 8000;
 
     SDL_UpdatedAudioDeviceFormat(device);
+
+    phdata->buffer[0] = SDL_calloc(1, device->buffer_size);
+    phdata->buffer[1] = SDL_calloc(1, device->buffer_size);
+    if (!phdata->buffer[0] || !phdata->buffer[1])
+    {
+        SDL_Log("Error: Failed to allocate audio buffers");
+        return false;
+    }
+
+    phdata->fill_index = 0;
+
+    SDL_SetAtomicPointer((void **)&devptr, device);
 
     return true;
 }
@@ -92,6 +89,10 @@ static void NGAGEAUDIO_CloseDevice(SDL_AudioDevice *device)
 {
     if (device->hidden) {
         SDL_PrivateAudioData *phdata = (SDL_PrivateAudioData *)device->hidden;
+
+        // The audio threads keep running, but they have to be done with this device.
+        SDL_SetAtomicPointer((void **)&devptr, NULL);
+        NGAGE_WaitForAudioDeviceUsers();
 
         SDL_free(phdata->buffer[0]);
         SDL_free(phdata->buffer[1]);

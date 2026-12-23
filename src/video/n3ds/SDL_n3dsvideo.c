@@ -153,6 +153,7 @@ static SDL_DisplayID AddN3DSDisplay(gfxScreen_t screen)
 
     modedata = SDL_malloc(sizeof(SDL_DisplayModeData));
     if (!modedata) {
+        SDL_free(display_driver_data);
         return 0;
     }
 
@@ -213,6 +214,14 @@ static bool N3DS_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *displa
     SDL_DisplayModeData *modedata = mode->internal;
 
     gfxSetScreenFormat(displaydata->screen, modedata->fmt);
+
+    // SDL only does this when the size of the window changes, but the format of the surface has to match, too.
+    for (SDL_Window *window = _this->windows; window; window = window->next) {
+        if (window->internal && window->internal->screen == displaydata->screen) {
+            window->surface_valid = false;
+        }
+    }
+
     return true;
 }
 

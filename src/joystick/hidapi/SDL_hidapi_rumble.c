@@ -41,7 +41,7 @@ typedef struct SDL_HIDAPI_RumbleRequest
 
 typedef struct SDL_HIDAPI_RumbleContext
 {
-    SDL_AtomicInt initialized;
+    SDL_InitState init;
     SDL_AtomicInt running;
     SDL_Thread *thread;
     SDL_Semaphore *request_sem;
@@ -135,8 +135,6 @@ static void SDL_HIDAPI_StopRumbleThread(SDL_HIDAPI_RumbleContext *ctx)
         SDL_DestroyMutex(SDL_HIDAPI_rumble_lock);
         SDL_HIDAPI_rumble_lock = NULL;
     }
-
-    SDL_SetAtomicInt(&ctx->initialized, false);
 }
 
 static bool SDL_HIDAPI_StartRumbleThread(SDL_HIDAPI_RumbleContext *ctx)
@@ -166,8 +164,11 @@ bool SDL_HIDAPI_LockRumble(void)
 {
     SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
 
-    if (SDL_CompareAndSwapAtomicInt(&ctx->initialized, false, true)) {
-        if (!SDL_HIDAPI_StartRumbleThread(ctx)) {
+    // Not all callers have locked the joysticks, so another thread may be starting the rumble thread right now
+    if (SDL_ShouldInit(&ctx->init)) {
+        const bool started = SDL_HIDAPI_StartRumbleThread(ctx);
+        SDL_SetInitialized(&ctx->init, started);
+        if (!started) {
             return false;
         }
     }
@@ -275,8 +276,9 @@ void SDL_HIDAPI_QuitRumble(void)
 {
     SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
 
-    if (SDL_GetAtomicInt(&ctx->running)) {
+    if (SDL_ShouldQuit(&ctx->init)) {
         SDL_HIDAPI_StopRumbleThread(ctx);
+        SDL_SetInitialized(&ctx->init, false);
     }
 }
 

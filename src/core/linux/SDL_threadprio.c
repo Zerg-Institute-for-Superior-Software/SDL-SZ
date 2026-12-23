@@ -289,6 +289,10 @@ bool SDL_SetLinuxThreadPriorityAndPolicy(Sint64 threadID, int sdlPriority, int s
     int osPriority;
 
     if (schedPolicy == SCHED_RR || schedPolicy == SCHED_FIFO) {
+#ifdef SDL_USE_LIBDBUS
+        // This gets rtkit_max_realtime_priority
+        pthread_once(&rtkit_initialize_once, rtkit_initialize);
+#endif
         if (sdlPriority == SDL_THREAD_PRIORITY_LOW) {
             osPriority = 1;
         } else if (sdlPriority == SDL_THREAD_PRIORITY_HIGH) {

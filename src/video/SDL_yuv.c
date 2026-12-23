@@ -52,7 +52,7 @@ static bool IsPacked4Format(Uint32 format)
  */
 bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, size_t *pitch)
 {
-    int sz_plane = 0, sz_plane_chroma = 0, sz_plane_packed = 0;
+    size_t sz_plane = 0, sz_plane_chroma = 0, sz_plane_packed = 0;
 
     if (IsPlanar1x1Format(format)) {
         /* sz_plane == w * h * bpp; */
@@ -63,7 +63,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
         if (!SDL_size_mul_check_overflow(s1, SDL_BYTESPERPIXEL(format), &s1)) {
             return SDL_SetError("width * height * bpp would overflow");
         }
-        sz_plane = (int)s1;
+        sz_plane = s1;
         sz_plane_chroma = sz_plane;
     } else if (IsPlanar2x2Format(format)) {
         {
@@ -75,7 +75,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_mul_check_overflow(s1, SDL_BYTESPERPIXEL(format), &s1)) {
                 return SDL_SetError("width * height * bpp would overflow");
             }
-            sz_plane = (int)s1;
+            sz_plane = s1;
         }
 
         {
@@ -95,7 +95,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_mul_check_overflow(s3, SDL_BYTESPERPIXEL(format), &s3)) {
                 return SDL_SetError("width * height * bpp would overflow");
             }
-            sz_plane_chroma = (int)s3;
+            sz_plane_chroma = s3;
         }
     } else if (IsPacked4Format(format)) {
         /* sz_plane_packed == ((w + 1) / 2) * h; */
@@ -107,7 +107,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
         if (!SDL_size_mul_check_overflow(s1, h, &s2)) {
             return SDL_SetError("width * height would overflow");
         }
-        sz_plane_packed = (int) s2;
+        sz_plane_packed = s2;
     } else {
         return SDL_Unsupported();
     }
@@ -120,7 +120,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
     case SDL_PIXELFORMAT_I4FL: /**< Planar mode: Y + U + V  (3 planes) */
 
         if (pitch) {
-            *pitch = w * SDL_BYTESPERPIXEL(format);
+            *pitch = (size_t)w * SDL_BYTESPERPIXEL(format);
         }
 
         if (size) {
@@ -132,7 +132,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_add_check_overflow(s1, sz_plane_chroma, &s2)) {
                 return SDL_SetError("Y + U + V would overflow");
             }
-            *size = (int)s2;
+            *size = s2;
         }
         break;
 
@@ -159,7 +159,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_mul_check_overflow(sz_plane_packed, 4, &s1)) {
                 return SDL_SetError("plane * 4 would overflow");
             }
-            *size = (int) s1;
+            *size = s1;
         }
         break;
 
@@ -167,7 +167,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
     case SDL_PIXELFORMAT_NV21: /**< Planar mode: Y + V/U interleaved  (2 planes) */
     case SDL_PIXELFORMAT_P010: /**< Planar mode: Y + U/V interleaved, 10 bit  (2 planes) */
         if (pitch) {
-            *pitch = w * SDL_BYTESPERPIXEL(format);
+            *pitch = (size_t)w * SDL_BYTESPERPIXEL(format);
         }
 
         if (size) {
@@ -179,7 +179,7 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
             if (!SDL_size_add_check_overflow(s1, sz_plane_chroma, &s2)) {
                 return SDL_SetError("Y + U + V would overflow");
             }
-            *size = (int) s2;
+            *size = s2;
         }
         break;
 
@@ -187,10 +187,26 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
         return SDL_Unsupported();
     }
 
+    // The pitch and the offsets of the planes are stored as int
+    if ((size && *size > SDL_MAX_SINT32) || (pitch && *pitch > SDL_MAX_SINT32)) {
+        return SDL_SetError("YUV size would overflow");
+    }
+
     return true;
 }
 
 #ifdef SDL_HAVE_YUV
+
+// Check whether the samples of all rows can be accessed as 16-bit values, if the format has them
+static bool AreYUVSamplesAligned(SDL_PixelFormat format, const void *yuv, int pitch)
+{
+    if (SDL_BYTESPERPIXEL(format) != sizeof(Uint16) || IsPacked4Format(format)) {
+        return true;
+    }
+    return ((((uintptr_t)yuv | (uintptr_t)pitch) & (sizeof(Uint16) - 1)) == 0);
+}
+
+static bool SDL_ConvertPixels_YUV_to_YUV_Copy(int width, int height, SDL_PixelFormat format, const void *src, int src_pitch, void *dst, int dst_pitch);
 
 static int GetYUVBitsPerPixel(SDL_PixelFormat format)
 {
@@ -269,7 +285,6 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
 {
     const Uint8 *planes[3] = { NULL, NULL, NULL };
     int pitches[3] = { 0, 0, 0 };
-    int uv_width;
 
     switch (format) {
     case SDL_PIXELFORMAT_YV12:
@@ -297,8 +312,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
         break;
     case SDL_PIXELFORMAT_P010:
         pitches[0] = yuv_pitch;
-        uv_width = ((width + 1) / 2) * 2;
-        pitches[1] = SDL_max(pitches[0], (int)(uv_width * sizeof(Uint16)));
+        pitches[1] = 2 * ((pitches[0] / SDL_BYTESPERPIXEL(format) + 1) / 2) * SDL_BYTESPERPIXEL(format);
         planes[0] = (const Uint8 *)yuv;
         planes[1] = planes[0] + pitches[0] * height;
         break;
@@ -762,6 +776,30 @@ bool SDL_ConvertPixels_YUV_to_RGB(int width, int height,
 
     if (!GetYUVConversionType(src_colorspace, width, height, GetYUVBitsPerPixel(src_format), &yuv_type)) {
         return false;
+    }
+
+    // The conversion functions need at least one pixel
+    if (width <= 0 || height <= 0) {
+        return true;
+    }
+
+    // The conversion functions step over whole samples to get to the next row
+    if (!AreYUVSamplesAligned(src_format, src, src_pitch)) {
+        bool result;
+        void *tmp;
+        size_t tmp_size, tmp_pitch;
+
+        if (!SDL_CalculateYUVSize(src_format, width, height, &tmp_size, &tmp_pitch)) {
+            return false;
+        }
+        tmp = SDL_malloc(tmp_size);
+        if (!tmp) {
+            return false;
+        }
+        result = SDL_ConvertPixels_YUV_to_YUV_Copy(width, height, src_format, src, src_pitch, tmp, (int)tmp_pitch) &&
+                 SDL_ConvertPixels_YUV_to_RGB(width, height, src_format, src_colorspace, src_properties, tmp, (int)tmp_pitch, dst_format, dst_colorspace, dst_properties, dst, dst_pitch);
+        SDL_free(tmp);
+        return result;
     }
 
     if (src_format == SDL_PIXELFORMAT_P010) {
@@ -1302,6 +1340,25 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
 #endif
 
     const SDL_Colorspace rgb_colorspace = GetOutputRGBColorspace(dst_colorspace);
+
+    // The conversion functions step over whole samples to get to the next row
+    if (!AreYUVSamplesAligned(dst_format, dst, dst_pitch)) {
+        bool result;
+        void *tmp;
+        size_t tmp_size, tmp_pitch;
+
+        if (!SDL_CalculateYUVSize(dst_format, width, height, &tmp_size, &tmp_pitch)) {
+            return false;
+        }
+        tmp = SDL_malloc(tmp_size);
+        if (!tmp) {
+            return false;
+        }
+        result = SDL_ConvertPixels_RGB_to_YUV(width, height, src_format, src_colorspace, src_properties, src, src_pitch, dst_format, dst_colorspace, dst_properties, tmp, (int)tmp_pitch) &&
+                 SDL_ConvertPixels_YUV_to_YUV_Copy(width, height, dst_format, tmp, (int)tmp_pitch, dst, dst_pitch);
+        SDL_free(tmp);
+        return result;
+    }
 
     if (dst_format == SDL_PIXELFORMAT_P010) {
         if (src_format == SDL_PIXELFORMAT_XBGR2101010 && src_colorspace == rgb_colorspace) {
@@ -2669,16 +2726,12 @@ static bool SDL_ConvertPixels_Packed4_to_Planar2x2(int width, int height,
         // Last column
         if (x == (width - 1)) {
             // Row 1
-            *dstY1 = *srcY1;
-            srcY1 += 2;
             *dstY1++ = *srcY1;
-            srcY1 += 2;
+            srcY1 += 4;
 
             // Row 2
-            *dstY2 = *srcY2;
-            srcY2 += 2;
             *dstY2++ = *srcY2;
-            srcY2 += 2;
+            srcY2 += 4;
 
             *dstU = (Uint8)(((Uint32)*srcU1 + *srcU2) / 2);
             *dstV = (Uint8)(((Uint32)*srcV1 + *srcV2) / 2);
@@ -2753,9 +2806,9 @@ bool SDL_ConvertPixels_YUV_to_YUV(int width, int height,
         return SDL_ConvertPixels_Planar2x2_to_Planar2x2(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
     } else if (IsPacked4Format(src_format) && IsPacked4Format(dst_format)) {
         return SDL_ConvertPixels_Packed4_to_Packed4(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
-    } else if (IsPlanar2x2Format(src_format) && IsPacked4Format(dst_format)) {
+    } else if (IsPlanar2x2Format(src_format) && SDL_BYTESPERPIXEL(src_format) == 1 && IsPacked4Format(dst_format)) {
         return SDL_ConvertPixels_Planar2x2_to_Packed4(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
-    } else if (IsPacked4Format(src_format) && IsPlanar2x2Format(dst_format)) {
+    } else if (IsPacked4Format(src_format) && IsPlanar2x2Format(dst_format) && SDL_BYTESPERPIXEL(dst_format) == 1) {
         return SDL_ConvertPixels_Packed4_to_Planar2x2(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
     } else {
         return SDL_SetError("SDL_ConvertPixels_YUV_to_YUV: Unsupported YUV conversion: %s -> %s", SDL_GetPixelFormatName(src_format),

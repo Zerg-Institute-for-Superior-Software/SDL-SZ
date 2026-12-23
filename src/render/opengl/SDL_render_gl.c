@@ -144,6 +144,7 @@ typedef struct
     // YUV texture support
     bool yuv;
     bool nv12;
+    float yuv_params[NUM_YUV_SHADER_PARAMS];
     GLuint utexture;
     bool utexture_external;
     GLuint vtexture;
@@ -473,6 +474,8 @@ static bool GL_CreatePalette(SDL_Renderer *renderer, SDL_TexturePalette *palette
     }
     palette->internal = palettedata;
 
+    GL_ActivateRenderer(renderer);
+
     data->drawstate.texture = NULL; // we trash this state.
 
     const GLenum textype = data->textype;
@@ -511,9 +514,21 @@ static void GL_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *palett
     GL_PaletteData *palettedata = (GL_PaletteData *)palette->internal;
 
     if (palettedata) {
+        GL_ActivateRenderer(renderer);
+
         data->glDeleteTextures(1, &palettedata->texture);
         SDL_free(palettedata);
     }
+}
+
+static bool GL_ChangeTexturePalette(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GL_RenderData *data = (GL_RenderData *)renderer->internal;
+
+    if (data->drawstate.texture == texture) {
+        data->drawstate.texture = NULL; // bind the new palette with the next draw
+    }
+    return true;
 }
 
 static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
@@ -587,7 +602,7 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
             return false;
         }
     }
-    texture->internal = data;
+    texture->internal = data; // GL_DestroyTexture() cleans up if there is an error after this
 
     if (renderdata->GL_ARB_texture_non_power_of_two_supported) {
         texture_w = texture->w;
@@ -635,7 +650,7 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         renderdata->glTexParameteri(textype, GL_TEXTURE_STORAGE_HINT_APPLE,
                                     GL_STORAGE_CACHED_APPLE);
     }
-    if (texture->access == SDL_TEXTUREACCESS_STREAMING && texture->format == SDL_PIXELFORMAT_ARGB8888 && (texture->w % 8) == 0) {
+    if (!data->texture_external && texture->access == SDL_TEXTUREACCESS_STREAMING && texture->format == SDL_PIXELFORMAT_ARGB8888 && (texture->w % 8) == 0) {
         renderdata->glPixelStorei(GL_UNPACK_CLIENT_STORAGE_APPLE, GL_TRUE);
         renderdata->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH,
@@ -645,16 +660,11 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         renderdata->glPixelStorei(GL_UNPACK_CLIENT_STORAGE_APPLE, GL_FALSE);
     } else
 #endif
-    {
+    if (!data->texture_external) {
         renderdata->glTexImage2D(textype, 0, internalFormat, texture_w,
                                  texture_h, 0, format, type, NULL);
     }
     if (!GL_CheckError("glTexImage2D()", renderer)) {
-        if (!data->texture_external) {
-            renderdata->glDeleteTextures(1, &data->texture);
-        }
-        SDL_free(data->pixels);
-        SDL_free(data);
         return false;
     }
     SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
@@ -678,15 +688,19 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         }
 
         renderdata->glBindTexture(textype, data->utexture);
-        renderdata->glTexImage2D(textype, 0, internalFormat, (texture_w + 1) / 2,
-                                 (texture_h + 1) / 2, 0, format, type, NULL);
+        if (!data->utexture_external) {
+            renderdata->glTexImage2D(textype, 0, internalFormat, (texture_w + 1) / 2,
+                                     (texture_h + 1) / 2, 0, format, type, NULL);
+        }
         SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, textype, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_U_NUMBER, data->utexture);
 
         renderdata->glBindTexture(textype, data->vtexture);
-        renderdata->glTexImage2D(textype, 0, internalFormat, (texture_w + 1) / 2,
-                                 (texture_h + 1) / 2, 0, format, type, NULL);
+        if (!data->vtexture_external) {
+            renderdata->glTexImage2D(textype, 0, internalFormat, (texture_w + 1) / 2,
+                                     (texture_h + 1) / 2, 0, format, type, NULL);
+        }
         SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, textype, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_V_NUMBER, data->vtexture);
@@ -709,13 +723,17 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         }
 
         renderdata->glBindTexture(textype, data->utexture);
-        renderdata->glTexImage2D(textype, 0, internalFormat, texture_w, texture_h, 0, format, type, NULL);
+        if (!data->utexture_external) {
+            renderdata->glTexImage2D(textype, 0, internalFormat, texture_w, texture_h, 0, format, type, NULL);
+        }
         SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, textype, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_U_NUMBER, data->utexture);
 
         renderdata->glBindTexture(textype, data->vtexture);
-        renderdata->glTexImage2D(textype, 0, internalFormat, texture_w, texture_h, 0, format, type, NULL);
+        if (!data->vtexture_external) {
+            renderdata->glTexImage2D(textype, 0, internalFormat, texture_w, texture_h, 0, format, type, NULL);
+        }
         SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, textype, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_V_NUMBER, data->vtexture);
@@ -732,8 +750,10 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
             renderdata->glGenTextures(1, &data->utexture);
         }
         renderdata->glBindTexture(textype, data->utexture);
-        renderdata->glTexImage2D(textype, 0, GL_LUMINANCE_ALPHA, (texture_w + 1) / 2,
-                                 (texture_h + 1) / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, NULL);
+        if (!data->utexture_external) {
+            renderdata->glTexImage2D(textype, 0, GL_LUMINANCE_ALPHA, (texture_w + 1) / 2,
+                                     (texture_h + 1) / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, NULL);
+        }
         SetTextureScaleMode(renderdata, textype, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, textype, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_OPENGL_TEXTURE_UV_NUMBER, data->utexture);
@@ -768,10 +788,17 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
                 data->shader = SHADER_NV21_RA;
             }
         }
-        data->shader_params = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
-        if (!data->shader_params) {
+        const float *YCbCr_matrix = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
+        if (!YCbCr_matrix) {
             return SDL_SetError("Unsupported YUV colorspace");
         }
+        SDL_memcpy(data->yuv_params, YCbCr_matrix, 16 * sizeof(float));
+        if (texture->format != SDL_PIXELFORMAT_I444 && renderdata->GL_ARB_texture_non_power_of_two_supported) {
+            // The size of the U and V planes is rounded up, so they extend past the edge of the Y plane
+            data->yuv_params[16] = (texture->w & 1) ? 1.0f / (texture->w + 1) : 0.0f;
+            data->yuv_params[17] = (texture->h & 1) ? 1.0f / (texture->h + 1) : 0.0f;
+        }
+        data->shader_params = data->yuv_params;
     }
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {
@@ -781,12 +808,6 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         const GLenum status = renderdata->glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
         renderdata->glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, renderer->target ? ((GL_TextureData *)renderer->target->internal)->fbo : 0);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE_EXT) {
-            renderdata->glDeleteFramebuffersEXT(1, &data->fbo);
-            if (!data->texture_external) {
-                renderdata->glDeleteTextures(1, &data->texture);
-            }
-            SDL_free(data->pixels);
-            SDL_free(data);
             return SDL_SetError("Texture framebuffer was incomplete (0x%X)", (unsigned int) status);
         }
     }
@@ -794,6 +815,22 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
     renderdata->glDisable(textype);
 
     return GL_CheckError("", renderer);
+}
+
+static void GL_UploadPixels(GL_RenderData *renderdata, int x, int y, int w, int h, GLenum format, GLenum formattype, const void *pixels, int pitch, int bpp)
+{
+    const GLenum textype = renderdata->textype;
+
+    if ((pitch % bpp) == 0) {
+        renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / bpp);
+        renderdata->glTexSubImage2D(textype, 0, x, y, w, h, format, formattype, pixels);
+    } else {
+        // OpenGL can only skip whole pixels between the rows
+        renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        for (int row = 0; row < h; ++row) {
+            renderdata->glTexSubImage2D(textype, 0, x, y + row, w, 1, format, formattype, (const Uint8 *)pixels + (size_t)row * pitch);
+        }
+    }
 }
 
 static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
@@ -812,10 +849,8 @@ static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     renderdata->glBindTexture(textype, data->texture);
     renderdata->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, (pitch / texturebpp));
-    renderdata->glTexSubImage2D(textype, 0, rect->x, rect->y, rect->w,
-                                rect->h, data->format, data->formattype,
-                                pixels);
+    GL_UploadPixels(renderdata, rect->x, rect->y, rect->w, rect->h,
+                    data->format, data->formattype, pixels, pitch, texturebpp);
     if (data->yuv) {
         if (texture->format == SDL_PIXELFORMAT_I444) {
             // Skip to the correct offset into the next texture
@@ -937,11 +972,9 @@ static bool GL_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
                                 rect->h, data->format, data->formattype,
                                 Yplane);
 
-    renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, UVpitch / 2);
     renderdata->glBindTexture(textype, data->utexture);
-    renderdata->glTexSubImage2D(textype, 0, rect->x / 2, rect->y / 2,
-                                (rect->w + 1) / 2, (rect->h + 1) / 2,
-                                GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, UVplane);
+    GL_UploadPixels(renderdata, rect->x / 2, rect->y / 2, (rect->w + 1) / 2, (rect->h + 1) / 2,
+                    GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, UVplane, UVpitch, 2);
 
     return GL_CheckError("glTexSubImage2D()", renderer);
 }
@@ -952,9 +985,14 @@ static bool GL_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     GL_TextureData *data = (GL_TextureData *)texture->internal;
 
     data->locked_rect = *rect;
-    *pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    if (data->yuv || data->nv12) {
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        *pixels = data->pixels;
+    } else {
+        *pixels =
+            (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
+                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
     *pitch = data->pitch;
     return true;
 }
@@ -966,9 +1004,13 @@ static void GL_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     void *pixels;
 
     rect = &data->locked_rect;
-    pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    if (data->yuv || data->nv12) {
+        pixels = data->pixels;
+    } else {
+        pixels =
+            (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
+                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
     GL_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
 }
 
@@ -983,6 +1025,7 @@ static bool GL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     }
 
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true;
 
     data->glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, texture ? ((GL_TextureData *)texture->internal)->fbo : 0);
 
@@ -1643,7 +1686,8 @@ static SDL_Surface *GL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *
         return NULL;
     }
 
-    surface = SDL_CreateSurfaceUninitialized(rect->w, rect->h, format);
+    // glReadPixels() doesn't write pixels that are outside of the framebuffer
+    surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
     if (!surface) {
         return NULL;
     }
@@ -1687,8 +1731,8 @@ static void GL_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 
     if (renderdata->drawstate.texture == texture) {
         renderdata->drawstate.texture = NULL;
-        renderdata->drawstate.shader_params = NULL;
     }
+    renderdata->drawstate.shader_params = NULL; // may point into the data of this texture, even if it's not bound anymore
     if (renderdata->drawstate.target == texture) {
         renderdata->drawstate.target = NULL;
     }
@@ -1752,6 +1796,10 @@ static void GL_DestroyRenderer(SDL_Renderer *renderer)
 static bool GL_SetVSync(SDL_Renderer *renderer, const int vsync)
 {
     int interval = 0;
+
+    if (!GL_ActivateRenderer(renderer)) {
+        return false;
+    }
 
     if (!SDL_GL_SetSwapInterval(vsync)) {
         return false;
@@ -1830,6 +1878,7 @@ static bool GL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Pr
     renderer->CreatePalette = GL_CreatePalette;
     renderer->UpdatePalette = GL_UpdatePalette;
     renderer->DestroyPalette = GL_DestroyPalette;
+    renderer->ChangeTexturePalette = GL_ChangeTexturePalette;
     renderer->CreateTexture = GL_CreateTexture;
     renderer->UpdateTexture = GL_UpdateTexture;
     renderer->UpdateTextureYUV = GL_UpdateTextureYUV;

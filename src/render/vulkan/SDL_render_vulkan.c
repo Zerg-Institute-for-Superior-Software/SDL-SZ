@@ -391,8 +391,8 @@ typedef struct
     VkDescriptorSetLayout descriptorSetLayout;
     VkPipelineLayout pipelineLayout;
 
-    // Vertex buffer data
-    VULKAN_Buffer vertexBuffers[SDL_VULKAN_NUM_VERTEX_BUFFERS];
+    // Vertex buffer data, SDL_VULKAN_NUM_VERTEX_BUFFERS for each command buffer
+    VULKAN_Buffer *vertexBuffers;
     VULKAN_VertexShaderConstants vertexShaderConstantsData;
 
     // Data for staging/allocating textures
@@ -437,6 +437,7 @@ typedef struct
     VkSemaphore *renderingFinishedSemaphores;
     VkSemaphore currentImageAvailableSemaphore;
     uint32_t currentSwapchainImageIndex;
+    bool swapchainImageAcquired;
 
     VkPipelineStageFlags *waitDestStageMasks;
     VkSemaphore *waitRenderSemaphores;
@@ -642,6 +643,7 @@ static void VULKAN_RecordExternalImageBarrier(VULKAN_RenderData *rendererData, V
 static void VULKAN_RecordPipelineImageBarrier(VULKAN_RenderData *rendererData, VkAccessFlags sourceAccessMask, VkAccessFlags destAccessMask, VkPipelineStageFlags srcStageFlags, VkPipelineStageFlags dstStageFlags, VkImageLayout destLayout, VkImage image, VkImageLayout *imageLayout);
 static bool VULKAN_FindMemoryTypeIndex(VULKAN_RenderData *rendererData, uint32_t typeBits, VkMemoryPropertyFlags requiredFlags, VkMemoryPropertyFlags desiredFlags, uint32_t *memoryTypeIndexOut);
 static VkResult VULKAN_CreateWindowSizeDependentResources(SDL_Renderer *renderer);
+static bool VULKAN_HandleDeviceLost(SDL_Renderer *renderer);
 static VkDescriptorPool VULKAN_AllocateDescriptorPool(VULKAN_RenderData *rendererData);
 static VkResult VULKAN_CreateDescriptorSetAndPipelineLayout(VULKAN_RenderData *rendererData, VkSampler samplerYcbcr, VkDescriptorSetLayout *descriptorSetLayoutOut, VkPipelineLayout *pipelineLayoutOut);
 #ifdef SDL_PLATFORM_ANDROID
@@ -688,10 +690,14 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
         SDL_free(rendererData->waitRenderSemaphores);
         rendererData->waitRenderSemaphores = NULL;
     }
+    rendererData->waitRenderSemaphoreCount = 0;
+    rendererData->waitRenderSemaphoreMax = 0;
     if (rendererData->signalRenderSemaphores) {
         SDL_free(rendererData->signalRenderSemaphores);
         rendererData->signalRenderSemaphores = NULL;
     }
+    rendererData->signalRenderSemaphoreCount = 0;
+    rendererData->signalRenderSemaphoreMax = 0;
     if (rendererData->surfaceFormats != NULL) {
         SDL_free(rendererData->surfaceFormats);
         rendererData->surfaceFormats = NULL;
@@ -743,10 +749,13 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
             rendererData->samplers[i] = VK_NULL_HANDLE;
         }
     }
-    for (uint32_t i = 0; i < SDL_arraysize(rendererData->vertexBuffers); i++ ) {
-        VULKAN_DestroyBuffer(rendererData, &rendererData->vertexBuffers[i]);
+    if (rendererData->vertexBuffers) {
+        for (uint32_t i = 0; i < rendererData->swapchainImageCount * SDL_VULKAN_NUM_VERTEX_BUFFERS; i++) {
+            VULKAN_DestroyBuffer(rendererData, &rendererData->vertexBuffers[i]);
+        }
+        SDL_free(rendererData->vertexBuffers);
+        rendererData->vertexBuffers = NULL;
     }
-    SDL_zeroa(rendererData->vertexBuffers);
     for (uint32_t i = 0; i < VULKAN_RENDERPASS_COUNT; i++) {
         if (rendererData->renderPasses[i] != VK_NULL_HANDLE) {
             vkDestroyRenderPass(rendererData->device, rendererData->renderPasses[i], NULL);
@@ -782,8 +791,7 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
         vkDestroyCommandPool(rendererData->device, rendererData->commandPool, NULL);
         rendererData->commandPool = VK_NULL_HANDLE;
     }
-    if (rendererData->descriptorPools) {
-        SDL_assert(rendererData->numDescriptorPools);
+    if (rendererData->descriptorPools && rendererData->numDescriptorPools) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             for (uint32_t j = 0; j < rendererData->numDescriptorPools[i]; j++) {
                 if (rendererData->descriptorPools[i][j] != VK_NULL_HANDLE) {
@@ -792,11 +800,11 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
             }
             SDL_free(rendererData->descriptorPools[i]);
         }
-        SDL_free(rendererData->descriptorPools);
-        rendererData->descriptorPools = NULL;
-        SDL_free(rendererData->numDescriptorPools);
-        rendererData->numDescriptorPools = NULL;
     }
+    SDL_free(rendererData->descriptorPools);
+    rendererData->descriptorPools = NULL;
+    SDL_free(rendererData->numDescriptorPools);
+    rendererData->numDescriptorPools = NULL;
     for (uint32_t i = 0; i < NUM_SHADERS; i++) {
         if (rendererData->vertexShaderModules[i] != VK_NULL_HANDLE) {
             vkDestroyShaderModule(rendererData->device, rendererData->vertexShaderModules[i], NULL);
@@ -822,32 +830,31 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
     rendererData->pipelineStates = NULL;
     rendererData->pipelineStateCount = 0;
 
-    if (rendererData->currentUploadBuffer) {
+    if (rendererData->uploadBuffers && rendererData->currentUploadBuffer) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; ++i) {
             for (int j = 0; j < rendererData->currentUploadBuffer[i]; ++j) {
                 VULKAN_DestroyBuffer(rendererData, &rendererData->uploadBuffers[i][j]);
             }
             SDL_free(rendererData->uploadBuffers[i]);
         }
-        SDL_free(rendererData->uploadBuffers);
-        rendererData->uploadBuffers = NULL;
-        SDL_free(rendererData->currentUploadBuffer);
-        rendererData->currentUploadBuffer = NULL;
     }
+    SDL_free(rendererData->uploadBuffers);
+    rendererData->uploadBuffers = NULL;
+    SDL_free(rendererData->currentUploadBuffer);
+    rendererData->currentUploadBuffer = NULL;
 
-    if (rendererData->constantBuffers) {
-        SDL_assert(rendererData->numConstantBuffers);
+    if (rendererData->constantBuffers && rendererData->numConstantBuffers) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; ++i) {
             for (uint32_t j = 0; j < rendererData->numConstantBuffers[i]; j++) {
                 VULKAN_DestroyBuffer(rendererData, &rendererData->constantBuffers[i][j]);
             }
             SDL_free(rendererData->constantBuffers[i]);
         }
-        SDL_free(rendererData->constantBuffers);
-        rendererData->constantBuffers = NULL;
-        SDL_free(rendererData->numConstantBuffers);
-        rendererData->numConstantBuffers = NULL;
     }
+    SDL_free(rendererData->constantBuffers);
+    rendererData->constantBuffers = NULL;
+    SDL_free(rendererData->numConstantBuffers);
+    rendererData->numConstantBuffers = NULL;
 
     if (rendererData->device != VK_NULL_HANDLE) {
         if (!rendererData->device_external) {
@@ -885,6 +892,9 @@ static void VULKAN_DestroyBuffer(VULKAN_RenderData *rendererData, VULKAN_Buffer 
 static VkResult VULKAN_AllocateBuffer(VULKAN_RenderData *rendererData, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags requiredMemoryProps, VkMemoryPropertyFlags desiredMemoryProps, VULKAN_Buffer *bufferOut)
 {
     VkResult result;
+
+    SDL_zerop(bufferOut);
+
     VkBufferCreateInfo bufferCreateInfo = { 0 };
     bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferCreateInfo.size = size;
@@ -1202,11 +1212,9 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
     rendererData->currentImageAvailableSemaphore = VK_NULL_HANDLE;
     result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, UINT64_MAX,
         rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
-        if (!(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
-            result = VULKAN_CreateWindowSizeDependentResources(renderer);
-        }
-        return result;
+    if ((result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) &&
+        !(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
+        return VULKAN_CreateWindowSizeDependentResources(renderer);
     } else if(result == VK_SUBOPTIMAL_KHR) {
         // Suboptimal, but we can continue
     } else if (result != VK_SUCCESS) {
@@ -1214,6 +1222,7 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
         return result;
     }
     rendererData->currentImageAvailableSemaphore = rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex];
+    rendererData->swapchainImageAcquired = true;
     return result;
 }
 
@@ -1263,6 +1272,31 @@ static void VULKAN_BeginRenderPass(VULKAN_RenderData *rendererData, VkAttachment
     vkCmdBeginRenderPass(rendererData->currentCommandBuffer, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
 }
 
+static void VULKAN_PrepareSwapchainImage(VULKAN_RenderData *rendererData)
+{
+    // Ensure the swapchain is in the correct layout
+    if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] == VK_IMAGE_LAYOUT_UNDEFINED) {
+        VULKAN_RecordPipelineImageBarrier(rendererData,
+            0,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
+            &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+    }
+    else if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        VULKAN_RecordPipelineImageBarrier(rendererData,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
+            &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+    }
+}
+
 static bool VULKAN_EnsureCommandBuffer(VULKAN_RenderData *rendererData)
 {
     if (rendererData->currentCommandBuffer == VK_NULL_HANDLE) {
@@ -1273,27 +1307,36 @@ static bool VULKAN_EnsureCommandBuffer(VULKAN_RenderData *rendererData)
         rendererData->currentCommandBuffer = rendererData->commandBuffers[rendererData->currentCommandBufferIndex];
         VULKAN_ResetCommandList(rendererData);
 
-        // Ensure the swapchain is in the correct layout
-        if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] == VK_IMAGE_LAYOUT_UNDEFINED) {
-            VULKAN_RecordPipelineImageBarrier(rendererData,
-                0,
-                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
-                &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+        if (rendererData->swapchainImageAcquired) {
+            VULKAN_PrepareSwapchainImage(rendererData);
         }
-        else if (rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex] != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-            VULKAN_RecordPipelineImageBarrier(rendererData,
-                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                rendererData->swapchainImages[rendererData->currentSwapchainImageIndex],
-                &rendererData->swapchainImageLayouts[rendererData->currentSwapchainImageIndex]);
+    }
+    return true;
+}
+
+// Call this before using the current swapchain image, because it may not have been possible to acquire one after the last present
+static bool VULKAN_EnsureSwapchainImage(SDL_Renderer *renderer)
+{
+    VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
+
+    if (rendererData->swapchainImageAcquired || !rendererData->commandBuffers) {
+        return true;
+    }
+
+    if (VULKAN_AcquireNextSwapchainImage(renderer) == VK_ERROR_DEVICE_LOST) {
+        if (VULKAN_HandleDeviceLost(renderer)) {
+            SDL_SetError("Acquiring a swapchain image failed, device lost");
+        } else {
+            // Recovering from device lost failed, error is already set
         }
+        return false;
+    }
+    if (!rendererData->swapchainImageAcquired) {
+        return false;
+    }
+
+    if (rendererData->currentCommandBuffer != VK_NULL_HANDLE) {
+        VULKAN_PrepareSwapchainImage(rendererData);
     }
     return true;
 }
@@ -1413,6 +1456,7 @@ static void VULKAN_DestroyRenderer(SDL_Renderer *renderer)
             vkDeviceWaitIdle(rendererData->device);
             VULKAN_DestroyAll(renderer);
         }
+        SDL_DestroyProperties(rendererData->create_props);
         SDL_free(rendererData);
     }
 }
@@ -1600,6 +1644,7 @@ static VULKAN_PipelineState *VULKAN_CreatePipelineState(SDL_Renderer *renderer,
 
     pipelineStates = (VULKAN_PipelineState *)SDL_realloc(rendererData->pipelineStates, (rendererData->pipelineStateCount + 1) * sizeof(*pipelineStates));
     if (!pipelineStates) {
+        vkDestroyPipeline(rendererData->device, pipeline, NULL);
         return NULL;
     }
     pipelineStates[rendererData->pipelineStateCount].shader = shader;
@@ -1756,6 +1801,9 @@ static VkResult VULKAN_FindPhysicalDevice(VULKAN_RenderData *rendererData)
         return VK_ERROR_UNKNOWN;
     }
     physicalDevices = (VkPhysicalDevice *)SDL_malloc(sizeof(VkPhysicalDevice) * physicalDeviceCount);
+    if (!physicalDevices) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = vkEnumeratePhysicalDevices(rendererData->instance, &physicalDeviceCount, physicalDevices);
     if (result != VK_SUCCESS) {
         SDL_free(physicalDevices);
@@ -1890,9 +1938,14 @@ static VkResult VULKAN_GetSurfaceFormats(VULKAN_RenderData *rendererData)
         return result;
     }
     if (rendererData->surfaceFormatsCount > rendererData->surfaceFormatsAllocatedCount) {
-        rendererData->surfaceFormatsAllocatedCount = rendererData->surfaceFormatsCount;
         SDL_free(rendererData->surfaceFormats);
-        rendererData->surfaceFormats = (VkSurfaceFormatKHR *)SDL_malloc(sizeof(VkSurfaceFormatKHR) * rendererData->surfaceFormatsAllocatedCount);
+        rendererData->surfaceFormatsAllocatedCount = 0;
+        rendererData->surfaceFormats = (VkSurfaceFormatKHR *)SDL_malloc(sizeof(VkSurfaceFormatKHR) * rendererData->surfaceFormatsCount);
+        if (!rendererData->surfaceFormats) {
+            rendererData->surfaceFormatsCount = 0;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        rendererData->surfaceFormatsAllocatedCount = rendererData->surfaceFormatsCount;
     }
     result = vkGetPhysicalDeviceSurfaceFormatsKHR(rendererData->physicalDevice,
                                                   rendererData->surface,
@@ -1933,6 +1986,9 @@ static bool VULKAN_DeviceExtensionsFound(VULKAN_RenderData *rendererData, int ex
     }
     if (extensionCount > 0 ) {
         VkExtensionProperties *extensionProperties = (VkExtensionProperties *)SDL_calloc(extensionCount, sizeof(VkExtensionProperties));
+        if (!extensionProperties) {
+            return false;
+        }
         result = vkEnumerateDeviceExtensionProperties(rendererData->physicalDevice, NULL, &extensionCount, extensionProperties);
         if (result != VK_SUCCESS ) {
             SET_ERROR_CODE("vkEnumerateDeviceExtensionProperties()", result);
@@ -1966,6 +2022,9 @@ static bool VULKAN_InstanceExtensionFound(VULKAN_RenderData *rendererData, const
     }
     if (extensionCount > 0 ) {
         VkExtensionProperties *extensionProperties = (VkExtensionProperties *)SDL_calloc(extensionCount, sizeof(VkExtensionProperties));
+        if (!extensionProperties) {
+            return false;
+        }
         result = vkEnumerateInstanceExtensionProperties(NULL, &extensionCount, extensionProperties);
         if (result != VK_SUCCESS ) {
             SET_ERROR_CODE("vkEnumerateInstanceExtensionProperties()", result);
@@ -1993,6 +2052,9 @@ static bool VULKAN_ValidationLayersFound(void)
     vkEnumerateInstanceLayerProperties(&instanceLayerCount, NULL);
     if (instanceLayerCount > 0) {
         VkLayerProperties *instanceLayers = (VkLayerProperties *)SDL_calloc(instanceLayerCount, sizeof(VkLayerProperties));
+        if (!instanceLayers) {
+            return false;
+        }
         vkEnumerateInstanceLayerProperties(&instanceLayerCount, instanceLayers);
         for (i = 0; i < instanceLayerCount; i++) {
             if (!SDL_strcmp(SDL_VULKAN_VALIDATION_LAYER_NAME, instanceLayers[i].layerName)) {
@@ -2085,6 +2147,9 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         char const *const *instanceExtensions = SDL_Vulkan_GetInstanceExtensions(&instanceCreateInfo.enabledExtensionCount);
 
         const char **instanceExtensionsCopy = (const char **)SDL_calloc(instanceCreateInfo.enabledExtensionCount + 3, sizeof(const char *));
+        if (!instanceExtensionsCopy) {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
         for (uint32_t i = 0; i < instanceCreateInfo.enabledExtensionCount; i++) {
             instanceExtensionsCopy[i] = instanceExtensions[i];
         }
@@ -2268,7 +2333,8 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         return result;
     }
 
-    if (VULKAN_GetSurfaceFormats(rendererData) != VK_SUCCESS) {
+    result = VULKAN_GetSurfaceFormats(rendererData);
+    if (result != VK_SUCCESS) {
         VULKAN_DestroyAll(renderer);
         return result;
     }
@@ -2299,11 +2365,6 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
     if (result != VK_SUCCESS) {
         VULKAN_DestroyAll(renderer);
         return result;
-    }
-
-    // Create default vertex buffers
-    for (uint32_t i = 0; i < SDL_VULKAN_NUM_VERTEX_BUFFERS; ++i) {
-        VULKAN_CreateVertexBuffer(rendererData, i, SDL_VULKAN_VERTEX_BUFFER_DEFAULT_SIZE);
     }
 
     SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
@@ -2413,6 +2474,7 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     }
 
     // clean up previous swapchain resources
+    rendererData->swapchainImageAcquired = false;
     if (rendererData->swapchainImageViews) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             vkDestroyImageView(rendererData->device, rendererData->swapchainImageViews[i], NULL);
@@ -2477,6 +2539,13 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
         SDL_free(rendererData->renderingFinishedSemaphores);
         rendererData->renderingFinishedSemaphores = NULL;
+    }
+    if (rendererData->vertexBuffers) {
+        for (uint32_t i = 0; i < rendererData->swapchainImageCount * SDL_VULKAN_NUM_VERTEX_BUFFERS; ++i) {
+            VULKAN_DestroyBuffer(rendererData, &rendererData->vertexBuffers[i]);
+        }
+        SDL_free(rendererData->vertexBuffers);
+        rendererData->vertexBuffers = NULL;
     }
     if (rendererData->currentUploadBuffer) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; ++i) {
@@ -2579,6 +2648,9 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
         if (presentModeCount > 0) {
             VkPresentModeKHR *presentModes = (VkPresentModeKHR *)SDL_calloc(presentModeCount, sizeof(VkPresentModeKHR));
+            if (!presentModes) {
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
+            }
             result = vkGetPhysicalDeviceSurfacePresentModesKHR(rendererData->physicalDevice, rendererData->surface, &presentModeCount, presentModes);
             if (result != VK_SUCCESS) {
                 SET_ERROR_CODE("vkGetPhysicalDeviceSurfacePresentModesKHR()", result);
@@ -2678,6 +2750,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     }
 
     rendererData->swapchainImages = (VkImage *)SDL_malloc(sizeof(VkImage) * rendererData->swapchainImageCount);
+    if (!rendererData->swapchainImages) {
+        rendererData->swapchainImageCount = 0;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = vkGetSwapchainImagesKHR(rendererData->device,
                                      rendererData->swapchain,
                                      &rendererData->swapchainImageCount,
@@ -2709,6 +2785,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         rendererData->swapchainImageViews = (VkImageView *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkImageView));
         SDL_free(rendererData->swapchainImageLayouts);
         rendererData->swapchainImageLayouts = (VkImageLayout *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkImageLayout));
+        if (!rendererData->swapchainImageViews || !rendererData->swapchainImageLayouts) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             imageViewCreateInfo.image = rendererData->swapchainImages[i];
             result = vkCreateImageView(rendererData->device, &imageViewCreateInfo, NULL, &rendererData->swapchainImageViews[i]);
@@ -2728,6 +2808,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     commandBufferAllocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     commandBufferAllocateInfo.commandBufferCount = rendererData->swapchainImageCount;
     rendererData->commandBuffers = (VkCommandBuffer *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkCommandBuffer));
+    if (!rendererData->commandBuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = vkAllocateCommandBuffers(rendererData->device, &commandBufferAllocateInfo, rendererData->commandBuffers);
     if (result != VK_SUCCESS) {
         VULKAN_DestroyAll(renderer);
@@ -2737,6 +2821,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
 
     // Create fences
     rendererData->fences = (VkFence *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkFence));
+    if (!rendererData->fences) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         VkFenceCreateInfo fenceCreateInfo = { 0 };
         fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -2757,6 +2845,10 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
     }
     rendererData->framebuffers = (VkFramebuffer *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkFramebuffer));
+    if (!rendererData->framebuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     result = VULKAN_CreateFramebuffersAndRenderPasses(renderer,
         rendererData->swapchainSize.width,
         rendererData->swapchainSize.height,
@@ -2774,20 +2866,32 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     // Create descriptor pools - start by allocating one per swapchain image, let it grow if more are needed
     rendererData->descriptorPools = (VkDescriptorPool **)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkDescriptorPool *));
     rendererData->numDescriptorPools = (uint32_t *)SDL_calloc(rendererData->swapchainImageCount, sizeof(uint32_t));
+    if (!rendererData->descriptorPools || !rendererData->numDescriptorPools) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         // Start by just allocating one pool, it will grow if needed
-        rendererData->numDescriptorPools[i] = 1;
         rendererData->descriptorPools[i] = (VkDescriptorPool *)SDL_calloc(1, sizeof(VkDescriptorPool));
-        rendererData->descriptorPools[i][0] = VULKAN_AllocateDescriptorPool(rendererData);
-        if (result != VK_SUCCESS) {
+        if (!rendererData->descriptorPools[i]) {
             VULKAN_DestroyAll(renderer);
-            return result;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        rendererData->numDescriptorPools[i] = 1;
+        rendererData->descriptorPools[i][0] = VULKAN_AllocateDescriptorPool(rendererData);
+        if (rendererData->descriptorPools[i][0] == VK_NULL_HANDLE) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_UNKNOWN;
         }
     }
 
     // Create semaphores
     rendererData->imageAvailableSemaphores = (VkSemaphore *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkSemaphore));
     rendererData->renderingFinishedSemaphores = (VkSemaphore *)SDL_calloc(rendererData->swapchainImageCount, sizeof(VkSemaphore));
+    if (!rendererData->imageAvailableSemaphores || !rendererData->renderingFinishedSemaphores) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         rendererData->imageAvailableSemaphores[i] = VULKAN_CreateSemaphore(rendererData);
         if (rendererData->imageAvailableSemaphores[i] == VK_NULL_HANDLE) {
@@ -2801,20 +2905,43 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         }
     }
 
+    // Vertex buffers, each one is created when it's used for the first time
+    rendererData->vertexBuffers = (VULKAN_Buffer *)SDL_calloc(rendererData->swapchainImageCount * SDL_VULKAN_NUM_VERTEX_BUFFERS, sizeof(VULKAN_Buffer));
+    if (!rendererData->vertexBuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+
     // Upload buffers
     rendererData->uploadBuffers = (VULKAN_Buffer **)SDL_calloc(rendererData->swapchainImageCount, sizeof(VULKAN_Buffer *));
+    rendererData->currentUploadBuffer = (int *)SDL_calloc(rendererData->swapchainImageCount, sizeof(int));
+    if (!rendererData->uploadBuffers || !rendererData->currentUploadBuffer) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         rendererData->uploadBuffers[i] = (VULKAN_Buffer *)SDL_calloc(SDL_VULKAN_NUM_UPLOAD_BUFFERS, sizeof(VULKAN_Buffer));
+        if (!rendererData->uploadBuffers[i]) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
     }
-    rendererData->currentUploadBuffer = (int *)SDL_calloc(rendererData->swapchainImageCount, sizeof(int));
 
     // Constant buffers
     rendererData->constantBuffers = (VULKAN_Buffer **)SDL_calloc(rendererData->swapchainImageCount, sizeof(VULKAN_Buffer *));
     rendererData->numConstantBuffers = (uint32_t *)SDL_calloc(rendererData->swapchainImageCount, sizeof(uint32_t));
+    if (!rendererData->constantBuffers || !rendererData->numConstantBuffers) {
+        VULKAN_DestroyAll(renderer);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
         // Start with just allocating one, will grow if needed
-        rendererData->numConstantBuffers[i] = 1;
         rendererData->constantBuffers[i] = (VULKAN_Buffer *)SDL_calloc(1, sizeof(VULKAN_Buffer));
+        if (!rendererData->constantBuffers[i]) {
+            VULKAN_DestroyAll(renderer);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        }
+        rendererData->numConstantBuffers[i] = 1;
         result = VULKAN_AllocateBuffer(rendererData,
             SDL_VULKAN_CONSTANT_BUFFER_DEFAULT_SIZE,
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -2991,6 +3118,11 @@ static bool VULKAN_CreatePaletteResources(SDL_Renderer *renderer, VULKAN_Palette
     VkFormat format = VULKAN_GetVkImageFormat(SDL_PIXELFORMAT_RGBA32, renderer->output_colorspace);
     VkImageUsageFlags usage = (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     VkComponentMapping imageViewSwizzle = data->identitySwizzle;
+
+    if (!data->device) {
+        return SDL_SetError("Device lost and couldn't be recovered");
+    }
+
     VkResult result = VULKAN_AllocateImage(data, 0, NULL, 256, 1, format, usage, VK_NULL_HANDLE, NULL, &palettedata->image);
     if (result != VK_SUCCESS) {
         SET_ERROR_CODE("VULKAN_AllocateImage()", result);
@@ -3046,9 +3178,6 @@ static bool VULKAN_UpdatePalette(SDL_Renderer *renderer, SDL_TexturePalette *pal
     VULKAN_PaletteData *palettedata = (VULKAN_PaletteData *)palette->internal;
 
     if (palettedata->image.image == VK_NULL_HANDLE) {
-        if (!data->device) {
-            return SDL_SetError("Device lost and couldn't be recovered");
-        }
         if (!VULKAN_CreatePaletteResources(renderer, palettedata)) {
             return false;
         }
@@ -3244,12 +3373,9 @@ static bool VULKAN_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, S
         }
 #endif // SDL_PLATFORM_ANDROID
     } else if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
-        if (texture->format == SDL_PIXELFORMAT_YV12 ||
-            texture->format == SDL_PIXELFORMAT_IYUV ||
-            texture->format == SDL_PIXELFORMAT_NV12 ||
+        if (texture->format == SDL_PIXELFORMAT_NV12 ||
             texture->format == SDL_PIXELFORMAT_NV21 ||
-            texture->format == SDL_PIXELFORMAT_P010 ||
-            texture->format == SDL_PIXELFORMAT_I0FL) {
+            texture->format == SDL_PIXELFORMAT_P010) {
             // Pad width/height to multiple of 2
             width = (width + 1) & ~1;
             height = (height + 1) & ~1;
@@ -3258,8 +3384,8 @@ static bool VULKAN_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, S
             texture->format == SDL_PIXELFORMAT_IYUV ||
             texture->format == SDL_PIXELFORMAT_I0FL) {
             // YUV 4:2:0 formats
-            chromaWidth = (width / 2);
-            chromaHeight = (height / 2);
+            chromaWidth = (width + 1) / 2;
+            chromaHeight = (height + 1) / 2;
         }
 
         int bits_per_pixel;
@@ -3394,6 +3520,10 @@ static void VULKAN_DestroyTexture(SDL_Renderer *renderer,
     }
     for (int i = 0; i < textureData->numImages; ++i) {
         VULKAN_DestroyImage(rendererData, &textureData->images[i]);
+    }
+
+    if (rendererData->textureRenderTarget == textureData) {
+        rendererData->textureRenderTarget = NULL;
     }
 
     VULKAN_DestroyBuffer(rendererData, &textureData->stagingBuffer);
@@ -3551,8 +3681,9 @@ static bool VULKAN_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
             return VULKAN_UpdateTextureYUV(renderer, texture, rect, plane0, srcPitch, plane1, srcPitch, plane2, srcPitch);
         } else {
+            const int bpp = SDL_BYTESPERPIXEL(texture->format);
             int Ypitch = srcPitch;
-            int UVpitch = ((Ypitch + 1 * SDL_BYTESPERPIXEL(texture->format)) / 2);
+            int UVpitch = ((Ypitch / bpp + 1) / 2) * bpp;
             const Uint8 *plane0 = (const Uint8 *)srcPixels;
             const Uint8 *plane1 = plane0 + rect->h * Ypitch;
             const Uint8 *plane2 = plane1 + ((rect->h + 1) / 2) * UVpitch;
@@ -3631,7 +3762,22 @@ static bool VULKAN_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_Unsupported();
     }
 
+    const Uint8 *lastColumn = Yplane + (rect->w - 1) * SDL_BYTESPERPIXEL(texture->format);
+    const int lastRow = (rect->h - 1) * Ypitch;
+    // If the size was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
+    const bool extraColumn = (texture->w < (int)textureData->width && rect->x + rect->w == texture->w);
+    const bool extraRow = (texture->h < (int)textureData->height && rect->y + rect->h == texture->h);
+
     if (!VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, rect->x, rect->y, rect->w, rect->h, Yplane, Ypitch, &textureData->images[0].imageLayout)) {
+        return false;
+    }
+    if (extraColumn && !VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, texture->w, rect->y, 1, rect->h, lastColumn, Ypitch, &textureData->images[0].imageLayout)) {
+        return false;
+    }
+    if (extraRow && !VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, rect->x, texture->h, rect->w, 1, Yplane + lastRow, Ypitch, &textureData->images[0].imageLayout)) {
+        return false;
+    }
+    if (extraColumn && extraRow && !VULKAN_UpdateTextureInternal(rendererData, textureData->images[0].image, textureData->images[0].format, 0, texture->w, texture->h, 1, 1, lastColumn + lastRow, Ypitch, &textureData->images[0].imageLayout)) {
         return false;
     }
 
@@ -3669,20 +3815,19 @@ static bool VULKAN_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (textureData->numImageViews > 1) {
         // It's more efficient to upload directly...
         if (!textureData->pixels) {
-            size_t size, calculated_pitch;
-            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, &calculated_pitch)) {
+            size_t size;
+            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, NULL)) {
                 return false;
             }
-            textureData->pitch = (int)calculated_pitch;
             textureData->pixels = (Uint8 *)SDL_malloc(size);
             if (!textureData->pixels) {
                 return false;
             }
         }
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
         textureData->lockedRect = *rect;
-        *pixels =
-            (void *)(textureData->pixels + rect->y * textureData->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+        textureData->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+        *pixels = textureData->pixels;
         *pitch = textureData->pitch;
         return true;
     }
@@ -3729,10 +3874,7 @@ static void VULKAN_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     }
 
     if (textureData->numImageViews > 1) {
-        const SDL_Rect *rect = &textureData->lockedRect;
-        const Uint8 *pixels = textureData->pixels + rect->y * textureData->pitch + rect->x * SDL_BYTESPERPIXEL(texture->format);
-
-        VULKAN_UpdateTexture(renderer, texture, rect, pixels, textureData->pitch);
+        VULKAN_UpdateTexture(renderer, texture, &textureData->lockedRect, textureData->pixels, textureData->pitch);
         return;
     }
 
@@ -3789,11 +3931,19 @@ static bool VULKAN_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
     VULKAN_TextureData *textureData = NULL;
 
     if (!VULKAN_EnsureCommandBuffer(rendererData)) {
+        if (!texture) {
+            // Once there is a swapchain again, the window has to be the target
+            rendererData->textureRenderTarget = NULL;
+        }
         return false;
     }
 
     if (texture) {
         textureData = (VULKAN_TextureData *)texture->internal;
+
+        if (!textureData) {
+            return SDL_SetError("Texture is not currently available");
+        }
 
         if (textureData->imageViews[0] == VK_NULL_HANDLE) {
             return SDL_SetError("specified texture is not a render target");
@@ -3870,8 +4020,8 @@ static bool VULKAN_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd,
     VULKAN_VertexPositionColor *verts = (VULKAN_VertexPositionColor *)SDL_AllocateRenderVertices(renderer, count * sizeof(VULKAN_VertexPositionColor), 0, &cmd->data.draw.first);
     bool convert_color = SDL_RenderingLinearSpace(renderer);
     VULKAN_TextureData *textureData = texture ? (VULKAN_TextureData *)texture->internal : NULL;
-    float u_scale = textureData ? (float)texture->w / textureData->width : 0.0f;
-    float v_scale = textureData ? (float)texture->h / textureData->height : 0.0f;
+    float u_scale = (textureData && texture->format == SDL_PIXELFORMAT_EXTERNAL_OES) ? (float)texture->w / textureData->width : 1.0f;
+    float v_scale = (textureData && texture->format == SDL_PIXELFORMAT_EXTERNAL_OES) ? (float)texture->h / textureData->height : 1.0f;
 
     if (!verts) {
         return false;
@@ -3920,12 +4070,18 @@ static bool VULKAN_UpdateVertexBuffer(SDL_Renderer *renderer,
                                     const void *vertexData, size_t dataSizeInBytes, VULKAN_DrawStateCache *stateCache)
 {
     VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
-    const int vbidx = rendererData->currentVertexBuffer;
     VULKAN_Buffer *vertexBuffer;
 
     if (dataSizeInBytes == 0) {
         return true; // nothing to do.
     }
+
+    // Starting a command buffer resets the current vertex buffer, so do that before one is chosen
+    if (!VULKAN_EnsureCommandBuffer(rendererData)) {
+        return false;
+    }
+    const int vbidx = rendererData->currentVertexBuffer;
+    const size_t bufferIndex = (size_t)rendererData->currentCommandBufferIndex * SDL_VULKAN_NUM_VERTEX_BUFFERS + vbidx;
 
     if (rendererData->issueBatch) {
         if (VULKAN_IssueBatch(rendererData) != VK_SUCCESS) {
@@ -3933,13 +4089,15 @@ static bool VULKAN_UpdateVertexBuffer(SDL_Renderer *renderer,
         }
     }
     // If the existing vertex buffer isn't big enough, we need to recreate a big enough one
-    if (dataSizeInBytes > rendererData->vertexBuffers[vbidx].size) {
-        VULKAN_IssueBatch(rendererData);
-        VULKAN_WaitForGPU(rendererData);
-        VULKAN_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes);
+    // There is no need to wait for the GPU, it had finished this command buffer before we started it again
+    if (dataSizeInBytes > rendererData->vertexBuffers[bufferIndex].size) {
+        const size_t size = SDL_max(dataSizeInBytes, (size_t)SDL_VULKAN_VERTEX_BUFFER_DEFAULT_SIZE);
+        if (VULKAN_CreateVertexBuffer(rendererData, bufferIndex, size) != VK_SUCCESS) {
+            return false;
+        }
     }
 
-    vertexBuffer = &rendererData->vertexBuffers[vbidx];
+    vertexBuffer = &rendererData->vertexBuffers[bufferIndex];
     SDL_memcpy(vertexBuffer->mappedBufferPtr, vertexData, dataSizeInBytes);
 
     stateCache->vertexBuffer = vertexBuffer->buffer;
@@ -4202,7 +4360,11 @@ static void VULKAN_SetupShaderConstants(SDL_Renderer *renderer, const SDL_Render
 
         if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
             constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
-            constants->texture_type == TEXTURETYPE_RGB_PIXELART) {
+            constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
+            constants->texture_type == TEXTURETYPE_NV12 ||
+            constants->texture_type == TEXTURETYPE_NV21 ||
+            (constants->texture_type == TEXTURETYPE_YUV &&
+             texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
             constants->texture_width = texture->w;
             constants->texture_height = texture->h;
             constants->texel_width = 1.0f / constants->texture_width;
@@ -4376,11 +4538,15 @@ static VkDescriptorSet VULKAN_AllocateDescriptorSet(SDL_Renderer *renderer, VULK
                 // SDL_SetError called in VULKAN_AllocateDescriptorPool if we failed to allocate a new pool
                 return VK_NULL_HANDLE;
             }
-            rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex]++;
             VkDescriptorPool *descriptorPools = (VkDescriptorPool *)SDL_realloc(rendererData->descriptorPools[rendererData->currentCommandBufferIndex],
-                                                            sizeof(VkDescriptorPool) * rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex]);
-            descriptorPools[rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex] - 1] = descriptorPool;
+                                                            sizeof(VkDescriptorPool) * (currentDescriptorPoolIndex + 1));
+            if (!descriptorPools) {
+                vkDestroyDescriptorPool(rendererData->device, descriptorPool, NULL);
+                return VK_NULL_HANDLE;
+            }
+            descriptorPools[currentDescriptorPoolIndex] = descriptorPool;
             rendererData->descriptorPools[rendererData->currentCommandBufferIndex] = descriptorPools;
+            rendererData->numDescriptorPools[rendererData->currentCommandBufferIndex]++;
             rendererData->currentDescriptorPoolIndex = currentDescriptorPoolIndex;
             rendererData->currentDescriptorSetIndex = 0;
 
@@ -4638,14 +4804,21 @@ static bool VULKAN_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand 
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                     &newConstantBuffer);
                 if (result != VK_SUCCESS) {
+                    // The next draw has to upload its constants, even if they are the same as the last ones
+                    rendererData->currentPipelineState = NULL;
                     return false;
                 }
 
-                rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex]++;
                 VULKAN_Buffer *newConstantBuffers = (VULKAN_Buffer *)SDL_realloc(rendererData->constantBuffers[rendererData->currentCommandBufferIndex],
-                                                                sizeof(VULKAN_Buffer) * rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex]);
-                newConstantBuffers[rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex] - 1] = newConstantBuffer;
+                                                                sizeof(VULKAN_Buffer) * (newConstantBufferIndex + 1));
+                if (!newConstantBuffers) {
+                    VULKAN_DestroyBuffer(rendererData, &newConstantBuffer);
+                    rendererData->currentPipelineState = NULL;
+                    return false;
+                }
+                newConstantBuffers[newConstantBufferIndex] = newConstantBuffer;
                 rendererData->constantBuffers[rendererData->currentCommandBufferIndex] = newConstantBuffers;
+                rendererData->numConstantBuffers[rendererData->currentCommandBufferIndex]++;
             }
             rendererData->currentConstantBufferIndex = newConstantBufferIndex;
             rendererData->currentConstantBufferOffset = 0;
@@ -4878,6 +5051,10 @@ static bool VULKAN_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cm
         rendererData->recreateSwapchain = false;
     }
 
+    if (!rendererData->textureRenderTarget && !VULKAN_EnsureSwapchainImage(renderer)) {
+        return false;
+    }
+
     if (!VULKAN_UpdateVertexBuffer(renderer, vertices, vertsize, &stateCache)) {
         return false;
     }
@@ -5098,6 +5275,10 @@ static SDL_Surface *VULKAN_RenderReadPixels(SDL_Renderer *renderer, const SDL_Re
     VkFormat vkFormat;
     SDL_Surface *output;
 
+    if (!rendererData->textureRenderTarget && !VULKAN_EnsureSwapchainImage(renderer)) {
+        return NULL;
+    }
+
     if (!VULKAN_EnsureCommandBuffer(rendererData)) {
         return NULL;
     }
@@ -5234,6 +5415,11 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         return SDL_SetError("Device lost and couldn't be recovered");
     }
 
+    if (!rendererData->swapchainImageAcquired) {
+        // This frame is lost, but commands that only use textures are submitted with the next one
+        return SDL_SetError("There is no swapchain image to present");
+    }
+
     if (rendererData->currentCommandBuffer) {
         rendererData->currentPipelineState = VK_NULL_HANDLE;
         rendererData->viewportDirty = true;
@@ -5308,9 +5494,13 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         presentInfo.pSwapchains = &rendererData->swapchain;
         presentInfo.pImageIndices = &rendererData->currentSwapchainImageIndex;
         result = vkQueuePresentKHR(rendererData->presentQueue, &presentInfo);
-        if ((result != VK_SUCCESS) && (result != VK_ERROR_OUT_OF_DATE_KHR) && (result != VK_ERROR_SURFACE_LOST_KHR) && (result != VK_SUBOPTIMAL_KHR )) {
+        const bool presented = (result == VK_SUCCESS) || (result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_ERROR_SURFACE_LOST_KHR) || (result == VK_SUBOPTIMAL_KHR);
+        rendererData->swapchainImageAcquired = !presented;
+        if (!presented) {
             SET_ERROR_CODE("vkQueuePresentKHR()", result);
-            return false;
+
+            // The image is still acquired and its semaphore gets signaled, so the next submission has to wait for that
+            rendererData->currentImageAvailableSemaphore = rendererData->renderingFinishedSemaphores[rendererData->currentSwapchainImageIndex];
         }
 
         rendererData->currentCommandBufferIndex = ( rendererData->currentCommandBufferIndex + 1 ) % rendererData->swapchainImageCount;
@@ -5327,6 +5517,10 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
             } else {
                 SET_ERROR_CODE("vkWaitForFences()", result);
             }
+            return false;
+        }
+
+        if (!presented) {
             return false;
         }
 
@@ -5436,6 +5630,7 @@ static bool VULKAN_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SD
     // Save the create props in case we need to recreate on device lost
     rendererData->create_props = SDL_CreateProperties();
     if (!SDL_CopyProperties(create_props, rendererData->create_props)) {
+        SDL_DestroyProperties(rendererData->create_props);
         SDL_free(rendererData);
         return false;
     }

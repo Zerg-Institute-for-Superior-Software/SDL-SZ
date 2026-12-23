@@ -25,6 +25,7 @@
 #define SDL_D3D12_NUM_BUFFERS        2
 #define SDL_D3D12_NUM_VERTEX_BUFFERS 256
 #define SDL_D3D12_MAX_NUM_TEXTURES   16384
+#define SDL_D3D12_INVALID_SRV_INDEX  ((SIZE_T)-1)
 #define SDL_D3D12_NUM_UPLOAD_BUFFERS 32
 
 #include "../../core/windows/SDL_windows.h"
@@ -408,6 +409,12 @@ static void D3D12_ReleaseAll(SDL_Renderer *renderer)
     if (data) {
         int i;
 
+        // These hold a reference to the device
+        for (i = 0; i < data->currentUploadBuffer; ++i) {
+            D3D_SAFE_RELEASE(data->uploadBuffers[i]);
+        }
+        data->currentUploadBuffer = 0;
+
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
         D3D_SAFE_RELEASE(data->dxgiFactory);
         D3D_SAFE_RELEASE(data->dxgiAdapter);
@@ -423,6 +430,10 @@ static void D3D12_ReleaseAll(SDL_Renderer *renderer)
         D3D_SAFE_RELEASE(data->samplerDescriptorHeap);
         SDL_zeroa(data->samplers_created);
         D3D_SAFE_RELEASE(data->fence);
+        if (data->fenceEvent) {
+            CloseHandle(data->fenceEvent);
+            data->fenceEvent = NULL;
+        }
 
         for (i = 0; i < SDL_D3D12_NUM_BUFFERS; ++i) {
             D3D_SAFE_RELEASE(data->commandAllocators[i]);
@@ -574,14 +585,15 @@ static HRESULT D3D12_IssueBatch(D3D12_RenderData *data)
 
     // Issue the command list
     result = ID3D12GraphicsCommandList2_Close(data->commandList);
-    if (FAILED(result)) {
+    if (SUCCEEDED(result)) {
+        ID3D12CommandQueue_ExecuteCommandLists(data->commandQueue, 1, (ID3D12CommandList *const *)&data->commandList);
+    } else {
         WIN_SetErrorFromHRESULT("D3D12_IssueBatch", result);
-        return result;
     }
-    ID3D12CommandQueue_ExecuteCommandLists(data->commandQueue, 1, (ID3D12CommandList *const *)&data->commandList);
 
     D3D12_WaitForGPU(data);
 
+    // Even if this failed, start a new list, the old one can't be used anymore and holds all upload buffers
     D3D12_ResetCommandList(data);
 
     return result;
@@ -761,6 +773,7 @@ static HRESULT D3D12_CreateVertexBuffer(D3D12_RenderData *data, size_t vbidx, si
     HRESULT result;
 
     D3D_SAFE_RELEASE(data->vertexBuffers[vbidx].resource);
+    data->vertexBuffers[vbidx].size = 0;
 
     SDL_zero(vbufferHeapProps);
     vbufferHeapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -1148,6 +1161,8 @@ static HRESULT D3D12_CreateDeviceResources(SDL_Renderer *renderer)
         data->srvPoolNodes[i].index = (SIZE_T)i;
         if (i != SDL_D3D12_MAX_NUM_TEXTURES - 1) {
             data->srvPoolNodes[i].next = &data->srvPoolNodes[i + 1];
+        } else {
+            data->srvPoolNodes[i].next = NULL;
         }
     }
     data->srvPoolHead = &data->srvPoolNodes[0];
@@ -1462,6 +1477,8 @@ static HRESULT D3D12_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
 #endif
 
 done:
+    // If this failed, there is no back buffer, so try it again before drawing the next frame
+    data->pixelSizeChanged = FAILED(result);
     return result;
 }
 
@@ -1534,13 +1551,16 @@ static SIZE_T D3D12_GetAvailableSRVIndex(SDL_Renderer *renderer)
         return index;
     } else {
         SDL_SetError("[d3d12] Cannot allocate more than %d textures!", SDL_D3D12_MAX_NUM_TEXTURES);
-        return SDL_D3D12_MAX_NUM_TEXTURES + 1;
+        return SDL_D3D12_INVALID_SRV_INDEX;
     }
 }
 
 static void D3D12_FreeSRVIndex(SDL_Renderer *renderer, SIZE_T index)
 {
     D3D12_RenderData *rendererData = (D3D12_RenderData *)renderer->internal;
+    if (index == SDL_D3D12_INVALID_SRV_INDEX) {
+        return;
+    }
     rendererData->srvPoolNodes[index].next = rendererData->srvPoolHead;
     rendererData->srvPoolHead = &rendererData->srvPoolNodes[index];
 }
@@ -1609,6 +1629,10 @@ static bool D3D12_CreatePaletteResources(SDL_Renderer *renderer, D3D12_PaletteDa
 
     D3D_CALL_RET(data->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &palettedata->resourceView);
     palettedata->SRVIndex = D3D12_GetAvailableSRVIndex(renderer);
+    if (palettedata->SRVIndex == SDL_D3D12_INVALID_SRV_INDEX) {
+        D3D_SAFE_RELEASE(palettedata->texture);
+        return false;
+    }
     palettedata->resourceView.ptr += palettedata->SRVIndex * data->srvDescriptorSize;
 
     ID3D12Device1_CreateShaderResourceView(data->d3dDevice,
@@ -1710,6 +1734,10 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     }
 
     texture->internal = textureData;
+    textureData->mainSRVIndex = SDL_D3D12_INVALID_SRV_INDEX;
+    textureData->mainSRVIndexU = SDL_D3D12_INVALID_SRV_INDEX;
+    textureData->mainSRVIndexV = SDL_D3D12_INVALID_SRV_INDEX;
+    textureData->mainSRVIndexNV = SDL_D3D12_INVALID_SRV_INDEX;
     textureData->srgb_view = DXGIFormatIsSRGB(textureFormat);
     textureData->mainTextureFormat = textureFormat;
 
@@ -1883,6 +1911,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
     D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceView);
     textureData->mainSRVIndex = D3D12_GetAvailableSRVIndex(renderer);
+    if (textureData->mainSRVIndex == SDL_D3D12_INVALID_SRV_INDEX) {
+        return false;
+    }
     textureData->mainTextureResourceView.ptr += textureData->mainSRVIndex * rendererData->srvDescriptorSize;
 
     ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
@@ -1893,6 +1924,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     if (textureData->yuv) {
         D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceViewU);
         textureData->mainSRVIndexU = D3D12_GetAvailableSRVIndex(renderer);
+        if (textureData->mainSRVIndexU == SDL_D3D12_INVALID_SRV_INDEX) {
+            return false;
+        }
         textureData->mainTextureResourceViewU.ptr += textureData->mainSRVIndexU * rendererData->srvDescriptorSize;
         ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
                  textureData->mainTextureU,
@@ -1901,6 +1935,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
         D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceViewV);
         textureData->mainSRVIndexV = D3D12_GetAvailableSRVIndex(renderer);
+        if (textureData->mainSRVIndexV == SDL_D3D12_INVALID_SRV_INDEX) {
+            return false;
+        }
         textureData->mainTextureResourceViewV.ptr += textureData->mainSRVIndexV * rendererData->srvDescriptorSize;
         ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
                  textureData->mainTextureV,
@@ -1920,6 +1957,9 @@ static bool D3D12_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
         D3D_CALL_RET(rendererData->srvDescriptorHeap, GetCPUDescriptorHandleForHeapStart, &textureData->mainTextureResourceViewNV);
         textureData->mainSRVIndexNV = D3D12_GetAvailableSRVIndex(renderer);
+        if (textureData->mainSRVIndexNV == SDL_D3D12_INVALID_SRV_INDEX) {
+            return false;
+        }
         textureData->mainTextureResourceViewNV.ptr += textureData->mainSRVIndexNV * rendererData->srvDescriptorSize;
         ID3D12Device1_CreateShaderResourceView(rendererData->d3dDevice,
                  textureData->mainTexture,
@@ -2029,6 +2069,14 @@ static bool D3D12_UpdateTextureInternal(D3D12_RenderData *rendererData, ID3D12Re
              &uploadDesc.Width);
     RowPitch = placedTextureDesc.Footprint.RowPitch;
 
+    if (plane == 0 && w > 0) {
+        // The size of NV12 and P010 textures is rounded up, but their luma plane can be updated to the pixel
+        NumRows = h;
+        RowLength = RowLength / textureDesc.Width * w;
+        placedTextureDesc.Footprint.Width = w;
+        placedTextureDesc.Footprint.Height = h;
+    }
+
     SDL_zero(heapProps);
     heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
     heapProps.CreationNodeMask = 1;
@@ -2115,6 +2163,33 @@ static bool D3D12_UpdateTextureInternal(D3D12_RenderData *rendererData, ID3D12Re
     return true;
 }
 
+static bool D3D12_UpdateLumaNV(D3D12_RenderData *rendererData, SDL_Texture *texture,
+                               const SDL_Rect *rect, const Uint8 *pixels, int pitch)
+{
+    D3D12_TextureData *textureData = (D3D12_TextureData *)texture->internal;
+    ID3D12Resource *mainTexture = textureData->mainTexture;
+    D3D12_RESOURCE_STATES *resourceState = &textureData->mainResourceState;
+    const Uint8 *lastColumn = pixels + (rect->w - 1) * SDL_BYTESPERPIXEL(texture->format);
+    const int lastRow = (rect->h - 1) * pitch;
+    // If the size was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
+    const bool extraColumn = (texture->w < textureData->w && rect->x + rect->w == texture->w);
+    const bool extraRow = (texture->h < textureData->h && rect->y + rect->h == texture->h);
+
+    if (!D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, rect->x, rect->y, rect->w, rect->h, pixels, pitch, resourceState)) {
+        return false;
+    }
+    if (extraColumn && !D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, texture->w, rect->y, 1, rect->h, lastColumn, pitch, resourceState)) {
+        return false;
+    }
+    if (extraRow && !D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, rect->x, texture->h, rect->w, 1, pixels + lastRow, pitch, resourceState)) {
+        return false;
+    }
+    if (extraColumn && extraRow && !D3D12_UpdateTextureInternal(rendererData, mainTexture, 0, texture->w, texture->h, 1, 1, lastColumn + lastRow, pitch, resourceState)) {
+        return false;
+    }
+    return true;
+}
+
 static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                                const SDL_Rect *rect, const void *srcPixels,
                                int srcPitch)
@@ -2126,7 +2201,11 @@ static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_SetError("Texture is not currently available");
     }
 
-    if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 0, rect->x, rect->y, rect->w, rect->h, srcPixels, srcPitch, &textureData->mainResourceState)) {
+    if (textureData->nv12) {
+        if (!D3D12_UpdateLumaNV(rendererData, texture, rect, (const Uint8 *)srcPixels, srcPitch)) {
+            return false;
+        }
+    } else if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 0, rect->x, rect->y, rect->w, rect->h, srcPixels, srcPitch, &textureData->mainResourceState)) {
         return false;
     }
     if (textureData->yuv) {
@@ -2169,7 +2248,7 @@ static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
         } else {
             srcPitch = (srcPitch + 1) & ~1;
         }
-        if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 1, rect->x, rect->y, (rect->w + 1) & ~1, (rect->h + 1) & ~1, srcPixels, srcPitch, &textureData->mainResourceState)) {
+        if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 1, rect->x / 2, rect->y / 2, (rect->w + 1) & ~1, (rect->h + 1) & ~1, srcPixels, srcPitch, &textureData->mainResourceState)) {
             return false;
         }
     }
@@ -2230,10 +2309,10 @@ static bool D3D12_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_SetError("Texture is not currently available");
     }
 
-    if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 0, rect->x, rect->y, rect->w, rect->h, Yplane, Ypitch, &textureData->mainResourceState)) {
+    if (!D3D12_UpdateLumaNV(rendererData, texture, rect, Yplane, Ypitch)) {
         return false;
     }
-    if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 1, rect->x, rect->y, (rect->w + 1) & ~1, (rect->h + 1) & ~1, UVplane, UVpitch, &textureData->mainResourceState)) {
+    if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTexture, 1, rect->x / 2, rect->y / 2, (rect->w + 1) & ~1, (rect->h + 1) & ~1, UVplane, UVpitch, &textureData->mainResourceState)) {
         return false;
     }
     if (textureData->mainTextureResourceView.ptr == rendererData->currentShaderResources[0].ptr) {
@@ -2263,20 +2342,19 @@ static bool D3D12_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (textureData->yuv || textureData->nv12) {
         // It's more efficient to upload directly...
         if (!textureData->pixels) {
-            size_t size, calculated_pitch;
-            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, &calculated_pitch)) {
+            size_t size;
+            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, NULL)) {
                 return false;
             }
-            textureData->pitch = (int)calculated_pitch;
             textureData->pixels = (Uint8 *)SDL_malloc(size);
             if (!textureData->pixels) {
                 return false;
             }
         }
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
         textureData->lockedRect = *rect;
-        *pixels =
-            (void *)(textureData->pixels + rect->y * textureData->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+        textureData->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+        *pixels = textureData->pixels;
         *pitch = textureData->pitch;
         return true;
     }
@@ -2337,7 +2415,7 @@ static bool D3D12_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                       NULL,
                       (void **)&textureMemory);
     if (FAILED(result)) {
-        D3D_SAFE_RELEASE(rendererData->uploadBuffers[rendererData->currentUploadBuffer]);
+        D3D_SAFE_RELEASE(textureData->stagingBuffer);
         return WIN_SetErrorFromHRESULT("ID3D12Resource::Map [map staging texture]", result);
     }
 
@@ -2382,11 +2460,7 @@ static void D3D12_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
         return;
     }
     if (textureData->yuv || textureData->nv12) {
-        const SDL_Rect *rect = &textureData->lockedRect;
-        void *pixels =
-            (void *)(textureData->pixels + rect->y * textureData->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
-        D3D12_UpdateTexture(renderer, texture, rect, pixels, textureData->pitch);
+        D3D12_UpdateTexture(renderer, texture, &textureData->lockedRect, textureData->pixels, textureData->pitch);
         return;
     }
     // Commit the pixel buffer's changes back to the staging texture:
@@ -2462,6 +2536,10 @@ static bool D3D12_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 
     textureData = (D3D12_TextureData *)texture->internal;
 
+    if (!textureData) {
+        return SDL_SetError("Texture is not currently available");
+    }
+
     if (!textureData->mainTextureRenderTargetView.ptr) {
         return SDL_SetError("specified texture is not a render target");
     }
@@ -2519,9 +2597,6 @@ static bool D3D12_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
     int count = indices ? num_indices : num_vertices;
     D3D12_VertexPositionColor *verts = (D3D12_VertexPositionColor *)SDL_AllocateRenderVertices(renderer, count * sizeof(D3D12_VertexPositionColor), 0, &cmd->data.draw.first);
     bool convert_color = SDL_RenderingLinearSpace(renderer);
-    D3D12_TextureData *textureData = texture ? (D3D12_TextureData *)texture->internal : NULL;
-    float u_scale = textureData ? (float)texture->w / textureData->w : 0.0f;
-    float v_scale = textureData ? (float)texture->h / textureData->h : 0.0f;
 
     if (!verts) {
         return false;
@@ -2554,8 +2629,8 @@ static bool D3D12_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
         if (texture) {
             float *uv_ = (float *)((char *)uv + j * uv_stride);
-            verts->tex.x = uv_[0] * u_scale;
-            verts->tex.y = uv_[1] * v_scale;
+            verts->tex.x = uv_[0];
+            verts->tex.y = uv_[1];
         } else {
             verts->tex.x = 0.0f;
             verts->tex.y = 0.0f;
@@ -2591,7 +2666,11 @@ static bool D3D12_UpdateVertexBuffer(SDL_Renderer *renderer,
 
     // If the existing vertex buffer isn't big enough, we need to recreate a big enough one
     if (dataSizeInBytes > rendererData->vertexBuffers[vbidx].size) {
-        D3D12_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes);
+        result = D3D12_CreateVertexBuffer(rendererData, vbidx, dataSizeInBytes);
+        if (FAILED(result)) {
+            // D3D12_CreateVertexBuffer has set the SDL error
+            return false;
+        }
     }
 
     vertexBuffer = rendererData->vertexBuffers[vbidx].resource;
@@ -2812,7 +2891,11 @@ static void D3D12_SetupShaderConstants(SDL_Renderer *renderer, const SDL_RenderC
 
         if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
             constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
-            constants->texture_type == TEXTURETYPE_RGB_PIXELART) {
+            constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
+            constants->texture_type == TEXTURETYPE_NV12 ||
+            constants->texture_type == TEXTURETYPE_NV21 ||
+            (constants->texture_type == TEXTURETYPE_YUV &&
+             texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
             constants->texture_width = texture->w;
             constants->texture_height = texture->h;
             constants->texel_width = 1.0f / constants->texture_width;
@@ -3188,8 +3271,9 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
     }
 
     if (rendererData->pixelSizeChanged) {
-        D3D12_UpdateForWindowSizeChange(renderer);
-        rendererData->pixelSizeChanged = false;
+        if (FAILED(D3D12_UpdateForWindowSizeChange(renderer))) {
+            return false;
+        }
     }
 
     if (rendererData->currentViewportRotation != viewportRotation) {
@@ -3426,6 +3510,10 @@ static SDL_Surface *D3D12_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     } else {
         backBuffer = data->renderTargets[data->currentBackBufferIndex];
     }
+    if (!backBuffer) {
+        SDL_SetError("Back buffer is not currently available");
+        return NULL;
+    }
 
     // Create a staging texture to copy the screen's data to:
     SDL_zero(textureDesc);
@@ -3558,6 +3646,17 @@ static bool D3D12_RenderPresent(SDL_Renderer *renderer)
         return SDL_SetError("Device lost and couldn't be recovered");
     }
 
+    if (!data->renderTargets[data->currentBackBufferIndex]) {
+        // The swap chain couldn't be resized, maybe because the device was removed
+        if (FAILED(ID3D12Device1_GetDeviceRemovedReason(data->d3dDevice))) {
+            if (D3D12_HandleDeviceLost(renderer)) {
+                SDL_SetError("Present failed, device lost");
+            }
+            return false;
+        }
+        return SDL_SetError("Back buffer is not currently available");
+    }
+
     // Transition the render target to present state
     D3D12_TransitionResource(data,
                              data->renderTargets[data->currentBackBufferIndex],
@@ -3578,6 +3677,14 @@ static bool D3D12_RenderPresent(SDL_Renderer *renderer)
 #endif
 
     if (FAILED(result) && result != DXGI_ERROR_WAS_STILL_DRAWING) {
+        // Everything below needs an open command list
+        D3D12_WaitForGPU(data);
+        D3D12_ResetCommandList(data);
+        D3D12_TransitionResource(data,
+                                 data->renderTargets[data->currentBackBufferIndex],
+                                 D3D12_RESOURCE_STATE_PRESENT,
+                                 D3D12_RESOURCE_STATE_RENDER_TARGET);
+
         /* If the device was removed either by a disconnect or a driver upgrade, we
          * must recreate all device resources.
          */

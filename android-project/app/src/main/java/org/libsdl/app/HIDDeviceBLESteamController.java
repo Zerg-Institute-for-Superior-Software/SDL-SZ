@@ -57,6 +57,10 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
 
     private static final int CHROMEBOOK_CONNECTION_CHECK_INTERVAL = 10000;
 
+    // The Bluetooth stack refuses operations while it is busy, so they are tried a few times
+    private static final int GATT_OPERATION_MAX_ATTEMPTS = 25;
+    private static final int GATT_OPERATION_RETRY_DELAY = 20;
+
     static final UUID steamControllerService = UUID.fromString("100F6C32-1735-4313-B402-38567131E5F3");
     static final UUID inputCharacteristicD0G = UUID.fromString("100F6C33-1735-4313-B402-38567131E5F3");
     static final UUID inputCharacteristicTriton_0x45 = UUID.fromString("100F6C7A-1735-4313-B402-38567131E5F3");
@@ -77,7 +81,7 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         UUID mUuid;
         byte[] mValue;
         BluetoothGatt mGatt;
-        boolean mResult = true;
+        boolean mResult = false;
         int mDelayMs = 0;
 
         private GattOperation(BluetoothGatt gatt, GattOperation.Operation operation, UUID uuid) {
@@ -165,6 +169,7 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
             }
         }
 
+        // Whether there is a GATT callback for this operation
         public boolean finish() {
             return mResult;
         }
@@ -421,25 +426,18 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
     //////////////////////////////////////////////////////////////////////////////////////////////////////
 
     private void finishCurrentGattOperation() {
-        GattOperation op = null;
         synchronized (mOperations) {
-            if (mCurrentOperation != null) {
-                op = mCurrentOperation;
-                mCurrentOperation = null;
+            if (mCurrentOperation != null && !mCurrentOperation.finish()) {
+                // This callback is for something else, like the write in enableValveMode()
+                return;
             }
-        }
-        if (op != null) {
-            boolean result = op.finish(); // TODO: Maybe in main thread as well?
-
-            // Our operation failed, let's add it back to the beginning of our queue.
-            if (!result) {
-                mOperations.addFirst(op);
-            }
+            mCurrentOperation = null;
         }
         executeNextGattOperation();
     }
 
     private void executeNextGattOperation() {
+        final GattOperation op;
         synchronized (mOperations) {
             if (mCurrentOperation != null)
                 return;
@@ -447,31 +445,45 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
             if (mOperations.isEmpty())
                 return;
 
-            mCurrentOperation = mOperations.removeFirst();
+            op = mOperations.removeFirst();
+            mCurrentOperation = op;
         }
 
         Runnable gattOperationRunnable = new Runnable() {
+                private int mAttempts = 0;
+
                 @Override
                 public void run() {
                     synchronized (mOperations) {
-                        if (mCurrentOperation == null) {
-                            Log.e(TAG, "Current operation null in executor?");
+                        if (mCurrentOperation != op) {
+                            // We've been shut down, or gave up on this operation
                             return;
                         }
 
-                        mCurrentOperation.run();
-                        // now wait for the GATT callback and when it comes, finish this operation
+                        op.run();
+                        if (op.finish()) {
+                            // now wait for the GATT callback and when it comes, finish this operation
+                            return;
+                        }
+
+                        ++mAttempts;
+                        if (mAttempts < GATT_OPERATION_MAX_ATTEMPTS) {
+                            mHandler.postDelayed(this, GATT_OPERATION_RETRY_DELAY);
+                            return;
+                        }
+                        mCurrentOperation = null;
                     }
+                    executeNextGattOperation();
                 }
             };
 
-        if (mCurrentOperation.getDelayMs() == 0) {
+        if (op.getDelayMs() == 0) {
             // Run in main thread
             mHandler.post(gattOperationRunnable);
         }
         else {
             // If we have a delay on this operation, wait before we post it.
-            mHandler.postDelayed(gattOperationRunnable, mCurrentOperation.getDelayMs());
+            mHandler.postDelayed(gattOperationRunnable, op.getDelayMs());
         }
 
     }
@@ -483,10 +495,20 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         executeNextGattOperation();
     }
 
+    private void cancelGattOperation(GattOperation op) {
+        synchronized (mOperations) {
+            mOperations.remove(op);
+            if (mCurrentOperation == op) {
+                mCurrentOperation = null;
+            }
+        }
+        executeNextGattOperation();
+    }
+
     private void enableNotification(UUID chrUuid) {
         // Add a 500ms delay to notification write for Amazon Fire TV devices, as otherwise if we do this too quickly after connecting
         // it will return success and then silently drop the operation on the floor.
-        GattOperation op = HIDDeviceBLESteamController.GattOperation.enableNotification(mGatt, chrUuid, 500);
+        final GattOperation op = HIDDeviceBLESteamController.GattOperation.enableNotification(mGatt, chrUuid, 500);
         queueGattOperation(op);
 
         // Amazon Fire devices can also silently timeout on writeDescriptor, so
@@ -500,7 +522,13 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         mHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                if (finalThis.mManager == null) {
+                    // We've been shut down
+                    return;
+                }
                 if (!finalThis.mHasEnabledNotifications) {
+                    // Don't wait for the callback any longer, as it would hold up all other operations.
+                    finalThis.cancelGattOperation(op);
 
                     if (finalThis.mHasSeenInputUpdate) {
                         // Amazon Five devices may have enabled notifications on the input characteristic and not given us a callback. If we've seen
@@ -639,9 +667,11 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         if (reportChr != null) {
             if (getProductId() == TRITON_BLE_PID) {
                 // For Triton we just mark things registered.
-                Log.v(TAG, "Registering Triton Steam Controller with ID: " + getId());
-                mManager.HIDDeviceConnected(getId(), getIdentifier(), getVendorId(), getProductId(), getSerialNumber(), getVersion(), getManufacturerName(), getProductName(), 0, 0, 0, 0, true, mReportId);
-                setRegistered();
+                if (!isRegistered()) {
+                    Log.v(TAG, "Registering Triton Steam Controller with ID: " + getId());
+                    mManager.HIDDeviceConnected(getId(), getIdentifier(), getVendorId(), getProductId(), getSerialNumber(), getVersion(), getManufacturerName(), getProductName(), 0, 0, 0, 0, true, mReportId);
+                    setRegistered();
+                }
             } else {
                 // For the original controller, we need to manually enter Valve mode.
                 Log.v(TAG, "Writing report characteristic to enter valve mode");
@@ -756,7 +786,7 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
 
         if (feature) {
             // We need to skip the first byte, as that doesn't go over the air
-            byte[] actual_report = Arrays.copyOfRange(report, 1, report.length - 1);
+            byte[] actual_report = Arrays.copyOfRange(report, 1, report.length);
             //Log.v(TAG, "writeFeatureReport " + HexDump.dumpHexString(actual_report));
             writeCharacteristic(reportCharacteristic, actual_report);
             return report.length;
@@ -773,7 +803,7 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                 int reportId = report[0] & 0xFF;
                 BluetoothGattCharacteristic targetedReportCharacteristic = mOutputReportChars.get(reportId);
                 if (targetedReportCharacteristic != null) {
-                    byte[] actual_report = Arrays.copyOfRange(report, 1, report.length - 1);
+                    byte[] actual_report = Arrays.copyOfRange(report, 1, report.length);
                     //Log.v(TAG, "writeOutputReport 0x" + Integer.toString(reportId, 16) + " " + HexDump.dumpHexString(report));
                     writeCharacteristic(targetedReportCharacteristic.getUuid(), actual_report);
                     return report.length;
@@ -827,7 +857,10 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         mManager = null;
         mIsRegistered = false;
         mIsConnected = false;
-        mOperations.clear();
+        synchronized (mOperations) {
+            mOperations.clear();
+            mCurrentOperation = null;
+        }
     }
 
 }

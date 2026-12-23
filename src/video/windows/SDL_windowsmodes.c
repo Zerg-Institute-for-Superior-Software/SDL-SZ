@@ -636,10 +636,13 @@ static void WIN_AddDisplay(SDL_VideoDevice *_this, HMONITOR hMonitor, const MONI
                 SDL_VideoDisplay *existing_display = _this->displays[i];
                 SDL_Rect bounds;
 
-                SDL_ResetFullscreenDisplayModes(existing_display);
-                SDL_SetDesktopDisplayMode(existing_display, &mode);
-                // The mode is owned by the video subsystem
-                mode.internal = NULL;
+                // During exclusive fullscreen the modes are in use, and the current one is not the desktop mode
+                if (!existing_display->fullscreen_active) {
+                    SDL_ResetFullscreenDisplayModes(existing_display);
+                    SDL_SetDesktopDisplayMode(existing_display, &mode);
+                    // The mode is owned by the video subsystem
+                    mode.internal = NULL;
+                }
                 if (WIN_GetDisplayBounds(_this, existing_display, &bounds) &&
                     SDL_memcmp(&internal->bounds, &bounds, sizeof(bounds)) != 0) {
                     changed_bounds = true;
@@ -876,6 +879,7 @@ static void WIN_LogMonitor(SDL_VideoDevice *_this, HMONITOR mon)
 
 bool WIN_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
 {
+    const SDL_DisplayID displayID = display->id;
     SDL_DisplayData *displaydata = display->internal;
     SDL_DisplayModeData *data = (SDL_DisplayModeData *)mode->internal;
     LONG status;
@@ -923,6 +927,11 @@ bool WIN_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_D
             break;
         }
         return SDL_SetError("ChangeDisplaySettingsEx() failed: %s", reason);
+    }
+
+    // Our windows can get WM_DISPLAYCHANGE in this call, so the display may be gone.
+    if (!SDL_GetVideoDisplay(displayID)) {
+        return SDL_SetError("The display was removed");
     }
 
 #ifdef DEBUG_MODES

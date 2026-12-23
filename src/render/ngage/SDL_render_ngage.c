@@ -349,9 +349,33 @@ static void NGAGE_InvalidateCachedState(SDL_Renderer *renderer)
     return;
 }
 
+// The clip rectangle is relative to the viewport, NULL for none.
+static void NGAGE_ApplyClipRect(NGAGE_RendererData *phdata, const SDL_Rect *viewport, const SDL_Rect *cliprect)
+{
+    SDL_Rect rect = { 0, 0, NGAGE_SCREEN_WIDTH, NGAGE_SCREEN_HEIGHT };
+
+    if (phdata->current_target) {
+        rect.w = phdata->current_target->w;
+        rect.h = phdata->current_target->h;
+    }
+    if (viewport) {
+        SDL_GetRectIntersection(&rect, viewport, &rect);
+        if (cliprect) {
+            SDL_Rect moved = *cliprect;
+            moved.x += viewport->x;
+            moved.y += viewport->y;
+            SDL_GetRectIntersection(&rect, &moved, &rect);
+        }
+    }
+    rect.w = SDL_max(rect.w, 0);
+    rect.h = SDL_max(rect.h, 0);
+    NGAGE_SetClipRect(&rect);
+}
+
 static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
 {
     NGAGE_RendererData *phdata = (NGAGE_RendererData *)renderer->internal;
+    const SDL_Rect *cliprect = NULL;
     if (!phdata) {
         return false;
     }
@@ -363,17 +387,13 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             break;
         case SDL_RENDERCMD_SETVIEWPORT:
             phdata->viewport = &cmd->data.viewport.rect;
+            NGAGE_ApplyClipRect(phdata, phdata->viewport, cliprect);
             break;
 
         case SDL_RENDERCMD_SETCLIPRECT:
         {
-            if (cmd->data.cliprect.enabled) {
-                NGAGE_SetClipRect(&cmd->data.cliprect.rect);
-            } else {
-                SDL_Rect full = { 0, 0, NGAGE_SCREEN_WIDTH, NGAGE_SCREEN_HEIGHT };
-                NGAGE_SetClipRect(&full);
-            }
-
+            cliprect = cmd->data.cliprect.enabled ? &cmd->data.cliprect.rect : NULL;
+            NGAGE_ApplyClipRect(phdata, phdata->viewport, cliprect);
             break;
         }
 
@@ -386,7 +406,10 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
         {
             Uint32 color = NGAGE_ConvertColor(cmd->data.color.color.r, cmd->data.color.color.g, cmd->data.color.color.b, cmd->data.color.color.a, cmd->data.color.color_scale);
 
+            // This ignores the viewport and the clip rectangle.
+            NGAGE_ApplyClipRect(phdata, NULL, NULL);
             NGAGE_Clear(color);
+            NGAGE_ApplyClipRect(phdata, phdata->viewport, cliprect);
             break;
         }
 
@@ -431,8 +454,9 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             // Apply viewport.
             if (phdata->viewport && (phdata->viewport->x || phdata->viewport->y)) {
                 for (int i = 0; i < count; i++) {
-                    verts[i].x += phdata->viewport->x;
-                    verts[i].y += phdata->viewport->y;
+                    // Every rectangle has two vertices, the position and the size.
+                    verts[i * 2].x += phdata->viewport->x;
+                    verts[i * 2].y += phdata->viewport->y;
                 }
             }
 
@@ -453,7 +477,7 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
                 dstrect->y += phdata->viewport->y;
             }
 
-            NGAGE_Copy(renderer, texture, srcrect, dstrect);
+            NGAGE_Copy(renderer, texture, srcrect, dstrect, &cmd->data.draw.color, cmd->data.draw.blend);
             break;
         }
 
@@ -468,7 +492,7 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
                 copydata->dstrect.y += phdata->viewport->y;
             }
 
-            NGAGE_CopyEx(renderer, texture, copydata);
+            NGAGE_CopyEx(renderer, texture, copydata, &cmd->data.draw.color, cmd->data.draw.blend);
             break;
         }
 
@@ -490,6 +514,9 @@ static bool NGAGE_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
         }
         cmd = cmd->next;
     }
+
+    // CRenderer::Flip() draws the frame rate, which must not be clipped.
+    NGAGE_ApplyClipRect(phdata, NULL, NULL);
 
     return true;
 }

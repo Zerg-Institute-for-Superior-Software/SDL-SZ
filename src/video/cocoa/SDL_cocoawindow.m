@@ -351,7 +351,7 @@ static CGFloat SqDistanceToRect(const NSPoint *point, const NSRect *rect)
 {
     NSPoint edge = *point;
     CGFloat left = NSMinX(*rect), right = NSMaxX(*rect);
-    CGFloat bottom = NSMinX(*rect), top = NSMaxY(*rect);
+    CGFloat bottom = NSMinY(*rect), top = NSMaxY(*rect);
     NSPoint delta;
 
     if (point->x < left) {
@@ -2591,8 +2591,6 @@ bool Cocoa_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
             // Figure out which screen to place this window
             screen = ScreenForRect(&rect);
             screenRect = [screen frame];
-            rect.origin.x -= screenRect.origin.x;
-            rect.origin.y -= screenRect.origin.y;
 
             // Constrain the popup
             if (SDL_WINDOW_IS_POPUP(window) && window->constrain_popup && screen) {
@@ -2605,6 +2603,10 @@ bool Cocoa_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
                 rect.origin.x = SDL_max(rect.origin.x, screenRect.origin.x);
                 rect.origin.y = SDL_max(rect.origin.y, screenRect.origin.y);
             }
+
+            // The window is created at a position relative to the screen
+            rect.origin.x -= screenRect.origin.x;
+            rect.origin.y -= screenRect.origin.y;
 
             @try {
                 nswindow = [[SDL3Window alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO screen:screen];
@@ -3545,7 +3547,8 @@ bool Cocoa_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool f
 {
     if (window->flags & SDL_WINDOW_POPUP_MENU) {
         if (!(window->flags & SDL_WINDOW_HIDDEN)) {
-            if (!focusable && (window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            // If the application isn't active, the popup doesn't have the focus now, but it would get it back later.
+            if (!focusable && GetParentToplevelWindow(window)->keyboard_focus == window) {
                 SDL_Window *new_focus;
             	const bool set_focus = SDL_ShouldRelinquishPopupFocus(window, &new_focus);
             	Cocoa_SetKeyboardFocus(new_focus, set_focus);

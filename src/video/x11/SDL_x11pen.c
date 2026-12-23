@@ -70,9 +70,10 @@ static bool X11_XInput2PenIsEraser(SDL_VideoDevice *_this, int deviceid, char *d
             bool result = false;
             char *tooltype_name = NULL;
 
-            if (type_return == XA_ATOM) {
+            if (type_return == XA_ATOM && format_return == 32) {
                 // Atom instead of string?  Un-intern
-                Atom atom = *((Atom *)tooltype_name_info);
+                // Unlike XGetWindowProperty(), XIGetProperty() doesn't return an array of long for this format.
+                const Atom atom = *((const Uint32 *)tooltype_name_info);
                 if (atom != None) {
                     tooltype_name = X11_XGetAtomName(data->display, atom);
                 }
@@ -92,6 +93,9 @@ static bool X11_XInput2PenIsEraser(SDL_VideoDevice *_this, int deviceid, char *d
                 return result;
             }
         }
+        if (tooltype_name_info) {
+            X11_XFree(tooltype_name_info);
+        }
     }
 
     // Non-Wacom device?
@@ -110,7 +114,7 @@ static size_t X11_XInput2PenGetIntProperty(SDL_VideoDevice *_this, int deviceid,
     int format_return;
     unsigned long num_items_return;
     unsigned long bytes_after_return;
-    unsigned char *output;
+    unsigned char *output = NULL;
 
     if (property == None) {
         return 0;
@@ -123,6 +127,9 @@ static size_t X11_XInput2PenGetIntProperty(SDL_VideoDevice *_this, int deviceid,
                                      &num_items_return, &bytes_after_return,
                                      &output) ||
         num_items_return == 0 || output == NULL) {
+        if (output) {
+            X11_XFree(output);
+        }
         return 0;
     }
 
@@ -147,6 +154,7 @@ static size_t X11_XInput2PenGetIntProperty(SDL_VideoDevice *_this, int deviceid,
         return to_copy;
     }
 
+    X11_XFree(output);
     return 0; // type mismatch
 }
 
@@ -417,9 +425,8 @@ static void X11_XInput2NormalizePenAxes(const X11_PenHandle *pen, float *coords)
         switch (axis) {
             case SDL_PEN_AXIS_XTILT:
             case SDL_PEN_AXIS_YTILT:
-                //if (peninfo->info.max_tilt > 0.0f) {
-                //    value *= peninfo->info.max_tilt; // normalize to physical max
-                //}
+                // the drivers already report degrees, use them as they are.
+                value = SDL_clamp(coords[axis], -90.0f, 90.0f);
                 break;
 
             case SDL_PEN_AXIS_ROTATION:
@@ -445,14 +452,23 @@ static void X11_XInput2NormalizePenAxes(const X11_PenHandle *pen, float *coords)
 
 void X11_PenAxesFromValuators(const X11_PenHandle *pen,
                               const double *input_values, const unsigned char *mask, int mask_len,
-                              float axis_values[SDL_PEN_AXIS_COUNT])
+                              float axis_values[SDL_PEN_AXIS_COUNT], bool axis_present[SDL_PEN_AXIS_COUNT])
 {
     for (int i = 0; i < SDL_PEN_AXIS_COUNT; i++) {
-        const int valuator = pen->valuator_for_axis[i];
-        if ((valuator == SDL_X11_PEN_AXIS_VALUATOR_MISSING) || (valuator >= mask_len * 8) || !(XIMaskIsSet(mask, valuator))) {
-            axis_values[i] = 0.0f;
-        } else {
-            axis_values[i] = (float)input_values[valuator];
+        axis_values[i] = 0.0f;
+        axis_present[i] = false;
+    }
+
+    for (int valuator = 0; valuator < mask_len * 8; valuator++) {
+        if (!XIMaskIsSet(mask, valuator)) {
+            continue;
+        }
+        const float value = (float)*input_values++;  // there are only values for the valuators in the mask.
+        for (int i = 0; i < SDL_PEN_AXIS_COUNT; i++) {
+            if (pen->valuator_for_axis[i] == valuator) {
+                axis_values[i] = value;
+                axis_present[i] = true;
+            }
         }
     }
     X11_XInput2NormalizePenAxes(pen, axis_values);

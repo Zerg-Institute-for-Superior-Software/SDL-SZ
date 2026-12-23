@@ -42,6 +42,7 @@ static SDL_Touch **SDL_touchDevices SDL_GUARDED_BY(SDL_event_lock) = NULL;
 
 // for mapping touch events to mice
 static bool finger_touching = false;
+static bool finger_pressed_mouse = false;
 static SDL_FingerID track_fingerid;
 static SDL_TouchID track_touchid;
 
@@ -130,11 +131,13 @@ SDL_Touch *SDL_GetTouch(SDL_TouchID id)
 
     int index = SDL_GetTouchIndex(id);
     if (index < 0 || index >= SDL_num_touch) {
+        SDL_VideoDevice *_this = SDL_GetVideoDevice();
+
         if ((id == SDL_MOUSE_TOUCHID) || (id == SDL_PEN_TOUCHID)) {
             // this is a virtual touch device, but for some reason they aren't added to the system. Just ignore it.
-        } else if ( SDL_GetVideoDevice()->ResetTouch) {
+        } else if (_this && _this->ResetTouch) {
             SDL_SetError("Unknown touch id %d, resetting", (int)id);
-            SDL_GetVideoDevice()->ResetTouch(SDL_GetVideoDevice());
+            _this->ResetTouch(_this);
         } else {
             SDL_SetError("Unknown touch device id %d, cannot reset", (int)id);
         }
@@ -352,19 +355,28 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
 
         SDL_Mouse *mouse = SDL_GetMouse();
 
+        finger = SDL_GetFinger(touch, fingerid);
+        if (down && finger) {
+            /* This finger is already down.
+               Assume the finger-up for the previous touch was lost, and send it.
+               This comes first, so that the synthetic mouse is also released before it is pressed again. */
+            SDL_SendTouch(timestamp, id, fingerid, window, SDL_EVENT_FINGER_CANCELED, x, y, pressure);
+        }
+
         // SDL_HINT_TOUCH_MOUSE_EVENTS: controlling whether touch events should generate synthetic mouse events
         // SDL_HINT_VITA_TOUCH_MOUSE_DEVICE: controlling which touchpad should generate synthetic mouse events, PSVita-only
         {
             // FIXME: maybe we should only restrict to a few SDL_TouchDeviceType
             if ((id != SDL_MOUSE_TOUCHID) && (id != SDL_PEN_TOUCHID)) {
+                // The button is still released if a hint was changed after it was pressed
     #ifdef SDL_PLATFORM_VITA
-                if (mouse->touch_mouse_events && ((mouse->vita_touch_mouse_device == id) || (mouse->vita_touch_mouse_device == 3))) {
+                if (!down || (mouse->touch_mouse_events && ((mouse->vita_touch_mouse_device == id) || (mouse->vita_touch_mouse_device == 3)))) {
     #else
-                if (mouse->touch_mouse_events) {
+                if (!down || mouse->touch_mouse_events) {
     #endif
-                    if (window) {
-                        if (down) {
-                            if (finger_touching == false) {
+                    if (down) {
+                        if (finger_touching == false) {
+                            if (window) {
                                 float pos_x = (x * (float)window->w);
                                 float pos_y = (y * (float)window->h);
                                 if (pos_x < 0) {
@@ -381,21 +393,19 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
                                 }
                                 SDL_SendMouseMotion(timestamp, window, SDL_TOUCH_MOUSEID, false, pos_x, pos_y);
                                 SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, true);
+                                finger_pressed_mouse = !SDL_IsMousePassthroughWindow(window);
                             }
-                        } else {
-                            if (finger_touching == true && track_touchid == id && track_fingerid == fingerid) {
-                                SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, false);
-                            }
-                        }
-                    }
-                    if (down) {
-                        if (finger_touching == false) {
                             finger_touching = true;
                             track_touchid = id;
                             track_fingerid = fingerid;
                         }
                     } else {
                         if (finger_touching == true && track_touchid == id && track_fingerid == fingerid) {
+                            // The window may be gone when the finger is lifted
+                            if (finger_pressed_mouse) {
+                                SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, false);
+                                finger_pressed_mouse = false;
+                            }
                             finger_touching = false;
                         }
                     }
@@ -403,23 +413,24 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
             }
         }
 
-        // SDL_HINT_MOUSE_TOUCH_EVENTS: if not set, discard synthetic touch events coming from platform layer
-        if (!mouse->mouse_touch_events && (id == SDL_MOUSE_TOUCHID)) {
-            SDL_UnlockTouch();
-            return;
-        } else if (!mouse->pen_touch_events && (id == SDL_PEN_TOUCHID)) {
+        // Event watchers for the synthetic mouse events may have removed the touch device
+        touch = SDL_GetTouch(id);
+        if (!touch) {
             SDL_UnlockTouch();
             return;
         }
 
-        finger = SDL_GetFinger(touch, fingerid);
-        if (down) {
-            if (finger) {
-                /* This finger is already down.
-                   Assume the finger-up for the previous touch was lost, and send it. */
-                SDL_SendTouch(timestamp, id, fingerid, window, SDL_EVENT_FINGER_CANCELED, x, y, pressure);
-            }
+        // SDL_HINT_MOUSE_TOUCH_EVENTS: if not set, discard synthetic touch events coming from platform layer
+        // Fingers that are already down are still released, this happens when their device is removed.
+        if (down && !mouse->mouse_touch_events && (id == SDL_MOUSE_TOUCHID)) {
+            SDL_UnlockTouch();
+            return;
+        } else if (down && !mouse->pen_touch_events && (id == SDL_PEN_TOUCHID)) {
+            SDL_UnlockTouch();
+            return;
+        }
 
+        if (down) {
             if (SDL_IsMousePassthroughWindow(window)) {
                 SDL_UnlockTouch();
                 return;
@@ -445,6 +456,7 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
                 SDL_PushEvent(&event);
             }
         } else {
+            finger = SDL_GetFinger(touch, fingerid);
             if (!finger) {
                 // This finger is already up
                 SDL_UnlockTouch();
@@ -467,7 +479,10 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
                 SDL_PushEvent(&event);
             }
 
-            SDL_DelFinger(touch, fingerid);
+            touch = SDL_GetTouch(id);
+            if (touch) {
+                SDL_DelFinger(touch, fingerid);
+            }
         }
     }
     SDL_UnlockTouch();
@@ -515,6 +530,13 @@ void SDL_SendTouchMotion(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid
                     }
                 }
             }
+        }
+
+        // Event watchers for the synthetic mouse events may have removed the touch device
+        touch = SDL_GetTouch(id);
+        if (!touch) {
+            SDL_UnlockTouch();
+            return;
         }
 
         // SDL_HINT_MOUSE_TOUCH_EVENTS: if not set, discard synthetic touch events coming from platform layer
@@ -574,6 +596,24 @@ void SDL_SendTouchMotion(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid
     SDL_UnlockTouch();
 }
 
+// The driver doesn't send the release of fingers that are still down on a device when it is removed
+static void SDL_CancelFingers(SDL_TouchID id)
+{
+    SDL_Touch *touch;
+
+    SDL_AssertTouchLocked();
+
+    while ((touch = SDL_GetTouch(id)) != NULL && touch->num_fingers > 0) {
+        const SDL_Finger *finger = touch->fingers[touch->num_fingers - 1];
+        SDL_SendTouch(0, id, finger->id, NULL, SDL_EVENT_FINGER_CANCELED, finger->x, finger->y, 0.0f);
+    }
+
+    if (finger_touching && track_touchid == id) {
+        // The synthetic mouse follows a finger that isn't in the list, because it is on a mouse passthrough window
+        SDL_SendTouch(0, id, track_fingerid, NULL, SDL_EVENT_FINGER_CANCELED, 0.0f, 0.0f, 0.0f);
+    }
+}
+
 void SDL_DelTouch(SDL_TouchID id)
 {
     int i, index;
@@ -587,12 +627,20 @@ void SDL_DelTouch(SDL_TouchID id)
             return;
         }
 
-        index = SDL_GetTouchIndex(id);
-        touch = SDL_GetTouch(id);
-        if (!touch) {
+        if (!SDL_GetTouch(id)) {
             SDL_UnlockTouch();
             return;
         }
+
+        SDL_CancelFingers(id);
+
+        // Event watchers can change or clear the list of devices when they get the events, so look it up again
+        index = SDL_GetTouchIndex(id);
+        if (index < 0) {
+            SDL_UnlockTouch();
+            return;
+        }
+        touch = SDL_touchDevices[index];
 
         for (i = 0; i < touch->max_fingers; ++i) {
             SDL_free(touch->fingers[i]);
@@ -609,12 +657,22 @@ void SDL_DelTouch(SDL_TouchID id)
 
 void SDL_QuitTouch(void)
 {
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
     int i;
 
     SDL_LockTouch();
     {
-        for (i = SDL_num_touch; i--;) {
-            SDL_DelTouch(SDL_touchDevices[i]->id);
+        if (!_this || _this->is_quitting) {
+            // Forget the fingers that are down, we don't send events when we are quitting
+            for (i = 0; i < SDL_num_touch; ++i) {
+                SDL_touchDevices[i]->num_fingers = 0;
+            }
+            finger_touching = false;
+            finger_pressed_mouse = false;
+        }
+
+        while (SDL_num_touch > 0) {
+            SDL_DelTouch(SDL_touchDevices[SDL_num_touch - 1]->id);
         }
         SDL_assert(SDL_num_touch == 0);
 

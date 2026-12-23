@@ -1665,9 +1665,12 @@ STBIDEF stbi_uc *stbi_load_from_memory_with_palette(stbi_uc const *buffer, int l
 
 STBIDEF stbi_uc *stbi_load_from_callbacks_with_palette(stbi_io_callbacks const *clbk, void *user, int *x, int *y, unsigned int *palette_buffer, int palette_buffer_len)
 {
+    stbi_uc *result;
     stbi__context s;
     stbi__start_callbacks(&s, (stbi_io_callbacks *)clbk, user);
-    return stbi__load_indexed(&s, x, y, palette_buffer, palette_buffer_len);
+    result = stbi__load_indexed(&s, x, y, palette_buffer, palette_buffer_len);
+    stbi__stop(&s);
+    return result;
 }
 
 #ifndef STBI_NO_GIF
@@ -2227,6 +2230,7 @@ typedef struct
    int            code_bits;   // number of valid bits
    unsigned char  marker;      // marker seen while filling entropy buffer
    int            nomore;      // flag if we saw a marker so must stop
+   int            pad_bits;    // number of zeros put into code_buffer after that, up to 64
 
    int            progressive;
    int            spec_start;
@@ -2334,6 +2338,7 @@ static void stbi__grow_buffer_unsafe(stbi__jpeg *j)
       }
       j->code_buffer |= b << (24 - j->code_bits);
       j->code_bits += 8;
+      if (j->nomore && j->pad_bits < 64) j->pad_bits += 8;
    } while (j->code_bits <= 24);
 }
 
@@ -3184,6 +3189,7 @@ static void stbi__jpeg_reset(stbi__jpeg *j)
    j->code_bits = 0;
    j->code_buffer = 0;
    j->nomore = 0;
+   j->pad_bits = 0;
    j->img_comp[0].dc_pred = j->img_comp[1].dc_pred = j->img_comp[2].dc_pred = j->img_comp[3].dc_pred = 0;
    j->marker = STBI__MARKER_none;
    j->todo = j->restart_interval ? j->restart_interval : 0x7fffffff;
@@ -3268,7 +3274,7 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
                // if we're out of data, just skip decoding this MCU
                // progressive coeffs got initialized at setup so this is fine
-               if (!z->nomore) {
+               if (!z->nomore || z->code_bits > z->pad_bits) {
                   if (z->spec_start == 0) {
                      if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
                         return 0;
@@ -4184,20 +4190,41 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
    return (stbi_uc) ((t + (t >>8)) >> 8);
 }
 
+// get the value of every step-th pixel from a row with one sample for hs pixels
+static void copy_jpeg_samples(stbi_uc *out, int out_step, const stbi_uc *in, int hs, int step, unsigned int count)
+{
+   unsigned int i;
+   if (step % hs == 0) {
+      const int in_step = step / hs;
+      for (i=0; i < count; ++i) {
+         out[i * out_step] = in[i * in_step];
+      }
+   } else {
+      for (i=0; i < count; ++i) {
+         out[i * out_step] = in[i * step / hs];
+      }
+   }
+}
+
 static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
 {
-   unsigned int i,j;
+   unsigned int i;
+   const int y_hs = (z->img_h_max / z->img_comp[0].h);
+   const int y_vs = (z->img_v_max / z->img_comp[0].v);
+   const int uv_pitch = 2 * ((nv12->pitch + 1) / 2); // a row always has whole UV pairs, see GetYUVPlanes()
 
-   // Copy the Y plane
-   if (nv12->pitch == (int)z->s->img_x) {
-      memcpy(nv12->y, z->img_comp[0].data, z->s->img_y * z->s->img_x);
-   } else {
-      for (i=0; i < z->s->img_y; ++i) {
-         memcpy(nv12->y + i * nv12->pitch, z->img_comp[0].data + i * z->s->img_x, z->s->img_x);
+   // Copy the Y plane, the rows of the decoded planes are padded to w2 samples
+   for (i=0; i < z->s->img_y; ++i) {
+      const stbi_uc *src = z->img_comp[0].data + (i / y_vs) * z->img_comp[0].w2;
+      stbi_uc *dst = nv12->y + i * nv12->pitch;
+      if (y_hs == 1) {
+         memcpy(dst, src, z->s->img_x);
+      } else {
+         copy_jpeg_samples(dst, 1, src, y_hs, 1, z->s->img_x);
       }
    }
 
-   if (z->s->img_n == 3) {
+   if (z->s->img_n >= 3) {
       // NV12: U and V are interleaved, each subsampled by 2
       const int nv12_hs = 2;
       const int nv12_vs = 2;
@@ -4206,20 +4233,16 @@ static stbi_uc *output_jpeg_nv12(stbi__jpeg *z, stbi__nv12 *nv12)
       const int v_hs = (z->img_h_max / z->img_comp[2].h);
       const int v_vs = (z->img_v_max / z->img_comp[2].v);
       for (i=0; i < (z->s->img_y + 1) / 2; ++i) {
-         stbi_uc *src_u = z->img_comp[1].data + i * (1 + (nv12_vs - u_vs)) * z->img_comp[1].x;
-         stbi_uc *src_v = z->img_comp[2].data + i * (1 + (nv12_vs - v_vs)) * z->img_comp[2].x;
-         stbi_uc *dst = nv12->uv + i * nv12->pitch;
-         for (j=0; j < (z->s->img_x + 1) / 2; ++j) {
-            *dst++ = *src_u;
-            src_u += 1 + (nv12_hs - u_hs);
-            *dst++ = *src_v;
-            src_v += 1 + (nv12_hs - v_hs);
-         }
+         const stbi_uc *src_u = z->img_comp[1].data + (i * nv12_vs / u_vs) * z->img_comp[1].w2;
+         const stbi_uc *src_v = z->img_comp[2].data + (i * nv12_vs / v_vs) * z->img_comp[2].w2;
+         stbi_uc *dst = nv12->uv + i * uv_pitch;
+         copy_jpeg_samples(dst + 0, 2, src_u, u_hs, nv12_hs, (z->s->img_x + 1) / 2);
+         copy_jpeg_samples(dst + 1, 2, src_v, v_hs, nv12_hs, (z->s->img_x + 1) / 2);
       }
    } else {
       // Grayscale
       for (i=0; i < (z->s->img_y + 1) / 2; ++i) {
-         memset(nv12->uv + i * nv12->pitch, 0x80808080, ((z->s->img_x + 1) / 2) * 2);
+         memset(nv12->uv + i * uv_pitch, 0x80808080, ((z->s->img_x + 1) / 2) * 2);
       }
    }
 
@@ -4269,6 +4292,11 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
          if (is_rgb) {
              stbi__cleanup_jpeg(z);
              return stbi__errpuc("rgbtonv12", "Can't convert RGB to NV12");
+         }
+
+         if (z->s->img_n == 4 && (z->app14_color_transform == 0 || z->app14_color_transform == 2)) {
+             stbi__cleanup_jpeg(z);
+             return stbi__errpuc("cmyktonv12", "Can't convert CMYK to NV12");
          }
 
          output = output_jpeg_nv12(z, nv12);
@@ -5527,7 +5555,8 @@ static int stbi__parse_png_file(stbi__png *z, int scan, int req_comp, unsigned i
                // img_n is # components to decompress/filter.
                s->img_n = 1;
                if ((1 << 30) / s->img_x / 4 < s->img_y) return stbi__err("too large","Corrupt PNG");
-               memset(palette, 0, sizeof(_palette));
+               if (!palette_buffer) // the caller has initialized its own palette
+                  memset(palette, 0, sizeof(_palette));
             }
             // even with SCAN_header, have to scan to see if we have a tRNS
             break;
@@ -5642,10 +5671,6 @@ static int stbi__parse_png_file(stbi__png *z, int scan, int req_comp, unsigned i
             STBI_FREE(z->expanded); z->expanded = NULL;
             // end of PNG chunk, read and skip CRC
             stbi__get32be(s);
-            if (s->io.skip && s->img_buffer_end > s->img_buffer) {
-               // rewind the additional bytes that have been read to the buffer
-               (s->io.skip)(s->io_user_data, (int)(s->img_buffer - s->img_buffer_end));
-            }
             return 1;
          }
 

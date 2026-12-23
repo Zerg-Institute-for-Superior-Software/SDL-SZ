@@ -88,12 +88,29 @@ bool SDL_GetSpanEnclosingRect(int width, int height,
 #define CODE_LEFT   4
 #define CODE_RIGHT  8
 
+/* Calculates a * b / c, where a, b and c are differences of two coordinates, and b isn't larger than c.
+   The absolute difference of two ints has up to 32 bits, so a product of them needs all bits of a Uint64. */
+static Sint64 ScaleDifference(Sint64 a, Sint64 b, Sint64 c)
+{
+    const bool negative = (a < 0) ^ (b < 0) ^ (c < 0);
+    const Uint64 product = (Uint64)(a < 0 ? -a : a) * (Uint64)(b < 0 ? -b : b);
+    const Sint64 result = (Sint64)(product / (Uint64)(c < 0 ? -c : c));
+    return negative ? -result : result;
+}
+
+static double ScaleDifferenceFloat(double a, double b, double c)
+{
+    return (a * b) / c;
+}
+
 // Same code twice, for float and int versions...
 #define RECTTYPE                 SDL_Rect
 #define POINTTYPE                SDL_Point
 #define SCALARTYPE               int
 #define BIGSCALARTYPE            Sint64
+#define SCALARTYPE_MAX           SDL_MAX_SINT32
 #define COMPUTEOUTCODE           ComputeOutCode
+#define SCALEDIFFERENCE          ScaleDifference
 #define ENCLOSEPOINTS_EPSILON    1
 #define SDL_RECT_CAN_OVERFLOW    SDL_RectCanOverflow
 #define SDL_HASINTERSECTION      SDL_HasRectIntersection
@@ -108,7 +125,9 @@ bool SDL_GetSpanEnclosingRect(int width, int height,
 #define POINTTYPE                SDL_FPoint
 #define SCALARTYPE               float
 #define BIGSCALARTYPE            double
+#define SCALARTYPE_MAX           FLT_MAX
 #define COMPUTEOUTCODE           ComputeOutCodeFloat
+#define SCALEDIFFERENCE          ScaleDifferenceFloat
 #define ENCLOSEPOINTS_EPSILON    0.0f
 #define SDL_RECT_CAN_OVERFLOW    SDL_RectCanOverflowFloat
 #define SDL_HASINTERSECTION      SDL_HasRectIntersectionFloat

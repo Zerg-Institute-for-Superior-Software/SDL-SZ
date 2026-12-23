@@ -135,6 +135,7 @@ typedef struct SDL_ToolkitLabelControlX11
     bool *free_lines;
     FriBidiParType *par_types;
 #endif*/
+    char *utf8;
     SDL_ToolkitLabelControlLineX11 *lines;
     size_t sz;
 } SDL_ToolkitLabelControlX11;
@@ -229,13 +230,6 @@ static int X11Toolkit_SharedMemoryErrorHandler(Display *d, XErrorEvent *e)
 static void X11Toolkit_InitWindowPixmap(SDL_ToolkitWindowX11 *data) {
     if (data->pixmap) {
 #ifndef NO_SHARED_MEMORY
-        if (!data->shm_pixmap) {
-            data->drawable = X11_XCreatePixmap(data->display, data->window, data->pixmap_width, data->pixmap_height, data->depth);
-        }
-#else
-        data->drawable = X11_XCreatePixmap(data->display, data->window, data->pixmap_width, data->pixmap_height, data->depth);
-#endif
-#ifndef NO_SHARED_MEMORY
         if (data->shm) {
             data->image = X11_XShmCreateImage(data->display, data->visual, data->depth, ZPixmap, NULL, &data->shm_info, data->pixmap_width, data->pixmap_height);
             if (data->image) {
@@ -246,16 +240,17 @@ static void X11Toolkit_InitWindowPixmap(SDL_ToolkitWindowX11 *data) {
                     XDestroyImage(data->image);
                     data->image = NULL;
                     data->shm = false;
-                    return;
+                    goto NOSHM;
                 }
 
                 data->shm_info.readOnly = False;
                 data->shm_info.shmaddr = data->image->data = (char *)shmat(data->shm_info.shmid, NULL, 0);
                 if (((signed char *)data->shm_info.shmaddr) == (signed char *)-1) {
                     XDestroyImage(data->image);
+                    shmctl(data->shm_info.shmid, IPC_RMID, NULL);
                     data->shm = false;
                     data->image = NULL;
-                    return;
+                    goto NOSHM;
                 }
 
                 g_shm_error = False;
@@ -269,7 +264,7 @@ static void X11Toolkit_InitWindowPixmap(SDL_ToolkitWindowX11 *data) {
                     shmctl(data->shm_info.shmid, IPC_RMID, NULL);
                     data->image = NULL;
                     data->shm = false;
-                    return;
+                    goto NOSHM;
                 }
 
                 if (data->shm_pixmap) {
@@ -287,8 +282,55 @@ static void X11Toolkit_InitWindowPixmap(SDL_ToolkitWindowX11 *data) {
                 data->shm = false;
             }
         }
+
+        NOSHM:
+        if (!data->shm) {
+            data->shm_pixmap = False;
+        }
+        if (!data->shm_pixmap)
 #endif
+        {
+            data->drawable = X11_XCreatePixmap(data->display, data->window, data->pixmap_width, data->pixmap_height, data->depth);
+        }
     }
+}
+
+/* Sets up what the controls are drawn to: a pixmap at a fractional scale, otherwise the back buffer or the window */
+static void X11Toolkit_InitWindowDrawable(SDL_ToolkitWindowX11 *data) {
+    data->drawable = data->window;
+#ifdef SDL_VIDEO_DRIVER_X11_XDBE
+    // Initialise a back buffer for double buffering
+    if (SDL_X11_HAVE_XDBE && data->xdbe && !data->pixmap) {
+        data->buf = X11_XdbeAllocateBackBufferName(data->display, data->window, XdbeUndefined);
+        data->drawable = data->buf;
+    }
+#endif
+
+    X11Toolkit_InitWindowPixmap(data);
+}
+
+/* data->pixmap must still have the value that it had in X11Toolkit_InitWindowDrawable() */
+static void X11Toolkit_FreeWindowDrawable(SDL_ToolkitWindowX11 *data) {
+    if (data->pixmap) {
+        X11_XFreePixmap(data->display, data->drawable);
+    }
+
+#ifndef NO_SHARED_MEMORY
+    if (data->pixmap && data->shm) {
+        X11_XShmDetach(data->display, &data->shm_info);
+        if (data->image) {
+            XDestroyImage(data->image);
+            data->image = NULL;
+        }
+        shmdt(data->shm_info.shmaddr);
+    }
+#endif
+
+#ifdef SDL_VIDEO_DRIVER_X11_XDBE
+    if (SDL_X11_HAVE_XDBE && data->xdbe && !data->pixmap) {
+        X11_XdbeDeallocateBackBufferName(data->display, data->buf);
+    }
+#endif
 }
 
 static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
@@ -302,6 +344,8 @@ static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
         char **missing = NULL;
         int num_missing = 0;
         int i_font;
+        const int iscale = window->iscale;
+        const float scale = window->scale;
         window->font_struct = NULL;
         for (i_font = 0; g_ToolkitFont[i_font]; ++i_font) {
             char *font;
@@ -313,13 +357,22 @@ static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
                 SDL_free(font);
 
                 if (!window->font_set) {
+                    if (missing) {
+                        X11_XFreeStringList(missing);
+                        missing = NULL;
+                    }
                     if (window->scale != 0 && window->iscale > 0) {
                         window->iscale = (int)SDL_ceilf(window->scale);
                         window->scale = 0;
                     } else {
                         window->iscale--;
                     }
-                    goto try_load_font;
+                    if (window->iscale > 0) {
+                        goto try_load_font;
+                    }
+                    /* There is no size left, so try the next font at the right scale */
+                    window->iscale = iscale;
+                    window->scale = scale;
                 }
             } else {
                 window->font_set = X11_XCreateFontSet(window->display, g_ToolkitFont[i_font], &missing, &num_missing, NULL);
@@ -411,6 +464,10 @@ static void X11Toolkit_InitWindowFonts(SDL_ToolkitWindowX11 *window)
                 window->font_struct = X11_XLoadQueryFont(window->display, g_ToolkitFontLatin1Fallback);
             }
         }
+        if (window->iscale < 1) {
+            /* The padding and the borders are multiples of this */
+            window->iscale = 1;
+        }
     }
 }
 
@@ -428,15 +485,6 @@ static void X11Toolkit_SettingsNotify(const char *name, XSettingsAction action, 
     if (SDL_strcmp(name, SDL_XSETTINGS_GDK_WINDOW_SCALING_FACTOR) == 0 ||
         SDL_strcmp(name, SDL_XSETTINGS_GDK_UNSCALED_DPI) == 0 ||
         SDL_strcmp(name, SDL_XSETTINGS_XFT_DPI) == 0) {
-        bool dbe_already_setup = false;
-        bool pixmap_already_setup = false;
-
-        if (window->pixmap) {
-            pixmap_already_setup = true;
-        } else {
-            dbe_already_setup = true;
-        }
-
         /* set scale vars */
         window->scale = X11_GetGlobalContentScale(window->display, window->xsettings);
         window->iscale = (int)SDL_ceilf(window->scale);
@@ -460,6 +508,7 @@ static void X11Toolkit_SettingsNotify(const char *name, XSettingsAction action, 
         X11Toolkit_InitWindowFonts(window);
 
         /* set up window */
+        X11Toolkit_FreeWindowDrawable(window);
         if (window->scale != 0) {
             window->window_width = SDL_lroundf((window->window_width/window->iscale) * window->scale);
             window->window_height = SDL_lroundf((window->window_height/window->iscale) * window->scale);
@@ -469,34 +518,7 @@ static void X11Toolkit_SettingsNotify(const char *name, XSettingsAction action, 
         } else {
             window->pixmap = false;
         }
-
-        if (window->pixmap) {
-            if (!pixmap_already_setup) {
-#ifdef SDL_VIDEO_DRIVER_X11_XDBE
-                if (SDL_X11_HAVE_XDBE && window->xdbe) {
-                    X11_XdbeDeallocateBackBufferName(window->display, window->buf);
-                }
-#endif
-            }
-            X11_XFreePixmap(window->display, window->drawable);
-            X11Toolkit_InitWindowPixmap(window);
-        } else {
-            if (!dbe_already_setup) {
-                X11_XFreePixmap(window->display, window->drawable);
-#ifndef NO_SHARED_MEMORY
-                if (window->image) {
-                    XDestroyImage(window->image);
-                    window->image = NULL;
-                }
-#endif
-#ifdef SDL_VIDEO_DRIVER_X11_XDBE
-                if (SDL_X11_HAVE_XDBE && window->xdbe) {
-                    window->buf = X11_XdbeAllocateBackBufferName(window->display, window->window, XdbeUndefined);
-                    window->drawable = window->buf;
-                }
-#endif
-            }
-        }
+        X11Toolkit_InitWindowDrawable(window);
 
         /* notify controls */
         for (i = 0; i < window->controls_sz; i++) {
@@ -579,6 +601,11 @@ static void X11Toolkit_GetTextWidthHeight(SDL_ToolkitWindowX11 *data, const char
     }
 }
 
+void X11Toolkit_FreeTextElementsListContents(SDL_ListNode *list);
+
+#define X11Toolkit_FreeTextElements(x) X11Toolkit_FreeTextElementsListContents(x); SDL_ListClear(&x)
+
+/* Returns NULL if there isn't enough memory for the whole text */
 #ifdef HAVE_FRIBIDI_H
 SDL_ListNode *X11Toolkit_MakeTextElements(SDL_ToolkitWindowX11 *data, char *txt, size_t sz, FriBidiParType *par)
 #else
@@ -591,12 +618,17 @@ SDL_ListNode *X11Toolkit_MakeTextElements(SDL_ToolkitWindowX11 *data, char *txt,
     Uint32 cp;
     bool thai;
     bool free_txt;
+    bool failed;
     
     free_txt = false;
+    failed = true;
     list = NULL;
     thai = 0;
     str = txt;
     buffer = SDL_malloc(1);
+    if (!buffer) {
+        return NULL;
+    }
     buffer[0] = 0;
     
 #ifdef HAVE_FRIBIDI_H
@@ -628,7 +660,10 @@ SDL_ListNode *X11Toolkit_MakeTextElements(SDL_ToolkitWindowX11 *data, char *txt,
         if (cp == 0 || cond == (thai ? false : true)) {
             SDL_ToolkitTextElementX11 *element;
             
-            element = SDL_malloc(sizeof(SDL_ToolkitTextElementX11));
+            element = SDL_calloc(1, sizeof(SDL_ToolkitTextElementX11));
+            if (!element) {
+                goto done;
+            }
             if (thai) {
                 element->type = SDL_TOOLKIT_TEXT_TYPE_X11_THAI;
             } else {
@@ -638,10 +673,12 @@ SDL_ListNode *X11Toolkit_MakeTextElements(SDL_ToolkitWindowX11 *data, char *txt,
             element->sz = SDL_strlen(buffer);
             element->str_free = SDL_free;
             
-            SDL_ListAdd(&list, element);
+            if (!element->str || !SDL_ListAppend(&list, element)) {
+                SDL_free(element->str);
+                SDL_free(element);
+                goto done;
+            }
             
-            SDL_free(buffer);
-            buffer = SDL_malloc(1);
             buffer[0] = 0;
             thai = thai ? false : true;
         }
@@ -653,18 +690,128 @@ SDL_ListNode *X11Toolkit_MakeTextElements(SDL_ToolkitWindowX11 *data, char *txt,
         SDL_UCS4ToUTF8(cp, utf8);
         csz = SDL_strlen(buffer) + SDL_strlen(utf8) + 1;
         new = SDL_malloc(csz);
+        if (!new) {
+            goto done;
+        }
         SDL_strlcpy(new, buffer, csz);
         SDL_strlcat(new, utf8, csz);
         SDL_free(buffer);
         buffer = new;
     }
+    failed = false;
 
+done:
     SDL_free(buffer);
     if (free_txt) {
         SDL_free(txt);
     }
+    if (failed) {
+        X11Toolkit_FreeTextElements(list);
+    }
     return list;
 }
+
+#ifdef HAVE_LIBTHAI_H
+static void X11Toolkit_FreeThaiOverlays(SDL_ToolkitTextElementX11 *element)
+{
+    SDL_ListNode *cursor;
+
+    for (cursor = element->thai_overlays; cursor; cursor = cursor->next) {
+        SDL_ToolkitThaiOverlayX11 *overlay = cursor->entry;
+
+        SDL_free(overlay->str);
+        SDL_free(overlay);
+    }
+    SDL_ListClear(&element->thai_overlays);
+}
+
+/* Adds a mark that is drawn above or below the last character of the text before it */
+static bool X11Toolkit_AddThaiOverlay(SDL_ToolkitWindowX11 *data, SDL_ToolkitTextElementX11 *element, const char *base_tis_str, size_t base_tis_str_sz, const thchar_t *mark, bool top)
+{
+    SDL_ToolkitThaiOverlayX11 *overlay;
+    char *pre;
+    int temp;
+
+    overlay = SDL_calloc(1, sizeof(SDL_ToolkitThaiOverlayX11));
+    if (!overlay) {
+        return false;
+    }
+    pre = SDL_iconv_string("UTF-8", "TIS-620", base_tis_str, base_tis_str_sz);
+    overlay->str = SDL_iconv_string("UTF-8", "TIS-620", (const char *)mark, 1);
+    if (!pre || !overlay->str || !SDL_ListAdd(&element->thai_overlays, overlay)) {
+        SDL_free(pre);
+        SDL_free(overlay->str);
+        SDL_free(overlay);
+        return false;
+    }
+    overlay->sz = SDL_strlen(overlay->str);
+    overlay->top = top;
+    X11Toolkit_GetTextWidthHeight(data, pre, SDL_strlen(pre), &overlay->rect.x, &temp, &temp, &temp, NULL);
+    X11Toolkit_GetTextWidthHeight(data, overlay->str, overlay->sz, &overlay->rect.w, &overlay->rect.h, &overlay->rect.y, &temp, NULL);
+    SDL_free(pre);
+    return true;
+}
+
+/* Separates the marks from the characters below or above them. The element doesn't change if this fails. */
+static bool X11Toolkit_ShapeThaiText(SDL_ToolkitWindowX11 *data, SDL_ToolkitTextElementX11 *element)
+{
+    struct thcell_t *cells;
+    char *tis_str;
+    char *base_tis_str;
+    char *str;
+    size_t cells_sz;
+    size_t tis_str_sz;
+    size_t i;
+    int temp;
+
+    if (!data->th) {
+        return false;
+    }
+
+    /* This fails if there is no converter for TIS-620 */
+    tis_str = SDL_iconv_string("TIS-620", "UTF-8", element->str, element->sz);
+    if (!tis_str) {
+        return false;
+    }
+
+    str = NULL;
+    cells_sz = tis_str_sz = SDL_strlen(tis_str);
+    cells = SDL_calloc(cells_sz, sizeof(struct thcell_t));
+    base_tis_str = SDL_malloc(tis_str_sz + 1);
+    if (!cells || !base_tis_str) {
+        goto done;
+    }
+    data->th->make_cells((const thchar_t *)tis_str, tis_str_sz, cells, &cells_sz, 0);
+
+    for (i = 0; i < cells_sz; i++) {
+        base_tis_str[i] = cells[i].base;
+        if (cells[i].hilo && !X11Toolkit_AddThaiOverlay(data, element, base_tis_str, i, &cells[i].hilo, false)) {
+            goto done;
+        }
+        if (cells[i].top && !X11Toolkit_AddThaiOverlay(data, element, base_tis_str, i, &cells[i].top, true)) {
+            goto done;
+        }
+    }
+    base_tis_str[cells_sz] = '\0';
+
+    str = SDL_iconv_string("UTF-8", "TIS-620", base_tis_str, cells_sz);
+    if (str) {
+        element->str_free(element->str);
+        element->str = str;
+        element->sz = SDL_strlen(element->str);
+        X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, &element->font_h);
+    }
+
+done:
+    if (!str) {
+        X11Toolkit_FreeThaiOverlays(element);
+    }
+    SDL_free(tis_str);
+    SDL_free(cells);
+    SDL_free(base_tis_str);
+    return (str != NULL);
+}
+#endif
 
 void X11Toolkit_ShapeTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list)
 {
@@ -683,74 +830,14 @@ void X11Toolkit_ShapeTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list
 #endif
         if (element->type == SDL_TOOLKIT_TEXT_TYPE_X11_THAI) {
             if (data->thai_font == SDL_TOOLKIT_THAI_FONT_X11_OFFSET) {
-                X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, NULL);
+                X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, &element->font_h);
             } else {
 #ifdef HAVE_LIBTHAI_H
-                if (data->th) {
-                    struct thcell_t *cells;
-                    char *tis_str;
-                    char *base_tis_str;
-                    size_t cells_sz;
-                    size_t base_tis_str_sz;
-                    size_t tis_str_sz;
-                                                    
-                    tis_str = SDL_iconv_string("TIS-620", "UTF-8", element->str, element->sz);
-                    cells_sz = tis_str_sz = SDL_strlen(tis_str);
-                    
-                    cells = SDL_calloc(cells_sz, sizeof(struct thcell_t));
-                    data->th->make_cells((const thchar_t *)tis_str, tis_str_sz, cells, &cells_sz, 0);
-
-                    base_tis_str_sz = cells_sz;
-                    base_tis_str = SDL_malloc(base_tis_str_sz + 1);
-                    for (temp = 0; temp < cells_sz; temp++) {
-                        base_tis_str[temp] = cells[temp].base;
-                        
-                        if (cells[temp].hilo) {
-                            SDL_ToolkitThaiOverlayX11 *overlay;
-                            char *pre;
-                            int temp2;
-                            
-                            overlay = SDL_malloc(sizeof(SDL_ToolkitThaiOverlayX11));
-                            pre = SDL_iconv_string("UTF-8", "TIS-620", base_tis_str, temp);
-                            overlay->str = SDL_iconv_string("UTF-8", "TIS-620", (const char *)&cells[temp].hilo, 1);
-                            overlay->sz = SDL_strlen(overlay->str);
-                            overlay->top = false;
-                            X11Toolkit_GetTextWidthHeight(data, pre, SDL_strlen(pre), &overlay->rect.x, &temp2, &temp2, &temp2, NULL);
-                            X11Toolkit_GetTextWidthHeight(data, overlay->str, overlay->sz, &overlay->rect.w, &overlay->rect.h, &overlay->rect.y, &temp2, NULL);
-                            SDL_ListAdd(&element->thai_overlays, overlay);
-                            SDL_free(pre);
-                        }
-                        
-                        if (cells[temp].top) {
-                            SDL_ToolkitThaiOverlayX11 *overlay;
-                            char *pre;
-                            int temp2;
-                            
-                            overlay = SDL_malloc(sizeof(SDL_ToolkitThaiOverlayX11));
-                            pre = SDL_iconv_string("UTF-8", "TIS-620", base_tis_str, temp);
-                            overlay->str = SDL_iconv_string("UTF-8", "TIS-620", (const char *)&cells[temp].top, 1);
-                            overlay->sz = SDL_strlen(overlay->str);
-                            overlay->top = true;
-                            X11Toolkit_GetTextWidthHeight(data, pre, SDL_strlen(pre), &overlay->rect.x, &temp2, &temp2, &temp2, NULL);
-                            X11Toolkit_GetTextWidthHeight(data, overlay->str, overlay->sz, &overlay->rect.w, &overlay->rect.h, &overlay->rect.y, &temp2, NULL);
-                            SDL_ListAdd(&element->thai_overlays, overlay);
-                            SDL_free(pre);
-                        }
-                    }
-                    base_tis_str[base_tis_str_sz] = '\0';
-                    
-                    element->str_free(element->str);
-                    element->str = SDL_iconv_string("UTF-8", "TIS-620", base_tis_str, base_tis_str_sz);
-                    element->sz = SDL_strlen(element->str);
+                if (!X11Toolkit_ShapeThaiText(data, element))
+#endif
+                {
                     X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, &element->font_h);
-
-                    SDL_free(tis_str);
-                    SDL_free(cells);                
-                    SDL_free(base_tis_str);
                 }
-#else
-                X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, &element->font_h);
-#endif            
             }
         } else {
             X11Toolkit_GetTextWidthHeight(data, element->str, element->sz, &element->rect.w, &element->rect.h, &element->rect.y, &temp, &element->font_h);
@@ -801,6 +888,7 @@ void X11Toolkit_DrawTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list,
             } else {    
 #ifdef HAVE_LIBTHAI_H
                 SDL_ListNode *overlay_cursor;
+#endif
                     
                 /* Draw the base string */
 #ifdef X_HAVE_UTF8_STRING
@@ -812,6 +900,7 @@ void X11Toolkit_DrawTextElements(SDL_ToolkitWindowX11 *data, SDL_ListNode *list,
                     X11_XDrawString(data->display, data->drawable, data->ctx, x + element->rect.x, y + element->rect.y, element->str, element->sz);
                 }                        
                 
+#ifdef HAVE_LIBTHAI_H
                 /* Draw overlays */
                 overlay_cursor = element->thai_overlays;
                 while (overlay_cursor) {
@@ -877,9 +966,6 @@ void X11Toolkit_FreeTextElementsListContents(SDL_ListNode *list)
     cursor = list;
     while (cursor) {
         SDL_ToolkitTextElementX11 *element;
-#ifdef HAVE_LIBTHAI_H
-        SDL_ListNode *overlay_cursor;
-#endif
 
         element = cursor->entry;
         
@@ -887,27 +973,16 @@ void X11Toolkit_FreeTextElementsListContents(SDL_ListNode *list)
             element->str_free(element->str);
         }
         
-#ifdef HAVE_LIBTHAI_H        
-        overlay_cursor = element->thai_overlays;
-        while (overlay_cursor) {
-            SDL_ToolkitThaiOverlayX11 *overlay;
-                    
-            overlay = overlay_cursor->entry;
-            SDL_free(overlay->str);
-            SDL_free(overlay);
-            overlay_cursor = overlay_cursor->next;
-        }
-        SDL_ListClear(&element->thai_overlays);
+#ifdef HAVE_LIBTHAI_H
+        X11Toolkit_FreeThaiOverlays(element);
 #endif
-        
+
         SDL_free(element);
         
         cursor = cursor->next;
     }
 }
 
-#define X11Toolkit_FreeTextElements(x) X11Toolkit_FreeTextElementsListContents(x); SDL_ListClear(&x)
- 
 static bool X11Toolkit_ShouldFlipUI(void) 
 {
     SDL_Locale **current_locales;
@@ -926,6 +1001,7 @@ static bool X11Toolkit_ShouldFlipUI(void)
     }; 
     int current_locales_sz;
     int i;
+    bool result = false;
 
     current_locales = SDL_GetPreferredLocales(&current_locales_sz);
     if (current_locales_sz <= 0) {
@@ -933,15 +1009,26 @@ static bool X11Toolkit_ShouldFlipUI(void)
     }
     for (i = 0; i < SDL_arraysize(rtl_locales); ++i) {
         if (SDL_startswith(current_locales[0]->language, rtl_locales[i].language)) {
-            if (!rtl_locales[i].country) {
-                return true;
-            } else {
-                return SDL_startswith(current_locales[0]->country, rtl_locales[i].country);
+            if (!rtl_locales[i].country || SDL_startswith(current_locales[0]->country, rtl_locales[i].country)) {
+                result = true;
+                break;
             }
         }
     }
-    
-    return false;
+
+    SDL_free(current_locales);
+    return result;
+}
+
+static void X11Toolkit_RestoreLocale(SDL_ToolkitWindowX11 *data)
+{
+#if SDL_SET_LOCALE
+    if (data->origlocale && (data->mode == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG)) {
+        (void)setlocale(LC_ALL, data->origlocale);
+        SDL_free(data->origlocale);
+        data->origlocale = NULL;
+    }
+#endif
 }
 
 SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_ToolkitWindowX11 *tkparent, SDL_ToolkitWindowModeX11 mode, const SDL_MessageBoxColor *colorhints, bool create_new_display)
@@ -951,7 +1038,7 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
 #ifdef SDL_USE_LIBDBUS
     SDL_SystemTheme theme;
 #endif
-    #define ErrorFreeRetNull(x, y) SDL_SetError(x); SDL_free(y); return NULL
+    #define ErrorFreeRetNull(x, y) X11Toolkit_RestoreLocale(y); SDL_SetError(x); SDL_free(y); return NULL
     #define ErrorCloseFreeRetNull(x, y, z) X11_XCloseDisplay(z->display); SDL_SetError(x, y); SDL_free(z); return NULL
 
     if (!SDL_X11_LoadSymbols()) {
@@ -961,7 +1048,7 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
     // This code could get called from multiple threads maybe?
     X11_XInitThreads();
 
-    window = (SDL_ToolkitWindowX11 *)SDL_malloc(sizeof(SDL_ToolkitWindowX11));
+    window = (SDL_ToolkitWindowX11 *)SDL_calloc(1, sizeof(SDL_ToolkitWindowX11));
     if (!window) {
         SDL_SetError("Unable to allocate toolkit window structure");
         return NULL;
@@ -1009,8 +1096,10 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
     }
 
 #ifdef SDL_VIDEO_DRIVER_X11_XRANDR
-    int xrandr_event_base, xrandr_error_base;
-    window->xrandr = X11_XRRQueryExtension(window->display, &xrandr_event_base, &xrandr_error_base);
+    if (SDL_X11_HAVE_XRANDR) {
+        int xrandr_event_base, xrandr_error_base;
+        window->xrandr = X11_XRRQueryExtension(window->display, &xrandr_event_base, &xrandr_error_base);
+    }
 #endif
 
 #ifndef NO_SHARED_MEMORY
@@ -1169,37 +1258,59 @@ SDL_ToolkitWindowX11 *X11Toolkit_CreateWindowStruct(SDL_Window *parent, SDL_Tool
     return window;
 }
 
-static void X11Toolkit_AddControlToWindow(SDL_ToolkitWindowX11 *window, SDL_ToolkitControlX11 *control) {
-    /* Add to controls list */
-    window->controls_sz++;
-    if (window->controls_sz == 1) {
-        window->controls = (struct SDL_ToolkitControlX11 **)SDL_malloc(sizeof(struct SDL_ToolkitControlX11 *));
-    } else {
-        window->controls = (struct SDL_ToolkitControlX11 **)SDL_realloc(window->controls, sizeof(struct SDL_ToolkitControlX11 *) * window->controls_sz);
+static bool X11Toolkit_AddControlToWindow(SDL_ToolkitWindowX11 *window, SDL_ToolkitControlX11 *control) {
+    struct SDL_ToolkitControlX11 **controls;
+
+    controls = (struct SDL_ToolkitControlX11 **)SDL_realloc(window->controls, sizeof(struct SDL_ToolkitControlX11 *) * (window->controls_sz + 1));
+    if (!controls) {
+        return false;
     }
-    window->controls[window->controls_sz - 1] = control;
+    window->controls = controls;
 
     /* If dynamic, add it to the dynamic controls list too */
     if (control->dynamic) {
-        window->dyn_controls_sz++;
-        if (window->dyn_controls_sz == 1) {
-            window->dyn_controls = (struct SDL_ToolkitControlX11 **)SDL_malloc(sizeof(struct SDL_ToolkitControlX11 *));
-        } else {
-            window->dyn_controls = (struct SDL_ToolkitControlX11 **)SDL_realloc(window->dyn_controls, sizeof(struct SDL_ToolkitControlX11 *) * window->dyn_controls_sz);
+        controls = (struct SDL_ToolkitControlX11 **)SDL_realloc(window->dyn_controls, sizeof(struct SDL_ToolkitControlX11 *) * (window->dyn_controls_sz + 1));
+        if (!controls) {
+            return false;
         }
-        window->dyn_controls[window->dyn_controls_sz - 1] = control;
+        window->dyn_controls = controls;
+        window->dyn_controls[window->dyn_controls_sz++] = control;
     }
+
+    /* Add to controls list */
+    window->controls[window->controls_sz++] = control;
 
     /* If selected, set currently focused control to it */
     if (control->selected) {
         window->focused_control = control;
+    }
+    return true;
+}
+
+/* The user can't resize the window, and window managers don't let SDL do it either unless the hints allow the new size */
+static void X11Toolkit_SetSizeHints(SDL_ToolkitWindowX11 *data) {
+    XSizeHints *sizehints;
+
+    sizehints = X11_XAllocSizeHints();
+    if (sizehints) {
+        sizehints->flags = USPosition | USSize | PMaxSize | PMinSize;
+        sizehints->x = data->window_x;
+        sizehints->y = data->window_y;
+        sizehints->width = data->window_width;
+        sizehints->height = data->window_height;
+
+        sizehints->min_width = sizehints->max_width = data->window_width;
+        sizehints->min_height = sizehints->max_height = data->window_height;
+
+        X11_XSetWMNormalHints(data->display, data->window, sizehints);
+
+        X11_XFree(sizehints);
     }
 }
 
 bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx, int cy, char *title)
 {
     int x, y;
-    XSizeHints *sizehints;
     XSetWindowAttributes wnd_attr;
     Atom _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_TYPE_DROPDOWN_MENU, _NET_WM_WINDOW_TYPE_TOOLTIP;
     SDL_WindowData *windowdata = NULL;
@@ -1321,12 +1432,12 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
         Window dummy;
 
         X11_XGetWindowAttributes(display, windowdata->xwindow, &attrib);
-        x = attrib.x + (attrib.width - data->window_width) / 2;
-        y = attrib.y + (attrib.height - data->window_height) / 3;
+        x = (attrib.width - data->window_width) / 2;
+        y = (attrib.height - data->window_height) / 3;
         X11_XTranslateCoordinates(display, windowdata->xwindow, RootWindow(display, data->screen), x, y, &x, &y, &dummy);
     } else {
         const SDL_VideoDevice *dev = SDL_GetVideoDevice();
-        if (dev && dev->displays && dev->num_displays > 0) {
+        if (dev && SDL_strcmp(dev->name, "x11") == 0 && dev->displays && dev->num_displays > 0) {
             const SDL_VideoDisplay *dpy = dev->displays[0];
             const SDL_DisplayData *dpydata = dpy->internal;
             x = dpydata->x + ((dpy->current_mode->w - data->window_width) / 2);
@@ -1348,6 +1459,10 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                 XRROutputInfo *out_info;
 
                 out_info = X11_XRRGetOutputInfo(display, screen_res, default_out);
+                if (!out_info) {
+                    goto FIRSTOUTPUTXRANDR;
+                }
+
                 if (out_info->connection != RR_Connected) {
                     X11_XRRFreeOutputInfo(out_info);
                     goto FIRSTOUTPUTXRANDR;
@@ -1362,13 +1477,14 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                 }
                 
                 if (crtc_info) {
-                    x = (crtc_info->width - data->window_width) / 2;
-                    y = (crtc_info->height - data->window_height) / 3;
+                    x = crtc_info->x + ((int)crtc_info->width - data->window_width) / 2;
+                    y = crtc_info->y + ((int)crtc_info->height - data->window_height) / 3;
                     X11_XRRFreeOutputInfo(out_info);
                     X11_XRRFreeCrtcInfo(crtc_info);
                     X11_XRRFreeScreenResources(screen_res);
                 } else {
                     X11_XRRFreeOutputInfo(out_info);
+                    X11_XRRFreeScreenResources(screen_res);
                     goto NOXRANDR;
                 }
             } else {
@@ -1394,8 +1510,8 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                             goto FIRSTCRTCXRANDR;
                         }
 
-                        x = (crtc_info->width - data->window_width) / 2;
-                        y = (crtc_info->height - data->window_height) / 3;
+                        x = crtc_info->x + ((int)crtc_info->width - data->window_width) / 2;
+                        y = crtc_info->y + ((int)crtc_info->height - data->window_height) / 3;
                         X11_XRRFreeOutputInfo(out_info);
                         X11_XRRFreeCrtcInfo(crtc_info);
                         X11_XRRFreeScreenResources(screen_res);
@@ -1410,8 +1526,8 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
 
                     crtc_info = X11_XRRGetCrtcInfo(display, screen_res, screen_res->crtcs[0]);
                     if (crtc_info) {
-                        x = (crtc_info->width - data->window_width) / 2;
-                        y = (crtc_info->height - data->window_height) / 3;
+                        x = crtc_info->x + ((int)crtc_info->width - data->window_width) / 2;
+                        y = crtc_info->y + ((int)crtc_info->height - data->window_height) / 3;
                         X11_XRRFreeCrtcInfo(crtc_info);
                         X11_XRRFreeScreenResources(screen_res);
                     } else {
@@ -1433,40 +1549,18 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
     data->window_x = x;
     data->window_y = y;
 
-    sizehints = X11_XAllocSizeHints();
-    if (sizehints) {
-        sizehints->flags = USPosition | USSize | PMaxSize | PMinSize;
-        sizehints->x = x;
-        sizehints->y = y;
-        sizehints->width = data->window_width;
-        sizehints->height = data->window_height;
-
-        sizehints->min_width = sizehints->max_width = data->window_width;
-        sizehints->min_height = sizehints->max_height = data->window_height;
-
-        X11_XSetWMNormalHints(display, data->window, sizehints);
-
-        X11_XFree(sizehints);
-    }
+    X11Toolkit_SetSizeHints(data);
 
     X11_XMapRaised(display, data->window);
 
-    data->drawable = data->window;
 #ifdef SDL_VIDEO_DRIVER_X11_XDBE
-    // Initialise a back buffer for double buffering
-    if (SDL_X11_HAVE_XDBE && !data->pixmap) {
+    if (SDL_X11_HAVE_XDBE) {
         int xdbe_major, xdbe_minor;
-        if (X11_XdbeQueryExtension(display, &xdbe_major, &xdbe_minor) != 0) {
-            data->xdbe = true;
-            data->buf = X11_XdbeAllocateBackBufferName(display, data->window, XdbeUndefined);
-            data->drawable = data->buf;
-        } else {
-            data->xdbe = false;
-        }
+        data->xdbe = (X11_XdbeQueryExtension(display, &xdbe_major, &xdbe_minor) != 0);
     }
 #endif
 
-    X11Toolkit_InitWindowPixmap(data);
+    X11Toolkit_InitWindowDrawable(data);
 
     SDL_zero(ctx_vals);
     ctx_vals.foreground = data->xcolor[SDL_MESSAGEBOX_COLOR_BACKGROUND].pixel;
@@ -1556,6 +1650,7 @@ static void X11Toolkit_DrawWindow(SDL_ToolkitWindowX11 *data) {
                 X11_XShmGetImage(data->display, data->drawable, data->image, 0, 0, AllPlanes);
                 scale_surface = SDL_CreateSurfaceFrom(data->pixmap_width, data->pixmap_height, X11_GetPixelFormatFromVisualInfo(data->display, &data->vi), data->image->data, data->image->bytes_per_line);
                 SDL_BlitSurfaceScaled(scale_surface, NULL, scale_surface, &rect, SDL_SCALEMODE_LINEAR);
+                SDL_DestroySurface(scale_surface);
                 X11_XShmPutImage(data->display, data->window, data->ctx, data->image, 0, 0, 0, 0, data->window_width, data->window_height, False);
             }
         } else
@@ -1822,10 +1917,11 @@ void X11Toolkit_ResizeWindow(SDL_ToolkitWindowX11 *data, int w, int h) {
         data->window_height = SDL_lroundf((h/data->iscale) * data->scale);
         data->pixmap_width = w;
         data->pixmap_height = h;
-        X11_XFreePixmap(data->display, data->drawable);
-        X11Toolkit_InitWindowPixmap(data);
+        X11Toolkit_FreeWindowDrawable(data);
+        X11Toolkit_InitWindowDrawable(data);
     }
 
+    X11Toolkit_SetSizeHints(data);
     X11_XResizeWindow(data->display, data->window, data->window_width, data->window_height);
 }
 
@@ -1901,17 +1997,23 @@ static void X11Toolkit_CalculateIconControl(SDL_ToolkitControlX11 *base_control)
 
 static void X11Toolkit_OnIconControlScaleChange(SDL_ToolkitControlX11 *base_control) {
     SDL_ToolkitIconControlX11 *control;
+    XFontStruct *icon_char_font;
     char *font;
 
     control = (SDL_ToolkitIconControlX11 *)base_control;
-    X11_XFreeFont(base_control->window->display, control->icon_char_font);
     SDL_asprintf(&font, g_IconFont, G_ICONFONT_SIZE * base_control->window->iscale);
-    control->icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
+    icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
     SDL_free(font);
-    if (!control->icon_char_font) {
+    if (!icon_char_font) {
         SDL_asprintf(&font, g_ToolkitFontLatin1, G_TOOLKITFONT_SIZE * base_control->window->iscale);
-        control->icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
+        icon_char_font = X11_XLoadQueryFont(base_control->window->display, font);
         SDL_free(font);
+    }
+
+    /* Keep the old font if there is none for the new scale */
+    if (icon_char_font) {
+        X11_XFreeFont(base_control->window->display, control->icon_char_font);
+        control->icon_char_font = icon_char_font;
     }
 }
 
@@ -2036,7 +2138,10 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateIconControl(SDL_ToolkitWindowX11 *window
     /* Sizing and positioning */
     X11Toolkit_CalculateIconControl(base_control);
 
-    X11Toolkit_AddControlToWindow(window, base_control);
+    if (!X11Toolkit_AddControlToWindow(window, base_control)) {
+        X11Toolkit_DestroyIconControl(base_control);
+        return NULL;
+    }
     return base_control;
 }
 
@@ -2162,6 +2267,33 @@ static void X11Toolkit_OnButtonControlStateChange(SDL_ToolkitControlX11 *control
     }
 }
 
+/* Replaces the text, or keeps the old one if this fails */
+static bool X11Toolkit_MakeButtonControlText(SDL_ToolkitButtonControlX11 *control) {
+    SDL_ListNode *text;
+
+#ifdef HAVE_FRIBIDI_H
+    text = X11Toolkit_MakeTextElements(control->parent.window, (char *)control->data->text, SDL_strlen(control->data->text), NULL);
+#else
+    text = X11Toolkit_MakeTextElements(control->parent.window, (char *)control->data->text, SDL_strlen(control->data->text));
+#endif
+    if (!text) {
+        return false;
+    }
+    X11Toolkit_ShapeTextElements(control->parent.window, text);
+
+    X11Toolkit_FreeTextElements(control->text);
+    control->text = text;
+    return true;
+}
+
+static void X11Toolkit_OnButtonControlScaleChange(SDL_ToolkitControlX11 *control) {
+    SDL_ToolkitButtonControlX11 *button_control;
+
+    /* The text has other measures with the new font */
+    button_control = (SDL_ToolkitButtonControlX11 *)control;
+    X11Toolkit_MakeButtonControlText(button_control);
+}
+
 static void X11Toolkit_DestroyButtonControl(SDL_ToolkitControlX11 *control) {
     SDL_ToolkitButtonControlX11 *button_control;
 
@@ -2188,7 +2320,7 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateButtonControl(SDL_ToolkitWindowX11 *wind
     base_control->func_draw = X11Toolkit_DrawButtonControl;
     base_control->func_on_state_change = X11Toolkit_OnButtonControlStateChange;
     base_control->func_free = X11Toolkit_DestroyButtonControl;
-    base_control->func_on_scale_change = NULL;
+    base_control->func_on_scale_change = X11Toolkit_OnButtonControlScaleChange;
     base_control->state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
     base_control->selected = false;
     base_control->dynamic = true;
@@ -2203,18 +2335,20 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateButtonControl(SDL_ToolkitWindowX11 *wind
     }
     control->cb = NULL;
     control->data = data;
-#ifdef HAVE_FRIBIDI_H
-    control->text = X11Toolkit_MakeTextElements(base_control->window, (char *)control->data->text, SDL_strlen(control->data->text), NULL);
-#else 
-    control->text = X11Toolkit_MakeTextElements(base_control->window, (char *)control->data->text, SDL_strlen(control->data->text));
-#endif
-    X11Toolkit_ShapeTextElements(base_control->window, control->text);
+    control->text = NULL;
+    if (!X11Toolkit_MakeButtonControlText(control)) {
+        X11Toolkit_DestroyButtonControl(base_control);
+        return NULL;
+    }
     
     base_control->do_size = true;
     X11Toolkit_CalculateButtonControl(base_control);
     base_control->do_size = false;
 
-    X11Toolkit_AddControlToWindow(window, base_control);
+    if (!X11Toolkit_AddControlToWindow(window, base_control)) {
+        X11Toolkit_DestroyButtonControl(base_control);
+        return NULL;
+    }
     return base_control;
 }
 
@@ -2259,19 +2393,7 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         SDL_ListClear(&data->popup_windows);
     }
 
-    if (data->pixmap) {
-        X11_XFreePixmap(data->display, data->drawable);
-    }
-
-#ifndef NO_SHARED_MEMORY
-    if (data->pixmap && data->shm) {
-        X11_XShmDetach(data->display, &data->shm_info);
-        if (!data->shm_pixmap) {
-            XDestroyImage(data->image);
-        }
-        shmdt(data->shm_info.shmaddr);
-    }
-#endif
+    X11Toolkit_FreeWindowDrawable(data);
 
 #ifdef X_HAVE_UTF8_STRING
     if (data->font_set) {
@@ -2285,17 +2407,13 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         data->font_struct = NULL;
     }
 
-#ifdef SDL_VIDEO_DRIVER_X11_XDBE
-    if (SDL_X11_HAVE_XDBE && data->xdbe && !data->pixmap) {
-        X11_XdbeDeallocateBackBufferName(data->display, data->buf);
-    }
-#endif
-
     if (data->xsettings) {
         xsettings_client_destroy(data->xsettings);
     }
 
-    X11_XFreeGC(data->display, data->ctx);
+    if (data->ctx) {
+        X11_XFreeGC(data->display, data->ctx);
+    }
 
     if (data->display) {
         if (data->window != None) {
@@ -2310,12 +2428,7 @@ void X11Toolkit_DestroyWindow(SDL_ToolkitWindowX11 *data) {
         data->display = NULL;
     }
 
-#if SDL_SET_LOCALE
-    if (data->origlocale && (data->mode == SDL_TOOLKIT_WINDOW_MODE_X11_DIALOG)) {
-        (void)setlocale(LC_ALL, data->origlocale);
-        SDL_free(data->origlocale);
-    }
-#endif
+    X11Toolkit_RestoreLocale(data);
 
 #ifdef HAVE_FRIBIDI_H
     SDL_FriBidi_Destroy(data->fribidi);
@@ -2350,15 +2463,67 @@ static void X11Toolkit_DrawLabelControl(SDL_ToolkitControlX11 *control) {
     }
 }
 
-static void X11Toolkit_DestroyLabelControl(SDL_ToolkitControlX11 *control) {
-    SDL_ToolkitLabelControlX11 *label_control;
+/* Replaces the text of the lines, or keeps the old one if this fails */
+static bool X11Toolkit_MakeLabelControlText(SDL_ToolkitLabelControlX11 *control) {
+    const char *utf8;
     int i;
 
-    label_control = (SDL_ToolkitLabelControlX11 *)control;
-    for (i = 0; i < label_control->sz; i++) {
-        X11Toolkit_FreeTextElements(label_control->lines[i].text);
+    utf8 = control->utf8;
+    for (i = 0; i < control->sz; i++) {
+        const char *lf = SDL_strchr(utf8, '\n');
+        const int length = lf ? (lf - utf8) : SDL_strlen(utf8);
+        SDL_ListNode *text;
+        int sz;
+
+        sz = length;
+        if (lf && (lf > utf8) && (lf[-1] == '\r')) {
+            sz--;
+        }
+
+#ifdef HAVE_FRIBIDI_H
+        text = X11Toolkit_MakeTextElements(control->parent.window, (char *)utf8, sz, &control->lines[i].par);
+#else
+        text = X11Toolkit_MakeTextElements(control->parent.window, (char *)utf8, sz);
+#endif
+        if (!text) {
+            return false;
+        }
+        X11Toolkit_ShapeTextElements(control->parent.window, text);
+
+        X11Toolkit_FreeTextElements(control->lines[i].text);
+        control->lines[i].text = text;
+
+        utf8 += length + 1;
+        if (!lf) {
+            break;
+        }
     }
+    return true;
+}
+
+static void X11Toolkit_FreeLabelControlText(SDL_ToolkitLabelControlX11 *control) {
+    int i;
+
+    for (i = 0; i < control->sz; i++) {
+        X11Toolkit_FreeTextElements(control->lines[i].text);
+    }
+}
+
+static void X11Toolkit_OnLabelControlScaleChange(SDL_ToolkitControlX11 *control) {
+    SDL_ToolkitLabelControlX11 *label_control;
+
+    /* The text has other measures with the new font */
+    label_control = (SDL_ToolkitLabelControlX11 *)control;
+    X11Toolkit_MakeLabelControlText(label_control);
+}
+
+static void X11Toolkit_DestroyLabelControl(SDL_ToolkitControlX11 *control) {
+    SDL_ToolkitLabelControlX11 *label_control;
+
+    label_control = (SDL_ToolkitLabelControlX11 *)control;
+    X11Toolkit_FreeLabelControlText(label_control);
     SDL_free(label_control->lines);
+    SDL_free(label_control->utf8);
     SDL_free(label_control);
 }
 
@@ -2439,7 +2604,6 @@ static void X11Toolkit_CalculateLabelControl(SDL_ToolkitControlX11 *base_control
 SDL_ToolkitControlX11 *X11Toolkit_CreateLabelControl(SDL_ToolkitWindowX11 *window, char *utf8) {
     SDL_ToolkitLabelControlX11 *control;
     SDL_ToolkitControlX11 *base_control;
-    int i;
     
     if (!utf8) {
         return NULL;
@@ -2459,7 +2623,7 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateLabelControl(SDL_ToolkitWindowX11 *windo
     base_control->func_on_state_change = NULL;
     base_control->func_calc_size = X11Toolkit_CalculateLabelControl;
     base_control->func_free  = X11Toolkit_DestroyLabelControl;
-    base_control->func_on_scale_change = NULL;
+    base_control->func_on_scale_change = X11Toolkit_OnLabelControlScaleChange;
     base_control->state = SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL;
     base_control->selected = false;
     base_control->dynamic = false;
@@ -2468,35 +2632,30 @@ SDL_ToolkitControlX11 *X11Toolkit_CreateLabelControl(SDL_ToolkitWindowX11 *windo
     base_control->is_default_enter = false;
     base_control->is_default_esc = false;
     
+    control->utf8 = SDL_strdup(utf8);
+    if (!control->utf8) {
+        SDL_free(control);
+        return NULL;
+    }
     control->sz = X11Toolkit_CountLinesOfText(utf8);
     control->lines = SDL_calloc(control->sz, sizeof(SDL_ToolkitLabelControlLineX11));
-    for (i = 0; i < control->sz; i++) {
-        const char *lf = SDL_strchr(utf8, '\n');
-        const int length = lf ? (lf - utf8) : SDL_strlen(utf8);
-        int sz;
-        
-        sz = length;
-        if (lf && (lf > utf8) && (lf[-1] == '\r')) {
-            sz--;
-        }
-
-#ifdef HAVE_FRIBIDI_H
-        control->lines[i].text = X11Toolkit_MakeTextElements(base_control->window, (char *)utf8, sz, &control->lines[i].par);
-#else 
-        control->lines[i].text = X11Toolkit_MakeTextElements(base_control->window, (char *)utf8, sz);
-#endif
-        X11Toolkit_ShapeTextElements(base_control->window, control->lines[i].text);
-
-        utf8 += length + 1;
-        if (!lf) {
-            break;
-        }
+    if (!control->lines) {
+        SDL_free(control->utf8);
+        SDL_free(control);
+        return NULL;
+    }
+    if (!X11Toolkit_MakeLabelControlText(control)) {
+        X11Toolkit_DestroyLabelControl(base_control);
+        return NULL;
     }
 
     base_control->do_size = true;
     X11Toolkit_CalculateLabelControl(base_control);
     base_control->do_size = false;
-    X11Toolkit_AddControlToWindow(window, base_control);
+    if (!X11Toolkit_AddControlToWindow(window, base_control)) {
+        X11Toolkit_DestroyLabelControl(base_control);
+        return NULL;
+    }
 
     return base_control;
 }

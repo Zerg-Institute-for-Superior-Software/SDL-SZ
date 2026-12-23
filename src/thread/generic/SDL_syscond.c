@@ -43,9 +43,9 @@ typedef struct SDL_cond_generic
 {
     SDL_Semaphore *sem;
     SDL_Semaphore *handshake_sem;
-    SDL_Semaphore *signal_sem;
+    SDL_Semaphore *signal_sem;  // Held while signaling, no other thread can start to wait then
+    SDL_Semaphore *count_sem;   // Protects num_waiting
     int num_waiting;
-    int num_signals;
 } SDL_cond_generic;
 
 // Create a condition variable
@@ -58,7 +58,8 @@ SDL_Condition *SDL_CreateCondition_generic(void)
         cond->sem = SDL_CreateSemaphore(0);
         cond->handshake_sem = SDL_CreateSemaphore(0);
         cond->signal_sem = SDL_CreateSemaphore(1);
-        if (!cond->sem || !cond->handshake_sem || !cond->signal_sem) {
+        cond->count_sem = SDL_CreateSemaphore(1);
+        if (!cond->sem || !cond->handshake_sem || !cond->signal_sem || !cond->count_sem) {
             SDL_DestroyCondition_generic((SDL_Condition *)cond);
             cond = NULL;
         }
@@ -82,9 +83,38 @@ void SDL_DestroyCondition_generic(SDL_Condition *_cond)
         if (cond->signal_sem) {
             SDL_DestroySemaphore(cond->signal_sem);
         }
+        if (cond->count_sem) {
+            SDL_DestroySemaphore(cond->count_sem);
+        }
         SDL_free(cond);
     }
 }
+
+#ifndef SDL_THREADS_DISABLED
+/* Signal the threads that are waiting now, and wait for them to respond.
+   Threads that start to wait later must not get their signals.
+ */
+static void SDL_SignalWaitingThreads(SDL_cond_generic *cond, bool all)
+{
+    SDL_WaitSemaphore(cond->signal_sem);
+
+    SDL_WaitSemaphore(cond->count_sem);
+    const int num_signals = all ? cond->num_waiting : SDL_min(cond->num_waiting, 1);
+    for (int i = 0; i < num_signals; i++) {
+        SDL_SignalSemaphore(cond->sem);
+    }
+    SDL_SignalSemaphore(cond->count_sem);
+
+    /* Now all released threads are blocked here, waiting for us.
+       Collect them all (and win fabulous prizes!) :-)
+     */
+    for (int i = 0; i < num_signals; i++) {
+        SDL_WaitSemaphore(cond->handshake_sem);
+    }
+
+    SDL_SignalSemaphore(cond->signal_sem);
+}
+#endif
 
 // Restart one of the threads that are waiting on the condition variable
 void SDL_SignalCondition_generic(SDL_Condition *_cond)
@@ -95,18 +125,7 @@ void SDL_SignalCondition_generic(SDL_Condition *_cond)
     }
 
 #ifndef SDL_THREADS_DISABLED
-    /* If there are waiting threads not already signalled, then
-       signal the condition and wait for the thread to respond.
-     */
-    SDL_WaitSemaphore(cond->signal_sem);
-    if (cond->num_waiting > cond->num_signals) {
-        cond->num_signals++;
-        SDL_SignalSemaphore(cond->sem);
-        SDL_SignalSemaphore(cond->signal_sem);
-        SDL_WaitSemaphore(cond->handshake_sem);
-    } else {
-        SDL_SignalSemaphore(cond->signal_sem);
-    }
+    SDL_SignalWaitingThreads(cond, false);
 #endif
 }
 
@@ -119,26 +138,7 @@ void SDL_BroadcastCondition_generic(SDL_Condition *_cond)
     }
 
 #ifndef SDL_THREADS_DISABLED
-    /* If there are waiting threads not already signalled, then
-       signal the condition and wait for the thread to respond.
-     */
-    SDL_WaitSemaphore(cond->signal_sem);
-    if (cond->num_waiting > cond->num_signals) {
-        const int num_waiting = (cond->num_waiting - cond->num_signals);
-        cond->num_signals = cond->num_waiting;
-        for (int i = 0; i < num_waiting; i++) {
-            SDL_SignalSemaphore(cond->sem);
-        }
-        /* Now all released threads are blocked here, waiting for us.
-           Collect them all (and win fabulous prizes!) :-)
-         */
-        SDL_SignalSemaphore(cond->signal_sem);
-        for (int i = 0; i < num_waiting; i++) {
-            SDL_WaitSemaphore(cond->handshake_sem);
-        }
-    } else {
-        SDL_SignalSemaphore(cond->signal_sem);
-    }
+    SDL_SignalWaitingThreads(cond, true);
 #endif
 }
 
@@ -173,12 +173,13 @@ bool SDL_WaitConditionTimeoutNS_generic(SDL_Condition *_cond, SDL_Mutex *mutex, 
     }
 
 #ifndef SDL_THREADS_DISABLED
-    /* Obtain the protection mutex, and increment the number of waiters.
-       This allows the signal mechanism to only perform a signal if there
-       are waiting threads.
+    /* Increment the number of waiters. This allows the signal mechanism
+       to only perform a signal if there are waiting threads.
      */
     SDL_WaitSemaphore(cond->signal_sem);
+    SDL_WaitSemaphore(cond->count_sem);
     cond->num_waiting++;
+    SDL_SignalSemaphore(cond->count_sem);
     SDL_SignalSemaphore(cond->signal_sem);
 
     // Unlock the mutex, as is required by condition variable semantics
@@ -187,19 +188,23 @@ bool SDL_WaitConditionTimeoutNS_generic(SDL_Condition *_cond, SDL_Mutex *mutex, 
     // Wait for a signal
     result = SDL_WaitSemaphoreTimeoutNS(cond->sem, timeoutNS);
 
+    SDL_WaitSemaphore(cond->count_sem);
+    if (!result) {
+        // The signal may have been sent after the timeout, and nobody else will take it
+        result = SDL_TryWaitSemaphore(cond->sem);
+    }
+    cond->num_waiting--;
+    SDL_SignalSemaphore(cond->count_sem);
+
     /* Let the signaler know we have completed the wait, otherwise
        the signaler can race ahead and get the condition semaphore
        if we are stopped between the mutex unlock and semaphore wait,
        giving a deadlock.  See the following URL for details:
        http://web.archive.org/web/20010914175514/http://www-classic.be.com/aboutbe/benewsletter/volume_III/Issue40.html#Workshop
      */
-    SDL_WaitSemaphore(cond->signal_sem);
-    if (cond->num_signals > 0) {
+    if (result) {
         SDL_SignalSemaphore(cond->handshake_sem);
-        cond->num_signals--;
     }
-    cond->num_waiting--;
-    SDL_SignalSemaphore(cond->signal_sem);
 
     // Lock the mutex, as is required by condition variable semantics
     SDL_LockMutex(mutex);

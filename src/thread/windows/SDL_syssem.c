@@ -53,6 +53,13 @@ typedef struct SDL_semaphore_impl_t
 // Implementation will be chosen at runtime based on available Kernel features
 static SDL_sem_impl_t SDL_sem_impl_active = { 0 };
 
+// Rounds up, so that a wait for less than a millisecond doesn't return immediately
+static DWORD SDL_GetTimeoutMS(Uint64 timeoutNS)
+{
+    const Uint64 timeoutMS = (timeoutNS + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS;
+    return (DWORD)SDL_min(timeoutMS, INFINITE - 1);
+}
+
 /**
  * Atomic + WaitOnAddress implementation
  */
@@ -100,16 +107,17 @@ static bool SDL_WaitSemaphoreTimeoutNS_atom(SDL_Semaphore *_sem, Sint64 timeoutN
     }
 
     if (timeoutNS == 0) {
-        count = sem->count;
-        if (count == 0) {
-            return false;
-        }
+        for (;;) {
+            count = sem->count;
+            if (count == 0) {
+                return false;
+            }
 
-        if (InterlockedCompareExchange(&sem->count, count - 1, count) == count) {
-            return true;
+            // If this fails, another thread has changed the count, and it may still be positive
+            if (InterlockedCompareExchange(&sem->count, count - 1, count) == count) {
+                return true;
+            }
         }
-
-        return false;
     }
 
     if (timeoutNS < 0) {
@@ -141,11 +149,11 @@ static bool SDL_WaitSemaphoreTimeoutNS_atom(SDL_Semaphore *_sem, Sint64 timeoutN
         while (count == 0) {
             now = SDL_GetTicksNS();
             if (deadline > now) {
-                timeout_eff = (DWORD)SDL_NS_TO_MS(deadline - now);
+                timeout_eff = SDL_GetTimeoutMS(deadline - now);
             } else {
                 return false;
             }
-            if (!pWaitOnAddress(&sem->count, &count, sizeof(count), timeout_eff)) {
+            if (!pWaitOnAddress(&sem->count, &count, sizeof(count), timeout_eff) && GetLastError() != ERROR_TIMEOUT) {
                 return false;
             }
             count = sem->count;
@@ -245,7 +253,7 @@ static bool SDL_WaitSemaphoreTimeoutNS_kern(SDL_Semaphore *_sem, Sint64 timeoutN
     if (timeoutNS < 0) {
         dwMilliseconds = INFINITE;
     } else {
-        dwMilliseconds = (DWORD)SDL_NS_TO_MS(timeoutNS);
+        dwMilliseconds = SDL_GetTimeoutMS(timeoutNS);
     }
     switch (WaitForSingleObjectEx(sem->id, dwMilliseconds, FALSE)) {
     case WAIT_OBJECT_0:
@@ -330,22 +338,32 @@ SDL_Semaphore *SDL_CreateSemaphore(Uint32 initial_value)
 
 void SDL_DestroySemaphore(SDL_Semaphore *sem)
 {
-    SDL_sem_impl_active.Destroy(sem);
+    if (sem) {
+        SDL_sem_impl_active.Destroy(sem);
+    }
 }
 
 bool SDL_WaitSemaphoreTimeoutNS(SDL_Semaphore *sem, Sint64 timeoutNS)
 {
+    if (!sem) {
+        return true;
+    }
     return SDL_sem_impl_active.WaitTimeoutNS(sem, timeoutNS);
 }
 
 Uint32 SDL_GetSemaphoreValue(SDL_Semaphore *sem)
 {
+    if (!sem) {
+        return 0;
+    }
     return SDL_sem_impl_active.Value(sem);
 }
 
 void SDL_SignalSemaphore(SDL_Semaphore *sem)
 {
-    SDL_sem_impl_active.Signal(sem);
+    if (sem) {
+        SDL_sem_impl_active.Signal(sem);
+    }
 }
 
 #endif // SDL_THREAD_WINDOWS

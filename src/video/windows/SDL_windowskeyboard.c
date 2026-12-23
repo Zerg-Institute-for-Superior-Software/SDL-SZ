@@ -869,12 +869,14 @@ static void IME_GetCompositionString(SDL_VideoData *videodata, HIMC himc, LPARAM
         videodata->ime_cursor = length;
     }
 
-    if ((dwLang == LANG_CHT || dwLang == LANG_CHS) &&
+    if (string == GCS_COMPSTR &&
+        (dwLang == LANG_CHT || dwLang == LANG_CHS) &&
         videodata->ime_cursor > 0 &&
-        videodata->ime_cursor < (int)(videodata->ime_composition_length / sizeof(WCHAR)) &&
+        (videodata->ime_cursor < length || length == 1) &&
         (videodata->ime_composition[0] == 0x3000 || videodata->ime_composition[0] == 0x0020)) {
         // Traditional Chinese IMEs add a placeholder U+3000
         // Simplified Chinese IMEs seem to add a placeholder U+0020 sometimes
+        // It's at the cursor, or the whole composition. A result string never has one, its spaces were typed by the user.
         for (int i = videodata->ime_cursor + 1; i < length; ++i) {
             videodata->ime_composition[i - 1] = videodata->ime_composition[i];
         }

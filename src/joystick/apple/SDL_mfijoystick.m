@@ -343,24 +343,23 @@ static void IOS_InitializeController(GCController *controller)
     }
 }
 
+static void IOS_JoystickClose(SDL_Joystick *joystick);
+
 static void IOS_FreeJoystickDevice(SDL_JoystickDevice *device)
 {
     SDL_JoystickDeviceItem *data = (SDL_JoystickDeviceItem *)device->internal;
+    SDL_Joystick *joystick = data->joystick;
 
-    if (data->joystick) {
-        data->joystick->hwdata = NULL;
+    if (joystick) {
+        // Do this now, there is no hwdata anymore when the app closes the joystick
+        IOS_JoystickClose(joystick);
+        joystick->hwdata = NULL;
     }
 
     @autoreleasepool {
         // These were explicitly retained in the struct, so they should be explicitly released before freeing the struct.
         if (data->controller) {
-            GCController *controller = CFBridgingRelease((__bridge CFTypeRef)(data->controller));
-            if (data->joystick) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                controller.controllerPausedHandler = nil;
-#pragma clang diagnostic pop
-            }
+            CFRelease((__bridge CFTypeRef)data->controller);
             data->controller = nil;
         }
         if (data->axes) {
@@ -1354,7 +1353,7 @@ static void IOS_MFIJoystickUpdate(SDL_Joystick *joystick)
 
 - (bool)rumbleLeftTrigger:(Uint16)left_rumble andRightTrigger:(Uint16)right_rumble
 {
-    bool result = false;
+    bool result = true;
 
     if (self.leftTriggerMotor && self.rightTriggerMotor) {
         result &= [self.leftTriggerMotor setIntensity:((float)left_rumble / 65535.0f)];
@@ -1369,6 +1368,8 @@ static void IOS_MFIJoystickUpdate(SDL_Joystick *joystick)
 {
     [self.lowFrequencyMotor cleanup];
     [self.highFrequencyMotor cleanup];
+    [self.leftTriggerMotor cleanup];
+    [self.rightTriggerMotor cleanup];
 }
 
 @end
@@ -1753,6 +1754,17 @@ bool GCController_SupportedHIDDevice(IOHIDDeviceRef device)
 #endif
 
 #ifdef SDL_JOYSTICK_MFI
+static GCController *GetControllerForGamepad(SDL_Gamepad *gamepad)
+{
+    SDL_Joystick *joystick = gamepad ? SDL_GetGamepadJoystick(gamepad) : NULL;
+
+    // There is no hwdata after the controller was disconnected
+    if (joystick && joystick->driver == &SDL_IOS_JoystickDriver && joystick->hwdata) {
+        return joystick->hwdata->controller;
+    }
+    return nil;
+}
+
 /* NOLINTNEXTLINE(readability-non-const-parameter): getCString takes a non-const char* */
 static void GetAppleSFSymbolsNameForElement(GCControllerElement *element, char *name)
 {
@@ -1787,9 +1799,9 @@ const char *IOS_GetAppleSFSymbolsNameForButton(SDL_Gamepad *gamepad, SDL_Gamepad
     elementName[0] = '\0';
 
 #ifdef SDL_JOYSTICK_MFI
-    if (gamepad && SDL_GetGamepadJoystick(gamepad)->driver == &SDL_IOS_JoystickDriver) {
+    GCController *controller = GetControllerForGamepad(gamepad);
+    if (controller) {
         if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *)) {
-            GCController *controller = SDL_GetGamepadJoystick(gamepad)->hwdata->controller;
             NSDictionary<NSString *, GCControllerElement *> *elements = controller.physicalInputProfile.elements;
             switch (button) {
             case SDL_GAMEPAD_BUTTON_SOUTH:
@@ -1903,9 +1915,9 @@ const char *IOS_GetAppleSFSymbolsNameForAxis(SDL_Gamepad *gamepad, SDL_GamepadAx
     elementName[0] = '\0';
 
 #ifdef SDL_JOYSTICK_MFI
-    if (gamepad && SDL_GetGamepadJoystick(gamepad)->driver == &SDL_IOS_JoystickDriver) {
+    GCController *controller = GetControllerForGamepad(gamepad);
+    if (controller) {
         if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *)) {
-            GCController *controller = SDL_GetGamepadJoystick(gamepad)->hwdata->controller;
             NSDictionary<NSString *, GCControllerElement *> *elements = controller.physicalInputProfile.elements;
             switch (axis) {
             case SDL_GAMEPAD_AXIS_LEFTX:

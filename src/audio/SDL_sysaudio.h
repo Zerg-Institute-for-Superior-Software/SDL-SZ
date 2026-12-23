@@ -87,9 +87,11 @@ extern bool SDL_AudioDeviceFormatChanged(SDL_AudioDevice *device, const SDL_Audi
 extern bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SDL_AudioSpec *newspec, int new_sample_frames);
 
 // Find the SDL_AudioDevice associated with the handle supplied to SDL_AddAudioDevice. NULL if not found. DOES NOT LOCK THE DEVICE.
+// This doesn't reference the device, so another thread might destroy it at any time, but the pointer stays valid until the backend is
+// deinitialized. SDL_AudioDeviceDisconnected and SDL_DefaultAudioDeviceChanged ignore devices that are gone.
 extern SDL_AudioDevice *SDL_FindPhysicalAudioDeviceByHandle(void *handle);
 
-// Find an SDL_AudioDevice, selected by a callback. NULL if not found. DOES NOT LOCK THE DEVICE.
+// Find an SDL_AudioDevice, selected by a callback. NULL if not found. DOES NOT LOCK THE DEVICE. (The same rules apply here.)
 extern SDL_AudioDevice *SDL_FindPhysicalAudioDeviceByCallback(bool (*callback)(void *userdata, SDL_AudioDevice *device), void *userdata);
 
 // Backends should call this if they change the device format, channels, freq, or sample_frames to keep other state correct.
@@ -184,6 +186,8 @@ typedef struct SDL_PendingAudioDeviceEvent
     struct SDL_PendingAudioDeviceEvent *next;
 } SDL_PendingAudioDeviceEvent;
 
+typedef struct SDL_AudioDeviceCloser SDL_AudioDeviceCloser;
+
 typedef struct SDL_AudioDriver
 {
     const char *name;  // The name of this audio driver
@@ -193,6 +197,8 @@ typedef struct SDL_AudioDriver
     SDL_HashTable *device_hash_physical;  // the collection of currently-available audio devices (recording and playback), for mapping SDL_AudioDeviceID to an SDL_AudioDevice*.
     SDL_HashTable *device_hash_logical;  // the collection of currently-available audio devices (recording and playback), for mapping SDL_AudioDeviceID to an SDL_LogicalAudioDevice*.
     SDL_AudioStream *existing_streams;  // a list of all existing SDL_AudioStreams.
+    SDL_AudioDevice *destroyed_devices;  // a list of what is left of destroyed devices, as the backend might still have a pointer to them.
+    SDL_AudioDeviceCloser *closers;  // a list of threads that close devices for an audio thread.
     SDL_AudioDeviceID default_playback_device_id;
     SDL_AudioDeviceID default_recording_device_id;
     SDL_PendingAudioDeviceEvent pending_events;
@@ -235,8 +241,12 @@ struct SDL_AudioStream
     size_t work_buffer_allocation;
 
     bool simplified;  // true if created via SDL_OpenAudioDeviceStream
+    bool destroying;  // true once SDL_DestroyAudioStream drops the queued data. Nothing can be added anymore.
 
     SDL_LogicalAudioDevice *bound_device;
+    int device_channels;  // the number of channels in device_chmap, zero if that wasn't set since the stream was bound.
+    int *device_chmap;  // the channel map that SDL chose for the device's end of the stream. If the current one is different, it's from the app.
+    int device_chmap_storage[SDL_MAX_CHANNELMAP_CHANNELS];
     SDL_AudioStream *next_binding;
     SDL_AudioStream *prev_binding;
 
@@ -262,8 +272,14 @@ struct SDL_LogicalAudioDevice
     // Volume of the device output.
     float gain;
 
+    // true if bound streams get recorded data as float, because of the gain or a postmix callback. Unused for playback.
+    bool records_float;
+
     // double-linked list of all audio streams currently bound to this opened device.
     SDL_AudioStream *bound_streams;
+
+    // the first of the `bound_streams` that the audio thread hasn't used for the current buffer yet.
+    SDL_AudioStream *next_stream;
 
     // true if this was opened as a default device.
     bool opened_as_default;
@@ -352,6 +368,9 @@ struct SDL_AudioDevice
     // true if audio thread can skip silence/mix/convert stages and just do a basic memcpy.
     bool simple_copy;
 
+    // true while the audio thread is working on a buffer. The format at the device's end of the bound streams can't change during that time.
+    bool processing;
+
     // Scratch buffers used for mixing.
     Uint8 *work_buffer;
     Uint8 *mix_buffer;
@@ -360,11 +379,20 @@ struct SDL_AudioDevice
     // Size of work_buffer (and mix_buffer) in bytes.
     int work_buffer_size;
 
+    // true if a callback closed the last logical device. The audio thread has a reference to the physical device then, and lets another thread close it.
+    bool close_when_processed;
+
+    // true if SDL_QuitAudio has closed this device, or is about to.
+    bool closed_by_quit;
+
     // A thread to feed the audio device
     SDL_Thread *thread;
 
     // true if this physical device is currently opened by the backend.
     bool currently_opened;
+
+    // true while the backend's PostOpenDevice runs without the device lock. The device can't be closed during that time.
+    bool post_opening;
 
     // Properties!
     SDL_PropertiesID props;
@@ -374,6 +402,12 @@ struct SDL_AudioDevice
 
     // All logical devices associated with this physical device.
     SDL_LogicalAudioDevice *logical_devices;
+
+    // Logical devices that a callback closed while `processing` was true. The audio thread frees them when it's done. This list uses `prev`, as `next` still leads the audio thread to the other devices.
+    SDL_LogicalAudioDevice *closed_logical_devices;
+
+    // linked list of destroyed devices.
+    SDL_AudioDevice *next_destroyed;
 };
 
 typedef struct AudioBootStrap

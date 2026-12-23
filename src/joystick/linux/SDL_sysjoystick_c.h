@@ -58,10 +58,10 @@ struct joystick_hwdata
     } *hats;
 
     // Support for the Linux 2.4 unified input interface
-    Uint8 key_map[KEY_MAX];
-    Uint8 abs_map[ABS_MAX];
-    bool has_key[KEY_MAX];
-    bool has_abs[ABS_MAX];
+    Uint8 key_map[KEY_CNT];
+    Uint8 abs_map[ABS_CNT];
+    bool has_key[KEY_CNT];
+    bool has_abs[ABS_CNT];
     bool has_accelerometer;
     bool has_gyro;
 
@@ -74,14 +74,14 @@ struct joystick_hwdata
     {
         bool use_deadzones;
 
-        // Deadzone coefficients
-        int coef[3];
+        // Deadzone coefficients, these can be larger than the range of an axis
+        Sint64 coef[3];
 
         // Raw coordinate scale
         int minimum;
         int maximum;
         float scale;
-    } abs_correct[ABS_MAX];
+    } abs_correct[ABS_CNT];
 
     float accelerometer_scale[3];
     float gyro_scale[3];
@@ -91,7 +91,7 @@ struct joystick_hwdata
     float gyro_data[3];
     float accel_data[3];
     Uint64 sensor_tick;
-    Sint32 last_tick;
+    Uint32 last_tick;
 
     bool report_sensor;
     bool fresh;

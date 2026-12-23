@@ -1251,6 +1251,19 @@ void SDL_ConvertColor709to2020(float *fR, float *fG, float *fB)
     SDL_ConvertColorPrimaries(fR, fG, fB, mat709to2020);
 }
 
+// The versions of all palettes are different, because a new palette can have the address of a destroyed one
+static Uint32 SDL_GetNextPaletteVersion(void)
+{
+    static SDL_AtomicU32 last_version;
+    Uint32 version;
+
+    do {
+        version = SDL_AddAtomicU32(&last_version, 1) + 1;
+    } while (version == 0);
+
+    return version;
+}
+
 SDL_Palette *SDL_CreatePalette(int ncolors)
 {
     SDL_Palette *palette;
@@ -1271,7 +1284,7 @@ SDL_Palette *SDL_CreatePalette(int ncolors)
         return NULL;
     }
     palette->ncolors = ncolors;
-    palette->version = 1;
+    palette->version = SDL_GetNextPaletteVersion();
     palette->refcount = 1;
 
     SDL_memset(palette->colors, 0xFF, ncolors * sizeof(*palette->colors));
@@ -1285,18 +1298,24 @@ bool SDL_SetPaletteColors(SDL_Palette *palette, const SDL_Color *colors, int fir
     if (!palette) {
         return false;
     }
+    CHECK_PARAM(firstcolor < 0) {
+        return SDL_InvalidParamError("firstcolor");
+    }
+    CHECK_PARAM(ncolors < 0) {
+        return SDL_InvalidParamError("ncolors");
+    }
     if (ncolors > (palette->ncolors - firstcolor)) {
         ncolors = (palette->ncolors - firstcolor);
+    }
+    if (ncolors <= 0) {
+        return true;
     }
 
     if (colors != (palette->colors + firstcolor)) {
         SDL_memcpy(palette->colors + firstcolor, colors,
                    ncolors * sizeof(*colors));
     }
-    ++palette->version;
-    if (!palette->version) {
-        palette->version = 1;
-    }
+    palette->version = SDL_GetNextPaletteVersion();
 
     return true;
 }
@@ -1306,7 +1325,7 @@ void SDL_DestroyPalette(SDL_Palette *palette)
     if (!palette) {
         return;
     }
-    if (--palette->refcount > 0) {
+    if (SDL_AddAtomicInt((SDL_AtomicInt *)&palette->refcount, -1) > 1) {
         return;
     }
     SDL_free(palette->colors);
@@ -1434,6 +1453,21 @@ void SDL_DetectPalette(const SDL_Palette *pal, bool *is_opaque, bool *has_alpha_
     // Palette has alpha values
     *is_opaque = false;
     *has_alpha_channel = true;
+}
+
+// Tell whether blending with a palette is the same as copying, if the pixels with the colorkey aren't drawn
+bool SDL_IsPaletteOpaqueWithColorKey(const SDL_Palette *pal, Uint32 colorkey)
+{
+    bool is_opaque, has_alpha_channel;
+    int i;
+
+    for (i = 0; i < pal->ncolors; i++) {
+        if (pal->colors[i].a != SDL_ALPHA_OPAQUE && (Uint32)i != colorkey) {
+            SDL_DetectPalette(pal, &is_opaque, &has_alpha_channel);
+            return is_opaque;
+        }
+    }
+    return true;
 }
 
 // Find the opaque pixel value corresponding to an RGB triple
@@ -1662,6 +1696,7 @@ static Uint8 *Map1toN(const SDL_Palette *pal, Uint8 Rmod, Uint8 Gmod, Uint8 Bmod
         Uint8 B = (Uint8)((pal->colors[i].b * Bmod) / 255);
         Uint8 A = (Uint8)((pal->colors[i].a * Amod) / 255);
         if (SDL_ISPIXELFORMAT_10BIT(dst->format)) {
+            // ASSEMBLE_RGBA() is limited to 8 bits per channel
             Uint32 pixel = SDL_MapRGBA(dst, NULL, R, G, B, A);
             SDL_memcpy(&map[i * bpp], &pixel, sizeof(pixel));
         } else {
@@ -1678,6 +1713,7 @@ bool SDL_ValidateMap(SDL_Surface *src, SDL_Surface *dst)
 
     if (map->info.dst_fmt != dst->fmt ||
         map->info.dst_pal != dst->palette ||
+        map->dst_colorspace != dst->colorspace ||
         (dst->palette &&
          map->dst_palette_version != dst->palette->version) ||
         (src->palette &&
@@ -1784,6 +1820,8 @@ bool SDL_MapSurface(SDL_Surface *src, SDL_Surface *dst)
     } else {
         map->src_palette_version = 0;
     }
+
+    map->dst_colorspace = dst->colorspace;
 
     // Choose your blitters wisely
     return SDL_CalculateBlit(src, dst);

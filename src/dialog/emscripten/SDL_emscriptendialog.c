@@ -39,13 +39,31 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
         var c_filters = $2;
         var nfilters = $3;
         var allow_many = $4;
+        var ptr_size = $5;
+
+        // Pointers are Numbers here, but exported C functions want a BigInt on wasm64.
+        // SDL3 has functions for this, but only after SDL_Init(), which is not needed to open a dialog.
+        var toCPtr = function(ptr) { return (ptr_size === 8) ? BigInt(ptr) : ptr; };
+        var readPtr = function(addr) {
+            var ptr = HEAP32[addr / 4] >>> 0;
+            if (ptr_size === 8) {
+                ptr += HEAP32[(addr / 4) + 1] * 0x100000000;
+            }
+            return ptr;
+        };
+        var writePtr = function(addr, ptr) {
+            HEAP32[addr / 4] = ptr;
+            if (ptr_size === 8) {
+                HEAP32[(addr / 4) + 1] = ptr / 0x100000000;
+            }
+        };
 
         var filter = "";
         if (nfilters > 0 && c_filters !== 0) {
             for (var i = 0; i < nfilters; ++i) {
-                var filter_ptr = c_filters + i * 8;
-                var c_name = HEAP32[filter_ptr >> 2];
-                var c_pattern = HEAP32[(filter_ptr + 4) >> 2];
+                var filter_ptr = c_filters + i * 2 * ptr_size;
+                var c_name = readPtr(filter_ptr);
+                var c_pattern = readPtr(filter_ptr + ptr_size);
                 var name = c_name ? UTF8ToString(c_name) : "";
                 var pattern = c_pattern ? UTF8ToString(c_pattern) : "";
                 if (pattern && pattern != "*") {
@@ -68,7 +86,7 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
         input.oncancel = function() {
             input.oncancel = null;
             input.onchange = null;
-            _SDL_Emscripten_OnFileDialogCancel(callback, userdata, -1);
+            _SDL_Emscripten_OnFileDialogCancel(toCPtr(callback), toCPtr(userdata), -1);
         };
         input.onchange = function() {
             input.oncancel = null;
@@ -76,26 +94,26 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
 
             var files = Array.from(input.files);
             if (files.length == 0) {
-                _SDL_Emscripten_OnFileDialogCancel(callback, userdata, -1);
+                _SDL_Emscripten_OnFileDialogCancel(toCPtr(callback), toCPtr(userdata), -1);
                 return;
             }
 
-            var c_fs_filepath_arr = _malloc((files.length + 1) * 4);
+            var c_fs_filepath_arr = _malloc((files.length + 1) * ptr_size);
             if (!c_fs_filepath_arr) {
-                _SDL_Emscripten_OnFileDialogError(callback, userdata, -1);
+                _SDL_Emscripten_OnFileDialogError(toCPtr(callback), toCPtr(userdata), -1);
                 return;
             }
             for (var i = 0; i <= files.length; ++i) {
-                HEAP32[(c_fs_filepath_arr >> 2) + i] = 0;
+                writePtr(c_fs_filepath_arr + i * ptr_size, 0);
             }
             function releaseFilepaths() {
                 for (var i = 0; i < files.length; ++i) {
-                    var c_fs_filepath = HEAP32[(c_fs_filepath_arr >> 2) + i];
+                    var c_fs_filepath = readPtr(c_fs_filepath_arr + i * ptr_size);
                     if (c_fs_filepath) {
-                        _Emscripten_force_free(c_fs_filepath);
+                        _Emscripten_force_free(toCPtr(c_fs_filepath));
                     }
                 }
-                _Emscripten_force_free(c_fs_filepath_arr);
+                _Emscripten_force_free(toCPtr(c_fs_filepath_arr));
             }
 
             var fs_tmpdir = "/tmp/filedialog";
@@ -122,17 +140,17 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
                     var stream = FS.open(fs_filepath, "w");
                     FS.write(stream, uint8_array, 0, uint8_array.length, 0);
                     FS.close(stream);
-                    HEAP32[(c_fs_filepath_arr >> 2) + i] = c_fs_filepath;
+                    writePtr(c_fs_filepath_arr + i * ptr_size, c_fs_filepath);
                 }
-                _SDL_Emscripten_OnFileDialogComplete(callback, userdata, c_fs_filepath_arr, -1);
+                _SDL_Emscripten_OnFileDialogComplete(toCPtr(callback), toCPtr(userdata), toCPtr(c_fs_filepath_arr), -1);
                 releaseFilepaths();
             }).catch(function() {
-                _SDL_Emscripten_OnFileDialogError(callback, userdata, -1);
+                _SDL_Emscripten_OnFileDialogError(toCPtr(callback), toCPtr(userdata), -1);
                 releaseFilepaths();
             });
         };
 
         input.click();
-    }, callback, userdata, filters, nfilters, allow_many);
+    }, callback, userdata, filters, nfilters, allow_many, (int)sizeof (void *));
     /* *INDENT-ON* */ // clang-format on
 }

@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 /* Test case functions */
 
@@ -568,6 +569,162 @@ static int SDLCALL stdlib_swprintf(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_swprintf with a buffer that has no room at all
+ */
+static int SDLCALL stdlib_swprintfZeroLength(void *arg)
+{
+    wchar_t text[4] = { L'A', L'B', L'C', L'\0' };
+    int result;
+
+    result = SDL_swprintf(text, 0, L"%d", 123);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"%%d\", 123) with buffer size 0");
+    SDLTest_AssertCheck(SDL_wcscmp(text, L"ABC") == 0, "Check that the text didn't change, expected: 'ABC', got: '%S'", text);
+    SDLTest_AssertCheck(result == 3, "Check result value, expected: 3, got: %d", result);
+
+    result = SDL_swprintf(text, 1, L"%d", 123);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"%%d\", 123) with buffer size 1");
+    SDLTest_AssertCheck(text[0] == L'\0', "Check that the text is empty, first character: %d", (int)text[0]);
+    SDLTest_AssertCheck(SDL_wcscmp(text + 1, L"BC") == 0, "Check that nothing else changed, expected: 'BC', got: '%S'", text + 1);
+    SDLTest_AssertCheck(result == 3, "Check result value, expected: 3, got: %d", result);
+
+    return TEST_COMPLETED;
+}
+
+/* Prints into buffers of every size up to one that is large enough */
+static void CheckWideFormat(const wchar_t *expected, const wchar_t *fmt, ...)
+{
+    const int length = (int)SDL_wcslen(expected);
+    char *fmt_utf8 = SDL_iconv_wchar_utf8(fmt);
+    char *expected_utf8 = SDL_iconv_wchar_utf8(expected);
+    wchar_t text[256];
+    int maxlen;
+
+    SDLTest_AssertPass("Call to SDL_vswprintf(\"%s\")", fmt_utf8);
+
+    for (maxlen = 0; maxlen <= length + 1; ++maxlen) {
+        const int fits = SDL_min(length, maxlen - 1);
+        bool correct = true;
+        int result;
+        va_list ap;
+
+        text[0] = L'\0';
+        va_start(ap, fmt);
+        result = SDL_vswprintf(text, maxlen, fmt, ap);
+        va_end(ap);
+
+        if (maxlen > 0) {
+            correct = (SDL_wcsncmp(text, expected, fits) == 0 && text[fits] == L'\0');
+        }
+        if (result != length || !correct || maxlen == length + 1) {
+            char *text_utf8 = SDL_iconv_wchar_utf8(text);
+            SDLTest_AssertCheck(correct, "Check text with buffer size %d, expected: '%s', got: '%s'", maxlen, expected_utf8, text_utf8);
+            SDLTest_AssertCheck(result == length, "Check result value with buffer size %d, expected: %d, got: %d", maxlen, length, result);
+            SDL_free(text_utf8);
+            break;
+        }
+    }
+
+    SDL_free(expected_utf8);
+    SDL_free(fmt_utf8);
+}
+
+/**
+ * Call to SDL_swprintf with wide arguments that are not ASCII
+ */
+static int SDLCALL stdlib_swprintfWideArguments(void *arg)
+{
+    const wchar_t name[] = { L'J', L'o', L's', 0xE9, L'\0' };
+    const wchar_t katakana[] = { 0x30B2, 0x30FC, 0x30E0, L'\0' };
+    wchar_t expected[200];
+    int i;
+
+    CheckWideFormat(name, L"%ls", name);
+    CheckWideFormat(katakana, L"%ls", katakana);
+    CheckWideFormat(katakana, L"%S", katakana);
+    CheckWideFormat(katakana, L"%lc%lc%lc", katakana[0], katakana[1], katakana[2]);
+    CheckWideFormat(L"ascii", L"%ls", L"ascii");
+
+    /* The width and precision are numbers of wide characters */
+    SDL_wcslcpy(expected, L"[  ", SDL_arraysize(expected));
+    SDL_wcslcat(expected, name, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L"]", SDL_arraysize(expected));
+    CheckWideFormat(expected, L"[%6ls]", name);
+    CheckWideFormat(expected, L"[%*ls]", 6, name);
+
+    SDL_wcslcpy(expected, L"[", SDL_arraysize(expected));
+    SDL_wcslcat(expected, name, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L"  ]", SDL_arraysize(expected));
+    CheckWideFormat(expected, L"[%-6ls]", name);
+    CheckWideFormat(expected, L"[%*.*ls]", -6, -1, name);
+
+    SDL_wcslcpy(expected, katakana, 2 + 1);
+    CheckWideFormat(expected, L"%.2ls", katakana);
+    CheckWideFormat(expected, L"%.*ls", 2, katakana);
+
+    /* Every other argument must still find its conversion */
+    SDL_wcslcpy(expected, L"-1 2 3 4 0.50 % ", SDL_arraysize(expected));
+    SDL_wcslcat(expected, name, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L" char x     7 0x8 ", SDL_arraysize(expected));
+    SDL_wcslcat(expected, katakana, SDL_arraysize(expected));
+    SDL_wcslcat(expected, L" end 9 1.5", SDL_arraysize(expected));
+    CheckWideFormat(expected, L"%d %ld %" SDL_PRIu64 L" %zu %.*f %% %ls %s %c %*d %#x %ls end %hhd %.1f",
+                    -1, 2L, (Uint64)3, (size_t)4, 2, 0.5, name, "char", 'x', 5, 7, 8, katakana, 9, 1.5);
+
+    /* More than what fits into a small buffer */
+    for (i = 0; i < 150; ++i) {
+        expected[i] = (i % 2) ? 0xE9 : 0x30B2;
+    }
+    expected[i] = L'\0';
+    CheckWideFormat(expected, L"%ls", expected);
+
+    /* A null character ends the text */
+    SDL_swprintf(expected, SDL_arraysize(expected), L"a%lcb%ls", 0, name);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"a%%lcb%%ls\", 0, ...)");
+    SDLTest_AssertCheck(SDL_wcscmp(expected, L"a") == 0, "Check text, expected: 'a', got: '%S'", expected);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Call to SDL_swprintf with a text that contains null characters
+ */
+static int SDLCALL stdlib_swprintfNullCharacter(void *arg)
+{
+    const wchar_t name[] = { L'J', L'o', L's', 0xE9, L'\0' };
+    const wchar_t expected[] = { L'J', L'o', L's', 0xE9, L'\0', L'*', L'.', 0xE9, L'\0', L'\0' };
+    const int length = (int)SDL_arraysize(expected) - 1; /* the last null character is the terminator */
+    wchar_t text[160];
+    int maxlen, result, i;
+
+    /* This is how a list of strings is made */
+    for (maxlen = 0; maxlen <= length + 1; ++maxlen) {
+        const int fits = SDL_max(maxlen - 1, 0);
+        bool unchanged = true;
+
+        for (i = 0; i < (int)SDL_arraysize(text); ++i) {
+            text[i] = L'~';
+        }
+        result = SDL_swprintf(text, maxlen, L"%ls%c%ls%lc", name, 0, &expected[5], 0);
+        for (i = maxlen; i < (int)SDL_arraysize(text); ++i) {
+            unchanged = unchanged && (text[i] == L'~');
+        }
+        SDLTest_AssertPass("Call to SDL_swprintf(\"%%ls%%c%%ls%%lc\") with buffer size %d", maxlen);
+        SDLTest_AssertCheck(result == length, "Check result value, expected: %d, got: %d", length, result);
+        SDLTest_AssertCheck(SDL_memcmp(text, expected, fits * sizeof(wchar_t)) == 0, "Check the first %d characters", fits);
+        SDLTest_AssertCheck(maxlen == 0 || text[fits] == L'\0', "Check that the text is null-terminated");
+        SDLTest_AssertCheck(unchanged, "Check that nothing after the buffer has changed");
+    }
+
+    /* The same with more than what fits into a small buffer */
+    result = SDL_swprintf(text, SDL_arraysize(text), L"%100d%c%49d", 1, 0, 2);
+    SDLTest_AssertPass("Call to SDL_swprintf(\"%%100d%%c%%49d\")");
+    SDLTest_AssertCheck(result == 150, "Check result value, expected: 150, got: %d", result);
+    SDLTest_AssertCheck(text[99] == L'1' && text[100] == L'\0' && text[149] == L'2' && text[150] == L'\0', "Check text");
+
+    return TEST_COMPLETED;
+}
+
 #if defined(HAVE_WFORMAT) || defined(HAVE_WFORMAT_EXTRA_ARGS)
 #pragma GCC diagnostic pop
 #endif
@@ -964,6 +1121,34 @@ static int SDLCALL stdlib_aligned_alloc(void *arg)
             SDL_aligned_free(ptr);
         }
     }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Use of SDL_copyp as the body of statements without braces
+ */
+static int SDLCALL stdlib_copypStatement(void *arg)
+{
+    const SDL_Point src[3] = { { 1, 2 }, { 3, 4 }, { 5, 6 } };
+    SDL_Point dst[3];
+    int copy, i;
+
+    for (copy = 0; copy <= 1; ++copy) {
+        const int expected = copy ? 1 : 0;
+
+        SDL_zeroa(dst);
+        if (copy)
+            SDL_copyp(&dst[0], &src[0]);
+        SDLTest_AssertCheck(dst[0].x == expected, "Check SDL_copyp() after if (%d), expected: %d, got: %d", copy, expected, dst[0].x);
+    }
+
+    /* There is a third element so that a copy after the loop stays in the arrays */
+    SDL_zeroa(dst);
+    for (i = 0; i < 2; ++i)
+        SDL_copyp(&dst[i], &src[i]);
+    SDLTest_AssertCheck(SDL_memcmp(dst, src, 2 * sizeof(*dst)) == 0, "Check the elements that SDL_copyp() copied in a loop, expected: 1,2 3,4, got: %d,%d %d,%d", dst[0].x, dst[0].y, dst[1].x, dst[1].y);
+    SDLTest_AssertCheck(dst[2].x == 0 && dst[2].y == 0, "Check the element after the loop, expected: 0,0, got: %d,%d", dst[2].x, dst[2].y);
 
     return TEST_COMPLETED;
 }
@@ -1477,6 +1662,319 @@ static int SDLCALL stdlib_strtod(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Calls to SDL_itoa, SDL_ltoa and SDL_lltoa with the smallest numbers
+ */
+static int SDLCALL stdlib_itoaSmallestNumber(void *arg)
+{
+    const char *min_sint32 = "-2147483648";
+    const char *min_sint64 = "-9223372036854775808";
+    const bool is_64bit = (sizeof(long) == 8);
+    const char *min_long = is_64bit ? min_sint64 : min_sint32;
+    char text[32];
+
+    SDL_itoa(SDL_MIN_SINT32, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, min_sint32) == 0, "Check SDL_itoa(), expected: %s, got: %s", min_sint32, text);
+    SDL_ltoa(is_64bit ? (long)SDL_MIN_SINT64 : (long)SDL_MIN_SINT32, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, min_long) == 0, "Check SDL_ltoa(), expected: %s, got: %s", min_long, text);
+    SDL_lltoa(SDL_MIN_SINT64, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, min_sint64) == 0, "Check SDL_lltoa(), expected: %s, got: %s", min_sint64, text);
+
+    SDL_ltoa(-1, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, "-1") == 0, "Check SDL_ltoa(), expected: -1, got: %s", text);
+    SDL_lltoa(SDL_MAX_SINT64, text, 10);
+    SDLTest_AssertCheck(SDL_strcmp(text, "9223372036854775807") == 0, "Check SDL_lltoa(), expected: 9223372036854775807, got: %s", text);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Call to SDL_utf8strlcpy with every buffer size
+ */
+static int SDLCALL stdlib_utf8strlcpy(void *arg)
+{
+    /* U+0061, U+00E9, U+20AC and U+1F600 have one to four bytes */
+    const char *inputs[] = {
+        "\x61",
+        "\xC3\xA9",
+        "\xE2\x82\xAC",
+        "\xF0\x9F\x98\x80",
+        "\xF0\x9F\x98\x80\xE2\x82\xAC\xC3\xA9\x61",
+        "\x61\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"
+    };
+    char text[32];
+    size_t result;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *input = inputs[i];
+        const size_t length = SDL_strlen(input);
+        size_t size;
+
+        for (size = 1; size <= length + 2; size++) {
+            /* The text can end before every byte that is the first one of a character */
+            size_t expected = SDL_min(length, size - 1);
+            while (((unsigned char)input[expected] & 0xC0) == 0x80) {
+                --expected;
+            }
+
+            SDL_memset(text, '~', sizeof(text));
+            result = SDL_utf8strlcpy(text, input, size);
+            SDLTest_AssertPass("Call to SDL_utf8strlcpy(input %d) with buffer size %d", (int)i, (int)size);
+            SDLTest_AssertCheck(result == expected, "Check result value, expected: %d, got: %d", (int)expected, (int)result);
+            SDLTest_AssertCheck(SDL_memcmp(text, input, expected) == 0 && text[expected] == '\0', "Check text, expected the first %d bytes", (int)expected);
+            SDLTest_AssertCheck(text[size] == '~', "Check that nothing was written after the buffer");
+        }
+    }
+
+    /* A byte that doesn't belong to a character isn't a truncated character */
+    result = SDL_utf8strlcpy(text, "\xC3\xA9\x80", sizeof(text));
+    SDLTest_AssertCheck(result == 3, "Check result value, expected: 3, got: %d", (int)result);
+    result = SDL_utf8strlcpy(text, "\x61\xC3\xA9\x80", sizeof(text));
+    SDLTest_AssertCheck(result == 4, "Check result value, expected: 4, got: %d", (int)result);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Call to SDL_StepUTF8 with codepoints around the largest one
+ */
+static int SDLCALL stdlib_StepUTF8Maximum(void *arg)
+{
+    const struct {
+        const char *text;
+        Uint32 codepoint; /* 0 if all of the bytes are invalid */
+    } inputs[] = {
+        { "\xF0\x90\x80\x80", 0x10000 },
+        { "\xF3\xBF\xBF\xBF", 0xFFFFF },
+        { "\xF4\x80\x80\x80", 0x100000 },
+        { "\xF4\x8F\xBF\xBF", 0x10FFFF },
+        { "\xF4\x90\x80\x80", 0 }, /* 0x110000 */
+        { "\xF5\x80\x80\x80", 0 }, /* 0x140000 */
+        { "\xF7\xBF\xBF\xBF", 0 }  /* 0x1FFFFF */
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *text = inputs[i].text;
+        const Uint32 expected = inputs[i].codepoint ? inputs[i].codepoint : SDL_INVALID_UNICODE_CODEPOINT;
+        const size_t expected_advance = inputs[i].codepoint ? 4 : 1;
+        const size_t expected_count = inputs[i].codepoint ? 1 : 4;
+        const char *ptr = text;
+        size_t length = 4;
+        size_t count;
+        Uint32 codepoint;
+
+        codepoint = SDL_StepUTF8(&ptr, NULL);
+        SDLTest_AssertPass("Call to SDL_StepUTF8(input %d, NULL)", (int)i);
+        SDLTest_AssertCheck(codepoint == expected, "Check codepoint, expected: 0x%X, got: 0x%X", (unsigned int)expected, (unsigned int)codepoint);
+        SDLTest_AssertCheck(ptr == text + expected_advance, "Check advance, expected: %d, got: %d", (int)expected_advance, (int)(ptr - text));
+
+        ptr = text;
+        codepoint = SDL_StepUTF8(&ptr, &length);
+        SDLTest_AssertPass("Call to SDL_StepUTF8(input %d, 4)", (int)i);
+        SDLTest_AssertCheck(codepoint == expected, "Check codepoint, expected: 0x%X, got: 0x%X", (unsigned int)expected, (unsigned int)codepoint);
+        SDLTest_AssertCheck(ptr == text + expected_advance, "Check advance, expected: %d, got: %d", (int)expected_advance, (int)(ptr - text));
+        SDLTest_AssertCheck(length == 4 - expected_advance, "Check length, expected: %d, got: %d", (int)(4 - expected_advance), (int)length);
+
+        count = SDL_utf8strlen(text);
+        SDLTest_AssertCheck(count == expected_count, "Check SDL_utf8strlen(), expected: %d, got: %d", (int)expected_count, (int)count);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Call to SDL_StepBackUTF8 with valid and invalid strings
+ */
+static int SDLCALL stdlib_StepBackUTF8(void *arg)
+{
+    const Uint32 invalid = SDL_INVALID_UNICODE_CODEPOINT;
+    const struct {
+        const char *text;
+        Uint32 codepoints[7];
+    } inputs[] = {
+        { "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80", { 'a', 0xE9, 0x20AC, 0x1F600 } },
+        { "a\x80", { 'a', invalid } },
+        { "\xC3\xA9\x80", { 0xE9, invalid } },
+        { "\xF0\x9F\x98\x80\x80\x80", { 0x1F600, invalid, invalid } },
+        { "\x80\x80\x80\x80\x80\x80", { invalid, invalid, invalid, invalid, invalid, invalid } },
+        { "ab\xF0\x9F\x98", { 'a', 'b', invalid, invalid, invalid } },
+        { "\xE2\x82z", { invalid, invalid, 'z' } },
+        { "\xC0\x80", { invalid, invalid } },
+        { "\xED\xA0\x80", { invalid, invalid, invalid } }
+    };
+    const char with_null[] = { 'a', '\0', '\x80' };
+    const char *ptr;
+    Uint32 codepoint;
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *text = inputs[i].text;
+        size_t offsets[SDL_arraysize(inputs[i].codepoints)];
+        int count = 0;
+        int j;
+
+        /* Going forward gives the same codepoints and says where they are */
+        ptr = text;
+        while (inputs[i].codepoints[count]) {
+            offsets[count] = ptr - text;
+            codepoint = SDL_StepUTF8(&ptr, NULL);
+            SDLTest_AssertCheck(codepoint == inputs[i].codepoints[count], "Check SDL_StepUTF8() for input %d, expected: 0x%X, got: 0x%X",
+                                (int)i, (unsigned int)inputs[i].codepoints[count], (unsigned int)codepoint);
+            ++count;
+        }
+        SDLTest_AssertCheck(*ptr == '\0', "Check that this is the end of the text");
+
+        ptr = text + SDL_strlen(text);
+        for (j = count - 1; j >= 0; --j) {
+            codepoint = SDL_StepBackUTF8(text, &ptr);
+            SDLTest_AssertCheck(codepoint == inputs[i].codepoints[j], "Check SDL_StepBackUTF8() for input %d, expected: 0x%X, got: 0x%X",
+                                (int)i, (unsigned int)inputs[i].codepoints[j], (unsigned int)codepoint);
+            SDLTest_AssertCheck(ptr == text + offsets[j], "Check offset, expected: %d, got: %d", (int)offsets[j], (int)(ptr - text));
+        }
+
+        codepoint = SDL_StepBackUTF8(text, &ptr);
+        SDLTest_AssertCheck(codepoint == 0, "Check SDL_StepBackUTF8() at the start of the text, expected: 0, got: 0x%X", (unsigned int)codepoint);
+        SDLTest_AssertCheck(ptr == text, "Check that the pointer didn't change");
+    }
+
+    ptr = with_null + sizeof(with_null);
+    codepoint = SDL_StepBackUTF8(with_null, &ptr);
+    SDLTest_AssertCheck(codepoint == invalid, "Check invalid byte after a null character, expected: 0x%X, got: 0x%X", (unsigned int)invalid, (unsigned int)codepoint);
+    SDLTest_AssertCheck(ptr == with_null + 2, "Check offset, expected: 2, got: %d", (int)(ptr - with_null));
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Call to SDL_strcasestr
+ */
+static int SDLCALL stdlib_strcasestr(void *arg)
+{
+    const struct {
+        const char *haystack;
+        const char *needle;
+        int expected; /* -1 if it's not found */
+    } inputs[] = {
+        { "abcdef", "", 0 },
+        { "", "", 0 },
+        { "", "a", -1 },
+        { "abcdef", "ABC", 0 },
+        { "aABcdef", "abc", 1 },
+        { "abcdef", "F", 5 },
+        { "abcdef", "xyz", -1 },
+        { "abcdef", "EFG", -1 },
+        /* U+00C9 and U+00E9 */
+        { "Caf\xC3\x89", "\xC3\xA9", 3 },
+        /* U+00DF is the same as "ss" */
+        { "Stra\xC3\x9F" "e", "SSE", 4 },
+        { "Strasse", "a\xC3\x9F", 3 },
+        { "Stra\xC3\x9F" "e", "sa", -1 },
+        { "\xC3\x9F", "s", -1 },
+        /* U+00DF has two bytes, but its upper case U+1E9E has three */
+        { "Eine STRA\xE1\xBA\x9E" "E.", "stra\xC3\x9F" "e", 5 },
+        { "Eine stra\xC3\x9F" "e.", "STRA\xE1\xBA\x9E" "E", 5 },
+        /* U+212A is the sign for Kelvin, and U+212B the one for Angstrom */
+        { "300 \xE2\x84\xAA", "300 k", 0 },
+        { "300 \xE2\x84\xAA", "K", 4 },
+        { "300 K", "300 \xE2\x84\xAA", 0 },
+        { "\xE2\x84\xAB", "\xC3\xA5", 0 },
+        /* U+0390 is the same as U+03B9 U+0308 U+0301 */
+        { ".\xCE\xB9\xCC\x88\xCC\x81", "\xCE\x90", 1 },
+        { ".\xCE\x90", "\xCE\xB9\xCC\x88\xCC\x81", 1 },
+        { ".\xCE\xB9\xCC\x88", "\xCE\x90", -1 }
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(inputs); i++) {
+        const char *haystack = inputs[i].haystack;
+        const char *result = SDL_strcasestr(haystack, inputs[i].needle);
+        const int offset = result ? (int)(result - haystack) : -1;
+
+        SDLTest_AssertPass("Call to SDL_strcasestr(\"%s\", \"%s\")", haystack, inputs[i].needle);
+        SDLTest_AssertCheck(offset == inputs[i].expected, "Check offset, expected: %d, got: %d", inputs[i].expected, offset);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/* The key is at the start of an element, all other bytes are calculated from it. */
+static int SDLCALL compareFirstInt(void *userdata, const void *a, const void *b)
+{
+    int key_a, key_b;
+
+    ++*(int *)userdata;
+    SDL_memcpy(&key_a, a, sizeof(key_a));
+    SDL_memcpy(&key_b, b, sizeof(key_b));
+    return (key_a > key_b) - (key_a < key_b);
+}
+
+static void fillElement(Uint8 *element, int key, size_t size)
+{
+    size_t i;
+
+    SDL_memcpy(element, &key, sizeof(key));
+    for (i = sizeof(key); i < size; i++) {
+        element[i] = (Uint8)(key * 7 + (int)i);
+    }
+}
+
+/**
+ * Call to SDL_qsort_r while there is no memory
+ */
+static int SDLCALL stdlib_qsortOutOfMemory(void *arg)
+{
+    static const size_t sizes[] = { sizeof(int), sizeof(int) + 1, 3 * sizeof(int), 40, 1000 };
+    static const int counts[] = { 1, 2, 3, 4, 12, 13, 100, 1000 };
+    size_t i, j;
+
+    for (i = 0; i < SDL_arraysize(sizes); i++) {
+        for (j = 0; j < SDL_arraysize(counts); j++) {
+            const size_t size = sizes[i];
+            const int count = counts[j];
+            /* One more element at each end, which must not change */
+            Uint8 *memory = (Uint8 *)SDL_malloc((count + 2) * size);
+            Uint8 *expected = (Uint8 *)SDL_malloc((count + 2) * size);
+            Uint8 *array = memory + size;
+            int num_compared = 0;
+            int k;
+
+            SDLTest_AssertCheck(memory && expected, "Check that there is memory for the test");
+            if (!memory || !expected) {
+                SDL_free(memory);
+                SDL_free(expected);
+                return TEST_ABORTED;
+            }
+
+            /* 7919 is a prime number, so this gives every key from 0 to count - 1 in a mixed up order */
+            fillElement(memory, 1000000, size);
+            for (k = 0; k < count; k++) {
+                fillElement(array + k * size, (k * 7919 + 5) % count, size);
+            }
+            fillElement(array + count * size, -1000000, size);
+
+            fillElement(expected, 1000000, size);
+            for (k = 0; k < count; k++) {
+                fillElement(expected + (k + 1) * size, k, size);
+            }
+            fillElement(expected + (count + 1) * size, -1000000, size);
+
+            FailAllocation(0);
+            SDL_qsort_r(array, count, size, compareFirstInt, &num_compared);
+            RestoreAllocations();
+            SDLTest_AssertCheck(SDL_memcmp(memory, expected, (count + 2) * size) == 0,
+                                "Check that %d elements of %d bytes are sorted", count, (int)size);
+            SDLTest_AssertCheck(num_compared <= count * 25, "Check number of comparisons, expected: at most %d, got: %d", count * 25, num_compared);
+
+            SDL_free(memory);
+            SDL_free(expected);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -1500,6 +1998,18 @@ static const SDLTest_TestCaseReference stdlibTest_swprintf = {
     stdlib_swprintf, "stdlib_swprintf", "Call to SDL_swprintf", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_swprintfZeroLength = {
+    stdlib_swprintfZeroLength, "stdlib_swprintfZeroLength", "Call to SDL_swprintf with a buffer size of zero", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_swprintfWideArguments = {
+    stdlib_swprintfWideArguments, "stdlib_swprintfWideArguments", "Call to SDL_swprintf with wide arguments that are not ASCII", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_swprintfNullCharacter = {
+    stdlib_swprintfNullCharacter, "stdlib_swprintfNullCharacter", "Call to SDL_swprintf with a text that contains null characters", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference stdlibTest_getsetenv = {
     stdlib_getsetenv, "stdlib_getsetenv", "Call to SDL_GetEnvironmentVariable and SDL_SetEnvironmentVariable", TEST_ENABLED
 };
@@ -1510,6 +2020,10 @@ static const SDLTest_TestCaseReference stdlibTest_sscanf = {
 
 static const SDLTest_TestCaseReference stdlibTest_aligned_alloc = {
     stdlib_aligned_alloc, "stdlib_aligned_alloc", "Call to SDL_aligned_alloc", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_copypStatement = {
+    stdlib_copypStatement, "stdlib_copypStatement", "Use of SDL_copyp as the body of statements without braces", TEST_ENABLED
 };
 
 static const SDLTest_TestCaseReference stdlibTestOverflow = {
@@ -1536,6 +2050,30 @@ static const SDLTest_TestCaseReference stdlibTest_strtod = {
     stdlib_strtod, "stdlib_strtod", "Calls to SDL_strtod", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_itoaSmallestNumber = {
+    stdlib_itoaSmallestNumber, "stdlib_itoaSmallestNumber", "Calls to SDL_itoa, SDL_ltoa and SDL_lltoa with the smallest numbers", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_utf8strlcpy = {
+    stdlib_utf8strlcpy, "stdlib_utf8strlcpy", "Call to SDL_utf8strlcpy with every buffer size", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_StepUTF8Maximum = {
+    stdlib_StepUTF8Maximum, "stdlib_StepUTF8Maximum", "Call to SDL_StepUTF8 with codepoints around the largest one", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_StepBackUTF8 = {
+    stdlib_StepBackUTF8, "stdlib_StepBackUTF8", "Call to SDL_StepBackUTF8 with valid and invalid strings", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_strcasestr = {
+    stdlib_strcasestr, "stdlib_strcasestr", "Call to SDL_strcasestr", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference stdlibTest_qsortOutOfMemory = {
+    stdlib_qsortOutOfMemory, "stdlib_qsortOutOfMemory", "Call to SDL_qsort_r while there is no memory", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -1543,15 +2081,25 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strstr,
     &stdlibTest_snprintf,
     &stdlibTest_swprintf,
+    &stdlibTest_swprintfZeroLength,
+    &stdlibTest_swprintfWideArguments,
+    &stdlibTest_swprintfNullCharacter,
     &stdlibTest_getsetenv,
     &stdlibTest_sscanf,
     &stdlibTest_aligned_alloc,
+    &stdlibTest_copypStatement,
     &stdlibTestOverflow,
     &stdlibTest_iconv,
     &stdlibTest_strpbrk,
     &stdlibTest_wcstox,
     &stdlibTest_strtox,
     &stdlibTest_strtod,
+    &stdlibTest_itoaSmallestNumber,
+    &stdlibTest_utf8strlcpy,
+    &stdlibTest_StepUTF8Maximum,
+    &stdlibTest_StepBackUTF8,
+    &stdlibTest_strcasestr,
+    &stdlibTest_qsortOutOfMemory,
     NULL
 };
 

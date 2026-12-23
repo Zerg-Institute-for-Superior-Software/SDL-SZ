@@ -101,10 +101,14 @@ typedef struct SDL_BlitMap
        an invalid mapping */
     Uint32 dst_palette_version;
     Uint32 src_palette_version;
+
+    // the colorspace of the destination that the blit function was chosen for
+    SDL_Colorspace dst_colorspace;
 } SDL_BlitMap;
 
 // Functions found in SDL_blit.c
 extern bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst);
+extern bool SDL_PixelsAligned(SDL_PixelFormat format, const void *pixels, int pitch);
 
 /* Functions found in SDL_blit_*.c */
 extern SDL_BlitFunc SDL_CalculateBlit0(SDL_Surface *surface);
@@ -609,6 +613,9 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
         int n = (width + 7) / 8;                 \
         switch (width & 7) {                     \
         case 0:                                  \
+            if (n == 0) {                        \
+                break;                           \
+            }                                    \
             do {                                 \
                 pixel_copy_increment;            \
                 SDL_FALLTHROUGH;                 \
@@ -642,6 +649,9 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
         int n = (width + 3) / 4;                 \
         switch (width & 3) {                     \
         case 0:                                  \
+            if (n == 0) {                        \
+                break;                           \
+            }                                    \
             do {                                 \
                 pixel_copy_increment;            \
                 SDL_FALLTHROUGH;                 \
@@ -663,6 +673,9 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
         int n = (width + 1) / 2;                 \
         switch (width & 1) {                     \
         case 0:                                  \
+            if (n == 0) {                        \
+                break;                           \
+            }                                    \
             do {                                 \
                 pixel_copy_increment;            \
                 SDL_FALLTHROUGH;                 \

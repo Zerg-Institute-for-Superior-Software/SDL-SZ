@@ -167,8 +167,23 @@ static int jackBufferSizeCallback(jack_nframes_t nframes, void *arg)
     //SDL_Log("JACK Buffer Size Callback! %d", (int) nframes);
     SDL_AudioDevice *device = (SDL_AudioDevice *) arg;
     SDL_AudioSpec newspec;
+
+    SDL_LockMutex(device->lock);  // don't let the device play until iobuffer has the new size, too.
+
     SDL_copyp(&newspec, &device->spec);
-    if (!SDL_AudioDeviceFormatChanged(device, &newspec, (int) nframes)) {
+    bool okay = SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, (int) nframes);
+
+    if (!device->recording) {
+        SDL_free(device->hidden->iobuffer);
+        device->hidden->iobuffer = (float *)SDL_calloc(1, device->buffer_size);
+        if (!device->hidden->iobuffer) {
+            okay = false;
+        }
+    }
+
+    SDL_UnlockMutex(device->lock);
+
+    if (!okay) {
         SDL_AudioDeviceDisconnected(device);
     }
     return 0;
@@ -318,6 +333,10 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
 
     // Filter out non-audio ports
     device->hidden->audio_ports = audio_ports = SDL_calloc(ports, sizeof(*audio_ports));
+    if (!audio_ports) {
+        return false;
+    }
+
     for (i = 0; i < ports; i++) {
         const jack_port_t *dport = JACK_jack_port_by_name(client, devports[i]);
         const char *type = JACK_jack_port_type(dport);
@@ -328,7 +347,6 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
         }
     }
     if (channels == 0) {
-        SDL_free(audio_ports);
         return SDL_SetError("No physical JACK ports available");
     }
 
@@ -343,7 +361,6 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
     if (!recording) {
         device->hidden->iobuffer = (float *)SDL_calloc(1, device->buffer_size);
         if (!device->hidden->iobuffer) {
-            SDL_free(audio_ports);
             return false;
         }
     }
@@ -351,7 +368,6 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
     // Build SDL's ports, which we will connect to the device ports.
     device->hidden->sdlports = (jack_port_t **)SDL_calloc(channels, sizeof(jack_port_t *));
     if (!device->hidden->sdlports) {
-        SDL_free(audio_ports);
         return false;
     }
 
@@ -360,19 +376,15 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
         (void)SDL_snprintf(portname, sizeof(portname), "sdl_jack_%s_%d", sdlportstr, i);
         device->hidden->sdlports[i] = JACK_jack_port_register(client, portname, JACK_DEFAULT_AUDIO_TYPE, sdlportflags, 0);
         if (device->hidden->sdlports[i] == NULL) {
-            SDL_free(audio_ports);
             return SDL_SetError("jack_port_register failed");
         }
     }
 
     if (JACK_jack_set_buffer_size_callback(client, jackBufferSizeCallback, device) != 0) {
-        SDL_free(audio_ports);
         return SDL_SetError("JACK: Couldn't set buffer size callback");
     } else if (JACK_jack_set_sample_rate_callback(client, jackSampleRateCallback, device) != 0) {
-        SDL_free(audio_ports);
         return SDL_SetError("JACK: Couldn't set sample rate callback");
     } else if (JACK_jack_set_process_callback(client, callback, device) != 0) {
-        SDL_free(audio_ports);
         return SDL_SetError("JACK: Couldn't set process callback");
     }
 
@@ -402,7 +414,6 @@ static bool JACK_PostOpenDevice(SDL_AudioDevice *device)
         const char *srcport = recording ? devports[audio_ports[i]] : sdlport;
         const char *dstport = recording ? sdlport : devports[audio_ports[i]];
         if (JACK_jack_connect(client, srcport, dstport) != 0) {
-            SDL_free(audio_ports);
             return SDL_SetError("Couldn't connect JACK ports: %s => %s", srcport, dstport);
         }
     }

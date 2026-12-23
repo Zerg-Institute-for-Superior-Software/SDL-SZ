@@ -278,8 +278,15 @@ bool UIKit_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
 
                 /* desktop_mode doesn't change here (the higher level will
                  * use it to set all the screens back to their defaults
-                 * upon window destruction, SDL_Quit(), etc. */
-                SDL_SetCurrentDisplayMode(display, &bestmode);
+                 * upon window destruction, SDL_Quit(), etc.
+                 * The display keeps the pointer to its current mode, so use the
+                 * mode in its list and not the copy of it. */
+                for (int i = 0; i < display->num_fullscreen_modes; i++) {
+                    if (display->fullscreen_modes[i].internal == bestmode.internal) {
+                        SDL_SetCurrentDisplayMode(display, &display->fullscreen_modes[i]);
+                        break;
+                    }
+                }
             }
         }
 

@@ -239,11 +239,11 @@ static void HIDAPI_DriverSteamDeck_HandleState(SDL_HIDAPI_Device *device,
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX,
                          pInReport->payload.deckState.sLeftStickX);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTY,
-                         -pInReport->payload.deckState.sLeftStickY);
+                         SDL_min(-pInReport->payload.deckState.sLeftStickY, SDL_MAX_SINT16));
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX,
                          pInReport->payload.deckState.sRightStickX);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY,
-                         -pInReport->payload.deckState.sRightStickY);
+                         SDL_min(-pInReport->payload.deckState.sRightStickY, SDL_MAX_SINT16));
 
     ctx->sensor_timestamp_ns += SDL_US_TO_NS(ctx->update_rate_us);
 
@@ -399,6 +399,8 @@ static bool HIDAPI_DriverSteamDeck_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
     float update_rate_in_hz = 1.0f / (float)(ctx->update_rate_us) * 1.0e6f;
 
     SDL_AssertJoysticksLocked();
+
+    ctx->last_button_state = 0;
 
     // Initialize the joystick capabilities
     joystick->nbuttons = SDL_GAMEPAD_NUM_STEAM_DECK_BUTTONS;

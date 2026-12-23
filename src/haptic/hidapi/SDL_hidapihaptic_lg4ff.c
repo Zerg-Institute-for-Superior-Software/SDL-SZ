@@ -75,7 +75,7 @@ struct lg4ff_effect_state {
     Uint32 count;
 
     double direction_gain;
-    Sint32 slope;
+    Sint64 slope;
 
     bool allocated;
 };
@@ -116,7 +116,7 @@ typedef struct lg4ff_device {
 
     SDL_Joystick *hid_handle;
 
-    bool stop_thread;
+    SDL_AtomicInt stop_thread;
     SDL_Thread *thread;
     char thread_name_buf[256];
 
@@ -186,10 +186,10 @@ static Uint16 to_linux_direction(SDL_HapticDirection *src)
             The first value of a spherical direction is practically the same as a
             Polar direction, except that we have to add 90 degrees. It is the angle
             from EAST {1,0} towards SOUTH {0,1}.
-            --> add 9000
+            --> add 9000, and 36000 more because the angle can be negative
             --> finally convert to [0,0xFFFF] as in case SDL_HAPTIC_POLAR.
         */
-        tmp = ((src->dir[0]) + 9000) % 36000; /* Convert to polars */
+        tmp = ((src->dir[0] % 36000) + 45000) % 36000; /* Convert to polars */
         tmp = (tmp * 0x8000) / 18000;         /* convert to range [0,0xFFFF] */
         return (Uint16)tmp;
 
@@ -244,6 +244,18 @@ static Uint16 get_effect_direction(SDL_HapticEffect *effect)
     }
 
     return direction;
+}
+
+static double get_direction_gain(Uint16 direction)
+{
+    const int degrees = direction * 360 / 0x10000;
+
+    // A force from the north or south doesn't turn the wheel, treat the direction as not meaningful and use full force
+    if ((degrees % 180) == 0) {
+        return 1.0;
+    }
+
+    return sin_deg(degrees);
 }
 
 static Uint32 get_effect_replay_length(SDL_HapticEffect *effect)
@@ -302,7 +314,7 @@ static Uint16 get_effect_replay_delay(SDL_HapticEffect *effect)
   Bernat Arlandis <berarma@hotmail.com>
   `git blame 1a2d5727876dd7befce23d9695924e9446b31c4b hid-lg4ff.c`, https://github.com/berarma/new-lg4ff.git
 */
-static int lg4ff_play_effect(struct lg4ff_device *device, SDL_HapticEffectID effect_id, int value)
+static int lg4ff_play_effect(struct lg4ff_device *device, SDL_HapticEffectID effect_id, Uint32 value)
 {
     struct lg4ff_effect_state *state;
     Uint64 now = get_time_ms();
@@ -376,12 +388,9 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
         if (!test_bit(FF_EFFECT_UPDATING, &state->flags)) {
             state->updated_at = state->play_at;
         }
-        state->direction_gain = sin_deg(effect_direction * 360 / 0x10000);
-        if (state->direction_gain == 0.0) {
-            state->direction_gain = 0x7fff;
-        }
+        state->direction_gain = get_direction_gain(effect_direction);
         if (effect_is_periodic(effect)) {
-            state->phase_adj = effect->periodic.phase * 360 / effect->periodic.period;
+            state->phase_adj = effect->periodic.phase / 100;
         }
         if (get_effect_replay_length(effect)) {
             state->stop_at = state->play_at + get_effect_replay_length(effect);
@@ -390,24 +399,26 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
     __set_bit(FF_EFFECT_ALLSET, &state->flags);
 
     if (test_bit(FF_EFFECT_UPDATING, &state->flags)) {
+        if (effect_is_periodic(effect)) {
+            // A wave that is already playing goes on where it is
+            if (test_bit(FF_EFFECT_PLAYING, &state->flags)) {
+                state->phase_adj = state->phase;
+            } else {
+                state->phase_adj = effect->periodic.phase / 100;
+            }
+        }
         __clear_bit(FF_EFFECT_PLAYING, &state->flags);
         state->play_at = state->updated_at + get_effect_replay_delay(effect);
-        state->direction_gain = sin_deg(effect_direction * 360 / 0x10000);
-        if (state->direction_gain == 0.0) {
-            state->direction_gain = 0x7fff;
-        }
+        state->direction_gain = get_direction_gain(effect_direction);
         if (get_effect_replay_length(effect)) {
             state->stop_at = state->updated_at + get_effect_replay_length(effect);
-        }
-        if (effect_is_periodic(effect)) {
-            state->phase_adj = state->phase;
         }
     }
     __clear_bit(FF_EFFECT_UPDATING, &state->flags);
 
     state->slope = 0;
     if (effect->type == SDL_HAPTIC_RAMP && effect->ramp.length && (effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length) != 0) {
-        state->slope = ((effect->ramp.end - effect->ramp.start) << 16) / (effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length);
+        state->slope = (Sint64)(effect->ramp.end - effect->ramp.start) * 0x10000 / (Sint64)(effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length);
     }
 
     if (!test_bit(FF_EFFECT_PLAYING, &state->flags) && time_after_eq(now,
@@ -421,7 +432,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
         if (effect_is_periodic(effect)) {
             phase_time = time_diff(now, state->updated_at);
             state->phase = (phase_time % effect->periodic.period) * 360 / effect->periodic.period;
-            state->phase += state->phase_adj % 360;
+            state->phase = (state->phase + state->phase_adj) % 360;
         }
     }
 }
@@ -437,18 +448,19 @@ static Sint32 lg4ff_calculate_constant(struct lg4ff_effect_state *state)
     SDL_HapticConstant *constant = (SDL_HapticConstant *)&state->effect;
     Sint32 level_sign;
     Sint32 level = constant->level;
-    Sint32 d, t;
+    Sint32 d;
+    Sint64 t;
 
     if (state->time_playing < constant->attack_length) {
         level_sign = level < 0 ? -1 : 1;
         d = level - level_sign * constant->attack_level;
-        level = (Sint32) (level_sign * constant->attack_level + d * state->time_playing / constant->attack_length);
-    } else if (constant->length && constant->fade_length) {
-        t = (Sint32) (state->time_playing - constant->length + constant->fade_length);
+        level = (Sint32) (level_sign * constant->attack_level + d * (Sint64)state->time_playing / constant->attack_length);
+    } else if (get_effect_replay_length(&state->effect) && constant->fade_length) {
+        t = (Sint64)state->time_playing - constant->length + constant->fade_length;
         if (t > 0) {
             level_sign = level < 0 ? -1 : 1;
             d = level - level_sign * constant->fade_level;
-            level = level - d * t / constant->fade_length;
+            level = (Sint32) (level - d * t / constant->fade_length);
         }
     }
 
@@ -466,23 +478,23 @@ static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
     SDL_HapticRamp *ramp = (SDL_HapticRamp *)&state->effect;
     Sint32 level_sign;
     Sint32 level;
-    Sint32 d, t;
+    Sint32 d;
+    Sint64 t;
 
     if (state->time_playing < ramp->attack_length) {
         level = ramp->start;
         level_sign =  level < 0 ? -1 : 1;
-        t = (Sint32) (ramp->attack_length - state->time_playing);
+        t = (Sint64)state->time_playing;
         d = level - level_sign * ramp->attack_level;
-        level = level_sign * ramp->attack_level + d * t / ramp->attack_length;
-    } else if (ramp->length && state->time_playing >= ramp->length - ramp->fade_length && ramp->fade_length) {
+        level = (Sint32) (level_sign * ramp->attack_level + d * t / ramp->attack_length);
+    } else if (ramp->length && state->time_playing + ramp->fade_length >= ramp->length && ramp->fade_length) {
         level = ramp->end;
         level_sign = level < 0 ? -1 : 1;
-        t = (Sint32) (state->time_playing - ramp->length + ramp->fade_length);
+        t = (Sint64)state->time_playing - ramp->length + ramp->fade_length;
         d = level_sign * ramp->fade_level - level;
-        level = level - d * t / ramp->fade_length;
+        level = (Sint32) (level + d * t / ramp->fade_length);
     } else {
-        t = (Sint32) (state->time_playing - ramp->attack_length);
-        level = ramp->start + ((t * state->slope) >> 16);
+        level = ramp->start + (Sint32) ((Sint64)(state->time_playing - ramp->attack_length) * state->slope / 0x10000);
     }
 
     return (Sint32)(state->direction_gain * level);
@@ -497,37 +509,43 @@ static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
 static Sint32 lg4ff_calculate_periodic(struct lg4ff_effect_state *state)
 {
     SDL_HapticPeriodic *periodic = (SDL_HapticPeriodic *)&state->effect;
-    Sint32 magnitude = periodic->magnitude;
-    Sint32 magnitude_sign = magnitude < 0 ? -1 : 1;
+    Sint32 magnitude = abs32(periodic->magnitude);
+    Sint32 phase = (Sint32)state->phase;
     Sint32 level = periodic->offset;
-    Sint32 d, t;
+    Sint32 d;
+    Sint64 t;
+
+    // A negative magnitude is equivalent to 180 degrees extra phase shift
+    if (periodic->magnitude < 0) {
+        phase = (phase + 180) % 360;
+    }
 
     if (state->time_playing < periodic->attack_length) {
-        d = magnitude - magnitude_sign * periodic->attack_level;
-        magnitude = (Sint32) (magnitude_sign * periodic->attack_level + d * state->time_playing / periodic->attack_length);
-    } else if (periodic->length && periodic->fade_length) {
-        t = (Sint32) (state->time_playing - get_effect_replay_length(&state->effect) + periodic->fade_length);
+        d = magnitude - periodic->attack_level;
+        magnitude = (Sint32) (periodic->attack_level + d * (Sint64)state->time_playing / periodic->attack_length);
+    } else if (get_effect_replay_length(&state->effect) && periodic->fade_length) {
+        t = (Sint64)state->time_playing - periodic->length + periodic->fade_length;
         if (t > 0) {
-            d = magnitude - magnitude_sign * periodic->fade_level;
-            magnitude = magnitude - d * t / periodic->fade_length;
+            d = magnitude - periodic->fade_level;
+            magnitude = (Sint32) (magnitude - d * t / periodic->fade_length);
         }
     }
 
     switch (periodic->type) {
         case SDL_HAPTIC_SINE:
-            level += (Sint32)(sin_deg(state->phase) * magnitude);
+            level += (Sint32)(sin_deg(phase) * magnitude);
             break;
         case SDL_HAPTIC_SQUARE:
-            level += (state->phase < 180 ? 1 : -1) * magnitude;
+            level += (phase < 180 ? 1 : -1) * magnitude;
             break;
         case SDL_HAPTIC_TRIANGLE:
-            level += (Sint32) (abs64((Sint64)state->phase * magnitude * 2 / 360 - magnitude) * 2 - magnitude);
+            level += (Sint32) (abs64((Sint64)phase * magnitude * 2 / 360 - magnitude) * 2 - magnitude);
             break;
         case SDL_HAPTIC_SAWTOOTHUP:
-            level += state->phase * magnitude * 2 / 360 - magnitude;
+            level += phase * magnitude * 2 / 360 - magnitude;
             break;
         case SDL_HAPTIC_SAWTOOTHDOWN:
-            level += magnitude - state->phase * magnitude * 2 / 360;
+            level += magnitude - phase * magnitude * 2 / 360;
             break;
         default:
             SDL_assert(0);
@@ -712,7 +730,7 @@ static int lg4ff_init_slots(struct lg4ff_device *device)
     for (i = 0; i < 4; i++) {
         device->slots[i].id = i;
         lg4ff_update_slot(&device->slots[i], &parameters);
-        ret = SDL_SendJoystickEffect(device->hid_handle, cmd, 7);
+        ret = SDL_SendJoystickEffect(device->hid_handle, device->slots[i].current_cmd, 7);
         if (!ret) {
             return -1;
         }
@@ -766,7 +784,7 @@ static int lg4ff_timer(struct lg4ff_device *device)
         if (test_bit(FF_EFFECT_ALLSET, &state->flags)) {
             if (get_effect_replay_length(&state->effect) && time_after_eq(now, state->stop_at)) {
             STOP_EFFECT(state);
-            if (!--state->count) {
+            if (state->count != SDL_HAPTIC_INFINITY && !--state->count) {
                 device->effects_used--;
                 continue;
             }
@@ -820,6 +838,12 @@ static int lg4ff_timer(struct lg4ff_device *device)
         device->peak_ffb_level = ffb_level;
     }
 
+    // A thread that has locked the joysticks may be waiting for device->mutex or for this thread, so don't wait for it.
+    // The slots stay as they are, and the next run of the timer updates them.
+    if (!SDL_TryLockJoysticks()) {
+        return -1;
+    }
+
     for (i = 0; i < 4; i++) {
         slot = &device->slots[i];
         lg4ff_update_slot(slot, &parameters[i]);
@@ -831,6 +855,8 @@ static int lg4ff_timer(struct lg4ff_device *device)
             slot->is_updated = 0;
         }
     }
+
+    SDL_UnlockJoysticks();
 
     return status;
 }
@@ -854,7 +880,7 @@ static int SDLCALL SDL_HIDAPI_HapticDriverLg4ff_ThreadFunction(void *ctx_in)
 {
     lg4ff_device *ctx = (lg4ff_device *)ctx_in;
     while (true) {
-        if (ctx->stop_thread) {
+        if (SDL_GetAtomicInt(&ctx->stop_thread)) {
             return 0;
         }
         SDL_LockMutex(ctx->mutex);
@@ -926,8 +952,13 @@ static void *SDL_HIDAPI_HapticDriverLg4ff_Open(SDL_Joystick *joystick)
     ctx->release_number = SDL_GetJoystickProductVersion(joystick);
 
     SDL_snprintf(ctx->thread_name_buf, sizeof(ctx->thread_name_buf), "SDL_hidapihaptic_lg4ff %d %04x:%04x", SDL_GetJoystickID(joystick), USB_VENDOR_ID_LOGITECH, ctx->product_id);
-    ctx->stop_thread = false;
+    SDL_SetAtomicInt(&ctx->stop_thread, 0);
     ctx->thread = SDL_CreateThread(SDL_HIDAPI_HapticDriverLg4ff_ThreadFunction, ctx->thread_name_buf, ctx);
+    if (ctx->thread == NULL) {
+        SDL_DestroyMutex(ctx->mutex);
+        SDL_free(ctx);
+        return NULL;
+    }
 
     if (ctx->product_id == USB_DEVICE_ID_LOGITECH_WHEEL &&
             (ctx->release_number >> 8) == 0x21 &&
@@ -961,11 +992,12 @@ static void SDL_HIDAPI_HapticDriverLg4ff_Close(SDL_HIDAPI_HapticDevice *device)
 
     SDL_HIDAPI_HapticDriverLg4ff_StopEffects(device);
 
-    // let effects finish in lg4ff_timer
-    SDL_Delay(50);
-
-    ctx->stop_thread = true;
+    SDL_SetAtomicInt(&ctx->stop_thread, 1);
     SDL_WaitThread(ctx->thread, NULL);
+
+    // let effects finish, the thread can't do that while the joysticks are locked here
+    lg4ff_timer(ctx);
+
     SDL_DestroyMutex(ctx->mutex);
 }
 
@@ -1135,7 +1167,9 @@ static bool SDL_HIDAPI_HapticDriverLg4ff_SetGain(SDL_HIDAPI_HapticDevice *device
     if (gain < 0) {
         gain = 0;
     }
+    SDL_LockMutex(ctx->mutex);
     ctx->app_gain = (65535 * gain) / 100;
+    SDL_UnlockMutex(ctx->mutex);
     return true;
 }
 

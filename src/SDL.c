@@ -118,6 +118,37 @@ SDL_NORETURN void SDL_ExitProcess(int exitcode)
 #endif
 }
 
+const char *SDL_GetExeNameUTF8(void)
+{
+    const char *name = SDL_GetExeName();
+    if (!name) {
+        return NULL;
+    }
+
+    char *copy = SDL_strdup(name);
+    if (!copy) {
+        return NULL;
+    }
+
+    bool valid = true;
+    const char *next = name;
+    size_t length = SDL_strlen(name);
+    while (length > 0) {
+        const char *start = next;
+        const Uint32 ch = SDL_StepUTF8(&next, &length);
+
+        // An invalid byte is returned as this character too, but that has 3 bytes in UTF-8
+        if (ch == SDL_INVALID_UNICODE_CODEPOINT && next - start == 1) {
+            copy[start - name] = '?';
+            valid = false;
+        }
+    }
+
+    const char *result = valid ? name : SDL_GetPersistentString(copy);
+    SDL_free(copy);
+    return result;
+}
+
 // App metadata
 
 bool SDL_SetAppMetadata(const char *appname, const char *appversion, const char *appidentifier)
@@ -183,7 +214,7 @@ const char *SDL_GetAppMetadataProperty(const char *name)
 #endif
 
         if (SDL_strcmp(name, SDL_PROP_APP_METADATA_NAME_STRING) == 0) {
-            value = SDL_GetExeName();
+            value = SDL_GetExeNameUTF8();
             if (!value) {
                 value = "SDL Application";
             }
@@ -388,6 +419,8 @@ bool SDL_InitSubSystem(SDL_InitFlags flags)
     // Initialize the event subsystem
     if (flags & SDL_INIT_EVENTS) {
         if (SDL_ShouldInitSubsystem(SDL_INIT_EVENTS)) {
+            // Other threads can queue callbacks as soon as the reference count isn't 0
+            SDL_InitMainThreadCallbacks();
             SDL_IncrementSubsystemRefCount(SDL_INIT_EVENTS);
 
             // Note which thread initialized events
@@ -627,6 +660,16 @@ void SDL_QuitSubSystem(SDL_InitFlags flags)
     }
 #endif
 
+#ifndef SDL_HAPTIC_DISABLED
+    if (flags & SDL_INIT_HAPTIC) {
+        if (SDL_ShouldQuitSubsystem(SDL_INIT_HAPTIC)) {
+            // stop the effects while the joysticks are still open
+            SDL_QuitHaptics();
+        }
+        SDL_DecrementSubsystemRefCount(SDL_INIT_HAPTIC);
+    }
+#endif
+
 #ifndef SDL_JOYSTICK_DISABLED
     if (flags & SDL_INIT_GAMEPAD) {
         if (SDL_ShouldQuitSubsystem(SDL_INIT_GAMEPAD)) {
@@ -644,15 +687,6 @@ void SDL_QuitSubSystem(SDL_InitFlags flags)
             SDL_QuitSubSystem(SDL_INIT_EVENTS);
         }
         SDL_DecrementSubsystemRefCount(SDL_INIT_JOYSTICK);
-    }
-#endif
-
-#ifndef SDL_HAPTIC_DISABLED
-    if (flags & SDL_INIT_HAPTIC) {
-        if (SDL_ShouldQuitSubsystem(SDL_INIT_HAPTIC)) {
-            SDL_QuitHaptics();
-        }
-        SDL_DecrementSubsystemRefCount(SDL_INIT_HAPTIC);
     }
 #endif
 
@@ -756,9 +790,9 @@ void SDL_Quit(void)
      */
     SDL_zeroa(SDL_SubsystemRefCount);
 
-    SDL_QuitLog();
     SDL_QuitHints();
     SDL_QuitProperties();
+    SDL_QuitLog(); // property cleanup functions might log something, so this comes after the properties
 
     SDL_QuitMainThread();
 

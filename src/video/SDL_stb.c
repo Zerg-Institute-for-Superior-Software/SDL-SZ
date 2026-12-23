@@ -129,7 +129,7 @@ bool SDL_ConvertPixels_STB(int width, int height,
         ) {
             size_t temp_size = 0;
             size_t temp_pitch = 0;
-            if (!SDL_CalculateYUVSize(dst_format, width, height, &temp_size, &temp_pitch)) {
+            if (!SDL_CalculateYUVSize(SDL_PIXELFORMAT_NV12, width, height, &temp_size, &temp_pitch)) {
                 return false;
             }
             void *temp_pixels = SDL_malloc(temp_size);
@@ -184,7 +184,7 @@ static void IMG_LoadSTB_IO_skip(void *user, int n)
 static int IMG_LoadSTB_IO_eof(void *user)
 {
     SDL_IOStream *src = (SDL_IOStream*)user;
-    return SDL_GetIOStatus(src) == SDL_IO_STATUS_EOF;
+    return SDL_GetIOStatus(src) != SDL_IO_STATUS_READY;
 }
 
 static SDL_Surface *SDL_LoadSTB_IO(SDL_IOStream *src)
@@ -533,6 +533,41 @@ SDL_Surface *SDL_LoadPNG(const char *file)
     return SDL_LoadPNG_IO(stream, true);
 }
 
+#ifdef SDL_HAVE_STB
+// Convert a surface with less than 8 bits per pixel to INDEX8, with the same palette
+static SDL_Surface *ExpandIndexedSurface(SDL_Surface *surface)
+{
+    const int bpp = SDL_BITSPERPIXEL(surface->format);
+    const int pixels_per_byte = 8 / bpp;
+    const Uint8 mask = (Uint8)((1 << bpp) - 1);
+    const bool msb = (SDL_PIXELORDER(surface->format) == SDL_BITMAPORDER_1234);
+
+    if (!surface->pixels && surface->w > 0 && surface->h > 0) {
+        SDL_InvalidParamError("surface");
+        return NULL;
+    }
+
+    SDL_Surface *result = SDL_CreateSurfaceUninitialized(surface->w, surface->h, SDL_PIXELFORMAT_INDEX8);
+    if (!result) {
+        return NULL;
+    }
+    SDL_SetSurfacePalette(result, surface->palette);
+
+    for (int y = 0; y < surface->h; ++y) {
+        const Uint8 *src = (const Uint8 *)surface->pixels + (size_t)y * surface->pitch;
+        Uint8 *dst = (Uint8 *)result->pixels + (size_t)y * result->pitch;
+        for (int x = 0; x < surface->w; ++x) {
+            int shift = (x % pixels_per_byte) * bpp;
+            if (msb) {
+                shift = 8 - bpp - shift;
+            }
+            dst[x] = (src[x / pixels_per_byte] >> shift) & mask;
+        }
+    }
+    return result;
+}
+#endif // SDL_HAVE_STB
+
 bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
 {
     bool retval = false;
@@ -555,13 +590,16 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
     int trns_size = 0;
 
     if (SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
+        const bool has_colorkey = SDL_SurfaceHasColorKey(surface);
+        const Uint32 colorkey = surface->map.info.colorkey;
+
         if (!surface->palette) {
             SDL_SetError("Indexed surfaces must have a palette");
             goto done;
         }
 
         if (surface->format != SDL_PIXELFORMAT_INDEX8) {
-            surface = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_INDEX8);
+            surface = ExpandIndexedSurface(surface);
             if (!surface) {
                 goto done;
             }
@@ -582,6 +620,9 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
             plte[i * 3 + 2] = colors[i].b;
             trns[i] = colors[i].a;
         }
+        if (has_colorkey && colorkey < (Uint32)trns_size) {
+            trns[colorkey] = SDL_ALPHA_TRANSPARENT;
+        }
     } else {
         SDL_PixelFormat format;
         if (SDL_ISPIXELFORMAT_ALPHA(surface->format) || SDL_SurfaceHasColorKey(surface)) {
@@ -589,7 +630,8 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
         } else {
             format = SDL_PIXELFORMAT_RGB24;
         }
-        if (surface->format != format) {
+        // The conversion makes pixels with the colorkey transparent
+        if (surface->format != format || SDL_SurfaceHasColorKey(surface)) {
             surface = SDL_ConvertSurface(surface, format);
             if (!surface) {
                 goto done;
@@ -598,10 +640,14 @@ bool SDL_SavePNG_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
         }
     }
 
+    if (!SDL_LockSurface(surface)) {
+        goto done;
+    }
     size_t size = 0;
     void *png = tdefl_write_image_to_png_file_in_memory_ex(surface->pixels, surface->w, surface->h, SDL_BYTESPERPIXEL(surface->format), surface->pitch, &size, 6, MZ_FALSE, plte, plte_size, trns, trns_size);
+    SDL_UnlockSurface(surface);
     if (png) {
-        if (SDL_WriteIO(dst, png, size)) {
+        if (SDL_WriteIO(dst, png, size) == size) {
             retval = true;
         }
         mz_free(png); /* calls SDL_free() */

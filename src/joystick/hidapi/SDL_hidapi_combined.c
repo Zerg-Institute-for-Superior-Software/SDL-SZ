@@ -50,6 +50,16 @@ static bool HIDAPI_DriverCombined_InitDevice(SDL_HIDAPI_Device *device)
     return HIDAPI_JoystickConnected(device, NULL);
 }
 
+static void HIDAPI_DriverCombined_SetDevicePlayerIndex(SDL_HIDAPI_Device *device, SDL_JoystickID instance_id, int player_index)
+{
+    for (int i = 0; i < device->num_children; ++i) {
+        SDL_HIDAPI_Device *child = device->children[i];
+        if (child->driver->SetDevicePlayerIndex) {
+            child->driver->SetDevicePlayerIndex(child, instance_id, player_index);
+        }
+    }
+}
+
 static bool HIDAPI_DriverCombined_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
     int i;
@@ -74,21 +84,19 @@ static bool HIDAPI_DriverCombined_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Jo
         }
 
         // Extend the serial number with the child serial number
-        if (joystick->serial) {
-            new_length = serial_length + 1 + SDL_strlen(joystick->serial);
+        if (child->serial) {
+            new_length = serial_length + 1 + SDL_strlen(child->serial);
             new_serial = (char *)SDL_realloc(serial, new_length);
             if (new_serial) {
                 if (serial) {
                     SDL_strlcat(new_serial, ",", new_length);
-                    SDL_strlcat(new_serial, joystick->serial, new_length);
+                    SDL_strlcat(new_serial, child->serial, new_length);
                 } else {
-                    SDL_strlcpy(new_serial, joystick->serial, new_length);
+                    SDL_strlcpy(new_serial, child->serial, new_length);
                 }
                 serial = new_serial;
                 serial_length = new_length;
             }
-            SDL_free(joystick->serial);
-            joystick->serial = NULL;
         }
     }
 
@@ -235,6 +243,7 @@ SDL_HIDAPI_DeviceDriver SDL_HIDAPI_DriverCombined = {
     .IsEnabled = HIDAPI_DriverCombined_IsEnabled,
     .IsSupportedDevice = HIDAPI_DriverCombined_IsSupportedDevice,
     .InitDevice = HIDAPI_DriverCombined_InitDevice,
+    .SetDevicePlayerIndex = HIDAPI_DriverCombined_SetDevicePlayerIndex,
     .UpdateDevice = HIDAPI_DriverCombined_UpdateDevice,
     .OpenJoystick = HIDAPI_DriverCombined_OpenJoystick,
     .RumbleJoystick = HIDAPI_DriverCombined_RumbleJoystick,

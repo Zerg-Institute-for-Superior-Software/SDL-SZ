@@ -29,6 +29,11 @@
 #define READ_END 0
 #define WRITE_END 1
 
+// The handles for the standard I/O of a new process are inheritable until it is created. Without a lock, a process that
+// another thread creates in the meantime would get them too and keep pipes open that the application waits for.
+static SDL_InitState create_process_init;
+static CRITICAL_SECTION create_process_lock;
+
 struct SDL_ProcessData {
     PROCESS_INFORMATION process_information;
 };
@@ -41,15 +46,22 @@ static void CleanupStream(void *userdata, void *value)
     SDL_ClearProperty(process->props, property);
 }
 
-static bool SetupStream(SDL_Process *process, HANDLE handle, const char *mode, const char *property)
+// The stream owns the handle. It is also closed if this fails.
+static bool SetupStream(SDL_Process *process, HANDLE *handle, const char *mode, const char *property)
 {
-    SDL_IOStream *io = SDL_IOFromHandle(handle, mode, true);
+    SDL_IOStream *io = SDL_IOFromHandle(*handle, mode, true);
+    *handle = INVALID_HANDLE_VALUE;
     if (!io) {
         return false;
     }
 
-    SDL_SetPointerPropertyWithCleanup(SDL_GetIOProperties(io), "SDL.internal.process", process, CleanupStream, (void *)property);
-    SDL_SetPointerProperty(process->props, property, io);
+    SDL_PropertiesID props = SDL_GetIOProperties(io);
+    if (!props ||
+        !SDL_SetPointerPropertyWithCleanup(props, "SDL.internal.process", process, CleanupStream, (void *)property) ||
+        !SDL_SetPointerProperty(process->props, property, io)) {
+        SDL_CloseIO(io);
+        return false;
+    }
     return true;
 }
 
@@ -86,13 +98,67 @@ static bool SetupRedirect(SDL_PropertiesID props, const char *property, HANDLE *
 
 static bool is_batch_file_path(const char *path) {
     size_t len_path = SDL_strlen(path);
+    /* Windows ignores dots and spaces at the end of a file name, and also "\." after it */
+    while (len_path > 0 && SDL_strchr(". \\/", path[len_path - 1])) {
+        len_path--;
+    }
     if (len_path < 4) {
         return false;
     }
-    if (SDL_strcasecmp(path + len_path - 4, ".bat") == 0 || SDL_strcasecmp(path + len_path - 4, ".cmd") == 0) {
+    if (SDL_strncasecmp(path + len_path - 4, ".bat", 4) == 0 || SDL_strncasecmp(path + len_path - 4, ".cmd", 4) == 0) {
         return true;
     }
     return false;
+}
+
+/* cmd.exe has no escape character for the percent sign on a command line. This is a percent sign followed by an empty
+   substring of the variable CD, which always exists, so the first sign can't be the start of a variable. */
+#define BATCH_PERCENT "%%cd:~,%"
+
+/* only escape backslashes in a run that precedes a double quote (including the enclosing double quote) */
+static bool escape_backslash(const char *a, bool quotes)
+{
+    while (*a == '\\') {
+        a++;
+    }
+    return *a == '"' || (quotes && *a == '\0');
+}
+
+/* cmd.exe also separates arguments at these spaces, which are not in ASCII */
+static bool has_unicode_space(const char *a)
+{
+    Uint32 ch;
+
+    while ((ch = SDL_StepUTF8(&a, NULL)) != 0) {
+        if (ch == 0x0085 || ch == 0x00A0 || ch == 0x1680 || ch == 0x180E || (ch >= 0x2000 && ch <= 0x200A) ||
+            ch == 0x2028 || ch == 0x2029 || ch == 0x202F || ch == 0x205F || ch == 0x3000) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* surround an argument with double quotes if it is empty or contains whitespaces */
+static bool needs_quotes(const char *a, bool batch_file, bool is_path)
+{
+    const char *special = " \r\n\t\v";
+    if (batch_file && is_path) {
+        /* CreateProcess() looks for a batch file before it starts cmd.exe, so the path can't have carets.
+           It needs quotes for everything that is special for cmd.exe. */
+        special = " \r\n\t\v,;=()^&|<>";
+    } else if (batch_file) {
+        if (*a == '"' && SDL_strpbrk(a, "&|<>")) {
+            /* %~1 would remove the first quote of the argument, and a batch file that writes "%~1" would then take
+               the operators out of its quotes. */
+            return true;
+        }
+        /* cmd.exe also separates arguments at these characters */
+        special = " \r\n\t\v\f,;=";
+    }
+    if (batch_file && has_unicode_space(a)) {
+        return true;
+    }
+    return *a == '\0' || SDL_strpbrk(a, special) != NULL;
 }
 
 static bool join_arguments(const char * const *args, LPWSTR *args_out)
@@ -106,10 +172,15 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     len = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
-        bool quotes = *a == '\0' || SDL_strpbrk(a, " \r\n\t\v") != NULL;
+        bool quotes = needs_quotes(a, batch_file, i == 0);
+
+        /* cmd.exe ends the command at a line feed and drops carriage returns, even in quotes, and can't escape them */
+        if (batch_file && SDL_strpbrk(a, "\r\n")) {
+            *args_out = NULL;
+            return SDL_SetError("The arguments of a batch file can't contain line breaks");
+        }
 
         if (quotes) {
-            /* surround the argument with double quote if it is empty or contains whitespaces */
             len += 2;
         }
 
@@ -119,16 +190,17 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 len += 2;
                 break;
             case '\\':
-                /* only escape backslashes that precede a double quote (including the enclosing double quote) */
-                len += (a[1] == '"' || (quotes && a[1] == '\0')) ? 2 : 1;
+                len += escape_backslash(a, quotes) ? 2 : 1;
                 break;
-            case ' ':
+            case '%':
+                len += (batch_file && i > 0) ? sizeof(BATCH_PERCENT) - 1 : 1;
+                break;
             case '^':
             case '&':
             case '|':
             case '<':
             case '>':
-                if (batch_file) {
+                if (batch_file && i > 0) {
                     len += 2;
                 } else {
                     len += 1;
@@ -152,7 +224,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     i_out = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
-        bool quotes = *a == '\0' || SDL_strpbrk(a, " \r\n\t\v") != NULL;
+        bool quotes = needs_quotes(a, batch_file, i == 0);
 
         if (quotes) {
             result[i_out++] = '"';
@@ -169,22 +241,26 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 break;
             case '\\':
                 result[i_out++] = *a;
-                if (a[1] == '"' || (quotes && a[1] == '\0')) {
+                if (escape_backslash(a, quotes)) {
                     result[i_out++] = *a;
                 }
                 break;
-            case ' ':
-                if (batch_file) {
-                    result[i_out++] = '^';
+            case '%':
+                if (batch_file && i > 0) {
+                    SDL_memcpy(&result[i_out], BATCH_PERCENT, sizeof(BATCH_PERCENT) - 1);
+                    i_out += sizeof(BATCH_PERCENT) - 1;
+                } else {
+                    result[i_out++] = *a;
                 }
-                result[i_out++] = *a;
                 break;
             case '^':
             case '&':
             case '|':
             case '<':
             case '>':
-                if (batch_file) {
+                /* cmd.exe only removes a caret outside of quotes, so the batch file sees it in an argument with a space.
+                   It is needed because a batch file that writes "%1" takes such an argument out of its quotes. */
+                if (batch_file && i > 0) {
                     result[i_out++] = '^';
                 }
                 result[i_out++] = *a;
@@ -204,7 +280,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
 
     *args_out = (LPWSTR)SDL_iconv_string("UTF-16LE", "UTF-8", (const char *)result, len);
     SDL_free(result);
-    if (!args_out) {
+    if (!*args_out) {
         return false;
     }
     return true;
@@ -296,6 +372,12 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     security_attributes.bInheritHandle = TRUE;
     security_attributes.lpSecurityDescriptor = NULL;
 
+    if (SDL_ShouldInit(&create_process_init)) {
+        InitializeCriticalSection(&create_process_lock);
+        SDL_SetInitialized(&create_process_init, true);
+    }
+    EnterCriticalSection(&create_process_lock);
+
     if (cmdline) {
         createprocess_cmdline = WIN_UTF8ToString(cmdline);
         if (!createprocess_cmdline) {
@@ -359,7 +441,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     case SDL_PROCESS_STDIO_INHERITED:
     default:
         handle = GetStdHandle(STD_INPUT_HANDLE);
-        if (!handle) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) {
             startup_info.hStdInput = NULL;
         } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                              GetCurrentProcess(), &startup_info.hStdInput,
@@ -399,7 +481,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     case SDL_PROCESS_STDIO_INHERITED:
     default:
         handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (!handle) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) {
             startup_info.hStdOutput = NULL;
         } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                              GetCurrentProcess(), &startup_info.hStdOutput,
@@ -413,7 +495,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
 
     if (redirect_stderr) {
         handle = startup_info.hStdOutput;
-        if (!handle) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) {
             startup_info.hStdError = NULL;
         } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                              GetCurrentProcess(), &startup_info.hStdError,
@@ -451,7 +533,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         case SDL_PROCESS_STDIO_INHERITED:
         default:
             handle = GetStdHandle(STD_ERROR_HANDLE);
-            if (!handle) {
+            if (!handle || handle == INVALID_HANDLE_VALUE) {
                 startup_info.hStdError = NULL;
             } else if (!DuplicateHandle(GetCurrentProcess(), handle,
                                  GetCurrentProcess(), &startup_info.hStdError,
@@ -464,31 +546,34 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         }
     }
 
+    // Set up the streams before there is a process, SDL_DestroyProcess() closes them if it can't be created
+    if (stdin_option == SDL_PROCESS_STDIO_APP) {
+        if (!SetupStream(process, &stdin_pipe[WRITE_END], "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
+            goto done;
+        }
+    }
+    if (stdout_option == SDL_PROCESS_STDIO_APP) {
+        if (!SetupStream(process, &stdout_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
+            goto done;
+        }
+    }
+    if (stderr_option == SDL_PROCESS_STDIO_APP) {
+        if (!SetupStream(process, &stderr_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
+            goto done;
+        }
+    }
+
+    // Changing the value once the ID is known can't fail
+    if (!SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, 0)) {
+        goto done;
+    }
+
     if (!CreateProcessW(NULL, createprocess_cmdline, NULL, NULL, TRUE, creation_flags, createprocess_env, createprocess_cwd, &startup_info, &data->process_information)) {
         WIN_SetError("CreateProcess");
         goto done;
     }
 
     SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, data->process_information.dwProcessId);
-
-    if (stdin_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdin_pipe[WRITE_END], "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
-            CloseHandle(stdin_pipe[WRITE_END]);
-            stdin_pipe[WRITE_END] = INVALID_HANDLE_VALUE;
-        }
-    }
-    if (stdout_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdout_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
-            CloseHandle(stdout_pipe[READ_END]);
-            stdout_pipe[READ_END] = INVALID_HANDLE_VALUE;
-        }
-    }
-    if (stderr_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stderr_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
-            CloseHandle(stderr_pipe[READ_END]);
-            stderr_pipe[READ_END] = INVALID_HANDLE_VALUE;
-        }
-    }
 
     result = true;
 
@@ -530,6 +615,7 @@ done:
             CloseHandle(stderr_pipe[READ_END]);
         }
     }
+    LeaveCriticalSection(&create_process_lock);
     return result;
 }
 
@@ -554,9 +640,7 @@ bool SDL_SYS_KillProcess(SDL_Process *process, bool force)
         if (term_info[1] || PostThreadMessage(process->internal->process_information.dwThreadId, WM_CLOSE, 0, 0)) {
             return true;
         }
-        if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, term_info[0])) {
-            return true;
-        }
+        // Don't use GenerateConsoleCtrlEvent() here. The process isn't the root of a process group, so the event could reach this application.
     }
     if (!TerminateProcess(process->internal->process_information.hProcess, 1)) {
         return WIN_SetError("TerminateProcess failed");

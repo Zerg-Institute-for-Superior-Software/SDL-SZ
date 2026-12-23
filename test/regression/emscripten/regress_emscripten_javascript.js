@@ -1,0 +1,885 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+// The test cases for the JavaScript in SDL's C files, see regress_emscripten_javascript.py.
+// The script puts the code from the C files into BLOCKS and calls runCase().
+
+let failures = 0;
+
+function fail(message) {
+    ++failures;
+    console.log(`check failed: ${message}`);
+}
+
+function check(what, actual, expected) {
+    actual = JSON.stringify(actual);
+    expected = JSON.stringify(expected);
+    if (actual !== expected) {
+        fail(`${what} is ${actual}, expected ${expected}`);
+    }
+}
+
+// Lets the promises that have been resolved call their handlers
+function runPromises() {
+    return new Promise((resolve) => setImmediate(resolve));
+}
+
+// The memory of the C code. Emscripten's own JavaScript functions always use numbers as addresses.
+class Heap {
+    memory = new ArrayBuffer(65536);
+    bytes = new Uint8Array(this.memory).fill(0xAA);
+    allocations = new Set();
+    top = 1024;
+
+    constructor(platform) {
+        this.pointerSize = platform === 'wasm64' ? 8 : 4;
+        // The memory before this address is missing here. So the addresses don't fit into 32 bits on wasm64,
+        // and not into a signed integer on wasm32.
+        this.base = platform === 'wasm64' ? 0x120000000 : 0x90000000;
+        this.HEAP32 = new Proxy(new Int32Array(this.memory), {
+            get: (words, i) => {
+                if (i === 'subarray') {
+                    return (begin, end) => words.subarray(begin - this.base / 4, end - this.base / 4);
+                }
+                return words[i - this.base / 4];
+            },
+            set: (words, i, value) => { words[i - this.base / 4] = value; return true; },
+        });
+    }
+
+    readPointer(address) {
+        const view = new DataView(this.memory, address - this.base);
+        return this.pointerSize === 8 ? Number(view.getBigUint64(0, true)) : view.getUint32(0, true);
+    }
+
+    writePointer(address, value) {
+        const view = new DataView(this.memory, address - this.base);
+        this.pointerSize === 8 ? view.setBigUint64(0, BigInt(value), true) : view.setUint32(0, value, true);
+    }
+
+    malloc(size) {
+        const address = this.base + this.top;
+        this.top += (size + 16) & ~15;
+        this.allocations.add(address);
+        return address;
+    }
+
+    free(address) {
+        if (address !== 0 && !this.allocations.delete(address)) {
+            fail(`${address} is freed, but not allocated`);
+        }
+    }
+
+    newString(text) {
+        const encoded = new TextEncoder().encode(`${text}\0`);
+        const address = this.malloc(encoded.length);
+        this.bytes.set(encoded, address - this.base);
+        return address;
+    }
+
+    readString(address) {
+        const start = address - this.base;
+        return new TextDecoder().decode(this.bytes.slice(start, this.bytes.indexOf(0, start)));
+    }
+}
+
+// A web page with SDL. "globals" has everything that the JavaScript in the C files can see.
+class Page {
+    constructor(platform, globals) {
+        this.platform = platform;
+        this.heap = new Heap(platform);
+        this.globals = {
+            Module: {},
+            HEAP32: this.heap.HEAP32,
+            UTF8ToString: (address) => this.heap.readString(address),
+            stringToNewUTF8: (text) => this.heap.newString(text),
+            _Emscripten_force_free: this.compiled('p', (address) => this.heap.free(address)),
+            _SDL_free: this.compiled('p', (address) => this.heap.free(address)),
+            _SDL_malloc: this.compiled('p', (size) => this.pointer(this.heap.malloc(size))),
+            ...globals,
+        };
+        this.run('SDL_InitSubSystem', {});
+        this.SDL3 = this.globals.Module.SDL3;
+    }
+
+    // A pointer or a size_t the way that compiled C functions take and return it
+    pointer(address) {
+        return this.platform === 'wasm64' ? BigInt(address) : address | 0;
+    }
+
+    // A compiled C function. "types" has a letter for each parameter: p for pointers and size_t, i for int.
+    compiled(types, callback) {
+        return (...args) => callback(...args.map((arg, i) => {
+            const expected = types[i] === 'p' ? typeof this.pointer(0) : 'number';
+            if (typeof arg !== expected) {
+                throw new TypeError(`Parameter ${i} is a ${typeof arg}, but it has to be a ${expected}`);
+            }
+            return types[i] === 'p' && this.platform === 'wasm32' ? arg >>> 0 : Number(arg);
+        }));
+    }
+
+    // Emscripten's dynCall(). "functions" has the compiled functions by address. The first letter of "types" is for
+    // the result, and only pointers are converted.
+    dynCall(functions, types, address, args) {
+        if (!(address in functions)) {
+            throw new Error(`There is no function at ${address}`);
+        }
+        return functions[address](...args.map((arg, i) => (types[i + 1] === 'p' ? this.pointer(arg) : arg)));
+    }
+
+    // The blocks of JavaScript in a C function
+    blocks(name) {
+        const blocks = BLOCKS[this.platform].filter((block) => block.function === name);
+        if (blocks.length === 0) {
+            throw new Error(`${name} has no JavaScript`);
+        }
+        return blocks;
+    }
+
+    // Runs a block of JavaScript. "values" has the values of the C expressions that are passed to it.
+    // Emscripten passes pointers as numbers, but a size_t is a BigInt on wasm64.
+    runBlock(block, values) {
+        const args = {};
+        block.arguments.forEach((expression, i) => {
+            if (!(expression in values)) {
+                throw new Error(`The value of "${expression}" is missing`);
+            }
+            args[`$${i}`] = values[expression];
+        });
+        const scope = { ...this.globals, ...args };
+        return new Function(...Object.keys(scope), block.code)(...Object.values(scope));
+    }
+
+    // Runs all JavaScript of a C function
+    run(name, values) {
+        this.blocks(name).forEach((block) => this.runBlock(block, values));
+    }
+}
+
+//
+// Audio
+//
+
+class FakeTrack {
+    readyState = 'live';
+    stop() { this.readyState = 'ended'; }
+}
+
+class FakeStream {
+    track = new FakeTrack();
+    tracks = [this.track];
+    getTracks() { return [...this.tracks]; }
+    getAudioTracks() { return [...this.tracks]; }
+    removeTrack(track) { this.tracks = this.tracks.filter((t) => t !== track); }
+}
+
+class FakeAudioNode {
+    connect() {}
+    disconnect() {}
+}
+
+class FakeAudioContext {
+    state = 'running';
+    sampleRate = 48000;
+    destination = new FakeAudioNode();
+    createMediaStreamSource() { return new FakeAudioNode(); }
+    createScriptProcessor() { return new FakeAudioNode(); }
+    createBuffer(channels, length) { return { getChannelData: () => new Float32Array(length) }; }
+    resume() {}
+    close() { this.state = 'closed'; }
+}
+
+class AudioPage extends Page {
+    // What the C code does for each buffer
+    iterate = () => {};
+
+    constructor() {
+        const prompts = [];
+        const timers = new Set();
+        super('wasm32', {
+            AudioContext: FakeAudioContext,
+            autoResumeAudioContext() {},
+            clearInterval: (id) => timers.delete(id),
+            dynCall: () => this.iterate(),
+            navigator: {
+                mediaDevices: { getUserMedia: () => new Promise((resolve) => prompts.push(resolve)) },
+                userActivation: { hasBeenActive: true },
+            },
+            setInterval: (callback) => { timers.add(callback); return callback; },
+        });
+        this.prompts = prompts;
+        this.timers = timers;
+    }
+
+    open(recording) {
+        const values = {
+            'device': 1000,
+            'device->recording': recording ? 1 : 0,
+            'device->sample_frames': 2048,
+            'device->spec.channels': 1,
+            'SDL_PlaybackAudioThreadIterate': 100,
+            'SDL_RecordingAudioThreadIterate': 200,
+        };
+        // If a block is only about the other kind of device, the C code doesn't run it
+        const [used, unused] = recording ? ['audio_recording', 'audio_playback'] : ['audio_playback', 'audio_recording'];
+        this.blocks('EMSCRIPTENAUDIO_OpenDevice')
+            .filter((block) => block.code.includes(used) || !block.code.includes(unused))
+            .forEach((block) => this.runBlock(block, values));
+    }
+
+    close(recording) {
+        this.run('EMSCRIPTENAUDIO_CloseDevice', { 'device->recording': recording ? 1 : 0 });
+    }
+
+    // The user answers the oldest question for permission
+    async allowMicrophone() {
+        const stream = new FakeStream();
+        this.prompts.shift()(stream);
+        await runPromises();
+        return stream;
+    }
+}
+
+async function closeAudioContext() {
+    const page = new AudioPage();
+
+    for (const recording of [false, true]) {
+        page.open(recording);
+        const context = page.SDL3.audioContext;
+        check('context of an open device', context.state, 'running');
+        page.close(recording);
+        check('context after closing the only device', context.state, 'closed');
+    }
+
+    for (const recording of [false, true]) {
+        page.open(true);
+        const context = page.SDL3.audioContext;
+        page.open(false);
+        check('both devices use the same context', page.SDL3.audioContext === context, true);
+        page.close(recording);
+        check('context of the other device', context.state, 'running');
+        page.open(recording);
+        check('context after opening the device again', page.SDL3.audioContext === context, true);
+        page.close(!recording);
+        check('context of the other device', context.state, 'running');
+        page.close(recording);
+        check('context after closing both devices', context.state, 'closed');
+    }
+}
+
+// The callback of the app can close the device, so it is gone when dynCall() returns
+async function closeInCallback() {
+    for (const recording of [false, true]) {
+        for (const silent of [false, true]) {
+            const page = new AudioPage();
+            const buffer = new FakeAudioContext().createBuffer(1, 2048);
+            const what = `${silent ? 'silent ' : ''}${recording ? 'recording' : 'playback'}`;
+            let calls = 0;
+
+            if (silent) {
+                page.globals.AudioContext = class extends FakeAudioContext { state = 'suspended'; };
+            }
+            page.open(recording);
+            if (recording && !silent) {
+                await page.allowMicrophone();
+            }
+            const context = page.SDL3.audioContext;
+            const device = recording ? page.SDL3.audio_recording : page.SDL3.audio_playback;
+            page.iterate = () => {
+                ++calls;
+                page.close(recording);
+            };
+            try {
+                if (silent) {
+                    [...page.timers].forEach((callback) => callback());
+                } else {
+                    device.scriptProcessorNode.onaudioprocess({ inputBuffer: buffer, outputBuffer: buffer });
+                }
+            } catch (e) {
+                fail(`closing during ${what} throws ${e}`);
+            }
+            check(`number of callbacks during ${what}`, calls, 1);
+            check(`number of timers after ${what}`, page.timers.size, 0);
+            check(`context after ${what}`, context.state, 'closed');
+        }
+    }
+}
+
+async function closeMicrophone() {
+    const page = new AudioPage();
+
+    page.open(true);
+    check('number of timers', page.timers.size, 1);
+    const stream = await page.allowMicrophone();
+    check('number of timers', page.timers.size, 0);
+    check('microphone while the device is open', stream.track.readyState, 'live');
+    page.close(true);
+    check('microphone after closing the device', stream.track.readyState, 'ended');
+}
+
+async function microphoneAllowedAfterClose() {
+    const page = new AudioPage();
+
+    page.open(true);
+    page.close(true);
+    check('number of timers', page.timers.size, 0);
+    let stream = await page.allowMicrophone();
+    check('microphone after closing the device', stream.track.readyState, 'ended');
+
+    // The answer to the first question must not affect the device that has been opened since then
+    page.open(true);
+    page.close(true);
+    page.open(false);
+    page.open(true);
+    stream = await page.allowMicrophone();
+    check('microphone of the closed device', stream.track.readyState, 'ended');
+    check('number of timers', page.timers.size, 1);
+    stream = await page.allowMicrophone();
+    check('microphone of the open device', stream.track.readyState, 'live');
+    check('number of timers', page.timers.size, 0);
+    page.close(true);
+    check('microphone after closing the device', stream.track.readyState, 'ended');
+    page.close(false);
+
+    // Only playback is open when the user answers
+    page.open(true);
+    page.close(true);
+    page.open(false);
+    stream = await page.allowMicrophone();
+    check('microphone during playback', stream.track.readyState, 'ended');
+    page.close(false);
+}
+
+async function dummyAudioWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const timers = [];
+        const calls = [];
+        const iterate = (name) => page.compiled('p', (device) => calls.push(`${name} ${device - page.heap.base}`));
+        const page = new Page(platform, {
+            clearInterval: (id) => { timers[id] = undefined; },
+            dynCall: (...args) => page.dynCall({ 100: iterate('playback'), 200: iterate('recording') }, ...args),
+            setInterval: (callback, ms) => timers.push({ callback, ms }) - 1,
+        });
+        const runTimers = () => {
+            timers.filter((timer) => timer).forEach((timer) => timer.callback());
+            return calls.splice(0);
+        };
+        const open = (recording, address) => page.run('DUMMYAUDIO_OpenDevice', {
+            'device': page.heap.base + address,
+            'device->recording ? 1 : 0': recording ? 1 : 0,
+            'device->recording ? SDL_RecordingAudioThreadIterate : SDL_PlaybackAudioThreadIterate': recording ? 200 : 100,
+            'device->sample_frames': 1024,
+            'device->spec.freq': 8000,
+        });
+        const close = (recording) => page.run('DUMMYAUDIO_CloseDevice', { 'device->recording ? 1 : 0': recording ? 1 : 0 });
+
+        page.run('DUMMYAUDIO_Init', {});
+        open(false, 16);
+        check(`${platform}: calls during playback`, runTimers(), ['playback 16']);
+        open(true, 32);
+        check(`${platform}: calls with both devices`, runTimers(), ['playback 16', 'recording 32']);
+        check(`${platform}: milliseconds between the calls`, timers.map((timer) => timer.ms), [128, 128]);
+        close(false);
+        check(`${platform}: calls during recording`, runTimers(), ['recording 32']);
+        close(true);
+        check(`${platform}: calls without a device`, runTimers(), []);
+    }
+}
+
+//
+// Drag and drop
+//
+
+class FakeCanvas {
+    listeners = [];
+
+    addEventListener(type, callback) {
+        this.listeners.push({ type, callback });
+    }
+
+    removeEventListener(type, callback) {
+        this.listeners = this.listeners.filter((l) => l.type !== type || l.callback !== callback);
+    }
+
+    getBoundingClientRect() {
+        return { left: 10, top: 20 };
+    }
+
+    dispatch(type, event) {
+        this.listeners.filter((l) => l.type === type).forEach((l) => {
+            try {
+                l.callback({ type, preventDefault() {}, clientX: 13, clientY: 24, ...event });
+            } catch (e) {
+                fail(`the ${type} handler throws ${e}`);
+            }
+        });
+    }
+}
+
+// The used part of Emscripten's file system, with the errors of the real one
+class FakeFS {
+    entries = new Map([['/tmp', 0o040777]]);
+
+    find(path) {
+        const names = [];
+        path.split('/').filter((name) => name !== '' && name !== '.').forEach((name) => {
+            name === '..' ? names.pop() : names.push(name);
+        });
+        return `/${names.join('/')}`;
+    }
+
+    names(path) {
+        const prefix = `${this.find(path)}/`;
+        return [...this.entries.keys()].filter((p) => p.startsWith(prefix)).map((p) => p.slice(prefix.length));
+    }
+
+    lstat(path) {
+        const mode = this.entries.get(this.find(path));
+        if (mode === undefined) {
+            throw new Error(`ENOENT ${path}`);
+        }
+        return { mode };
+    }
+
+    stat(path) { return this.lstat(path); }
+    isDir(mode) { return (mode & 0o170000) === 0o040000; }
+    isFile(mode) { return (mode & 0o170000) === 0o100000; }
+
+    create(path, mode) {
+        this.lstat(`${path}/..`);
+        this.entries.set(this.find(path), mode);
+    }
+
+    mkdir(path) {
+        if (this.entries.has(this.find(path))) {
+            throw new Error(`EEXIST ${path}`);
+        }
+        this.create(path, 0o040777);
+    }
+
+    readdir(path) {
+        this.lstat(path);
+        return ['.', '..', ...this.names(path).filter((name) => !name.includes('/'))];
+    }
+
+    rmdir(path) {
+        if (!this.isDir(this.lstat(path).mode)) {
+            throw new Error(`ENOTDIR ${path}`);
+        } else if (this.names(path).length > 0) {
+            throw new Error(`ENOTEMPTY ${path}`);
+        }
+        this.entries.delete(this.find(path));
+    }
+
+    unlink(path) {
+        if (this.isDir(this.lstat(path).mode)) {
+            throw new Error(`EPERM ${path}`);
+        }
+        this.entries.delete(this.find(path));
+    }
+
+    open(path) { this.create(path, 0o100666); }
+    write() {}
+    close() {}
+}
+
+class DropPage extends Page {
+    canvas = new FakeCanvas();
+    events = [];
+    readers = [];
+
+    constructor(platform) {
+        super(platform, { FS: new FakeFS() });
+        const page = this;
+        const send = (types, describe) => this.compiled(types, (window, ...args) => {
+            if (window !== this.window) {
+                fail(`an event is sent to ${window}, but the window is ${this.window}`);
+            }
+            this.events.push(describe(...args));
+        });
+        Object.assign(this.globals, {
+            document: { querySelector: (selector) => (selector === '#canvas' ? this.canvas : null) },
+            FileReader: class {
+                readAsArrayBuffer(file) { page.readers.push({ reader: this, file }); }
+            },
+            _Emscripten_SendDragCompleteEvent: send('p', () => 'complete'),
+            _Emscripten_SendDragEvent: send('pp', (event) => `position ${this.heap.HEAP32[event / 4]} ${this.heap.HEAP32[event / 4 + 1]}`),
+            _Emscripten_SendDragFileEvent: send('pp', (name) => `file ${this.heap.readString(name)}`),
+            _Emscripten_SendDragTextEvent: send('pp', (text) => `text ${this.heap.readString(text)}`),
+        });
+        this.canvasId = this.heap.newString('#canvas');
+    }
+
+    createWindow() {
+        this.window = this.heap.malloc(100);
+        this.run('Emscripten_set_drag_event_callbacks', {
+            'data': this.window,
+            'data->canvas_id': this.canvasId,
+            'sizeof (Emscripten_DropEvent)': this.pointer(8),
+        });
+    }
+
+    destroyWindow() {
+        try {
+            this.run('Emscripten_unset_drag_event_callbacks', { 'data->canvas_id': this.canvasId });
+        } catch (e) {
+            fail(`destroying the window throws ${e}`);
+        }
+        this.heap.free(this.window);
+        this.window = 0;
+    }
+
+    // The browser knows the names of the dropped files, but their content has to be read
+    dropFiles(...names) {
+        const files = names.map((name) => ({ name }));
+        files.item = (i) => files[i];
+        this.canvas.dispatch('drop', { dataTransfer: { types: ['Files'], files } });
+    }
+
+    dropText(text) {
+        this.canvas.dispatch('drop', { dataTransfer: { types: ['text/plain'], files: [], getData: () => text } });
+    }
+
+    finishReading() {
+        this.readers.splice(0).forEach(({ reader, file }) => {
+            try {
+                if (file.name === 'unreadable') {
+                    reader.onerror({ target: reader });
+                } else {
+                    reader.result = new ArrayBuffer(5);
+                    reader.onload({ target: reader });
+                }
+            } catch (e) {
+                fail(`the handler for ${file.name} throws ${e}`);
+            }
+        });
+    }
+
+    takeEvents() {
+        return this.events.splice(0);
+    }
+}
+
+async function dropCompleteAfterFiles() {
+    const page = new DropPage('wasm32');
+
+    page.createWindow();
+    const allocations = page.heap.allocations.size;
+    page.canvas.dispatch('dragover');
+    page.dropFiles('a.txt', 'b.txt');
+    check('events before the files are read', page.takeEvents(), ['position 3 4']);
+    page.finishReading();
+    check('events of two files', page.takeEvents(), ['file /tmp/filedrop/0/a.txt', 'file /tmp/filedrop/1/b.txt', 'complete']);
+
+    page.dropFiles('unreadable', 'c.txt', 'unreadable');
+    page.finishReading();
+    check('events with unreadable files', page.takeEvents(), ['file /tmp/filedrop/2/c.txt', 'complete']);
+
+    // Nothing has to be read, so the drop is complete right away
+    page.dropFiles();
+    check('events of an empty drop', page.takeEvents(), ['complete']);
+    page.dropText('hello');
+    check('events of a text', page.takeEvents(), ['text hello', 'complete']);
+    page.canvas.dispatch('drop', { dataTransfer: { types: ['text/html'], files: [] } });
+    check('events of an unsupported type', page.takeEvents(), ['complete']);
+    page.canvas.dispatch('dragleave');
+    check('events of leaving the canvas', page.takeEvents(), ['complete']);
+    check('number of allocations', page.heap.allocations.size, allocations);
+}
+
+async function destroyWindowAfterFileDrop() {
+    const page = new DropPage('wasm32');
+    const fs = page.globals.FS;
+    const destroy = (what) => {
+        page.destroyWindow();
+        check(`listeners after ${what}`, page.canvas.listeners.map((l) => l.type), []);
+        check(`files after ${what}`, fs.names('/tmp'), ['other.txt']);
+    };
+
+    fs.open('/tmp/other.txt');
+    page.createWindow();
+    destroy('no drop');
+
+    page.createWindow();
+    page.dropFiles('a.txt', 'b.txt');
+    page.finishReading();
+    check('files after the drop', fs.names('/tmp/filedrop'), ['0', '0/a.txt', '1', '1/b.txt']);
+    destroy('a drop');
+
+    page.takeEvents();
+    page.createWindow();
+    page.dropFiles('a.txt');
+    page.finishReading();
+    check('events of the next window', page.takeEvents(), ['file /tmp/filedrop/0/a.txt', 'complete']);
+
+    // The app can do what it likes with the files
+    fs.unlink('/tmp/filedrop/0/a.txt');
+    fs.mkdir('/tmp/filedrop/0/sub');
+    fs.open('/tmp/filedrop/0/sub/new.txt');
+    destroy('changes by the app');
+
+    page.createWindow();
+    fs.rmdir('/tmp/filedrop');
+    destroy('removal by the app');
+}
+
+async function destroyWindowDuringFileDrop() {
+    const page = new DropPage('wasm32');
+
+    page.createWindow();
+    page.dropFiles('a.txt', 'unreadable');
+    page.dropFiles('unreadable');
+    page.destroyWindow();
+    page.finishReading();
+    check('events without a window', page.takeEvents(), []);
+    check('files without a window', page.globals.FS.names('/tmp'), []);
+
+    // The files were not dropped on the window that uses the canvas now
+    page.createWindow();
+    page.dropFiles('a.txt', 'b.txt');
+    page.destroyWindow();
+    page.createWindow();
+    page.finishReading();
+    check('events of the next window', page.takeEvents(), []);
+    page.dropFiles('c.txt');
+    page.finishReading();
+    check('events of the next window', page.takeEvents(), ['file /tmp/filedrop/0/c.txt', 'complete']);
+    page.destroyWindow();
+    check('allocated strings', page.heap.allocations.size, 1);
+}
+
+async function dropWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const page = new DropPage(platform);
+
+        page.createWindow();
+        const allocations = page.heap.allocations.size;
+        page.canvas.dispatch('dragover');
+        check(`${platform}: events of moving over the canvas`, page.takeEvents(), ['position 3 4']);
+        page.canvas.dispatch('dragleave');
+        check(`${platform}: events of leaving the canvas`, page.takeEvents(), ['complete']);
+        page.dropText('hello');
+        check(`${platform}: events of a text`, page.takeEvents(), ['text hello', 'complete']);
+        page.dropFiles('a.txt', 'b.txt');
+        page.finishReading();
+        check(`${platform}: events of two files`, page.takeEvents(), ['file /tmp/filedrop/0/a.txt', 'file /tmp/filedrop/1/b.txt', 'complete']);
+        check(`${platform}: number of allocations`, page.heap.allocations.size, allocations);
+        page.destroyWindow();
+    }
+}
+
+//
+// File dialogs
+//
+
+class DialogPage extends Page {
+    results = [];
+
+    constructor(platform) {
+        super(platform, { FS: new FakeFS() });
+        const result = (types, describe) => this.compiled(types, (callback, userdata, ...args) => {
+            check('callback and userdata', [callback, userdata], [100, this.userdata]);
+            this.results.push(describe(...args));
+        });
+        Object.assign(this.globals, {
+            document: { createElement: () => (this.input = { click() {} }) },
+            _malloc: (size) => (this.outOfMemory ? 0 : this.heap.malloc(size)),
+            _SDL_Emscripten_OnFileDialogCancel: result('ppi', () => 'cancel'),
+            _SDL_Emscripten_OnFileDialogComplete: result('pppi', (list) => this.readList(list)),
+            _SDL_Emscripten_OnFileDialogError: result('ppi', () => 'error'),
+        });
+        this.userdata = this.heap.malloc(4);
+    }
+
+    readList(list) {
+        const names = [];
+        for (let address = list; this.heap.readPointer(address) !== 0; address += this.heap.pointerSize) {
+            const name = this.heap.readPointer(address);
+            if (!this.heap.allocations.has(name)) {
+                return `the list has the wild pointer ${name} after ${names}`;
+            }
+            names.push(this.heap.readString(name));
+        }
+        return names;
+    }
+
+    // Each filter has a name and a pattern
+    open(filters) {
+        const size = this.heap.pointerSize;
+        const array = this.heap.malloc(filters.length * 2 * size);
+        filters.flat().forEach((text, i) => {
+            this.heap.writePointer(array + i * size, text === null ? 0 : this.heap.newString(text));
+        });
+        this.run('SDL_SYS_ShowFileDialogWithProperties', {
+            'callback': 100,
+            'userdata': this.userdata,
+            'filters': array,
+            'nfilters': filters.length,
+            'allow_many': 1,
+            'sizeof (void *)': this.pointer(size),
+            '(int)sizeof (void *)': size,
+        });
+    }
+
+    async choose(...names) {
+        this.input.files = names.map((name) => ({ name, arrayBuffer: async () => new ArrayBuffer(5) }));
+        this.input.onchange();
+        await runPromises();
+        return this.results.splice(0);
+    }
+}
+
+async function dialogWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const page = new DialogPage(platform);
+
+        page.open([['Images', 'png;jpg'], ['Texts', 'txt'], [null, '*']]);
+        check(`${platform}: accepted files`, page.input.accept, '.png, .jpg, .txt');
+        let allocations = page.heap.allocations.size;
+        check(`${platform}: one file`, await page.choose('a.png'), [['/tmp/filedialog/0/a.png']]);
+        check(`${platform}: allocations after one file`, page.heap.allocations.size, allocations);
+
+        page.open([]);
+        check(`${platform}: accepted files without a filter`, page.input.accept, '');
+        allocations = page.heap.allocations.size;
+        check(`${platform}: three files`, await page.choose('b', 'c', 'd'),
+            [['/tmp/filedialog/1/b', '/tmp/filedialog/2/c', '/tmp/filedialog/3/d']]);
+        check(`${platform}: allocations after three files`, page.heap.allocations.size, allocations);
+
+        page.open([]);
+        check(`${platform}: no file`, await page.choose(), ['cancel']);
+        page.open([]);
+        page.input.oncancel();
+        check(`${platform}: dialog canceled`, page.results.splice(0), ['cancel']);
+        page.open([]);
+        page.outOfMemory = true;
+        check(`${platform}: out of memory`, await page.choose('e'), ['error']);
+    }
+}
+
+//
+// Custom cursors
+//
+
+async function cursorWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const image = [];
+        const address = (pointer) => (platform === 'wasm64' ? Number(pointer) : pointer >>> 0);
+        const page = new Page(platform, {
+            document: {
+                createElement: () => ({
+                    getContext: () => ({
+                        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+                        putImageData: ({ data }) => image.push(...data),
+                    }),
+                    toDataURL: () => 'data:image/png;base64,1234',
+                }),
+            },
+            stringToUTF8: (text, pointer, size) => {
+                if (typeof pointer !== 'number') {
+                    throw new TypeError(`The address is a ${typeof pointer}`);
+                }
+                const encoded = new TextEncoder().encode(`${text}\0`);
+                check(`${platform}: size of the URL`, size, encoded.length);
+                page.heap.bytes.set(encoded, address(pointer) - page.heap.base);
+            },
+        });
+        const pixels = page.heap.malloc(2 * 1 * 4);
+        page.heap.HEAP32[pixels / 4] = 0x04030201;
+        page.heap.HEAP32[pixels / 4 + 1] = 0x08070605;
+
+        for (const [x, y, position] of [[0, 0, ')'], [1, 0, ') 1 0']]) {
+            const [block] = page.blocks('Emscripten_CreateCursor');
+            const url = page.runBlock(block, { 'surface->w': 2, 'surface->h': 1, 'hot_x': x, 'hot_y': y, 'conv_surf->pixels': pixels });
+            check(`${platform}: cursor`, page.heap.readString(address(url)), `url(data:image/png;base64,1234${position}, auto`);
+            check(`${platform}: pixels`, image.splice(0), [1, 2, 3, 4, 5, 6, 7, 8]);
+            page.heap.free(address(url));
+        }
+        check(`${platform}: number of allocations`, page.heap.allocations.size, 1);
+    }
+}
+
+//
+// The start of the app, before SDL_Init()
+//
+
+class StartPage extends Page {
+    environment = {};
+    calls = [];
+
+    constructor(platform, search) {
+        super(platform, { FS: new FakeFS() });
+        const setenv = this.compiled('ppi', (name, value, overwrite) => {
+            check('overwrite', overwrite, 1);
+            this.environment[this.heap.readString(name)] = this.heap.readString(value);
+        });
+        Object.assign(this.globals, {
+            Module: {},
+            IDBFS: {},
+            window: { location: { search } },
+            dynCall: (...args) => this.dynCall({ 500: setenv }, ...args),
+            _CallSDLEmscriptenMainFunction: this.compiled('ipp', (...args) => this.calls.push(args)),
+        });
+        Object.assign(this.globals.FS, {
+            mkdirTree: (path) => this.globals.FS.entries.set(path, 0o040777),
+            mount: (type, options, path) => this.globals.FS.lstat(path),
+            syncfs: (populate, callback) => { this.finishSync = callback; },
+        });
+        const path = this.heap.newString('/saves');
+        this.argv = this.heap.malloc(16);
+        this.run('SDL_RunApp', {
+            '"/saves"': path,
+            'argc': 1,
+            'argv': this.argv,
+            'mainFunction': 600,
+            'SDL_setenv_unsafe': 500,
+            '(int)sizeof (void *)': this.heap.pointerSize,
+        });
+        this.heap.free(path);
+    }
+}
+
+async function startWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const page = new StartPage(platform, '?SDL_APP_NAME=My%20app&level=3&SDL_RENDER_DRIVER=software');
+        check(`${platform}: environment`, page.environment, { SDL_APP_NAME: 'My app', SDL_RENDER_DRIVER: 'software' });
+        check(`${platform}: number of allocations`, page.heap.allocations.size, 1);
+        check(`${platform}: calls before the files are there`, page.calls, []);
+        page.finishSync(null);
+        check(`${platform}: calls after the files are there`, page.calls, [[1, page.argv, 600]]);
+    }
+}
+
+const CASES = {
+    close_audio_context: closeAudioContext,
+    close_in_callback: closeInCallback,
+    close_microphone: closeMicrophone,
+    cursor_wasm64: cursorWasm64,
+    destroy_window_after_file_drop: destroyWindowAfterFileDrop,
+    destroy_window_during_file_drop: destroyWindowDuringFileDrop,
+    dialog_wasm64: dialogWasm64,
+    drop_complete_after_files: dropCompleteAfterFiles,
+    drop_wasm64: dropWasm64,
+    dummy_audio_wasm64: dummyAudioWasm64,
+    microphone_allowed_after_close: microphoneAllowedAfterClose,
+    start_wasm64: startWasm64,
+};
+
+async function runCase(name) {
+    try {
+        await CASES[name]();
+    } catch (e) {
+        fail(`the test ends with ${e.stack}`);
+    }
+    console.log(`${name}: ${failures ? 'FAILED' : 'passed'}`);
+    process.exitCode = failures ? 1 : 0;
+}

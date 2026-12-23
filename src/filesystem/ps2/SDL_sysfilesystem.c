@@ -52,7 +52,7 @@ char *SDL_SYS_GetExeName(void)
 }
 
 // Do a recursive mkdir of parents folders
-static void recursive_mkdir(const char *dir)
+static bool recursive_mkdir(const char *dir)
 {
     char tmp[FILENAME_MAX];
     const char *base = SDL_GetBasePath();
@@ -77,7 +77,13 @@ static void recursive_mkdir(const char *dir)
         }
     }
 
-    mkdir(tmp, S_IRWXU);
+    if (mkdir(tmp, S_IRWXU) != 0) {
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(tmp, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+            return SDL_SetError("Couldn't create directory '%s'", tmp);
+        }
+    }
+    return true;
 }
 
 char *SDL_SYS_GetPrefPath(const char *org, const char *app)
@@ -98,7 +104,10 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
         } else {
             SDL_snprintf(result, len, "%s%s/", base, app);
         }
-        recursive_mkdir(result);
+        if (!recursive_mkdir(result)) {
+            SDL_free(result);
+            result = NULL;
+        }
     }
 
     return result;

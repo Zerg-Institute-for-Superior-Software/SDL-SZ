@@ -113,6 +113,9 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
     double sinangle;
     double cosangle;
 
+    // Full turns don't change anything, and the number of quarter turns has to fit into an int
+    angle = SDL_fmod(angle, 360.0);
+
     radangle = angle * (SDL_PI_D / 180.0);
     sinangle = SDL_sin(radangle);
     cosangle = SDL_cos(radangle);
@@ -166,9 +169,9 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
 
 // Computes source pointer X/Y increments for a rotation that's a multiple of 90 degrees.
 static void computeSourceIncrements90(SDL_Surface *src, int bpp, int angle, int flipx, int flipy,
-                                      int *sincx, int *sincy, int *signx, int *signy)
+                                      intptr_t *sincx, intptr_t *sincy, int *signx, int *signy)
 {
-    int pitch = flipy ? -src->pitch : src->pitch;
+    const intptr_t pitch = flipy ? -src->pitch : src->pitch;
     if (flipx) {
         bpp = -bpp;
     }
@@ -207,14 +210,15 @@ static void computeSourceIncrements90(SDL_Surface *src, int bpp, int angle, int 
 
 // Performs a relatively fast rotation/flip when the angle is a multiple of 90 degrees.
 #define TRANSFORM_SURFACE_90(pixelType)                                                                     \
-    int dy, dincy = dst->pitch - dst->w * sizeof(pixelType), sincx, sincy, signx, signy;                    \
+    int dy, dincy = dst->pitch - dst->w * sizeof(pixelType), signx, signy;                                  \
+    intptr_t sincx, sincy;                                                                                  \
     Uint8 *sp = (Uint8 *)src->pixels, *dp = (Uint8 *)dst->pixels, *de;                                      \
                                                                                                             \
     computeSourceIncrements90(src, sizeof(pixelType), angle, flipx, flipy, &sincx, &sincy, &signx, &signy); \
     if (signx < 0)                                                                                          \
         sp += (src->w - 1) * sizeof(pixelType);                                                             \
     if (signy < 0)                                                                                          \
-        sp += (src->h - 1) * src->pitch;                                                                    \
+        sp += (size_t)(src->h - 1) * src->pitch;                                                            \
                                                                                                             \
     for (dy = 0; dy < dst->h; sp += sincy, dp += dincy, dy++) {                                             \
         if (sincx == sizeof(pixelType)) { /* if advancing src and dest equally, use SDL_memcpy */           \
@@ -283,8 +287,9 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
 
     /*
      * Switch between interpolating and non-interpolating code
+     * Interpolating needs 2x2 source pixels
      */
-    if (smooth) {
+    if (smooth && sw > 0 && sh > 0) {
         int y;
         for (y = 0; y < dst->h; y++) {
             int x;
@@ -295,20 +300,21 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
             for (x = 0; x < dst->w; x++) {
                 int dx = (sdx >> 16);
                 int dy = (sdy >> 16);
+                // The pixels dx + 1 and dy + 1 are used too, so they are the first ones if the image is flipped
                 if (flipx) {
-                    dx = sw - dx;
+                    dx = sw - 1 - dx;
                 }
                 if (flipy) {
-                    dy = sh - dy;
+                    dy = sh - 1 - dy;
                 }
                 if ((dx > -1) && (dy > -1) && (dx < (src->w - 1)) && (dy < (src->h - 1))) {
                     int ex, ey;
                     int t1, t2;
-                    sp = (tColorRGBA *)((Uint8 *)src->pixels + src->pitch * dy) + dx;
+                    sp = (tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * dy) + dx;
                     c00 = *sp;
                     sp += 1;
                     c01 = *sp;
-                    sp += (src->pitch / 4);
+                    sp = (tColorRGBA *)((Uint8 *)sp + src->pitch);
                     c11 = *sp;
                     sp -= 1;
                     c10 = *sp;
@@ -370,7 +376,7 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                     if (flipy) {
                         dy = sh - dy;
                     }
-                    *pc = *((tColorRGBA *)((Uint8 *)src->pixels + src->pitch * dy) + dx);
+                    *pc = *((tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * dy) + dx);
                 }
                 sdx += icos;
                 sdy += isin;
@@ -443,7 +449,7 @@ static void transformSurfaceY(SDL_Surface *src, SDL_Surface *dst, int isin, int 
                 if (flipy) {
                     dy = sh - dy;
                 }
-                *pc = *((tColorY *)src->pixels + src->pitch * dy + dx);
+                *pc = *((tColorY *)src->pixels + (size_t)src->pitch * dy + dx);
             }
             sdx += icos;
             sdy += isin;
@@ -529,6 +535,9 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
 
     // Adjust for guard rows
     rz_dst->h = rect_dest->h;
+    SDL_SetSurfaceClipRect(rz_dst, NULL);
+
+    SDL_SetSurfaceColorspace(rz_dst, src->colorspace);
 
     SDL_GetSurfaceBlendMode(src, &blendmode);
 
@@ -538,9 +547,10 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
         SDL_FillSurfaceRect(rz_dst, NULL, colorkey);
     } else if (blendmode == SDL_BLENDMODE_NONE) {
         blendmode = SDL_BLENDMODE_BLEND;
-    } else if (blendmode == SDL_BLENDMODE_MOD || blendmode == SDL_BLENDMODE_MUL) {
-        /* Without a colorkey, the target texture has to be white for the MOD and MUL blend mode so
+    } else if (blendmode == SDL_BLENDMODE_MOD) {
+        /* Without a colorkey, the target texture has to be white for the MOD blend mode so
          * that the pixels outside the rotated area don't affect the destination surface.
+         * For the MUL blend mode they are transparent black, white pixels aren't a no-op there.
          */
         colorkey = SDL_MapSurfaceRGBA(rz_dst, 255, 255, 255, 0);
         SDL_FillSurfaceRect(rz_dst, NULL, colorkey);
@@ -565,6 +575,7 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
      * the off-by-one problem in transformSurfaceRGBA that expresses itself when the rotation is near
      * multiples of 90 degrees.
      */
+    angle = SDL_fmod(angle, 360.0);
     angle90 = (int)(angle / 90);
     if (angle90 == angle / 90) {
         angle90 %= 4;

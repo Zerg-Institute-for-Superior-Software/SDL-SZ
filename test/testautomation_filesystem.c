@@ -1,0 +1,565 @@
+/**
+ * Filesystem test suite
+ */
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_test.h>
+#include "testautomation_suites.h"
+#include "testautomation_memory.h"
+
+#if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
+#define HAVE_LINKS
+#include <unistd.h>
+#elif defined(SDL_PLATFORM_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+#define FILESYSTEM_TEST_ROOT "testautomation_filesystem"
+
+/* Removes everything in a directory. Links are removed, but not followed. */
+static SDL_EnumerationResult SDLCALL RemoveFromDirectory(void *userdata, const char *dirname, const char *fname)
+{
+    char *path = NULL;
+
+    if (SDL_asprintf(&path, "%s%s", dirname, fname) >= 0) {
+        if (!SDL_RemovePath(path)) {
+            SDL_EnumerateDirectory(path, RemoveFromDirectory, NULL);
+            SDL_RemovePath(path);
+        }
+        SDL_free(path);
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static void SDLCALL FilesystemTearDown(void *arg)
+{
+    SDL_EnumerateDirectory(FILESYSTEM_TEST_ROOT, RemoveFromDirectory, NULL);
+    SDL_RemovePath(FILESYSTEM_TEST_ROOT);
+}
+
+static void SDLCALL FilesystemSetUp(void **arg)
+{
+    bool result;
+
+    if (SDL_GetPathInfo(FILESYSTEM_TEST_ROOT, NULL)) {
+        FilesystemTearDown(NULL);
+    }
+    result = SDL_CreateDirectory(FILESYSTEM_TEST_ROOT);
+    SDLTest_AssertCheck(result, "Verify SDL_CreateDirectory(\"%s\") succeeded: %s", FILESYSTEM_TEST_ROOT, result ? "" : SDL_GetError());
+}
+
+#ifdef SDL_PLATFORM_WIN32
+/* Windows only allows this to administrators and in developer mode, and it needs to know if the target is a directory */
+static bool CreateWindowsSymbolicLink(const char *target, const char *path)
+{
+    typedef BOOLEAN (WINAPI *pfnCreateSymbolicLinkA)(LPCSTR, LPCSTR, DWORD);
+    pfnCreateSymbolicLinkA pCreateSymbolicLinkA = (pfnCreateSymbolicLinkA)GetProcAddress(GetModuleHandleA("kernel32.dll"), "CreateSymbolicLinkA");
+    const char *name = SDL_strrchr(path, '/') + 1;
+    DWORD flags = 0x2; /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
+    SDL_PathInfo info;
+    char buffer[256];
+    char *c;
+
+    SDL_snprintf(buffer, sizeof(buffer), "%.*s%s", (int)(name - path), path, target);
+    if (SDL_GetPathInfo(buffer, &info) && info.type == SDL_PATHTYPE_DIRECTORY) {
+        flags |= 0x1; /* SYMBOLIC_LINK_FLAG_DIRECTORY */
+    }
+
+    SDL_strlcpy(buffer, target, sizeof(buffer));
+    for (c = buffer; *c; ++c) {
+        if (*c == '/') {
+            *c = '\\';
+        }
+    }
+    return pCreateSymbolicLinkA && pCreateSymbolicLinkA(path, buffer, flags);
+}
+#endif
+
+/* Creates another name for a file or directory, or returns false if that isn't possible here */
+static bool CreateLink(const char *target, const char *path, bool symbolic)
+{
+#ifdef HAVE_LINKS
+    if ((symbolic ? symlink(target, path) : link(target, path)) == 0) {
+        return true;
+    }
+#elif defined(SDL_PLATFORM_WIN32)
+    if (symbolic ? CreateWindowsSymbolicLink(target, path) : CreateHardLinkA(path, target, NULL)) {
+        return true;
+    }
+#endif
+    SDLTest_Log("Can't create a %s from \"%s\" to \"%s\", skipping it", symbolic ? "symbolic link" : "hard link", path, target);
+    return false;
+}
+
+static void CheckFileContents(const char *path, const void *expected, size_t expected_size)
+{
+    size_t size = 0;
+    void *contents = SDL_LoadFile(path, &size);
+    SDLTest_AssertCheck(contents != NULL, "Verify SDL_LoadFile(\"%s\") succeeded: %s", path, contents ? "" : SDL_GetError());
+    SDLTest_AssertCheck(size == expected_size, "Verify size of \"%s\", expected %d, got %d", path, (int)expected_size, (int)size);
+    if (contents && size == expected_size) {
+        SDLTest_AssertCheck(SDL_memcmp(contents, expected, size) == 0, "Verify contents of \"%s\"", path);
+    }
+    SDL_free(contents);
+}
+
+/**
+ * Copying a file to another name of the same file must not lose its contents
+ */
+static int SDLCALL filesystem_testCopyFileToItself(void *arg)
+{
+    const char *path = FILESYSTEM_TEST_ROOT "/file.sav";
+    const char *other = FILESYSTEM_TEST_ROOT "/other.sav";
+    const char *names[4];
+    int num_names = 0;
+    Uint8 data[10000];
+    int i;
+    bool result;
+
+    for (i = 0; i < (int)sizeof(data); ++i) {
+        data[i] = (Uint8)(i * 7 + i / 256);
+    }
+    result = SDL_SaveFile(path, data, sizeof(data));
+    SDLTest_AssertCheck(result, "Verify SDL_SaveFile(\"%s\") succeeded: %s", path, result ? "" : SDL_GetError());
+
+    names[num_names++] = path;
+    names[num_names++] = FILESYSTEM_TEST_ROOT "/./file.sav";
+    if (CreateLink("file.sav", FILESYSTEM_TEST_ROOT "/symlink.sav", true)) {
+        names[num_names++] = FILESYSTEM_TEST_ROOT "/symlink.sav";
+    }
+    if (CreateLink(path, FILESYSTEM_TEST_ROOT "/hardlink.sav", false)) {
+        names[num_names++] = FILESYSTEM_TEST_ROOT "/hardlink.sav";
+    }
+
+    /* It isn't documented whether this succeeds, but either way the data has to survive */
+    for (i = 0; i < num_names; ++i) {
+        result = SDL_CopyFile(path, names[i]);
+        SDLTest_AssertPass("SDL_CopyFile(\"%s\", \"%s\") returned %s", path, names[i], result ? "true" : "false");
+        CheckFileContents(path, data, sizeof(data));
+        SDL_SaveFile(path, data, sizeof(data));
+
+        result = SDL_CopyFile(names[i], path);
+        SDLTest_AssertPass("SDL_CopyFile(\"%s\", \"%s\") returned %s", names[i], path, result ? "true" : "false");
+        CheckFileContents(path, data, sizeof(data));
+        SDL_SaveFile(path, data, sizeof(data));
+    }
+
+    /* Copying to another file works, no matter if it exists */
+    for (i = 0; i < 2; ++i) {
+        result = SDL_CopyFile(path, other);
+        SDLTest_AssertCheck(result, "Verify SDL_CopyFile(\"%s\", \"%s\") succeeded: %s", path, other, result ? "" : SDL_GetError());
+        CheckFileContents(other, data, sizeof(data));
+        CheckFileContents(path, data, sizeof(data));
+
+        result = SDL_SaveFile(path, data, sizeof(data) / 2);
+        SDLTest_AssertCheck(result, "Verify SDL_SaveFile(\"%s\") succeeded: %s", path, result ? "" : SDL_GetError());
+        result = SDL_CopyFile(path, other);
+        SDLTest_AssertCheck(result, "Verify SDL_CopyFile(\"%s\", \"%s\") succeeded: %s", path, other, result ? "" : SDL_GetError());
+        CheckFileContents(other, data, sizeof(data) / 2);
+
+        result = SDL_SaveFile(path, data, sizeof(data));
+        SDLTest_AssertCheck(result, "Verify SDL_SaveFile(\"%s\") succeeded: %s", path, result ? "" : SDL_GetError());
+    }
+
+    return TEST_COMPLETED;
+}
+
+/* Compares a path that SDL has returned, which has backslashes on Windows */
+static bool IsSamePath(const char *path, const char *expected)
+{
+    for (; *path && *expected; ++path, ++expected) {
+#ifdef SDL_PLATFORM_WINDOWS
+        if (*path == '\\' && *expected == '/') {
+            continue;
+        }
+#endif
+        if (*path != *expected) {
+            break;
+        }
+    }
+    return *path == '\0' && *expected == '\0';
+}
+
+/* Checks that a pattern matches exactly one path, or none if expected is NULL */
+static void CheckGlob(const char *path, const char *pattern, SDL_GlobFlags flags, const char *expected)
+{
+    const int expected_count = expected ? 1 : 0;
+    int count = -1;
+    char **files = SDL_GlobDirectory(path, pattern, flags, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobDirectory(\"%s\", \"%s\", 0x%x) succeeded: %s", path, pattern, (unsigned int)flags, files ? "" : SDL_GetError());
+    if (!files) {
+        return;
+    }
+    SDLTest_AssertCheck(count == expected_count, "Verify count for \"%s\" in \"%s\", expected %d, got %d", pattern, path, expected_count, count);
+    if (expected && count == 1) {
+        SDLTest_AssertCheck(IsSamePath(files[0], expected), "Verify result for \"%s\" in \"%s\", expected \"%s\", got \"%s\"", pattern, path, expected, files[0]);
+    }
+    SDL_free(files);
+}
+
+/**
+ * Case-insensitive patterns don't depend on the name of the directory that is searched
+ */
+static int SDLCALL filesystem_testGlobCaseInsensitivePath(void *arg)
+{
+    /* Case folding changes the length of these names in UTF-8 */
+    static const char *names[] = {
+        "ascii",
+        "\xC4\xB0stanbul",                       /* U+0130, 2 bytes become 3 */
+        "GRO\xE1\xBA\x9E",                       /* U+1E9E, 3 bytes become 2 */
+        "\xE2\x84\xAA\xE2\x84\xAA\xE2\x84\xAA",  /* U+212A, 3 bytes become 1 */
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(names); ++i) {
+        char path[128];
+        char file[256];
+
+        SDL_snprintf(path, sizeof(path), "%s/%s", FILESYSTEM_TEST_ROOT, names[i]);
+        SDL_snprintf(file, sizeof(file), "%s/Sub", path);
+        if (!SDL_CreateDirectory(file)) {
+            SDLTest_Log("Can't create \"%s\", skipping it: %s", file, SDL_GetError());
+            continue;
+        }
+        SDL_snprintf(file, sizeof(file), "%s/File.txt", path);
+        SDLTest_AssertCheck(SDL_SaveFile(file, "1", 1), "Verify \"%s\" was created", file);
+        SDL_snprintf(file, sizeof(file), "%s/Sub/Other.dat", path);
+        SDLTest_AssertCheck(SDL_SaveFile(file, "2", 1), "Verify \"%s\" was created", file);
+
+        CheckGlob(path, "File.txt", 0, "File.txt");
+        CheckGlob(path, "file.TXT", 0, NULL);
+        CheckGlob(path, "file.TXT", SDL_GLOB_CASEINSENSITIVE, "File.txt");
+        CheckGlob(path, "*.TXT", SDL_GLOB_CASEINSENSITIVE, "File.txt");
+        CheckGlob(path, "ile.txt", SDL_GLOB_CASEINSENSITIVE, NULL);
+        CheckGlob(path, "/file.txt", SDL_GLOB_CASEINSENSITIVE, NULL);
+        CheckGlob(path, "SUB", SDL_GLOB_CASEINSENSITIVE, "Sub");
+        CheckGlob(path, "SUB/O*.DAT", SDL_GLOB_CASEINSENSITIVE, "Sub/Other.dat");
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * '?' matches one character, no matter how many bytes it has in UTF-8
+ */
+static int SDLCALL filesystem_testGlobQuestionMark(void *arg)
+{
+    static const char *characters[] = {
+        "a",
+        "\xC3\xB8",          /* U+00F8 */
+        "\xE6\x97\xA5",      /* U+65E5 */
+        "\xF0\x9F\x98\x80",  /* U+1F600 */
+    };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(characters); ++i) {
+        char path[64];
+        char name[32];
+
+        SDL_snprintf(path, sizeof(path), "%s/%d", FILESYSTEM_TEST_ROOT, i + 1);
+        SDL_CreateDirectory(path);
+        for (j = 0; j < 2; ++j) {
+            /* A name that is only this character, and one that has it in the middle */
+            char file[128];
+            SDL_snprintf(name, sizeof(name), j ? "x%sy.dat" : "%s.txt", characters[i]);
+            SDL_snprintf(file, sizeof(file), "%s/%s", path, name);
+            if (!SDL_SaveFile(file, "1", 1)) {
+                SDLTest_Log("Can't create \"%s\", skipping it: %s", file, SDL_GetError());
+                continue;
+            }
+            if (j == 0) {
+                CheckGlob(path, "?.txt", 0, name);
+                CheckGlob(path, "?.TXT", SDL_GLOB_CASEINSENSITIVE, name);
+                CheckGlob(path, "??.txt", 0, NULL);
+                CheckGlob(path, "??.TXT", SDL_GLOB_CASEINSENSITIVE, NULL);
+                CheckGlob(path, "*?.txt", 0, name);
+                CheckGlob(path, "?*.txt", 0, name);
+                CheckGlob(path, "*??.txt", 0, NULL);
+                CheckGlob(path, "??*.txt", 0, NULL);
+                CheckGlob(path, "?????", 0, name);
+                CheckGlob(path, "??????", 0, NULL);
+            } else {
+                CheckGlob(path, "x?y.dat", 0, name);
+                CheckGlob(path, "???.dat", 0, name);
+                CheckGlob(path, "????.dat", 0, NULL);
+                CheckGlob(path, "x??.dat", 0, name);
+                CheckGlob(path, "*??y.dat", 0, name);
+                CheckGlob(path, "*???y.dat", 0, NULL);
+            }
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+static void CheckFiles(const char *path, char **files, int count, const char **expected, int expected_count)
+{
+    int i, j;
+
+    SDLTest_AssertCheck(count == expected_count, "Verify count for \"%s\", expected %d, got %d", path, expected_count, count);
+    for (i = 0; i < expected_count; ++i) {
+        int found = 0;
+        for (j = 0; j < count; ++j) {
+            if (IsSamePath(files[j], expected[i])) {
+                ++found;
+            }
+        }
+        SDLTest_AssertCheck(found == 1, "Verify \"%s\" was found once in \"%s\", got %d", expected[i], path, found);
+    }
+}
+
+static void CheckGlobAll(const char *path, const char **expected, int expected_count)
+{
+    int count = -1;
+    char **files = SDL_GlobDirectory(path, NULL, 0, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobDirectory(\"%s\", NULL) succeeded: %s", path, files ? "" : SDL_GetError());
+    if (files) {
+        CheckFiles(path, files, count, expected, expected_count);
+        SDL_free(files);
+    }
+}
+
+/**
+ * A link to a parent directory must not be followed forever
+ */
+static int SDLCALL filesystem_testGlobLinkCycle(void *arg)
+{
+    const char *tree = FILESYSTEM_TEST_ROOT "/tree";
+    static const char *one_cycle[] = { "file.txt", "sub", "sub/file.txt", "loop" };
+    static const char *two_cycles[] = { "file.txt", "sub", "sub/file.txt", "loop", "sub/up" };
+    static const char *other_links[] = {
+        "file.txt", "sub", "sub/file.txt", "loop", "sub/up", "link1", "link1/other.txt", "link2", "link2/other.txt"
+    };
+    char **files;
+    int count = 0;
+
+    SDL_CreateDirectory(FILESYSTEM_TEST_ROOT "/tree/sub");
+    SDL_CreateDirectory(FILESYSTEM_TEST_ROOT "/other");
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/file.txt", "1", 1);
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/sub/file.txt", "1", 1);
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/other/other.txt", "1", 1);
+    if (!CreateLink(".", FILESYSTEM_TEST_ROOT "/tree/loop", true)) {
+        return TEST_SKIPPED;
+    }
+
+    CheckGlobAll(tree, one_cycle, SDL_arraysize(one_cycle));
+
+    /* Two of these links would take forever if they were followed, so stop here if one is */
+    files = SDL_GlobDirectory(tree, NULL, 0, &count);
+    SDL_free(files);
+    if (count > (int)SDL_arraysize(one_cycle)) {
+        return TEST_ABORTED;
+    }
+
+    if (CreateLink("..", FILESYSTEM_TEST_ROOT "/tree/sub/up", true)) {
+        CheckGlobAll(tree, two_cycles, SDL_arraysize(two_cycles));
+    }
+
+    /* Other links are followed, even if two of them lead to the same directory */
+    if (CreateLink("../other", FILESYSTEM_TEST_ROOT "/tree/link1", true) &&
+        CreateLink("../other", FILESYSTEM_TEST_ROOT "/tree/link2", true)) {
+        CheckGlobAll(tree, other_links, SDL_arraysize(other_links));
+    }
+
+    /* A pattern has a limited depth, so it can go through any link */
+    CheckGlob(tree, "loop/f*.txt", 0, "loop/file.txt");
+    CheckGlob(tree, "sub/up/file.txt", 0, "sub/up/file.txt");
+
+    return TEST_COMPLETED;
+}
+
+/* Checks everything below a directory in a storage. Returns false if the number of files is wrong. */
+static bool CheckGlobStorage(SDL_Storage *storage, const char *path, const char **expected, int expected_count)
+{
+    int count = -1;
+    char **files = SDL_GlobStorageDirectory(storage, path, NULL, 0, &count);
+    SDLTest_AssertCheck(files != NULL, "Verify SDL_GlobStorageDirectory(\"%s\", NULL) succeeded: %s", path, files ? "" : SDL_GetError());
+    if (files) {
+        CheckFiles(path, files, count, expected, expected_count);
+        SDL_free(files);
+    }
+    return count == expected_count;
+}
+
+/**
+ * A storage must not follow a link to a parent directory forever, either
+ */
+static int SDLCALL filesystem_testGlobStorageLinkCycle(void *arg)
+{
+    static const char *no_cycle[] = { "tree", "tree/file.txt", "tree/sub", "tree/sub/file.txt" };
+    static const char *one_cycle[] = { "tree", "tree/file.txt", "tree/sub", "tree/sub/file.txt", "tree/loop" };
+    static const char *two_cycles[] = { "tree", "tree/file.txt", "tree/sub", "tree/sub/file.txt", "tree/loop", "tree/sub/top" };
+    static const char *subdirectory[] = { "file.txt", "top", "top/tree", "top/tree/file.txt", "top/tree/loop", "top/tree/sub" };
+    SDL_Storage *storage;
+    char *file;
+
+    SDL_CreateDirectory(FILESYSTEM_TEST_ROOT "/tree/sub");
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/file.txt", "1", 1);
+    SDL_SaveFile(FILESYSTEM_TEST_ROOT "/tree/sub/file.txt", "1", 1);
+
+    storage = SDL_OpenFileStorage(FILESYSTEM_TEST_ROOT);
+    SDLTest_AssertCheck(storage != NULL, "Verify SDL_OpenFileStorage(\"%s\") succeeded: %s", FILESYSTEM_TEST_ROOT, storage ? "" : SDL_GetError());
+    if (!storage) {
+        return TEST_ABORTED;
+    }
+
+    CheckGlobStorage(storage, "", no_cycle, SDL_arraysize(no_cycle));
+
+    if (!CreateLink(".", FILESYSTEM_TEST_ROOT "/tree/loop", true)) {
+        SDL_CloseStorage(storage);
+        return TEST_SKIPPED;
+    }
+
+    /* Two of these links would take forever if they were followed, so stop here if one is */
+    if (!CheckGlobStorage(storage, "", one_cycle, SDL_arraysize(one_cycle))) {
+        SDL_CloseStorage(storage);
+        return TEST_ABORTED;
+    }
+
+    /* This one leads to the root of the storage. A glob that starts below the root goes there once. */
+    if (CreateLink("../..", FILESYSTEM_TEST_ROOT "/tree/sub/top", true)) {
+        CheckGlobStorage(storage, "", two_cycles, SDL_arraysize(two_cycles));
+        CheckGlobStorage(storage, "tree/sub", subdirectory, SDL_arraysize(subdirectory));
+    }
+
+    /* A pattern has a limited depth, so it can go through any link */
+    {
+        int count = -1;
+        char **files = SDL_GlobStorageDirectory(storage, "tree", "loop/f*.txt", 0, &count);
+        SDLTest_AssertCheck(files && count == 1, "Verify count for \"loop/f*.txt\", expected 1, got %d", count);
+        file = (files && count == 1) ? files[0] : NULL;
+        SDLTest_AssertCheck(file && SDL_strcmp(file, "loop/file.txt") == 0, "Verify result for \"loop/f*.txt\", expected \"loop/file.txt\", got \"%s\"", file ? file : "");
+        SDL_free(files);
+    }
+
+    SDL_CloseStorage(storage);
+    return TEST_COMPLETED;
+}
+
+/* Counts the allocations of the current thread that haven't been freed */
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int count;
+} counted_memory;
+
+static void *CountAllocation(void *mem)
+{
+    if (mem && SDL_GetCurrentThreadID() == counted_memory.thread) {
+        ++counted_memory.count;
+    }
+    return mem;
+}
+
+static void *SDLCALL CountingMalloc(size_t size)
+{
+    return CountAllocation(counted_memory.malloc_func(size));
+}
+
+static void *SDLCALL CountingCalloc(size_t nmemb, size_t size)
+{
+    return CountAllocation(counted_memory.calloc_func(nmemb, size));
+}
+
+static void *SDLCALL CountingRealloc(void *mem, size_t size)
+{
+    void *result = counted_memory.realloc_func(mem, size);
+    return mem ? result : CountAllocation(result);
+}
+
+static void SDLCALL CountingFree(void *mem)
+{
+    if (mem && SDL_GetCurrentThreadID() == counted_memory.thread) {
+        --counted_memory.count;
+    }
+    counted_memory.free_func(mem);
+}
+
+/**
+ * Globbing fails without leaking anything if it runs out of memory
+ */
+static int SDLCALL filesystem_testGlobOutOfMemory(void *arg)
+{
+    const char *file = FILESYSTEM_TEST_ROOT "/File.txt";
+    int index = 0;
+    bool failed;
+
+    SDLTest_AssertCheck(SDL_SaveFile(file, "1", 1), "Verify \"%s\" was created", file);
+    CheckGlob(FILESYSTEM_TEST_ROOT, "file.txt", SDL_GLOB_CASEINSENSITIVE, "File.txt");
+
+    SDL_OutOfMemory();  /* the first error of a thread allocates memory */
+    SDL_GetMemoryFunctions(&counted_memory.malloc_func, &counted_memory.calloc_func, &counted_memory.realloc_func, &counted_memory.free_func);
+    counted_memory.thread = SDL_GetCurrentThreadID();
+
+    do {
+        char **files;
+        int count = -1;
+
+        counted_memory.count = 0;
+        SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+        FailAllocation(index);
+        files = SDL_GlobDirectory(FILESYSTEM_TEST_ROOT, "file.txt", SDL_GLOB_CASEINSENSITIVE, &count);
+        failed = RestoreAllocations();
+        SDL_SetMemoryFunctions(counted_memory.malloc_func, counted_memory.calloc_func, counted_memory.realloc_func, counted_memory.free_func);
+
+        if (files) {
+            SDLTest_AssertCheck(count == 1, "Verify count if allocation %d fails, expected 1, got %d", index, count);
+            SDLTest_AssertCheck(counted_memory.count == 1, "Verify allocations if allocation %d fails, expected 1, got %d", index, counted_memory.count);
+            SDL_free(files);
+        } else {
+            SDLTest_AssertCheck(failed, "Verify SDL_GlobDirectory() failed because of allocation %d: %s", index, SDL_GetError());
+            SDLTest_AssertCheck(counted_memory.count == 0, "Verify allocations if allocation %d fails, expected 0, got %d", index, counted_memory.count);
+        }
+        ++index;
+    } while (failed && index < 100);
+    SDLTest_AssertCheck(!failed, "Verify all allocations were tested");
+
+    return TEST_COMPLETED;
+}
+
+/* ================= Test References ================== */
+
+static const SDLTest_TestCaseReference filesystemTestCopyFileToItself = {
+    filesystem_testCopyFileToItself, "filesystem_testCopyFileToItself", "Test copying a file to itself", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference filesystemTestGlobCaseInsensitivePath = {
+    filesystem_testGlobCaseInsensitivePath, "filesystem_testGlobCaseInsensitivePath", "Test case-insensitive patterns in directories with special names", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference filesystemTestGlobOutOfMemory = {
+    filesystem_testGlobOutOfMemory, "filesystem_testGlobOutOfMemory", "Test running out of memory while globbing", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference filesystemTestGlobQuestionMark = {
+    filesystem_testGlobQuestionMark, "filesystem_testGlobQuestionMark", "Test the question mark in patterns", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference filesystemTestGlobLinkCycle = {
+    filesystem_testGlobLinkCycle, "filesystem_testGlobLinkCycle", "Test globbing directories with links to their parents", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference filesystemTestGlobStorageLinkCycle = {
+    filesystem_testGlobStorageLinkCycle, "filesystem_testGlobStorageLinkCycle", "Test globbing a storage with links to parent directories", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference *filesystemTests[] = {
+    &filesystemTestCopyFileToItself,
+    &filesystemTestGlobCaseInsensitivePath,
+    &filesystemTestGlobLinkCycle,
+    &filesystemTestGlobStorageLinkCycle,
+    &filesystemTestGlobQuestionMark,
+    &filesystemTestGlobOutOfMemory,
+    NULL
+};
+
+SDLTest_TestSuiteReference filesystemTestSuite = {
+    "Filesystem",
+    FilesystemSetUp,
+    filesystemTests,
+    FilesystemTearDown
+};

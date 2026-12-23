@@ -163,6 +163,12 @@ typedef enum SDL_ProcessIO
  * - `SDL_PROP_PROCESS_CREATE_ARGS_POINTER`: an array of strings containing
  *   the program to run, any arguments, and a NULL pointer, e.g. const char
  *   *args[] = { "myprogram", "argument", NULL }. This is a required property.
+ *   On Windows, the process can't be created if the program is a batch file
+ *   and an argument contains a line break, because there is no way to pass one
+ *   to a batch file. A batch file also has to put its parameters in quotes,
+ *   like `"%~1"`, because cmd.exe would otherwise run a part of an argument
+ *   like `a&b` as a command, and text that you don't trust shouldn't be passed
+ *   to a batch file at all.
  * - `SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER`: an SDL_Environment
  *   pointer. If this property is set, it will be the entire environment for
  *   the process, otherwise the current environment is used.

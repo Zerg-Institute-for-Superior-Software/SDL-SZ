@@ -444,6 +444,9 @@ static Uint32 HIDAPI_Driver8BitDo_GetJoystickCapabilities(SDL_HIDAPI_Device *dev
     if (ctx->rumble_supported) {
         caps |= SDL_JOYSTICK_CAP_RUMBLE;
     }
+    if (ctx->trigger_rumble_supported) {
+        caps |= SDL_JOYSTICK_CAP_TRIGGER_RUMBLE;
+    }
     if (ctx->rgb_supported) {
         caps |= SDL_JOYSTICK_CAP_RGB_LED;
     }
@@ -552,6 +555,10 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
         return;
     }
 
+    if (size < 10) {
+        return;
+    }
+
     if (ctx->last_state[1] != data[1]) {
         Uint8 hat;
 
@@ -645,7 +652,7 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
     }
 #undef READ_TRIGGER_AXIS
 
-    if (ctx->powerstate_supported) {
+    if (ctx->powerstate_supported && size >= 15) {
         SDL_PowerState state;
         int percent;
         Uint8 status = data[14] >> 7;
@@ -671,15 +678,15 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
             percent = 0;
             break;
         }
-        SDL_SendJoystickPowerInfo(joystick, state, percent);
+        SDL_SendJoystickPowerInfo(joystick, state, SDL_min(percent, 100));
     }
 
-    if (ctx->sensors_enabled) {
+    if (ctx->sensors_enabled && size >= 27) {
         Uint64 sensor_timestamp;
         float values[3];
         ABITDO_SENSORS *sensors = (ABITDO_SENSORS *)&data[15];
 
-         if (ctx->sensor_timestamp_supported) {
+         if (ctx->sensor_timestamp_supported && size >= 31) {
             Uint32 delta;
             Uint32 tick = LOAD32(data[27], data[28], data[29], data[30]);
 

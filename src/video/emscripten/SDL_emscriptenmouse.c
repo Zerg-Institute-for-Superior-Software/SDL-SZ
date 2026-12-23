@@ -82,6 +82,7 @@ static SDL_Cursor *Emscripten_CreateCursor(SDL_Surface *surface, int hot_x, int 
 
     /* *INDENT-OFF* */ // clang-format off
     cursor_url = (const char *)MAIN_THREAD_EM_ASM_PTR({
+        var SDL3 = Module['SDL3'];
         var w = $0;
         var h = $1;
         var hot_x = $2;
@@ -106,8 +107,9 @@ static SDL_Cursor *Emscripten_CreateCursor(SDL_Surface *surface, int hot_x, int 
             ? "url(" + canvas.toDataURL() + "), auto"
             : "url(" + canvas.toDataURL() + ") " + hot_x + " " + hot_y + ", auto";
 
-        var urlBuf = _SDL_malloc(url.length + 1);
-        stringToUTF8(url, urlBuf, url.length + 1);
+        // SDL_malloc() takes and returns a BigInt on wasm64
+        var urlBuf = _SDL_malloc(SDL3.JSVarToCPtr(url.length + 1));
+        stringToUTF8(url, Number(urlBuf), url.length + 1);
 
         return urlBuf;
     }, surface->w, surface->h, hot_x, hot_y, conv_surf->pixels);

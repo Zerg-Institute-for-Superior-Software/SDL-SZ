@@ -93,6 +93,7 @@ static int HIDAPI_DriverLg4ff_GetNumberOfButtons(Uint32 device_id)
 typedef struct
 {
     Uint8 last_report_buf[32];
+    bool has_last_report;
     bool initialized;
     bool is_ffex;
     Uint16 range;
@@ -574,6 +575,14 @@ static bool HIDAPI_DriverLg4ff_HandleState(SDL_HIDAPI_Device *device,
 
     bool state_changed = false;
 
+    if (!ctx->has_last_report) {
+        // Make everything in the first report count as a change
+        for (size_t i = 0; i < report_size; ++i) {
+            ctx->last_report_buf[i] = (Uint8)~report_buf[i];
+        }
+        ctx->has_last_report = true;
+    }
+
     switch (device->product_id) {
         case USB_DEVICE_ID_LOGITECH_G29_WHEEL:
         case USB_DEVICE_ID_LOGITECH_G27_WHEEL:
@@ -769,7 +778,7 @@ static bool HIDAPI_DriverLg4ff_HandleState(SDL_HIDAPI_Device *device,
             }
             if (report_buf[6] != ctx->last_report_buf[6]) {
                 state_changed = true;
-                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, report_buf[7] * 257 - 32768);
+                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, report_buf[6] * 257 - 32768);
             }
             break;
         }
@@ -838,7 +847,11 @@ static bool HIDAPI_DriverLg4ff_UpdateDevice(SDL_HIDAPI_Device *device)
 
 static bool HIDAPI_DriverLg4ff_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
+    SDL_DriverLg4ff_Context *ctx = (SDL_DriverLg4ff_Context *)device->context;
+
     SDL_AssertJoysticksLocked();
+
+    ctx->has_last_report = false;
 
     // Initialize the joystick capabilities
     joystick->nhats = 1;

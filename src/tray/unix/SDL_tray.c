@@ -74,8 +74,9 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
     if (driver) {
         tray = driver->CreateTray(driver, props);
 
-        if (tray) {
-            SDL_RegisterTray(tray);
+        if (tray && !SDL_RegisterTray(tray)) {
+            driver->DestroyTray(tray);
+            tray = NULL;
         }
     } else {
         tray = NULL;
@@ -170,14 +171,15 @@ SDL_TrayMenu *SDL_GetTraySubmenu(SDL_TrayEntry *entry)
 
 const SDL_TrayEntry **SDL_GetTrayEntries(SDL_TrayMenu *menu, int *count)
 {
+    int num_entries;
+
     CHECK_PARAM (!menu) {
         SDL_InvalidParamError("menu");
         return NULL;
     }
 
-    CHECK_PARAM (!count) {
-        SDL_InvalidParamError("count");
-        return NULL;
+    if (!count) {
+        count = &num_entries;
     }
 
     return (const SDL_TrayEntry **)menu->parent_tray->driver->GetTrayEntries(menu, count);
@@ -285,7 +287,7 @@ void SDL_ClickTrayEntry(SDL_TrayEntry *entry)
         return;
     }
 
-    entry->parent->parent_tray->driver->GetTrayEntryEnabled(entry);
+    entry->parent->parent_tray->driver->ClickTrayEntry(entry);
 }
 
 SDL_TrayMenu *SDL_GetTrayEntryParent(SDL_TrayEntry *entry)
@@ -315,7 +317,8 @@ SDL_Tray *SDL_GetTrayMenuParentTray(SDL_TrayMenu *menu)
         return NULL;
     }
 
-    return menu->parent_tray;
+    // Submenus have this pointer too, but only for internal use
+    return menu->parent_entry ? NULL : menu->parent_tray;
 }
 
 bool SDL_SetTrayVisible(SDL_Tray *tray, bool visible)

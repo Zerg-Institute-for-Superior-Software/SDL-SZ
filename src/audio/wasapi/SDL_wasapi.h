@@ -39,6 +39,8 @@ struct SDL_PrivateAudioData
     HANDLE event;
     HANDLE task;
     bool coinitialized;
+    SDL_AudioSpec newspec;  // the format of `client`, which the management thread can't apply to the device.
+    int new_sample_frames;
     int framesize;
     SDL_AtomicInt device_disconnecting;
     bool device_lost;

@@ -83,6 +83,9 @@ static bool VITAAUD_OpenDevice(SDL_AudioDevice *device)
         return VITAAUD_OpenRecordingDevice(device);
     }
 
+    // The hardware can only play mono and stereo.
+    device->spec.channels = (device->spec.channels == 1) ? 1 : 2;
+
     // The sample count must be a multiple of 64.
     device->sample_frames = SCE_AUDIO_SAMPLE_ALIGN(device->sample_frames);
 

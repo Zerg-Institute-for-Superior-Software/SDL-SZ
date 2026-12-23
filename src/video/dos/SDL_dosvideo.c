@@ -26,6 +26,7 @@
 // SDL internals
 #include "../../events/SDL_keyboard_c.h"
 #include "../../events/SDL_mouse_c.h"
+#include "../../events/SDL_windowevents_c.h"
 #include "../SDL_sysvideo.h"
 
 // DOS declarations
@@ -35,16 +36,56 @@
 #include "SDL_dosmouse.h"
 #include "SDL_dosvideo.h"
 
-// Apply a display mode for a window: set the hardware mode, store it as
-// the window's requested fullscreen mode, and update window dimensions.
-static void DOSVESA_ApplyModeForWindow(SDL_VideoDisplay *display, SDL_Window *window, SDL_DisplayMode *mode)
+// Get the largest mode. INDEX8 modes are only used if there is nothing else,
+// because the colors are poor if the app doesn't set a palette.
+static SDL_DisplayMode *DOSVESA_GetLargestMode(SDL_VideoDisplay *display)
 {
+    SDL_DisplayMode *largest = NULL;
+    for (int i = 0; i < display->num_fullscreen_modes; i++) {
+        SDL_DisplayMode *mode = &display->fullscreen_modes[i]; // sorted, the largest is first
+        if (!largest || (largest->format == SDL_PIXELFORMAT_INDEX8 && mode->format != SDL_PIXELFORMAT_INDEX8)) {
+            largest = mode;
+        }
+    }
+    return largest;
+}
+
+// Get the mode for a window of the given size.
+static SDL_DisplayMode *DOSVESA_GetModeForSize(SDL_VideoDisplay *display, int w, int h, SDL_DisplayMode *closest)
+{
+    if (SDL_GetClosestFullscreenDisplayMode(display->id, w, h, 0.0f, false, closest)) {
+        return closest;
+    }
+    return DOSVESA_GetLargestMode(display); // None is large enough.
+}
+
+// Set the hardware mode, and return the mode in the display's list.
+static SDL_DisplayMode *DOSVESA_SetListedMode(SDL_VideoDisplay *display, const SDL_DisplayMode *requested)
+{
+    // The display keeps a pointer to its current mode, so this has to be
+    // the mode in the display's list and not a copy of it.
+    SDL_DisplayMode *mode = NULL;
+    if (requested) {
+        for (int i = 0; i < display->num_fullscreen_modes; i++) {
+            if (display->fullscreen_modes[i].internal == requested->internal) {
+                mode = &display->fullscreen_modes[i];
+                break;
+            }
+        }
+    }
+
     SDL_SetDisplayModeForDisplay(display, mode);
+    return mode;
+}
+
+// Apply a display mode for a window: set the hardware mode, and store it as
+// the window's requested fullscreen mode.
+static void DOSVESA_ApplyModeForWindow(SDL_VideoDisplay *display, SDL_Window *window, const SDL_DisplayMode *requested)
+{
+    const SDL_DisplayMode *mode = DOSVESA_SetListedMode(display, requested);
 
     if (mode) {
         SDL_copyp(&window->requested_fullscreen_mode, mode);
-        window->floating.w = window->windowed.w = window->w = mode->w;
-        window->floating.h = window->windowed.h = window->h = mode->h;
     }
 }
 
@@ -75,15 +116,15 @@ static bool DOSVESA_CreateWindow(SDL_VideoDevice *device, SDL_Window *window, SD
             // App explicitly set a fullscreen mode.
             mode = &window->requested_fullscreen_mode;
         } else if (window->floating.w > 0 && window->floating.h > 0) {
-            if (SDL_GetClosestFullscreenDisplayMode(display->id, window->floating.w, window->floating.h, 0.0f, false, &closest)) {
-                mode = &closest;
-            }
+            mode = DOSVESA_GetModeForSize(display, window->floating.w, window->floating.h, &closest);
         }
         if (!mode) {
             return true;
         }
 
         DOSVESA_ApplyModeForWindow(display, window, mode);
+        window->floating.w = window->windowed.w = window->w = mode->w;
+        window->floating.h = window->windowed.h = window->h = mode->h;
     }
 
     return true;
@@ -91,21 +132,41 @@ static bool DOSVESA_CreateWindow(SDL_VideoDevice *device, SDL_Window *window, SD
 
 static void DOSVESA_SetWindowSize(SDL_VideoDevice *device, SDL_Window *window)
 {
+    window->last_size_pending = false;
+
+    // A fullscreen window always has the size of its mode.
+    if (window->flags & SDL_WINDOW_FULLSCREEN) {
+        return;
+    }
+
     SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);
     if (!display) {
         return;
     }
 
     SDL_DisplayMode closest;
-    SDL_DisplayMode *mode = NULL;
-    if (SDL_GetClosestFullscreenDisplayMode(display->id, window->floating.w, window->floating.h, 0.0f, false, &closest)) {
-        mode = &closest;
+    const SDL_DisplayMode *mode = DOSVESA_GetModeForSize(display, window->pending.w, window->pending.h, &closest);
+    if (!mode) {
+        return;
     }
 
     DOSVESA_ApplyModeForWindow(display, window, mode);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, mode->w, mode->h);
+}
 
-    // Invalidate the framebuffer so it gets recreated at the new size.
-    window->surface_valid = false;
+static SDL_FullscreenResult DOSVESA_SetWindowFullscreen(SDL_VideoDevice *device, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
+{
+    // There is no desktop: a window that isn't fullscreen still covers the
+    // screen, so it needs a mode for its size instead of the desktop mode.
+    if (!fullscreen && !window->is_destroying) {
+        SDL_DisplayMode closest;
+        SDL_DisplayMode *mode = DOSVESA_GetModeForSize(display, window->windowed.w, window->windowed.h, &closest);
+        if (mode && DOSVESA_SetListedMode(display, mode)) {
+            SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, 0, 0);
+            SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, mode->w, mode->h);
+        }
+    }
+    return SDL_FULLSCREEN_SUCCEEDED;
 }
 
 // Critical for performance: this function must be implemented and as simple
@@ -126,6 +187,8 @@ static void DOSVESA_DestroyWindow(SDL_VideoDevice *device, SDL_Window *window)
 static bool DOSVESA_VideoInit(SDL_VideoDevice *device)
 {
     SDL_VideoData *data = device->internal;
+
+    data->original_vbe_mode = 0x03; // for DOSVESA_VideoQuit(), until the current mode is known
 
     // Verify that the "fat DS" nearptr trick is active. Without it,
     // DOS_PhysicalToLinear() produces garbage pointers and we crash.
@@ -166,17 +229,25 @@ static bool DOSVESA_VideoInit(SDL_VideoDevice *device)
     // that want something else should call SDL_SetWindowFullscreenMode.
     {
         SDL_DisplayMode closest;
-        if (SDL_GetClosestFullscreenDisplayMode(display_id, 640, 480, 0.0f, false, &closest)) {
-            // Deep-copy the mode into desktop_mode. We need our own
-            // internal allocation because SDL frees desktop_mode.internal
-            // and fullscreen_modes[].internal independently.
-            SDL_DisplayModeData *desktop_internal = (SDL_DisplayModeData *)SDL_malloc(sizeof(*desktop_internal));
-            if (desktop_internal) {
-                SDL_copyp(desktop_internal, (const SDL_DisplayModeData *)closest.internal);
-                SDL_copyp(&display->desktop_mode, &closest);
-                display->desktop_mode.internal = desktop_internal;
+        if (!SDL_GetClosestFullscreenDisplayMode(display_id, 640, 480, 0.0f, false, &closest)) {
+            // Without VESA there is only VGA mode 13h, so use the largest mode.
+            const SDL_DisplayMode *largest = DOSVESA_GetLargestMode(display);
+            if (!largest) {
+                return false;
             }
+            SDL_copyp(&closest, largest);
         }
+
+        // Deep-copy the mode into desktop_mode. We need our own
+        // internal allocation because SDL frees desktop_mode.internal
+        // and fullscreen_modes[].internal independently.
+        SDL_DisplayModeData *desktop_internal = (SDL_DisplayModeData *)SDL_malloc(sizeof(*desktop_internal));
+        if (!desktop_internal) {
+            return false;
+        }
+        SDL_copyp(desktop_internal, (const SDL_DisplayModeData *)closest.internal);
+        SDL_copyp(&display->desktop_mode, &closest);
+        display->desktop_mode.internal = desktop_internal;
     }
 
     // Save the current video mode so we can restore it on quit.
@@ -332,6 +403,7 @@ static SDL_VideoDevice *DOSVESA_CreateDevice(void)
     device->SetDisplayMode = DOSVESA_SetDisplayMode;
     device->CreateSDLWindow = DOSVESA_CreateWindow;
     device->SetWindowSize = DOSVESA_SetWindowSize;
+    device->SetWindowFullscreen = DOSVESA_SetWindowFullscreen;
     device->DestroyWindow = DOSVESA_DestroyWindow;
     device->CreateWindowFramebuffer = DOSVESA_CreateWindowFramebuffer;
     device->SetWindowFramebufferVSync = DOSVESA_SetWindowFramebufferVSync;

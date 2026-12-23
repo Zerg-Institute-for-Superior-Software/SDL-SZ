@@ -441,6 +441,9 @@ int getFilterIndex(int as_reported_by_windows)
 char *clear_filt_names(const char *filt)
 {
     char *cleared = SDL_strdup(filt);
+    if (!cleared) {
+        return NULL;
+    }
 
     for (char *c = cleared; *c; c++) {
         /* 0x01 bytes are used as temporary replacement for the various 0x00
@@ -540,6 +543,13 @@ bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const ch
 
         if (!default_folder_w) {
             goto quit;
+        }
+
+        // SHCreateItemFromParsingName() doesn't support forward slashes
+        for (wchar_t *chrptr = default_folder_w; *chrptr; chrptr++) {
+            if (*chrptr == L'/') {
+                *chrptr = L'\\';
+            }
         }
 
         if (is_folder) {
@@ -664,7 +674,11 @@ bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const ch
             CHECK(pItemArray->lpVtbl->GetItemAt(pItemArray, i, &pItem));
             CHECK(pItem->lpVtbl->GetDisplayName(pItem, SIGDN_FILESYSPATH, &filePath));
 
-            *(files_ptr++) = WIN_StringToUTF8(filePath);
+            *files_ptr = WIN_StringToUTF8(filePath);
+            if (!*files_ptr) {
+                goto quit;
+            }
+            files_ptr++;
 
             CoTaskMemFree(filePath);
             filePath = NULL;
@@ -822,12 +836,14 @@ void windows_ShowFileDialog(void *ptr)
 
     /* If SELECTLIST_SIZE is too large, putting filebuffer on the stack might
        cause an overflow */
-    filebuffer = (wchar_t *) SDL_malloc(SELECTLIST_SIZE * sizeof(wchar_t));
+    // Zeroes are necessary for the return code below
+    filebuffer = (wchar_t *) SDL_calloc(SELECTLIST_SIZE, sizeof(wchar_t));
+    if (!filebuffer) {
+        callback(userdata, NULL, -1);
+        return;
+    }
 
-    // Necessary for the return code below
-    SDL_memset(filebuffer, 0, SELECTLIST_SIZE * sizeof(wchar_t));
-
-    if (default_file) {
+    if (default_file && *default_file) {
         /* On Windows 10, 11 and possibly others, lpstrFile can be initialized
            with a path and the dialog will start at that location, but *only if
            the path contains a filename*. If it ends with a folder (directory
@@ -903,9 +919,13 @@ void windows_ShowFileDialog(void *ptr)
         if (!(flags & OFN_ALLOWMULTISELECT)) {
             // File is a C string stored in dialog.lpstrFile
             char *chosen_file = WIN_StringToUTF8W(dialog.lpstrFile);
-            const char *opts[2] = { chosen_file, NULL };
-            callback(userdata, opts, getFilterIndex(dialog.nFilterIndex));
-            SDL_free(chosen_file);
+            if (chosen_file) {
+                const char *opts[2] = { chosen_file, NULL };
+                callback(userdata, opts, getFilterIndex(dialog.nFilterIndex));
+                SDL_free(chosen_file);
+            } else {
+                callback(userdata, NULL, -1);
+            }
         } else {
             /* File is either a C string if the user chose a single file, else
                it's a series of strings formatted like:
@@ -914,115 +934,51 @@ void windows_ShowFileDialog(void *ptr)
 
                The code below will only stop on a double NULL in all cases, so
                it is important that the rest of the buffer has been zeroed. */
-            char chosen_folder[MAX_PATH];
-            char chosen_file[MAX_PATH];
             wchar_t *file_ptr = dialog.lpstrFile;
             size_t nfiles = 0;
-            size_t chosen_folder_size;
-            char **chosen_files_list = (char **) SDL_malloc(sizeof(char *) * (nfiles + 1));
-
-            if (!chosen_files_list) {
-                callback(userdata, NULL, -1);
-                SDL_free(filebuffer);
-                return;
-            }
-
-            chosen_files_list[nfiles] = NULL;
-
-            if (WideCharToMultiByte(CP_UTF8, 0, file_ptr, -1, chosen_folder, MAX_PATH, NULL, NULL) == 0) {
-                SDL_SetError("Path too long or invalid character in path");
-                SDL_free(chosen_files_list);
-                callback(userdata, NULL, -1);
-                SDL_free(filebuffer);
-                return;
-            }
-
-            chosen_folder_size = SDL_strlen(chosen_folder);
-            SDL_strlcpy(chosen_file, chosen_folder, MAX_PATH);
-            chosen_file[chosen_folder_size] = '\\';
+            char *chosen_folder = WIN_StringToUTF8W(file_ptr);
+            char **chosen_files_list = (char **) SDL_calloc(2, sizeof(char *));
+            bool success = chosen_folder && chosen_files_list;
 
             file_ptr += SDL_wcslen(file_ptr) + 1;
 
-            while (*file_ptr) {
-                nfiles++;
-                char **new_cfl = (char **) SDL_realloc(chosen_files_list, sizeof(char *) * (nfiles + 1));
+            while (success && *file_ptr) {
+                char *chosen_file = WIN_StringToUTF8W(file_ptr);
+                char **new_cfl = (char **) SDL_realloc(chosen_files_list, sizeof(char *) * (nfiles + 2));
 
-                if (!new_cfl) {
-                    for (size_t i = 0; i < nfiles - 1; i++) {
-                        SDL_free(chosen_files_list[i]);
-                    }
-
-                    SDL_free(chosen_files_list);
-                    callback(userdata, NULL, -1);
-                    SDL_free(filebuffer);
-                    return;
+                if (new_cfl) {
+                    chosen_files_list = new_cfl;
                 }
 
-                chosen_files_list = new_cfl;
-                chosen_files_list[nfiles] = NULL;
-
-                int diff = ((int) chosen_folder_size) + 1;
-
-                if (WideCharToMultiByte(CP_UTF8, 0, file_ptr, -1, chosen_file + diff, MAX_PATH - diff, NULL, NULL) == 0) {
-                    SDL_SetError("Path too long or invalid character in path");
-
-                    for (size_t i = 0; i < nfiles - 1; i++) {
-                        SDL_free(chosen_files_list[i]);
-                    }
-
-                    SDL_free(chosen_files_list);
-                    callback(userdata, NULL, -1);
-                    SDL_free(filebuffer);
-                    return;
+                if (chosen_file && new_cfl && SDL_asprintf(&chosen_files_list[nfiles], "%s\\%s", chosen_folder, chosen_file) >= 0) {
+                    nfiles++;
+                    chosen_files_list[nfiles] = NULL;
+                } else {
+                    success = false;
                 }
 
+                SDL_free(chosen_file);
                 file_ptr += SDL_wcslen(file_ptr) + 1;
-
-                chosen_files_list[nfiles - 1] = SDL_strdup(chosen_file);
-
-                if (!chosen_files_list[nfiles - 1]) {
-                    for (size_t i = 0; i < nfiles - 1; i++) {
-                        SDL_free(chosen_files_list[i]);
-                    }
-
-                    SDL_free(chosen_files_list);
-                    callback(userdata, NULL, -1);
-                    SDL_free(filebuffer);
-                    return;
-                }
             }
 
             // If the user chose only one file, it's all just one string
-            if (nfiles == 0) {
-                nfiles++;
-                char **new_cfl = (char **) SDL_realloc(chosen_files_list, sizeof(char *) * (nfiles + 1));
-
-                if (!new_cfl) {
-                    SDL_free(chosen_files_list);
-                    callback(userdata, NULL, -1);
-                    SDL_free(filebuffer);
-                    return;
-                }
-
-                chosen_files_list = new_cfl;
-                chosen_files_list[nfiles] = NULL;
-                chosen_files_list[nfiles - 1] = SDL_strdup(chosen_folder);
-
-                if (!chosen_files_list[nfiles - 1]) {
-                    SDL_free(chosen_files_list);
-                    callback(userdata, NULL, -1);
-                    SDL_free(filebuffer);
-                    return;
-                }
+            if (success && nfiles == 0) {
+                chosen_files_list[nfiles++] = chosen_folder;
+                chosen_folder = NULL;
             }
 
-            callback(userdata, (const char * const *) chosen_files_list, getFilterIndex(dialog.nFilterIndex));
+            if (success) {
+                callback(userdata, (const char * const *) chosen_files_list, getFilterIndex(dialog.nFilterIndex));
+            } else {
+                callback(userdata, NULL, -1);
+            }
 
             for (size_t i = 0; i < nfiles; i++) {
                 SDL_free(chosen_files_list[i]);
             }
 
             SDL_free(chosen_files_list);
+            SDL_free(chosen_folder);
         }
     } else {
         DWORD error = pCommDlgExtendedError();
@@ -1096,6 +1052,24 @@ void windows_ShowFolderDialog(void *ptr)
         }
     }
 
+    wchar_t *default_folder_w = NULL;
+
+    if (default_folder) {
+        default_folder_w = WIN_UTF8ToStringW(default_folder);
+        if (!default_folder_w) {
+            SDL_free(title_w);
+            callback(userdata, NULL, -1);
+            return;
+        }
+
+        // The shell doesn't support forward slashes in paths
+        for (wchar_t *chrptr = default_folder_w; *chrptr; chrptr++) {
+            if (*chrptr == L'/') {
+                *chrptr = L'\\';
+            }
+        }
+    }
+
     wchar_t buffer[MAX_PATH];
 
     BROWSEINFOW dialog;
@@ -1105,18 +1079,24 @@ void windows_ShowFolderDialog(void *ptr)
     dialog.lpszTitle = title_w;
     dialog.ulFlags = BIF_USENEWUI;
     dialog.lpfn = browse_callback_proc;
-    dialog.lParam = (LPARAM)args->default_folder;
+    dialog.lParam = (LPARAM)default_folder_w;
     dialog.iImage = 0;
 
     LPITEMIDLIST lpItem = SHBrowseForFolderW(&dialog);
 
+    SDL_free(default_folder_w);
     SDL_free(title_w);
 
     if (lpItem != NULL) {
-        SHGetPathFromIDListW(lpItem, buffer);
-        char *chosen_file = WIN_StringToUTF8W(buffer);
+        char *chosen_file = NULL;
+        if (SHGetPathFromIDListW(lpItem, buffer)) {
+            chosen_file = WIN_StringToUTF8W(buffer);
+        } else {
+            SDL_SetError("The selected folder isn't part of the file system");
+        }
+        CoTaskMemFree(lpItem);
         const char *files[2] = { chosen_file, NULL };
-        callback(userdata, (const char * const *) files, -1);
+        callback(userdata, chosen_file ? (const char * const *) files : NULL, -1);
         SDL_free(chosen_file);
     } else {
         const char *files[1] = { NULL };

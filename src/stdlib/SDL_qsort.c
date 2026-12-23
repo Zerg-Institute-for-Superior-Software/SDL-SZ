@@ -25,10 +25,6 @@
 // tapdance to support the various qsort_r interfaces, or bridge from
 // the C runtime's non-SDLCALL compare functions.
 
-#ifdef assert
-#undef assert
-#endif
-#define assert SDL_assert
 #ifdef malloc
 #undef malloc
 #endif
@@ -402,14 +398,12 @@ fprintf(stderr,"-> %d %d %d @ %p %p %p\n",*(int*)m1,*(int*)m2,*(int*)m3, m1,m2,m
 /* ---------------------------------------------------------------------- */
 
 static void qsort_r_nonaligned(void *base, size_t nmemb, size_t size,
-           int (SDLCALL *compare)(void *, const void *, const void *), void *userdata) {
+           int (SDLCALL *compare)(void *, const void *, const void *), void *userdata, char *pivot) {
 
   stack_entry stack[STACK_SIZE];
   int stacktop=0;
   char *first,*last;
-  char *pivot=malloc(size);
   size_t trunc=TRUNC_nonaligned*size;
-  assert(pivot != NULL);
 
   first=(char*)base; last=first+(nmemb-1)*size;
 
@@ -430,18 +424,15 @@ static void qsort_r_nonaligned(void *base, size_t nmemb, size_t size,
   }
   PreInsertion(SWAP_nonaligned,TRUNC_nonaligned,size);
   Insertion(SWAP_nonaligned);
-  free(pivot);
 }
 
 static void qsort_r_aligned(void *base, size_t nmemb, size_t size,
-           int (SDLCALL *compare)(void *,const void *, const void *), void *userdata) {
+           int (SDLCALL *compare)(void *,const void *, const void *), void *userdata, char *pivot) {
 
   stack_entry stack[STACK_SIZE];
   int stacktop=0;
   char *first,*last;
-  char *pivot=malloc(size);
   size_t trunc=TRUNC_aligned*size;
-  assert(pivot != NULL);
 
   first=(char*)base; last=first+(nmemb-1)*size;
 
@@ -462,17 +453,14 @@ static void qsort_r_aligned(void *base, size_t nmemb, size_t size,
   }
   PreInsertion(SWAP_aligned,TRUNC_aligned,size);
   Insertion(SWAP_aligned);
-  free(pivot);
 }
 
 static void qsort_r_words(void *base, size_t nmemb,
-           int (SDLCALL *compare)(void *,const void *, const void *), void *userdata) {
+           int (SDLCALL *compare)(void *,const void *, const void *), void *userdata, char *pivot) {
 
   stack_entry stack[STACK_SIZE];
   int stacktop=0;
   char *first,*last;
-  char *pivot=malloc(WORD_BYTES);
-  assert(pivot != NULL);
 
   first=(char*)base; last=first+(nmemb-1)*WORD_BYTES;
 
@@ -513,21 +501,50 @@ fprintf(stderr, "after partitioning first=#%lu last=#%lu\n", (first-(char*)base)
       *pr=*pl; }
     if (pr!=(int*)first) *pr=*(int*)pivot;
   }
-  free(pivot);
 }
+
+/* ---------------------------------------------------------------------- */
+
+/* BEGIN SDL CHANGE ... a heap sort, which doesn't need any memory. */
+static void heap_sort_r(char *base, size_t nmemb, size_t size,
+           int (SDLCALL *compare)(void *, const void *, const void *), void *userdata) {
+
+  size_t start=nmemb/2, end=nmemb;
+
+  while (end>1) {
+    size_t parent, child;
+    if (start>0) --start;	/* still building the heap */
+    else { --end; SWAP_nonaligned(base,base+end*size); }
+    for (parent=start; (child=2*parent+1)<end; parent=child) {
+      if (child+1<end && compare(userdata,base+child*size,base+(child+1)*size)<0) ++child;
+      if (compare(userdata,base+parent*size,base+child*size)>=0) break;
+      SWAP_nonaligned(base+parent*size,base+child*size);
+    }
+  }
+}
+/* END SDL CHANGE ... a heap sort, which doesn't need any memory. */
 
 /* ---------------------------------------------------------------------- */
 
 void SDL_qsort_r(void *base, size_t nmemb, size_t size,
            SDL_CompareCallback_r compare, void *userdata) {
 
+  char *pivot;
+
   if (nmemb<=1) return;
+  pivot=malloc(size);
+  if (!pivot) {
+    /* There is no way to report an error, so sort without a copy of the pivot. */
+    heap_sort_r(base,nmemb,size,compare,userdata);
+    return;
+  }
   if (((uintptr_t)base|size)&(WORD_BYTES-1))
-    qsort_r_nonaligned(base,nmemb,size,compare,userdata);
+    qsort_r_nonaligned(base,nmemb,size,compare,userdata,pivot);
   else if (size!=WORD_BYTES)
-    qsort_r_aligned(base,nmemb,size,compare,userdata);
+    qsort_r_aligned(base,nmemb,size,compare,userdata,pivot);
   else
-    qsort_r_words(base,nmemb,compare,userdata);
+    qsort_r_words(base,nmemb,compare,userdata,pivot);
+  free(pivot);
 }
 
 static int SDLCALL qsort_non_r_bridge(void *userdata, const void *a, const void *b)

@@ -135,7 +135,7 @@ static bool EV_IsMouse(int fd)
         return true;
     }
 
-    return true;
+    return false;
 }
 
 /*
@@ -210,17 +210,24 @@ static SDL_hapticlist_item *HapticByInstanceID(SDL_HapticID instance_id)
 #ifdef SDL_USE_LIBUDEV
 static void haptic_udev_callback(SDL_UDEV_deviceevent udev_type, int udev_class, const char *devpath)
 {
-    if (!devpath || !(udev_class & SDL_UDEV_DEVICE_JOYSTICK)) {
+    if (!devpath) {
         return;
     }
 
     switch (udev_type) {
     case SDL_UDEV_DEVICEADDED:
+        if (!(udev_class & SDL_UDEV_DEVICE_JOYSTICK)) {
+            return;
+        }
+        SDL_LockJoysticks();
         MaybeAddDevice(devpath);
+        SDL_UnlockJoysticks();
         break;
 
     case SDL_UDEV_DEVICEREMOVED:
+        SDL_LockJoysticks();
         MaybeRemoveDevice(devpath);
+        SDL_UnlockJoysticks();
         break;
 
     default:
@@ -361,8 +368,9 @@ static const char *SDL_SYS_HapticNameFromFD(int fd)
 {
     static char namebuf[128];
 
-    // We use the evdev name ioctl.
-    if (ioctl(fd, EVIOCGNAME(sizeof(namebuf)), namebuf) <= 0) {
+    // We use the evdev name ioctl. The kernel doesn't terminate a name that is too long.
+    SDL_zeroa(namebuf);
+    if (ioctl(fd, EVIOCGNAME(sizeof(namebuf) - 1), namebuf) <= 0) {
         return NULL;
     }
 
@@ -465,6 +473,10 @@ bool SDL_SYS_HapticOpen(SDL_Haptic *haptic)
 
     // Set the fname.
     haptic->hwdata->fname = SDL_strdup(item->fname);
+    if (!haptic->hwdata->fname) {
+        SDL_SYS_HapticClose(haptic);
+        return false;
+    }
     return true;
 }
 
@@ -481,8 +493,9 @@ int SDL_SYS_HapticMouse(void)
         // Open the device.
         fd = open(item->fname, O_RDWR | O_CLOEXEC, 0);
         if (fd < 0) {
-            return SDL_SetError("Haptic: Unable to open %s: %s",
-                                item->fname, strerror(errno));
+            SDL_SetError("Haptic: Unable to open %s: %s",
+                         item->fname, strerror(errno));
+            return -1;
         }
 
         // Is it a mouse?
@@ -571,6 +584,10 @@ bool SDL_SYS_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystick)
     }
 
     haptic->hwdata->fname = SDL_strdup(joystick->hwdata->fname);
+    if (!haptic->hwdata->fname) {
+        SDL_SYS_HapticClose(haptic);
+        return false;
+    }
 
     name = SDL_SYS_HapticNameFromFD(fd);
     if (name) {
@@ -602,9 +619,6 @@ void SDL_SYS_HapticClose(SDL_Haptic *haptic)
         SDL_free(haptic->hwdata);
         haptic->hwdata = NULL;
     }
-
-    // Clear the rest.
-    SDL_zerop(haptic);
 }
 
 /*
@@ -672,10 +686,10 @@ static bool SDL_SYS_ToDirection(Uint16 *dest, const SDL_HapticDirection *src)
             The first value of a spherical direction is practically the same as a
             Polar direction, except that we have to add 90 degrees. It is the angle
             from EAST {1,0} towards SOUTH {0,1}.
-            --> add 9000
+            --> add 9000, and 36000 more because the angle can be negative
             --> finally convert to [0,0xFFFF] as in case SDL_HAPTIC_POLAR.
         */
-        tmp = ((src->dir[0]) + 9000) % 36000; // Convert to polars
+        tmp = ((src->dir[0] % 36000) + 45000) % 36000; // Convert to polars
         tmp = (tmp * 0x8000) / 18000;         // convert to range [0,0xFFFF]
         *dest = (Uint16)tmp;
         break;

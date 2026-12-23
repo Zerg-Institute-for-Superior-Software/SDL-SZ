@@ -63,16 +63,16 @@ static Uint32 IBus_ModState(void)
     SDL_Keymod sdl_mods = SDL_GetModState();
 
     // Not sure about MOD3, MOD4 and HYPER mappings
-    if (sdl_mods & SDL_KMOD_LSHIFT) {
+    if (sdl_mods & SDL_KMOD_SHIFT) {
         ibus_mods |= IBUS_SHIFT_MASK;
     }
     if (sdl_mods & SDL_KMOD_CAPS) {
         ibus_mods |= IBUS_LOCK_MASK;
     }
-    if (sdl_mods & SDL_KMOD_LCTRL) {
+    if (sdl_mods & SDL_KMOD_CTRL) {
         ibus_mods |= IBUS_CONTROL_MASK;
     }
-    if (sdl_mods & SDL_KMOD_LALT) {
+    if (sdl_mods & SDL_KMOD_ALT) {
         ibus_mods |= IBUS_MOD1_MASK;
     }
     if (sdl_mods & SDL_KMOD_NUM) {
@@ -95,6 +95,8 @@ static bool IBus_EnterVariant(DBusConnection *conn, DBusMessageIter *iter, SDL_D
                                   DBusMessageIter *inside, const char *struct_id, size_t id_size)
 {
     DBusMessageIter sub;
+    const char *name = NULL;
+
     if (dbus->message_iter_get_arg_type(iter) != DBUS_TYPE_VARIANT) {
         return false;
     }
@@ -111,8 +113,8 @@ static bool IBus_EnterVariant(DBusConnection *conn, DBusMessageIter *iter, SDL_D
         return false;
     }
 
-    dbus->message_iter_get_basic(inside, &struct_id);
-    if (!struct_id || SDL_strncmp(struct_id, struct_id, id_size) != 0) {
+    dbus->message_iter_get_basic(inside, &name);
+    if (!name || SDL_strncmp(name, struct_id, id_size) != 0) {
         return false;
     }
     return true;
@@ -147,7 +149,7 @@ static bool IBus_GetDecorationPosition(DBusConnection *conn, DBusMessageIter *it
     while (dbus->message_iter_get_arg_type(&array) == DBUS_TYPE_VARIANT) {
         DBusMessageIter sub;
         if (IBus_EnterVariant(conn, &array, dbus, &sub, "IBusAttribute", sizeof("IBusAttribute"))) {
-            Uint32 type;
+            Uint32 type = 0;
 
             dbus->message_iter_next(&sub);
             dbus->message_iter_next(&sub);
@@ -160,7 +162,9 @@ static bool IBus_GetDecorationPosition(DBusConnection *conn, DBusMessageIter *it
             // Uint32 start_index: starting position for the style (utf8-char)
             // Uint32 end_index: end position for the style (utf8-char)
 
-            dbus->message_iter_get_basic(&sub, &type);
+            if (dbus->message_iter_get_arg_type(&sub) == DBUS_TYPE_UINT32) {
+                dbus->message_iter_get_basic(&sub, &type);
+            }
             // We only use the background type to determine the selection
             if (type == 3) {
                 Uint32 start = -1;
@@ -314,7 +318,6 @@ static char *IBus_GetDBusAddressFilename(void)
     const char *disp_env;
     char config_dir[PATH_MAX];
     char *display = NULL;
-    const char *addr;
     const char *conf_env;
     char *key;
     char file_path[PATH_MAX];
@@ -330,13 +333,7 @@ static char *IBus_GetDBusAddressFilename(void)
         return NULL;
     }
 
-    // Use this environment variable if it exists.
-    addr = SDL_getenv("IBUS_ADDRESS");
-    if (addr && *addr) {
-        return SDL_strdup(addr);
-    }
-
-    /* Otherwise, we have to get the hostname, display, machine id, config dir
+    /* We have to get the hostname, display, machine id, config dir
        and look up the address from a filepath using all those bits, eek. */
     disp_env = SDL_getenv("DISPLAY");
 
@@ -423,6 +420,20 @@ static void SDLCALL IBus_SetCapabilities(void *data, const char *name, const cha
     }
 }
 
+static void IBus_ReleaseConnection(SDL_DBusContext *dbus)
+{
+    if (ibus_conn) {
+        // if using portal, ibus_conn == session_conn; don't close it here.
+        if (!ibus_is_portal_interface) {
+            dbus->connection_close(ibus_conn);
+        } else if (input_ctx_path) {
+            dbus->connection_unregister_object_path(ibus_conn, input_ctx_path);
+        }
+        dbus->connection_unref(ibus_conn);
+        ibus_conn = NULL;
+    }
+}
+
 static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
 {
     const char *client_name = "SDL3_Application";
@@ -433,6 +444,9 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
 
     SDL_zero(ibus_vtable);
     ibus_vtable.message_function = &IBus_MessageHandler;
+
+    // If there is one, we lost it
+    IBus_ReleaseConnection(dbus);
 
     /* try the portal interface first. Modern systems have this in general,
        and sandbox things like FlakPak and Snaps, etc, require it. */
@@ -460,7 +474,7 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
         dbus->connection_flush(ibus_conn);
 
         if (!dbus->bus_register(ibus_conn, NULL)) {
-            ibus_conn = NULL;
+            IBus_ReleaseConnection(dbus);
             return false;
         }
 
@@ -486,6 +500,11 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
     }
     SDL_DBus_FreeReply(&reply);
 
+    if (!result) {
+        IBus_ReleaseConnection(dbus);
+        return false;
+    }
+
     SDL_Window *window = SDL_GetKeyboardFocus();
     if (SDL_TextInputActive(window)) {
         SDL_IBus_SetFocus(true);
@@ -493,7 +512,7 @@ static bool IBus_SetupConnection(SDL_DBusContext *dbus, const char *addr)
     } else {
         SDL_IBus_SetFocus(false);
     }
-    return result;
+    return true;
 }
 
 static bool IBus_CheckConnection(SDL_DBusContext *dbus)
@@ -551,10 +570,17 @@ bool SDL_IBus_Init(void)
     SDL_DBusContext *dbus = SDL_DBus_GetContext();
 
     if (dbus) {
-        char *addr_file = IBus_GetDBusAddressFilename();
+        char *addr_file;
         char *addr;
         char *addr_file_dir;
 
+        // Use this environment variable if it exists.
+        const char *addr_env = SDL_getenv("IBUS_ADDRESS");
+        if (addr_env && *addr_env) {
+            return IBus_SetupConnection(dbus, addr_env);
+        }
+
+        addr_file = IBus_GetDBusAddressFilename();
         if (!addr_file) {
             return false;
         }
@@ -604,11 +630,6 @@ void SDL_IBus_Quit(void)
 {
     SDL_DBusContext *dbus;
 
-    if (input_ctx_path) {
-        SDL_free(input_ctx_path);
-        input_ctx_path = NULL;
-    }
-
     if (ibus_addr_file) {
         SDL_free(ibus_addr_file);
         ibus_addr_file = NULL;
@@ -616,10 +637,13 @@ void SDL_IBus_Quit(void)
 
     dbus = SDL_DBus_GetContext();
 
-    // if using portal, ibus_conn == session_conn; don't release it here.
-    if (dbus && ibus_conn && !ibus_is_portal_interface) {
-        dbus->connection_close(ibus_conn);
-        dbus->connection_unref(ibus_conn);
+    if (dbus) {
+        IBus_ReleaseConnection(dbus);
+    }
+
+    if (input_ctx_path) {
+        SDL_free(input_ctx_path);
+        input_ctx_path = NULL;
     }
 
     ibus_conn = NULL;
@@ -732,7 +756,8 @@ void SDL_IBus_PumpEvents(void)
     if (IBus_CheckConnection(dbus)) {
         dbus->connection_read_write(ibus_conn, 0);
 
-        while (dbus->connection_dispatch(ibus_conn) == DBUS_DISPATCH_DATA_REMAINS) {
+        // The connection can get lost while a message is handled
+        while (ibus_conn && dbus->connection_dispatch(ibus_conn) == DBUS_DISPATCH_DATA_REMAINS) {
             // Do nothing, actual work happens in IBus_MessageHandler
         }
     }

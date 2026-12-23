@@ -504,7 +504,8 @@ static Sint16 MS_ADPCM_ProcessNibble(MS_ADPCM_ChannelState *cstate, Sint32 sampl
     Sint32 errordelta;
     Uint32 delta = cstate->delta;
 
-    new_sample = (sample1 * cstate->coeff1 + sample2 * cstate->coeff2) / 256;
+    // The sum of both products can need 33 bits.
+    new_sample = (Sint32)(((Sint64)sample1 * cstate->coeff1 + (Sint64)sample2 * cstate->coeff2) / 256);
     // The nibble is a signed 4-bit error delta.
     errordelta = (Sint32)nybble - (nybble >= 0x08 ? 0x10 : 0);
     new_sample += (Sint32)delta * errordelta;
@@ -541,7 +542,7 @@ static bool MS_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
 
         // Load the coefficient pair into the channel state.
         coeffindex = state->block.data[o];
-        if (coeffindex > ddata->coeffcount) {
+        if (coeffindex >= ddata->coeffcount) {
             return SDL_SetError("Invalid MS ADPCM coefficient index in block header");
         }
         cstate[c].coeff1 = ddata->coeff[coeffindex * 2];
@@ -559,7 +560,9 @@ static bool MS_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
         if (sample >= 0x8000) {
             sample -= 0x10000;
         }
-        state->output.data[state->output.pos + channels] = (Sint16)sample;
+        if (state->framesleft > 1) {
+            state->output.data[state->output.pos + channels] = (Sint16)sample;
+        }
 
         o = (size_t)channels * 5 + c * 2;
         sample = state->block.data[o] | ((Sint32)state->block.data[o + 1] << 8);
@@ -573,11 +576,12 @@ static bool MS_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
 
     state->block.pos += state->blockheadersize;
 
-    // Skip second sample frame that came from the header.
-    state->output.pos += state->channels;
-
-    // Header provided two sample frames.
-    state->framesleft -= 2;
+    // Header provided two sample frames, but the second one may not be needed.
+    state->framesleft--;
+    if (state->framesleft > 0) {
+        state->output.pos += state->channels;
+        state->framesleft--;
+    }
 
     return true;
 }
@@ -940,10 +944,7 @@ static bool IMA_ADPCM_DecodeBlockHeader(ADPCM_DecoderState *state)
         step = (Sint16)state->block.data[o + 2];
         cstate[c] = (Sint8)(step > 0x80 ? step - 0x100 : step);
 
-        // Reserved byte in block header, should be 0.
-        if (state->block.data[o + 3] != 0) {
-            /* Uh oh, corrupt data?  Buggy code? */;
-        }
+        // The last byte is reserved and should be 0. It can be missing in a truncated file.
     }
 
     state->block.pos += state->blockheadersize;
@@ -970,7 +971,7 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
 
     size_t blockpos = state->block.pos;
     size_t blocksize = state->block.size;
-    size_t blockleft = blocksize - blockpos;
+    size_t blockleft = blocksize > blockpos ? blocksize - blockpos : 0;
 
     size_t outpos = state->output.pos;
 
@@ -982,11 +983,13 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
     bytesrequired = (blockframesleft + 7) / 8 * subblockframesize;
     if (blockleft < bytesrequired) {
         // Data truncated. Calculate how many samples we can get out if it.
-        const size_t guaranteedframes = blockleft / subblockframesize;
         const size_t remainingbytes = blockleft % subblockframesize;
-        blockframesleft = guaranteedframes;
+        Sint64 availableframes = (Sint64)(blockleft / subblockframesize) * 8;
         if (remainingbytes > subblockframesize - 4) {
-            blockframesleft += (Sint64)(remainingbytes % 4) * 2;
+            availableframes += (Sint64)(remainingbytes % 4) * 2;
+        }
+        if (blockframesleft > availableframes) {
+            blockframesleft = availableframes;
         }
         // Signal the truncation.
         result = false;
@@ -1009,7 +1012,7 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
                 if (i & 1) {
                     nybble >>= 4;
                 } else {
-                    nybble = state->block.data[blockpos++];
+                    nybble = state->block.data[blockpos + c * 4 + i / 2];
                 }
 
                 sample = IMA_ADPCM_ProcessNibble((Sint8 *)state->cstate + c, sample, nybble & 0x0f);
@@ -1017,6 +1020,7 @@ static bool IMA_ADPCM_DecodeBlockData(ADPCM_DecoderState *state)
             }
         }
 
+        blockpos += subblockframesize;
         outpos += channels * subblocksamples;
         state->framesleft -= subblocksamples;
         blockframesleft -= subblocksamples;
@@ -1087,7 +1091,7 @@ static bool IMA_ADPCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_le
 
     // Decode block by block. A truncated block will stop the decoding.
     bytesleft = state.input.size - state.input.pos;
-    while (state.framesleft > 0 && bytesleft >= state.blockheadersize) {
+    while (state.framesleft > 0 && bytesleft >= state.blockheadersize - 1) {
         state.block.data = state.input.data + state.input.pos;
         state.block.size = bytesleft < state.blocksize ? bytesleft : state.blocksize;
         state.block.pos = 0;
@@ -1301,6 +1305,12 @@ static bool LAW_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
     return true;
 }
 
+// The size of a sample frame in the file. nBlockAlign should be the same, but it's smaller in some files.
+static size_t PCM_GetFrameSize(const WaveFormat *format)
+{
+    return (size_t)format->channels * format->bitspersample / 8;
+}
+
 static bool PCM_Init(WaveFile *file, size_t datalength)
 {
     WaveFormat *format = &file->format;
@@ -1331,12 +1341,12 @@ static bool PCM_Init(WaveFile *file, size_t datalength)
     }
 
     if ((file->trunchint == TruncVeryStrict || file->trunchint == TruncStrict)) {
-        if (format->blockalign > 1 && datalength % format->blockalign) {
+        if (datalength % PCM_GetFrameSize(format)) {
             return SDL_SetError("Truncated data chunk in WAVE file");
         }
     }
 
-    file->sampleframes = WaveAdjustToFactValue(file, datalength / format->blockalign);
+    file->sampleframes = WaveAdjustToFactValue(file, datalength / PCM_GetFrameSize(format));
     if (file->sampleframes < 0) {
         return false;
     }
@@ -1402,7 +1412,7 @@ static bool PCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
     size_t outputsize;
 
     if (chunk->length != chunk->size) {
-        file->sampleframes = WaveAdjustToFactValue(file, chunk->size / format->blockalign);
+        file->sampleframes = WaveAdjustToFactValue(file, chunk->size / PCM_GetFrameSize(format));
         if (file->sampleframes < 0) {
             return false;
         }
@@ -1421,7 +1431,7 @@ static bool PCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
     }
 
     outputsize = (size_t)file->sampleframes;
-    if (SafeMult(&outputsize, format->blockalign)) {
+    if (SafeMult(&outputsize, PCM_GetFrameSize(format))) {
         return SDL_SetError("WAVE file too big");
     } else if (outputsize > SDL_MAX_UINT32 || file->sampleframes > SIZE_MAX) {
         return SDL_SetError("WAVE file too big");
@@ -1818,7 +1828,7 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
         }
     } else if (RIFFchunk.fourcc == WAVE) {
         // RIFF chunk missing or skipped. Length unknown.
-        RIFFchunk.position = 0;
+        RIFFchunk.position = RIFFstart;
         RIFFchunk.length = 0;
     } else {
         return SDL_SetError("Could not find RIFF or WAVE identifiers (not a Waveform file)");
@@ -1889,6 +1899,9 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
                size. This also means a malicious file can't allocate 4 gigabytes
                for the chunks without actually supplying a 4 gigabyte file. */
             if ((flen > 0) && ((chunk->position + chunk->length) > flen)) {
+                if (file->trunchint == TruncVeryStrict || file->trunchint == TruncStrict) {
+                    return SDL_SetError("Could not read data of WAVE data chunk");
+                }
                 chunk->length = (Uint32) (flen - chunk->position);
             }
 
@@ -2040,7 +2053,7 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
      * by checks earlier in this function.
      */
     spec->freq = format->frequency;
-    spec->channels = (Uint8)format->channels;
+    spec->channels = format->channels;
     spec->format = SDL_AUDIO_UNKNOWN;
 
     switch (format->encoding) {

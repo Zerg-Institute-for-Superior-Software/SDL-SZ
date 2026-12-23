@@ -54,23 +54,27 @@ bool HAIKU_SetClipboardText(SDL_VideoDevice *_this, const char *text)
 char *HAIKU_GetClipboardText(SDL_VideoDevice *_this) {
     BMessage *clip = NULL;
     const char *text = NULL;
-    ssize_t length;
-    char *result;
+    ssize_t length = 0;
+    char *result = NULL;
     if (be_clipboard->Lock()) {
         if ((clip = be_clipboard->Data())) {
             // Presumably the string of characters is ascii-format
             clip->FindData("text/plain", B_MIME_TYPE, (const void **)&text,
                 &length);
         }
+        if (text) {
+            // Copy the data, which isn't null-terminated and belongs to the clipboard, and pass on to SDL
+            result = (char *)SDL_malloc((length + 1) * sizeof(char));
+            if (result) {
+                SDL_memcpy(result, text, length);
+                result[length] = '\0';
+            }
+        }
         be_clipboard->Unlock();
     }
 
     if (!text) {
         result = SDL_strdup("");
-    } else {
-        // Copy the data and pass on to SDL
-        result = (char *)SDL_malloc((length + 1) * sizeof(char));
-        SDL_strlcpy(result, text, length + 1);
     }
 
     return result;

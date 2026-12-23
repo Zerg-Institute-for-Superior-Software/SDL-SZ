@@ -472,6 +472,9 @@ void WIN_GL_InitExtensions(SDL_VideoDevice *_this)
 
     hglrc = _this->gl_data->wglCreateContext(hdc);
     if (!hglrc) {
+        ReleaseDC(hwnd, hdc);
+        DestroyWindow(hwnd);
+        WIN_PumpEventsForHWND(_this, hwnd);
         return;
     }
     _this->gl_data->wglMakeCurrent(hdc, hglrc);
@@ -786,25 +789,11 @@ bool WIN_GL_UseEGL(SDL_VideoDevice *_this)
            (_this->gl_config.major_version == _this->gl_data->es_profile_max_supported_version.major && _this->gl_config.minor_version > _this->gl_data->es_profile_max_supported_version.minor);
 }
 
-SDL_GLContext WIN_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+// actual work of WIN_GL_CreateContext() happens here.
+static SDL_GLContext WIN_GL_CreateContextInternal(SDL_VideoDevice *_this, SDL_Window *window)
 {
     HDC hdc = window->internal->hdc;
     HGLRC context, share_context;
-
-    if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES && WIN_GL_UseEGL(_this)) {
-#ifdef SDL_VIDEO_OPENGL_EGL
-        // Switch to EGL based functions
-
-        if (!WIN_GL_LoadLibrary_EGLFallback(_this, NULL)) {
-            return NULL;
-        }
-
-        return WIN_GLES_CreateContext(_this, window);
-#else
-        SDL_SetError("SDL not configured with EGL support");
-        return NULL;
-#endif
-    }
 
     if (_this->gl_config.share_with_current_context) {
         share_context = (HGLRC)SDL_GL_GetCurrentContext();
@@ -901,6 +890,37 @@ SDL_GLContext WIN_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
         SDL_GL_ExtensionSupported("GL_ARB_color_buffer_float");
 
     return (SDL_GLContext)context;
+}
+
+SDL_GLContext WIN_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_Window *current_win;
+    SDL_GLContext current_ctx;
+    SDL_GLContext context;
+
+    if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES && WIN_GL_UseEGL(_this)) {
+#ifdef SDL_VIDEO_OPENGL_EGL
+        // Switch to EGL based functions
+
+        if (!WIN_GL_LoadLibrary_EGLFallback(_this, NULL)) {
+            return NULL;
+        }
+
+        return WIN_GLES_CreateContext(_this, window);
+#else
+        SDL_SetError("SDL not configured with EGL support");
+        return NULL;
+#endif
+    }
+
+    // The current context can be lost in here, even if this fails; save it and reset it in that case.
+    current_win = SDL_GL_GetCurrentWindow();
+    current_ctx = SDL_GL_GetCurrentContext();
+    context = WIN_GL_CreateContextInternal(_this, window);
+    if (!context) {
+        WIN_GL_MakeCurrent(_this, current_win, current_ctx);
+    }
+    return context;
 }
 
 bool WIN_GL_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)

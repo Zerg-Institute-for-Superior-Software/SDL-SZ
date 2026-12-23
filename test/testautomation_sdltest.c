@@ -11,6 +11,42 @@
 
 /* Test case functions */
 
+static SDL_AssertState SDLCALL IgnoreAssertion(const SDL_AssertData *data, void *userdata)
+{
+    return SDL_ASSERTION_IGNORE;
+}
+
+/**
+ * Calls to SDLTest_Assert()
+ */
+static int SDLCALL sdltest_assert(void *arg)
+{
+    SDL_AssertionHandler handler;
+    void *userdata;
+    int passedResult;
+    int failedResult;
+
+    /* A failure also triggers an SDL assertion if they are enabled */
+    handler = SDL_GetAssertionHandler(&userdata);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    SDLTest_ResetAssertSummary();
+    SDLTest_Assert(1, "Call to SDLTest_Assert(1)");
+    passedResult = SDLTest_AssertSummaryToTestResult();
+
+    SDLTest_ResetAssertSummary();
+    SDLTest_Assert(0, "Call to SDLTest_Assert(0), this is expected to fail");
+    failedResult = SDLTest_AssertSummaryToTestResult();
+
+    SDLTest_ResetAssertSummary();
+    SDL_SetAssertionHandler(handler, userdata);
+
+    SDLTest_AssertCheck(passedResult == TEST_RESULT_PASSED, "Verify result after SDLTest_Assert(1); expected: %d, got: %d", TEST_RESULT_PASSED, passedResult);
+    SDLTest_AssertCheck(failedResult == TEST_RESULT_FAILED, "Verify result after SDLTest_Assert(0); expected: %d, got: %d", TEST_RESULT_FAILED, failedResult);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Calls to SDLTest_GenerateRunSeed()
  */
@@ -1013,6 +1049,102 @@ static int SDLCALL sdltest_randomBoundaryNumberSint64(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Draws many boundary values of a range with up to 4 values. All of them are boundary values and must be returned. */
+#define CHECK_NARROW_RANGE(type, function, first, last)                                                              \
+    do {                                                                                                             \
+        int seen[4] = { 0, 0, 0, 0 };                                                                                \
+        int outside = 0;                                                                                             \
+        int missing = 0;                                                                                             \
+        int draw, index;                                                                                             \
+        for (draw = 0; draw < 200; ++draw) {                                                                         \
+            const type value = function((type)(first), (type)(last), true);                                          \
+            if (value < (type)(first) || value > (type)(last)) {                                                     \
+                ++outside;                                                                                           \
+            } else {                                                                                                 \
+                ++seen[value - (type)(first)];                                                                       \
+            }                                                                                                        \
+        }                                                                                                            \
+        for (index = 0; index <= (last) - (first); ++index) {                                                        \
+            if (!seen[index]) {                                                                                      \
+                ++missing;                                                                                           \
+            }                                                                                                        \
+        }                                                                                                            \
+        SDLTest_AssertCheck(outside == 0 && missing == 0,                                                            \
+                            "Verify values of " #function "(%d, %d, true); expected: all in range, got: %d missing, %d outside", \
+                            (first), (last), missing, outside);                                                      \
+    } while (0)
+
+/**
+ * Calls to random boundary number generators with very small ranges
+ */
+static int SDLCALL sdltest_randomBoundaryNumberNarrowRange(void *arg)
+{
+    int size;
+
+    for (size = 2; size <= 4; ++size) {
+        const int first = 10;
+        const int last = first + size - 1;
+        const int signed_first = -2;
+        const int signed_last = signed_first + size - 1;
+
+        CHECK_NARROW_RANGE(Uint8, SDLTest_RandomUint8BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Uint16, SDLTest_RandomUint16BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Uint32, SDLTest_RandomUint32BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Uint64, SDLTest_RandomUint64BoundaryValue, first, last);
+        CHECK_NARROW_RANGE(Sint8, SDLTest_RandomSint8BoundaryValue, signed_first, signed_last);
+        CHECK_NARROW_RANGE(Sint16, SDLTest_RandomSint16BoundaryValue, signed_first, signed_last);
+        CHECK_NARROW_RANGE(Sint32, SDLTest_RandomSint32BoundaryValue, signed_first, signed_last);
+        CHECK_NARROW_RANGE(Sint64, SDLTest_RandomSint64BoundaryValue, signed_first, signed_last);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Calls to SDLTest_RandomSint64BoundaryValue with ranges that have more than SDL_MAX_SINT64 values
+ */
+static int SDLCALL sdltest_randomBoundaryNumberSint64WideRange(void *arg)
+{
+    static const struct
+    {
+        Sint64 first, last;
+    } ranges[] = {
+        { -1, SDL_MAX_SINT64 - 1 },  /* The largest difference that fits into Sint64 */
+        { -1, SDL_MAX_SINT64 },
+        { SDL_MIN_SINT64, 0 },
+        { SDL_MIN_SINT64, SDL_MAX_SINT64 }
+    };
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(ranges); ++i) {
+        const Sint64 first = ranges[i].first;
+        const Sint64 last = ranges[i].last;
+        int seen[4] = { 0, 0, 0, 0 };
+        int other = 0;
+        int draw;
+
+        for (draw = 0; draw < 200; ++draw) {
+            const Sint64 value = SDLTest_RandomSint64BoundaryValue(first, last, true);
+            if (value == first) {
+                ++seen[0];
+            } else if (value == first + 1) {
+                ++seen[1];
+            } else if (value == last - 1) {
+                ++seen[2];
+            } else if (value == last) {
+                ++seen[3];
+            } else {
+                ++other;
+            }
+        }
+        SDLTest_AssertCheck(seen[0] && seen[1] && seen[2] && seen[3] && !other,
+                            "Verify values of SDLTest_RandomSint64BoundaryValue(%" SDL_PRIs64 ", %" SDL_PRIs64 ", true); expected: all four boundary values, got: %d, %d, %d and %d times, others: %d",
+                            first, last, seen[0], seen[1], seen[2], seen[3], other);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Calls to SDLTest_RandomIntegerInRange
  */
@@ -1224,6 +1356,96 @@ static int SDLCALL sdltest_randomAsciiStringOfSize(void *arg)
     return TEST_COMPLETED;
 }
 
+/* Counts the blocks that the current thread has allocated and not freed yet */
+
+static struct
+{
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    SDL_ThreadID thread;
+    int blocks;
+} counted_memory;
+
+static void CountBlocks(int change)
+{
+    if (SDL_GetCurrentThreadID() == counted_memory.thread) {
+        counted_memory.blocks += change;
+    }
+}
+
+static void *SDLCALL CountedMalloc(size_t size)
+{
+    CountBlocks(1);
+    return counted_memory.malloc_func(size);
+}
+
+static void *SDLCALL CountedCalloc(size_t nmemb, size_t size)
+{
+    CountBlocks(1);
+    return counted_memory.calloc_func(nmemb, size);
+}
+
+static void *SDLCALL CountedRealloc(void *mem, size_t size)
+{
+    CountBlocks(mem ? 0 : 1);
+    return counted_memory.realloc_func(mem, size);
+}
+
+static void SDLCALL CountedFree(void *mem)
+{
+    CountBlocks(-1);
+    counted_memory.free_func(mem);
+}
+
+/**
+ * Checks that handling Alt+arrow in SDLTest_CommonEvent() doesn't leak memory
+ */
+static int SDLCALL sdltest_commonEventAltArrow(void *arg)
+{
+    const int warmup = 2;
+    const int presses = 20;
+    SDLTest_CommonState state;
+    SDL_Window *window;
+    SDL_Event event;
+    int done = 0;
+    int i;
+
+    window = SDL_CreateWindow("sdltest_commonEventAltArrow", 100, 100, SDL_WINDOW_HIDDEN);
+    if (!window) {
+        SDLTest_Log("Skipping test, can't create a window: %s", SDL_GetError());
+        return TEST_SKIPPED;
+    }
+
+    SDL_zero(state);
+    SDL_zero(event);
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.windowID = SDL_GetWindowID(window);
+    event.key.mod = SDL_KMOD_LALT;
+
+    SDL_GetMemoryFunctions(&counted_memory.malloc_func, &counted_memory.calloc_func, &counted_memory.realloc_func, &counted_memory.free_func);
+    counted_memory.thread = SDL_GetCurrentThreadID();
+    SDL_SetMemoryFunctions(CountedMalloc, CountedCalloc, CountedRealloc, CountedFree);
+    for (i = 0; i < warmup + presses; ++i) {
+        if (i == warmup) {
+            counted_memory.blocks = 0;
+        }
+        event.key.key = (i & 1) ? SDLK_LEFT : SDLK_RIGHT;
+        SDLTest_CommonEvent(&state, &event, &done);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    }
+    SDL_SetMemoryFunctions(counted_memory.malloc_func, counted_memory.calloc_func, counted_memory.realloc_func, counted_memory.free_func);
+
+    SDLTest_AssertPass("SDLTest_CommonEvent()");
+    SDLTest_AssertCheck(done == 0, "Verify that the program goes on; expected: 0, got: %d", done);
+    SDLTest_AssertCheck(counted_memory.blocks < presses, "Verify number of new memory blocks after %d key presses; expected: less, got: %d", presses, counted_memory.blocks);
+
+    SDL_DestroyWindow(window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* SDL_test test cases */
@@ -1287,11 +1509,28 @@ static const SDLTest_TestCaseReference sdltestTest15 = {
     sdltest_generateRunSeed, "sdltest_generateRunSeed", "Checks internal harness function SDLTest_GenerateRunSeed", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference sdltestTest16 = {
+    sdltest_assert, "sdltest_assert", "Calls to SDLTest_Assert", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference sdltestTest17 = {
+    sdltest_commonEventAltArrow, "sdltest_commonEventAltArrow", "Checks for a memory leak when Alt+arrow moves a window", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference sdltestTest18 = {
+    sdltest_randomBoundaryNumberNarrowRange, "sdltest_randomBoundaryNumberNarrowRange", "Calls to random boundary number generators with very small ranges", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference sdltestTest19 = {
+    sdltest_randomBoundaryNumberSint64WideRange, "sdltest_randomBoundaryNumberSint64WideRange", "Calls to random boundary number generator for Sint64 with very large ranges", TEST_ENABLED
+};
+
 /* Sequence of SDL_test test cases */
 static const SDLTest_TestCaseReference *sdltestTests[] = {
     &sdltestTest1, &sdltestTest2, &sdltestTest3, &sdltestTest4, &sdltestTest5, &sdltestTest6,
     &sdltestTest7, &sdltestTest8, &sdltestTest9, &sdltestTest10, &sdltestTest11, &sdltestTest12,
-    &sdltestTest13, &sdltestTest14, &sdltestTest15, NULL
+    &sdltestTest13, &sdltestTest14, &sdltestTest15, &sdltestTest16, &sdltestTest17, &sdltestTest18,
+    &sdltestTest19, NULL
 };
 
 /* SDL_test test suite (global) */

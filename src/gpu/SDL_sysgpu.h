@@ -445,12 +445,18 @@ static inline bool IsIntegerFormat(
     case SDL_GPU_TEXTUREFORMAT_R16_UINT:
     case SDL_GPU_TEXTUREFORMAT_R16G16_UINT:
     case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R32_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32_UINT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_UINT:
     case SDL_GPU_TEXTUREFORMAT_R8_INT:
     case SDL_GPU_TEXTUREFORMAT_R8G8_INT:
     case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_INT:
     case SDL_GPU_TEXTUREFORMAT_R16_INT:
     case SDL_GPU_TEXTUREFORMAT_R16G16_INT:
     case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_INT:
+    case SDL_GPU_TEXTUREFORMAT_R32_INT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32_INT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_INT:
         return true;
 
     default:
@@ -1148,6 +1154,9 @@ struct SDL_GPUDevice
 
     // Store this for SDL_GetGPUShaderFormats()
     SDL_GPUShaderFormat shader_formats;
+
+    // Protects the blit pipelines that the Driver passes to SDL_GPU_FetchBlitPipeline()
+    SDL_Mutex *blit_pipeline_lock;
 
     // Store this for SDL_gpu.c's debug layer
     bool debug_mode;

@@ -59,10 +59,7 @@ bool SDL_SYS_SetTLSData(SDL_TLSData *data)
         return SDL_Generic_SetTLSData(data);
     }
 
-    if (!TlsSetValue(thread_local_storage, data)) {
-        return WIN_SetError("TlsSetValue()");
-    }
-    return true;
+    return (TlsSetValue(thread_local_storage, data) != FALSE);
 }
 
 void SDL_SYS_QuitTLSData(void)

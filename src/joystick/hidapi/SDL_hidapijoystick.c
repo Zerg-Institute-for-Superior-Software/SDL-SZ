@@ -916,11 +916,11 @@ static SDL_HIDAPI_Device *HIDAPI_AddDevice(const struct SDL_hid_device_info *inf
     }
 
     device = (SDL_HIDAPI_Device *)SDL_calloc(1, sizeof(*device));
-    if (!device) {
+    if (!device || !SDL_SetObjectValid(device, SDL_OBJECT_TYPE_HIDAPI_JOYSTICK, true)) {
+        SDL_free(device);
         SDL_free(path);
         return NULL;
     }
-    SDL_SetObjectValid(device, SDL_OBJECT_TYPE_HIDAPI_JOYSTICK, true);
     device->path = path;
     device->seen = true;
     device->vendor_id = info->vendor_id;
@@ -1194,7 +1194,7 @@ check_removed:
     while (device) {
         SDL_HIDAPI_Device *next = device->next;
 
-        if (!device->seen ||
+        if (!device->seen || device->lost ||
             ((device->driver || device->children) && device->num_joysticks == 0 && !device->dev)) {
             if (device->parent) {
                 HIDAPI_DelDevice(device);
@@ -1311,6 +1311,18 @@ SDL_GamepadType HIDAPI_GetGamepadTypeFromGUID(SDL_GUID guid)
     return type;
 }
 
+static void HIDAPI_CheckLostDevice(SDL_HIDAPI_Device *device)
+{
+    Uint8 data[USB_PACKET_LENGTH];
+
+    // Drivers also give up on devices that are silent for too long, but those may still work
+    if (device->dev && !device->lost &&
+        SDL_hid_read_timeout(device->dev, data, sizeof(data), 0) < 0) {
+        device->lost = true;
+        SDL_RequestJoystickDeviceUpdate(true);
+    }
+}
+
 void HIDAPI_UpdateDevices(void)
 {
     SDL_HIDAPI_Device *device;
@@ -1326,7 +1338,12 @@ void HIDAPI_UpdateDevices(void)
                 continue;
             }
             if (device->driver) {
-                device->driver->UpdateDevice(device);
+                if (!device->driver->UpdateDevice(device) && device->num_joysticks == 0) {
+                    HIDAPI_CheckLostDevice(device);
+                    for (int i = 0; i < device->num_children; ++i) {
+                        HIDAPI_CheckLostDevice(device->children[i]);
+                    }
+                }
             }
         }
         HIDAPI_FinishUpdatingDevices();

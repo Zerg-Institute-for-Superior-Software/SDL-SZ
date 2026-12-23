@@ -123,27 +123,25 @@ static const char *GetShortAudioFormatName(SDL_AudioFormat fmt)
 
 int SDL_GetNumAudioDrivers(void)
 {
-    static int num_drivers = -1;
+    static SDL_InitState init;
+    static int num_drivers = 0;
 
-    if (num_drivers >= 0) {
-        return num_drivers;
-    }
+    if (SDL_ShouldInit(&init)) {
+        // Build a list of unique audio drivers.
+        for (int i = 0; bootstrap[i] != NULL; ++i) {
+            bool duplicate = false;
+            for (int j = 0; j < i; ++j) {
+                if (SDL_strcmp(bootstrap[i]->name, bootstrap[j]->name) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
 
-    num_drivers = 0;
-
-    // Build a list of unique audio drivers.
-    for (int i = 0; bootstrap[i] != NULL; ++i) {
-        bool duplicate = false;
-        for (int j = 0; j < i; ++j) {
-            if (SDL_strcmp(bootstrap[i]->name, bootstrap[j]->name) == 0) {
-                duplicate = true;
-                break;
+            if (!duplicate) {
+                deduped_bootstrap[num_drivers++] = bootstrap[i];
             }
         }
-
-        if (!duplicate) {
-            deduped_bootstrap[num_drivers++] = bootstrap[i];
-        }
+        SDL_SetInitialized(&init, true);
     }
 
     return num_drivers;
@@ -238,6 +236,12 @@ void OnAudioStreamDestroy(SDL_AudioStream *stream)
     }
 }
 
+// SDL_AudioStream can't deal with more channels than this, so a device can't use more, either.
+static bool IsSupportedDeviceChannelCount(const int channels)
+{
+    return ((channels >= 1) && (channels <= SDL_MAX_CHANNELMAP_CHANNELS));
+}
+
 // device should be locked when calling this.
 static bool AudioDeviceCanUseSimpleCopy(SDL_AudioDevice *device)
 {
@@ -249,6 +253,31 @@ static bool AudioDeviceCanUseSimpleCopy(SDL_AudioDevice *device)
         device->logical_devices->bound_streams &&  // there's a bound stream
         !device->logical_devices->bound_streams->next_binding  // there's only _ONE_ bound stream.
     );
+}
+
+// set the device's channel map on the device's end of a bound stream, unless the app has set its own there.
+// should hold device->lock and stream->lock before calling, and the format of the stream should be up to date.
+static void UpdateAudioStreamDeviceChannelMap(SDL_AudioDevice *device, SDL_AudioStream *stream)
+{
+    const int channels = device->spec.channels;
+    const SDL_AudioSpec *streamspec = device->recording ? &stream->src_spec : &stream->dst_spec;
+    int **streamchmap = device->recording ? &stream->src_chmap : &stream->dst_chmap;
+
+    if (stream->device_channels != channels) {
+        SDL_free(*streamchmap);  // this has the wrong size, or it's from before the stream was bound.
+        *streamchmap = NULL;
+    } else if (!SDL_AudioChannelMapsEqual(channels, *streamchmap, stream->device_chmap)) {
+        return;
+    }
+
+    SetAudioStreamChannelMap(stream, streamspec, streamchmap, device->chmap, channels, -1);  // this should be fast for normal cases, though!
+
+    stream->device_channels = channels;
+    stream->device_chmap = NULL;
+    if (*streamchmap) {
+        stream->device_chmap = stream->device_chmap_storage;
+        SDL_memcpy(stream->device_chmap, *streamchmap, sizeof (*stream->device_chmap) * channels);
+    }
 }
 
 // should hold device->lock before calling.
@@ -265,27 +294,30 @@ static void UpdateAudioStreamFormatsPhysical(SDL_AudioDevice *device)
     const SDL_AudioFormat devformat = spec.format;
 
     if (!recording) {
-        const bool simple_copy = AudioDeviceCanUseSimpleCopy(device);
-        device->simple_copy = simple_copy;
-        if (!simple_copy) {
+        // if an app's callback got us here, the audio thread still needs the current format for this buffer. It will update everything when it's done.
+        if (!device->processing) {
+            device->simple_copy = AudioDeviceCanUseSimpleCopy(device);
+        }
+        if (!device->simple_copy) {
             spec.format = SDL_AUDIO_F32;  // mixing and postbuf operates in float32 format.
         }
     }
 
     for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
         if (recording) {
-            const bool need_float32 = (logdev->postmix || logdev->gain != 1.0f);
-            spec.format = need_float32 ? SDL_AUDIO_F32 : devformat;
+            if (!device->processing) {
+                logdev->records_float = (logdev->postmix || logdev->gain != 1.0f);
+            }
+            spec.format = logdev->records_float ? SDL_AUDIO_F32 : devformat;
         }
 
         for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
             // set the proper end of the stream to the device's format.
             // SDL_SetAudioStreamFormat does a ton of validation just to memcpy an audiospec.
             SDL_AudioSpec *streamspec = recording ? &stream->src_spec : &stream->dst_spec;
-            int **streamchmap = recording ? &stream->src_chmap : &stream->dst_chmap;
             SDL_LockMutex(stream->lock);
             SDL_copyp(streamspec, &spec);
-            SetAudioStreamChannelMap(stream, streamspec, streamchmap, device->chmap, device->spec.channels, -1);  // this should be fast for normal cases, though!
+            UpdateAudioStreamDeviceChannelMap(device, stream);
             SDL_UnlockMutex(stream->lock);
         }
     }
@@ -365,6 +397,8 @@ static void ZombieFlushRecording(SDL_AudioDevice *device)
    They are _not_ destroyed because we are done using them (when we "close" a playing device).
 */
 static void ClosePhysicalAudioDevice(SDL_AudioDevice *device);
+static void CloseProcessedAudioDevice(SDL_AudioDevice *device);
+static void JoinAudioDeviceClosers(bool wait_for_all);
 
 
 SDL_COMPILE_TIME_ASSERT(check_lowest_audio_default_value, SDL_AUDIO_DEVICE_DEFAULT_RECORDING < SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
@@ -438,31 +472,33 @@ static SDL_LogicalAudioDevice *ObtainLogicalAudioDevice(SDL_AudioDeviceID devid,
     SDL_LogicalAudioDevice *logdev = NULL;
 
     if (SDL_IsAudioDeviceLogical(devid)) {  // don't bother looking if it's not a logical device id value.
-        SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
-        SDL_FindInHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) devid, (const void **) &logdev);
-        if (logdev) {
-            SDL_assert(logdev->instance_id == devid);
-            device = logdev->physical_device;
-            SDL_assert(device != NULL);
-            RefPhysicalAudioDevice(device);  // reference it, in case the logical device migrates to a new default.
-        }
-        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+        // we have to release the subsystem_rwlock before we take the device lock, to avoid deadlocks, so do a loop to look
+        //  again when we have the lock. The logical device might have been closed while we waited, and we have to make sure
+        //  the correct physical device gets locked, in case we're in a race with the default changing.
+        while (true) {
+            SDL_AudioDevice *locked_device = device;
 
-        if (logdev) {
-            // we have to release the subsystem_rwlock before we take the device lock, to avoid deadlocks, so do a loop
-            //  to make sure the correct physical device gets locked, in case we're in a race with the default changing.
-            while (true) {
-                SDL_LockMutex(device->lock);
-                SDL_AudioDevice *recheck_device = (SDL_AudioDevice *) SDL_GetAtomicPointer((void **) &logdev->physical_device);
-                if (device == recheck_device) {
-                    break;
+            logdev = NULL;
+            device = NULL;
+            SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+            SDL_FindInHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) devid, (const void **) &logdev);
+            if (logdev) {
+                SDL_assert(logdev->instance_id == devid);
+                device = logdev->physical_device;
+                SDL_assert(device != NULL);
+                if (device != locked_device) {
+                    RefPhysicalAudioDevice(device);  // reference it, in case the logical device migrates to a new default.
                 }
+            }
+            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 
-                // default changed from under us! Try again!
-                RefPhysicalAudioDevice(recheck_device);
-                SDL_UnlockMutex(device->lock);
-                UnrefPhysicalAudioDevice(device);
-                device = recheck_device;
+            if (device == locked_device) {
+                break;  // this is the right one, and it's locked. Or there isn't one at all.
+            }
+
+            ReleaseAudioDevice(locked_device);
+            if (device) {
+                SDL_LockMutex(device->lock);
             }
         }
     }
@@ -476,9 +512,23 @@ static SDL_LogicalAudioDevice *ObtainLogicalAudioDevice(SDL_AudioDeviceID devid,
 }
 
 
+// Take a reference to a device that you found, but have no reference to yet. This fails if the last reference is gone already, as another thread destroys the
+//  device then, or did that before. The refcount can still be read in that case, see DestroyPhysicalAudioDevice.
+static bool RefFoundPhysicalAudioDevice(SDL_AudioDevice *device)
+{
+    int refcount;
+    do {
+        refcount = SDL_GetAtomicInt(&device->refcount);
+        if (refcount <= 0) {
+            return false;
+        }
+    } while (!SDL_CompareAndSwapAtomicInt(&device->refcount, refcount, refcount + 1));
+    return true;
+}
+
 /* this finds the physical device associated with `devid` and locks it for use.
    Note that a logical device instance id will return its associated physical device! */
-static SDL_AudioDevice *ObtainPhysicalAudioDevice(SDL_AudioDeviceID devid)  // !!! FIXME: SDL_ACQUIRE
+static SDL_AudioDevice *ObtainPhysicalAudioDevice(SDL_AudioDeviceID devid) SDL_NO_THREAD_SAFETY_ANALYSIS  // !!! FIXME: SDL_ACQUIRE
 {
     SDL_AudioDevice *device = NULL;
 
@@ -490,12 +540,15 @@ static SDL_AudioDevice *ObtainPhysicalAudioDevice(SDL_AudioDeviceID devid)  // !
         SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
         SDL_FindInHashTable(current_audio.device_hash_physical, (const void *) (uintptr_t) devid, (const void **) &device);
         SDL_assert(!device || (device->instance_id == devid));
+        if (device && !RefFoundPhysicalAudioDevice(device)) {
+            device = NULL;
+        }
         SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 
         if (!device) {
             SDL_SetError("Invalid audio device instance ID");
         } else {
-            ObtainPhysicalAudioDeviceObj(device);
+            SDL_LockMutex(device->lock);
         }
     }
 
@@ -554,13 +607,6 @@ static SDL_AudioDevice *ObtainPhysicalAudioDeviceDefaultAllowed(SDL_AudioDeviceI
 //  It also will not unref the physical device, since we might be shutting down; SDL_CloseAudioDevice handles the unref.
 static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
 {
-    // Remove ourselves from the device_hash hashtable.
-    if (current_audio.device_hash_logical) {  // will be NULL while shutting down.
-        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
-        SDL_RemoveFromHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id);
-        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-    }
-
     // remove ourselves from the physical device's list of logical devices.
     if (logdev->next) {
         logdev->next->prev = logdev->prev;
@@ -573,6 +619,7 @@ static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
     }
 
     // unbind any still-bound streams...
+    logdev->next_stream = NULL;
     SDL_AudioStream *next;
     for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = next) {
         SDL_LockMutex(stream->lock);
@@ -583,28 +630,66 @@ static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
         SDL_UnlockMutex(stream->lock);
     }
 
+    // Remove ourselves from the device_hash hashtable. Do this after unbinding the streams: if another thread destroys a stream that has its own device,
+    //  it closes the device by its ID, and only waits for us if it can still find that.
+    if (current_audio.device_hash_logical) {  // will be NULL while shutting down.
+        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+        SDL_RemoveFromHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id);
+        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+    }
+
     UpdateAudioStreamFormatsPhysical(logdev->physical_device);
 
     if (logdev->props) {
         SDL_DestroyProperties(logdev->props);
     }
 
-    SDL_free(logdev);
+    if (logdev->physical_device->processing) {  // we hold the lock, so this is a callback in the audio thread, which still needs `logdev`.
+        logdev->bound_streams = NULL;
+        logdev->postmix = NULL;
+        logdev->prev = logdev->physical_device->closed_logical_devices;
+        logdev->physical_device->closed_logical_devices = logdev;
+    } else {
+        SDL_free(logdev);
+    }
+}
+
+// the audio thread calls this, with the device lock held, when it doesn't use the logical devices anymore.
+static void FreeClosedLogicalAudioDevices(SDL_AudioDevice *device)
+{
+    while (device->closed_logical_devices) {
+        SDL_LogicalAudioDevice *logdev = device->closed_logical_devices;
+        device->closed_logical_devices = logdev->prev;
+        SDL_free(logdev);
+    }
+}
+
+static void FreePhysicalAudioDeviceData(SDL_AudioDevice *device)
+{
+    if (device->props) {
+        SDL_DestroyProperties(device->props);
+        device->props = 0;
+    }
+
+    SDL_DestroyMutex(device->lock);
+    device->lock = NULL;
+    SDL_DestroyCondition(device->close_cond);
+    device->close_cond = NULL;
+    SDL_free(device->work_buffer);
+    device->work_buffer = NULL;
+    SDL_free(device->chmap);
+    device->chmap = NULL;
+    SDL_free(device->container_id);
+    device->container_id = NULL;
+    SDL_free(device->unique_id);
+    device->unique_id = NULL;
+    SDL_free(device->name);
+    device->name = NULL;
 }
 
 static void FreePhysicalAudioDevice(SDL_AudioDevice *device)
 {
-    if (device->props) {
-        SDL_DestroyProperties(device->props);
-    }
-
-    SDL_DestroyMutex(device->lock);
-    SDL_DestroyCondition(device->close_cond);
-    SDL_free(device->work_buffer);
-    SDL_free(device->chmap);
-    SDL_free(device->container_id);
-    SDL_free(device->unique_id);
-    SDL_free(device->name);
+    FreePhysicalAudioDeviceData(device);
     SDL_free(device);
 }
 
@@ -627,7 +712,15 @@ static void DestroyPhysicalAudioDevice(SDL_AudioDevice *device)
 
     SDL_UnlockMutex(device->lock);  // don't use ReleaseAudioDevice because we don't want to change refcounts while destroying.
 
-    FreePhysicalAudioDevice(device);
+    FreePhysicalAudioDeviceData(device);
+
+    // A thread of the backend might have found this device a moment ago, and be about to use it. It only has a pointer, so
+    //  keep the struct with a refcount of zero until the backend has stopped.
+    SDL_SetAtomicInt(&device->refcount, 0);
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+    device->next_destroyed = current_audio.destroyed_devices;
+    current_audio.destroyed_devices = device;
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 }
 
 // Don't hold the device lock when calling this, as we may destroy the device!
@@ -646,7 +739,7 @@ void UnrefPhysicalAudioDevice(SDL_AudioDevice *device)
 
 void RefPhysicalAudioDevice(SDL_AudioDevice *device)
 {
-    SDL_AtomicIncRef(&device->refcount);
+    RefFoundPhysicalAudioDevice(device);  // if this device is gone already, it stays gone, and UnrefPhysicalAudioDevice won't destroy it again.
 }
 
 static SDL_AudioDevice *CreatePhysicalAudioDevice(const char *name, const char *container_id, const char *unique_id, bool recording, const SDL_AudioSpec *spec, void *handle, SDL_AtomicInt *device_count)
@@ -713,7 +806,7 @@ static SDL_AudioDevice *CreatePhysicalAudioDevice(const char *name, const char *
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     if (SDL_InsertIntoHashTable(current_audio.device_hash_physical, (const void *) (uintptr_t) device->instance_id, device, false)) {
         SDL_AddAtomicInt(device_count, 1);
-        RefPhysicalAudioDevice(device);  // unref'd on device disconnect.
+        SDL_SetAtomicInt(&device->refcount, 1);  // unref'd on device disconnect.
     } else {
         FreePhysicalAudioDevice(device);
         device = NULL;
@@ -755,6 +848,7 @@ SDL_AudioDevice *SDL_AddAudioDevice(bool recording, const char *name, const char
         spec.channels = (inspec->channels != 0) ? inspec->channels : default_channels;
         spec.freq = (inspec->freq != 0) ? inspec->freq : default_freq;
     }
+    spec.channels = SDL_min(spec.channels, SDL_MAX_CHANNELMAP_CHANNELS);
 
     SDL_AudioDevice *device = recording ? CreateAudioRecordingDevice(name, container_id, unique_id, &spec, handle) : CreateAudioPlaybackDevice(name, container_id, unique_id, &spec, handle);
 
@@ -1156,6 +1250,39 @@ static bool SDLCALL DestroyOnePhysicalAudioDevice(void *userdata, const SDL_Hash
     return true;  // keep iterating.
 }
 
+static bool SDLCALL FindAudioDeviceToClose(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    SDL_AudioDevice *dev = (SDL_AudioDevice *) value;
+    if (dev->closed_by_quit || !RefFoundPhysicalAudioDevice(dev)) {
+        return true;  // keep iterating.
+    }
+    dev->closed_by_quit = true;
+    *(SDL_AudioDevice **) userdata = dev;
+    return false;  // stop iterating, we found one.
+}
+
+// Close all devices, which waits for their audio threads, so there are no more callbacks after this. Until then, a callback can still use
+//  any other device, and even destroy one, so this looks for the next device each time. shutting_down makes sure that nothing opens them again.
+static void CloseAllAudioDevices(void)
+{
+    SDL_AudioDevice *device;
+    do {
+        device = NULL;
+        SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+        SDL_IterateHashTable(current_audio.device_hash_physical, FindAudioDeviceToClose, &device);
+        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+        if (device) {
+            SDL_LockMutex(device->lock);
+            while (device->logical_devices) {
+                DestroyLogicalAudioDevice(device->logical_devices);
+            }
+            ClosePhysicalAudioDevice(device);
+            ReleaseAudioDevice(device);
+        }
+    } while (device);
+}
+
 void SDL_QuitAudio(void)
 {
     if (!current_audio.name) {  // not initialized?!
@@ -1164,40 +1291,53 @@ void SDL_QuitAudio(void)
 
     current_audio.impl.DeinitializeStart();
 
-    // Destroy any audio streams that still exist...unless app asked to keep it.
-    SDL_AudioStream *next = NULL;
-    for (SDL_AudioStream *i = current_audio.existing_streams; i; i = next) {
-        next = i->next;
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+    SDL_SetAtomicInt(&current_audio.shutting_down, 1);
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+    JoinAudioDeviceClosers(true);  // there are no new ones anymore, and these might still need the device lists.
+
+    CloseAllAudioDevices();  // callbacks might use anything that we destroy below.
+
+    // Destroy any audio streams that still exist...unless app asked to keep it. Both ways remove it from the list. This always takes the
+    //  first one, as the completion callbacks of the queued data can destroy or create other streams.
+    while (current_audio.existing_streams) {
+        SDL_AudioStream *i = current_audio.existing_streams;
         if (i->simplified || SDL_GetBooleanProperty(i->props, SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN, true)) {
             SDL_DestroyAudioStream(i);
         } else {
+            OnAudioStreamDestroy(i);  // it lives on, but it can't stay in the list with the others.
             i->prev = NULL;
             i->next = NULL;
         }
     }
 
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
-    SDL_SetAtomicInt(&current_audio.shutting_down, 1);
     SDL_HashTable *device_hash_physical = current_audio.device_hash_physical;
     SDL_HashTable *device_hash_logical = current_audio.device_hash_logical;
     current_audio.device_hash_physical = current_audio.device_hash_logical = NULL;
-    SDL_PendingAudioDeviceEvent *pending_events = current_audio.pending_events.next;
-    current_audio.pending_events.next = NULL;
     SDL_SetAtomicInt(&current_audio.playback_device_count, 0);
     SDL_SetAtomicInt(&current_audio.recording_device_count, 0);
     SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-
-    SDL_PendingAudioDeviceEvent *pending_next = NULL;
-    for (SDL_PendingAudioDeviceEvent *i = pending_events; i; i = pending_next) {
-        pending_next = i->next;
-        SDL_free(i);
-    }
 
     SDL_IterateHashTable(device_hash_physical, DestroyOnePhysicalAudioDevice, NULL);
     // device_hash_* will _not_ be empty because we nulled them out in current_audio, but all their items are now free'd pointers. Just destroy the hashes, below.
 
     // Free the driver data
     current_audio.impl.Deinitialize();
+
+    // the backend might have added more events until now.
+    SDL_PendingAudioDeviceEvent *pending_next = NULL;
+    for (SDL_PendingAudioDeviceEvent *i = current_audio.pending_events.next; i; i = pending_next) {
+        pending_next = i->next;
+        SDL_free(i);
+    }
+
+    SDL_AudioDevice *next_device = NULL;
+    for (SDL_AudioDevice *i = current_audio.destroyed_devices; i; i = next_device) {
+        next_device = i->next_destroyed;
+        SDL_free(i);
+    }
 
     SDL_DestroyRWLock(current_audio.subsystem_rwlock);
     SDL_DestroyHashTable(device_hash_physical);
@@ -1211,11 +1351,39 @@ void SDL_AudioThreadFinalize(SDL_AudioDevice *device)
 {
 }
 
+// The callbacks of a stream can unbind it, or other streams, or bind them to another logical device. So these functions remember which streams still
+//  need the current buffer. This doesn't include any that a callback binds, as they are added to the start of the list. They start with the next buffer.
+static void StartUsingBoundAudioStreams(SDL_AudioDevice *device)
+{
+    for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
+        logdev->next_stream = logdev->bound_streams;
+    }
+}
+
+static SDL_AudioStream *NextBoundAudioStream(SDL_LogicalAudioDevice *logdev)
+{
+    SDL_AudioStream *stream = logdev->next_stream;
+    if (stream) {
+        logdev->next_stream = stream->next_binding;
+    }
+    return stream;
+}
+
 static void MixFloat32Audio(float *dst, const float *src, const int buffer_size)
 {
     if (!SDL_MixAudio((Uint8 *) dst, (const Uint8 *) src, SDL_AUDIO_F32, buffer_size, 1.0f)) {
         SDL_assert(!"This shouldn't happen.");
     }
+}
+
+
+// Read from a stream into a buffer of the audio thread. `spec` is the format that the audio thread expects. You must hold the stream's lock.
+static int ReadBoundAudioStream(SDL_AudioStream *stream, const SDL_AudioSpec *spec, void *buffer, int buffer_size, float gain)
+{
+    const int br = SDL_GetAudioStreamDataAdjustGain(stream, buffer, buffer_size, gain);
+
+    // the stream's callbacks might have moved it to a device with another format. Then this isn't usable here, as mixing it would be nothing but noise.
+    return ((br > 0) && !SDL_AudioSpecsEqual(&stream->dst_spec, spec, NULL, NULL)) ? 0 : br;
 }
 
 
@@ -1254,6 +1422,8 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
         SDL_assert(buffer_size <= device->buffer_size);  // you can ask for less, but not more.
         SDL_assert(AudioDeviceCanUseSimpleCopy(device) == device->simple_copy);  // make sure this hasn't gotten out of sync.
 
+        device->processing = true;
+
         // can we do a basic copy without silencing/mixing the buffer? This is an extremely likely scenario, so we special-case it.
         if (device->simple_copy) {
             SDL_LogicalAudioDevice *logdev = device->logical_devices;
@@ -1263,18 +1433,24 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
             SDL_assert(SDL_AudioSpecsEqual(&stream->dst_spec, &device->spec, NULL, NULL));
             SDL_assert(stream->src_spec.format != SDL_AUDIO_UNKNOWN);
 
-            const int br = SDL_GetAtomicInt(&logdev->paused) ? 0 : SDL_GetAudioStreamDataAdjustGain(stream, device_buffer, buffer_size, logdev->gain);
+            int br = 0;
+            if (!SDL_GetAtomicInt(&logdev->paused)) {
+                SDL_LockMutex(stream->lock);  // the app might set another channel map when this isn't locked.
+                br = ReadBoundAudioStream(stream, &device->spec, device_buffer, buffer_size, logdev->gain);
+
+                // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
+                if ((br > 0) && (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap))) {
+                    ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), device_buffer, device->spec.format, device->spec.channels, NULL,
+                                 device_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
+                }
+                SDL_UnlockMutex(stream->lock);
+            }
+
             if (br < 0) {  // Probably OOM. Kill the audio device; the whole thing is likely dying soon anyhow.
                 failed = true;
                 SDL_memset(device_buffer, device->silence_value, buffer_size);  // just supply silence to the device before we die.
             } else if (br < buffer_size) {
                 SDL_memset(device_buffer + br, device->silence_value, buffer_size - br);  // silence whatever we didn't write to.
-            }
-
-            // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
-            if ((br > 0) && (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap))) {
-                ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), device_buffer, device->spec.format, device->spec.channels, NULL,
-                             device_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
             }
         } else {  // need to actually mix (or silence the buffer)
             float *final_mix_buffer = (float *) ((device->spec.format == SDL_AUDIO_F32) ? device_buffer : device->mix_buffer);
@@ -1289,6 +1465,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
 
             SDL_memset(final_mix_buffer, '\0', work_buffer_size);  // start with silence.
 
+            StartUsingBoundAudioStreams(device);
             for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
                 if (SDL_GetAtomicInt(&logdev->paused)) {
                     continue;  // paused? Skip this logical device.
@@ -1301,33 +1478,38 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                     SDL_memset(mix_buffer, '\0', work_buffer_size);  // start with silence.
                 }
 
-                for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
+                for (SDL_AudioStream *stream = NextBoundAudioStream(logdev); stream; stream = NextBoundAudioStream(logdev)) {
                     // We should have updated this elsewhere if the format changed!
                     SDL_assert(SDL_AudioSpecsEqual(&stream->dst_spec, &outspec, NULL, NULL));
 
                     SDL_assert(stream->src_spec.format != SDL_AUDIO_UNKNOWN);
 
-                    /* this will hold a lock on `stream` while getting. We don't explicitly lock the streams
-                       for iterating here because the binding linked list can only change while the device lock is held.
-                       (we _do_ lock the stream during binding/unbinding to make sure that two threads can't try to bind
-                       the same stream to different devices at the same time, though.) */
-                    const int br = SDL_GetAudioStreamDataAdjustGain(stream, device->work_buffer, work_buffer_size, logdev->gain);
+                    /* We don't explicitly lock the streams for iterating here because the binding linked list can only
+                       change while the device lock is held. (we _do_ lock the stream during binding/unbinding to make
+                       sure that two threads can't try to bind the same stream to different devices at the same time,
+                       though.) But we lock `stream` until we're done with its channel map, as the app might set another. */
+                    SDL_LockMutex(stream->lock);
+                    const int br = ReadBoundAudioStream(stream, &outspec, device->work_buffer, work_buffer_size, logdev->gain);
+                    // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
+                    if ((br > 0) && !SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap)) {
+                        ConvertAudio(br / SDL_AUDIO_FRAMESIZE(outspec), device->work_buffer, outspec.format, outspec.channels, NULL,
+                                     device->work_buffer, outspec.format, outspec.channels, device->chmap, NULL, 1.0f);
+                    }
+                    SDL_UnlockMutex(stream->lock);
+
                     if (br < 0) {  // Probably OOM. Kill the audio device; the whole thing is likely dying soon anyhow.
                         failed = true;
                         break;
                     } else if (br > 0) {  // it's okay if we get less than requested, we mix what we have.
-                        // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to device layout.
-                        if (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->dst_chmap, device->chmap)) {
-                            ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), device->work_buffer, device->spec.format, device->spec.channels, NULL,
-                                         device->work_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
-                        }
                         MixFloat32Audio(mix_buffer, (float *) device->work_buffer, br);
                     }
                 }
 
                 if (postmix) {
                     SDL_assert(mix_buffer == device->postmix_buffer);
-                    postmix(logdev->postmix_userdata, &outspec, mix_buffer, work_buffer_size);
+                    if (logdev->postmix) {  // check this again, a stream's callback might have removed or replaced it.
+                        logdev->postmix(logdev->postmix_userdata, &outspec, mix_buffer, work_buffer_size);
+                    }
                     MixFloat32Audio(final_mix_buffer, mix_buffer, work_buffer_size);
                 }
             }
@@ -1340,16 +1522,29 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
             }
         }
 
+        device->processing = false;
+        FreeClosedLogicalAudioDevices(device);
+        if (AudioDeviceCanUseSimpleCopy(device) != device->simple_copy) {
+            UpdateAudioStreamFormatsPhysical(device);  // a callback changed something, switch over for the next buffer.
+        }
+
         // PlayDevice SHOULD NOT BLOCK, as we are holding a lock right now. Block in WaitDevice instead!
         if (!device->PlayDevice(device, device_buffer, buffer_size)) {
             failed = true;
         }
     }
 
+    const bool close_device = device->close_when_processed;
+    device->close_when_processed = false;
+
     SDL_UnlockMutex(device->lock);
 
     if (failed) {
         SDL_AudioDeviceDisconnected(device);  // doh.
+    }
+
+    if (close_device) {
+        CloseProcessedAudioDevice(device);
     }
 
     return true;  // always go on if not shutting down, even if device failed.
@@ -1420,66 +1615,85 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
         device->FlushRecording(device); // nothing wants data, dump anything pending.
     } else {
         // this SHOULD NOT BLOCK, as we are holding a lock right now. Block in WaitRecordingDevice!
-        int br = device->RecordDevice(device, device->work_buffer, device->buffer_size);
+        const int br = device->RecordDevice(device, device->work_buffer, device->buffer_size);
         if (br < 0) {  // uhoh, device failed for some reason!
             failed = true;
         } else if (br > 0) {  // queue the new data to each bound stream.
+            device->processing = true;
+
+            StartUsingBoundAudioStreams(device);
             for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
                 if (SDL_GetAtomicInt(&logdev->paused)) {
                     continue;  // paused? Skip this logical device.
                 }
 
                 void *output_buffer = device->work_buffer;
+                int output_size = br;
+                SDL_AudioSpec outspec;
+                SDL_copyp(&outspec, &device->spec);
 
                 // I don't know why someone would want a postmix on a recording device, but we offer it for API consistency.
-                if (logdev->postmix || (logdev->gain != 1.0f)) {
+                if (logdev->records_float) {
                     // move to float format.
-                    SDL_AudioSpec outspec;
-                    SDL_copyp(&outspec, &device->spec);
                     outspec.format = SDL_AUDIO_F32;
                     output_buffer = device->postmix_buffer;
                     const int frames = br / SDL_AUDIO_FRAMESIZE(device->spec);
-                    br = frames * SDL_AUDIO_FRAMESIZE(outspec);
+                    output_size = frames * SDL_AUDIO_FRAMESIZE(outspec);
                     ConvertAudio(frames, device->work_buffer, device->spec.format, outspec.channels, NULL, device->postmix_buffer, SDL_AUDIO_F32, outspec.channels, NULL, NULL, logdev->gain);
                     if (logdev->postmix) {
-                        logdev->postmix(logdev->postmix_userdata, &outspec, device->postmix_buffer, br);
+                        logdev->postmix(logdev->postmix_userdata, &outspec, device->postmix_buffer, output_size);
                     }
                 }
 
-                for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
+                for (SDL_AudioStream *stream = NextBoundAudioStream(logdev); stream; stream = NextBoundAudioStream(logdev)) {
                     // We should have updated this elsewhere if the format changed!
-                    SDL_assert(stream->src_spec.format == ((logdev->postmix || (logdev->gain != 1.0f)) ? SDL_AUDIO_F32 : device->spec.format));
+                    SDL_assert(stream->src_spec.format == outspec.format);
                     SDL_assert(stream->src_spec.channels == device->spec.channels);
                     SDL_assert(stream->src_spec.freq == device->spec.freq);
                     SDL_assert(stream->dst_spec.format != SDL_AUDIO_UNKNOWN);
 
                     void *final_buf = output_buffer;
 
-                    // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, do a final swizzle to stream layout.
-                    if (!SDL_AudioChannelMapsEqual(device->spec.channels, stream->src_chmap, device->chmap)) {
+                    /* We don't explicitly lock the streams for iterating here because the binding linked list can only
+                       change while the device lock is held. (we _do_ lock the stream during binding/unbinding to make
+                       sure that two threads can't try to bind the same stream to different devices at the same time,
+                       though.) But we lock `stream` while we use its channel map, as the app might set another. */
+                    SDL_LockMutex(stream->lock);
+
+                    // generally channel maps will line up, but if the audio stream's chmap has been explicitly changed, swizzle from device layout to standard layout here. The stream applies its own chmap on top of that.
+                    if (device->chmap && !SDL_AudioChannelMapsEqual(device->spec.channels, stream->src_chmap, device->chmap)) {
                         final_buf = device->mix_buffer;  // this is otherwise unused on recording devices, so it makes convenient scratch space here.
-                        ConvertAudio(br / SDL_AUDIO_FRAMESIZE(device->spec), output_buffer, device->spec.format, device->spec.channels, NULL,
-                                     final_buf, device->spec.format, device->spec.channels, stream->src_chmap, NULL, 1.0f);
+                        ConvertAudio(output_size / SDL_AUDIO_FRAMESIZE(outspec), output_buffer, outspec.format, outspec.channels, device->chmap,
+                                     final_buf, outspec.format, outspec.channels, NULL, NULL, 1.0f);
                     }
 
-                    /* this will hold a lock on `stream` while putting. We don't explicitly lock the streams
-                       for iterating here because the binding linked list can only change while the device lock is held.
-                       (we _do_ lock the stream during binding/unbinding to make sure that two threads can't try to bind
-                       the same stream to different devices at the same time, though.) */
-                    if (!SDL_PutAudioStreamData(stream, final_buf, br)) {
+                    const bool put = SDL_PutAudioStreamData(stream, final_buf, output_size);
+                    SDL_UnlockMutex(stream->lock);
+                    if (!put) {
                         // oh crud, we probably ran out of memory. This is possibly an overreaction to kill the audio device, but it's likely the whole thing is going down in a moment anyhow.
                         failed = true;
                         break;
                     }
                 }
             }
+
+            device->processing = false;
+            FreeClosedLogicalAudioDevices(device);
+            UpdateAudioStreamFormatsPhysical(device);  // if a callback changed something, switch over for the next buffer.
         }
     }
+
+    const bool close_device = device->close_when_processed;
+    device->close_when_processed = false;
 
     SDL_UnlockMutex(device->lock);
 
     if (failed) {
         SDL_AudioDeviceDisconnected(device);  // doh.
+    }
+
+    if (close_device) {
+        CloseProcessedAudioDevice(device);
     }
 
     return true;  // always go on if not shutting down, even if device failed.
@@ -1742,16 +1956,46 @@ SDL_PropertiesID SDL_GetAudioDeviceProperties(SDL_AudioDeviceID devid)
 }
 
 
+// Another thread is closing this device, or it runs PostOpenDevice. You must hold the device lock when calling this.
+static bool IsPhysicalDeviceBusy(SDL_AudioDevice *device)
+{
+    // `processing` means that this is an audio callback. It can't wait for PostOpenDevice, because it keeps the device locked.
+    return SDL_GetAtomicInt(&device->shutdown) || (device->post_opening && !device->processing);
+}
+
 // this is awkward, but this makes sure we can release the device lock
 //  so the device thread can terminate but also not have two things
 //  race to close or open the device while the lock is unprotected.
 // you hold the lock when calling this, it will release the lock and
-//  wait while the shutdown flag is set.
+//  wait while the shutdown flag is set, or PostOpenDevice is running.
 // BE CAREFUL WITH THIS.
 static void SerializePhysicalDeviceClose(SDL_AudioDevice *device)
 {
-    while (SDL_GetAtomicInt(&device->shutdown)) {
+    while (IsPhysicalDeviceBusy(device)) {
         SDL_WaitCondition(device->close_cond, device->lock);
+    }
+}
+
+// Lock two devices while no other thread is opening or closing them. You need a reference to both. This never waits for one of them while it
+//  holds the other, because the thread that it waits for might need that one, for example if an audio callback uses the other device.
+static void LockPhysicalAudioDevicePair(SDL_AudioDevice *device, SDL_AudioDevice *other) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    SDL_LockMutex(device->lock);
+    while (true) {
+        SerializePhysicalDeviceClose(device);
+        if (!SDL_TryLockMutex(other->lock)) {
+            SDL_UnlockMutex(device->lock);
+            SDL_LockMutex(other->lock);
+        } else if (IsPhysicalDeviceBusy(other)) {
+            SDL_UnlockMutex(device->lock);
+        } else {
+            return;
+        }
+
+        // we only have the other one now, so wait for that, and then try to get this one.
+        SDL_AudioDevice *swap = device;
+        device = other;
+        other = swap;
     }
 }
 
@@ -1797,10 +2041,123 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
     SDL_aligned_free(device->postmix_buffer);
     device->postmix_buffer = NULL;
 
+    SDL_free(device->chmap);  // the backend sets this in OpenDevice, for the format that it uses.
+    device->chmap = NULL;
+
     SDL_copyp(&device->spec, &device->default_spec);
-    device->sample_frames = 0;
+    device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
     device->silence_value = SDL_GetSilenceValueForFormat(device->spec.format);
 }
+
+// close the physical device if it has no more logical devices. This expects the device lock to be held.
+static void CloseUnusedPhysicalAudioDevice(SDL_AudioDevice *device)
+{
+    if (device->processing) {  // this is an audio callback, and closing has to wait until the audio thread is done. See CloseProcessedAudioDevice.
+        if (!device->logical_devices && !device->close_when_processed) {
+            RefPhysicalAudioDevice(device);
+            device->close_when_processed = true;
+        }
+        return;
+    }
+
+    if (!device->logical_devices) {
+        SerializePhysicalDeviceClose(device);  // another thread might be reopening the device, and it adds a new logical device before we get the lock back.
+    }
+
+    if (!device->logical_devices) {
+        ClosePhysicalAudioDevice(device);
+    }
+}
+
+struct SDL_AudioDeviceCloser
+{
+    SDL_AudioDevice *device;
+    SDL_Thread *thread;
+    SDL_AudioDeviceCloser *next;
+};
+
+// Free the threads that have closed their device, or wait for all of them.
+static void JoinAudioDeviceClosers(bool wait_for_all)
+{
+    SDL_AudioDeviceCloser *joinable = NULL;
+
+    SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+    SDL_AudioDeviceCloser **link = &current_audio.closers;
+    while (*link) {
+        SDL_AudioDeviceCloser *closer = *link;
+        if (wait_for_all || (SDL_GetThreadState(closer->thread) == SDL_THREAD_COMPLETE)) {
+            *link = closer->next;
+            closer->next = joinable;
+            joinable = closer;
+        } else {
+            link = &closer->next;
+        }
+    }
+    SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+    while (joinable) {
+        SDL_AudioDeviceCloser *closer = joinable;
+        joinable = closer->next;
+        SDL_WaitThread(closer->thread, NULL);
+        SDL_free(closer);
+    }
+}
+
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+
+// The browser calls us from its event loop, so there is no audio thread to wait for (and there might be no threads at all).
+static void CloseProcessedAudioDevice(SDL_AudioDevice *device)
+{
+    SDL_LockMutex(device->lock);
+    CloseUnusedPhysicalAudioDevice(device);
+    ReleaseAudioDevice(device);
+}
+
+#else
+
+static int SDLCALL AudioDeviceCloserThread(void *userdata)
+{
+    SDL_AudioDevice *device = ((SDL_AudioDeviceCloser *)userdata)->device;
+    SDL_LockMutex(device->lock);
+    CloseUnusedPhysicalAudioDevice(device);  // (somebody might have opened it again in the meantime.)
+    ReleaseAudioDevice(device);
+    return 0;
+}
+
+// The audio thread calls this at the end of an iteration, without the device lock, if close_when_processed was set. This gives away its reference.
+static void CloseProcessedAudioDevice(SDL_AudioDevice *device)
+{
+    JoinAudioDeviceClosers(false);
+
+    SDL_AudioDeviceCloser *closer = (SDL_AudioDeviceCloser *)SDL_calloc(1, sizeof(*closer));
+    if (closer) {
+        SDL_Thread *thread = NULL;
+        closer->device = device;
+
+        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+        if (!SDL_GetAtomicInt(&current_audio.shutting_down)) {  // SDL_QuitAudio doesn't wait for new threads, but it closes all devices anyway.
+            thread = SDL_CreateThread(AudioDeviceCloserThread, "SDLAudioCloser", closer);
+        }
+        if (thread) {
+            closer->thread = thread;
+            closer->next = current_audio.closers;
+            current_audio.closers = closer;
+        }
+        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+        if (thread) {
+            return;
+        }
+        SDL_free(closer);
+    }
+
+    // The device stays open, but there is nothing to play or to record. Try it again after the next iteration.
+    SDL_LockMutex(device->lock);
+    device->close_when_processed = true;
+    SDL_UnlockMutex(device->lock);
+}
+
+#endif // SDL_PLATFORM_EMSCRIPTEN
 
 void SDL_CloseAudioDevice(SDL_AudioDeviceID devid)
 {
@@ -1811,9 +2168,7 @@ void SDL_CloseAudioDevice(SDL_AudioDeviceID devid)
     }
 
     if (device) {
-        if (!device->logical_devices) {  // no more logical devices? Close the physical device, too.
-            ClosePhysicalAudioDevice(device);
-        }
+        CloseUnusedPhysicalAudioDevice(device);  // no more logical devices? Close the physical device, too.
         UnrefPhysicalAudioDevice(device);  // one reference for each logical device.
     }
 
@@ -1854,6 +2209,7 @@ static void PrepareAudioFormat(SDL_AudioSpec *spec, const SDL_AudioSpec *devspec
         const int val = hint ? SDL_atoi(hint) : 0;
         spec->channels = (val > 0) ? val : devspec->channels;
     }
+    spec->channels = SDL_min(spec->channels, SDL_MAX_CHANNELMAP_CHANNELS);
 
     if (spec->format == 0) {
         const SDL_AudioFormat val = ParseAudioFormatString(SDL_GetHint(SDL_HINT_AUDIO_FORMAT));
@@ -1873,6 +2229,12 @@ static void UpdateAudioWorkBufferSize(SDL_AudioDevice *device)
     device->work_buffer_size = SDL_max(device->buffer_size, device->work_buffer_size);  // just in case we end up with a 64-bit audio format at some point.
 }
 
+static bool AudioDeviceNeedsMixBuffer(const SDL_AudioDevice *device)
+{
+    // playback can mix right into the device's buffer if it's float. Recording uses this as scratch space for channel maps, in any format.
+    return device->recording || (device->spec.format != SDL_AUDIO_F32);
+}
+
 char *SDL_GetAudioThreadName(SDL_AudioDevice *device, char *buf, size_t buflen)
 {
     (void)SDL_snprintf(buf, buflen, "SDLAudio%c%d", (device->recording) ? 'C' : 'P', (int) device->instance_id);
@@ -1880,11 +2242,9 @@ char *SDL_GetAudioThreadName(SDL_AudioDevice *device, char *buf, size_t buflen)
 }
 
 
-// this expects the device lock to be held.
-static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec *inspec, bool *need_postopen)
+// this expects the device lock to be held, but releases it while PostOpenDevice runs. The caller needs a reference to the device.
+static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec *inspec)
 {
-    *need_postopen = false;
-
     SerializePhysicalDeviceClose(device);  // make sure another thread that's closing didn't release the lock to let the device thread join...
 
     // Just pretend to open a zombie device. It can still collect logical devices on a default device under the assumption they will all migrate when the default device is officially changed.
@@ -1903,6 +2263,10 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
     PrepareAudioFormat(&spec, &device->default_spec);
 
     if (device->currently_opened) {
+        if (device->processing) {
+            return true;  // this is an audio callback, so the audio thread is using the hardware right now. Keep its format, the streams convert to it.
+        }
+
         SDL_AudioSpec current;
         SDL_copyp(&current, &device->spec);
 
@@ -1922,9 +2286,9 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
 
         SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: attempt to reopen %s device '%s' at higher spec! (%s,%d,%d => %s,%d,%d)", devtypestr, device->name, GetShortAudioFormatName(current.format), current.channels, current.freq, GetShortAudioFormatName(spec.format), spec.channels, spec.freq);
         ClosePhysicalAudioDevice(device);
-        if (!OpenPhysicalAudioDevice(device, &spec, need_postopen)) {
+        if (!OpenPhysicalAudioDevice(device, &spec)) {
             // no good, try to go back to our original spec...
-            if (!OpenPhysicalAudioDevice(device, &current, need_postopen)) {
+            if (!OpenPhysicalAudioDevice(device, &current)) {
                 // okay, _now_ we're in trouble. Report the device as disconnected, since we've just broken all the existing logical devices. :(
                 // !!! FIXME: the logical devices need a thread to run the zombie implementation.
                 SDL_AudioDeviceDisconnected(device);
@@ -1965,7 +2329,13 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         return false;
     }
 
-    *need_postopen = true;  // definitely ran OpenDevice, so we'll need PostOpenDevice.
+    // some backends can only use the channel count of the hardware, no matter what we asked for.
+    const int channels = device->spec.channels;
+    if (!IsSupportedDeviceChannelCount(channels)) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: it has %d channels", devtypestr, device->name, channels);
+        ClosePhysicalAudioDevice(device);
+        return SDL_SetError("Audio device has an unsupported number of channels (%d)", channels);
+    }
 
     SDL_UpdatedAudioDeviceFormat(device);  // in case the backend changed things and forgot to call this.
     UpdateAudioWorkBufferSize(device);
@@ -1978,9 +2348,23 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         return false;
     }
 
-    if (device->spec.format != SDL_AUDIO_F32) {
+    if (AudioDeviceNeedsMixBuffer(device)) {
         device->mix_buffer = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
         if (!device->mix_buffer) {
+            SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
+            ClosePhysicalAudioDevice(device);
+            return false;
+        }
+    }
+
+    // recording also goes through this buffer when a logical device has a gain, which can be set at any time.
+    bool needs_postmix_buffer = device->recording;
+    for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev && !needs_postmix_buffer; logdev = logdev->next) {
+        needs_postmix_buffer = (logdev->postmix != NULL);  // when reopening, there can be postmix callbacks already.
+    }
+    if (needs_postmix_buffer) {
+        device->postmix_buffer = (float *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
+        if (!device->postmix_buffer) {
             SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
             ClosePhysicalAudioDevice(device);
             return false;
@@ -2000,6 +2384,23 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         }
     }
 
+    // if we're reopening, the audio thread might use the streams that are bound already as soon as we drop the lock.
+    UpdateAudioStreamFormatsPhysical(device);
+
+    // drop the lock to do PostOpenDevice. SerializePhysicalDeviceClose makes other threads wait if they want to close or open the device now.
+    device->post_opening = true;
+    SDL_UnlockMutex(device->lock);
+    const bool post_opened = current_audio.impl.PostOpenDevice(device);
+    SDL_LockMutex(device->lock);
+    device->post_opening = false;
+    SDL_BroadcastCondition(device->close_cond);  // release anyone waiting in SerializePhysicalDeviceClose; they'll still block until we release device->lock, though.
+
+    if (!post_opened) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
+        ClosePhysicalAudioDevice(device);  // clean up anything the backend left half-initialized.
+        return false;
+    }
+
     SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: attempt to open %s device '%s' succeeded! Opened at spec (%s,%d,%d)", devtypestr, device->name, GetShortAudioFormatName(device->spec.format), device->spec.channels, device->spec.freq);
 
     return true;
@@ -2016,61 +2417,68 @@ SDL_AudioDeviceID SDL_OpenAudioDevice(SDL_AudioDeviceID devid, const SDL_AudioSp
 
     // this will let you use a logical device to make a new logical device on the parent physical device. Could be useful?
     SDL_AudioDevice *device = NULL;
-    if ((wants_default || SDL_IsAudioDevicePhysical(devid))) {
-        device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
-    } else {
-        SDL_LogicalAudioDevice *logdev = ObtainLogicalAudioDevice(devid, &device);
-        if (logdev) {
-            wants_default = logdev->opened_as_default;  // was the original logical device meant to be a default? Make this one, too.
+    while (true) {
+        if (SDL_IsAudioDevicePhysical(devid)) {  // (this includes the default devices.)
+            device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
+        } else {
+            SDL_LogicalAudioDevice *logdev = ObtainLogicalAudioDevice(devid, &device);
+            if (logdev) {
+                wants_default = logdev->opened_as_default;  // was the original logical device meant to be a default? Make this one, too.
+            }
         }
+
+        if (!device || !IsPhysicalDeviceBusy(device)) {
+            break;
+        }
+
+        // this has to release the lock while it waits, and the default device might change until we get it back. So look again after that.
+        SerializePhysicalDeviceClose(device);
+        ReleaseAudioDevice(device);
     }
 
     SDL_AudioDeviceID result = 0;
-    bool need_postopen = false;
 
     if (device) {
         SDL_LogicalAudioDevice *logdev = NULL;
-        if (!wants_default && SDL_GetAtomicInt(&device->zombie)) {
+        if (SDL_GetAtomicInt(&current_audio.shutting_down)) {  // this is an audio callback, and SDL_QuitAudio might have closed this device already.
+            SDL_SetError("Audio subsystem is shutting down");
+        } else if (!wants_default && SDL_GetAtomicInt(&device->zombie)) {
             // uhoh, this device is undead, and just waiting to be cleaned up. Refuse explicit opens.
             SDL_SetError("Device was already lost and can't accept new opens");
         } else if ((logdev = (SDL_LogicalAudioDevice *) SDL_calloc(1, sizeof (SDL_LogicalAudioDevice))) == NULL) {
             // SDL_calloc already called SDL_OutOfMemory
-        } else if (!OpenPhysicalAudioDevice(device, spec, &need_postopen)) {  // if this is the first thing using this physical device, open at the OS level if necessary...
+        } else if (!OpenPhysicalAudioDevice(device, spec)) {  // if this is the first thing using this physical device, open at the OS level if necessary...
             SDL_free(logdev);
+        } else if (!wants_default && SDL_GetAtomicInt(&device->zombie)) {  // check again, opening the device released the lock.
+            SDL_SetError("Device was already lost and can't accept new opens");
+            SDL_free(logdev);
+            CloseUnusedPhysicalAudioDevice(device);
         } else {
-            RefPhysicalAudioDevice(device);  // unref'd on successful SDL_CloseAudioDevice
             SDL_SetAtomicInt(&logdev->paused, 0);
-            result = logdev->instance_id = AssignAudioDeviceInstanceId(device->recording, /*islogical=*/true);
+            logdev->instance_id = AssignAudioDeviceInstanceId(device->recording, /*islogical=*/true);
             logdev->physical_device = device;
             logdev->gain = 1.0f;
             logdev->opened_as_default = wants_default;
-            logdev->next = device->logical_devices;
-            if (device->logical_devices) {
-                device->logical_devices->prev = logdev;
+
+            SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+            const bool inserted = SDL_InsertIntoHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id, logdev, false);
+            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+
+            if (!inserted) {
+                SDL_free(logdev);
+                CloseUnusedPhysicalAudioDevice(device);
+            } else {
+                result = logdev->instance_id;
+                RefPhysicalAudioDevice(device);  // unref'd on successful SDL_CloseAudioDevice
+                logdev->next = device->logical_devices;
+                if (device->logical_devices) {
+                    device->logical_devices->prev = logdev;
+                }
+                device->logical_devices = logdev;
+                UpdateAudioStreamFormatsPhysical(device);
             }
-            device->logical_devices = logdev;
-            UpdateAudioStreamFormatsPhysical(device);
         }
         ReleaseAudioDevice(device);
-
-        if (result && need_postopen) {
-            if (!current_audio.impl.PostOpenDevice(device)) {
-                const char *devtypestr = device->recording ? "recording" : "playback";
-                SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of %s device '%s' failed: %s", devtypestr, device->name, SDL_GetError());
-                SDL_CloseAudioDevice(result);
-                result = 0;
-            }
-        }
-
-        if (result) {
-            SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
-            const bool inserted = SDL_InsertIntoHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) result, logdev, false);
-            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-            if (!inserted) {
-                SDL_CloseAudioDevice(result);
-                result = 0;
-            }
-        }
     }
 
     return result;
@@ -2120,7 +2528,7 @@ float SDL_GetAudioDeviceGain(SDL_AudioDeviceID devid)
 
 bool SDL_SetAudioDeviceGain(SDL_AudioDeviceID devid, float gain)
 {
-    CHECK_PARAM(gain < 0.0f) {
+    CHECK_PARAM(!(gain >= 0.0f)) {  // this also rejects NaN.
         return SDL_InvalidParamError("gain");
     }
 
@@ -2161,6 +2569,40 @@ bool SDL_SetAudioPostmixCallback(SDL_AudioDeviceID devid, SDL_AudioPostmixCallba
     return result;
 }
 
+static void UnlockAudioStreams(SDL_AudioStream * const *streams, int num_streams) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    for (int i = 0; i < num_streams; i++) {
+        if (streams[i]) {
+            SDL_UnlockMutex(streams[i]->lock);
+        }
+    }
+}
+
+// Lock several streams. Some of them might be NULL, or in the array twice. This never waits for one of them while it holds another one, because
+//  the thread that it waits for might need that one, for example to bind the same streams in a different order, or to read it in a callback.
+static void LockAudioStreams(SDL_AudioStream * const *streams, int num_streams) SDL_NO_THREAD_SAFETY_ANALYSIS
+{
+    SDL_AudioStream *waited_for = NULL;
+    int i = 0;
+    while (i < num_streams) {
+        SDL_AudioStream *stream = streams[i];
+        if (!stream || SDL_TryLockMutex(stream->lock)) {
+            i++;
+        } else {
+            UnlockAudioStreams(streams, i);
+            if (waited_for) {
+                SDL_UnlockMutex(waited_for->lock);
+            }
+            SDL_LockMutex(stream->lock);
+            waited_for = stream;  // keep this one, and start again.
+            i = 0;
+        }
+    }
+    if (waited_for) {
+        SDL_UnlockMutex(waited_for->lock);  // it was locked twice.
+    }
+}
+
 bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *streams, int num_streams)
 {
     SDL_AudioDevice *device = NULL;
@@ -2191,29 +2633,28 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
         SDL_assert(!logdev->bound_streams || (logdev->bound_streams->prev_binding == NULL));
 
         // lock all the streams upfront, so we can verify they aren't bound elsewhere and add them all in one block, as this is intended to add everything or nothing.
+        LockAudioStreams(streams, num_streams);
         for (int i = 0; i < num_streams; i++) {
             SDL_AudioStream *stream = streams[i];
             if (!stream) {
                 SDL_SetError("Stream #%d is NULL", i);
                 result = false;  // to pacify the static analyzer, that doesn't realize SDL_SetError() always returns false.
             } else {
-                SDL_LockMutex(stream->lock);
-                SDL_assert((stream->bound_device == NULL) == ((stream->prev_binding == NULL) || (stream->next_binding == NULL)));
+                SDL_assert(stream->bound_device || (!stream->prev_binding && !stream->next_binding));
                 if (stream->bound_device) {
                     result = SDL_SetError("Stream #%d is already bound to a device", i);
                 } else if (stream->simplified) {  // You can get here if you closed the device instead of destroying the stream.
                     result = SDL_SetError("Cannot change binding on a stream created with SDL_OpenAudioDeviceStream");
+                } else {
+                    stream->bound_device = logdev;  // set this now, to notice if the same stream is in the array again.
                 }
             }
 
             if (!result) {
-                int j;
-                for (j = 0; j < i; j++) {
-                    SDL_UnlockMutex(streams[j]->lock);
+                for (int j = 0; j < i; j++) {
+                    streams[j]->bound_device = NULL;
                 }
-                if (stream) {
-                    SDL_UnlockMutex(stream->lock);
-                }
+                UnlockAudioStreams(streams, num_streams);
                 break;
             }
         }
@@ -2232,7 +2673,7 @@ bool SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *stre
                     SDL_copyp(&stream->src_spec, &device->spec);
                 }
 
-                stream->bound_device = logdev;
+                stream->device_channels = 0;
                 stream->prev_binding = NULL;
                 stream->next_binding = logdev->bound_streams;
                 if (logdev->bound_streams) {
@@ -2256,6 +2697,48 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID devid, SDL_AudioStream *stream)
     return SDL_BindAudioStreams(devid, &stream, 1);
 }
 
+// Find the logical device that this stream is bound to, but only if that is on `device`. You should hold the device's lock, and then such a binding can't change.
+// This doesn't lock the stream, because another device's audio thread might be in a callback for it, and that callback might wait for `device`.
+static SDL_LogicalAudioDevice *FindAudioStreamBinding(SDL_AudioDevice *device, SDL_AudioStream *stream)
+{
+    const void *bound_device = SDL_GetAtomicPointer((void **) &stream->bound_device);
+    SDL_LogicalAudioDevice *logdev = device->logical_devices;
+    while (logdev && (logdev != bound_device)) {
+        logdev = logdev->next;
+    }
+    return logdev;
+}
+
+// If the stream is bound, this locks _the physical device_ that it is bound to, before returning.
+static SDL_AudioDevice *ObtainBoundAudioDevice(SDL_AudioStream *stream)  // !!! FIXME: SDL_ACQUIRE
+{
+    /* to prevent deadlock when holding both locks, we _must_ lock the device first, and the stream second, as that is the order the audio thread will do it.
+       But this means we have an unlikely, pathological case where a stream could change its binding between when we lookup its bound device and when we lock everything,
+       or its logical device could be closed or move to a new default device, so we double-check here. */
+    while (true) {
+        SDL_AudioDevice *device = NULL;
+
+        SDL_LockMutex(stream->lock);
+        if (stream->bound_device) {  // this pointer is only good while we hold the stream lock.
+            SDL_LockRWLockForReading(current_audio.subsystem_rwlock);
+            device = stream->bound_device->physical_device;
+            RefPhysicalAudioDevice(device);
+            SDL_UnlockRWLock(current_audio.subsystem_rwlock);
+        }
+        SDL_UnlockMutex(stream->lock);
+
+        if (!device) {
+            return NULL;
+        }
+
+        SDL_LockMutex(device->lock);
+        if (FindAudioStreamBinding(device, stream)) {
+            return device;  // the binding didn't change in the small window where it could, so we're good.
+        }
+        ReleaseAudioDevice(device);  // it changed bindings! Try again.
+    }
+}
+
 // !!! FIXME: this and BindAudioStreams are mutex nightmares.  :/
 void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
 {
@@ -2263,68 +2746,41 @@ void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
         return; // nothing to do
     }
 
-    /* to prevent deadlock when holding both locks, we _must_ lock the device first, and the stream second, as that is the order the audio thread will do it.
-       But this means we have an unlikely, pathological case where a stream could change its binding between when we lookup its bound device and when we lock everything,
-       so we double-check here. */
+    // Go through this one physical device at a time, so we never wait for a device while we have another one locked. Other threads might want them in a different order.
     for (int i = 0; i < num_streams; i++) {
-        SDL_AudioStream *stream = streams[i];
-        if (!stream) {
-            continue;  // nothing to do, it's a NULL stream.
+        SDL_AudioDevice *device = streams[i] ? ObtainBoundAudioDevice(streams[i]) : NULL;
+        if (!device) {
+            continue;  // nothing to do, it's a NULL stream or it isn't bound (anymore).
         }
 
-        while (true) {
-            SDL_LockMutex(stream->lock);   // lock to check this and then release it, in case the device isn't locked yet.
-            SDL_LogicalAudioDevice *bounddev = stream->bound_device;
-            SDL_UnlockMutex(stream->lock);
-
-            // lock in correct order.
-            if (bounddev) {
-                SDL_LockMutex(bounddev->physical_device->lock);  // this requires recursive mutexes, since we're likely locking the same device multiple times.
-            }
-            SDL_LockMutex(stream->lock);
-
-            if (bounddev == stream->bound_device) {
-                break;  // the binding didn't change in the small window where it could, so we're good.
-            } else {
-                SDL_UnlockMutex(stream->lock);  // it changed bindings! Try again.
-                if (bounddev) {
-                    SDL_UnlockMutex(bounddev->physical_device->lock);
+        // the audio thread can't run while we have the device locked, so everything on this device stops at the same time.
+        for (int j = i; j < num_streams; j++) {
+            SDL_AudioStream *stream = streams[j];
+            SDL_LogicalAudioDevice *logdev = stream ? FindAudioStreamBinding(device, stream) : NULL;
+            // don't allow unbinding from "simplified" devices (opened with SDL_OpenAudioDeviceStream). Just ignore them.
+            if (logdev && !logdev->simplified) {
+                SDL_LockMutex(stream->lock);
+                if (logdev->bound_streams == stream) {
+                    SDL_assert(!stream->prev_binding);
+                    logdev->bound_streams = stream->next_binding;
                 }
+                if (stream->prev_binding) {
+                    stream->prev_binding->next_binding = stream->next_binding;
+                }
+                if (stream->next_binding) {
+                    stream->next_binding->prev_binding = stream->prev_binding;
+                }
+                if (logdev->next_stream == stream) {
+                    logdev->next_stream = stream->next_binding;
+                }
+                stream->prev_binding = stream->next_binding = NULL;
+                stream->bound_device = NULL;
+                SDL_UnlockMutex(stream->lock);
             }
         }
-    }
 
-    // everything is locked, start unbinding streams.
-    for (int i = 0; i < num_streams; i++) {
-        SDL_AudioStream *stream = streams[i];
-        // don't allow unbinding from "simplified" devices (opened with SDL_OpenAudioDeviceStream). Just ignore them.
-        if (stream && stream->bound_device && !stream->bound_device->simplified) {
-            if (stream->bound_device->bound_streams == stream) {
-                SDL_assert(!stream->prev_binding);
-                stream->bound_device->bound_streams = stream->next_binding;
-            }
-            if (stream->prev_binding) {
-                stream->prev_binding->next_binding = stream->next_binding;
-            }
-            if (stream->next_binding) {
-                stream->next_binding->prev_binding = stream->prev_binding;
-            }
-            stream->prev_binding = stream->next_binding = NULL;
-        }
-    }
-
-    // Finalize and unlock everything.
-    for (int i = 0; i < num_streams; i++) {
-        SDL_AudioStream *stream = streams[i];
-        if (stream) {
-            SDL_LogicalAudioDevice *logdev = stream->bound_device;
-            stream->bound_device = NULL;
-            SDL_UnlockMutex(stream->lock);
-            if (logdev) {
-                UpdateAudioStreamFormatsPhysical(logdev->physical_device);
-                SDL_UnlockMutex(logdev->physical_device->lock);
-            }
-        }
+        UpdateAudioStreamFormatsPhysical(device);
+        ReleaseAudioDevice(device);
     }
 }
 
@@ -2520,8 +2976,17 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     // change the official default over right away, so new opens will go to the new device.
     SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
     const SDL_AudioDeviceID current_devid = recording ? current_audio.default_recording_device_id : current_audio.default_playback_device_id;
-    const bool is_already_default = (new_default_device->instance_id == current_devid);
-    if (!is_already_default) {
+    // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
+    const bool changed = (new_default_device->instance_id != current_devid) && RefFoundPhysicalAudioDevice(new_default_device);
+    SDL_AudioDevice *current_default_device = NULL;
+    if (changed) {
+        // reference both devices until we're done here.
+        RefPhysicalAudioDevice(new_default_device);
+        SDL_FindInHashTable(current_audio.device_hash_physical, (const void *) (uintptr_t) current_devid, (const void **) &current_default_device);
+        if (current_default_device) {
+            RefPhysicalAudioDevice(current_default_device);
+        }
+
         if (recording) {
             current_audio.default_recording_device_id = new_default_device->instance_id;
         } else {
@@ -2530,8 +2995,8 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     }
     SDL_UnlockRWLock(current_audio.subsystem_rwlock);
 
-    if (is_already_default) {
-        return;  // this is already the default.
+    if (!changed) {
+        return;  // this is already the default, or it's gone since the backend has found it.
     }
 
     // Queue up events to push to the queue next time it pumps (presumably
@@ -2541,17 +3006,12 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
     pending.next = NULL;
     SDL_PendingAudioDeviceEvent *pending_tail = &pending;
 
-    // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
-    RefPhysicalAudioDevice(new_default_device);
-
-    ObtainPhysicalAudioDeviceObj(new_default_device);
-
-    SDL_AudioDevice *current_default_device = ObtainPhysicalAudioDevice(current_devid);
-
     if (current_default_device) {
         // migrate any logical devices that were opened as a default to the new physical device...
 
         SDL_assert(current_default_device->recording == recording);
+
+        LockPhysicalAudioDevicePair(new_default_device, current_default_device);  // if another thread is opening the old one right now, its new logical device has to migrate, too.
 
         // See if we have to open the new physical device, and if so, find the best audiospec for it.
         SDL_AudioSpec spec;
@@ -2576,22 +3036,17 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
             }
         }
 
-        if (needs_migration) {
+        bool ready = !needs_migration;
+        while (!ready) {
             // New default physical device not been opened yet? Open at the OS level...
-            bool need_postopen = false;
-            if (!OpenPhysicalAudioDevice(new_default_device, &spec, &need_postopen)) {
-                needs_migration = false;  // uhoh, just leave everything on the old default, nothing to be done.
-            } else if (need_postopen) {
-                // drop the lock to do PostOpenDevice. This feels risky, but we don't want to migrate things if this fails.
-                ReleaseAudioDevice(new_default_device);
-                if (!current_audio.impl.PostOpenDevice(new_default_device)) {
-                    const char *devtypestr = new_default_device->recording ? "recording" : "playback";
-                    SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: post-open of new default %s device '%s' failed: %s", devtypestr, new_default_device->name, SDL_GetError());
-                    ClosePhysicalAudioDevice(new_default_device);  // clean up anything the backend left half-initialized.
-                    needs_migration = false;  // uhoh, just leave everything on the old default, nothing to be done.
-                }
-                ObtainPhysicalAudioDeviceObj(new_default_device);
-            }
+            // This has to release the new device and lock it again. An audio callback might have it then, and want the old one, so we can't hold that.
+            SDL_UnlockMutex(current_default_device->lock);
+            needs_migration = OpenPhysicalAudioDevice(new_default_device, &spec);  // if this fails, uhoh, just leave everything on the old default, nothing to be done.
+            SDL_UnlockMutex(new_default_device->lock);
+            LockPhysicalAudioDevicePair(new_default_device, current_default_device);
+
+            // do it again if another thread has used the new device in the meantime, and closed it.
+            ready = !needs_migration || new_default_device->currently_opened || SDL_GetAtomicInt(&new_default_device->zombie);
         }
 
         if (needs_migration) {
@@ -2648,20 +3103,18 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
             UpdateAudioStreamFormatsPhysical(current_default_device);
             UpdateAudioStreamFormatsPhysical(new_default_device);
 
-            if (!current_default_device->logical_devices) {   // nothing left on the current physical device, close it.
-                ClosePhysicalAudioDevice(current_default_device);
-            }
+            CloseUnusedPhysicalAudioDevice(current_default_device);  // nothing left on the current physical device? Close it.
+            CloseUnusedPhysicalAudioDevice(new_default_device);  // the logical devices might have been closed while we opened this.
         }
 
         ReleaseAudioDevice(current_default_device);
+        SDL_UnlockMutex(new_default_device->lock);
+
+        // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
+        UnrefPhysicalAudioDevice(current_default_device);  // (despite the name, it's no longer current at this point)
     }
 
-    ReleaseAudioDevice(new_default_device);
-
-    // Default device gets an extra ref, so it lives until a new default replaces it, even if disconnected.
-    if (current_default_device) {  // (despite the name, it's no longer current at this point)
-        UnrefPhysicalAudioDevice(current_default_device);
-    }
+    UnrefPhysicalAudioDevice(new_default_device);
 
     if (pending.next) {
         SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
@@ -2680,6 +3133,10 @@ bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SD
     // we don't currently have any place where channel maps change from under you, but we can check that if necessary later.
     if (SDL_AudioSpecsEqual(&device->spec, newspec, NULL, NULL) && (new_sample_frames == device->sample_frames)) {
         return true;  // we're already in that format.
+    }
+
+    if (!IsSupportedDeviceChannelCount(newspec->channels)) {
+        return SDL_SetError("Audio device has an unsupported number of channels (%d)", newspec->channels);
     }
 
     SDL_copyp(&device->spec, newspec);
@@ -2710,11 +3167,10 @@ bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SD
         }
     }
 
-    bool needs_mix_buffer = (device->spec.format != SDL_AUDIO_F32);
-    if (!needs_mix_buffer) {
+    if (!AudioDeviceNeedsMixBuffer(device)) {
         SDL_aligned_free(device->mix_buffer);
         device->mix_buffer = NULL;
-    } else if (reallocate_work_buffer || !device->mix_buffer) {
+    } else if (device->work_buffer && (reallocate_work_buffer || !device->mix_buffer)) {  // without a work_buffer, the device is still opening and will allocate this later.
         SDL_aligned_free(device->mix_buffer);
         device->mix_buffer = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
         if (!device->mix_buffer) {

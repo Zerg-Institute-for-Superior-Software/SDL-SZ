@@ -53,7 +53,7 @@ struct SDL_VideoData
     bool egl_initialized; // OpenGL device initialization status
     uint32_t egl_refcount;    // OpenGL reference count
 
-    SceWChar16 ime_buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH];
+    SceWChar16 ime_buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH + 1];
     bool ime_active;
 };
 

@@ -631,7 +631,7 @@ extern "C" {
 /**
  * A variable that causes SDL to not ignore audio "monitors".
  *
- * This is currently only used by the PulseAudio driver.
+ * This is currently only used by the PulseAudio and WASAPI drivers.
  *
  * By default, SDL ignores audio devices that aren't associated with physical
  * hardware. Changing this hint to "1" will expose anything SDL sees that
@@ -2666,8 +2666,9 @@ extern "C" {
  *
  * The default value for this hint is "french_numbers,latin_letters"
  *
- * Some platforms like Emscripten only provide modified keycodes and the
- * options are not used.
+ * Some platforms like Emscripten only provide the keycodes of the keys that
+ * are pressed, not the keyboard layout. The options are used there as well,
+ * but "latin_letters" has no effect until a non-Latin letter is pressed.
  *
  * These options do not affect the return value of SDL_GetKeyFromScancode() or
  * SDL_GetScancodeFromKey(), they just apply to the keycode included in key

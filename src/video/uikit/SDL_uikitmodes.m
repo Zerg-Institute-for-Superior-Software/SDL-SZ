@@ -296,6 +296,7 @@ bool UIKit_AddDisplay(bool send_event)
     mode.format = SDL_PIXELFORMAT_ABGR8888;
     mode.refresh_rate = 90.0f;
 
+    SDL_zero(display);
     display.natural_orientation = SDL_ORIENTATION_LANDSCAPE;
 
     display.desktop_mode = mode;
@@ -320,6 +321,22 @@ bool UIKit_AddDisplay(bool send_event)
 }
 #endif
 
+// Release Objective-C objects, so higher level doesn't free() them.
+static void UIKit_ReleaseDisplayObjects(SDL_VideoDisplay *display)
+{
+    int i;
+
+    UIKit_FreeDisplayModeData(&display->desktop_mode);
+    for (i = 0; i < display->num_fullscreen_modes; i++) {
+        UIKit_FreeDisplayModeData(&display->fullscreen_modes[i]);
+    }
+
+    if (display->internal != NULL) {
+        CFRelease(display->internal);
+        display->internal = NULL;
+    }
+}
+
 #ifndef SDL_PLATFORM_VISIONOS
 
 void UIKit_DelDisplay(UIScreen *uiscreen, bool send_event)
@@ -334,8 +351,7 @@ void UIKit_DelDisplay(UIScreen *uiscreen, bool send_event)
             SDL_UIKitDisplayData *data = (__bridge SDL_UIKitDisplayData *)display->internal;
 
             if (data && data.uiscreen == uiscreen) {
-                CFRelease(display->internal);
-                display->internal = NULL;
+                UIKit_ReleaseDisplayObjects(display);
                 SDL_DelVideoDisplay(displays[i], send_event);
                 break;
             }
@@ -517,22 +533,10 @@ void UIKit_QuitModes(SDL_VideoDevice *_this)
     [SDL_DisplayWatch stop];
 #endif
 
-    // Release Objective-C objects, so higher level doesn't free() them.
-    int i, j;
+    int i;
     @autoreleasepool {
         for (i = 0; i < _this->num_displays; i++) {
-            SDL_VideoDisplay *display = _this->displays[i];
-
-            UIKit_FreeDisplayModeData(&display->desktop_mode);
-            for (j = 0; j < display->num_fullscreen_modes; j++) {
-                SDL_DisplayMode *mode = &display->fullscreen_modes[j];
-                UIKit_FreeDisplayModeData(mode);
-            }
-
-            if (display->internal != NULL) {
-                CFRelease(display->internal);
-                display->internal = NULL;
-            }
+            UIKit_ReleaseDisplayObjects(_this->displays[i]);
         }
     }
 }
@@ -569,26 +573,30 @@ void SDL_OnApplicationDidChangeStatusBarOrientation(void)
         /* The desktop display mode should be kept in sync with the screen
          * orientation so that updating a window's fullscreen state to
          * fullscreen desktop keeps the window dimensions in the
-         * correct orientation. */
-        if (isLandscape != (mode->w > mode->h)) {
-            SDL_DisplayMode new_mode;
-            SDL_copyp(&new_mode, mode);
-            new_mode.w = mode->h;
-            new_mode.h = mode->w;
+         * correct orientation. SDL_SetDesktopDisplayMode() can't be used
+         * for this, it ignores changes while a window has set a fullscreen mode. */
+        if (isLandscape ? (mode->w < mode->h) : (mode->w > mode->h)) {
+            int height = mode->w;
+            mode->w = mode->h;
+            mode->h = height;
 
-            // Make sure we don't free the current display mode data
-            mode->internal = NULL;
-
-            SDL_SetDesktopDisplayMode(display, &new_mode);
+            SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED, mode->w, mode->h);
+            if (display->current_mode == mode) {
+                SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, mode->w, mode->h);
+            }
         }
 
         // Same deal with the fullscreen modes
         for (i = 0; i < display->num_fullscreen_modes; ++i) {
             mode = &display->fullscreen_modes[i];
-            if (isLandscape != (mode->w > mode->h)) {
+            if (isLandscape ? (mode->w < mode->h) : (mode->w > mode->h)) {
                 int height = mode->w;
                 mode->w = mode->h;
                 mode->h = height;
+
+                if (display->current_mode == mode) {
+                    SDL_SendDisplayEvent(display, SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED, mode->w, mode->h);
+                }
             }
         }
 

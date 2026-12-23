@@ -59,7 +59,7 @@ char *SDL_EncodeURL(const char *str, const char *no_encode_chars)
              (no_encode_chars && (SDL_strchr(no_encode_chars, ch) != NULL)) ) {
             retval[dsti++] = ch;  // unreserved char, null terminator char, or explicitly requested not to encode.
         } else {
-            SDL_snprintf(&retval[dsti], 4, "%%%02X", (unsigned int) ch);
+            SDL_snprintf(&retval[dsti], 4, "%%%02X", (unsigned int) (Uint8) ch);
             dsti += 3;
         }
     }

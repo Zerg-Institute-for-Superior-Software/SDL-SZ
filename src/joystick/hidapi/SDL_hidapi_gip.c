@@ -464,6 +464,7 @@ typedef struct GIP_Attachment
     GIP_MetadataStatus got_metadata;
     Uint64 metadata_next;
     int metadata_retries;
+    bool metadata_reset;
     GIP_Metadata metadata;
 
     Uint8 seq_system;
@@ -584,7 +585,12 @@ static int GIP_DecodeLength(Uint64 *length, const Uint8 *bytes, int num_bytes)
 
     for (offset = 0; offset < num_bytes; offset++) {
         Uint8 byte = bytes[offset];
-        *length |= (byte & 0x7full) << (offset * 7);
+        if (offset < 9) {
+            *length |= (byte & 0x7full) << (offset * 7);
+        } else if (byte & 0x7f) {
+            /* Too large for any message */
+            *length = SDL_MAX_UINT64;
+        }
         if (!(byte & 0x80)) {
             offset++;
             break;
@@ -615,9 +621,9 @@ static int GIP_EncodeLength(Uint64 length, Uint8 *bytes, int num_bytes)
 static bool GIP_SupportsSystemMessage(GIP_Attachment *attachment, Uint8 command, bool upstream)
 {
     if (upstream) {
-        return attachment->metadata.device.in_system_messages[command >> 5] & (1u << command);
+        return attachment->metadata.device.in_system_messages[command >> 5] & (1u << (command & 0x1F));
     } else {
-        return attachment->metadata.device.out_system_messages[command >> 5] & (1u << command);
+        return attachment->metadata.device.out_system_messages[command >> 5] & (1u << (command & 0x1F));
     }
 }
 
@@ -853,6 +859,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             return false;
         }
         device->audio_formats = SDL_malloc(device->num_audio_formats);
+        if (!device->audio_formats) {
+            return false;
+        }
         SDL_memcpy(device->audio_formats, &bytes[buffer_offset + 1], device->num_audio_formats);
     }
 
@@ -908,6 +917,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
     if (buffer_offset > 0) {
         device->num_preferred_types = bytes[buffer_offset];
         device->preferred_types = SDL_calloc(device->num_preferred_types, sizeof(char *));
+        if (!device->preferred_types) {
+            return false;
+        }
         buffer_offset++;
         for (i = 0; i < device->num_preferred_types; i++) {
             if (buffer_offset + 2 >= length) {
@@ -915,13 +927,16 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             }
 
             count = bytes[buffer_offset];
-            count |= bytes[buffer_offset];
+            count |= bytes[buffer_offset + 1] << 8;
             buffer_offset += 2;
             if (buffer_offset + count > length) {
                 return false;
             }
 
             device->preferred_types[i] = SDL_calloc(count + 1, sizeof(char));
+            if (!device->preferred_types[i]) {
+                return false;
+            }
             SDL_memcpy(device->preferred_types[i], &bytes[buffer_offset], count);
             buffer_offset += count;
         }
@@ -938,6 +953,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
             return false;
         }
         device->supported_interfaces = SDL_calloc(device->num_supported_interfaces, sizeof(GUID));
+        if (!device->supported_interfaces) {
+            return false;
+        }
         SDL_memcpy(device->supported_interfaces,
             &bytes[buffer_offset + 1],
             sizeof(GUID) * device->num_supported_interfaces);
@@ -956,6 +974,9 @@ static bool GIP_ParseDeviceMetadata(GIP_Metadata *metadata, const Uint8 *bytes, 
                 return false;
             }
             device->hid_descriptor = SDL_malloc(device->hid_descriptor_size);
+            if (!device->hid_descriptor) {
+                return false;
+            }
             SDL_memcpy(device->hid_descriptor, &bytes[buffer_offset + 1], device->hid_descriptor_size);
 #ifdef DEBUG_XBOX_PROTOCOL
             HIDAPI_DumpPacket("GIP received HID descriptor: size = %d", device->hid_descriptor, device->hid_descriptor_size);
@@ -995,7 +1016,7 @@ static bool GIP_ParseMessageMetadata(GIP_MessageMetadata *metadata, const Uint8 
     metadata->flags = bytes[7];
     metadata->flags |= bytes[8] << 8;
     metadata->flags |= bytes[9] << 16;
-    metadata->flags |= bytes[10] << 24;
+    metadata->flags |= (Uint32) bytes[10] << 24;
     metadata->period = bytes[11];
     metadata->period |= bytes[12] << 8;
     metadata->persistence_timeout = bytes[13];
@@ -1063,6 +1084,9 @@ static bool GIP_ParseMetadata(GIP_Metadata *metadata, const Uint8 *bytes, int nu
     offset++;
     if (metadata->num_messages > 0) {
         metadata->message_metadata = SDL_calloc(metadata->num_messages, sizeof(*metadata->message_metadata));
+        if (!metadata->message_metadata) {
+            goto err;
+        }
         for (i = 0; i < metadata->num_messages; i++) {
             if (!GIP_ParseMessageMetadata(&metadata->message_metadata[i], bytes, num_bytes, &offset)) {
                 goto err;
@@ -1509,11 +1533,11 @@ static bool GIP_HandleCommandStatusDevice(
                 status.events[i].fault_tag = bytes[i * 10 + 7];
                 status.events[i].fault_tag |= bytes[i * 10 + 8] << 8;
                 status.events[i].fault_tag |= bytes[i * 10 + 9] << 16;
-                status.events[i].fault_tag |= bytes[i * 10 + 10] << 24;
+                status.events[i].fault_tag |= (Uint32) bytes[i * 10 + 10] << 24;
                 status.events[i].fault_tag = bytes[i * 10 + 11];
                 status.events[i].fault_tag |= bytes[i * 10 + 12] << 8;
                 status.events[i].fault_tag |= bytes[i * 10 + 13] << 16;
-                status.events[i].fault_tag |= bytes[i * 10 + 14] << 24;
+                status.events[i].fault_tag |= (Uint32) bytes[i * 10 + 14] << 24;
             }
         }
     }
@@ -1543,6 +1567,11 @@ static bool GIP_HandleCommandMetadataRespose(
     }
     attachment->metadata = metadata;
     attachment->got_metadata = GIP_METADATA_GOT;
+    if (attachment->attachment_index == 0) {
+        // This can be a late answer to a request from before a reset, then there may be no hello
+        attachment->device->hello_deadline = 0;
+        attachment->device->got_hello = true;
+    }
     attachment->features = 0;
 
     attachment->attachment_type = GIP_TYPE_UNKNOWN;
@@ -1718,6 +1747,9 @@ static bool GIP_HandleCommandGuideButtonStatus(
 
     joystick = SDL_GetJoystickFromID(attachment->joystick);
     if (!joystick) {
+        return false;
+    }
+    if (num_bytes < 2) {
         return false;
     }
     if (bytes[1] == VK_LWIN) {
@@ -1911,7 +1943,7 @@ static bool GIP_HandleCommandHidReport(
         }
     }
 
-    if (!bytes[2] && attachment->last_key) {
+    if (attachment->last_key && bytes[2] != attachment->last_key) {
         if (attachment->last_key == SDL_SCANCODE_CAPSLOCK) {
             attachment->capslock = !attachment->capslock;
         }
@@ -1926,7 +1958,8 @@ static bool GIP_HandleCommandHidReport(
             }
         }
         attachment->last_key = 0;
-    } else {
+    }
+    if (bytes[2]) {
         SDL_SendKeyboardKey(timestamp, attachment->keyboard, 0, bytes[2], true);
         attachment->last_key = bytes[2];
 
@@ -2055,6 +2088,10 @@ static void GIP_HandleGamepadReport(
     }
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, axis);
 
+    if (num_bytes < 14) {
+        return;
+    }
+
     axis = bytes[6];
     axis |= bytes[7] << 8;
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
@@ -2120,7 +2157,9 @@ static void GIP_HandleGuitarReport(
         SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (bytes[6]) ? 32767 : -32768);
         // Align pickup selector mappings with PS3 instruments
         static const Sint16 effects_mappings[] = {-26880, -13568, -1792, 11008, 24576};
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[bytes[4] >> 4]);
+        if ((bytes[4] >> 4) < SDL_arraysize(effects_mappings)) {
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[bytes[4] >> 4]);
+        }
     }
 }
 
@@ -2314,32 +2353,35 @@ static bool GIP_HandleLLInputReport(
         bool clear = false;
         if (attachment->xbe_format == GIP_BTN_FMT_XBE1 &&
             num_bytes > GIP_BTN_OFFSET_XBE1 &&
-            attachment->last_input[GIP_BTN_OFFSET_XBE1] != bytes[GIP_BTN_OFFSET_XBE1] &&
-            (bytes[GIP_BTN_OFFSET_XBE1] & 0x10))
+            attachment->last_input[GIP_BTN_OFFSET_XBE1] != bytes[GIP_BTN_OFFSET_XBE1])
         {
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x02) != 0);
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx + 1,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x08) != 0);
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx + 2,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x01) != 0);
-            SDL_SendJoystickButton(timestamp,
-                joystick,
-                attachment->paddle_idx + 3,
-                (bytes[GIP_BTN_OFFSET_XBE1] & 0x04) != 0);
-        } else if ((attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ||
-            attachment->xbe_format == GIP_BTN_FMT_XBE2_5) &&
-            num_bytes > GIP_BTN_OFFSET_XBE2)
+            if (bytes[GIP_BTN_OFFSET_XBE1] & 0x10) {
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x02) != 0);
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx + 1,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x08) != 0);
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx + 2,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x01) != 0);
+                SDL_SendJoystickButton(timestamp,
+                    joystick,
+                    attachment->paddle_idx + 3,
+                    (bytes[GIP_BTN_OFFSET_XBE1] & 0x04) != 0);
+            } else {
+                clear = true;
+            }
+        } else if (attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ||
+            attachment->xbe_format == GIP_BTN_FMT_XBE2_5)
         {
             int profile_offset = attachment->xbe_format == GIP_BTN_FMT_XBE2_4 ? 15 : 20;
-            if (attachment->last_input[GIP_BTN_OFFSET_XBE2] != bytes[GIP_BTN_OFFSET_XBE2] ||
-                attachment->last_input[profile_offset] != bytes[profile_offset])
+            if (num_bytes > profile_offset &&
+                (attachment->last_input[GIP_BTN_OFFSET_XBE2] != bytes[GIP_BTN_OFFSET_XBE2] ||
+                attachment->last_input[profile_offset] != bytes[profile_offset]))
             {
                 if (bytes[profile_offset] & 3) {
                     clear = true;
@@ -2362,8 +2404,6 @@ static bool GIP_HandleLLInputReport(
                         (bytes[GIP_BTN_OFFSET_XBE2] & 0x08) != 0);
                 }
             }
-        } else {
-            clear = true;
         }
         if (clear) {
             SDL_SendJoystickButton(timestamp,
@@ -2396,7 +2436,8 @@ static bool GIP_HandleLLInputReport(
             function_map_offset = num_bytes - 18;
         }
         if (function_map_offset >= 5) {
-            if (attachment->last_input[function_map_offset] != bytes[function_map_offset]) {
+            if (function_map_offset >= (int)sizeof(attachment->last_input) ||
+                attachment->last_input[function_map_offset] != bytes[function_map_offset]) {
                 SDL_SendJoystickButton(timestamp,
                     joystick,
                     attachment->share_button_idx,
@@ -2514,6 +2555,9 @@ static GIP_Attachment *GIP_EnsureAttachment(GIP_Device *device, Uint8 attachment
     GIP_Attachment *attachment = device->attachments[attachment_index];
     if (!attachment) {
         attachment = SDL_calloc(1, sizeof(*attachment));
+        if (!attachment) {
+            return NULL;
+        }
         attachment->attachment_index = attachment_index;
         if (attachment_index > 0) {
             attachment->attachment_type = GIP_TYPE_UNKNOWN;
@@ -2580,6 +2624,9 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
     is_fragment = header.flags & GIP_FLAG_FRAGMENT;
     attachment_index = header.flags & GIP_FLAG_ATTACHMENT_MASK;
     attachment = GIP_EnsureAttachment(device, attachment_index);
+    if (!attachment) {
+        return;
+    }
 
 #ifdef DEBUG_XBOX_PROTOCOL
     HIDAPI_DumpPacket("GIP received message: size = %d", bytes, num_bytes);
@@ -2589,23 +2636,21 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
     if (is_fragment) {
         if (header.flags & GIP_FLAG_INIT_FRAG) {
             Uint64 total_length;
-            if (attachment->fragment_message) {
-                /*
-                 * Reset fragment buffer if we get a new initial
-                 * fragment before finishing the last message.
-                 * TODO: Is this the correct behavior?
-                 */
-                if (attachment->fragment_data) {
-                    SDL_free(attachment->fragment_data);
-                    attachment->fragment_data = NULL;
-                }
-            }
+            /*
+             * Reset fragment buffer if we get a new initial
+             * fragment before finishing the last message.
+             * TODO: Is this the correct behavior?
+             */
+            SDL_free(attachment->fragment_data);
+            attachment->fragment_data = NULL;
+            attachment->fragment_message = 0;
+            attachment->fragment_retries = 0;
             offset += GIP_DecodeLength(&total_length, &bytes[offset], num_bytes - offset);
             if (total_length > MAX_MESSAGE_LENGTH) {
                 return;
             }
             attachment->total_length = (Uint16) total_length;
-            attachment->fragment_message = header.message_type;
+            attachment->fragment_offset = 0;
             if (header.length > num_bytes - offset) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
                     "GIP: Received fragment that claims to be %" SDL_PRIu64 " bytes, expected %i",
@@ -2619,12 +2664,16 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
                 return;
             }
             attachment->fragment_data = SDL_malloc(attachment->total_length);
+            if (!attachment->fragment_data) {
+                return;
+            }
+            attachment->fragment_message = header.message_type;
             SDL_memcpy(attachment->fragment_data, &bytes[offset], (size_t) header.length);
             fragment_offset = header.length;
             attachment->fragment_offset = (Uint32) fragment_offset;
             bytes_remaining = (Uint16) (attachment->total_length - fragment_offset);
         } else {
-            if (header.message_type != attachment->fragment_message) {
+            if (!attachment->fragment_data || header.message_type != attachment->fragment_message) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
                     "GIP: Received out of sequence message type %02x, expected %02x",
                     header.message_type, attachment->fragment_message);
@@ -2642,10 +2691,22 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
                     attachment->fragment_offset,
                     (Uint16) (attachment->total_length - attachment->fragment_offset));
                 return;
-            } else if (fragment_offset + header.length > attachment->total_length) {
+            } else if (header.length > attachment->total_length - fragment_offset) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
-                    "GIP: Received too long fragment, %" SDL_PRIu64 " exceeds %d",
-                    fragment_offset + header.length, attachment->total_length);
+                    "GIP: Received too long fragment, %" SDL_PRIu64 " bytes at %" SDL_PRIu64 " exceeds %d",
+                    header.length, fragment_offset, attachment->total_length);
+                GIP_FragmentFailed(attachment, &header);
+                return;
+            } else if (header.length > num_bytes - offset) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                    "GIP: Received fragment that claims to be %" SDL_PRIu64 " bytes, expected %i",
+                    header.length, num_bytes - offset);
+                GIP_FragmentFailed(attachment, &header);
+                return;
+            } else if (header.length == 0 && fragment_offset < attachment->total_length) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                    "GIP: Received end of message after %" SDL_PRIu64 " bytes, expected %d",
+                    fragment_offset, attachment->total_length);
                 GIP_FragmentFailed(attachment, &header);
                 return;
             }
@@ -2665,13 +2726,14 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
             attachment->fragment_offset = (Uint16) fragment_offset;
         }
         attachment->fragment_timer = SDL_GetTicks();
-    } else if (header.length + offset > num_bytes) {
+    } else if (header.length > num_bytes - offset) {
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
             "GIP: Received message with erroneous length (claimed %" SDL_PRIu64 ", actual %d), discarding",
-            header.length + offset, num_bytes);
+            header.length, num_bytes - offset);
         return;
     } else {
-        num_bytes -= offset;
+        /* There can be padding after the message */
+        num_bytes = (int) header.length;
         bytes += offset;
         fragment_offset = header.length;
         ok = GIP_HandleMessage(attachment, &header, bytes, num_bytes);
@@ -2681,6 +2743,8 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
         GIP_Acknowledge(device, &header, (Uint32) fragment_offset, bytes_remaining);
     }
 }
+
+#define RUMBLE_BUSY_TIME_MS 10
 
 static void HIDAPI_DriverGIP_RumbleSent(void *userdata)
 {
@@ -2701,7 +2765,6 @@ static bool HIDAPI_DriverGIP_UpdateRumble(GIP_Attachment *attachment)
     }
 
     if (attachment->rumble_state == GIP_RUMBLE_STATE_BUSY) {
-        const int RUMBLE_BUSY_TIME_MS = 10;
         if (SDL_GetTicks() >= (attachment->rumble_time + RUMBLE_BUSY_TIME_MS)) {
             attachment->rumble_time = 0;
             attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
@@ -2783,6 +2846,19 @@ static bool HIDAPI_DriverGIP_IsSupportedDevice(SDL_HIDAPI_Device *device, const 
     return (type == SDL_GAMEPAD_TYPE_XBOXONE);
 }
 
+static void GIP_WaitForHello(GIP_Attachment *attachment)
+{
+    GIP_Device *device = attachment->device;
+
+    if (attachment->quirks & GIP_QUIRK_NO_HELLO) {
+        device->got_hello = true;
+        GIP_EnsureMetadata(attachment);
+    } else {
+        device->got_hello = false;
+        device->hello_deadline = SDL_GetTicks() + GIP_HELLO_TIMEOUT;
+    }
+}
+
 static bool HIDAPI_DriverGIP_InitDevice(SDL_HIDAPI_Device *device)
 {
     GIP_Device *ctx;
@@ -2796,14 +2872,13 @@ static bool HIDAPI_DriverGIP_InitDevice(SDL_HIDAPI_Device *device)
     ctx->reset_for_metadata = SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_GIP_RESET_FOR_METADATA, true);
 
     attachment = GIP_EnsureAttachment(ctx, 0);
+    if (!attachment) {
+        SDL_free(ctx);
+        return false;
+    }
     GIP_HandleQuirks(attachment);
 
-    if (attachment->quirks & GIP_QUIRK_NO_HELLO) {
-        ctx->got_hello = true;
-        GIP_EnsureMetadata(attachment);
-    } else {
-        ctx->hello_deadline = SDL_GetTicks() + GIP_HELLO_TIMEOUT;
-    }
+    GIP_WaitForHello(attachment);
 
     device->context = ctx;
     device->type = SDL_GAMEPAD_TYPE_XBOXONE;
@@ -2996,6 +3071,8 @@ static bool HIDAPI_DriverGIP_UpdateDevice(SDL_HIDAPI_Device *device)
         }
         if (attachment->fragment_message && timestamp >= attachment->fragment_timer + 1000) {
             SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "GIP: Reliable message transfer failed");
+            SDL_free(attachment->fragment_data);
+            attachment->fragment_data = NULL;
             attachment->fragment_message = 0;
         }
         if (!perform_reset &&
@@ -3013,8 +3090,17 @@ static bool HIDAPI_DriverGIP_UpdateDevice(SDL_HIDAPI_Device *device)
             }
         }
         if (perform_reset) {
-            if (ctx->reset_for_metadata) {
+            if (ctx->reset_for_metadata && !attachment->metadata_reset) {
+                // Start over once, the device says hello again after the reset
                 GIP_SendSetDeviceState(attachment, GIP_STATE_RESET);
+                attachment->metadata_reset = true;
+                attachment->got_metadata = GIP_METADATA_NONE;
+                if (attachment->attachment_index == 0) {
+                    GIP_WaitForHello(attachment);
+                }
+            } else if (ctx->reset_for_metadata && attachment->attachment_index > 0) {
+                // The defaults are for a gamepad, and this may be something else, like a headset
+                attachment->got_metadata = GIP_METADATA_FAKED;
             } else {
                 GIP_SetMetadataDefaults(attachment);
                 GIP_SendInitSequence(attachment);
@@ -3036,10 +3122,35 @@ static bool HIDAPI_DriverGIP_UpdateDevice(SDL_HIDAPI_Device *device)
     return (num_bytes >= 0);
 }
 
+static void HIDAPI_DriverGIP_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
+{
+    GIP_Attachment *attachment = HIDAPI_DriverGIP_FindAttachment(device, joystick);
+
+    if (attachment && attachment->rumble_pending) {
+        // This is the last chance to send the current values, which usually stop the rumble
+        const Uint64 now = SDL_GetTicks();
+        const Uint64 next_rumble = attachment->rumble_time + RUMBLE_BUSY_TIME_MS;
+        if (now < next_rumble) {
+            SDL_Delay((Uint32)(next_rumble - now));
+        }
+        attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
+        HIDAPI_DriverGIP_UpdateRumble(attachment);
+
+        // HIDAPI_JoystickClose() has already waited for the rumble before this
+        for (int i = 0; i < 3 && SDL_GetAtomicInt(&device->rumble_pending) > 0; ++i) {
+            SDL_Delay(10);
+        }
+    }
+}
+
 static void HIDAPI_DriverGIP_FreeDevice(SDL_HIDAPI_Device *device)
 {
     GIP_Device *context = (GIP_Device *)device->context;
     int i;
+
+    if (!context) {
+        return;
+    }
 
     for (i = 0; i < MAX_ATTACHMENTS; i++) {
         GIP_Attachment *attachment = context->attachments[i];
@@ -3073,6 +3184,7 @@ SDL_HIDAPI_DeviceDriver SDL_HIDAPI_DriverGIP = {
     .RumbleJoystickTriggers = HIDAPI_DriverGIP_RumbleJoystickTriggers,
     .GetJoystickCapabilities = HIDAPI_DriverGIP_GetJoystickCapabilities,
     .SetJoystickLED = HIDAPI_DriverGIP_SetJoystickLED,
+    .CloseJoystick = HIDAPI_DriverGIP_CloseJoystick,
     .FreeDevice = HIDAPI_DriverGIP_FreeDevice,
 };
 

@@ -116,17 +116,35 @@ typedef struct
     struct wl_list link;
 } SDL_WaylandTouchPoint;
 
-static void AddTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t fx, wl_fixed_t fy, struct wl_surface *surface)
+static bool AddTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t fx, wl_fixed_t fy, struct wl_surface *surface)
 {
-    SDL_WaylandTouchPoint *tp = SDL_malloc(sizeof(SDL_WaylandTouchPoint));
+    SDL_WaylandTouchPoint *tp = SDL_calloc(1, sizeof(SDL_WaylandTouchPoint));
+    if (!tp) {
+        return false;
+    }
 
-    SDL_zerop(tp);
     tp->id = id;
     tp->fx = fx;
     tp->fy = fy;
     tp->surface = surface;
 
     WAYLAND_wl_list_insert(&seat->touch.points, &tp->link);
+    return true;
+}
+
+static float NormalizeTouchCoordinate(wl_fixed_t position, int size)
+{
+    double coordinate = wl_fixed_to_double(position);
+
+    if (size <= 1) {
+        return 0.5f;
+    }
+
+    // The range is 0 to size - 1. Touches in the last row or column can have a fraction above that.
+    if (coordinate > size - 1 && coordinate < size) {
+        coordinate = size - 1;
+    }
+    return (float)(coordinate / (size - 1));
 }
 
 static void CancelTouch(Wayland_Seat *seat, SDL_WaylandTouchPoint *tp)
@@ -134,9 +152,9 @@ static void CancelTouch(Wayland_Seat *seat, SDL_WaylandTouchPoint *tp)
     if (tp->surface) {
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(tp->surface);
 
-        if (window_data) {
-            const float x = (float)(wl_fixed_to_double(tp->fx) / window_data->current.logical_width);
-            const float y = (float)(wl_fixed_to_double(tp->fy) / window_data->current.logical_height);
+        if (window_data && window_data->surface == tp->surface) {
+            const float x = NormalizeTouchCoordinate(tp->fx, window_data->current.logical_width);
+            const float y = NormalizeTouchCoordinate(tp->fy, window_data->current.logical_height);
 
             SDL_SendTouch(0, (SDL_TouchID)(uintptr_t)seat->touch.wl_touch,
                           (SDL_FingerID)(tp->id + 1), window_data->sdlwindow, SDL_EVENT_FINGER_CANCELED, x, y, 0.0f);
@@ -196,14 +214,15 @@ static void RemoveTouch(Wayland_Seat *seat, SDL_TouchID id, wl_fixed_t *fx, wl_f
     }
 }
 
+// Get the smallest area in surface coordinates that covers the mouse rect.
 static void GetScaledMouseRect(SDL_Window *window, SDL_Rect *scaled_rect)
 {
     SDL_WindowData *window_data = window->internal;
 
     scaled_rect->x = (int)SDL_floor(window->mouse_rect.x / window_data->pointer_scale.x);
     scaled_rect->y = (int)SDL_floor(window->mouse_rect.y / window_data->pointer_scale.y);
-    scaled_rect->w = (int)SDL_ceil(window->mouse_rect.w / window_data->pointer_scale.x);
-    scaled_rect->h = (int)SDL_ceil(window->mouse_rect.h / window_data->pointer_scale.y);
+    scaled_rect->w = (int)SDL_ceil((window->mouse_rect.x + window->mouse_rect.w) / window_data->pointer_scale.x) - scaled_rect->x;
+    scaled_rect->h = (int)SDL_ceil((window->mouse_rect.y + window->mouse_rect.h) / window_data->pointer_scale.y) - scaled_rect->y;
 }
 
 static Uint64 AdjustEventTimestampBase(Uint64 nsTimestamp)
@@ -405,7 +424,8 @@ static void CreatePointerGestures(Wayland_Seat *seat)
             seat->pointer.gesture_pinch = zwp_pointer_gestures_v1_get_pinch_gesture(seat->display->zwp_pointer_gestures, seat->pointer.wl_pointer);
             zwp_pointer_gesture_pinch_v1_add_listener(seat->pointer.gesture_pinch, &gesture_pinch_listener, seat);
         }
-        if (!seat->pointer.gesture_hold) {
+        if (!seat->pointer.gesture_hold &&
+            zwp_pointer_gestures_v1_get_version(seat->display->zwp_pointer_gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
             seat->pointer.gesture_hold = zwp_pointer_gestures_v1_get_hold_gesture(seat->display->zwp_pointer_gestures, seat->pointer.wl_pointer);
             zwp_pointer_gesture_hold_v1_add_listener(seat->pointer.gesture_hold, &gesture_hold_listener, seat);
         }
@@ -444,14 +464,26 @@ void Wayland_InitCursorShapeManager(SDL_VideoData *display)
     }
 }
 
+static SDL_Keymap *GetActiveKeymap(Wayland_Seat *seat)
+{
+    if (!seat->keyboard.sdl_keymap) {
+        return NULL;
+    }
+
+    // The current layout can be one of the previous keymap until the next modifiers event.
+    if (seat->keyboard.xkb.current_layout >= seat->keyboard.xkb.num_layouts) {
+        return seat->keyboard.sdl_keymap[0];
+    }
+    return seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout];
+}
+
 static void SetKeymap(Wayland_Seat *seat)
 {
     const bool send_event = !seat->display->initializing;
+    SDL_Keymap *keymap = GetActiveKeymap(seat);
 
-    if (seat->keyboard.sdl_keymap &&
-        seat->keyboard.xkb.current_layout < seat->keyboard.xkb.num_layouts &&
-        seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout] != SDL_GetCurrentKeymap(true)) {
-        SDL_SetKeymap(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout], send_event);
+    if (keymap && keymap != SDL_GetCurrentKeymap(true)) {
+        SDL_SetKeymap(keymap, send_event);
         SDL_SetModState(seat->keyboard.pressed_modifiers | seat->keyboard.locked_modifiers);
     }
 }
@@ -535,7 +567,8 @@ int Wayland_WaitEventTimeout(SDL_VideoDevice *_this, Sint64 timeoutNS)
     wl_list_for_each (seat, &d->seat_list, link) {
         if (seat->keyboard.repeat.key) {
             const Uint64 elapsed = start - seat->keyboard.repeat.sdl_press_time_ns;
-            const Uint64 next_repeat_wait_time = (seat->keyboard.repeat.next_repeat_ns - elapsed) + 1;
+            const Uint64 next_repeat_ns = seat->keyboard.repeat.next_repeat_ns;
+            const Uint64 next_repeat_wait_time = next_repeat_ns > elapsed ? (next_repeat_ns - elapsed) + 1 : 0;
             if (timeoutNS < 0 || next_repeat_wait_time <= timeoutNS) {
                 timeoutNS = next_repeat_wait_time;
                 poll_alarm_set = true;
@@ -676,6 +709,11 @@ void Wayland_PumpEvents(SDL_VideoDevice *_this)
                 const Uint64 elapsed = SDL_GetTicksNS() - seat->keyboard.repeat.sdl_press_time_ns;
                 keyboard_repeat_handle(&seat->keyboard.repeat, elapsed);
             }
+        }
+
+        // Send the events of drops whose data has arrived.
+        wl_list_for_each (seat, &d->seat_list, link) {
+            Wayland_FinishDrops(seat->data_device);
         }
     }
 
@@ -1258,8 +1296,14 @@ static void pointer_dispatch_relative_motion(Wayland_Seat *seat)
 
 static void pointer_dispatch_axis(Wayland_Seat *seat)
 {
+    SDL_WindowData *window = seat->pointer.focus;
     float x, y;
     SDL_MouseWheelDirection direction = seat->pointer.pending_frame.axis.direction;
+
+    // Stop events can arrive without focus, and focus can be lost in the same frame.
+    if (!window) {
+        return;
+    }
 
     switch (seat->pointer.pending_frame.axis.x_axis_type) {
     case SDL_WAYLAND_AXIS_EVENT_CONTINUOUS:
@@ -1292,11 +1336,11 @@ static void pointer_dispatch_axis(Wayland_Seat *seat)
     }
 
     SDL_SendMouseWheel(seat->pointer.pending_frame.timestamp_ns,
-                       seat->pointer.focus->sdlwindow, seat->pointer.sdl_id, x, y, direction);
+                       window->sdlwindow, seat->pointer.sdl_id, x, y, direction);
 
     // Only send a stop if both axes have stopped.
     if (x == 0.f && y == 0.f && seat->pointer.pending_frame.axis.have_stop) {
-        SDL_SendMouseWheelStop(seat->pointer.pending_frame.timestamp_ns, seat->pointer.focus->sdlwindow, seat->pointer.sdl_id, direction);
+        SDL_SendMouseWheelStop(seat->pointer.pending_frame.timestamp_ns, window->sdlwindow, seat->pointer.sdl_id, direction);
     }
 }
 
@@ -1482,23 +1526,15 @@ static void touch_handler_down(void *data, struct wl_touch *touch, uint32_t seri
         return;
     }
 
-    AddTouch(seat, id, fx, fy, surface);
+    if (!AddTouch(seat, id, fx, fy, surface)) {
+        return; // The other events of this touch would be ignored, so it must not start.
+    }
     Wayland_UpdateImplicitGrabSerial(seat, serial);
     window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
     if (window_data && window_data->surface == surface) {
-        float x, y;
-
-        if (window_data->current.logical_width <= 1) {
-            x = 0.5f;
-        } else {
-            x = (float)wl_fixed_to_double(fx) / (window_data->current.logical_width - 1);
-        }
-        if (window_data->current.logical_height <= 1) {
-            y = 0.5f;
-        } else {
-            y = (float)wl_fixed_to_double(fy) / (window_data->current.logical_height - 1);
-        }
+        const float x = NormalizeTouchCoordinate(fx, window_data->current.logical_width);
+        const float y = NormalizeTouchCoordinate(fy, window_data->current.logical_height);
 
         ++window_data->active_touch_count;
         SDL_SetMouseFocus(window_data->sdlwindow);
@@ -1520,8 +1556,8 @@ static void touch_handler_up(void *data, struct wl_touch *touch, uint32_t serial
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
         if (window_data && window_data->surface == surface) {
-            const float x = (float)wl_fixed_to_double(fx) / window_data->current.logical_width;
-            const float y = (float)wl_fixed_to_double(fy) / window_data->current.logical_height;
+            const float x = NormalizeTouchCoordinate(fx, window_data->current.logical_width);
+            const float y = NormalizeTouchCoordinate(fy, window_data->current.logical_height);
 
             SDL_SendTouch(GetTouchTimestamp(seat, timestamp), (SDL_TouchID)(uintptr_t)touch,
                           (SDL_FingerID)(id + 1), window_data->sdlwindow, SDL_EVENT_FINGER_UP, x, y, 0.0f);
@@ -1550,8 +1586,8 @@ static void touch_handler_motion(void *data, struct wl_touch *touch, uint32_t ti
         SDL_WindowData *window_data = Wayland_GetWindowDataForOwnedSurface(surface);
 
         if (window_data && window_data->surface == surface) {
-            const float x = (float)wl_fixed_to_double(fx) / window_data->current.logical_width;
-            const float y = (float)wl_fixed_to_double(fy) / window_data->current.logical_height;
+            const float x = NormalizeTouchCoordinate(fx, window_data->current.logical_width);
+            const float y = NormalizeTouchCoordinate(fy, window_data->current.logical_height);
 
             SDL_SendTouchMotion(GetTouchTimestamp(seat, timestamp), (SDL_TouchID)(uintptr_t)touch,
                                 (SDL_FingerID)(id + 1), window_data->sdlwindow, x, y, 1.0f);
@@ -2360,9 +2396,14 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *keyboard,
              * Compute time based on the Wayland time, as it reports when the release event happened.
              * Using SDL_GetTicks would be wrong, as it would report when the release event is processed,
              * which may be off if the application hasn't pumped events for a while.
+             *
+             * The signed difference handles a timer rollover, and is negative if the release is older than the
+             * press, which can happen if the events are from different devices.
              */
-            const Uint64 elapsed = SDL_MS_TO_NS(time - seat->keyboard.repeat.wl_press_time_ms);
-            keyboard_repeat_handle(&seat->keyboard.repeat, elapsed);
+            const Sint32 elapsed_ms = (Sint32)(time - seat->keyboard.repeat.wl_press_time_ms);
+            if (elapsed_ms >= 0) {
+                keyboard_repeat_handle(&seat->keyboard.repeat, SDL_MS_TO_NS(elapsed_ms));
+            }
             seat->keyboard.repeat.key = 0;
         }
         keyboard_input_get_text(text, seat, key, false, &handled_by_ime);
@@ -2373,18 +2414,19 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *keyboard,
     HandleModifierKeys(seat, scancode, state == WL_KEYBOARD_KEY_STATE_PRESSED);
 
     // If we have a key with unknown scancode, check if the keysym corresponds to a valid Unicode value, and assign it a reserved scancode.
-    if (scancode == SDL_SCANCODE_UNKNOWN && syms && seat->keyboard.sdl_keymap) {
+    SDL_Keymap *keymap = GetActiveKeymap(seat);
+    if (scancode == SDL_SCANCODE_UNKNOWN && syms && keymap) {
         const SDL_Keycode keycode = (SDL_Keycode)SDL_KeySymToUcs4(syms[0]);
         if (keycode != SDLK_UNKNOWN) {
             SDL_Keymod modstate = SDL_KMOD_NONE;
 
             // Check if this keycode already exists in the keymap.
-            scancode = SDL_GetKeymapScancode(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout], keycode, &modstate);
+            scancode = SDL_GetKeymapScancode(keymap, keycode, &modstate);
 
             // Make sure we have this keycode in our keymap
             if (scancode == SDL_SCANCODE_UNKNOWN && keycode < SDLK_SCANCODE_MASK) {
-                scancode = SDL_GetKeymapNextReservedScancode(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout]);
-                SDL_SetKeymapEntry(seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout], scancode, modstate, keycode);
+                scancode = SDL_GetKeymapNextReservedScancode(keymap);
+                SDL_SetKeymapEntry(keymap, scancode, modstate, keycode);
             }
         }
     }
@@ -2428,11 +2470,15 @@ static void keyboard_handle_modifiers(void *data, struct wl_keyboard *keyboard,
                                   mods_depressed, mods_latched, mods_locked,
                                   0, 0, group);
 
-    // If a key is repeating, update the text to apply the modifier.
-    if (seat->keyboard.repeat.key) {
+    /* If a key is repeating text, update the text to apply the modifier. The IME and the compose
+     * state have already processed the key when it was pressed, so don't send it to them again.
+     */
+    if (seat->keyboard.repeat.key && seat->keyboard.repeat.text[0]) {
+        const xkb_keysym_t *syms;
         char text[8];
 
-        if (keyboard_input_get_text(text, seat, seat->keyboard.repeat.key, true, NULL)) {
+        if (WAYLAND_xkb_state_key_get_syms(seat->keyboard.xkb.state, seat->keyboard.repeat.key + 8, &syms) == 1 &&
+            WAYLAND_xkb_keysym_to_utf8(syms[0], text, sizeof(text)) > 0) {
             SDL_strlcpy(seat->keyboard.repeat.text, text, SDL_arraysize(seat->keyboard.repeat.text));
         }
     }
@@ -2468,18 +2514,26 @@ static const struct wl_keyboard_listener keyboard_listener = {
     keyboard_handle_repeat_info, // Version 4
 };
 
-static void ReleasePointer(Wayland_Seat *seat)
+static void EndPointerGesture(Wayland_Seat *seat)
 {
-    Wayland_DestroyCursorState(&seat->pointer.cursor_state);
-
-    // End any active gestures.
     if (seat->pointer.gesture_focus) {
         if (seat->pointer.gesture_type == WAYLAND_GESTURE_TYPE_PINCH) {
             SDL_SendPinch(SDL_EVENT_PINCH_END, 0, seat->pointer.gesture_focus->sdlwindow, 0.0f, -1.0f, -1.0f, -1.0f, -1.0f);
         } else if (seat->pointer.gesture_type == WAYLAND_GESTURE_TYPE_HOLD) {
             SDL_SendHold(SDL_EVENT_HOLD_END, 0, seat->pointer.gesture_focus->sdlwindow, 0);
         }
+
+        seat->pointer.gesture_type = WAYLAND_GESTURE_TYPE_NONE;
+        seat->pointer.gesture_focus = NULL;
     }
+}
+
+static void ReleasePointer(Wayland_Seat *seat)
+{
+    Wayland_DestroyCursorState(&seat->pointer.cursor_state);
+
+    // End any active gestures.
+    EndPointerGesture(seat);
 
     // Make sure focus is removed from a surface before the pointer is destroyed.
     if (seat->pointer.focus) {
@@ -2510,6 +2564,10 @@ static void ReleasePointer(Wayland_Seat *seat)
         zwp_pointer_gesture_pinch_v1_destroy(seat->pointer.gesture_pinch);
     }
 
+    if (seat->pointer.gesture_hold) {
+        zwp_pointer_gesture_hold_v1_destroy(seat->pointer.gesture_hold);
+    }
+
     if (seat->pointer.wl_pointer) {
         if (wl_pointer_get_version(seat->pointer.wl_pointer) >= WL_POINTER_RELEASE_SINCE_VERSION) {
             wl_pointer_release(seat->pointer.wl_pointer);
@@ -2531,8 +2589,7 @@ static void ReleaseKeyboard(Wayland_Seat *seat)
     SDL_RemoveKeyboard(seat->keyboard.sdl_id);
 
     if (seat->keyboard.sdl_keymap) {
-        if (seat->keyboard.xkb.current_layout < seat->keyboard.xkb.num_layouts &&
-            seat->keyboard.sdl_keymap[seat->keyboard.xkb.current_layout] == SDL_GetCurrentKeymap(true)) {
+        if (GetActiveKeymap(seat) == SDL_GetCurrentKeymap(true)) {
             SDL_SetModState(SDL_KMOD_NONE);
         }
         for (xkb_layout_index_t i = 0; i < seat->keyboard.xkb.num_layouts; ++i) {
@@ -3026,6 +3083,13 @@ static void tablet_tool_handle_frame(void *data, struct zwp_tablet_tool_v2 *tool
         return;  // Not a pen we report on.
     }
 
+    if (!sdltool->focus && !sdltool->frame.in_proximity &&
+        !(SDL_GetPenStatus(instance_id, NULL, 0) & SDL_PEN_INPUT_IN_PROXIMITY)) {
+        // The window was destroyed under the pen, so there is nothing to report until it enters another one.
+        SDL_zero(sdltool->frame);
+        return;
+    }
+
     const Uint64 timestamp = AdjustEventTimestampBase(EventTimestampMSToNS(time));
     SDL_Window *window = sdltool->focus ? sdltool->focus->sdlwindow : NULL;
     const bool is_eraser = sdltool->info.subtype == SDL_PEN_TYPE_ERASER;
@@ -3102,9 +3166,54 @@ static const struct zwp_tablet_tool_v2_listener tablet_tool_listener = {
 };
 
 
-static void tablet_seat_handle_tablet_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_v2 *tablet)
+static void tablet_handle_name(void *data, struct zwp_tablet_v2 *tablet, const char *name)
 {
     // don't care atm.
+}
+
+static void tablet_handle_id(void *data, struct zwp_tablet_v2 *tablet, uint32_t vid, uint32_t pid)
+{
+    // don't care atm.
+}
+
+static void tablet_handle_path(void *data, struct zwp_tablet_v2 *tablet, const char *path)
+{
+    // don't care atm.
+}
+
+static void tablet_handle_done(void *data, struct zwp_tablet_v2 *tablet)
+{
+    // don't care atm.
+}
+
+static void tablet_handle_removed(void *data, struct zwp_tablet_v2 *tablet)
+{
+    Wayland_Tablet *sdltablet = (Wayland_Tablet *)data;
+
+    zwp_tablet_v2_destroy(sdltablet->wltablet);
+    WAYLAND_wl_list_remove(&sdltablet->link);
+    SDL_free(sdltablet);
+}
+
+static const struct zwp_tablet_v2_listener tablet_listener = {
+    tablet_handle_name,
+    tablet_handle_id,
+    tablet_handle_path,
+    tablet_handle_done,
+    tablet_handle_removed
+};
+
+static void tablet_seat_handle_tablet_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_v2 *tablet)
+{
+    Wayland_Seat *seat = (Wayland_Seat *)data;
+    Wayland_Tablet *sdltablet = SDL_calloc(1, sizeof(*sdltablet));
+
+    // The tools refer to the tablet when they enter a surface, so it can't be destroyed before it's removed.
+    if (sdltablet) {
+        sdltablet->wltablet = tablet;
+        WAYLAND_wl_list_insert(&seat->tablet.tablet_list, &sdltablet->link);
+        zwp_tablet_v2_add_listener(tablet, &tablet_listener, sdltablet);
+    }
 }
 
 static void tablet_seat_handle_tool_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_tool_v2 *tool)
@@ -3129,9 +3238,94 @@ static void tablet_seat_handle_tool_added(void *data, struct zwp_tablet_seat_v2 
     }
 }
 
+/* The buttons, rings, and strips on the tablet itself aren't supported. They still introduce objects that have to be
+ * destroyed, which is possible as soon as an object doesn't introduce any more of them.
+ */
+static void tablet_pad_group_handle_buttons(void *data, struct zwp_tablet_pad_group_v2 *group, struct wl_array *buttons)
+{
+}
+
+static void tablet_pad_group_handle_ring(void *data, struct zwp_tablet_pad_group_v2 *group, struct zwp_tablet_pad_ring_v2 *ring)
+{
+    zwp_tablet_pad_ring_v2_destroy(ring);
+}
+
+static void tablet_pad_group_handle_strip(void *data, struct zwp_tablet_pad_group_v2 *group, struct zwp_tablet_pad_strip_v2 *strip)
+{
+    zwp_tablet_pad_strip_v2_destroy(strip);
+}
+
+static void tablet_pad_group_handle_modes(void *data, struct zwp_tablet_pad_group_v2 *group, uint32_t modes)
+{
+}
+
+static void tablet_pad_group_handle_done(void *data, struct zwp_tablet_pad_group_v2 *group)
+{
+    zwp_tablet_pad_group_v2_destroy(group);
+}
+
+static void tablet_pad_group_handle_mode_switch(void *data, struct zwp_tablet_pad_group_v2 *group, uint32_t time, uint32_t serial, uint32_t mode)
+{
+}
+
+static const struct zwp_tablet_pad_group_v2_listener tablet_pad_group_listener = {
+    tablet_pad_group_handle_buttons,
+    tablet_pad_group_handle_ring,
+    tablet_pad_group_handle_strip,
+    tablet_pad_group_handle_modes,
+    tablet_pad_group_handle_done,
+    tablet_pad_group_handle_mode_switch
+};
+
+static void tablet_pad_handle_group(void *data, struct zwp_tablet_pad_v2 *pad, struct zwp_tablet_pad_group_v2 *group)
+{
+    zwp_tablet_pad_group_v2_add_listener(group, &tablet_pad_group_listener, NULL);
+}
+
+static void tablet_pad_handle_path(void *data, struct zwp_tablet_pad_v2 *pad, const char *path)
+{
+}
+
+static void tablet_pad_handle_buttons(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t buttons)
+{
+}
+
+static void tablet_pad_handle_done(void *data, struct zwp_tablet_pad_v2 *pad)
+{
+    zwp_tablet_pad_v2_destroy(pad);
+}
+
+static void tablet_pad_handle_button(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t time, uint32_t button, uint32_t state)
+{
+}
+
+static void tablet_pad_handle_enter(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t serial, struct zwp_tablet_v2 *tablet, struct wl_surface *surface)
+{
+}
+
+static void tablet_pad_handle_leave(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t serial, struct wl_surface *surface)
+{
+}
+
+static void tablet_pad_handle_removed(void *data, struct zwp_tablet_pad_v2 *pad)
+{
+    zwp_tablet_pad_v2_destroy(pad);
+}
+
+static const struct zwp_tablet_pad_v2_listener tablet_pad_listener = {
+    tablet_pad_handle_group,
+    tablet_pad_handle_path,
+    tablet_pad_handle_buttons,
+    tablet_pad_handle_done,
+    tablet_pad_handle_button,
+    tablet_pad_handle_enter,
+    tablet_pad_handle_leave,
+    tablet_pad_handle_removed
+};
+
 static void tablet_seat_handle_pad_added(void *data, struct zwp_tablet_seat_v2 *zwp_tablet_seat_v2, struct zwp_tablet_pad_v2 *pad)
 {
-    // we don't care atm.
+    zwp_tablet_pad_v2_add_listener(pad, &tablet_pad_listener, NULL);
 }
 
 static const struct zwp_tablet_seat_v2_listener tablet_seat_listener = {
@@ -3160,20 +3354,26 @@ static void remove_all_pens_callback(SDL_PenID instance_id, void *handle, void *
 
     Wayland_DestroyCursorState(&sdltool->cursor_state);
     zwp_tablet_tool_v2_destroy(sdltool->wltool);
+    WAYLAND_wl_list_remove(&sdltool->link);
     SDL_free(sdltool);
 }
 
 static void DestroyTablet(Wayland_Seat *seat, bool shutting_down)
 {
-    if (!shutting_down) {
-        Wayland_PenTool *tool, *temp;
-        wl_list_for_each_safe (tool, temp, &seat->tablet.tool_list, link) {
-            // Remove all tools for this seat, sending PROXIMITY_OUT events.
-            tablet_tool_handle_removed(tool, tool->wltool);
-        }
-    } else {
-        // Shutting down, just delete everything.
+    if (shutting_down) {
+        // Shutting down, just delete everything. The tools that SDL doesn't know as pens are still there after this.
         SDL_RemoveAllPenDevices(remove_all_pens_callback, NULL);
+    }
+
+    Wayland_PenTool *tool, *temp;
+    wl_list_for_each_safe (tool, temp, &seat->tablet.tool_list, link) {
+        // Remove all tools for this seat, sending PROXIMITY_OUT events.
+        tablet_tool_handle_removed(tool, tool->wltool);
+    }
+
+    Wayland_Tablet *tablet, *temp_tablet;
+    wl_list_for_each_safe (tablet, temp_tablet, &seat->tablet.tablet_list, link) {
+        tablet_handle_removed(tablet, tablet->wltablet);
     }
 
     if (seat->tablet.wl_tablet_seat) {
@@ -3183,6 +3383,7 @@ static void DestroyTablet(Wayland_Seat *seat, bool shutting_down)
 
     SDL_zero(seat->tablet);
     WAYLAND_wl_list_init(&seat->tablet.tool_list);
+    WAYLAND_wl_list_init(&seat->tablet.tablet_list);
 }
 
 void Wayland_CreateSeat(SDL_VideoData *display, struct wl_seat *wl_seat, Uint32 id)
@@ -3198,6 +3399,7 @@ void Wayland_CreateSeat(SDL_VideoData *display, struct wl_seat *wl_seat, Uint32 
     WAYLAND_wl_array_init(&seat->keyboard.reserved_scancodes);
     WAYLAND_wl_list_init(&seat->touch.points);
     WAYLAND_wl_list_init(&seat->tablet.tool_list);
+    WAYLAND_wl_list_init(&seat->tablet.tablet_list);
     seat->wl_seat = wl_seat;
     seat->display = display;
     seat->registry_id = id;
@@ -3228,10 +3430,24 @@ void Wayland_RemoveWindowReferencesFromSeats(SDL_VideoData *display, SDL_WindowD
             seat->pointer.pending_frame.leave_surface = NULL;
         }
 
+        // The end of the current pointer frame may arrive after the surfaces are destroyed.
+        if (seat->pointer.pending_frame.enter_surface == window->surface ||
+            seat->pointer.pending_frame.enter_surface == window->mask.surface) {
+            seat->pointer.pending_frame.enter_surface = NULL;
+        }
+        if (seat->pointer.pending_frame.leave_surface == window->surface ||
+            seat->pointer.pending_frame.leave_surface == window->mask.surface) {
+            seat->pointer.pending_frame.leave_surface = NULL;
+        }
+
+        if (seat->pointer.gesture_focus == window) {
+            EndPointerGesture(seat);
+        }
+
         // Need the safe loop variant here as cancelling a touch point removes it from the list.
         SDL_WaylandTouchPoint *tp, *temp;
         wl_list_for_each_safe (tp, temp, &seat->touch.points, link) {
-            if (tp->surface == window->surface) {
+            if (tp->surface == window->surface || tp->surface == window->mask.surface) {
                 CancelTouch(seat, tp);
             }
         }
@@ -3242,9 +3458,18 @@ void Wayland_RemoveWindowReferencesFromSeats(SDL_VideoData *display, SDL_WindowD
                 tool->focus = NULL;
                 Wayland_UpdateTabletToolCursor(tool);
                 if (tool->instance_id) {
-                    SDL_RemovePenDevice(0, window->sdlwindow, tool->instance_id);
-                    tool->instance_id = 0;
+                    // The tool itself is still there and can enter other windows.
+                    if (SDL_GetPenStatus(tool->instance_id, NULL, 0) & SDL_PEN_INPUT_DOWN) {
+                        SDL_SendPenTouch(0, tool->instance_id, window->sdlwindow, tool->info.subtype == SDL_PEN_TYPE_ERASER, false);
+                    }
+                    SDL_SendPenProximity(0, tool->instance_id, window->sdlwindow, false, true);
+
+                    // Releasing the emulated mouse buttons can give the mouse focus to the window.
+                    if (SDL_GetMouseFocus() == window->sdlwindow) {
+                        SDL_SetMouseFocus(NULL);
+                    }
                 }
+                SDL_zero(tool->frame);
             }
         }
 
@@ -3261,6 +3486,12 @@ void Wayland_ReleaseSeat(Wayland_Seat *seat, bool shutting_down)
 
     SDL_free(seat->name);
 
+    // Removing the focus from a window uses the text input and the data device, so do this first.
+    ReleaseKeyboard(seat);
+    ReleasePointer(seat);
+    ReleaseTouch(seat);
+    DestroyTablet(seat, shutting_down);
+
     Wayland_DestroyDataDevice(seat->data_device);
     Wayland_DestroyPrimarySelectionDevice(seat->primary_selection_device);
 
@@ -3268,10 +3499,15 @@ void Wayland_ReleaseSeat(Wayland_Seat *seat, bool shutting_down)
         zwp_text_input_v3_destroy(seat->text_input.zwp_text_input);
     }
 
-    ReleaseKeyboard(seat);
-    ReleasePointer(seat);
-    ReleaseTouch(seat);
-    DestroyTablet(seat, shutting_down);
+    if (seat->display->last_implicit_grab_seat == seat) {
+        seat->display->last_implicit_grab_seat = NULL;
+    }
+    if (seat->display->current_data_offer_seat == seat) {
+        seat->display->current_data_offer_seat = NULL;
+    }
+    if (seat->display->current_primary_selection_seat == seat) {
+        seat->display->current_primary_selection_seat = NULL;
+    }
 
     if (wl_seat_get_version(seat->wl_seat) >= WL_SEAT_RELEASE_SINCE_VERSION) {
         wl_seat_release(seat->wl_seat);
@@ -3402,6 +3638,9 @@ void Wayland_UpdatePointerGrab(Wayland_Seat *seat)
                 seat->pointer.confined_pointer = NULL;
             }
 
+            // There is no constraint now, and a new one isn't active before the compositor confirms it.
+            seat->pointer.is_confined = false;
+
             SDL_WindowData *w = seat->pointer.focus;
             if (!w) {
                 return;
@@ -3429,33 +3668,39 @@ void Wayland_UpdatePointerGrab(Wayland_Seat *seat)
 
                 /* Some compositors will only confine the pointer to an arbitrary region if the pointer
                  * is already within the confinement area when it is created. Warp the pointer to the
-                 * closest point within the confinement zone if outside.
+                 * closest point within the confinement zone if outside. The last motion and warp positions
+                 * are in window coordinates, as is the unscaled mouse rect.
                  */
-                if (!SDL_PointInRect(&seat->pointer.last_motion, &scaled_mouse_rect)) {
+                if (!SDL_PointInRect(&seat->pointer.last_motion, &window->mouse_rect)) {
                     /* Warp the pointer to the closest point within the confinement zone if outside,
                      * The confinement region will be created when a true position event is received.
                      */
                     int closest_x = seat->pointer.last_motion.x;
                     int closest_y = seat->pointer.last_motion.y;
 
-                    if (closest_x < scaled_mouse_rect.x) {
-                        closest_x = scaled_mouse_rect.x;
-                    } else if (closest_x >= scaled_mouse_rect.x + scaled_mouse_rect.w) {
-                        closest_x = (scaled_mouse_rect.x + scaled_mouse_rect.w) - 1;
+                    if (closest_x < window->mouse_rect.x) {
+                        closest_x = window->mouse_rect.x;
+                    } else if (closest_x >= window->mouse_rect.x + window->mouse_rect.w) {
+                        closest_x = (window->mouse_rect.x + window->mouse_rect.w) - 1;
                     }
 
-                    if (closest_y < scaled_mouse_rect.y) {
-                        closest_y = scaled_mouse_rect.y;
-                    } else if (closest_y >= scaled_mouse_rect.y + scaled_mouse_rect.h) {
-                        closest_y = (scaled_mouse_rect.y + scaled_mouse_rect.h) - 1;
+                    if (closest_y < window->mouse_rect.y) {
+                        closest_y = window->mouse_rect.y;
+                    } else if (closest_y >= window->mouse_rect.y + window->mouse_rect.h) {
+                        closest_y = (window->mouse_rect.y + window->mouse_rect.h) - 1;
                     }
 
-                    Wayland_WarpMouse(seat, w, closest_x, closest_y);
+                    /* Aim for the center of the pixel in scaled windows, as converting the position to surface
+                     * coordinates and back can round it down to the previous pixel, which is outside again.
+                     */
+                    const float offset_x = w->pointer_scale.x != 1.0 ? 0.5f : 0.0f;
+                    const float offset_y = w->pointer_scale.y != 1.0 ? 0.5f : 0.0f;
+                    Wayland_WarpMouse(seat, w, closest_x + offset_x, closest_y + offset_y);
                 }
             }
 
             if (confine_rect || (window->flags & SDL_WINDOW_MOUSE_GRABBED)) {
-                if (window->mouse_rect.w != 1 && window->mouse_rect.h != 1) {
+                if (window->mouse_rect.w != 1 || window->mouse_rect.h != 1) {
                     seat->pointer.confined_pointer =
                         zwp_pointer_constraints_v1_confine_pointer(display->pointer_constraints,
                                                                    w->surface,

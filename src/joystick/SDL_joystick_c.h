@@ -131,6 +131,9 @@ extern void SDL_SetJoystickGUIDCRC(SDL_GUID *guid, Uint16 crc);
 // Function to get the bus field of a joystick GUID
 extern Uint16 SDL_GetJoystickGUIDBus(SDL_GUID guid);
 
+// Function to get the driver signature of a joystick GUID, 0 if it has none
+extern Uint8 SDL_GetJoystickGUIDDriverSignature(SDL_GUID guid);
+
 // Function to return the type of a controller
 extern SDL_GamepadType SDL_GetGamepadTypeFromVIDPID(Uint16 vendor, Uint16 product, const char *name, bool forUI);
 extern SDL_GamepadType SDL_GetGamepadTypeFromGUID(SDL_GUID guid, const char *name);

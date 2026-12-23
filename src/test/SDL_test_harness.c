@@ -50,6 +50,7 @@ struct SDLTest_TestSuiteRunner {
         bool randomOrder;
     } user;
 
+    SDLTest_CommonState *state;
     SDLTest_ArgumentParser argparser;
 };
 
@@ -252,6 +253,9 @@ static int SDLTest_RunTest(SDLTest_TestSuiteReference *testSuite, const SDLTest_
         testSuite->testSetUp(&data);
         if (SDLTest_AssertSummaryToTestResult() == TEST_RESULT_FAILED) {
             SDLTest_LogFinalResult(false, "Suite Setup", testSuite->name, COLOR_RED, "Failed");
+            if (timer) {
+                SDL_RemoveTimer(timer);
+            }
             return TEST_RESULT_SETUP_FAILURE;
         }
     }
@@ -305,6 +309,23 @@ static int SDLTest_RunTest(SDLTest_TestSuiteReference *testSuite, const SDLTest_
     }
 
     return testResult;
+}
+
+/* The final result of a test with several iterations is the most severe result of them */
+static int SDLTest_GetResultSeverity(int testResult)
+{
+    switch (testResult) {
+    case TEST_RESULT_SKIPPED:
+        return 0;
+    case TEST_RESULT_PASSED:
+        return 1;
+    case TEST_RESULT_NO_ASSERT:
+        return 2;
+    case TEST_RESULT_SETUP_FAILURE:
+        return 3;
+    default:
+        return 4;
+    }
 }
 
 /* Prints summary of all suites/tests contained in the given reference */
@@ -506,8 +527,9 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
 
     arraySuites = SDL_malloc(nbSuites * sizeof(int));
     if (!arraySuites) {
+        SDLTest_LogError("Unable to allocate list of test suites");
         SDL_free((void *)failedTests);
-        return SDL_OutOfMemory();
+        return -1;
     }
     for (i = 0; i < nbSuites; i++) {
         arraySuites[i] = i;
@@ -542,7 +564,7 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
              * If some random value were used at initialization before the tests start, the --seed wouldn't do the same with or without randomOrder.
              */
             /* Swap */
-            if (runner->user.randomOrder) {
+            if (runner->user.randomOrder && nbSuites > 0) {
                 tmp = arraySuites[b];
                 arraySuites[b] = arraySuites[a];
                 arraySuites[a] = tmp;
@@ -580,9 +602,10 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
 
             arrayTestCases = SDL_malloc(nbTestCases * sizeof(int));
             if (!arrayTestCases) {
+                SDLTest_LogError("Unable to allocate list of test cases");
                 SDL_free(arraySuites);
                 SDL_free((void *)failedTests);
-                return SDL_OutOfMemory();
+                return -1;
             }
             for (j = 0; j < nbTestCases; j++) {
                 arrayTestCases[j] = j;
@@ -597,7 +620,7 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
                 b = SDLTest_RandomIntegerInRange(0, nbTestCases - 1);
                 /* Swap */
                 /* See previous note */
-                if (runner->user.randomOrder) {
+                if (runner->user.randomOrder && nbTestCases > 0) {
                     tmp = arrayTestCases[b];
                     arrayTestCases[b] = arrayTestCases[a];
                     arrayTestCases[a] = tmp;
@@ -658,7 +681,10 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
 
                     /* Loop over all iterations */
                     iterationCounter = 0;
+                    testResult = TEST_RESULT_SKIPPED;
                     while (iterationCounter < runner->user.testIterations) {
+                        int iterationResult;
+
                         iterationCounter++;
 
                         if (runner->user.execKey != 0) {
@@ -668,17 +694,21 @@ int SDLTest_ExecuteTestSuiteRunner(SDLTest_TestSuiteRunner *runner)
                         }
 
                         SDLTest_Log("Test Iteration %i: execKey %" SDL_PRIu64, iterationCounter, execKey);
-                        testResult = SDLTest_RunTest(testSuite, testCase, execKey, forceTestRun);
+                        iterationResult = SDLTest_RunTest(testSuite, testCase, execKey, forceTestRun);
 
-                        if (testResult == TEST_RESULT_PASSED) {
+                        if (iterationResult == TEST_RESULT_PASSED) {
                             testPassedCount++;
                             totalTestPassedCount++;
-                        } else if (testResult == TEST_RESULT_SKIPPED) {
+                        } else if (iterationResult == TEST_RESULT_SKIPPED) {
                             testSkippedCount++;
                             totalTestSkippedCount++;
                         } else {
                             testFailedCount++;
                             totalTestFailedCount++;
+                        }
+
+                        if (SDLTest_GetResultSeverity(iterationResult) > SDLTest_GetResultSeverity(testResult)) {
+                            testResult = iterationResult;
                         }
                     }
 
@@ -801,12 +831,14 @@ static int SDLCALL SDLTest_TestSuiteCommonArg(void *data, char **argv, int index
     }
     else if (SDL_strcasecmp(argv[index], "--seed") == 0) {
         if (argv[index + 1]) {
+            SDL_free(runner->user.runSeed);
             runner->user.runSeed = SDL_strdup(argv[index + 1]);
             return 2;
         }
     }
     else if (SDL_strcasecmp(argv[index], "--filter") == 0) {
         if (argv[index + 1]) {
+            SDL_free(runner->user.filter);
             runner->user.filter = SDL_strdup(argv[index + 1]);
             return 2;
         }
@@ -834,6 +866,7 @@ SDLTest_TestSuiteRunner *SDLTest_CreateTestSuiteRunner(SDLTest_CommonState *stat
         return NULL;
     }
     runner->user.testSuites = testSuites;
+    runner->state = state;
 
     runner->argparser.parse_arguments = SDLTest_TestSuiteCommonArg;
     runner->argparser.usage = common_harness_usage;
@@ -854,6 +887,15 @@ SDLTest_TestSuiteRunner *SDLTest_CreateTestSuiteRunner(SDLTest_CommonState *stat
 }
 
 void SDLTest_DestroyTestSuiteRunner(SDLTest_TestSuiteRunner *runner) {
+    SDLTest_ArgumentParser **argparser;
+
+    /* Find our argument description and remove it */
+    for (argparser = &runner->state->argparser; *argparser; argparser = &(*argparser)->next) {
+        if (*argparser == &runner->argparser) {
+            *argparser = runner->argparser.next;
+            break;
+        }
+    }
 
     SDL_free(runner->user.filter);
     SDL_free(runner->user.runSeed);

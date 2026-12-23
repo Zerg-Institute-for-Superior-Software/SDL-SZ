@@ -159,10 +159,12 @@ typedef struct
     bool guitar_tilt_supported;
     bool guitar_effects_selector_supported;
     HIDAPI_PS4_EnhancedReportHint enhanced_report_hint;
+    SDL_AtomicInt pending_enhanced_report_hint; // -1 if there is no new value
     bool enhanced_reports;
     bool enhanced_mode;
     bool enhanced_mode_available;
     Uint8 report_interval;
+    SDL_AtomicInt report_interval_hint;
     bool report_sensors;
     bool report_touchpad;
     bool report_battery;
@@ -509,7 +511,8 @@ static bool HIDAPI_DriverPS4_LoadOfficialCalibrationData(SDL_HIDAPI_Device *devi
         }
 
         // In some cases this report returns all zeros. Usually immediately after connection with the PS4 Dongle
-        for (i = 0; i < size; ++i) {
+        // The first byte is the report ID.
+        for (i = 1; i < size; ++i) {
             if (data[i]) {
                 have_data = true;
                 break;
@@ -619,6 +622,7 @@ static bool HIDAPI_DriverPS4_LoadOfficialCalibrationData(SDL_HIDAPI_Device *devi
 #ifdef DEBUG_PS4_CALIBRATION
         SDL_Log("Calibration data not available");
 #endif
+        return false;
     }
     return ctx->hardware_calibration;
 }
@@ -792,20 +796,52 @@ static void HIDAPI_DriverPS4_UpdateEnhancedModeOnApplicationUsage(SDL_DriverPS4_
     }
 }
 
+static void HIDAPI_DriverPS4_ApplyEnhancedReportHint(SDL_DriverPS4_Context *ctx)
+{
+    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+
+    if (enhanced_report_hint >= 0) {
+        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, (HIDAPI_PS4_EnhancedReportHint)enhanced_report_hint);
+    }
+}
+
 static void SDLCALL SDL_PS4EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS4_Context *ctx = (SDL_DriverPS4_Context *)userdata;
+    HIDAPI_PS4_EnhancedReportHint enhanced_report_hint;
 
     if (ctx->device->is_bluetooth) {
         if (hint && SDL_strcasecmp(hint, "auto") == 0) {
-            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_AUTO);
+            enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_AUTO;
         } else if (SDL_GetStringBoolean(hint, true)) {
-            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+            enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_ON;
         } else {
-            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_OFF);
+            enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_OFF;
         }
     } else {
-        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+        enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_ON;
+    }
+
+    SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, enhanced_report_hint);
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS4_ApplyEnhancedReportHint(ctx);
+        SDL_UnlockJoysticks();
+    }
+}
+
+static void HIDAPI_DriverPS4_ApplyReportIntervalHint(SDL_DriverPS4_Context *ctx)
+{
+    const int new_report_interval = SDL_GetAtomicInt(&ctx->report_interval_hint);
+
+    if (new_report_interval != ctx->report_interval) {
+        ctx->report_interval = (Uint8)new_report_interval;
+
+        HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false);
+        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
+        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
     }
 }
 
@@ -829,13 +865,12 @@ static void SDLCALL SDL_PS4ReportIntervalHintChanged(void *userdata, const char 
         }
     }
 
-    if (new_report_interval != ctx->report_interval) {
-        ctx->report_interval = (Uint8)new_report_interval;
+    SDL_SetAtomicInt(&ctx->report_interval_hint, new_report_interval);
 
-        HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false);
-        SDL_LockJoysticks();
-        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
-        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS4_ApplyReportIntervalHint(ctx);
         SDL_UnlockJoysticks();
     }
 }
@@ -953,10 +988,30 @@ static bool HIDAPI_DriverPS4_SetJoystickLED(SDL_HIDAPI_Device *device, SDL_Joyst
     return HIDAPI_DriverPS4_UpdateEffects(ctx, k_EPS4EffectLED, true);
 }
 
+static void HIDAPI_DriverPS4_CopyEffects(DS4EffectsState_t *dst, const DS4EffectsState_t *src, Uint8 mask)
+{
+    if (mask & k_EPS4EffectRumble) {
+        dst->ucRumbleRight = src->ucRumbleRight;
+        dst->ucRumbleLeft = src->ucRumbleLeft;
+    }
+    if (mask & k_EPS4EffectLED) {
+        dst->ucLedRed = src->ucLedRed;
+        dst->ucLedGreen = src->ucLedGreen;
+        dst->ucLedBlue = src->ucLedBlue;
+    }
+    if (mask & k_EPS4EffectLEDBlink) {
+        dst->ucLedDelayOn = src->ucLedDelayOn;
+        dst->ucLedDelayOff = src->ucLedDelayOff;
+    }
+}
+
 static bool HIDAPI_DriverPS4_InternalSendJoystickEffect(SDL_DriverPS4_Context *ctx, const void *effect, int size, EPS4Effect mask, bool application_usage)
 {
     Uint8 data[78];
-    int report_size, offset;
+    int report_size, mask_offset, offset;
+    Uint8 *pending_data;
+    int *pending_size;
+    int maximum_size;
 
     if (!ctx->effects_supported) {
         // We shouldn't be sending packets to this controller
@@ -980,15 +1035,16 @@ static bool HIDAPI_DriverPS4_InternalSendJoystickEffect(SDL_DriverPS4_Context *c
         data[0] = k_EPS4ReportIdBluetoothEffects;
         data[1] = 0xC0 | ctx->report_interval; // Magic value HID + CRC, also sets update interval
 
+        mask_offset = 3;
         if (ctx->override_effect_mask) {
-            data[3] = ctx->override_effect_mask;
+            data[mask_offset] = ctx->override_effect_mask;
         } else {
             // Some third-party PS4 gamepads expect to receive both rumble and LED together,
             // so we will only send them separately to official Sony gamepads. Unfortunately,
             // this means that we'll fight with other apps that might be controlling one or
             // the other separately for third-party PS4 gamepads. We can add a whitelist for
             // compatible third-party gamepads later if we want.
-            data[3] = (Uint8)(ctx->official_controller ? mask : (k_EPS4EffectRumble | k_EPS4EffectLED));
+            data[mask_offset] = (Uint8)(ctx->official_controller ? mask : (k_EPS4EffectRumble | k_EPS4EffectLED));
         }
 
         report_size = 78;
@@ -996,11 +1052,12 @@ static bool HIDAPI_DriverPS4_InternalSendJoystickEffect(SDL_DriverPS4_Context *c
     } else {
         data[0] = k_EPS4ReportIdUsbEffects;
 
+        mask_offset = 1;
         if (ctx->override_effect_mask) {
-            data[1] = ctx->override_effect_mask;
+            data[mask_offset] = ctx->override_effect_mask;
         } else {
             // FIXME: Should we send a consistent default effect mask between BT and USB?
-            data[1] = (Uint8)(ctx->official_controller ? mask : (k_EPS4EffectRumble | k_EPS4EffectLED | k_EPS4EffectLEDBlink));
+            data[mask_offset] = (Uint8)(ctx->official_controller ? mask : (k_EPS4EffectRumble | k_EPS4EffectLED | k_EPS4EffectLEDBlink));
         }
 
         report_size = 32;
@@ -1013,6 +1070,19 @@ static bool HIDAPI_DriverPS4_InternalSendJoystickEffect(SDL_DriverPS4_Context *c
 
     SDL_memcpy(&data[offset], effect, SDL_min((sizeof(data) - offset), (size_t)size));
 
+    if (!SDL_HIDAPI_LockRumble()) {
+        return false;
+    }
+
+    const bool replace_pending = SDL_HIDAPI_GetPendingRumbleLocked(ctx->device, &pending_data, &pending_size, &maximum_size) &&
+                                 *pending_size == report_size && pending_data[0] == data[0];
+    if (replace_pending) {
+        // Keep the effects that are only in the pending report
+        const Uint8 pending_mask = (Uint8)(pending_data[mask_offset] & ~data[mask_offset]);
+        HIDAPI_DriverPS4_CopyEffects((DS4EffectsState_t *)&data[offset], (const DS4EffectsState_t *)&pending_data[offset], pending_mask);
+        data[mask_offset] |= pending_mask;
+    }
+
     if (ctx->device->is_bluetooth) {
         // Bluetooth reports need a CRC at the end of the packet (at least on Linux)
         Uint8 ubHdr = 0xA2; // hidp header is part of the CRC calculation
@@ -1022,7 +1092,13 @@ static bool HIDAPI_DriverPS4_InternalSendJoystickEffect(SDL_DriverPS4_Context *c
         SDL_memcpy(&data[report_size - sizeof(unCRC)], &unCRC, sizeof(unCRC));
     }
 
-    if (SDL_HIDAPI_SendRumble(ctx->device, data, report_size) != report_size) {
+    if (replace_pending) {
+        SDL_memcpy(pending_data, data, report_size);
+        SDL_HIDAPI_UnlockRumble();
+        return true;
+    }
+
+    if (SDL_HIDAPI_SendRumbleAndUnlock(ctx->device, data, report_size) != report_size) {
         return SDL_SetError("Couldn't send rumble packet");
     }
     return true;
@@ -1339,6 +1415,11 @@ static bool HIDAPI_DriverPS4_UpdateDevice(SDL_HIDAPI_Device *device)
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
+    }
+
+    if (joystick) {
+        HIDAPI_DriverPS4_ApplyReportIntervalHint(ctx);
+        HIDAPI_DriverPS4_ApplyEnhancedReportHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

@@ -132,6 +132,7 @@ static Uint64 SDL_joystick_device_change_time SDL_GUARDED_BY(SDL_joystick_lock);
 static int SDL_joystick_device_update_step SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_AtomicInt SDL_joystick_devices_changed;
 static SDL_AtomicInt SDL_joystick_devices_update;
+static SDL_AtomicInt SDL_joystick_ignore_hints_changed;
 static bool SDL_joystick_allows_background_events;
 
 typedef struct SDL_JoystickUpdateThread
@@ -1327,6 +1328,21 @@ void SDL_RemoveJoystickDevice(SDL_JoystickID instance_id)
     }
 }
 
+static void SDL_UpdateIgnoredJoystickDevices(void)
+{
+    SDL_AssertJoysticksLocked();
+
+    for (SDL_JoystickDevice *device = SDL_joystick_devices; device; device = device->next) {
+        if (device->prepared) {
+            device->ignored = SDL_ShouldIgnoreDevice(device);
+        }
+    }
+#ifdef SDL_JOYSTICK_HIDAPI
+    // HIDAPI doesn't open ignored devices, so it needs to re-check them
+    HIDAPI_IgnoredDevicesChanged();
+#endif
+}
+
 static void SDL_UpdateJoystickDevices(void)
 {
     bool update = false;
@@ -1359,6 +1375,11 @@ static void SDL_UpdateJoystickDevices(void)
         SDL_joystick_device_update_step = 0;
     }
     if (SDL_CompareAndSwapAtomicInt(&SDL_joystick_devices_update, 1, 0)) {
+        update = true;
+    }
+    if (SDL_CompareAndSwapAtomicInt(&SDL_joystick_ignore_hints_changed, 1, 0)) {
+        // Re-enumerate devices as how they show up may have changed
+        SDL_UpdateIgnoredJoystickDevices();
         update = true;
     }
 
@@ -1407,6 +1428,11 @@ static int SDL_GetPlayerIndexForJoystickID(SDL_JoystickID instance_id)
     int player_index;
 
     SDL_AssertJoysticksLocked();
+
+    if (!instance_id) {
+        // This marks the free slots
+        return -1;
+    }
 
     for (player_index = 0; player_index < SDL_joystick_player_count; ++player_index) {
         if (instance_id == SDL_joystick_players[player_index]) {
@@ -1993,7 +2019,10 @@ static const char *SDL_UpdateJoystickNameForID(SDL_JoystickID instance_id)
 
     if (!name || SDL_strcmp(name, current_name) != 0) {
         name = SDL_strdup(current_name);
-        SDL_InsertIntoHashTable(SDL_joystick_names, (const void *)(uintptr_t)instance_id, name, true);
+        if (!SDL_InsertIntoHashTable(SDL_joystick_names, (const void *)(uintptr_t)instance_id, name, true)) {
+            SDL_free(name);
+            return SDL_GetPersistentString(current_name);
+        }
     }
     return name;
 }
@@ -2263,6 +2292,25 @@ static void CleanupSensorFusion(SDL_Joystick *joystick)
     }
 }
 
+static void SDL_FreeJoystick(SDL_Joystick *joystick)
+{
+    SDL_free(joystick->name);
+    SDL_free(joystick->path);
+    SDL_free(joystick->serial);
+    SDL_free(joystick->axes);
+    SDL_free(joystick->balls);
+    SDL_free(joystick->hats);
+    SDL_free(joystick->buttons);
+    for (int i = 0; i < joystick->ntouchpads; i++) {
+        SDL_JoystickTouchpadInfo *touchpad = &joystick->touchpads[i];
+        SDL_free(touchpad->fingers);
+    }
+    SDL_free(joystick->touchpads);
+    SDL_free(joystick->sensors);
+    SDL_free(joystick->capsenses);
+    SDL_free(joystick);
+}
+
 /*
  * Open a joystick for use - the index passed as an argument refers to
  * the N'th joystick on the system.  This index is the value which will
@@ -2304,11 +2352,11 @@ SDL_Joystick *SDL_OpenJoystick(SDL_JoystickID instance_id)
 
     // Create and initialize the joystick
     joystick = (SDL_Joystick *)SDL_calloc(1, sizeof(*joystick));
-    if (!joystick) {
+    if (!joystick || !SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true)) {
+        SDL_free(joystick);
         SDL_UnlockJoysticks();
         return NULL;
     }
-    SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true);
     joystick->driver = driver;
     joystick->instance_id = instance_id;
     joystick->attached = true;
@@ -2333,8 +2381,10 @@ SDL_Joystick *SDL_OpenJoystick(SDL_JoystickID instance_id)
     }
 
     if (!driver->Open(joystick, device)) {
+        // The driver may have added sensors, properties etc. before it failed
+        SDL_DestroyProperties(joystick->props);
         SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, false);
-        SDL_free(joystick);
+        SDL_FreeJoystick(joystick);
         SDL_UnlockJoysticks();
         return NULL;
     }
@@ -2716,7 +2766,7 @@ Sint16 SDL_GetJoystickAxis(SDL_Joystick *joystick, int axis)
     {
         CHECK_JOYSTICK_MAGIC(joystick, 0);
 
-        if (axis < joystick->naxes) {
+        if (axis >= 0 && axis < joystick->naxes) {
             state = joystick->axes[axis].value;
         } else {
             SDL_SetError("Joystick only has %d axes", joystick->naxes);
@@ -2739,7 +2789,7 @@ bool SDL_GetJoystickAxisInitialState(SDL_Joystick *joystick, int axis, Sint16 *s
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
 
-        if (axis >= joystick->naxes) {
+        if (axis < 0 || axis >= joystick->naxes) {
             SDL_SetError("Joystick only has %d axes", joystick->naxes);
             result = false;
         } else {
@@ -2765,7 +2815,7 @@ Uint8 SDL_GetJoystickHat(SDL_Joystick *joystick, int hat)
     {
         CHECK_JOYSTICK_MAGIC(joystick, 0);
 
-        if (hat < joystick->nhats) {
+        if (hat >= 0 && hat < joystick->nhats) {
             state = joystick->hats[hat];
         } else {
             SDL_SetError("Joystick only has %d hats", joystick->nhats);
@@ -2788,7 +2838,7 @@ bool SDL_GetJoystickBall(SDL_Joystick *joystick, int ball, int *dx, int *dy)
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
 
-        if (ball < joystick->nballs) {
+        if (ball >= 0 && ball < joystick->nballs) {
             if (dx) {
                 *dx = joystick->balls[ball].dx;
             }
@@ -2818,7 +2868,7 @@ bool SDL_GetJoystickButton(SDL_Joystick *joystick, int button)
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
 
-        if (button < joystick->nbuttons) {
+        if (button >= 0 && button < joystick->nbuttons) {
             down = joystick->buttons[button];
         } else {
             SDL_SetError("Joystick only has %d buttons", joystick->nbuttons);
@@ -3180,7 +3230,12 @@ bool SDL_SetJoystickPlayerIndex(SDL_Joystick *joystick, int player_index)
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
 
-        result = SDL_SetJoystickIDForPlayerIndex(player_index, joystick->instance_id);
+        if (player_index >= 0 && !joystick->attached) {
+            // Nothing would free the player index again
+            result = SDL_SetError("Joystick has been disconnected");
+        } else {
+            result = SDL_SetJoystickIDForPlayerIndex(player_index, joystick->instance_id);
+        }
     }
     SDL_UnlockJoysticks();
 
@@ -3335,7 +3390,6 @@ void SDL_CloseJoystick(SDL_Joystick *joystick)
 {
     SDL_Joystick *joysticklist;
     SDL_Joystick *joysticklistprev;
-    int i;
 
     SDL_LockJoysticks();
     {
@@ -3381,21 +3435,7 @@ void SDL_CloseJoystick(SDL_Joystick *joystick)
         }
 
         // Free the data associated with this joystick
-        SDL_free(joystick->name);
-        SDL_free(joystick->path);
-        SDL_free(joystick->serial);
-        SDL_free(joystick->axes);
-        SDL_free(joystick->balls);
-        SDL_free(joystick->hats);
-        SDL_free(joystick->buttons);
-        for (i = 0; i < joystick->ntouchpads; i++) {
-            SDL_JoystickTouchpadInfo *touchpad = &joystick->touchpads[i];
-            SDL_free(touchpad->fingers);
-        }
-        SDL_free(joystick->touchpads);
-        SDL_free(joystick->sensors);
-        SDL_free(joystick->capsenses);
-        SDL_free(joystick);
+        SDL_FreeJoystick(joystick);
 
         if (!SDL_joysticks) {
             SDL_joysticks_opened = false;
@@ -3686,6 +3726,10 @@ void SDL_PrivateJoystickForceRecentering(SDL_Joystick *joystick)
         for (j = 0; j < touchpad->nfingers; ++j) {
             SDL_SendJoystickTouchpad(timestamp, joystick, i, j, false, 0.0f, 0.0f, 0.0f);
         }
+    }
+
+    for (i = 0; i < joystick->ncapsenses; i++) {
+        SDL_SendJoystickCapSense(timestamp, joystick, joystick->capsenses[i].type, false);
     }
 }
 
@@ -3985,12 +4029,24 @@ Uint16 SDL_GetJoystickGUIDBus(SDL_GUID guid)
     return SDL_HARDWARE_BUS_UNKNOWN;
 }
 
+// A name with one or two characters looks like a vendor ID, but then the CRC is the CRC of just these characters
+static bool SDL_JoystickGUIDHasShortName(SDL_GUID guid)
+{
+    Uint16 *guid16 = (Uint16 *)guid.data;
+    const char *name = (const char *)&guid16[2];
+    size_t length = SDL_strnlen(name, 2);
+
+    return length > 0 && guid16[3] == 0x0000 && guid16[4] == 0x0000 && guid16[5] == 0x0000 && guid16[6] == 0x0000 &&
+           SDL_Swap16LE(guid16[1]) == SDL_crc16(0, name, length);
+}
+
 void SDL_GetJoystickGUIDInfo(SDL_GUID guid, Uint16 *vendor, Uint16 *product, Uint16 *version, Uint16 *crc16)
 {
     Uint16 *guid16 = (Uint16 *)guid.data;
     Uint16 bus = SDL_Swap16LE(guid16[0]);
 
-    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && guid16[3] == 0x0000 && guid16[5] == 0x0000) {
+    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && guid16[3] == 0x0000 && guid16[5] == 0x0000 &&
+        !SDL_JoystickGUIDHasShortName(guid)) {
         /* This GUID fits the standard form:
          * 16-bit bus
          * 16-bit CRC16 of the joystick name (can be zero)
@@ -4537,29 +4593,39 @@ bool SDL_IsJoystickSteamTriton(Uint16 vendor_id, Uint16 product_id)
     return eType == k_eControllerType_SteamControllerTriton;
 }
 
+Uint8 SDL_GetJoystickGUIDDriverSignature(SDL_GUID guid)
+{
+    if (guid.data[6] && guid.data[13]) {
+        // This has the first 11 characters of the joystick name, and no driver signature.
+        // Otherwise there are zeroes after the vendor ID, or the name ends earlier.
+        return 0;
+    }
+    return guid.data[14];
+}
+
 bool SDL_IsJoystickXInput(SDL_GUID guid)
 {
-    return (guid.data[14] == 'x') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'x') ? true : false;
 }
 
 bool SDL_IsJoystickGameInput(SDL_GUID guid)
 {
-    return (guid.data[14] == 'g') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'g') ? true : false;
 }
 
 bool SDL_IsJoystickHIDAPI(SDL_GUID guid)
 {
-    return (guid.data[14] == 'h') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'h') ? true : false;
 }
 
 bool SDL_IsJoystickMFI(SDL_GUID guid)
 {
-    return (guid.data[14] == 'm') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'm') ? true : false;
 }
 
 bool SDL_IsJoystickVIRTUAL(SDL_GUID guid)
 {
-    return (guid.data[14] == 'v') ? true : false;
+    return (SDL_GetJoystickGUIDDriverSignature(guid) == 'v') ? true : false;
 }
 
 bool SDL_IsJoystickWheel(Uint16 vendor_id, Uint16 product_id, Uint16 crc)
@@ -5208,25 +5274,14 @@ void SDL_SendJoystickCapSense(Uint64 timestamp, SDL_Joystick *joystick, SDL_Game
 
 static void SDL_IgnoreJoystickHintUpdated(void)
 {
-    SDL_LockJoysticks();
-    for (SDL_JoystickDevice *device = SDL_joystick_devices; device; device = device->next) {
-        if (device->prepared) {
-            device->ignored = SDL_ShouldIgnoreDevice(device);
-        }
-    }
-#ifdef SDL_JOYSTICK_HIDAPI
-    // HIDAPI doesn't open ignored devices, so it needs to re-check them
-    HIDAPI_IgnoredDevicesChanged();
-#endif
-    SDL_UnlockJoysticks();
-
-    // Make sure we re-enumerate devices as how they show up may have changed
-    SDL_RequestJoystickDeviceUpdate(true);
+    // The hints are locked here, and other threads read hints while they have the joysticks locked,
+    // so locking the joysticks could deadlock. The next device update checks the devices.
+    SDL_SetAtomicInt(&SDL_joystick_ignore_hints_changed, 1);
 }
 
 static void SDL_LoadVIDPIDListFromHint(const char *hint, int *num_entries, int *max_entries, Uint32 **entries)
 {
-    Uint32 entry;
+    Uint32 entry = 0;
     char *spot;
     char *file = NULL;
 
@@ -5241,11 +5296,21 @@ static void SDL_LoadVIDPIDListFromHint(const char *hint, int *num_entries, int *
     }
 
     while ((spot = SDL_strstr(spot, "0x")) != NULL) {
-        entry = (Uint16)SDL_strtol(spot, &spot, 0);
-        entry <<= 16;
-        spot = SDL_strstr(spot, "0x");
-        if (!spot) {
-            break;
+        if (SDL_isxdigit((unsigned char)spot[2])) {
+            entry = (Uint16)SDL_strtol(spot, &spot, 0);
+            entry <<= 16;
+            spot = SDL_strstr(spot, "0x");
+            if (!spot) {
+                break;
+            }
+        }
+        if (!SDL_isxdigit((unsigned char)spot[2])) {
+            // This isn't a number, and SDL_strtol() might not even skip the 0. Go on with the next entry.
+            spot = SDL_strpbrk(spot, ",\r\n");
+            if (!spot) {
+                break;
+            }
+            continue;
         }
         entry |= (Uint16)SDL_strtol(spot, &spot, 0);
 

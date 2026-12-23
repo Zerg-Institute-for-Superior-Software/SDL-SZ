@@ -65,10 +65,17 @@ static SDL_Environment *SDL_environment;
 
 SDL_Environment *SDL_GetEnvironment(void)
 {
-    if (!SDL_environment) {
-        SDL_environment = SDL_CreateEnvironment(true);
+    SDL_Environment *env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
+    if (!env) {
+        env = SDL_CreateEnvironment(true);
+
+        if (!SDL_CompareAndSwapAtomicPointer((void **)&SDL_environment, NULL, env)) {
+            // Somebody else created the environment before us, just use that
+            SDL_DestroyEnvironment(env);
+            env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
+        }
     }
-    return SDL_environment;
+    return env;
 }
 
 bool SDL_InitEnvironment(void)
@@ -128,7 +135,9 @@ SDL_Environment *SDL_CreateEnvironment(bool populated)
                     *ptr = (char) SDL_toupper((int) *ptr);  // the only UTF-8 bytes that don't have the high-bit set are single-byte ASCII chars, so SDL_toupper will leave multichar stuff alone.
                 }
 
-                SDL_InsertIntoHashTable(env->strings, variable, value, true);
+                if (!SDL_InsertIntoHashTable(env->strings, variable, value, true)) {
+                    SDL_free(variable);
+                }
             }
             FreeEnvironmentStringsW(strings);
         }
@@ -159,7 +168,9 @@ SDL_Environment *SDL_CreateEnvironment(bool populated)
                 }
 #endif
 
-                SDL_InsertIntoHashTable(env->strings, variable, value, true);
+                if (!SDL_InsertIntoHashTable(env->strings, variable, value, true)) {
+                    SDL_free(variable);
+                }
             }
         }
 #endif // SDL_PLATFORM_WINDOWS && !SDL_PLATFORM_CYGWIN

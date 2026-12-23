@@ -231,7 +231,7 @@ bool X11_InitKeyboard(SDL_VideoDevice *_this)
         // If XKB isn't available, initialize the legacy path.
         X11_XDisplayKeycodes(data->display, &data->keyboard.core.min_keycode, &data->keyboard.core.max_keycode);
         data->keyboard.core.keysym_map = X11_XGetKeyboardMapping(data->display, data->keyboard.core.min_keycode,
-                                                              data->keyboard.core.max_keycode - data->keyboard.core.min_keycode,
+                                                              data->keyboard.core.max_keycode - data->keyboard.core.min_keycode + 1,
                                                               &data->keyboard.core.keysyms_per_key);
     }
 
@@ -455,7 +455,7 @@ void X11_UpdateKeymap(SDL_VideoDevice *_this, bool send_event)
             data->keyboard.xkb.keymaps[i] = SDL_CreateKeymap(false);
             if (!data->keyboard.xkb.keymaps[i]) {
                 for (unsigned int j = 0; j < i; ++j) {
-                    SDL_DestroyKeymap(data->keyboard.xkb.keymaps[i]);
+                    SDL_DestroyKeymap(data->keyboard.xkb.keymaps[j]);
                     data->keyboard.xkb.keymaps[j] = NULL;
                 }
 
@@ -466,7 +466,7 @@ void X11_UpdateKeymap(SDL_VideoDevice *_this, bool send_event)
         // Only the shift, alt, level 3, level 5 and caps lock modifiers affect SDL keymaps.
         const Uint32 valid_mod_mask = ShiftMask | LockMask | data->keyboard.alt_mask | data->keyboard.level3_mask | data->keyboard.level5_mask;
 
-        for (Uint32 xkeycode = data->keyboard.xkb.desc_ptr->min_key_code; xkeycode < data->keyboard.xkb.desc_ptr->max_key_code; ++xkeycode) {
+        for (Uint32 xkeycode = data->keyboard.xkb.desc_ptr->min_key_code; xkeycode <= data->keyboard.xkb.desc_ptr->max_key_code; ++xkeycode) {
             const SDL_Scancode scancode = data->keyboard.key_layout[xkeycode];
             if (scancode == SDL_SCANCODE_UNKNOWN) {
                 continue;
@@ -546,7 +546,7 @@ void X11_UpdateKeymap(SDL_VideoDevice *_this, bool send_event)
             }
             X11_XDisplayKeycodes(data->display, &data->keyboard.core.min_keycode, &data->keyboard.core.max_keycode);
             data->keyboard.core.keysym_map = X11_XGetKeyboardMapping(data->display, data->keyboard.core.min_keycode,
-                                                                     data->keyboard.core.max_keycode - data->keyboard.core.min_keycode,
+                                                                     data->keyboard.core.max_keycode - data->keyboard.core.min_keycode + 1,
                                                                      &data->keyboard.core.keysyms_per_key);
         }
 
@@ -665,13 +665,26 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
     int chg_first = SDL_clamp(call_data->chg_first, 0, data->preedit_length);
     int chg_length = SDL_clamp(call_data->chg_length, 0, data->preedit_length - chg_first);
 
+    XIMText *text = call_data->text;
+    if (text && !text->string.multi_byte) {
+        if (text->feedback && text->length > 0) {
+            // Only the highlighting of the existing text changes
+            const int count = SDL_min(text->length, data->preedit_length - chg_first);
+            if (count > 0) {
+                SDL_memcpy(&data->preedit_feedback[chg_first], text->feedback, count * sizeof(*data->preedit_feedback));
+            }
+            chg_length = 0;
+        }
+        text = NULL;
+    }
+
     const char *start = data->preedit_text;
+    for (int i = 0; start && *start && i < chg_first; ++i) {
+        SDL_StepUTF8(&start, NULL);
+    }
+
     if (chg_length > 0) {
         // Delete text in range
-        for (int i = 0; start && *start && i < chg_first; ++i) {
-            SDL_StepUTF8(&start, NULL);
-        }
-
         const char *end = start;
         for (int i = 0; end && *end && i < chg_length; ++i) {
             SDL_StepUTF8(&end, NULL);
@@ -679,22 +692,21 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
 
         if (end > start) {
             SDL_memmove((char *)start, end, SDL_strlen(end) + 1);
-            if ((chg_first + chg_length) > data->preedit_length) {
+            if ((chg_first + chg_length) < data->preedit_length) {
                 SDL_memmove(&data->preedit_feedback[chg_first], &data->preedit_feedback[chg_first + chg_length], (data->preedit_length - chg_first - chg_length) * sizeof(*data->preedit_feedback));
             }
         }
         data->preedit_length -= chg_length;
     }
 
-    XIMText *text = call_data->text;
     if (text) {
         // Insert text in range
         SDL_assert(!text->encoding_is_wchar);
 
         // The text length isn't calculated as directed by the spec, recalculate it now
-        if (text->string.multi_byte) {
-            text->length = SDL_utf8strlen(text->string.multi_byte);
-        }
+        size_t feedback_count = text->feedback ? text->length : 0;
+        text->length = SDL_utf8strlen(text->string.multi_byte);
+        feedback_count = SDL_min(feedback_count, text->length);
 
         size_t string_size = SDL_strlen(text->string.multi_byte);
         size_t size = string_size + 1;
@@ -723,7 +735,10 @@ static void preedit_draw_callback(XIC xic, XPointer client_data, XIMPreeditDrawC
             if (pre_size > 0) {
                 SDL_memcpy(&feedback[0], data->preedit_feedback, pre_size * sizeof(*feedback));
             }
-            SDL_memcpy(&feedback[pre_size], text->feedback, text->length * sizeof(*feedback));
+            if (feedback_count > 0) {
+                SDL_memcpy(&feedback[pre_size], text->feedback, feedback_count * sizeof(*feedback));
+            }
+            SDL_memset(&feedback[pre_size + feedback_count], 0, (text->length - feedback_count) * sizeof(*feedback));
             if (post_size > 0) {
                 SDL_memcpy(&feedback[pre_size + text->length], &data->preedit_feedback[pre_size], post_size * sizeof(*feedback));
             }
@@ -781,6 +796,7 @@ static void ic_destroyed_handler(XIC ic, XPointer clientData, XPointer callData)
 {
     SDL_WindowData *data = (SDL_WindowData *)clientData;
     data->ic = NULL;
+    X11_ClearComposition(data);
     X11_DestroyInputContext(data);
 
     // If the IM was already recreated, create a new IC.
@@ -860,20 +876,30 @@ void X11_DestroyInputContext(SDL_WindowData *data)
     SDL_free(data->preedit_feedback);
     data->preedit_text = NULL;
     data->preedit_feedback = NULL;
+    data->preedit_length = 0;
+    data->preedit_cursor = 0;
 #endif
 }
 
 static void X11_ResetXIM(SDL_VideoDevice *_this, SDL_Window *window)
 {
 #ifdef X_HAVE_UTF8_STRING
-    SDL_WindowData *data = window->internal;
+    // The key events of a popup usually go through the input context of its toplevel parent.
+    for (;;) {
+        SDL_WindowData *data = window->internal;
 
-    if (data && data->ic) {
-        // Clear any partially entered dead keys
-        char *contents = X11_Xutf8ResetIC(data->ic);
-        if (contents) {
-            X11_XFree(contents);
+        if (data && data->ic) {
+            // Clear any partially entered dead keys
+            char *contents = X11_Xutf8ResetIC(data->ic);
+            if (contents) {
+                X11_XFree(contents);
+            }
         }
+
+        if (!SDL_WINDOW_IS_POPUP(window)) {
+            break;
+        }
+        window = window->parent;
     }
 #endif // X_HAVE_UTF8_STRING
 }

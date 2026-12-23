@@ -53,10 +53,15 @@
         }                                                        \
                                                                  \
         if (commandBuffer->count == commandBuffer->capacity) {   \
-            commandBuffer->capacity += 1;                        \
-            commandBuffer->array = SDL_realloc(                  \
+            type *newArray = SDL_realloc(                        \
                 commandBuffer->array,                            \
-                commandBuffer->capacity * sizeof(type));         \
+                (commandBuffer->capacity + 1) * sizeof(type));   \
+            if (!newArray) {                                     \
+                METAL_INTERNAL_TrackAllResources(commandBuffer); \
+                return;                                          \
+            }                                                    \
+            commandBuffer->array = newArray;                     \
+            commandBuffer->capacity += 1;                        \
         }                                                        \
         commandBuffer->array[commandBuffer->count] = (resource); \
         commandBuffer->count += 1;                               \
@@ -453,6 +458,8 @@ typedef struct MetalTextureContainer
     MetalTexture **textures;
 
     char *debugName;
+
+    struct MetalTextureContainer *nextToDestroy;
 } MetalTextureContainer;
 
 typedef struct MetalFence
@@ -530,6 +537,8 @@ typedef struct MetalBufferContainer
     bool isPrivate;
     bool isWriteOnly;
     char *debugName;
+
+    struct MetalBufferContainer *nextToDestroy;
 } MetalBufferContainer;
 
 typedef struct MetalUniformBuffer
@@ -627,6 +636,8 @@ typedef struct MetalCommandBuffer
     Uint32 usedTextureCount;
     Uint32 usedTextureCapacity;
 
+    bool tracksAllResources; // there was no memory to track them one by one
+
     // Timestamps
     MetalBuffer *timestampBuffer;
     Uint32 counterSampleBufferIndex;
@@ -681,13 +692,11 @@ struct MetalRenderer
     Uint32 uniformBufferPoolCount;
     Uint32 uniformBufferPoolCapacity;
 
-    MetalBufferContainer **bufferContainersToDestroy;
-    Uint32 bufferContainersToDestroyCount;
-    Uint32 bufferContainersToDestroyCapacity;
+    // Linked lists, because releasing something can't fail
+    MetalBufferContainer *bufferContainersToDestroy;
+    MetalTextureContainer *textureContainersToDestroy;
 
-    MetalTextureContainer **textureContainersToDestroy;
-    Uint32 textureContainersToDestroyCount;
-    Uint32 textureContainersToDestroyCapacity;
+    SDL_AtomicInt allResourcesReferenceCount; // adds to the reference count of every resource
 
     // Blit
     SDL_GPUShader *blitVertexShader;
@@ -751,6 +760,8 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
 
     // Release the window data
     for (Sint32 i = renderer->claimedWindowCount - 1; i >= 0; i -= 1) {
+        // Release the window no matter how many times it was claimed
+        renderer->claimedWindows[i]->refcount = 1;
         METAL_ReleaseWindow(device->driverData, renderer->claimedWindows[i]->window);
     }
     SDL_free(renderer->claimedWindows);
@@ -758,9 +769,11 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
     // Release the blit resources
     METAL_INTERNAL_DestroyBlitResources(device->driverData);
 
-    // Release timestamp counter sample buffer
+    // Release timestamp objects
     if (@available(macOS 11.0, iOS 14, tvOS 14, *)) {
         renderer->timestampCounterSampleBuffer = nil;
+        renderer->timestampCounterSet = nil;
+        renderer->resolveTimestampHackSharedEvent = nil;
     }
 
     // Release uniform buffers
@@ -769,10 +782,6 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
         SDL_free(renderer->uniformBufferPool[i]);
     }
     SDL_free(renderer->uniformBufferPool);
-
-    // Release destroyed resource lists
-    SDL_free(renderer->bufferContainersToDestroy);
-    SDL_free(renderer->textureContainersToDestroy);
 
     // Release command buffer infrastructure
     for (Uint32 i = 0; i < renderer->availableCommandBufferCount; i += 1) {
@@ -803,8 +812,9 @@ static void METAL_DestroyDevice(SDL_GPUDevice *device)
     SDL_DestroyMutex(renderer->fenceLock);
     SDL_DestroyMutex(renderer->windowLock);
 
-    // Release the command queue
+    // Release the command queue and the device
     renderer->queue = nil;
+    renderer->device = nil;
 
     // Release properties
     SDL_DestroyProperties(renderer->props);
@@ -821,6 +831,24 @@ static SDL_PropertiesID METAL_GetDeviceProperties(SDL_GPUDevice *device)
 }
 
 // Resource tracking
+
+// Nothing can be destroyed or cycled until this command buffer is done
+static void METAL_INTERNAL_TrackAllResources(
+    MetalCommandBuffer *commandBuffer)
+{
+    if (!commandBuffer->tracksAllResources) {
+        commandBuffer->tracksAllResources = true;
+        (void)SDL_AtomicIncRef(&commandBuffer->renderer->allResourcesReferenceCount);
+    }
+}
+
+static bool METAL_INTERNAL_IsReferenced(
+    MetalRenderer *renderer,
+    SDL_AtomicInt *referenceCount)
+{
+    return SDL_GetAtomicInt(referenceCount) > 0 ||
+           SDL_GetAtomicInt(&renderer->allResourcesReferenceCount) > 0;
+}
 
 static void METAL_INTERNAL_TrackBuffer(
     MetalCommandBuffer *commandBuffer,
@@ -846,26 +874,33 @@ static void METAL_INTERNAL_TrackTexture(
         usedTextureCapacity);
 }
 
-static void METAL_INTERNAL_TrackUniformBuffer(
+// Returns false if there is no memory to remember it, because it has to be returned to the pool later
+static bool METAL_INTERNAL_TrackUniformBuffer(
     MetalCommandBuffer *commandBuffer,
     MetalUniformBuffer *uniformBuffer)
 {
     Uint32 i;
     for (i = 0; i < commandBuffer->usedUniformBufferCount; i += 1) {
         if (commandBuffer->usedUniformBuffers[i] == uniformBuffer) {
-            return;
+            return true;
         }
     }
 
     if (commandBuffer->usedUniformBufferCount == commandBuffer->usedUniformBufferCapacity) {
-        commandBuffer->usedUniformBufferCapacity += 1;
-        commandBuffer->usedUniformBuffers = SDL_realloc(
+        MetalUniformBuffer **usedUniformBuffers = SDL_realloc(
             commandBuffer->usedUniformBuffers,
-            commandBuffer->usedUniformBufferCapacity * sizeof(MetalUniformBuffer *));
+            (commandBuffer->usedUniformBufferCapacity + 1) * sizeof(MetalUniformBuffer *));
+        if (!usedUniformBuffers) {
+            return false;
+        }
+        commandBuffer->usedUniformBuffers = usedUniformBuffers;
+        commandBuffer->usedUniformBufferCapacity += 1;
     }
 
     commandBuffer->usedUniformBuffers[commandBuffer->usedUniformBufferCount] = uniformBuffer;
     commandBuffer->usedUniformBufferCount += 1;
+
+    return true;
 }
 
 // Shader Compilation
@@ -983,15 +1018,8 @@ static void METAL_ReleaseTexture(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->textureContainersToDestroy,
-        MetalTextureContainer *,
-        renderer->textureContainersToDestroyCount + 1,
-        renderer->textureContainersToDestroyCapacity,
-        renderer->textureContainersToDestroyCapacity + 1);
-
-    renderer->textureContainersToDestroy[renderer->textureContainersToDestroyCount] = container;
-    renderer->textureContainersToDestroyCount += 1;
+    container->nextToDestroy = renderer->textureContainersToDestroy;
+    renderer->textureContainersToDestroy = container;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -1030,15 +1058,8 @@ static void METAL_ReleaseBuffer(
 
     SDL_LockMutex(renderer->disposeLock);
 
-    EXPAND_ARRAY_IF_NEEDED(
-        renderer->bufferContainersToDestroy,
-        MetalBufferContainer *,
-        renderer->bufferContainersToDestroyCount + 1,
-        renderer->bufferContainersToDestroyCapacity,
-        renderer->bufferContainersToDestroyCapacity + 1);
-
-    renderer->bufferContainersToDestroy[renderer->bufferContainersToDestroyCount] = container;
-    renderer->bufferContainersToDestroyCount += 1;
+    container->nextToDestroy = renderer->bufferContainersToDestroy;
+    renderer->bufferContainersToDestroy = container;
 
     SDL_UnlockMutex(renderer->disposeLock);
 }
@@ -1608,23 +1629,30 @@ static MetalTexture *METAL_INTERNAL_PrepareTextureForWrite(
     // Cycle the active texture handle if needed
     if (cycle && container->canBeCycled) {
         for (i = 0; i < container->textureCount; i += 1) {
-            if (SDL_GetAtomicInt(&container->textures[i]->referenceCount) == 0) {
+            if (!METAL_INTERNAL_IsReferenced(renderer, &container->textures[i]->referenceCount)) {
                 container->activeTexture = container->textures[i];
                 return container->activeTexture;
             }
         }
 
-        EXPAND_ARRAY_IF_NEEDED(
-            container->textures,
-            MetalTexture *,
-            container->textureCount + 1,
-            container->textureCapacity,
-            container->textureCapacity + 1);
+        if (container->textureCount == container->textureCapacity) {
+            MetalTexture **textures = SDL_realloc(
+                container->textures,
+                (container->textureCapacity + 1) * sizeof(MetalTexture *));
+            if (!textures) {
+                return container->activeTexture;
+            }
+            container->textures = textures;
+            container->textureCapacity += 1;
+        }
 
         container->textures[container->textureCount] = METAL_INTERNAL_CreateTexture(
             renderer,
             &container->header.info,
             container->debugName);
+        if (container->textures[container->textureCount] == NULL) {
+            return container->activeTexture;
+        }
         container->textureCount += 1;
 
         container->activeTexture = container->textures[container->textureCount - 1];
@@ -1682,7 +1710,7 @@ static MetalBufferContainer *METAL_INTERNAL_CreateBufferContainer(
     container->isPrivate = isPrivate;
     container->isWriteOnly = isWriteOnly;
     container->debugName = NULL;
-    if (container->debugName != NULL) {
+    if (debugName != NULL) {
         container->debugName = SDL_strdup(debugName);
     }
 
@@ -1701,6 +1729,13 @@ static MetalBufferContainer *METAL_INTERNAL_CreateBufferContainer(
         size,
         resourceOptions,
         debugName);
+
+    if (container->buffers[0] == NULL) {
+        SDL_free(container->debugName);
+        SDL_free(container->buffers);
+        SDL_free(container);
+        SET_STRING_ERROR_AND_RETURN("Failed to create buffer", NULL);
+    }
 
     container->activeBuffer = container->buffers[0];
 
@@ -1749,8 +1784,7 @@ static MetalUniformBuffer *METAL_INTERNAL_CreateUniformBuffer(
 
     bufferHandle = [renderer->device newBufferWithLength:size options:MTLResourceCPUCacheModeWriteCombined];
     if (bufferHandle == nil) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not create uniform buffer");
-        return NULL;
+        SET_STRING_ERROR_AND_RETURN("Could not create uniform buffer", NULL);
     }
 
     uniformBuffer = SDL_calloc(1, sizeof(MetalUniformBuffer));
@@ -1771,20 +1805,24 @@ static MetalBuffer *METAL_INTERNAL_PrepareBufferForWrite(
     Uint32 i;
 
     // Cycle if needed
-    if (cycle && SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
+    if (cycle && METAL_INTERNAL_IsReferenced(renderer, &container->activeBuffer->referenceCount)) {
         for (i = 0; i < container->bufferCount; i += 1) {
-            if (SDL_GetAtomicInt(&container->buffers[i]->referenceCount) == 0) {
+            if (!METAL_INTERNAL_IsReferenced(renderer, &container->buffers[i]->referenceCount)) {
                 container->activeBuffer = container->buffers[i];
                 return container->activeBuffer;
             }
         }
 
-        EXPAND_ARRAY_IF_NEEDED(
-            container->buffers,
-            MetalBuffer *,
-            container->bufferCount + 1,
-            container->bufferCapacity,
-            container->bufferCapacity + 1);
+        if (container->bufferCount == container->bufferCapacity) {
+            MetalBuffer **buffers = SDL_realloc(
+                container->buffers,
+                (container->bufferCapacity + 1) * sizeof(MetalBuffer *));
+            if (!buffers) {
+                return container->activeBuffer;
+            }
+            container->buffers = buffers;
+            container->bufferCapacity += 1;
+        }
 
         if (container->isPrivate) {
             resourceOptions = MTLResourceStorageModePrivate;
@@ -1801,6 +1839,9 @@ static MetalBuffer *METAL_INTERNAL_PrepareBufferForWrite(
             container->size,
             resourceOptions,
             container->debugName);
+        if (container->buffers[container->bufferCount] == NULL) {
+            return container->activeBuffer;
+        }
         container->bufferCount += 1;
 
         container->activeBuffer = container->buffers[container->bufferCount - 1];
@@ -1854,6 +1895,17 @@ static bool METAL_INTERNAL_AcquireCounterSampleBufferIndex(MetalCommandBuffer *c
 {
     MetalRenderer *renderer = commandBuffer->renderer;
 
+    if (commandBuffer->usedCounterSampleBufferIndicesCount == commandBuffer->usedCounterSampleBufferIndicesCapacity) {
+        Uint32 *usedCounterSampleBufferIndices = SDL_realloc(
+            commandBuffer->usedCounterSampleBufferIndices,
+            (commandBuffer->usedCounterSampleBufferIndicesCapacity + 1) * sizeof(Uint32));
+        if (!usedCounterSampleBufferIndices) {
+            return false;
+        }
+        commandBuffer->usedCounterSampleBufferIndices = usedCounterSampleBufferIndices;
+        commandBuffer->usedCounterSampleBufferIndicesCapacity += 1;
+    }
+
     SDL_LockMutex(renderer->acquireCounterSampleIndexLock);
 
     if (renderer->availableCounterSampleIndicesCount == 0) {
@@ -1864,13 +1916,6 @@ static bool METAL_INTERNAL_AcquireCounterSampleBufferIndex(MetalCommandBuffer *c
     commandBuffer->counterSampleBufferIndex = renderer->availableCounterSampleIndices[renderer->availableCounterSampleIndicesCount - 1];
     renderer->availableCounterSampleIndicesCount -= 1;
     SDL_UnlockMutex(renderer->acquireCounterSampleIndexLock);
-
-    if (commandBuffer->usedCounterSampleBufferIndicesCount == commandBuffer->usedCounterSampleBufferIndicesCapacity) {
-        commandBuffer->usedCounterSampleBufferIndicesCapacity += 1;
-        commandBuffer->usedCounterSampleBufferIndices = SDL_realloc(
-            commandBuffer->usedCounterSampleBufferIndices,
-            commandBuffer->usedCounterSampleBufferIndicesCapacity * sizeof(Uint32));
-    }
 
     commandBuffer->usedCounterSampleBufferIndices[commandBuffer->usedCounterSampleBufferIndicesCount] = commandBuffer->counterSampleBufferIndex;
     commandBuffer->usedCounterSampleBufferIndicesCount += 1;
@@ -1981,13 +2026,16 @@ static void METAL_INTERNAL_CopyTextureToBuffer(
             bufferContainer,
             cycle);
 
-        if (bufferStride == 0 || bufferImageHeight == 0) {
+        if (bufferStride == 0) {
             bufferStride = regionSize.width;
+        }
+
+        if (bufferImageHeight == 0) {
             bufferImageHeight = regionSize.height;
         }
 
         bytesPerRow = BytesPerRow(bufferStride, textureContainer->header.info.format);
-        bytesPerDepthSlice = bytesPerRow * bufferImageHeight;
+        bytesPerDepthSlice = SDL_CalculateGPUTextureFormatSize(textureContainer->header.info.format, bufferStride, bufferImageHeight, 1);
 
         [metalCommandBuffer->blitEncoder
                      copyFromTexture:metalTexture->handle
@@ -2296,15 +2344,20 @@ static void METAL_INTERNAL_AllocateCommandBuffers(
     Uint32 allocateCount)
 {
     MetalCommandBuffer *commandBuffer;
-
-    renderer->availableCommandBufferCapacity += allocateCount;
-
-    renderer->availableCommandBuffers = SDL_realloc(
+    MetalCommandBuffer **availableCommandBuffers = SDL_realloc(
         renderer->availableCommandBuffers,
-        sizeof(MetalCommandBuffer *) * renderer->availableCommandBufferCapacity);
+        sizeof(MetalCommandBuffer *) * (renderer->availableCommandBufferCapacity + allocateCount));
+
+    if (!availableCommandBuffers) {
+        return;
+    }
+    renderer->availableCommandBuffers = availableCommandBuffers;
 
     for (Uint32 i = 0; i < allocateCount; i += 1) {
         commandBuffer = SDL_calloc(1, sizeof(MetalCommandBuffer));
+        if (!commandBuffer) {
+            return;
+        }
         commandBuffer->renderer = renderer;
 
         // The native Metal command buffer is created in METAL_AcquireCommandBuffer
@@ -2325,8 +2378,17 @@ static void METAL_INTERNAL_AllocateCommandBuffers(
         commandBuffer->usedTextures = SDL_calloc(
             commandBuffer->usedTextureCapacity, sizeof(MetalTexture *));
 
+        if (!commandBuffer->windowDatas || !commandBuffer->usedBuffers || !commandBuffer->usedTextures) {
+            SDL_free(commandBuffer->windowDatas);
+            SDL_free(commandBuffer->usedBuffers);
+            SDL_free(commandBuffer->usedTextures);
+            SDL_free(commandBuffer);
+            return;
+        }
+
         renderer->availableCommandBuffers[renderer->availableCommandBufferCount] = commandBuffer;
         renderer->availableCommandBufferCount += 1;
+        renderer->availableCommandBufferCapacity += 1;
     }
 }
 
@@ -2339,6 +2401,9 @@ static MetalCommandBuffer *METAL_INTERNAL_GetInactiveCommandBufferFromPool(
         METAL_INTERNAL_AllocateCommandBuffers(
             renderer,
             renderer->availableCommandBufferCapacity);
+    }
+    if (renderer->availableCommandBufferCount == 0) {
+        return NULL;
     }
 
     commandBuffer = renderer->availableCommandBuffers[renderer->availableCommandBufferCount - 1];
@@ -2353,6 +2418,9 @@ static Uint8 METAL_INTERNAL_CreateFence(
     MetalFence *fence;
 
     fence = SDL_calloc(1, sizeof(MetalFence));
+    if (!fence) {
+        return 0;
+    }
     SDL_SetAtomicInt(&fence->referenceCount, 0);
 
     // Add it to the available pool
@@ -2411,6 +2479,10 @@ static SDL_GPUCommandBuffer *METAL_AcquireCommandBuffer(
         SDL_LockMutex(renderer->acquireCommandBufferLock);
 
         commandBuffer = METAL_INTERNAL_GetInactiveCommandBufferFromPool(renderer);
+        if (commandBuffer == NULL) {
+            SDL_UnlockMutex(renderer->acquireCommandBufferLock);
+            return NULL;
+        }
         commandBuffer->handle = [renderer->queue commandBuffer];
 
         commandBuffer->graphics_pipeline = NULL;
@@ -2426,6 +2498,10 @@ static SDL_GPUCommandBuffer *METAL_AcquireCommandBuffer(
         return (SDL_GPUCommandBuffer *)commandBuffer;
     }
 }
+
+static void METAL_INTERNAL_ReturnUniformBufferToPool(
+    MetalRenderer *renderer,
+    MetalUniformBuffer *uniformBuffer);
 
 // This function assumes that it's called from within an autorelease pool
 static MetalUniformBuffer *METAL_INTERNAL_AcquireUniformBufferFromPool(
@@ -2447,7 +2523,16 @@ static MetalUniformBuffer *METAL_INTERNAL_AcquireUniformBufferFromPool(
 
     SDL_UnlockMutex(renderer->acquireUniformBufferLock);
 
-    METAL_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer);
+    if (uniformBuffer == NULL) {
+        return NULL;
+    }
+
+    if (!METAL_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer)) {
+        SDL_LockMutex(renderer->acquireUniformBufferLock);
+        METAL_INTERNAL_ReturnUniformBufferToPool(renderer, uniformBuffer);
+        SDL_UnlockMutex(renderer->acquireUniformBufferLock);
+        return NULL;
+    }
 
     return uniformBuffer;
 }
@@ -2457,10 +2542,17 @@ static void METAL_INTERNAL_ReturnUniformBufferToPool(
     MetalUniformBuffer *uniformBuffer)
 {
     if (renderer->uniformBufferPoolCount >= renderer->uniformBufferPoolCapacity) {
-        renderer->uniformBufferPoolCapacity *= 2;
-        renderer->uniformBufferPool = SDL_realloc(
+        MetalUniformBuffer **uniformBufferPool = SDL_realloc(
             renderer->uniformBufferPool,
-            renderer->uniformBufferPoolCapacity * sizeof(MetalUniformBuffer *));
+            renderer->uniformBufferPoolCapacity * 2 * sizeof(MetalUniformBuffer *));
+        if (!uniformBufferPool) {
+            // Another one is created when it is needed
+            uniformBuffer->handle = nil;
+            SDL_free(uniformBuffer);
+            return;
+        }
+        renderer->uniformBufferPool = uniformBufferPool;
+        renderer->uniformBufferPoolCapacity *= 2;
     }
 
     renderer->uniformBufferPool[renderer->uniformBufferPoolCount] = uniformBuffer;
@@ -2602,6 +2694,8 @@ static void METAL_BeginRenderPass(
 
             if (IsStencilFormat(container->header.info.format)) {
                 passDescriptor.stencilAttachment.texture = texture->handle;
+                passDescriptor.stencilAttachment.level = depthStencilTargetInfo->mip_level;
+                passDescriptor.stencilAttachment.slice = depthStencilTargetInfo->layer;
                 passDescriptor.stencilAttachment.loadAction = SDLToMetal_LoadOp[depthStencilTargetInfo->stencil_load_op];
                 passDescriptor.stencilAttachment.storeAction = SDLToMetal_StoreOp[depthStencilTargetInfo->stencil_store_op];
                 passDescriptor.stencilAttachment.clearStencil = depthStencilTargetInfo->clear_stencil;
@@ -3081,11 +3175,24 @@ static void METAL_BindFragmentStorageBuffers(
 }
 
 // This function assumes that it's called from within an autorelease pool
-static void METAL_INTERNAL_BindGraphicsResources(
+// Returns false if a uniform buffer is missing because it couldn't be created
+static bool METAL_INTERNAL_BindGraphicsResources(
     MetalCommandBuffer *commandBuffer)
 {
     MetalGraphicsPipeline *graphicsPipeline = commandBuffer->graphics_pipeline;
     NSUInteger offsets[MAX_STORAGE_BUFFERS_PER_STAGE] = { 0 };
+
+    for (Uint32 i = 0; i < graphicsPipeline->header.num_vertex_uniform_buffers; i += 1) {
+        if (commandBuffer->vertexUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
+
+    for (Uint32 i = 0; i < graphicsPipeline->header.num_fragment_uniform_buffers; i += 1) {
+        if (commandBuffer->fragmentUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
 
     // Vertex Buffers
     if (commandBuffer->needVertexBufferBind) {
@@ -3197,14 +3304,23 @@ static void METAL_INTERNAL_BindGraphicsResources(
             commandBuffer->needFragmentUniformBufferBind[i] = false;
         }
     }
+
+    return true;
 }
 
 // This function assumes that it's called from within an autorelease pool
-static void METAL_INTERNAL_BindComputeResources(
+// Returns false if a uniform buffer is missing because it couldn't be created
+static bool METAL_INTERNAL_BindComputeResources(
     MetalCommandBuffer *commandBuffer)
 {
     MetalComputePipeline *computePipeline = commandBuffer->compute_pipeline;
     NSUInteger offsets[MAX_STORAGE_BUFFERS_PER_STAGE] = { 0 };
+
+    for (Uint32 i = 0; i < computePipeline->header.numUniformBuffers; i += 1) {
+        if (commandBuffer->computeUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
 
     if (commandBuffer->needComputeSamplerBind) {
         if (computePipeline->header.numSamplers > 0) {
@@ -3247,6 +3363,8 @@ static void METAL_INTERNAL_BindComputeResources(
         }
         commandBuffer->needComputeUniformBufferBind[i] = false;
     }
+
+    return true;
 }
 
 static void METAL_DrawIndexedPrimitives(
@@ -3262,7 +3380,9 @@ static void METAL_DrawIndexedPrimitives(
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
         Uint32 indexSize = IndexSize(metalCommandBuffer->index_element_size);
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->renderEncoder
             drawIndexedPrimitives:SDLToMetal_PrimitiveType[primitiveType]
@@ -3287,7 +3407,9 @@ static void METAL_DrawPrimitives(
         MetalCommandBuffer *metalCommandBuffer = (MetalCommandBuffer *)commandBuffer;
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->renderEncoder
             drawPrimitives:SDLToMetal_PrimitiveType[primitiveType]
@@ -3309,7 +3431,9 @@ static void METAL_DrawPrimitivesIndirect(
         MetalBuffer *metalBuffer = ((MetalBufferContainer *)buffer)->activeBuffer;
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         /* Metal: "We have multi-draw at home!"
          * Multi-draw at home:
@@ -3336,7 +3460,9 @@ static void METAL_DrawIndexedPrimitivesIndirect(
         MetalBuffer *metalBuffer = ((MetalBufferContainer *)buffer)->activeBuffer;
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         for (Uint32 i = 0; i < drawCount; i += 1) {
             [metalCommandBuffer->renderEncoder
@@ -3447,8 +3573,13 @@ static void METAL_INTERNAL_PushUniformData(
     const void *data,
     Uint32 length)
 {
+    MetalRenderer *renderer = metalCommandBuffer->renderer;
     MetalUniformBuffer *metalUniformBuffer;
     Uint32 alignedDataLength;
+
+    if (length > UNIFORM_BUFFER_SIZE) {
+        SET_STRING_ERROR_AND_RETURN("Uniform data is too large!", );
+    }
 
     if (shaderStage == SDL_GPU_SHADERSTAGE_VERTEX) {
         if (metalCommandBuffer->vertexUniformBuffers[slotIndex] == NULL) {
@@ -3473,6 +3604,10 @@ static void METAL_INTERNAL_PushUniformData(
         return;
     }
 
+    if (metalUniformBuffer == NULL) {
+        return;
+    }
+
     alignedDataLength = METAL_INTERNAL_NextHighestAlignment(
         length,
         256);
@@ -3480,9 +3615,6 @@ static void METAL_INTERNAL_PushUniformData(
     if (metalUniformBuffer->writeOffset + alignedDataLength >= UNIFORM_BUFFER_SIZE) {
         metalUniformBuffer = METAL_INTERNAL_AcquireUniformBufferFromPool(
             metalCommandBuffer);
-
-        metalUniformBuffer->writeOffset = 0;
-        metalUniformBuffer->drawOffset = 0;
 
         if (shaderStage == SDL_GPU_SHADERSTAGE_VERTEX) {
             metalCommandBuffer->vertexUniformBuffers[slotIndex] = metalUniformBuffer;
@@ -3494,6 +3626,14 @@ static void METAL_INTERNAL_PushUniformData(
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "Unrecognized shader stage!");
             return;
         }
+
+        // Without a buffer, nothing is drawn until there is one for new data
+        if (metalUniformBuffer == NULL) {
+            return;
+        }
+
+        metalUniformBuffer->writeOffset = 0;
+        metalUniformBuffer->drawOffset = 0;
     }
 
     metalUniformBuffer->drawOffset = metalUniformBuffer->writeOffset;
@@ -3827,7 +3967,9 @@ static void METAL_DispatchCompute(
             metalCommandBuffer->compute_pipeline->threadcountY,
             metalCommandBuffer->compute_pipeline->threadcountZ);
 
-        METAL_INTERNAL_BindComputeResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindComputeResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->computeEncoder
              dispatchThreadgroups:threadgroups
@@ -3848,7 +3990,9 @@ static void METAL_DispatchComputeIndirect(
             metalCommandBuffer->compute_pipeline->threadcountY,
             metalCommandBuffer->compute_pipeline->threadcountZ);
 
-        METAL_INTERNAL_BindComputeResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindComputeResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->computeEncoder
             dispatchThreadgroupsWithIndirectBuffer:metalBuffer->handle
@@ -3919,10 +4063,17 @@ static void METAL_INTERNAL_ReleaseFenceToPool(
 
     // FIXME: Should this use EXPAND_IF_NEEDED?
     if (renderer->availableFenceCount == renderer->availableFenceCapacity) {
-        renderer->availableFenceCapacity *= 2;
-        renderer->availableFences = SDL_realloc(
+        MetalFence **availableFences = SDL_realloc(
             renderer->availableFences,
-            renderer->availableFenceCapacity * sizeof(MetalFence *));
+            renderer->availableFenceCapacity * 2 * sizeof(MetalFence *));
+        if (!availableFences) {
+            // Another one is created when it is needed
+            SDL_UnlockMutex(renderer->fenceLock);
+            SDL_free(fence);
+            return;
+        }
+        renderer->availableFences = availableFences;
+        renderer->availableFenceCapacity *= 2;
     }
     renderer->availableFences[renderer->availableFenceCount] = fence;
     renderer->availableFenceCount += 1;
@@ -3967,6 +4118,9 @@ static void METAL_INTERNAL_CleanCommandBuffer(
         commandBuffer->blitEncoder = nil;
     }
 
+    // A cancelled command buffer still has this
+    commandBuffer->handle = nil;
+
     // Uniform buffers are now available
 
     SDL_LockMutex(renderer->acquireUniformBufferLock);
@@ -4006,7 +4160,18 @@ static void METAL_INTERNAL_CleanCommandBuffer(
     }
     commandBuffer->usedTextureCount = 0;
 
+    if (commandBuffer->tracksAllResources) {
+        (void)SDL_AtomicDecRef(&renderer->allResourcesReferenceCount);
+        commandBuffer->tracksAllResources = false;
+    }
+
     // Reset presentation
+    if (cancel) {
+        for (i = 0; i < commandBuffer->windowDataCount; i += 1) {
+            commandBuffer->windowDatas[i]->drawable = nil;
+            commandBuffer->windowDatas[i]->texture.handle = nil;
+        }
+    }
     commandBuffer->windowDataCount = 0;
 
     // Reset bindings
@@ -4098,38 +4263,41 @@ static void METAL_INTERNAL_PerformPendingDestroys(
     MetalRenderer *renderer)
 {
     Sint32 referenceCount = 0;
-    Sint32 i;
-    Uint32 j;
+    Uint32 i;
 
     SDL_LockMutex(renderer->disposeLock);
 
-    for (i = renderer->bufferContainersToDestroyCount - 1; i >= 0; i -= 1) {
-        referenceCount = 0;
-        for (j = 0; j < renderer->bufferContainersToDestroy[i]->bufferCount; j += 1) {
-            referenceCount += SDL_GetAtomicInt(&renderer->bufferContainersToDestroy[i]->buffers[j]->referenceCount);
+    MetalBufferContainer **bufferContainer = &renderer->bufferContainersToDestroy;
+    while (*bufferContainer) {
+        MetalBufferContainer *container = *bufferContainer;
+
+        referenceCount = SDL_GetAtomicInt(&renderer->allResourcesReferenceCount);
+        for (i = 0; i < container->bufferCount; i += 1) {
+            referenceCount += SDL_GetAtomicInt(&container->buffers[i]->referenceCount);
         }
 
         if (referenceCount == 0) {
-            METAL_INTERNAL_DestroyBufferContainer(
-                renderer->bufferContainersToDestroy[i]);
-
-            renderer->bufferContainersToDestroy[i] = renderer->bufferContainersToDestroy[renderer->bufferContainersToDestroyCount - 1];
-            renderer->bufferContainersToDestroyCount -= 1;
+            *bufferContainer = container->nextToDestroy;
+            METAL_INTERNAL_DestroyBufferContainer(container);
+        } else {
+            bufferContainer = &container->nextToDestroy;
         }
     }
 
-    for (i = renderer->textureContainersToDestroyCount - 1; i >= 0; i -= 1) {
-        referenceCount = 0;
-        for (j = 0; j < renderer->textureContainersToDestroy[i]->textureCount; j += 1) {
-            referenceCount += SDL_GetAtomicInt(&renderer->textureContainersToDestroy[i]->textures[j]->referenceCount);
+    MetalTextureContainer **textureContainer = &renderer->textureContainersToDestroy;
+    while (*textureContainer) {
+        MetalTextureContainer *container = *textureContainer;
+
+        referenceCount = SDL_GetAtomicInt(&renderer->allResourcesReferenceCount);
+        for (i = 0; i < container->textureCount; i += 1) {
+            referenceCount += SDL_GetAtomicInt(&container->textures[i]->referenceCount);
         }
 
         if (referenceCount == 0) {
-            METAL_INTERNAL_DestroyTextureContainer(
-                renderer->textureContainersToDestroy[i]);
-
-            renderer->textureContainersToDestroy[i] = renderer->textureContainersToDestroy[renderer->textureContainersToDestroyCount - 1];
-            renderer->textureContainersToDestroyCount -= 1;
+            *textureContainer = container->nextToDestroy;
+            METAL_INTERNAL_DestroyTextureContainer(container);
+        } else {
+            textureContainer = &container->nextToDestroy;
         }
     }
 
@@ -4318,20 +4486,35 @@ static bool METAL_ClaimWindow(
             windowData->refcount = 1;
 
             if (METAL_INTERNAL_CreateSwapchain(renderer, windowData, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) {
-                SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, windowData);
+                bool claimed = false;
 
                 SDL_LockMutex(renderer->windowLock);
 
                 if (renderer->claimedWindowCount >= renderer->claimedWindowCapacity) {
-                    renderer->claimedWindowCapacity *= 2;
-                    renderer->claimedWindows = SDL_realloc(
+                    MetalWindowData **claimedWindows = SDL_realloc(
                         renderer->claimedWindows,
-                        renderer->claimedWindowCapacity * sizeof(MetalWindowData *));
+                        renderer->claimedWindowCapacity * 2 * sizeof(MetalWindowData *));
+                    if (claimedWindows) {
+                        renderer->claimedWindows = claimedWindows;
+                        renderer->claimedWindowCapacity *= 2;
+                    }
                 }
-                renderer->claimedWindows[renderer->claimedWindowCount] = windowData;
-                renderer->claimedWindowCount += 1;
+
+                if (renderer->claimedWindowCount < renderer->claimedWindowCapacity &&
+                    SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, windowData)) {
+                    renderer->claimedWindows[renderer->claimedWindowCount] = windowData;
+                    renderer->claimedWindowCount += 1;
+                    claimed = true;
+                }
 
                 SDL_UnlockMutex(renderer->windowLock);
+
+                if (!claimed) { // OOM
+                    SDL_Metal_DestroyView(windowData->view);
+                    windowData->layer = nil;
+                    SDL_free(windowData);
+                    return false;
+                }
 
                 return true;
             } else {
@@ -4482,6 +4665,18 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
             windowData->inFlightFences[windowData->frameCounter] = NULL;
         }
 
+        // Make sure that the drawable can be presented
+        if (metalCommandBuffer->windowDataCount == metalCommandBuffer->windowDataCapacity) {
+            MetalWindowData **windowDatas = SDL_realloc(
+                metalCommandBuffer->windowDatas,
+                (metalCommandBuffer->windowDataCapacity + 1) * sizeof(MetalWindowData *));
+            if (!windowDatas) {
+                return false;
+            }
+            metalCommandBuffer->windowDatas = windowDatas;
+            metalCommandBuffer->windowDataCapacity += 1;
+        }
+
         // Get the drawable and its underlying texture
         windowData->drawable = [windowData->layer nextDrawable];
         if (windowData->drawable == nil) {
@@ -4492,12 +4687,6 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
         windowData->texture.handle = [windowData->drawable texture];
 
         // Set up presentation
-        if (metalCommandBuffer->windowDataCount == metalCommandBuffer->windowDataCapacity) {
-            metalCommandBuffer->windowDataCapacity += 1;
-            metalCommandBuffer->windowDatas = SDL_realloc(
-                metalCommandBuffer->windowDatas,
-                metalCommandBuffer->windowDataCapacity * sizeof(MetalWindowData *));
-        }
         metalCommandBuffer->windowDatas[metalCommandBuffer->windowDataCount] = windowData;
         metalCommandBuffer->windowDataCount += 1;
 
@@ -4640,6 +4829,8 @@ static bool METAL_INTERNAL_Submit(
         SDL_LockMutex(renderer->submitLock);
 
         if (!METAL_INTERNAL_AcquireFence(renderer, metalCommandBuffer)) {
+            // The application can't use the command buffer anymore, so it can be reused
+            METAL_INTERNAL_CleanCommandBuffer(renderer, metalCommandBuffer, true);
             SDL_UnlockMutex(renderer->submitLock);
             return false;
         }
@@ -4688,11 +4879,17 @@ static bool METAL_INTERNAL_Submit(
 
         // Mark the command buffer as submitted
         if (renderer->submittedCommandBufferCount >= renderer->submittedCommandBufferCapacity) {
-            renderer->submittedCommandBufferCapacity = renderer->submittedCommandBufferCount + 1;
-
-            renderer->submittedCommandBuffers = SDL_realloc(
+            MetalCommandBuffer **submittedCommandBuffers = SDL_realloc(
                 renderer->submittedCommandBuffers,
-                sizeof(MetalCommandBuffer *) * renderer->submittedCommandBufferCapacity);
+                sizeof(MetalCommandBuffer *) * (renderer->submittedCommandBufferCount + 1));
+
+            if (submittedCommandBuffers) {
+                renderer->submittedCommandBuffers = submittedCommandBuffers;
+                renderer->submittedCommandBufferCapacity = renderer->submittedCommandBufferCount + 1;
+            } else {
+                // It is too late to fail, but there is room after waiting for the other command buffers
+                METAL_Wait((SDL_GPURenderer *)renderer);
+            }
         }
         renderer->submittedCommandBuffers[renderer->submittedCommandBufferCount] = metalCommandBuffer;
         renderer->submittedCommandBufferCount += 1;
@@ -4760,6 +4957,10 @@ static bool METAL_Wait(
         MetalRenderer *renderer = (MetalRenderer *)driverData;
         MetalCommandBuffer *commandBuffer;
 
+        // Other threads can't submit in the meantime, because everything
+        // that is on the list after the wait gets recycled.
+        SDL_LockMutex(renderer->submitLock);
+
         /*
          * Wait for all submitted command buffers to complete.
          * Sort of equivalent to vkDeviceWaitIdle.
@@ -4768,8 +4969,6 @@ static bool METAL_Wait(
             SDL_GPUFence *opaqueFence = (SDL_GPUFence *)renderer->submittedCommandBuffers[i]->fence;
             METAL_WaitForFences(driverData, true, &opaqueFence, 1);
         }
-
-        SDL_LockMutex(renderer->submitLock);
 
         for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
             commandBuffer = renderer->submittedCommandBuffers[i];
@@ -4808,11 +5007,9 @@ static bool METAL_SupportsTextureFormat(
             }
         }
 
+#ifndef SDL_PLATFORM_MACOS
         // Cube arrays are not supported on older iOS devices
         if (type == SDL_GPU_TEXTURETYPE_CUBE_ARRAY) {
-#ifdef SDL_PLATFORM_MACOS
-            return true;
-#else
             if (@available(iOS 13.0, tvOS 13.0, *)) {
                 if (!([renderer->device supportsFamily:MTLGPUFamilyCommon2] ||
                       [renderer->device supportsFamily:MTLGPUFamilyApple4])) {
@@ -4821,8 +5018,8 @@ static bool METAL_SupportsTextureFormat(
             } else {
                 return false;
             }
-#endif
         }
+#endif
 
         switch (format) {
         // Apple GPU exclusive
@@ -5275,26 +5472,23 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         // Create uniform buffer pool
         renderer->uniformBufferPoolCapacity = 32;
-        renderer->uniformBufferPoolCount = 32;
+        renderer->uniformBufferPoolCount = 0;
         renderer->uniformBufferPool = SDL_calloc(
             renderer->uniformBufferPoolCapacity, sizeof(MetalUniformBuffer *));
 
-        for (Uint32 i = 0; i < renderer->uniformBufferPoolCount; i += 1) {
-            renderer->uniformBufferPool[i] = METAL_INTERNAL_CreateUniformBuffer(
+        for (Uint32 i = 0; i < renderer->uniformBufferPoolCapacity; i += 1) {
+            MetalUniformBuffer *uniformBuffer = METAL_INTERNAL_CreateUniformBuffer(
                 renderer,
                 UNIFORM_BUFFER_SIZE);
+
+            // The missing ones are created when they are needed
+            if (uniformBuffer == NULL) {
+                break;
+            }
+
+            renderer->uniformBufferPool[i] = uniformBuffer;
+            renderer->uniformBufferPoolCount += 1;
         }
-
-        // Create deferred destroy arrays
-        renderer->bufferContainersToDestroyCapacity = 2;
-        renderer->bufferContainersToDestroyCount = 0;
-        renderer->bufferContainersToDestroy = SDL_calloc(
-            renderer->bufferContainersToDestroyCapacity, sizeof(MetalBufferContainer *));
-
-        renderer->textureContainersToDestroyCapacity = 2;
-        renderer->textureContainersToDestroyCount = 0;
-        renderer->textureContainersToDestroy = SDL_calloc(
-            renderer->textureContainersToDestroyCapacity, sizeof(MetalTextureContainer *));
 
         // Create claimed window list
         renderer->claimedWindowCapacity = 1;
@@ -5376,11 +5570,22 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
         // Create command buffer pool
         METAL_INTERNAL_AllocateCommandBuffers(renderer, 2);
 
+        // Create submitted command buffer list
+        renderer->submittedCommandBufferCapacity = 2;
+        renderer->submittedCommandBuffers = SDL_calloc(
+            renderer->submittedCommandBufferCapacity, sizeof(MetalCommandBuffer *));
+
         SDL_GPUDevice *result = SDL_calloc(1, sizeof(SDL_GPUDevice));
         ASSIGN_DRIVER(METAL)
         result->driverData = (SDL_GPURenderer *)renderer;
         result->shader_formats = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
         renderer->sdlGPUDevice = result;
+
+        // Nothing could be drawn without these
+        if (renderer->availableCommandBufferCount == 0 || !renderer->submittedCommandBuffers) { // OOM
+            METAL_DestroyDevice(result);
+            return NULL;
+        }
 
         return result;
     }

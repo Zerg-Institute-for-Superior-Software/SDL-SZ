@@ -69,6 +69,7 @@ typedef struct
     GLenum pixel_type;
     void *pixel_data;
     int pitch;
+    SDL_Rect locked_rect;
     // YUV texture support
     bool yuv;
     bool nv12;
@@ -76,6 +77,7 @@ typedef struct
     GLuint texture_v_external;
     GLuint texture_u;
     GLuint texture_u_external;
+    GLfloat uv_padding[2];
     GLfloat texel_size[4];
     SDL_ScaleMode texture_scale_mode;
     SDL_TextureAddressMode texture_address_mode_u;
@@ -99,6 +101,7 @@ typedef enum
     GLES2_UNIFORM_TEXEL_SIZE,
     GLES2_UNIFORM_OFFSET,
     GLES2_UNIFORM_MATRIX,
+    GLES2_UNIFORM_UV_PADDING,
     NUM_GLES2_UNIFORMS
 } GLES2_Uniform;
 
@@ -110,7 +113,8 @@ static const char *GLES2_UniformNames[] = {
     "u_palette",
     "u_texel_size",
     "u_offset",
-    "u_matrix"
+    "u_matrix",
+    "u_uv_padding"
 };
 SDL_COMPILE_TIME_ASSERT(GLES2_UniformNames, SDL_arraysize(GLES2_UniformNames) == NUM_GLES2_UNIFORMS);
 
@@ -599,6 +603,8 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
     const bool colorswap = (data->drawstate.target && (data->drawstate.target->format == SDL_PIXELFORMAT_BGRA32 || data->drawstate.target->format == SDL_PIXELFORMAT_BGRX32));
     const float *shader_params = NULL;
     int shader_params_len = 0;
+    float swapped_params[16];
+    float odd_params[18];
 
     // Select an appropriate shader pair for the specified modes
     vtype = GLES2_SHADER_VERTEX_DEFAULT;
@@ -676,7 +682,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         break;
     case GLES2_IMAGESOURCE_TEXTURE_YUV:
         ftype = GLES2_SHADER_FRAGMENT_TEXTURE_YUV;
-        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, 0, 0, 8);
+        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, texture->w, texture->h, 8);
         if (!shader_params) {
             SDL_SetError("Unsupported YUV colorspace");
             goto fault;
@@ -689,7 +695,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         } else {
             ftype = GLES2_SHADER_FRAGMENT_TEXTURE_NV12_RA;
         }
-        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, 0, 0, 8);
+        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, texture->w, texture->h, 8);
         if (!shader_params) {
             SDL_SetError("Unsupported YUV colorspace");
             goto fault;
@@ -702,7 +708,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         } else {
             ftype = GLES2_SHADER_FRAGMENT_TEXTURE_NV21_RA;
         }
-        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, 0, 0, 8);
+        shader_params = SDL_GetYCbCRtoRGBConversionMatrix(colorspace, texture->w, texture->h, 8);
         if (!shader_params) {
             SDL_SetError("Unsupported YUV colorspace");
             goto fault;
@@ -710,11 +716,33 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         shader_params_len = 16 * sizeof(float);
         break;
     case GLES2_IMAGESOURCE_TEXTURE_EXTERNAL_OES:
-        ftype = GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES;
+        if (colorswap) {
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP;
+        } else {
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES;
+        }
         break;
     default:
         SDL_assert(!"Unknown image source");
         goto fault;
+    }
+
+    if (colorswap && ftype >= GLES2_SHADER_FRAGMENT_TEXTURE_YUV && shader_params) {
+        // Swap Rcoeff and Bcoeff in the YUV shader params
+        SDL_memcpy(&swapped_params[0], &shader_params[0], 4 * sizeof(float));
+        SDL_memcpy(&swapped_params[4], &shader_params[12], 4 * sizeof(float));
+        SDL_memcpy(&swapped_params[8], &shader_params[8], 4 * sizeof(float));
+        SDL_memcpy(&swapped_params[12], &shader_params[4], 4 * sizeof(float));
+        shader_params = swapped_params;
+    }
+
+    if (tdata && (tdata->uv_padding[0] != 0.0f || tdata->uv_padding[1] != 0.0f)) {
+        ftype = (GLES2_ShaderType)(ftype + (GLES2_SHADER_FRAGMENT_TEXTURE_YUV_ODD - GLES2_SHADER_FRAGMENT_TEXTURE_YUV));
+        SDL_memcpy(odd_params, shader_params, shader_params_len);
+        odd_params[16] = tdata->uv_padding[0];
+        odd_params[17] = tdata->uv_padding[1];
+        shader_params = odd_params;
+        shader_params_len = sizeof(odd_params);
     }
 
     // Load the requested shaders
@@ -728,10 +756,10 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
 
     fragment = data->shader_id_cache[(Uint32)ftype];
     if (!fragment) {
-        fragment = GLES2_CacheShader(data, ftype, GL_FRAGMENT_SHADER);
-        if (!fragment) {
+        if (!GLES2_CacheShader(data, ftype, GL_FRAGMENT_SHADER)) {
             goto fault;
         }
+        fragment = data->shader_id_cache[(Uint32)ftype];
     }
 
     // Check if we need to change programs at all
@@ -759,7 +787,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
         (!program->shader_params ||
          SDL_memcmp(shader_params, program->shader_params, shader_params_len) != 0)) {
         if (ftype >= GLES2_SHADER_FRAGMENT_TEXTURE_YUV) {
-            // YUV shader params are Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0
+            // YUV shader params are Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0, and the UV padding for an odd size
             if (program->uniform_locations[GLES2_UNIFORM_OFFSET] != -1) {
                 data->glUniform3f(program->uniform_locations[GLES2_UNIFORM_OFFSET], shader_params[0], shader_params[1], shader_params[2]);
             }
@@ -776,6 +804,9 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
                 matrix[2 * 3 + 1] = shader_params[13];
                 matrix[2 * 3 + 2] = shader_params[14];
                 data->glUniformMatrix3fv(program->uniform_locations[GLES2_UNIFORM_MATRIX], 1, GL_FALSE, matrix);
+            }
+            if (program->uniform_locations[GLES2_UNIFORM_UV_PADDING] != -1) {
+                data->glUniform2f(program->uniform_locations[GLES2_UNIFORM_UV_PADDING], shader_params[16], shader_params[17]);
             }
         }
         else
@@ -1201,13 +1232,13 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
             case SDL_PIXELFORMAT_BGRX32:
                 switch (renderer->target->format) {
                 case SDL_PIXELFORMAT_RGBA32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
+                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 case SDL_PIXELFORMAT_BGRA32:
                     sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR;
                     break;
                 case SDL_PIXELFORMAT_RGBX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
+                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 default:
                     break;
@@ -1222,7 +1253,7 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
                     sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 case SDL_PIXELFORMAT_BGRX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
+                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
                     break;
                 default:
                     break;
@@ -1245,6 +1276,8 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
             default:
                 return SDL_SetError("Unsupported texture format");
             }
+        } else if (texture->format == SDL_PIXELFORMAT_BGRX32 || texture->format == SDL_PIXELFORMAT_RGBX32) {
+            sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR; // Texture formats match, but the unused byte is not an alpha value
         } else {
             sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR; // Texture formats match, use the non color mapping shader (even if the formats are not ABGR)
         }
@@ -1657,6 +1690,8 @@ static bool GLES2_CreatePalette(SDL_Renderer *renderer, SDL_TexturePalette *pale
     }
     palette->internal = palettedata;
 
+    GLES2_ActivateRenderer(renderer);
+
     data->drawstate.texture = NULL; // we trash this state.
 
     data->glGenTextures(1, &palettedata->texture);
@@ -1694,9 +1729,21 @@ static void GLES2_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *pal
     GLES2_PaletteData *palettedata = (GLES2_PaletteData *)palette->internal;
 
     if (palettedata) {
+        GLES2_ActivateRenderer(renderer);
+
         data->glDeleteTextures(1, &palettedata->texture);
         SDL_free(palettedata);
     }
+}
+
+static bool GLES2_ChangeTexturePalette(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
+
+    if (data->drawstate.texture == texture) {
+        data->drawstate.texture = NULL; // bind the new palette with the next draw
+    }
+    return true;
 }
 
 static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
@@ -1793,6 +1840,8 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         }
     }
 
+    texture->internal = data; // GLES2_DestroyTexture() cleans up if there is an error after this
+
     // Allocate the texture
     GL_CheckError("", renderer);
 
@@ -1800,6 +1849,12 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     data->texel_size[1] = 1.0f / texture->h;
     data->texel_size[2] = texture->w;
     data->texel_size[3] = texture->h;
+
+    if ((data->yuv && texture->format != SDL_PIXELFORMAT_I444) || data->nv12) {
+        // The size of the U and V planes is rounded up, so they extend past the edge of the Y plane
+        data->uv_padding[0] = (texture->w & 1) ? 1.0f / (texture->w + 1) : 0.0f;
+        data->uv_padding[1] = (texture->h & 1) ? 1.0f / (texture->h + 1) : 0.0f;
+    }
 
     if (data->yuv) {
         int yuv_texture_w, yuv_texture_h;
@@ -1817,18 +1872,15 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         } else {
             renderdata->glGenTextures(1, &data->texture_v);
             if (!GL_CheckError("glGenTexures()", renderer)) {
-                SDL_free(data->pixel_data);
-                SDL_free(data);
                 return false;
             }
         }
-        renderdata->glActiveTexture(GL_TEXTURE2);
         renderdata->glBindTexture(data->texture_type, data->texture_v);
-        renderdata->glTexImage2D(data->texture_type, 0, format, yuv_texture_w, yuv_texture_h, 0, format, type, NULL);
-        if (!GL_CheckError("glTexImage2D()", renderer)) {
-            SDL_free(data->pixel_data);
-            SDL_free(data);
-            return false;
+        if (!data->texture_v_external) {
+            renderdata->glTexImage2D(data->texture_type, 0, format, yuv_texture_w, yuv_texture_h, 0, format, type, NULL);
+            if (!GL_CheckError("glTexImage2D()", renderer)) {
+                return false;
+            }
         }
         SetTextureScaleMode(renderdata, data->texture_type, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, data->texture_type, data->texture_address_mode_u, data->texture_address_mode_v);
@@ -1840,26 +1892,21 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         } else {
             renderdata->glGenTextures(1, &data->texture_u);
             if (!GL_CheckError("glGenTexures()", renderer)) {
-                SDL_free(data->pixel_data);
-                SDL_free(data);
                 return false;
             }
         }
-        renderdata->glActiveTexture(GL_TEXTURE1);
         renderdata->glBindTexture(data->texture_type, data->texture_u);
-        renderdata->glTexImage2D(data->texture_type, 0, format, yuv_texture_w, yuv_texture_h, 0, format, type, NULL);
-        if (!GL_CheckError("glTexImage2D()", renderer)) {
-            SDL_free(data->pixel_data);
-            SDL_free(data);
-            return false;
+        if (!data->texture_u_external) {
+            renderdata->glTexImage2D(data->texture_type, 0, format, yuv_texture_w, yuv_texture_h, 0, format, type, NULL);
+            if (!GL_CheckError("glTexImage2D()", renderer)) {
+                return false;
+            }
         }
         SetTextureScaleMode(renderdata, data->texture_type, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, data->texture_type, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_U_NUMBER, data->texture_u);
 
         if (!SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8)) {
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return SDL_SetError("Unsupported YUV colorspace");
         }
     } else if (data->nv12) {
@@ -1869,26 +1916,21 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         } else {
             renderdata->glGenTextures(1, &data->texture_u);
             if (!GL_CheckError("glGenTexures()", renderer)) {
-                SDL_free(data->pixel_data);
-                SDL_free(data);
                 return false;
             }
         }
-        renderdata->glActiveTexture(GL_TEXTURE1);
         renderdata->glBindTexture(data->texture_type, data->texture_u);
-        renderdata->glTexImage2D(data->texture_type, 0, GL_LUMINANCE_ALPHA, (texture->w + 1) / 2, (texture->h + 1) / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, NULL);
-        if (!GL_CheckError("glTexImage2D()", renderer)) {
-            SDL_free(data->pixel_data);
-            SDL_free(data);
-            return false;
+        if (!data->texture_u_external) {
+            renderdata->glTexImage2D(data->texture_type, 0, GL_LUMINANCE_ALPHA, (texture->w + 1) / 2, (texture->h + 1) / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, NULL);
+            if (!GL_CheckError("glTexImage2D()", renderer)) {
+                return false;
+            }
         }
         SetTextureScaleMode(renderdata, data->texture_type, texture->format, data->texture_scale_mode);
         SetTextureAddressMode(renderdata, data->texture_type, data->texture_address_mode_u, data->texture_address_mode_v);
         SDL_SetNumberProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_UV_NUMBER, data->texture_u);
 
         if (!SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8)) {
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return SDL_SetError("Unsupported YUV colorspace");
         }
     }
@@ -1899,22 +1941,14 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     } else {
         renderdata->glGenTextures(1, &data->texture);
         if (!GL_CheckError("glGenTexures()", renderer)) {
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return false;
         }
     }
-    texture->internal = data;
     renderdata->glActiveTexture(GL_TEXTURE0);
     renderdata->glBindTexture(data->texture_type, data->texture);
-    if (texture->format != SDL_PIXELFORMAT_EXTERNAL_OES) {
+    if (texture->format != SDL_PIXELFORMAT_EXTERNAL_OES && !data->texture_external) {
         renderdata->glTexImage2D(data->texture_type, 0, format, texture->w, texture->h, 0, format, type, NULL);
         if (!GL_CheckError("glTexImage2D()", renderer)) {
-            if (!data->texture_external) {
-                renderdata->glDeleteTextures(1, &data->texture);
-            }
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return false;
         }
     }
@@ -1930,12 +1964,6 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         const GLenum status = renderdata->glCheckFramebufferStatus(GL_FRAMEBUFFER);
         renderdata->glBindFramebuffer(GL_FRAMEBUFFER, renderer->target ? ((GLES2_TextureData *)renderer->target->internal)->fbo : renderdata->window_framebuffer);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE) {
-            renderdata->glDeleteFramebuffers(1, &data->fbo);
-            if (!data->texture_external) {
-                renderdata->glDeleteTextures(1, &data->texture);
-            }
-            SDL_free(data->pixel_data);
-            SDL_free(data);
             return SDL_SetError("Texture framebuffer was incomplete");
         }
     }
@@ -2188,9 +2216,15 @@ static bool GLES2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
     // Retrieve the buffer/pitch for the specified region
-    *pixels = (Uint8 *)tdata->pixel_data +
-              (tdata->pitch * rect->y) +
-              (rect->x * SDL_BYTESPERPIXEL(texture->format));
+    tdata->locked_rect = *rect;
+    if (tdata->yuv || tdata->nv12) {
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        *pixels = tdata->pixel_data;
+    } else {
+        *pixels = (Uint8 *)tdata->pixel_data +
+                  (tdata->pitch * rect->y) +
+                  (rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
     *pitch = tdata->pitch;
 
     return true;
@@ -2199,20 +2233,23 @@ static bool GLES2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
 static void GLES2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
-    SDL_Rect rect;
+    const SDL_Rect *rect = &tdata->locked_rect;
+    const Uint8 *pixels = (const Uint8 *)tdata->pixel_data;
 
-    // We do whole texture updates, at least for now
-    rect.x = 0;
-    rect.y = 0;
-    rect.w = texture->w;
-    rect.h = texture->h;
-    GLES2_UpdateTexture(renderer, texture, &rect, tdata->pixel_data, tdata->pitch);
+    if (!tdata->yuv && !tdata->nv12) {
+        pixels += (tdata->pitch * rect->y) + (rect->x * SDL_BYTESPERPIXEL(texture->format));
+    }
+    GLES2_UpdateTexture(renderer, texture, rect, pixels, tdata->pitch);
 }
 
 static bool GLES2_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
+
+    GLES2_ActivateRenderer(renderer);
+
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true;
     data->glBindFramebuffer(GL_FRAMEBUFFER, texture ? ((GLES2_TextureData *)texture->internal)->fbo : data->window_framebuffer);
     return true;
 }
@@ -2258,7 +2295,10 @@ static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     SDL_PixelFormat format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_RGBA32;
     SDL_Surface *surface;
 
-    surface = SDL_CreateSurfaceUninitialized(rect->w, rect->h, format);
+    GLES2_ActivateRenderer(renderer);
+
+    // glReadPixels() doesn't write pixels that are outside of the framebuffer
+    surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
     if (!surface) {
         return NULL;
     }
@@ -2285,6 +2325,8 @@ static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
 
 static bool GLES2_RenderPresent(SDL_Renderer *renderer)
 {
+    GLES2_ActivateRenderer(renderer);
+
     // Tell the video driver to swap buffers
     return SDL_GL_SwapWindow(renderer->window);
 }
@@ -2292,6 +2334,10 @@ static bool GLES2_RenderPresent(SDL_Renderer *renderer)
 static bool GLES2_SetVSync(SDL_Renderer *renderer, const int vsync)
 {
     int interval = 0;
+
+    if (!GLES2_ActivateRenderer(renderer)) {
+        return false;
+    }
 
     if (!SDL_GL_SetSwapInterval(vsync)) {
         return false;
@@ -2368,6 +2414,7 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
     renderer->CreatePalette = GLES2_CreatePalette;
     renderer->UpdatePalette = GLES2_UpdatePalette;
     renderer->DestroyPalette = GLES2_DestroyPalette;
+    renderer->ChangeTexturePalette = GLES2_ChangeTexturePalette;
     renderer->CreateTexture = GLES2_CreateTexture;
     renderer->UpdateTexture = GLES2_UpdateTexture;
     renderer->UpdateTextureYUV = GLES2_UpdateTextureYUV;
@@ -2438,7 +2485,8 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
 #ifdef GL_TEXTURE_EXTERNAL_OES
     if (SDL_GL_ExtensionSupported("GL_OES_EGL_image_external")) {
         data->GL_OES_EGL_image_external_supported = true;
-        if (!GLES2_CacheShader(data, GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES, GL_FRAGMENT_SHADER)) {
+        if (!GLES2_CacheShader(data, GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES, GL_FRAGMENT_SHADER) ||
+            !GLES2_CacheShader(data, GLES2_SHADER_FRAGMENT_TEXTURE_EXTERNAL_OES_COLORSWAP, GL_FRAGMENT_SHADER)) {
             goto error;
         }
         SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_EXTERNAL_OES);

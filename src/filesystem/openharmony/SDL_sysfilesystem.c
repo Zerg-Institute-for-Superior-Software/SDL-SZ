@@ -67,7 +67,14 @@ static char *GetOHPath(GetOHPathFn getohpathfn, const char *org, const char *app
     }
 
     mkdir(dir, 0755);
-    mkdir(retval, 0755);
+    if (retval && mkdir(retval, 0755) != 0) {
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(retval, &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+            SDL_SetError("Couldn't create directory '%s'", retval);
+            SDL_free(retval);
+            retval = NULL;
+        }
+    }
 
     return retval;
 }

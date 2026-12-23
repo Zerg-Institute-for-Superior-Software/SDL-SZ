@@ -110,6 +110,21 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 {
 	wchar_t *ret = NULL;
 
+#ifdef HIDAPI_USING_SDL_RUNTIME
+	/* mbstowcs() only knows UTF-8 if the application has set a UTF-8 locale */
+	if (utf8) {
+		Uint32 codepoint;
+		size_t i = 0;
+
+		ret = (wchar_t*) calloc(strlen(utf8)+1, sizeof(wchar_t));
+		if (ret == NULL) {
+			return NULL;
+		}
+		while ((codepoint = SDL_StepUTF8(&utf8, NULL)) != 0) {
+			ret[i++] = (wchar_t)codepoint;
+		}
+	}
+#else
 	if (utf8) {
 		size_t wlen = mbstowcs(NULL, utf8, 0);
 		if ((size_t) -1 == wlen) {
@@ -123,6 +138,7 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 		mbstowcs(ret, utf8, wlen+1);
 		ret[wlen] = 0x0000;
 	}
+#endif
 
 	return ret;
 }
@@ -900,38 +916,41 @@ static struct hid_device_info * create_device_info_for_device(struct udev_device
 		}
 	}
 
-#ifdef HIDAPI_IGNORE_DEVICE
-	{
-		struct hid_device_info *prev_dev = NULL;
-
-		cur_dev = root;
-		while (cur_dev) {
-			if (HIDAPI_IGNORE_DEVICE(cur_dev->bus_type, cur_dev->vendor_id, cur_dev->product_id, cur_dev->usage_page, cur_dev->usage, false, false)) {
-				struct hid_device_info *tmp = cur_dev;
-
-				cur_dev = tmp->next;
-				if (prev_dev) {
-					prev_dev->next = cur_dev;
-				} else {
-					root = cur_dev;
-				}
-				tmp->next = NULL;
-
-				hid_free_enumeration(tmp);
-			} else {
-				prev_dev = cur_dev;
-				cur_dev = cur_dev->next;
-			}
-		}
-	}
-#endif
-
 end:
 	free(serial_number_utf8);
 	free(product_name_utf8);
 
 	return root;
 }
+
+#ifdef HIDAPI_IGNORE_DEVICE
+/* Frees the records that shouldn't be enumerated and returns the others */
+static struct hid_device_info * remove_ignored_devices(struct hid_device_info *root)
+{
+	struct hid_device_info *prev_dev = NULL;
+	struct hid_device_info *cur_dev = root;
+
+	while (cur_dev) {
+		if (HIDAPI_IGNORE_DEVICE(cur_dev->bus_type, cur_dev->vendor_id, cur_dev->product_id, cur_dev->usage_page, cur_dev->usage, false, false)) {
+			struct hid_device_info *tmp = cur_dev;
+
+			cur_dev = tmp->next;
+			if (prev_dev) {
+				prev_dev->next = cur_dev;
+			} else {
+				root = cur_dev;
+			}
+			tmp->next = NULL;
+
+			hid_free_enumeration(tmp);
+		} else {
+			prev_dev = cur_dev;
+			cur_dev = cur_dev->next;
+		}
+	}
+	return root;
+}
+#endif
 
 static struct hid_device_info * create_device_info_for_hid_device(hid_device *dev) {
 	struct udev *udev;
@@ -1069,19 +1088,25 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 
 
 		tmp = create_device_info_for_device(raw_dev);
+#ifdef HIDAPI_IGNORE_DEVICE
+		tmp = remove_ignored_devices(tmp);
+#endif
 
 		if (tmp) {
 			if (!tmp->manufacturer_string && udev_hwdb_new) {
 				key = "ID_VENDOR_FROM_DATABASE";
 
 				if ((hwdb = udev_hwdb_new(udev)) != NULL) {
-					snprintf(modalias, sizeof(modalias), "usb:v%04X*", vendor_id);
+					snprintf(modalias, sizeof(modalias), "usb:v%04X*", tmp->vendor_id);
 
 					udev_list_entry_foreach(entry, udev_hwdb_get_properties_list_entry(hwdb, modalias, 0)) {
 						if (strcmp(udev_list_entry_get_name(entry), key) == 0) {
 							manufacturer_string = udev_list_entry_get_value(entry);
 							if (manufacturer_string) {
-								tmp->manufacturer_string = utf8_to_wchar_t(manufacturer_string);
+								/* There is a record for each usage of the device */
+								for (struct hid_device_info *usage_dev = tmp; usage_dev; usage_dev = usage_dev->next) {
+									usage_dev->manufacturer_string = utf8_to_wchar_t(manufacturer_string);
+								}
 							}
 							break;
 						}
@@ -1336,29 +1361,45 @@ int HID_API_EXPORT hid_send_feature_report(hid_device *dev, const unsigned char 
 	return res;
 }
 
+static int get_ble_feature_report(hid_device *dev, unsigned char *data, size_t length)
+{
+	/* Versions of BlueZ before 5.56 don't include the report in the data,
+	 * and versions of BlueZ >= 5.56 include 2 copies of the report.
+	 * We'll fix it so that there is a single copy of the report in both cases.
+	 * The second copy takes a byte that the caller doesn't have. BlueZ creates the
+	 * device with uhid, which limits reports to 4096 bytes.
+	 */
+	unsigned char buf[4096 + 1];
+	size_t size = (length < sizeof(buf)) ? length + 1 : sizeof(buf);
+	int copies = 0;
+	int res;
+
+	buf[0] = data[0];
+	res = ioctl(dev->device_handle, HIDIOCGFEATURE(size), buf);
+	if (res <= 0)
+		return res;
+
+	while (copies < 2 && copies < res && buf[copies] == data[0])
+		++copies;
+	res -= copies;
+	if ((size_t)res > length - 1)
+		res = (int)(length - 1);
+	memcpy(&data[1], &buf[copies], res);
+	return res + 1;
+}
+
 int HID_API_EXPORT hid_get_feature_report(hid_device *dev, unsigned char *data, size_t length)
 {
 	int res;
-	unsigned char report = data[0];
 
 	register_device_error(dev, NULL);
 
-	res = ioctl(dev->device_handle, HIDIOCGFEATURE(length), data);
+	if (dev->needs_ble_hack && length > 1)
+		res = get_ble_feature_report(dev, data, length);
+	else
+		res = ioctl(dev->device_handle, HIDIOCGFEATURE(length), data);
 	if (res < 0)
 		register_device_error_format(dev, "ioctl (GFEATURE): %s", strerror(errno));
-	else if (dev->needs_ble_hack) {
-		/* Versions of BlueZ before 5.56 don't include the report in the data,
-		 * and versions of BlueZ >= 5.56 include 2 copies of the report.
-		 * We'll fix it so that there is a single copy of the report in both cases
-		 */
-		if (data[0] == report && data[1] == report) {
-			memmove(&data[0], &data[1], res);
-		} else if (data[0] != report) {
-			memmove(&data[1], &data[0], res);
-			data[0] = report;
-			++res;
-		}
-	}
 
 	return res;
 }

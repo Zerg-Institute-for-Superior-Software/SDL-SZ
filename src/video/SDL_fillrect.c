@@ -61,8 +61,9 @@ static void SDL_TARGETING("sse") SDL_FillSurfaceRect##bpp##SSE(Uint8 *pixels, in
     Uint8 *p = NULL; \
   \
     /* If the number of bytes per row is equal to the pitch, treat */ \
-    /* all rows as one long continuous row (for better performance) */ \
-    if ((w) * (bpp) == pitch) { \
+    /* all rows as one long continuous row (for better performance), */ \
+    /* unless its size is too large for an int */ \
+    if ((w) * (bpp) == pitch && h <= SDL_MAX_SINT32 / pitch) { \
         w = w * h; \
         h = 1; \
     } \
@@ -154,8 +155,9 @@ static void SDL_TARGETING("lsx") SDL_FillSurfaceRect##bpp##LSX(Uint8 *pixels, in
     Uint8 *p = NULL; \
   \
     /* If the number of bytes per row is equal to the pitch, treat */ \
-    /* all rows as one long continuous row (for better performance) */ \
-    if ((w) * (bpp) == pitch) { \
+    /* all rows as one long continuous row (for better performance), */ \
+    /* unless its size is too large for an int */ \
+    if ((w) * (bpp) == pitch && h <= SDL_MAX_SINT32 / pitch) { \
         w = w * h; \
         h = 1; \
     } \
@@ -296,6 +298,31 @@ static void SDL_FillSurfaceRect4(Uint8 *pixels, int pitch, Uint32 color, int w, 
     }
 }
 
+// The other functions need pixels that are aligned to their size
+static bool SDL_FillSurfaceRectsUnaligned(SDL_Surface *dst, const SDL_Rect *rects, int count, Uint32 color)
+{
+    const int bpp = SDL_BYTESPERPIXEL(dst->format);
+
+    for (int i = 0; i < count; ++i) {
+        SDL_Rect rect;
+
+        if (!SDL_ClipRect(&rects[i], &dst->clip_rect, &rect)) {
+            continue;
+        }
+
+        const size_t length = (size_t)rect.w * bpp;
+        Uint8 *row = (Uint8 *)dst->pixels + (size_t)rect.y * dst->pitch + rect.x * bpp;
+
+        for (size_t n = 0; n < length; n += bpp) {
+            SDL_memcpy(row + n, &color, bpp);
+        }
+        for (int y = 1; y < rect.h; ++y) {
+            SDL_memcpy(row + (size_t)y * dst->pitch, row, length);
+        }
+    }
+    return true;
+}
+
 /*
  * This function performs a fast fill of the given rectangle with 'color'
  */
@@ -333,7 +360,7 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         return SDL_InvalidParamError("SDL_FillSurfaceRects(): rects");
     }
 
-    if (!dst->pixels && SDL_MUSTLOCK(dst)) {
+    if (!dst->pixels && (dst->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
         return SDL_SetError("SDL_FillSurfaceRects(): You must lock the surface");
     }
 
@@ -342,16 +369,35 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         return true;
     }
 
+    // An RLE encoded surface with preallocated pixels has to be encoded again after this
+    if (SDL_MUSTLOCK(dst)) {
+        if (!SDL_LockSurface(dst)) {
+            return false;
+        }
+        SDL_UnlockSurface(dst);
+    }
+
     /* This function doesn't usually work on surfaces < 8 bpp
      * Except: support for 4bits, when filling full size.
      */
     if (SDL_BITSPERPIXEL(dst->format) < 8) {
-        if (count == 1) {
-            const SDL_Rect *r = &rects[0];
+        if (count == 1 && SDL_ClipRect(&rects[0], &dst->clip_rect, &clipped)) {
+            const SDL_Rect *r = &clipped;
             if (r->x == 0 && r->y == 0 && r->w == dst->w && r->h == dst->h) {
                 if (SDL_BITSPERPIXEL(dst->format) == 4) {
                     Uint8 b = (((Uint8)color << 4) | (Uint8)color);
-                    SDL_memset(dst->pixels, b, (size_t)dst->h * dst->pitch);
+                    const int bytes = dst->w / 2;
+                    const Uint8 last_mask = (SDL_PIXELORDER(dst->format) == SDL_BITMAPORDER_1234) ? 0xF0 : 0x0F;
+
+                    pixels = (Uint8 *)dst->pixels;
+                    for (i = 0; i < dst->h; ++i) {
+                        SDL_memset(pixels, b, bytes);
+                        if (dst->w & 1) {
+                            // The other half of this byte isn't part of the surface
+                            pixels[bytes] = (Uint8)((pixels[bytes] & ~last_mask) | (b & last_mask));
+                        }
+                        pixels += dst->pitch;
+                    }
                     return true;
                 }
             }
@@ -378,6 +424,9 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         case 2:
         {
             color |= (color << 16);
+            if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 1) != 0) {
+                return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
+            }
 #ifdef SDL_SSE_INTRINSICS
             if (SDL_HasSSE()) {
                 fill_function = SDL_FillSurfaceRect2SSE;
@@ -397,6 +446,9 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
 
         case 4:
         {
+            if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) != 0) {
+                return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
+            }
 #ifdef SDL_SSE_INTRINSICS
             if (SDL_HasSSE()) {
                 fill_function = SDL_FillSurfaceRect4SSE;
@@ -421,12 +473,12 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
     for (i = 0; i < count; ++i) {
         rect = &rects[i];
         // Perform clipping
-        if (!SDL_GetRectIntersection(rect, &dst->clip_rect, &clipped)) {
+        if (!SDL_ClipRect(rect, &dst->clip_rect, &clipped)) {
             continue;
         }
         rect = &clipped;
 
-        pixels = (Uint8 *)dst->pixels + rect->y * dst->pitch +
+        pixels = (Uint8 *)dst->pixels + (size_t)rect->y * dst->pitch +
                  rect->x * SDL_BYTESPERPIXEL(dst->format);
 
         fill_function(pixels, dst->pitch, color, rect->w, rect->h);

@@ -300,7 +300,9 @@ extern SDL_DECLSPEC SDL_InitFlags SDLCALL SDL_WasInit(SDL_InitFlags flags);
  * application is shutdown, but it is not wise to do this from a library or
  * other dynamically loaded code.
  *
- * \threadsafety This function should only be called on the main thread.
+ * \threadsafety This function should only be called on the main thread. All
+ *               other threads that still use SDL must have finished before
+ *               calling this function.
  *
  * \since This function is available since SDL 3.2.0.
  *
@@ -349,7 +351,9 @@ typedef void (SDLCALL *SDL_MainThreadCallback)(void *userdata);
  *
  * Be careful of deadlocks when using this functionality. You should not have
  * the main thread wait for the current thread while this function is being
- * called with `wait_complete` true.
+ * called with `wait_complete` true. For the same reason, you should not set
+ * `wait_complete` to true in an event filter or event watch, as the main
+ * thread might have to wait until that is finished.
  *
  * \param callback the callback to call on the main thread.
  * \param userdata a pointer that is passed to `callback`.

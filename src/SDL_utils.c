@@ -106,6 +106,12 @@ void SDL_CalculateFraction(float x, int *numerator, int *denominator)
     int a = 0, b = 1;
     int c = 1, d = 0;
 
+    if (x >= 8388608.0f) { // 2^23, all larger floats are integers
+        *numerator = (x < 2147483648.0f) ? (int)x : SDL_MAX_SINT32;
+        *denominator = 1;
+        return;
+    }
+
     while (b <= N && d <= N) {
         float mediant = (float)(a + c) / (b + d);
         if (x == mediant) {
@@ -219,7 +225,7 @@ static bool SDL_KeyMatchObject(void *unused, const void *a, const void *b)
     return (a == b);
 }
 
-void SDL_SetObjectValid(void *object, SDL_ObjectType type, bool valid)
+bool SDL_SetObjectValid(void *object, SDL_ObjectType type, bool valid)
 {
     SDL_assert(object != NULL);
 
@@ -228,16 +234,16 @@ void SDL_SetObjectValid(void *object, SDL_ObjectType type, bool valid)
         const bool initialized = (SDL_objects != NULL);
         SDL_SetInitialized(&SDL_objects_init, initialized);
         if (!initialized) {
-            return;
+            return !valid;
         }
         SDL_AddHintCallback(SDL_HINT_INVALID_PARAM_CHECKS, SDL_InvalidParamChecksChanged, NULL);
     }
 
     if (valid) {
-        SDL_InsertIntoHashTable(SDL_objects, object, (void *)(uintptr_t)type, true);
-    } else {
-        SDL_RemoveFromHashTable(SDL_objects, object);
+        return SDL_InsertIntoHashTable(SDL_objects, object, (void *)(uintptr_t)type, true);
     }
+    SDL_RemoveFromHashTable(SDL_objects, object);
+    return true;
 }
 
 bool SDL_FindObject(void *object, SDL_ObjectType type)
@@ -371,18 +377,31 @@ static int SDL_URIDecode(const char *src, char *dst, int len)
     return wi;
 }
 
+static int SDL_URIPathDecode(const char *src, char *dst)
+{
+    int len = SDL_URIDecode(src, dst, 0);
+#ifdef SDL_PLATFORM_WINDOWS
+    // The slash in front of a drive isn't part of the path, see RFC 8089, appendix E.2.
+    if (len >= 3 && dst[0] == '/' && SDL_isalpha((unsigned char)dst[1]) && dst[2] == ':') {
+        SDL_memmove(dst, dst + 1, len); // this includes the terminator
+        --len;
+    }
+#endif
+    return len;
+}
+
 int SDL_URIToLocal(const char *src, char *dst)
 {
-    if (SDL_memcmp(src, "file:/", 6) == 0) {
-        src += 6; // local file?
-    } else if (SDL_strstr(src, ":/") != NULL) {
-        return -1; // wrong scheme
+    // RFC 3986 states that the scheme is not case-sensitive.
+    if (SDL_strncasecmp(src, "file:/", 6) != 0) {
+        return -1; // wrong scheme, or not a URI
     }
+    src += 6; // local file?
 
     bool local = src[0] != '/' || (src[0] != '\0' && src[1] == '/');
 
     // Check the hostname, if present. RFC 3986 states that the hostname component of a URI is not case-sensitive.
-    if (!local && src[0] == '/' && src[2] != '/') {
+    if (!local) {
         char *hostname_end = SDL_strchr(src + 1, '/');
         if (hostname_end) {
             const size_t src_len = hostname_end - (src + 1);
@@ -394,19 +413,15 @@ int SDL_URIToLocal(const char *src, char *dst)
                 hostname[256] = '\0';
                 hostname_len = SDL_strlen(hostname);
                 if (hostname_len == src_len && SDL_strncasecmp(src + 1, hostname, src_len) == 0) {
-                    src = hostname_end + 1;
-                    local = true;
+                    return SDL_URIPathDecode(hostname_end, dst);
                 }
             }
 #endif
 
-            if (!local) {
-                static const char *localhost = "localhost";
-                hostname_len = SDL_strlen(localhost);
-                if (hostname_len == src_len && SDL_strncasecmp(src + 1, localhost, src_len) == 0) {
-                    src = hostname_end + 1;
-                    local = true;
-                }
+            static const char *localhost = "localhost";
+            hostname_len = SDL_strlen(localhost);
+            if (hostname_len == src_len && SDL_strncasecmp(src + 1, localhost, src_len) == 0) {
+                return SDL_URIPathDecode(hostname_end, dst);
             }
         }
     }
@@ -418,7 +433,7 @@ int SDL_URIToLocal(const char *src, char *dst)
         } else {
             src--;
         }
-        return SDL_URIDecode(src, dst, 0);
+        return SDL_URIPathDecode(src, dst);
     }
     return -1;
 }
@@ -484,7 +499,10 @@ const char *SDL_GetPersistentString(const char *string)
             return NULL;
         }
 
-        SDL_SetTLS(&SDL_string_storage, strings, SDL_FreePersistentStrings);
+        if (!SDL_SetTLS(&SDL_string_storage, strings, SDL_FreePersistentStrings)) {
+            SDL_DestroyHashTable(strings);
+            return NULL;
+        }
     }
 
     const char *result;

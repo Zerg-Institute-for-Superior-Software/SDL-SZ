@@ -445,6 +445,10 @@ static BOOL CALLBACK EnumDevObjectsCallback(LPCDIDEVICEOBJECTINSTANCE pDeviceObj
     input_t *in = &joystick->hwdata->Inputs[joystick->hwdata->NumInputs];
 
     if (pDeviceObject->dwType & DIDFT_BUTTON) {
+        // DIJOYSTATE2.rgbButtons only has room for 128 buttons, ignore any beyond that.
+        if (joystick->nbuttons >= 128) {
+            return DIENUM_CONTINUE;
+        }
         in->type = BUTTON;
         in->num = (Uint8)joystick->nbuttons;
         in->ofs = DIJOFS_BUTTON(in->num);
@@ -477,6 +481,10 @@ static BOOL CALLBACK EnumDevObjectsCallback(LPCDIDEVICEOBJECTINSTANCE pDeviceObj
         } else if (SDL_memcmp(&pDeviceObject->guidType, &GUID_RzAxis, sizeof(pDeviceObject->guidType)) == 0) {
             in->ofs = DIJOFS_RZ;
         } else if (SDL_memcmp(&pDeviceObject->guidType, &GUID_Slider, sizeof(pDeviceObject->guidType)) == 0) {
+            // DIJOYSTATE2.rglSlider only has room for 2 sliders, ignore any beyond that.
+            if (joystick->hwdata->NumSliders >= 2) {
+                return DIENUM_CONTINUE;
+            }
             in->ofs = DIJOFS_SLIDER(joystick->hwdata->NumSliders);
             ++joystick->hwdata->NumSliders;
         } else {
@@ -1230,6 +1238,7 @@ static void DINPUT_JoystickClose(SDL_Joystick *joystick)
 {
     if (joystick->hwdata->ffeffect_ref) {
         IDirectInputEffect_Unload(joystick->hwdata->ffeffect_ref);
+        IDirectInputEffect_Release(joystick->hwdata->ffeffect_ref);
         joystick->hwdata->ffeffect_ref = NULL;
     }
     if (joystick->hwdata->ffeffect) {

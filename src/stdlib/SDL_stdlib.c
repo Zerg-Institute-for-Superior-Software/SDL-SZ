@@ -386,10 +386,13 @@ double SDL_round(double arg)
 #if defined HAVE_ROUND
     return round(arg);
 #else
+    // Adding 0.5 to the argument could already round it to another integer.
     if (arg >= 0.0) {
-        return SDL_floor(arg + 0.5);
+        const double integer = SDL_floor(arg);
+        return (arg - integer >= 0.5) ? (integer + 1.0) : integer;
     } else {
-        return SDL_ceil(arg - 0.5);
+        const double integer = SDL_ceil(arg);
+        return (integer - arg >= 0.5) ? (integer - 1.0) : integer;
     }
 #endif
 }

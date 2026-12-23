@@ -219,7 +219,6 @@ static bool SDL_ANDROID_SensorOpen(SDL_Sensor *sensor, int device_index)
 
     SDL_LockSensors();
     {
-        SDL_sensors[device_index].sensor = sensor;
         SDL_sensors[device_index].event_queue = ASensorManager_createEventQueue(SDL_sensor_manager, SDL_sensor_looper, LOOPER_ID_USER, NULL, NULL);
         if (!SDL_sensors[device_index].event_queue) {
             SDL_UnlockSensors();
@@ -232,6 +231,7 @@ static bool SDL_ANDROID_SensorOpen(SDL_Sensor *sensor, int device_index)
             SDL_UnlockSensors();
             return SDL_SetError("Couldn't enable sensor");
         }
+        SDL_sensors[device_index].sensor = sensor;
 
         // Use 60 Hz update rate if possible
         // FIXME: Maybe add a hint for this?

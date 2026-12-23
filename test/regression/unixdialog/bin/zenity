@@ -1,0 +1,18 @@
+#!/bin/sh
+# Takes the place of the zenity program in the tests
+case "$1" in
+--version)
+    echo "4.0.1"
+    ;;
+--question)
+    # The user clicks on this extra button, or closes the message box
+    if [ -n "$TEST_ZENITY_BUTTON" ]; then
+        printf '%s\n' "$TEST_ZENITY_BUTTON"
+    fi
+    exit 1
+    ;;
+*)
+    # The user chooses files that have the names of the arguments
+    printf '%s\n' "$@"
+    ;;
+esac

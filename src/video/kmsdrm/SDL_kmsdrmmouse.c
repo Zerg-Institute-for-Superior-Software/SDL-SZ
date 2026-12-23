@@ -59,8 +59,8 @@ static SDL_Cursor *KMSDRM_CreateDefaultCursor(void)
 }
 
 /* Given a display's internal, destroy the cursor BO for it.
-   To be called from KMSDRM_DestroyWindow(), as that's where we
-   destroy the internal for the window's display. */
+   To be called before the GBM device is destroyed, because
+   all windows on the display use this BO. */
 void KMSDRM_DestroyCursorBO(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
 {
     SDL_DisplayData *dispdata = display->internal;
@@ -73,7 +73,8 @@ void KMSDRM_DestroyCursorBO(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
     }
 }
 
-/* Given a display's internal, create the cursor BO for it.
+/* Given a display's internal, create the cursor BO for it,
+   unless another window on this display has already done this.
    To be called from KMSDRM_CreateWindow(), as that's where we
    build a window and assign a display to it. */
 bool KMSDRM_CreateCursorBO(SDL_VideoDisplay *display)
@@ -81,6 +82,10 @@ bool KMSDRM_CreateCursorBO(SDL_VideoDisplay *display)
     SDL_VideoDevice *dev = SDL_GetVideoDevice();
     SDL_VideoData *viddata = dev->internal;
     SDL_DisplayData *dispdata = display->internal;
+
+    if (dispdata->cursor_bo) {
+        return true;
+    }
 
     if (!KMSDRM_gbm_device_is_format_supported(viddata->gbm_dev,
                                                GBM_FORMAT_ARGB8888,
@@ -127,6 +132,14 @@ static bool KMSDRM_RemoveCursorFromBO(SDL_VideoDisplay *display)
     return result;
 }
 
+/* Move the hot spot of the cursor to this position. The kernel moves the top left corner,
+   it knows the hot spot only to tell it to the host of a virtual machine. */
+static int KMSDRM_MoveHotSpot(SDL_DisplayData *dispdata, int drm_fd, float x, float y)
+{
+    return KMSDRM_drmModeMoveCursor(drm_fd, dispdata->crtc.crtc->crtc_id,
+                                    (int)x - dispdata->cursor_hot_x, (int)y - dispdata->cursor_hot_y);
+}
+
 // Dump a cursor buffer to a display's DRM cursor BO.
 static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, SDL_Cursor *cursor)
 {
@@ -141,7 +154,7 @@ static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, S
     uint8_t *ready_buffer = NULL;
     uint8_t *src_row;
 
-    int i, rc;
+    int i, w, h, rc;
     bool result = true;
 
     if (!curdata || !dispdata->cursor_bo) {
@@ -160,10 +173,13 @@ static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, S
         goto cleanup;
     }
 
-    // Copy from the cursor buffer to a buffer that we can dump to the GBM BO.
-    for (i = 0; i < curdata->h; i++) {
+    /* Copy from the cursor buffer to a buffer that we can dump to the GBM BO.
+       The app can use a cursor that is larger than the BO, which is then cut off. */
+    w = (int)SDL_min((uint64_t)curdata->w, dispdata->cursor_w);
+    h = (int)SDL_min((uint64_t)curdata->h, dispdata->cursor_h);
+    for (i = 0; i < h; i++) {
         src_row = &((uint8_t *)curdata->buffer)[i * curdata->w * 4];
-        SDL_memcpy(ready_buffer + (i * bo_stride), src_row, (size_t)4 * curdata->w);
+        SDL_memcpy(ready_buffer + (i * bo_stride), src_row, (size_t)4 * w);
     }
 
     // Dump the cursor buffer to our GBM BO.
@@ -185,7 +201,9 @@ static bool KMSDRM_DumpCursorToBO(SDL_VideoDisplay *display, SDL_Mouse *mouse, S
     }
 
     // Move the cursor to the current mouse position when it's shown
-    rc = KMSDRM_drmModeMoveCursor(viddata->drm_fd, dispdata->crtc.crtc->crtc_id, (int)mouse->x, (int)mouse->y);
+    dispdata->cursor_hot_x = curdata->hot_x;
+    dispdata->cursor_hot_y = curdata->hot_y;
+    rc = KMSDRM_MoveHotSpot(dispdata, viddata->drm_fd, mouse->x, mouse->y);
     if (rc < 0) {
         result = SDL_SetError("drmModeMoveCursor() failed: %s", strerror(-rc));
         goto cleanup;
@@ -299,9 +317,11 @@ static bool KMSDRM_ShowCursor(SDL_Cursor *cursor)
         SDL_DisplayID *displays = SDL_GetDisplays(NULL);
         if (displays) {
             // Iterate on the displays, hiding the cursor.
-            for (i = 0; i < displays[i]; i++) {
+            for (i = 0; displays[i]; i++) {
                 display = SDL_GetVideoDisplay(displays[i]);
-                result = KMSDRM_RemoveCursorFromBO(display);
+                if (!KMSDRM_RemoveCursorFromBO(display)) {
+                    result = false;
+                }
             }
             SDL_free(displays);
         }
@@ -335,7 +355,7 @@ static bool KMSDRM_WarpMouseGlobal(float x, float y)
 
         // And now update the cursor graphic position on screen.
         if (dispdata->cursor_bo) {
-            const int rc = KMSDRM_drmModeMoveCursor(dispdata->cursor_bo_drm_fd, dispdata->crtc.crtc->crtc_id, (int)x, (int)y);
+            const int rc = KMSDRM_MoveHotSpot(dispdata, dispdata->cursor_bo_drm_fd, x, y);
             if (rc < 0) {
                 return SDL_SetError("drmModeMoveCursor() failed: %s", strerror(-rc));
             }
@@ -395,7 +415,7 @@ static bool KMSDRM_MoveCursor(SDL_Cursor *cursor)
             return SDL_SetError("Cursor not initialized properly.");
         }
 
-        const int rc = KMSDRM_drmModeMoveCursor(dispdata->cursor_bo_drm_fd, dispdata->crtc.crtc->crtc_id, (int)mouse->x, (int)mouse->y);
+        const int rc = KMSDRM_MoveHotSpot(dispdata, dispdata->cursor_bo_drm_fd, mouse->x, mouse->y);
         if (rc < 0) {
             return SDL_SetError("drmModeMoveCursor() failed: %s", strerror(-rc));
         }

@@ -177,7 +177,8 @@ static bool RingBuffer_write( RingBuffer *this, const uint8_t *src )
     return true;
 }
 
-static bool RingBuffer_read( RingBuffer *this, uint8_t *dst )
+// Removes the oldest element, and copies as much of it as fits into cbDst bytes
+static bool RingBuffer_read( RingBuffer *this, uint8_t *dst, size_t cbDst )
 {
     if ( !this )
     {
@@ -190,7 +191,7 @@ static bool RingBuffer_read( RingBuffer *this, uint8_t *dst )
         pthread_mutex_unlock( &this->accessLock );
         return false;
     }
-    memcpy( dst, &this->_data[ this->_first ], this->_cbElem );
+    memcpy( dst, &this->_data[ this->_first ], MIN( (size_t)this->_cbElem, cbDst ) );
     this->_first = ( this->_first + this->_cbElem ) % (RingBuffer_nElem * this->_cbElem);
     if ( this->_first == this->_last )
     {
@@ -586,12 +587,12 @@ static void process_pending_events(void)
 	}
 }
 
-- (size_t)read_input_report:(uint8_t *)dst
+- (size_t)read_input_report:(uint8_t *)dst length:(size_t)length
 {
-	if ( RingBuffer_read( _inputReports, dst+1 ) )
+	if ( length > 0 && RingBuffer_read( _inputReports, dst+1, length-1 ) )
 	{
 		*dst = self.report_id;
-		return _inputReports->_cbElem + 1;
+		return MIN( (size_t)_inputReports->_cbElem + 1, length );
 	}
 	return 0;
 }
@@ -619,6 +620,11 @@ static void process_pending_events(void)
 
 - (int)send_feature_report:(hidFeatureReport *)report length:(size_t)length
 {
+	if ( length == 0 )
+	{
+		return -1;
+	}
+
 #if FEATURE_REPORT_LOGGING
 	uint8_t *reportBytes = (uint8_t *)report;
 
@@ -632,7 +638,7 @@ static void process_pending_events(void)
 #if 1
 	// fire-and-forget - we are going to not wait for the response here because all Steam Controller BLE send_feature_report's are ignored,
 	//  except errors.
-	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length, 64)] forCharacteristic:_bleCharacteristicReport type:CBCharacteristicWriteWithResponse];
+	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length - 1, 64)] forCharacteristic:_bleCharacteristicReport type:CBCharacteristicWriteWithResponse];
 
 	// pretend we received a result anybody cares about
 	return (int)length;
@@ -641,7 +647,7 @@ static void process_pending_events(void)
 	// this is technically the correct send_feature_report logic if you want to make sure it gets through and is
 	// acknowledged or errors out
 	_waitStateForWriteFeatureReport = BLEDeviceWaitState_Waiting;
-	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length, 64)
+	[_bleSteamController writeValue:[NSData dataWithBytes:&report->segment length:MIN(length - 1, 64)
 									 ] forCharacteristic:_bleCharacteristicReport type:CBCharacteristicWriteWithResponse];
 
 	while ( _connected && _waitStateForWriteFeatureReport == BLEDeviceWaitState_Waiting )
@@ -810,6 +816,11 @@ static void process_pending_events(void)
 		if ( _inputReports && data.length != _inputReports->_cbElem )
 		{
             NSLog( @"HIDBLE: incoming data is %lu bytes should be exactly %d", (unsigned long)data.length, _inputReports->_cbElem );
+			if ( data.length < (NSUInteger)_inputReports->_cbElem )
+			{
+				// RingBuffer_write() needs all bytes of the report
+				return;
+			}
 		}
 		if ( !RingBuffer_write( _inputReports, (const uint8_t *)data.bytes ) )
 		{
@@ -1006,25 +1017,30 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 	return root;
 }}
 
+static int copy_string(wchar_t *string, const wchar_t *value, size_t maxlen)
+{
+	if ( !string || !maxlen )
+	{
+		return -1;
+	}
+	wcsncpy( string, value, maxlen );
+	string[ maxlen - 1 ] = L'\0';
+	return 0;
+}
+
 int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	static wchar_t s_wszManufacturer[] = L"Valve Corporation";
-	wcsncpy( string, s_wszManufacturer, sizeof(s_wszManufacturer)/sizeof(s_wszManufacturer[0]) );
-	return 0;
+	return copy_string( string, L"Valve Corporation", maxlen );
 }
 
 int HID_API_EXPORT_CALL hid_get_product_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	static wchar_t s_wszProduct[] = L"Steam Controller";
-	wcsncpy( string, s_wszProduct, sizeof(s_wszProduct)/sizeof(s_wszProduct[0]) );
-	return 0;
+	return copy_string( string, L"Steam Controller", maxlen );
 }
 
 int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *string, size_t maxlen)
 {
-	static wchar_t s_wszSerial[] = L"12345";
-	wcsncpy( string, s_wszSerial, sizeof(s_wszSerial)/sizeof(s_wszSerial[0]) );
-	return 0;
+	return copy_string( string, L"12345", maxlen );
 }
 
 int HID_API_EXPORT_CALL hid_get_indexed_string(hid_device *dev, int string_index, wchar_t *string, size_t maxlen)
@@ -1124,7 +1140,7 @@ int HID_API_EXPORT hid_read_timeout(hid_device *dev, unsigned char *data, size_t
 	{
 		NSLog( @"hid_read_timeout with non-zero wait" );
 	}
-	int result = (int)[device_handle read_input_report:data];
+	int result = (int)[device_handle read_input_report:data length:length];
 #if 0 //FEATURE_REPORT_LOGGING
 	NSLog( @"HIDBLE:hid_read_timeout (%d) [%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x]", result,
 		  data[1], data[2], data[3], data[4], data[5], data[6],

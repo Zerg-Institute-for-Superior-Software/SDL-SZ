@@ -1377,7 +1377,7 @@ static bool HIDAPI_DriverPS3_UpdateLEDsSonySixaxis(SDL_HIDAPI_Device *device)
     };
 
     // Turn on LED light on DS3 Controller for relevant player (player_index 0 lights up LED #1, player_index 1 lights up LED #2, etc)
-    if (ctx->player_index < 4) {
+    if (ctx->player_index >= 0 && ctx->player_index < 4) {
         effects[8 - ctx->player_index] = 1;
     }
 

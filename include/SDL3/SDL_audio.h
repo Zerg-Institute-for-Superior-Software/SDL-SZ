@@ -1514,6 +1514,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *stream,
  * This callback fires once when the stream no longer needs the buffer,
  * allowing the app to easily free or reuse it.
  *
+ * During this callback, do not call SDL_DestroyAudioStream() on the stream
+ * that the buffer was put into.
+ *
  * \param userdata an opaque pointer provided by the app for their personal
  *                 use.
  * \param buf the pointer provided to SDL_PutAudioStreamDataNoCopy().
@@ -1917,6 +1920,12 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UnlockAudioStream(SDL_AudioStream *stream);
  *
  * Do not call SDL_DestroyAudioStream() on `stream` during this callback.
  *
+ * When an audio device plays or records through `stream`, SDL holds a lock of
+ * this device during the callback, in addition to the stream's lock. So the
+ * callbacks of two different devices must not use each other's device, or the
+ * streams that are bound to it, as they could wait for each other forever. If
+ * you need to do this, do it in another thread instead.
+ *
  * \param stream the SDL audio stream associated with this callback.
  * \param additional_amount the amount of data, in bytes, that is needed right
  *                          now.
@@ -2127,6 +2136,12 @@ extern SDL_DECLSPEC SDL_AudioStream * SDLCALL SDL_OpenAudioDeviceStream(SDL_Audi
  * This callback should run as quickly as possible and not block for any
  * significant time, as this callback delays submission of data to the audio
  * device, which can cause audio playback problems.
+ *
+ * SDL holds a lock of the audio device during this callback. So the callbacks
+ * of two different devices, including those of their audio streams, must not
+ * use each other's device, or the streams that are bound to it, as they could
+ * wait for each other forever. If you need to do this, do it in another thread
+ * instead.
  *
  * The postmix callback _must_ be able to handle any audio data format
  * specified in `spec`, which can change between callbacks if the audio device

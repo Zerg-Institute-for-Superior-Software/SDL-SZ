@@ -1061,6 +1061,7 @@ struct SDL_hid_device
     void *device;
     const struct hidapi_backend *backend;
     SDL_hid_device_info info;
+    bool has_info;
     SDL_PropertiesID props;
 #ifdef HAVE_PLATFORM_LIBUSB_HANDLE
     libusb_device_handle *libusb_handle;
@@ -1072,7 +1073,12 @@ struct SDL_hid_device
 static SDL_hid_device *CreateHIDDeviceWrapper(void *device, const struct hidapi_backend *backend)
 {
     SDL_hid_device *wrapper = (SDL_hid_device *)SDL_calloc(1, sizeof(*wrapper));
-    SDL_SetObjectValid(wrapper, SDL_OBJECT_TYPE_HIDAPI_DEVICE, true);
+    if (!wrapper || !SDL_SetObjectValid(wrapper, SDL_OBJECT_TYPE_HIDAPI_DEVICE, true)) {
+        SDL_free(wrapper);
+        backend->hid_close((hid_device *)device);
+        SDL_OutOfMemory(); // closing the device can clear the error
+        return NULL;
+    }
     wrapper->device = device;
     wrapper->backend = backend;
 #ifdef HAVE_PLATFORM_LIBUSB_HANDLE
@@ -1559,7 +1565,9 @@ SDL_hid_device *SDL_hid_open(unsigned short vendor_id, unsigned short product_id
         pDevice = LIBUSB_hid_open(vendor_id, product_id, serial_number);
         if (pDevice != NULL) {
             SDL_hid_device *dev = CreateHIDDeviceWrapper(pDevice, &LIBUSB_Backend);
-            SDL_SetPointerProperty(SDL_hid_get_properties(dev), SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, ((LIBUSB_hid_device *)pDevice)->device_handle);
+            if (dev) {
+                SDL_SetPointerProperty(SDL_hid_get_properties(dev), SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, ((LIBUSB_hid_device *)pDevice)->device_handle);
+            }
             return dev;
         }
     }
@@ -1600,7 +1608,9 @@ SDL_hid_device *SDL_hid_open_path(const char *path)
         pDevice = LIBUSB_hid_open_path(path);
         if (pDevice != NULL) {
             SDL_hid_device *dev = CreateHIDDeviceWrapper(pDevice, &LIBUSB_Backend);
-            SDL_SetPointerProperty(SDL_hid_get_properties(dev), SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, ((LIBUSB_hid_device *)pDevice)->device_handle);
+            if (dev) {
+                SDL_SetPointerProperty(SDL_hid_get_properties(dev), SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, ((LIBUSB_hid_device *)pDevice)->device_handle);
+            }
             return dev;
         }
     }
@@ -1721,7 +1731,11 @@ SDL_hid_device_info *SDL_hid_get_device_info(SDL_hid_device *device)
 
     info = device->backend->hid_get_device_info(device->device);
     if (info) {
-        CopyHIDDeviceInfo(info, &device->info);
+        // The application may still use the strings of an earlier call
+        if (!device->has_info) {
+            CopyHIDDeviceInfo(info, &device->info);
+            device->has_info = true;
+        }
         return &device->info;
     } else {
         return NULL;

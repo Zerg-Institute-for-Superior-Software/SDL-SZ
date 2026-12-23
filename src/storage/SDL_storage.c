@@ -448,6 +448,12 @@ static bool GlobStorageDirectoryEnumerator(const char *path, SDL_EnumerateDirect
     return SDL_EnumerateStorageDirectory((SDL_Storage *) userdata, path, cb, cbuserdata);
 }
 
+static bool GlobStorageDirectoryGetID(const char *path, Uint64 *device, Uint64 *inode, void *userdata)
+{
+    SDL_Storage *storage = (SDL_Storage *) userdata;
+    return GENERIC_GetStorageDirectoryID(&storage->iface, storage->userdata, path, device, inode);
+}
+
 char **SDL_GlobStorageDirectory(SDL_Storage *storage, const char *path, const char *pattern, SDL_GlobFlags flags, int *count)
 {
     CHECK_STORAGE_MAGIC_RET(NULL)
@@ -461,6 +467,6 @@ char **SDL_GlobStorageDirectory(SDL_Storage *storage, const char *path, const ch
     }
     path = SkipRootSeparators(path);
 
-    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobStorageDirectoryEnumerator, GlobStorageDirectoryGetPathInfo, storage);
+    return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobStorageDirectoryEnumerator, GlobStorageDirectoryGetPathInfo, GlobStorageDirectoryGetID, storage);
 }
 

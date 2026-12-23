@@ -58,10 +58,7 @@ bool SDL_SYS_SetTLSData(SDL_TLSData *data)
         return SDL_Generic_SetTLSData(data);
     }
 
-    if (pthread_setspecific(thread_local_storage, data) != 0) {
-        return SDL_SetError("pthread_setspecific() failed");
-    }
-    return true;
+    return (pthread_setspecific(thread_local_storage, data) == 0);
 }
 
 void SDL_SYS_QuitTLSData(void)

@@ -144,6 +144,7 @@ typedef struct
     EWiiCommunicationState m_eCommState;
     EWiiExtensionControllerType m_eExtensionControllerType;
     bool m_bPlayerLights;
+    SDL_AtomicInt m_PlayerLightsHint;
     int m_nPlayerIndex;
     bool m_bRumbleActive;
     bool m_bMotionPlusPresent;
@@ -664,15 +665,28 @@ static void UpdateSlotLED(SDL_DriverWii_Context *ctx)
     WriteOutput(ctx, data, sizeof(data), false);
 }
 
-static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+static void ApplyPlayerLEDHint(SDL_DriverWii_Context *ctx)
 {
-    SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)userdata;
-    bool bPlayerLights = SDL_GetStringBoolean(hint, true);
+    bool bPlayerLights = (SDL_GetAtomicInt(&ctx->m_PlayerLightsHint) != 0);
 
     if (bPlayerLights != ctx->m_bPlayerLights) {
         ctx->m_bPlayerLights = bPlayerLights;
 
         UpdateSlotLED(ctx);
+    }
+}
+
+static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->m_PlayerLightsHint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -1526,12 +1540,11 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
     SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)device->context;
     SDL_Joystick *joystick = NULL;
     int size;
+    int packet_count = 0;
     Uint64 now;
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
-    } else {
-        return false;
     }
 
     now = SDL_GetTicks();
@@ -1540,21 +1553,32 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
         if (joystick) {
             HandleInput(ctx, joystick);
         }
+        ++packet_count;
         ctx->m_ulLastInput = now;
     }
 
+    if (device->num_joysticks == 0) {
+        // We lost the connection to the controller, it's back when it sends something again
+        if (packet_count > 0) {
+            HIDAPI_JoystickConnected(device, NULL);
+        }
+        return (size >= 0);
+    }
+
     /* Check to see if we've lost connection to the controller.
-     * We have continuous reporting enabled, so this should be reliable now.
+     * We have continuous reporting enabled while the joystick is open, so this should be reliable now.
      */
     {
         SDL_COMPILE_TIME_ASSERT(ENABLE_CONTINUOUS_REPORTING, ENABLE_CONTINUOUS_REPORTING);
     }
-    if (now >= (ctx->m_ulLastInput + INPUT_WAIT_TIMEOUT_MS)) {
+    if (joystick && now >= (ctx->m_ulLastInput + INPUT_WAIT_TIMEOUT_MS)) {
         // Bluetooth may have disconnected, try reopening the controller
         size = -1;
     }
 
     if (joystick) {
+        ApplyPlayerLEDHint(ctx);
+
         // These checks aren't needed on the Wii U Pro Controller
         if (ctx->m_eExtensionControllerType != k_eWiiExtensionControllerType_WiiUPro) {
 
@@ -1581,6 +1605,10 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
         }
     }
 
+    if (ctx->m_bDisconnected) {
+        device->lost = true;
+    }
+
     if (size < 0 || ctx->m_bDisconnected) {
         // Read error, device is disconnected
         HIDAPI_JoystickDisconnected(device, device->joysticks[0]);
@@ -1595,6 +1623,7 @@ static void HIDAPI_DriverWii_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joysti
     SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_PLAYER_LED,
                         SDL_PlayerLEDHintChanged, ctx);
 
+    ctx->m_bReportSensors = false;
     ctx->joystick = NULL;
 }
 

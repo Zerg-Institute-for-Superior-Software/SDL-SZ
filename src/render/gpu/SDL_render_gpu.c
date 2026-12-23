@@ -484,7 +484,7 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
                 return false;
             }
         }
-        SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_V_POINTER, data->textureU);
+        SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_V_POINTER, data->textureV);
 
         const int bits_per_pixel = (texture->format == SDL_PIXELFORMAT_I4FL) ? 16 : 8;
         data->YCbCr_matrix = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, bits_per_pixel);
@@ -689,15 +689,28 @@ static bool GPU_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     return retval;
 }
 
+static void *GPU_GetLockedPixels(SDL_Texture *texture)
+{
+    GPU_TextureData *data = (GPU_TextureData *)texture->internal;
+
+    if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        return data->pixels;
+    }
+    return (Uint8 *)data->pixels + data->locked_rect.y * data->pitch +
+           data->locked_rect.x * SDL_BYTESPERPIXEL(texture->format);
+}
+
 static bool GPU_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                             const SDL_Rect *rect, void **pixels, int *pitch)
 {
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
 
     data->locked_rect = *rect;
-    *pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
+        data->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+    }
+    *pixels = GPU_GetLockedPixels(texture);
     *pitch = data->pitch;
     return true;
 }
@@ -705,14 +718,8 @@ static bool GPU_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 static void GPU_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
-    const SDL_Rect *rect;
-    void *pixels;
 
-    rect = &data->locked_rect;
-    pixels =
-        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(texture->format));
-    GPU_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
+    GPU_UpdateTexture(renderer, texture, &data->locked_rect, GPU_GetLockedPixels(texture), data->pitch);
 }
 
 static bool GPU_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
@@ -884,7 +891,10 @@ static void SetViewportAndScissor(GPU_RenderData *data)
     SDL_SetGPUViewport(data->state.render_pass, &data->state.viewport);
 
     if (data->state.scissor_enabled) {
-        SetScissor(data, &data->state.scissor);
+        SDL_Rect r = data->state.scissor;
+        r.x += (int)data->state.viewport.x;
+        r.y += (int)data->state.viewport.y;
+        SetScissor(data, &r);
         data->state.scissor_was_enabled = true;
     } else if (data->state.scissor_was_enabled) {
         SDL_Rect r;
@@ -893,7 +903,6 @@ static void SetViewportAndScissor(GPU_RenderData *data)
         r.w = (int)data->state.viewport.w;
         r.h = (int)data->state.viewport.h;
         SetScissor(data, &r);
-        data->state.scissor_was_enabled = false;
     }
 }
 
@@ -1075,7 +1084,11 @@ static void CalculateAdvancedShaderConstants(SDL_Renderer *renderer, const SDL_R
     if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
         constants->texture_type == TEXTURETYPE_PALETTE_PIXELART ||
         constants->texture_type == TEXTURETYPE_RGB_PIXELART ||
-        constants->texture_type == TEXTURETYPE_RGBA_PIXELART) {
+        constants->texture_type == TEXTURETYPE_RGBA_PIXELART ||
+        constants->texture_type == TEXTURETYPE_NV12 ||
+        constants->texture_type == TEXTURETYPE_NV21 ||
+        (constants->texture_type == TEXTURETYPE_YUV &&
+         texture->format != SDL_PIXELFORMAT_I444 && texture->format != SDL_PIXELFORMAT_I4FL)) {
         constants->texture_width = texture->w;
         constants->texture_height = texture->h;
         constants->texel_width = 1.0f / constants->texture_width;
@@ -1132,8 +1145,7 @@ static void Draw(
                 advanced_constants.input_type == INPUTTYPE_UNSPECIFIED &&
                 advanced_constants.tonemap_method == TONEMAP_NONE &&
                 !HDR10_output) {
-                if (texture->format == SDL_PIXELFORMAT_RGBA32 ||
-                    texture->format == SDL_PIXELFORMAT_BGRA32) {
+                if (advanced_constants.texture_type == TEXTURETYPE_RGBA) {
                     f_shader = FRAG_SHADER_TEXTURE_RGBA;
                 } else {
                     f_shader = FRAG_SHADER_TEXTURE_RGB;
@@ -1169,7 +1181,7 @@ static void Draw(
     pipe_params.vert_shader = v_shader;
     pipe_params.frag_shader = f_shader;
     pipe_params.primitive_type = prim;
-    pipe_params.custom_frag_shader = custom_frag_shader;
+    pipe_params.custom_state = custom_state;
 
     if (data->state.render_target) {
         pipe_params.attachment_format = ((GPU_TextureData *)data->state.render_target->internal)->format;
@@ -1253,14 +1265,23 @@ static void Draw(
     SDL_DrawGPUPrimitives(pass, num_verts, 1, 0, 0);
 }
 
+static void GPU_DestroyRenderState(SDL_Renderer *renderer, SDL_GPURenderState *state)
+{
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+
+    GPU_RemovePipelinesOfRenderState(&data->pipeline_cache, state);
+}
+
 static void ReleaseVertexBuffer(GPU_RenderData *data)
 {
     if (data->vertices.buffer) {
         SDL_ReleaseGPUBuffer(data->device, data->vertices.buffer);
+        data->vertices.buffer = NULL;
     }
 
     if (data->vertices.transfer_buf) {
         SDL_ReleaseGPUTransferBuffer(data->device, data->vertices.transfer_buf);
+        data->vertices.transfer_buf = NULL;
     }
 
     data->vertices.buffer_size = 0;
@@ -1387,11 +1408,8 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
         case SDL_RENDERCMD_SETCLIPRECT:
         {
-            const SDL_Rect *rect = &cmd->data.cliprect.rect;
-            data->state.scissor.x = (int)data->state.viewport.x + rect->x;
-            data->state.scissor.y = (int)data->state.viewport.y + rect->y;
-            data->state.scissor.w = rect->w;
-            data->state.scissor.h = rect->h;
+            // This is relative to the viewport, which can still change
+            data->state.scissor = cmd->data.cliprect.rect;
             data->state.scissor_enabled = cmd->data.cliprect.enabled;
             break;
         }
@@ -1886,6 +1904,7 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
     renderer->RenderReadPixels = GPU_RenderReadPixels;
     renderer->RenderPresent = GPU_RenderPresent;
     renderer->DestroyTexture = GPU_DestroyTexture;
+    renderer->DestroyGPURenderState = GPU_DestroyRenderState;
     renderer->DestroyRenderer = GPU_DestroyRenderer;
     renderer->SetVSync = GPU_SetVSync;
 #ifdef SDL_PLATFORM_GDK
@@ -2003,11 +2022,12 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
         }
     }
 
+    // The list doesn't depend on the access, so every format has to work for render targets too
     for (int i = 0; i < SDL_arraysize(supported_formats); i++) {
         if (SDL_GPUTextureSupportsFormat(data->device,
                                          SDL_GetGPUTextureFormatFromPixelFormat(supported_formats[i]),
                                          SDL_GPU_TEXTURETYPE_2D,
-                                         SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+                                         SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
             SDL_AddSupportedTextureFormat(renderer, supported_formats[i]);
         }
     }

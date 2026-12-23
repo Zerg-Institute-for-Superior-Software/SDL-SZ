@@ -82,8 +82,17 @@ typedef struct Wayland_DropData
     Wayland_DataOffer *offer;
     SDL_Window *dnd_window;
     const char *text_mime_type;
-    struct wl_callback *cleanup_callback;
     Wayland_JobID id;
+
+    // Where it was dropped, and if its events have been completed early because of another drag.
+    float x;
+    float y;
+    bool interrupted;
+
+    // The files, or lines of text. These belong to the job thread until it sets the ready flag.
+    char **items;
+    int num_items;
+    SDL_AtomicInt ready;
 
     struct wl_list link;
 } Wayland_DropData;
@@ -108,6 +117,8 @@ struct Wayland_DataDevice
     bool has_mime_file;
     SDL_Window *dnd_window;
     struct wl_surface *dnd_surface;
+    float drag_x;
+    float drag_y;
     struct wl_list pending_drops;
 
     // Clipboard
@@ -272,6 +283,10 @@ static ssize_t ReadPipe(int fd, void **buffer, size_t *total_length, Sint64 time
         }
 
         if (!output_buffer) {
+            // Incomplete data is of no use to the caller.
+            SDL_free(*buffer);
+            *buffer = NULL;
+            *total_length = 0;
             bytes_read = -1;
         } else {
             SDL_memcpy((Uint8 *)output_buffer + pos, temp, bytes_read);
@@ -383,9 +398,10 @@ static void DestroyPrimarySelectionOffer(Wayland_PrimarySelectionOffer *offer)
 
 static void DestroyDropData(Wayland_DropData *drop_data)
 {
-    if (drop_data->cleanup_callback) {
-        wl_callback_destroy(drop_data->cleanup_callback);
+    for (int i = 0; i < drop_data->num_items; ++i) {
+        SDL_free(drop_data->items[i]);
     }
+    SDL_free(drop_data->items);
     DestroyDataOffer(drop_data->offer);
     WAYLAND_wl_list_remove(&drop_data->link);
     SDL_free(drop_data);
@@ -795,6 +811,35 @@ static void data_device_handle_data_offer(void *data, struct wl_data_device *wl_
     }
 }
 
+/* The events of different drags and drops must not mix, so this completes all sequences that have begun.
+ * If a drop still waits for its data, its events begin again when the data is there.
+ */
+static void InterruptDrops(SDL_VideoData *video_data)
+{
+    Wayland_Seat *seat;
+    wl_list_for_each (seat, &video_data->seat_list, link) {
+        if (seat->data_device) {
+            Wayland_DropData *drop;
+            wl_list_for_each (drop, &seat->data_device->pending_drops, link) {
+                drop->interrupted = true;
+            }
+        }
+    }
+
+    for (SDL_Window *window = SDL_GetVideoDevice()->windows; window; window = window->next) {
+        if (window->is_dropping) {
+            SDL_SendDropComplete(window);
+        }
+    }
+}
+
+static void SendDragPosition(Wayland_DataDevice *data_device, double x, double y)
+{
+    data_device->drag_x = (float)x;
+    data_device->drag_y = (float)y;
+    SDL_SendDropPosition(data_device->dnd_window, data_device->drag_x, data_device->drag_y);
+}
+
 static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_device,
                                      uint32_t serial, struct wl_surface *surface,
                                      wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id)
@@ -803,6 +848,8 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
     SDL_WindowData *window = surface ? Wayland_GetWindowDataForOwnedSurface(surface) : NULL;
     data_device->has_mime_file = false;
     data_device->text_mime_type = NULL;
+    data_device->dnd_window = NULL;
+    data_device->dnd_surface = NULL;
 
     data_device->drag_serial = serial;
 
@@ -856,7 +903,8 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
             dx *= window->pointer_scale.x;
             dy *= window->pointer_scale.y;
 
-            SDL_SendDropPosition(data_device->dnd_window, (float)dx, (float)dy);
+            InterruptDrops(data_device->seat->display);
+            SendDragPosition(data_device, dx, dy);
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                          ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d into window %d for serial %d",
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)id),
@@ -873,9 +921,6 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)id), wl_fixed_to_int(x), wl_fixed_to_int(y), serial);
         }
     } else {
-        data_device->dnd_window = NULL;
-        data_device->dnd_surface = NULL;
-
         // Decline the offer.
         if (id) {
             wl_data_offer_accept(id, serial, NULL);
@@ -940,7 +985,7 @@ static void data_device_handle_motion(void *data, struct wl_data_device *wl_data
          *      Any future implementation should cache the filenames, as otherwise this could
          *      hammer the DBus interface hundreds or even thousands of times per second.
          */
-        SDL_SendDropPosition(data_device->dnd_window, (float)dx, (float)dy);
+        SendDragPosition(data_device, dx, dy);
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_motion on data_offer 0x%08x at %d x %d in window %d serial %d",
                      WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
@@ -953,20 +998,73 @@ static void data_device_handle_motion(void *data, struct wl_data_device *wl_data
     }
 }
 
-static void drop_cleanup_handler(void *data, struct wl_callback *callback, uint32_t callback_data)
+// Sends the events of a drop, and deletes it.
+static void FinishDrop(SDL_VideoData *video_data, Wayland_DropData *drop)
 {
-    DestroyDropData(data);
+    // An event watch can pump the events as well, so this drop must not be found again.
+    WAYLAND_wl_list_remove(&drop->link);
+    WAYLAND_wl_list_init(&drop->link);
+
+    if (drop->interrupted) {
+        InterruptDrops(video_data);
+        SDL_SendDropPosition(drop->dnd_window, drop->x, drop->y);
+    }
+
+    for (int i = 0; i < drop->num_items; ++i) {
+        if (drop->text_mime_type) {
+            SDL_SendDropText(drop->dnd_window, drop->items[i]);
+        } else {
+            SDL_SendDropFile(drop->dnd_window, NULL, drop->items[i]);
+        }
+    }
+    SDL_SendDropComplete(drop->dnd_window);
+
+    if (drop->interrupted) {
+        // Go on with the drags that aren't over yet.
+        Wayland_Seat *seat;
+        wl_list_for_each (seat, &video_data->seat_list, link) {
+            Wayland_DataDevice *data_device = seat->data_device;
+            if (data_device && data_device->drag_offer && data_device->dnd_window) {
+                SDL_SendDropPosition(data_device->dnd_window, data_device->drag_x, data_device->drag_y);
+            }
+        }
+    }
+
+    DestroyDropData(drop);
 }
 
-static const struct wl_callback_listener drop_cleanup_listener = {
-    drop_cleanup_handler
-};
+void Wayland_FinishDrops(Wayland_DataDevice *data_device)
+{
+    if (!data_device) {
+        return;
+    }
+
+    // The data arrives in the order of the drops.
+    while (!WAYLAND_wl_list_empty(&data_device->pending_drops)) {
+        Wayland_DropData *drop = wl_container_of(data_device->pending_drops.next, drop, link);
+        if (!SDL_GetAtomicInt(&drop->ready)) {
+            break;
+        }
+        FinishDrop(data_device->seat->display, drop);
+    }
+}
+
+static void AddDropItem(Wayland_DropData *drop, const char *item)
+{
+    char **items = (char **)SDL_realloc(drop->items, (drop->num_items + 1) * sizeof(*items));
+    if (items) {
+        drop->items = items;
+        items[drop->num_items] = SDL_strdup(item);
+        if (items[drop->num_items]) {
+            ++drop->num_items;
+        }
+    }
+}
 
 static void drop_dispatch_handler(void *data)
 {
     Wayland_DropData *drop = (Wayland_DropData *)data;
     Wayland_DataOffer *offer = drop->offer;
-    Wayland_DataDevice *data_device = offer->data_device;
 
     if (drop->dnd_window) {
         size_t length;
@@ -981,12 +1079,12 @@ static void drop_dispatch_handler(void *data)
                     int path_count = 0;
                     char **paths = SDL_DBus_DocumentsPortalRetrieveFiles(buffer, &path_count);
                     // If dropped files contain a directory the list is empty
-                    if (paths && path_count > 0) {
+                    if (paths) {
                         for (int i = 0; i < path_count; i++) {
-                            SDL_SendDropFile(drop->dnd_window, NULL, paths[i]);
+                            AddDropItem(drop, paths[i]);
+                            drop_handled = true;
                         }
                         dbus->free_string_array(paths);
-                        drop_handled = true;
                     }
                 }
                 SDL_free(buffer);
@@ -1005,20 +1103,20 @@ static void drop_dispatch_handler(void *data)
                     char *token = SDL_strtok_r((char *)buffer, "\r\n", &saveptr);
                     while (token) {
                         if (SDL_URIToLocal(token, token) >= 0) {
-                            SDL_SendDropFile(drop->dnd_window, NULL, token);
+                            AddDropItem(drop, token);
                         }
                         token = SDL_strtok_r(NULL, "\r\n", &saveptr);
                     }
                     SDL_free(buffer);
                     drop_handled = true;
                 }
-            } else if (MIMEDataListHasType(&offer->mimes, drop->text_mime_type)) {
+            } else if (drop->text_mime_type && MIMEDataListHasType(&offer->mimes, drop->text_mime_type)) {
                 void *buffer = ReceiveDataOffer(offer, drop->text_mime_type, &length);
                 if (buffer) {
                     char *saveptr = NULL;
                     char *token = SDL_strtok_r((char *)buffer, "\r\n", &saveptr);
                     while (token) {
-                        SDL_SendDropText(drop->dnd_window, token);
+                        AddDropItem(drop, token);
                         token = SDL_strtok_r(NULL, "\r\n", &saveptr);
                     }
                     SDL_free(buffer);
@@ -1030,27 +1128,29 @@ static void drop_dispatch_handler(void *data)
         if (drop_handled && wl_data_offer_get_version(offer->offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) {
             wl_data_offer_finish(offer->offer);
         }
-
-        SDL_SendDropComplete(drop->dnd_window);
     }
 
     DestroyDataOffer(drop->offer);
     drop->offer = NULL;
 
-    // Queue a cleanup event to delete the drop object on the event queue thread.
-    drop->cleanup_callback = wl_display_sync(data_device->seat->display->display);
-    wl_callback_add_listener(drop->cleanup_callback, &drop_cleanup_listener, drop);
+    // The event queue thread sends the events and deletes the drop object, which can't be used here from now on.
+    SDL_SetAtomicInt(&drop->ready, 1);
+    Wayland_SendWakeupEvent(SDL_GetVideoDevice(), NULL);
 }
 
 static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_device)
 {
     Wayland_DataDevice *data_device = data;
+    Wayland_DataOffer *offer = data_device->drag_offer;
 
-    if (data_device->drag_offer && data_device->dnd_window &&
+    // Clear drag_offer before sending any events, as an event watch may pump events and dispatch wl_data_device.leave.
+    data_device->drag_offer = NULL;
+
+    if (offer && data_device->dnd_window &&
         (data_device->has_mime_file || data_device->text_mime_type)) {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x in window %d serial %d",
-                     WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
+                     WAYLAND_wl_proxy_get_id((struct wl_proxy *)offer->offer),
                      SDL_GetWindowID(data_device->dnd_window), data_device->drag_serial);
 
         Wayland_JobThreadContext *ctx = data_device->seat->display->job_thread_context;
@@ -1060,24 +1160,28 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
          */
         Wayland_DropData *drop = SDL_calloc(1, sizeof(Wayland_DropData));
         if (drop) {
-            drop->offer = data_device->drag_offer;
+            drop->offer = offer;
             drop->dnd_window = data_device->dnd_window;
             drop->text_mime_type = data_device->text_mime_type;
+            drop->x = data_device->drag_x;
+            drop->y = data_device->drag_y;
 
-            WAYLAND_wl_list_insert(&data_device->pending_drops, &drop->link);
-            Wayland_AddJob(ctx, drop_dispatch_handler, drop, &drop->id);
+            // Keep the drops in the order in which they happened.
+            WAYLAND_wl_list_insert(data_device->pending_drops.prev, &drop->link);
+            if (!Wayland_AddJob(ctx, drop_dispatch_handler, drop, &drop->id)) {
+                FinishDrop(data_device->seat->display, drop);
+            }
         } else {
-            DestroyDataOffer(data_device->drag_offer);
+            DestroyDataOffer(offer);
+            SDL_SendDropComplete(data_device->dnd_window);
         }
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x serial %d",
                      -1, -1);
 
-        DestroyDataOffer(data_device->drag_offer);
+        DestroyDataOffer(offer);
     }
-
-    data_device->drag_offer = NULL;
 }
 
 static void data_device_handle_selection(void *data, struct wl_data_device *wl_data_device, struct wl_data_offer *id)
@@ -1201,21 +1305,21 @@ void Wayland_DestroyDataDevice(Wayland_DataDevice *data_device)
         return;
     }
 
+    // Something can still be dragged over a window.
+    data_device_handle_leave(data_device, data_device->data_device);
+
+    // Finish any remaining drops with the data that has arrived. This sends events, so do it while the clipboard still works.
+    while (!WAYLAND_wl_list_empty(&data_device->pending_drops)) {
+        Wayland_DropData *drop = wl_container_of(data_device->pending_drops.next, drop, link);
+        Wayland_CancelJob(data_device->seat->display->job_thread_context, drop->id);
+        FinishDrop(data_device->seat->display, drop);
+    }
+
     if (data_device->selection_offer) {
         DestroyDataOffer(data_device->selection_offer);
     }
     if (data_device->selection_source) {
         DestroyDataSource(data_device->selection_source);
-    }
-    if (data_device->drag_offer) {
-        DestroyDataOffer(data_device->drag_offer);
-    }
-
-    // Free any remaining drop events.
-    Wayland_DropData *drop, *drop_temp;
-    wl_list_for_each_safe (drop, drop_temp, &data_device->pending_drops, link) {
-        Wayland_CancelJob(data_device->seat->display->job_thread_context, drop->id);
-        DestroyDropData(drop);
     }
 
     if (data_device->data_device) {
@@ -1310,6 +1414,12 @@ void Wayland_RemoveWindowReferencesFromDataDevice(Wayland_DataDevice *data_devic
             DestroyDropData(drop);
         }
     }
+
+    // The drag can still be over the window.
+    if (data_device->dnd_window == window) {
+        data_device->dnd_window = NULL;
+        data_device->dnd_surface = NULL;
+    }
 }
 
 bool Wayland_CreatePrimarySelectionDevice(Wayland_Seat *seat)
@@ -1369,7 +1479,7 @@ bool Wayland_SetPrimarySelectionDeviceText(Wayland_PrimarySelectionDevice *prima
         Wayland_PrimarySelectionSource *source = CreatePrimarySelectionSource(primary_selection_device);
         if (!source) {
             SDL_free(text_copy);
-            SDL_SetError("Failed to create primary selection source");
+            return SDL_SetError("Failed to create primary selection source");
         }
 
         source->data_callback = SDL_ClipboardTextCallback;

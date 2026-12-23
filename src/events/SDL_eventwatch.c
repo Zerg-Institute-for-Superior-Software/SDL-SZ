@@ -49,23 +49,23 @@ bool SDL_DispatchEventWatchList(SDL_EventWatchList *list, SDL_Event *event)
 
     SDL_LockMutex(SDL_event_lock);
     {
-        // Make sure we only dispatch the current watcher list
-        int i, count = list->count;
-
         if (filter->callback && !filter->callback(filter->userdata, event)) {
             SDL_UnlockMutex(SDL_event_lock);
             return false;
         }
 
-        list->dispatching = true;
+        // Make sure we only dispatch the current watcher list, which the filter may have changed
+        int i, count = list->count;
+
+        ++list->dispatching;
         for (i = 0; i < count; ++i) {
             if (!list->watchers[i].removed) {
                 list->watchers[i].callback(list->watchers[i].userdata, event);
             }
         }
-        list->dispatching = false;
+        --list->dispatching;
 
-        if (list->removed) {
+        if (list->removed && list->dispatching == 0) {
             for (i = list->count; i--;) {
                 if (list->watchers[i].removed) {
                     --list->count;
@@ -116,8 +116,8 @@ void SDL_RemoveEventWatchList(SDL_EventWatchList *list, SDL_EventFilter filter, 
         int i;
 
         for (i = 0; i < list->count; ++i) {
-            if (list->watchers[i].callback == filter && list->watchers[i].userdata == userdata) {
-                if (list->dispatching) {
+            if (!list->watchers[i].removed && list->watchers[i].callback == filter && list->watchers[i].userdata == userdata) {
+                if (list->dispatching > 0) {
                     list->watchers[i].removed = true;
                     list->removed = true;
                 } else {

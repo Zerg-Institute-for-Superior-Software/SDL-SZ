@@ -178,6 +178,9 @@ static void SDLCALL SDL_MouseTouchEventsChanged(void *userdata, const char *name
             SDL_DelTouch(SDL_MOUSE_TOUCHID);
             mouse->added_mouse_touch_device = false;
         }
+
+        // We don't look for the release of the button while this is disabled
+        track_mouse_down = false;
     }
 }
 
@@ -344,7 +347,10 @@ void SDL_AddMouse(SDL_MouseID mouseID, const char *name)
     if (!name) {
         name = "Mouse";
     }
-    SDL_InsertIntoHashTable(SDL_mouse_names, (const void *)(uintptr_t)mouseID, SDL_strdup(name), true);
+    char *name_copy = SDL_strdup(name);
+    if (!SDL_InsertIntoHashTable(SDL_mouse_names, (const void *)(uintptr_t)mouseID, name_copy, true)) {
+        SDL_free(name_copy);
+    }
 
     SDL_Event event;
     SDL_zero(event);
@@ -588,11 +594,17 @@ static void ClampMousePositionToWindow(SDL_Window *window, float *x, float *y)
     }
 }
 
+static bool CanHaveMouseFocus(SDL_Window *window)
+{
+    // A window may still get input while it is being destroyed, but the focus must not point to it afterwards
+    return window && !window->is_destroying && !SDL_IsMousePassthroughWindow(window);
+}
+
 void SDL_SetMouseFocus(SDL_Window *window)
 {
     SDL_Mouse *mouse = SDL_GetMouse();
 
-    if (SDL_IsMousePassthroughWindow(window)) {
+    if (!CanHaveMouseFocus(window)) {
         window = NULL;
     }
 
@@ -653,7 +665,7 @@ static bool SDL_UpdateMouseFocus(SDL_Window *window, float x, float y, Uint32 bu
     SDL_Mouse *mouse = SDL_GetMouse();
     bool inWindow = false;
 
-    if (!SDL_IsMousePassthroughWindow(window)) {
+    if (CanHaveMouseFocus(window)) {
         inWindow = SDL_MousePositionInWindow(window, x, y);
     }
 
@@ -740,6 +752,22 @@ void SDL_ConstrainMouseToWindow(SDL_Window *window)
     }
 }
 
+static float ConstrainMouseCoordinate(float value, float last_value, int min, int max)
+{
+    if (value >= (float)(max + 1)) {
+        // The last position may be a fraction of a pixel beyond the maximum, but it can also be outside, e.g. after a resize
+        if (last_value > (float)max && last_value < (float)(max + 1)) {
+            value = last_value;
+        } else {
+            value = (float)max;
+        }
+    }
+    if (value < (float)min) {
+        value = (float)min;
+    }
+    return value;
+}
+
 static void ConstrainMousePosition(SDL_Mouse *mouse, SDL_Window *window, float *x, float *y)
 {
     /* make sure that the pointers find themselves inside the windows,
@@ -765,19 +793,8 @@ static void ConstrainMousePosition(SDL_Mouse *mouse, SDL_Window *window, float *
             }
         }
 
-        if (*x >= (float)(x_max + 1)) {
-            *x = SDL_max((float)x_max, mouse->last_x);
-        }
-        if (*x < (float)x_min) {
-            *x = (float)x_min;
-        }
-
-        if (*y >= (float)(y_max + 1)) {
-            *y = SDL_max((float)y_max, mouse->last_y);
-        }
-        if (*y < (float)y_min) {
-            *y = (float)y_min;
-        }
+        *x = ConstrainMouseCoordinate(*x, mouse->last_x, x_min, x_max);
+        *y = ConstrainMouseCoordinate(*y, mouse->last_y, y_min, y_max);
     }
 }
 
@@ -1024,7 +1041,10 @@ static void SDL_PrivateSendMouseButton(Uint64 timestamp, SDL_Window *window, SDL
     // SDL_HINT_TOUCH_MOUSE_EVENTS: if not set, discard synthetic mouse events coming from platform layer
     if (mouse->touch_mouse_events == 0) {
         if (mouseID == SDL_TOUCH_MOUSEID) {
-            return;
+            // Releases of buttons pressed before the hint was changed still go through
+            if (down || source->mouseID != SDL_TOUCH_MOUSEID || !(buttonstate & SDL_BUTTON_MASK(button))) {
+                return;
+            }
         }
     }
 
@@ -1189,7 +1209,6 @@ void SDL_SendMouseWheelStop(Uint64 timestamp, SDL_Window *window, SDL_MouseID mo
 
 void SDL_QuitMouse(void)
 {
-    SDL_Cursor *cursor, *next;
     SDL_Mouse *mouse = SDL_GetMouse();
 
     SDL_mouse_initialized = false;
@@ -1198,6 +1217,7 @@ void SDL_QuitMouse(void)
         SDL_DelTouch(SDL_MOUSE_TOUCHID);
         mouse->added_mouse_touch_device = false;
     }
+    track_mouse_down = false;
 
     if (mouse->added_pen_touch_device) {
         SDL_DelTouch(SDL_PEN_TOUCHID);
@@ -1215,13 +1235,10 @@ void SDL_QuitMouse(void)
         SDL_SetDefaultCursor(NULL);
     }
 
-    cursor = mouse->cursors;
-    while (cursor) {
-        next = cursor->next;
-        SDL_DestroyCursor(cursor);
-        cursor = next;
+    // This also destroys the frames of animated cursors, which are cursors in the same list.
+    while (mouse->cursors) {
+        SDL_DestroyCursor(mouse->cursors);
     }
-    mouse->cursors = NULL;
     mouse->cur_cursor = NULL;
 
     if (mouse->sources) {

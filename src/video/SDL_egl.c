@@ -674,7 +674,7 @@ bool SDL_EGL_InitializeOffscreen(SDL_VideoDevice *_this, int device)
     if (egl_device_hint) {
         device = SDL_atoi(egl_device_hint);
 
-        if (device >= num_egl_devices) {
+        if (device < 0 || device >= num_egl_devices) {
             return SDL_SetError("Invalid EGL device is requested.");
         }
 
@@ -1106,16 +1106,13 @@ SDL_GLContext SDL_EGL_CreateContext(SDL_VideoDevice *_this, EGLSurface egl_surfa
         EGLint *userAttribs, *userAttribP;
         userAttribs = _this->egl_contextattrib_callback(_this->egl_attrib_callback_userdata, _this->egl_data->egl_display, _this->egl_data->egl_config);
         if (!userAttribs) {
-            _this->gl_config.driver_loaded = 0;
-            *_this->gl_config.driver_path = '\0';
             SDL_SetError("EGL context attribute callback returned NULL pointer");
             return NULL;
         }
 
         for (userAttribP = userAttribs; *userAttribP != EGL_NONE;) {
             if (attr + 3 >= maxAttribs) {
-                _this->gl_config.driver_loaded = 0;
-                *_this->gl_config.driver_path = '\0';
+                SDL_free(userAttribs);
                 SDL_SetError("EGL context attribute callback returned too many attributes");
                 return NULL;
             }
@@ -1385,16 +1382,13 @@ EGLSurface SDL_EGL_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window, Nat
         EGLint *userAttribs, *userAttribP;
         userAttribs = _this->egl_surfaceattrib_callback(_this->egl_attrib_callback_userdata, _this->egl_data->egl_display, _this->egl_data->egl_config);
         if (!userAttribs) {
-            _this->gl_config.driver_loaded = 0;
-            *_this->gl_config.driver_path = '\0';
             SDL_SetError("EGL surface attribute callback returned NULL pointer");
             return EGL_NO_SURFACE;
         }
 
         for (userAttribP = userAttribs; *userAttribP != EGL_NONE;) {
             if (attr + 3 >= maxAttribs) {
-                _this->gl_config.driver_loaded = 0;
-                *_this->gl_config.driver_path = '\0';
+                SDL_free(userAttribs);
                 SDL_SetError("EGL surface attribute callback returned too many attributes");
                 return EGL_NO_SURFACE;
             }

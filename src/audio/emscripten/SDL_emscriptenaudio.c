@@ -105,7 +105,7 @@ static void EMSCRIPTENAUDIO_CloseDevice(SDL_AudioDevice *device)
             if (SDL3.audio_recording.stream !== undefined) {
                 var tracks = SDL3.audio_recording.stream.getAudioTracks();
                 for (var i = 0; i < tracks.length; i++) {
-                    SDL3.audio_recording.stream.removeTrack(tracks[i]);
+                    tracks[i].stop();
                 }
             }
             if (SDL3.audio_recording.scriptProcessorNode !== undefined) {
@@ -147,13 +147,6 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
     // create context
     const bool result = MAIN_THREAD_EM_ASM_INT({
         var SDL3 = Module['SDL3'];
-        if (typeof(SDL3.audio_playback) === 'undefined') {
-            SDL3.audio_playback = {};
-        }
-        if (typeof(SDL3.audio_recording) === 'undefined') {
-            SDL3.audio_recording = {};
-        }
-
         if (!SDL3.audioContext) {
             if (typeof(AudioContext) !== 'undefined') {
                 SDL3.audioContext = new AudioContext();
@@ -181,9 +174,26 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
         return false;
     }
 
+    // Closing the device removes this again, and closes the audio context if there is none left
+    MAIN_THREAD_EM_ASM({
+        var SDL3 = Module['SDL3'];
+        if ($0) {
+            SDL3.audio_recording = {};
+        } else {
+            SDL3.audio_playback = {};
+        }
+    }, device->recording);
+
     // limit to native freq
     device->spec.freq = MAIN_THREAD_EM_ASM_INT({ return Module['SDL3'].audioContext.sampleRate; });
-    device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq) * 2;  // double the buffer size, some browsers need more, and we'll just have to live with the latency.
+
+    // double the buffer size, some browsers need more, and we'll just have to live with the latency.
+    // The size of a ScriptProcessorNode has to be a power of two from 256 to 16384.
+    const int wanted_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
+    device->sample_frames = 256;
+    while ((device->sample_frames < 16384) && ((device->sample_frames / 2) < wanted_frames)) {
+        device->sample_frames *= 2;
+    }
 
     SDL_UpdatedAudioDeviceFormat(device);
 
@@ -214,7 +224,12 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
 
         MAIN_THREAD_EM_ASM({
             var SDL3 = Module['SDL3'];
+            var audio_recording = SDL3.audio_recording;
             var have_microphone = function(stream) {
+                if (SDL3.audio_recording !== audio_recording) {  // the device was closed before the user approved use.
+                    stream.getAudioTracks().forEach(track => track.stop());
+                    return;
+                }
                 //console.log('SDL audio recording: we have a microphone! Replacing silence callback.');
                 if (SDL3.audio_recording.silenceTimer !== undefined) {
                     clearInterval(SDL3.audio_recording.silenceTimer);
@@ -285,7 +300,9 @@ static bool EMSCRIPTENAUDIO_OpenDevice(SDL_AudioDevice *device)
                     //  and/or avoid flooding audio queues until we can actually play audio.
                     SDL3.audio_playback.currentPlaybackBuffer = SDL3.audio_playback.silenceBuffer;
                     dynCall('ip', $2, [$3]);
-                    SDL3.audio_playback.currentPlaybackBuffer = undefined;
+                    if (SDL3.audio_playback !== undefined) {  // the app's callback might have closed the device.
+                        SDL3.audio_playback.currentPlaybackBuffer = undefined;
+                    }
                 };
 
                 SDL3.audio_playback.silenceTimer = setInterval(silence_callback, ($1 / SDL3.audioContext.sampleRate) * 1000);

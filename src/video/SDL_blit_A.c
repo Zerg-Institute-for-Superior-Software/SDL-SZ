@@ -43,8 +43,10 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
     int dstskip = info->dst_skip;
     Uint8 alpha = info->a;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    Uint32 fill = ~(dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask);
+    const Uint32 src_alpha = ~(dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask);
+    const Uint32 fill = dstfmt->Amask ? 0 : src_alpha;
 
+    const __m128i src_alpha_mask = _mm_set1_epi32((int)src_alpha);
     const __m128i alpha_fill_mask = _mm_set1_epi32((int)fill);
     const __m128i srcA = _mm_set1_epi16(alpha);
 
@@ -57,6 +59,9 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
 
             // Load 4 dst pixels
             __m128i dst128 = _mm_loadu_si128((__m128i *)dst);
+
+            // The source is opaque
+            src128 = _mm_or_si128(src128, src_alpha_mask);
 
             __m128i src_lo = _mm_unpacklo_epi8(src128, _mm_setzero_si128());
             __m128i src_hi = _mm_unpackhi_epi8(src128, _mm_setzero_si128());
@@ -80,7 +85,7 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
 
             dst128 = _mm_packus_epi16(dst_lo, dst_hi);
 
-            // Set the alpha channels of dst to 255
+            // Set the unused channels of dst to 255
             dst128 = _mm_or_si128(dst128, alpha_fill_mask);
 
             _mm_storeu_si128((__m128i *)dst, dst128);
@@ -90,7 +95,7 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
         }
 
         for (; i < width; ++i) {
-            Uint32 src32 = *(Uint32 *)src;
+            Uint32 src32 = *(Uint32 *)src | src_alpha;
             Uint32 dst32 = *(Uint32 *)dst;
 
             FACTOR_BLEND_8888(src32, dst32, alpha);
@@ -214,14 +219,15 @@ static void BlitRGBtoRGBSurfaceAlpha128(SDL_BlitInfo *info)
     int srcskip = info->src_skip >> 2;
     Uint32 *dstp = (Uint32 *)info->dst;
     int dstskip = info->dst_skip >> 2;
+    const Uint32 fill = info->dst_fmt->Amask ? 0 : 0xff000000;
 
     while (height--) {
         /* *INDENT-OFF* */ // clang-format off
         DUFFS_LOOP({
-            Uint32 s = *srcp++;
+            Uint32 s = *srcp++ | 0xff000000;
             Uint32 d = *dstp;
-            *dstp++ = ((((s & 0x00fefefe) + (d & 0x00fefefe)) >> 1)
-                   + (s & d & 0x00010101)) | 0xff000000;
+            *dstp++ = (((s & 0xfefefefe) >> 1) + ((d & 0xfefefefe) >> 1)
+                   + (s & d & 0x01010101)) | fill;
         }, width);
         /* *INDENT-ON* */ // clang-format on
         srcp += srcskip;
@@ -242,18 +248,19 @@ static void BlitRGBtoRGBSurfaceAlpha(SDL_BlitInfo *info)
         int srcskip = info->src_skip >> 2;
         Uint32 *dstp = (Uint32 *)info->dst;
         int dstskip = info->dst_skip >> 2;
+        const Uint32 fill = info->dst_fmt->Amask ? 0 : 0xff000000;
         Uint32 s;
         Uint32 d;
 
         while (height--) {
             /* *INDENT-OFF* */ // clang-format off
             DUFFS_LOOP({
-                s = *srcp;
+                s = *srcp | 0xff000000;
                 d = *dstp;
 
                 FACTOR_BLEND_8888(s, d, alpha);
 
-                *dstp = d | 0xff000000;
+                *dstp = d | fill;
                 ++srcp;
                 ++dstp;
             }, width);
@@ -274,7 +281,7 @@ static void BlitRGBtoRGBSurfaceAlpha(SDL_BlitInfo *info)
 #define BLEND2x16_50(d, s, mask) \
     (((s & (mask | mask << 16)) >> 1) + ((d & (mask | mask << 16)) >> 1) + (s & d & (~(mask | mask << 16))))
 
-static void Blit16to16SurfaceAlpha128(SDL_BlitInfo *info, Uint16 mask)
+static void Blit16to16SurfaceAlpha128(SDL_BlitInfo *info, Uint32 mask)
 {
     int width = info->dst_w;
     int height = info->dst_h;
@@ -517,7 +524,7 @@ static void SDL_TARGETING("mmx") Blit555to555SurfaceAlphaMMX(SDL_BlitInfo *info)
 {
     unsigned alpha = info->a;
     if (alpha == 128) {
-        Blit16to16SurfaceAlpha128(info, 0xfbde);
+        Blit16to16SurfaceAlpha128(info, 0x7bde);
     } else {
         int width = info->dst_w;
         int height = info->dst_h;
@@ -695,7 +702,7 @@ static void Blit555to555SurfaceAlpha(SDL_BlitInfo *info)
 {
     unsigned alpha = info->a; // downscale alpha to 5 bits
     if (alpha == 128) {
-        Blit16to16SurfaceAlpha128(info, 0xfbde);
+        Blit16to16SurfaceAlpha128(info, 0x7bde);
     } else {
         int width = info->dst_w;
         int height = info->dst_h;
@@ -1330,6 +1337,11 @@ SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface)
 {
     const SDL_PixelFormatDetails *sf = surface->fmt;
     const SDL_PixelFormatDetails *df = surface->map.info.dst_fmt;
+
+    if (SDL_ISPIXELFORMAT_INDEXED(df->format)) {
+        // SDL_Blit_Slow() looks up the closest palette colors
+        return NULL;
+    }
 
     switch (surface->map.info.flags & ~SDL_COPY_RLE_MASK) {
     case SDL_COPY_BLEND:

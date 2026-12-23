@@ -868,6 +868,776 @@ static int SDLCALL iostrm_testFileWriteReadEndian(void *arg)
     return TEST_COMPLETED;
 }
 
+/* A stream that keeps what is written to it and that can be told to take the data in small pieces */
+typedef struct
+{
+    Uint8 data[64];
+    size_t size;         /* how much was written, also counts what doesn't fit into data */
+    size_t max_write;    /* the most that one write takes, 0 for no limit */
+    int not_ready_every; /* every n-th write takes nothing, 0 for never */
+    int num_writes;
+    int fail_write;      /* the n-th write takes only 5 bytes and then fails, 0 for never */
+    bool fail_close;
+    int num_closes;
+} TestSink;
+
+static size_t SDLCALL TestSinkWrite(void *userdata, const void *ptr, size_t size, SDL_IOStatus *status)
+{
+    TestSink *sink = (TestSink *)userdata;
+    size_t bytes = size;
+
+    ++sink->num_writes;
+    if (sink->not_ready_every && (sink->num_writes % sink->not_ready_every) == 0) {
+        *status = SDL_IO_STATUS_NOT_READY;
+        return 0;
+    }
+    if (sink->max_write && bytes > sink->max_write) {
+        bytes = sink->max_write;
+        *status = SDL_IO_STATUS_NOT_READY;
+    }
+    if (sink->num_writes == sink->fail_write) {
+        bytes = SDL_min(size, 5);
+        SDL_SetError("Lost some data");
+        *status = SDL_IO_STATUS_ERROR;
+    }
+    if (sink->size < sizeof(sink->data)) {
+        SDL_memcpy(sink->data + sink->size, ptr, SDL_min(bytes, sizeof(sink->data) - sink->size));
+    }
+    sink->size += bytes;
+    return bytes;
+}
+
+static bool SDLCALL TestSinkClose(void *userdata)
+{
+    TestSink *sink = (TestSink *)userdata;
+
+    ++sink->num_closes;
+    if (sink->fail_close) {
+        return SDL_SetError("The sink is full");
+    }
+    return true;
+}
+
+static SDL_IOStream *OpenTestSink(TestSink *sink)
+{
+    SDL_IOStreamInterface iface;
+    SDL_IOStream *stream;
+
+    SDL_INIT_INTERFACE(&iface);
+    iface.write = TestSinkWrite;
+    iface.close = TestSinkClose;
+    stream = SDL_OpenIO(&iface, sink);
+    SDLTest_AssertCheck(stream != NULL, "Verify that SDL_OpenIO() does not return NULL");
+    return stream;
+}
+
+/**
+ * Tests saving to a stream that doesn't take all of the data at once.
+ *
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFilePartialWrites(void *arg)
+{
+    static const struct
+    {
+        size_t max_write;
+        int not_ready_every;
+    } tests[] = {
+        { 0, 0 }, { 13, 0 }, { 10, 0 }, { 1, 0 }, { 10, 2 }, { 10, 3 }
+    };
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+        TestSink sink;
+        SDL_IOStream *stream;
+        bool result;
+
+        SDL_zero(sink);
+        sink.max_write = tests[i].max_write;
+        sink.not_ready_every = tests[i].not_ready_every;
+        stream = OpenTestSink(&sink);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDLTest_AssertPass("Saving to a stream that takes %d bytes at once and isn't ready every %d writes", (int)tests[i].max_write, tests[i].not_ready_every);
+        result = SDL_SaveFile_IO(stream, IOStreamAlphabetString, size, true);
+        SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveFile_IO, expected true, got %s", result ? "true" : "false");
+        SDLTest_AssertCheck(sink.size == size, "Verify number of saved bytes, expected %d, got %d", (int)size, (int)sink.size);
+        SDLTest_AssertCheck(SDL_memcmp(sink.data, IOStreamAlphabetString, size) == 0, "Verify saved data, expected '%s', got '%.*s'", IOStreamAlphabetString, (int)SDL_min(sink.size, sizeof(sink.data)), (const char *)sink.data);
+    }
+
+    return TEST_COMPLETED;
+}
+
+static bool IsDevice(const char *path)
+{
+    SDL_PathInfo info;
+
+    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_OTHER;
+}
+
+/**
+ * Tests saving to a stream that can't write its buffered data when it is closed.
+ *
+ * \sa SDL_SaveFile
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFileCloseFailure(void *arg)
+{
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        const bool fail_close = (i & 1) != 0;
+        const bool closeio = (i & 2) != 0;
+        const bool expected = !(fail_close && closeio);
+        TestSink sink;
+        SDL_IOStream *stream;
+        bool result;
+
+        SDL_zero(sink);
+        sink.fail_close = fail_close;
+        stream = OpenTestSink(&sink);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDL_ClearError();
+        result = SDL_SaveFile_IO(stream, IOStreamAlphabetString, size, closeio);
+        SDLTest_AssertCheck(result == expected, "Verify result from SDL_SaveFile_IO with closeio=%d if closing %s, expected %s, got %s", closeio, fail_close ? "fails" : "works", expected ? "true" : "false", result ? "true" : "false");
+        SDLTest_AssertCheck((*SDL_GetError() == '\0') == expected, "Verify that an error is set only on failure, got '%s'", SDL_GetError());
+        SDLTest_AssertCheck(sink.num_closes == (closeio ? 1 : 0), "Verify number of times that the stream was closed, expected %d, got %d", closeio ? 1 : 0, sink.num_closes);
+        if (!closeio) {
+            SDL_CloseIO(stream);
+        }
+    }
+
+    if (IsDevice("/dev/full")) {
+        const bool result = SDL_SaveFile("/dev/full", IOStreamAlphabetString, size);
+        SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile on a full device, expected false, got %s", result ? "true" : "false");
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests saving without a stream or without data.
+ *
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFileInvalidParam(void *arg)
+{
+    TestSink sink;
+    SDL_IOStream *stream;
+    bool result;
+
+    SDL_ClearError();
+    result = SDL_SaveFile_IO(NULL, IOStreamAlphabetString, 5, false);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(NULL, data, 5, false), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set, got '%s'", SDL_GetError());
+
+    SDL_ClearError();
+    result = SDL_SaveFile_IO(NULL, IOStreamAlphabetString, 5, true);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(NULL, data, 5, true), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set, got '%s'", SDL_GetError());
+
+    SDL_zero(sink);
+    stream = OpenTestSink(&sink);
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+
+    /* No data is fine if there is nothing to save */
+    result = SDL_SaveFile_IO(stream, NULL, 0, false);
+    SDLTest_AssertCheck(result == true, "Verify result from SDL_SaveFile_IO(stream, NULL, 0, false), expected true, got %s", result ? "true" : "false");
+
+    SDL_ClearError();
+    result = SDL_SaveFile_IO(stream, NULL, 5, false);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(stream, NULL, 5, false), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set, got '%s'", SDL_GetError());
+    SDLTest_AssertCheck(sink.num_closes == 0, "Verify that the stream is still open");
+
+    /* The stream is closed even in the case of an error */
+    result = SDL_SaveFile_IO(stream, NULL, 5, true);
+    SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(stream, NULL, 5, true), expected false, got %s", result ? "true" : "false");
+    SDLTest_AssertCheck(sink.num_closes == 1, "Verify number of times that the stream was closed, expected 1, got %d", sink.num_closes);
+    SDLTest_AssertCheck(sink.size == 0, "Verify number of saved bytes, expected 0, got %d", (int)sink.size);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that seeking in memory stops at the start and at the end, no matter how large the offset is.
+ *
+ * \sa SDL_SeekIO
+ * \sa SDL_IOFromConstMem
+ * \sa SDL_IOFromDynamicMem
+ */
+static int SDLCALL iostrm_testMemSeekLargeOffset(void *arg)
+{
+    static const struct
+    {
+        Sint64 offset;
+        Sint64 expected[3]; /* for SDL_IO_SEEK_SET, SDL_IO_SEEK_CUR from 10, and SDL_IO_SEEK_END */
+    } tests[] = {
+        { 0, { 0, 10, 26 } },
+        { 5, { 5, 15, 26 } },
+        { 16, { 16, 26, 26 } },
+        { 17, { 17, 26, 26 } },
+        { 26, { 26, 26, 26 } },
+        { 27, { 26, 26, 26 } },
+        { -10, { 0, 0, 16 } },
+        { -11, { 0, 0, 15 } },
+        { -26, { 0, 0, 0 } },
+        { -27, { 0, 0, 0 } },
+        { SDL_SINT64_C(0x7FFFFFFF), { 26, 26, 26 } },
+        { SDL_SINT64_C(0xFFFFFFF0), { 26, 26, 26 } },
+        { SDL_SINT64_C(0x100000008), { 26, 26, 26 } },
+        { -SDL_SINT64_C(0x7FFFFFFF), { 0, 0, 0 } },
+        { -SDL_SINT64_C(0xFFFFFFF0), { 0, 0, 0 } },
+        { -SDL_SINT64_C(0x100000008), { 0, 0, 0 } },
+        { SDL_SINT64_C(0x1000000000000000), { 26, 26, 26 } },
+        { -SDL_SINT64_C(0x1000000000000000), { 0, 0, 0 } },
+        { SDL_MAX_SINT64, { 26, 26, 26 } },
+        { SDL_MIN_SINT64 + 1, { 0, 0, 0 } },
+        { SDL_MIN_SINT64, { 0, 0, 0 } }
+    };
+    static const SDL_IOWhence whences[] = { SDL_IO_SEEK_SET, SDL_IO_SEEK_CUR, SDL_IO_SEEK_END };
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int dynamic, i, j;
+
+    for (dynamic = 0; dynamic < 2; dynamic++) {
+        SDL_IOStream *stream = dynamic ? SDL_IOFromDynamicMem() : SDL_IOFromConstMem(IOStreamAlphabetString, size);
+        SDLTest_AssertCheck(stream != NULL, "Verify that opening %s memory does not return NULL", dynamic ? "dynamic" : "constant");
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+        if (dynamic) {
+            SDL_WriteIO(stream, IOStreamAlphabetString, size);
+        }
+
+        for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+            for (j = 0; j < (int)SDL_arraysize(whences); j++) {
+                const Sint64 expected = tests[i].expected[j];
+                Sint64 result;
+                Uint8 value = 0;
+
+                SDL_SeekIO(stream, 10, SDL_IO_SEEK_SET);
+                result = SDL_SeekIO(stream, tests[i].offset, whences[j]);
+                SDLTest_AssertCheck(result == expected, "Verify result from SDL_SeekIO with offset %" SDL_PRIs64 " and whence %d, expected %" SDL_PRIs64 ", got %" SDL_PRIs64, tests[i].offset, (int)whences[j], expected, result);
+                if (result == expected && expected < (Sint64)size) {
+                    SDL_ReadU8(stream, &value);
+                    SDLTest_AssertCheck(value == IOStreamAlphabetString[expected], "Verify data at the new position, expected '%c', got '%c'", IOStreamAlphabetString[expected], value);
+                }
+            }
+        }
+        SDL_CloseIO(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/* A stream that delivers 'size' bytes, but reports another size */
+typedef struct
+{
+    Sint64 reported_size;
+    size_t size;
+    size_t pos;
+} TestSource;
+
+static Sint64 SDLCALL TestSourceSize(void *userdata)
+{
+    return ((TestSource *)userdata)->reported_size;
+}
+
+static size_t SDLCALL TestSourceRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    TestSource *source = (TestSource *)userdata;
+    Uint8 *dst = (Uint8 *)ptr;
+    size_t bytes = SDL_min(size, source->size - source->pos);
+    size_t i;
+
+    for (i = 0; i < bytes; i++) {
+        dst[i] = (Uint8)((source->pos + i) % 251);
+    }
+    source->pos += bytes;
+    if (bytes < size) {
+        *status = SDL_IO_STATUS_EOF;
+    }
+    return bytes;
+}
+
+/**
+ * Tests loading from streams that don't know their size.
+ *
+ * \sa SDL_LoadFile
+ * \sa SDL_LoadFile_IO
+ */
+static int SDLCALL iostrm_testLoadFileUnknownSize(void *arg)
+{
+    static const TestSource tests[] = {
+        { 3000, 3000, 0 },
+        { -1, 3000, 0 },
+        { -1, 0, 0 },
+        { 0, 3000, 0 },
+        { 0, 1024, 0 },
+        { 0, 1, 0 },
+        { 0, 0, 0 }
+    };
+    FILE *fp;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+        TestSource source = tests[i];
+        SDL_IOStreamInterface iface;
+        SDL_IOStream *stream;
+        size_t size = 12345;
+        Uint8 *data;
+
+        SDL_INIT_INTERFACE(&iface);
+        iface.size = TestSourceSize;
+        iface.read = TestSourceRead;
+        stream = SDL_OpenIO(&iface, &source);
+        SDLTest_AssertCheck(stream != NULL, "Verify that SDL_OpenIO() does not return NULL");
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDLTest_AssertPass("Loading %d bytes from a stream that reports a size of %d", (int)source.size, (int)source.reported_size);
+        data = (Uint8 *)SDL_LoadFile_IO(stream, &size, true);
+        SDLTest_AssertCheck(data != NULL, "Verify that SDL_LoadFile_IO() does not return NULL");
+        SDLTest_AssertCheck(size == source.size, "Verify number of loaded bytes, expected %d, got %d", (int)source.size, (int)size);
+        if (data && size == source.size) {
+            size_t n = 0;
+            while (n < size && data[n] == (Uint8)(n % 251)) {
+                ++n;
+            }
+            SDLTest_AssertCheck(n == size, "Verify loaded data, first difference at %d of %d", (int)n, (int)size);
+            SDLTest_AssertCheck(data[size] == 0, "Verify that the data is terminated with a zero byte");
+        }
+        SDL_free(data);
+    }
+
+    /* The files in /proc on Linux are generated when they are read and have a size of 0 */
+    fp = fopen("/proc/version", "rb");
+    if (fp) {
+        char expected[4096];
+        const size_t expected_size = fread(expected, 1, sizeof(expected), fp);
+        fclose(fp);
+        if (expected_size > 0 && expected_size < sizeof(expected)) {
+            size_t size = 0;
+            void *data = SDL_LoadFile("/proc/version", &size);
+            SDLTest_AssertCheck(size == expected_size, "Verify number of bytes loaded from /proc/version, expected %d, got %d", (int)expected_size, (int)size);
+            SDLTest_AssertCheck(data && size == expected_size && SDL_memcmp(data, expected, size) == 0, "Verify data loaded from /proc/version");
+            SDL_free(data);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests flushing a device that can't be synced to disk.
+ *
+ * \sa SDL_FlushIO
+ */
+static int SDLCALL iostrm_testFlushDevice(void *arg)
+{
+#ifdef SDL_PLATFORM_LINUX
+    const struct
+    {
+        const char *path;
+        bool expected;
+    } tests[] = {
+        { IOStreamWriteTestFilename, true },
+        { "/dev/null", true },
+        { "/dev/full", false }
+    };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(tests); i++) {
+        const bool expected = tests[i].expected;
+        SDL_IOStream *stream;
+        SDL_IOStatus status;
+        size_t written;
+        bool result;
+
+        if (tests[i].path[0] == '/' && !IsDevice(tests[i].path)) {
+            SDLTest_Log("There is no %s on this system", tests[i].path);
+            continue;
+        }
+
+        stream = SDL_IOFromFile(tests[i].path, "wb");
+        SDLTest_AssertCheck(stream != NULL, "Verify that opening %s does not return NULL", tests[i].path);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        written = SDL_WriteIO(stream, IOStreamAlphabetString, 10);
+        SDLTest_AssertCheck(written == 10, "Verify result from SDL_WriteIO, expected 10, got %d", (int)written);
+        result = SDL_FlushIO(stream);
+        SDLTest_AssertCheck(result == expected, "Verify result from SDL_FlushIO for %s, expected %s, got %s (%s)", tests[i].path, expected ? "true" : "false", result ? "true" : "false", SDL_GetError());
+        status = SDL_GetIOStatus(stream);
+        SDLTest_AssertCheck(status == (expected ? SDL_IO_STATUS_READY : SDL_IO_STATUS_ERROR), "Verify the status of the stream, expected %d, got %d", (int)(expected ? SDL_IO_STATUS_READY : SDL_IO_STATUS_ERROR), (int)status);
+        SDL_CloseIO(stream);
+    }
+
+    return TEST_COMPLETED;
+#else
+    SDLTest_Log("This test needs the devices of a Linux system");
+    return TEST_SKIPPED;
+#endif
+}
+
+/**
+ * Tests that a write that fails halfway is reported as an error.
+ *
+ * \sa SDL_WriteIO
+ * \sa SDL_GetIOStatus
+ */
+static int SDLCALL iostrm_testWriteDiskFull(void *arg)
+{
+    /* The first write fits into the buffer of the C library. The second one fills the rest of the buffer and then fails. */
+    static const size_t sizes[] = { 100, 100000, 100 };
+    static const Uint8 data[100000];
+    SDL_IOStream *stream;
+    int num_incomplete = 0;
+    int i;
+
+    if (!IsDevice("/dev/full")) {
+        SDLTest_Log("There is no /dev/full on this system");
+        return TEST_SKIPPED;
+    }
+
+    stream = SDL_IOFromFile("/dev/full", "wb");
+    SDLTest_AssertCheck(stream != NULL, "Verify that opening /dev/full does not return NULL");
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); i++) {
+        const size_t written = SDL_WriteIO(stream, data, sizes[i]);
+        const SDL_IOStatus status = SDL_GetIOStatus(stream);
+
+        SDLTest_Log("Wrote %d of %d bytes", (int)written, (int)sizes[i]);
+        if (written < sizes[i]) {
+            ++num_incomplete;
+            SDLTest_AssertCheck(status == SDL_IO_STATUS_ERROR, "Verify the status after an incomplete write, expected %d, got %d", (int)SDL_IO_STATUS_ERROR, (int)status);
+            SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that an error is set after an incomplete write, got '%s'", SDL_GetError());
+        } else {
+            SDLTest_AssertCheck(written == sizes[i], "Verify result from SDL_WriteIO, expected %d, got %d", (int)sizes[i], (int)written);
+            SDLTest_AssertCheck(status == SDL_IO_STATUS_READY, "Verify the status after a complete write, expected %d, got %d", (int)SDL_IO_STATUS_READY, (int)status);
+        }
+    }
+    SDLTest_AssertCheck(num_incomplete > 0, "Verify that a write to a full device is incomplete");
+    SDL_CloseIO(stream);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that saving stops if a write fails after a part of the data.
+ *
+ * \sa SDL_SaveFile_IO
+ */
+static int SDLCALL iostrm_testSaveFilePartialWriteError(void *arg)
+{
+    const size_t size = SDL_strlen(IOStreamAlphabetString);
+    int fail_write;
+
+    for (fail_write = 1; fail_write <= 3; fail_write++) {
+        TestSink sink;
+        SDL_IOStream *stream;
+        bool result;
+
+        SDL_zero(sink);
+        sink.max_write = 10;
+        sink.fail_write = fail_write;
+        stream = OpenTestSink(&sink);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        SDL_ClearError();
+        result = SDL_SaveFile_IO(stream, IOStreamAlphabetString, size, false);
+        SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO if write %d fails, expected false, got %s", fail_write, result ? "true" : "false");
+        SDLTest_AssertCheck(SDL_strcmp(SDL_GetError(), "Lost some data") == 0, "Verify that the error of the stream is kept, got '%s'", SDL_GetError());
+        SDLTest_AssertCheck(sink.num_writes == fail_write, "Verify number of writes, expected %d, got %d", fail_write, sink.num_writes);
+        SDL_CloseIO(stream);
+    }
+
+    /* The C library drops the contents of its buffer if they can't be written. The rest of the data fits into the buffer again. */
+    if (IsDevice("/dev/full")) {
+        static const Uint8 data[6000];
+        SDL_IOStream *stream = SDL_IOFromFile("/dev/full", "wb");
+        SDLTest_AssertCheck(stream != NULL, "Verify that opening /dev/full does not return NULL");
+        if (stream) {
+            bool result;
+
+            SDL_WriteIO(stream, data, 100);
+            result = SDL_SaveFile_IO(stream, data, sizeof(data), false);
+            SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO on a full device, expected false, got %s", result ? "true" : "false");
+            SDL_CloseIO(stream);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests memory streams that have no memory at all.
+ *
+ * \sa SDL_IOFromMem
+ * \sa SDL_IOFromConstMem
+ * \sa SDL_IOFromDynamicMem
+ */
+static int SDLCALL iostrm_testMemNull(void *arg)
+{
+    static const char *names[] = { "SDL_IOFromMem(NULL, 0)", "SDL_IOFromConstMem(NULL, 0)", "SDL_IOFromDynamicMem()" };
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(names); i++) {
+        SDL_IOStream *stream = (i == 0) ? SDL_IOFromMem(NULL, 0) : (i == 1) ? SDL_IOFromConstMem(NULL, 0) : SDL_IOFromDynamicMem();
+        SDL_IOStatus status;
+        char buffer[4] = { 'a', 'b', 'c', 'd' };
+        size_t size = 12345;
+        size_t bytes;
+        char *data;
+
+        SDLTest_AssertCheck(stream != NULL, "Verify that %s does not return NULL", names[i]);
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        bytes = SDL_ReadIO(stream, buffer, sizeof(buffer));
+        status = SDL_GetIOStatus(stream);
+        SDLTest_AssertCheck(bytes == 0, "Verify result from SDL_ReadIO, expected 0, got %d", (int)bytes);
+        SDLTest_AssertCheck(status == SDL_IO_STATUS_EOF, "Verify the status after reading, expected %d, got %d", (int)SDL_IO_STATUS_EOF, (int)status);
+        SDLTest_AssertCheck(SDL_memcmp(buffer, "abcd", sizeof(buffer)) == 0, "Verify that the buffer is unchanged");
+
+        data = (char *)SDL_LoadFile_IO(stream, &size, false);
+        SDLTest_AssertCheck(data && size == 0 && *data == '\0', "Verify that SDL_LoadFile_IO returns an empty string");
+        SDL_free(data);
+
+        if (i == 0) {
+            bytes = SDL_WriteIO(stream, buffer, sizeof(buffer));
+            status = SDL_GetIOStatus(stream);
+            SDLTest_AssertCheck(bytes == 0, "Verify result from SDL_WriteIO, expected 0, got %d", (int)bytes);
+            SDLTest_AssertCheck(status == SDL_IO_STATUS_ERROR, "Verify the status after writing, expected %d, got %d", (int)SDL_IO_STATUS_ERROR, (int)status);
+        }
+        SDL_CloseIO(stream);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests the status after reading at the end of a file
+ *
+ * \sa SDL_ReadIO
+ * \sa SDL_GetIOStatus
+ */
+static int SDLCALL iostrm_testFileReadAtEnd(void *arg)
+{
+    /* The size of the file, and of up to three reads. All but the last one can be done completely. */
+    static const int sizes[][4] = {
+        { 12, 100, 0, 0 },
+        { 12, 5, 100, 0 },
+        { 12, 2000, 0, 0 },
+        { 1500, 2000, 0, 0 },
+        { 1500, 1000, 501, 0 },
+        { 1500, 10, 2000, 0 },
+        { 1500, 1000, 500, 1 },
+        { 4096, 4096, 1, 0 },
+        { 4096, 2048, 1024, 1025 }
+    };
+    static Uint8 data[4096];
+    static Uint8 buffer[4096];
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(data); ++i) {
+        data[i] = (Uint8)(i % 251);
+    }
+
+    for (i = 0; i < SDL_arraysize(sizes); ++i) {
+        const int file_size = sizes[i][0];
+        int position = 0;
+        SDL_IOStream *rw;
+
+        SDLTest_AssertCheck(SDL_SaveFile(IOStreamWriteTestFilename, data, file_size), "Create a file with %d bytes", file_size);
+        rw = SDL_IOFromFile(IOStreamWriteTestFilename, "rb");
+        SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+        if (rw == NULL) {
+            return TEST_ABORTED;
+        }
+        for (j = 1; j < SDL_arraysize(sizes[i]) && sizes[i][j]; ++j) {
+            const int size = sizes[i][j];
+            const int expected = SDL_min(size, file_size - position);
+            const SDL_IOStatus expected_status = (expected < size) ? SDL_IO_STATUS_EOF : SDL_IO_STATUS_READY;
+            const int result = (int)SDL_ReadIO(rw, buffer, size);
+            const SDL_IOStatus status = SDL_GetIOStatus(rw);
+
+            SDLTest_AssertCheck(result == expected, "Verify result of reading %d bytes at %d of %d, expected: %d, got: %d", size, position, file_size, expected, result);
+            SDLTest_AssertCheck(status == expected_status, "Verify status, expected: %d, got: %d", expected_status, status);
+            SDLTest_AssertCheck(SDL_memcmp(buffer, data + position, expected) == 0, "Verify that the data is correct");
+            position += expected;
+        }
+        SDL_CloseIO(rw);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that a failed seek is reported
+ *
+ * \sa SDL_SeekIO
+ */
+static int SDLCALL iostrm_testFileSeekFailure(void *arg)
+{
+    static const struct { Sint64 offset; SDL_IOWhence whence; } seeks[] = {
+        { -1, SDL_IO_SEEK_SET },
+        { -100, SDL_IO_SEEK_CUR },
+        { -100, SDL_IO_SEEK_END }
+    };
+    SDL_IOStream *rw;
+    Sint64 result;
+    int i;
+
+    rw = SDL_IOFromFile(IOStreamReadTestFilename, "rb");
+    SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+    if (rw == NULL) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(seeks); ++i) {
+        result = SDL_SeekIO(rw, 4, SDL_IO_SEEK_SET);
+        SDLTest_AssertCheck(result == 4, "Verify result of seeking to 4, expected: 4, got: %" SDL_PRIs64, result);
+
+        SDL_ClearError();
+        result = SDL_SeekIO(rw, seeks[i].offset, seeks[i].whence);
+        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, seeks[i].whence, result);
+        SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that the error is set, got: '%s'", SDL_GetError());
+    }
+
+    SDL_CloseIO(rw);
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests the size of a file that is being written
+ *
+ * \sa SDL_GetIOSize
+ */
+static int SDLCALL iostrm_testFileSizeAfterWrite(void *arg)
+{
+    /* The position for each write, its size, and the size of the file afterwards */
+    static const int writes[][3] = {
+        { 0, 10, 10 },
+        { 10, 5, 15 },
+        { 0, 10, 15 },
+        { 0, 16, 16 },
+        { 16, 1020, 1036 },
+        { 1036, 3000, 4036 },
+        { 4036, 1, 4037 }
+    };
+    static Uint8 data[3000];
+    SDL_IOStream *rw;
+    Sint64 result;
+    int i;
+
+    rw = SDL_IOFromFile(IOStreamWriteTestFilename, "w+b");
+    SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+    if (rw == NULL) {
+        return TEST_ABORTED;
+    }
+    result = SDL_GetIOSize(rw);
+    SDLTest_AssertCheck(result == 0, "Verify size of a new file, expected: 0, got: %" SDL_PRIs64, result);
+
+    for (i = 0; i < SDL_arraysize(writes); ++i) {
+        const int position = writes[i][0];
+        const int size = writes[i][1];
+        const int expected = writes[i][2];
+
+        SDL_SeekIO(rw, position, SDL_IO_SEEK_SET);
+        result = (Sint64)SDL_WriteIO(rw, data, size);
+        SDLTest_AssertCheck(result == size, "Verify result of writing %d bytes at %d, got: %" SDL_PRIs64, size, position, result);
+        result = SDL_GetIOSize(rw);
+        SDLTest_AssertCheck(result == expected, "Verify size of the file, expected: %d, got: %" SDL_PRIs64, expected, result);
+        result = SDL_TellIO(rw);
+        SDLTest_AssertCheck(result == position + size, "Verify position in the file, expected: %d, got: %" SDL_PRIs64, position + size, result);
+    }
+    SDL_CloseIO(rw);
+
+    rw = SDL_IOFromFile(IOStreamWriteTestFilename, "ab");
+    SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+    if (rw == NULL) {
+        return TEST_ABORTED;
+    }
+    result = (Sint64)SDL_WriteIO(rw, data, 10);
+    SDLTest_AssertCheck(result == 10, "Verify result of appending 10 bytes, got: %" SDL_PRIs64, result);
+    result = SDL_GetIOSize(rw);
+    SDLTest_AssertCheck(result == 4047, "Verify size of the file, expected: 4047, got: %" SDL_PRIs64, result);
+    SDL_CloseIO(rw);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that a failed seek doesn't change the position
+ *
+ * \sa SDL_SeekIO
+ * \sa SDL_ReadIO
+ */
+static int SDLCALL iostrm_testFilePositionAfterSeekFailure(void *arg)
+{
+    static const struct { Sint64 offset; int whence; } seeks[] = {
+        { -1, SDL_IO_SEEK_SET },
+        { -100, SDL_IO_SEEK_CUR },
+        { -3000, SDL_IO_SEEK_END },
+        { 0, 99 }
+    };
+    static Uint8 data[2000];
+    Uint8 buffer[4];
+    SDL_IOStream *rw;
+    Sint64 result;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(data); ++i) {
+        data[i] = (Uint8)(i % 251);
+    }
+    SDLTest_AssertCheck(SDL_SaveFile(IOStreamWriteTestFilename, data, sizeof(data)), "Create a file with %d bytes", (int)sizeof(data));
+
+    for (i = 0; i < SDL_arraysize(seeks); ++i) {
+        rw = SDL_IOFromFile(IOStreamWriteTestFilename, "rb");
+        SDLTest_AssertCheck(rw != NULL, "Verify opening file with SDL_IOFromFile does not return NULL");
+        if (rw == NULL) {
+            return TEST_ABORTED;
+        }
+        result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
+        SDLTest_AssertCheck(result == 4, "Verify result of reading 4 bytes, got: %" SDL_PRIs64, result);
+
+        result = SDL_SeekIO(rw, seeks[i].offset, (SDL_IOWhence)seeks[i].whence);
+        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, seeks[i].whence, result);
+
+        result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
+        SDLTest_AssertCheck(result == 4, "Verify result of reading 4 bytes, got: %" SDL_PRIs64, result);
+        SDLTest_AssertCheck(buffer[0] == data[4], "Verify the next byte, expected: %d, got: %d", data[4], buffer[0]);
+        result = SDL_TellIO(rw);
+        SDLTest_AssertCheck(result == 8, "Verify the position, expected: 8, got: %" SDL_PRIs64, result);
+
+        result = SDL_SeekIO(rw, 100, SDL_IO_SEEK_CUR);
+        SDLTest_AssertCheck(result == 108, "Verify result of a good seek, expected: 108, got: %" SDL_PRIs64, result);
+        result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
+        SDLTest_AssertCheck(result == 4 && buffer[0] == data[108], "Verify the next byte, expected: %d, got: %d", data[108], buffer[0]);
+        SDL_CloseIO(rw);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* IOStream test cases */
@@ -919,10 +1689,68 @@ static const SDLTest_TestCaseReference iostrmTest12 = {
     iostrm_testConstMemEmpty, "iostrm_testConstMemEmpty", "Tests opening empty (const) memory stream", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestSaveFilePartialWrites = {
+    iostrm_testSaveFilePartialWrites, "iostrm_testSaveFilePartialWrites", "Tests saving to a stream that takes the data in pieces", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestSaveFileCloseFailure = {
+    iostrm_testSaveFileCloseFailure, "iostrm_testSaveFileCloseFailure", "Tests saving to a stream that fails when it is closed", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestSaveFileInvalidParam = {
+    iostrm_testSaveFileInvalidParam, "iostrm_testSaveFileInvalidParam", "Tests saving without a stream or without data", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestMemSeekLargeOffset = {
+    iostrm_testMemSeekLargeOffset, "iostrm_testMemSeekLargeOffset", "Tests seeking far outside of a memory stream", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestLoadFileUnknownSize = {
+    iostrm_testLoadFileUnknownSize, "iostrm_testLoadFileUnknownSize", "Tests loading from streams that don't know their size", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestFlushDevice = {
+    iostrm_testFlushDevice, "iostrm_testFlushDevice", "Tests flushing a device that can't be synced", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestWriteDiskFull = {
+    iostrm_testWriteDiskFull, "iostrm_testWriteDiskFull", "Tests that a write that fails halfway is reported as an error", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestSaveFilePartialWriteError = {
+    iostrm_testSaveFilePartialWriteError, "iostrm_testSaveFilePartialWriteError", "Tests that saving stops if a write fails halfway", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestMemNull = {
+    iostrm_testMemNull, "iostrm_testMemNull", "Tests memory streams that have no memory at all", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestFileReadAtEnd = {
+    iostrm_testFileReadAtEnd, "iostrm_testFileReadAtEnd", "Tests the status after reading at the end of a file", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestFileSeekFailure = {
+    iostrm_testFileSeekFailure, "iostrm_testFileSeekFailure", "Tests that a failed seek is reported", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestFileSizeAfterWrite = {
+    iostrm_testFileSizeAfterWrite, "iostrm_testFileSizeAfterWrite", "Tests the size of a file that is being written", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference iostrmTestFilePositionAfterSeekFailure = {
+    iostrm_testFilePositionAfterSeekFailure, "iostrm_testFilePositionAfterSeekFailure", "Tests that a failed seek doesn't change the position", TEST_ENABLED
+};
+
 /* Sequence of IOStream test cases */
 static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
-    &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12, NULL
+    &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
+    &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
+    &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
+    &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
+    &iostrmTestFileReadAtEnd, &iostrmTestFileSeekFailure, &iostrmTestFileSizeAfterWrite,
+    &iostrmTestFilePositionAfterSeekFailure,
+    NULL
 };
 
 /* IOStream test suite (global) */

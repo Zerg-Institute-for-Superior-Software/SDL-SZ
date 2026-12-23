@@ -77,6 +77,11 @@ static SDL_TimerData SDL_timer_data;
  * Timers are removed by simply setting a canceled flag
  */
 
+static Uint64 SDL_GetScheduledTime(Uint64 now, Uint64 interval)
+{
+    return (interval < SDL_MAX_UINT64 - now) ? (now + interval) : SDL_MAX_UINT64;
+}
+
 static void SDL_AddTimerInternal(SDL_TimerData *data, SDL_Timer *timer)
 {
     SDL_Timer *prev, *curr;
@@ -172,7 +177,7 @@ static int SDLCALL SDL_TimerThread(void *_data)
             if (interval > 0) {
                 // Reschedule this timer
                 current->interval = interval;
-                current->scheduled = tick + interval;
+                current->scheduled = SDL_GetScheduledTime(tick, interval);
                 SDL_AddTimerInternal(data, current);
             } else {
                 if (!freelist_head) {
@@ -300,6 +305,7 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
     SDL_TimerData *data = &SDL_timer_data;
     SDL_Timer *timer;
     SDL_TimerMap *entry;
+    SDL_TimerID timerID;
 
     CHECK_PARAM(!callback_ms && !callback_ns) {
         SDL_InvalidParamError("callback");
@@ -325,12 +331,13 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
             return 0;
         }
     }
-    timer->timerID = SDL_GetNextObjectID();
+    timerID = SDL_GetNextObjectID();
+    timer->timerID = timerID;
     timer->callback_ms = callback_ms;
     timer->callback_ns = callback_ns;
     timer->userdata = userdata;
     timer->interval = interval;
-    timer->scheduled = SDL_GetTicksNS() + timer->interval;
+    timer->scheduled = SDL_GetScheduledTime(SDL_GetTicksNS(), timer->interval);
     SDL_SetAtomicInt(&timer->canceled, 0);
 
     entry = (SDL_TimerMap *)SDL_malloc(sizeof(*entry));
@@ -339,7 +346,7 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
         return 0;
     }
     entry->timer = timer;
-    entry->timerID = timer->timerID;
+    entry->timerID = timerID;
 
     SDL_LockMutex(data->timermap_lock);
     entry->next = data->timermap;
@@ -355,7 +362,8 @@ static SDL_TimerID SDL_CreateTimer(Uint64 interval, SDL_TimerCallback callback_m
     // Wake up the timer thread if necessary
     SDL_SignalSemaphore(data->sem);
 
-    return entry->timerID;
+    // The timer may have finished already, so the entry and the timer can't be used here
+    return timerID;
 }
 
 SDL_TimerID SDL_AddTimer(Uint32 interval, SDL_TimerCallback callback, void *userdata)
@@ -388,18 +396,15 @@ bool SDL_RemoveTimer(SDL_TimerID id)
             } else {
                 data->timermap = entry->next;
             }
+
+            // SDL_CreateTimer() takes this lock before it reuses a timer, so this is still the right one
+            canceled = SDL_CompareAndSwapAtomicInt(&entry->timer->canceled, 0, 1);
             break;
         }
     }
     SDL_UnlockMutex(data->timermap_lock);
 
-    if (entry) {
-        if (!SDL_GetAtomicInt(&entry->timer->canceled)) {
-            SDL_SetAtomicInt(&entry->timer->canceled, 1);
-            canceled = true;
-        }
-        SDL_free(entry);
-    }
+    SDL_free(entry);
     if (canceled) {
         return true;
     } else {
@@ -433,15 +438,32 @@ static SDL_TimerData SDL_timer_data;
 static void SDL_Emscripten_TimerHelper(void *userdata)
 {
     SDL_TimerMap *entry = (SDL_TimerMap *)userdata;
+    const SDL_TimerID timerID = entry->timerID;
+    Uint64 interval;
+
     if (entry->callback_ms) {
-        entry->interval = SDL_MS_TO_NS(entry->callback_ms(entry->userdata, entry->timerID, (Uint32)SDL_NS_TO_MS(entry->interval)));
+        interval = SDL_MS_TO_NS(entry->callback_ms(entry->userdata, timerID, (Uint32)SDL_NS_TO_MS(entry->interval)));
     } else {
-        entry->interval = entry->callback_ns(entry->userdata, entry->timerID, entry->interval);
+        interval = entry->callback_ns(entry->userdata, timerID, entry->interval);
     }
+
+    // The callback may have removed the timer, so look it up again
+    for (entry = SDL_timer_data.timermap; entry; entry = entry->next) {
+        if (entry->timerID == timerID) {
+            break;
+        }
+    }
+    if (!entry) {
+        return;
+    }
+
+    entry->interval = interval;
     if (entry->interval > 0) {
         entry->timeoutID = emscripten_set_timeout(&SDL_Emscripten_TimerHelper,
                                                   SDL_NS_TO_MS(entry->interval),
                                                   entry);
+    } else {
+        SDL_RemoveTimer(timerID);
     }
 }
 
@@ -540,6 +562,7 @@ bool SDL_RemoveTimer(SDL_TimerID id)
 typedef unsigned __int128 Uint128;
 #endif
 
+static SDL_AtomicInt ticks_started; // Set when all of the values below are ready to use
 static Uint64 tick_start;
 #ifdef USE_128BIT_MATH
 static Uint64 tick_numerator_ns;
@@ -592,12 +615,13 @@ static void SDLCALL SDL_TimerResolutionChanged(void *userdata, const char *name,
 
 void SDL_InitTicks(void)
 {
+    static SDL_SpinLock lock;
     Uint64 tick_freq;
 #ifndef USE_128BIT_MATH
     Uint64 gcd;
 #endif
 
-    if (tick_start) {
+    if (SDL_GetAtomicInt(&ticks_started)) {
         return;
     }
 
@@ -609,23 +633,26 @@ void SDL_InitTicks(void)
     tick_freq = SDL_GetPerformanceFrequency();
     SDL_assert(tick_freq > 0 && tick_freq <= (Uint64)SDL_MAX_UINT32);
 
+    // Several threads may get here at the same time, all of them have to use the same start
+    SDL_LockSpinlock(&lock);
+    if (!SDL_GetAtomicInt(&ticks_started)) {
 #ifdef USE_128BIT_MATH
-    tick_numerator_ns = ((Uint64)SDL_NS_PER_SECOND << 32) / tick_freq;
-    tick_numerator_ms = ((Uint64)SDL_MS_PER_SECOND << 32) / tick_freq;
+        tick_numerator_ns = ((Uint64)SDL_NS_PER_SECOND << 32) / tick_freq;
+        tick_numerator_ms = ((Uint64)SDL_MS_PER_SECOND << 32) / tick_freq;
 #else
-    gcd = SDL_CalculateGCD(SDL_NS_PER_SECOND, tick_freq);
-    tick_numerator_ns = (Uint32)(SDL_NS_PER_SECOND / gcd);
-    tick_denominator_ns = (Uint32)(tick_freq / gcd);
+        gcd = SDL_CalculateGCD(SDL_NS_PER_SECOND, tick_freq);
+        tick_numerator_ns = (Uint32)(SDL_NS_PER_SECOND / gcd);
+        tick_denominator_ns = (Uint32)(tick_freq / gcd);
 
-    gcd = SDL_CalculateGCD(SDL_MS_PER_SECOND, tick_freq);
-    tick_numerator_ms = (Uint32)(SDL_MS_PER_SECOND / gcd);
-    tick_denominator_ms = (Uint32)(tick_freq / gcd);
+        gcd = SDL_CalculateGCD(SDL_MS_PER_SECOND, tick_freq);
+        tick_numerator_ms = (Uint32)(SDL_MS_PER_SECOND / gcd);
+        tick_denominator_ms = (Uint32)(tick_freq / gcd);
 #endif
 
-    tick_start = SDL_GetPerformanceCounter();
-    if (!tick_start) {
-        --tick_start;
+        tick_start = SDL_GetPerformanceCounter();
+        SDL_SetAtomicInt(&ticks_started, 1);
     }
+    SDL_UnlockSpinlock(&lock);
 }
 
 void SDL_QuitTicks(void)
@@ -635,14 +662,14 @@ void SDL_QuitTicks(void)
 
     SDL_SetSystemTimerResolutionMS(0); // always release our timer resolution request.
 
-    tick_start = 0;
+    SDL_SetAtomicInt(&ticks_started, 0);
 }
 
 Uint64 SDL_GetTicksNS(void)
 {
     Uint64 starting_value, value;
 
-    if (!tick_start) {
+    if (!SDL_GetAtomicInt(&ticks_started)) {
         SDL_InitTicks();
     }
 
@@ -660,7 +687,7 @@ Uint64 SDL_GetTicks(void)
 {
     Uint64 starting_value, value;
 
-    if (!tick_start) {
+    if (!SDL_GetAtomicInt(&ticks_started)) {
         SDL_InitTicks();
     }
 
@@ -687,7 +714,7 @@ void SDL_DelayNS(Uint64 ns)
 void SDL_DelayPrecise(Uint64 ns)
 {
     Uint64 current_value = SDL_GetTicksNS();
-    const Uint64 target_value = current_value + ns;
+    const Uint64 target_value = (ns < SDL_MAX_UINT64 - current_value) ? (current_value + ns) : SDL_MAX_UINT64;
 
     // Sleep for a short number of cycles when real sleeps are desired.
     // We'll use 1 ms, it's the minimum guaranteed to produce real sleeps across

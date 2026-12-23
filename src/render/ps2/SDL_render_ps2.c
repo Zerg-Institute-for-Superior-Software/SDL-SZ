@@ -52,10 +52,18 @@ typedef struct
 {
     GSGLOBAL *gsGlobal;
     uint64_t drawColor;
-    SDL_Rect *viewport;
+    SDL_Rect viewport;
+    SDL_Rect cliprect;
+    bool cliprect_enabled;
     int32_t vsync_callback_id;
     int vsync; // 0 (Disabled), 1 (Enabled), -1 (Dynamic)
 } PS2_RenderData;
+
+typedef struct
+{
+    GSTEXTURE texture;
+    SDL_Rect locked_rect;
+} PS2_TextureData;
 
 static int vsync_sema_id = 0;
 
@@ -139,23 +147,30 @@ static void PS2_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event
 
 static bool PS2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
-    GSTEXTURE *ps2_tex = (GSTEXTURE *)SDL_calloc(1, sizeof(GSTEXTURE));
+    PS2_TextureData *texturedata;
+    GSTEXTURE *ps2_tex;
 
-    if (!ps2_tex) {
+    if (texture->access == SDL_TEXTUREACCESS_TARGET) {
+        return SDL_SetError("Render targets not supported by the PS2 renderer");
+    }
+
+    texturedata = (PS2_TextureData *)SDL_calloc(1, sizeof(*texturedata));
+    if (!texturedata) {
         return false;
     }
 
+    ps2_tex = &texturedata->texture;
     ps2_tex->Width = texture->w;
     ps2_tex->Height = texture->h;
     ps2_tex->PSM = PixelFormatToPS2PSM(texture->format);
     ps2_tex->Mem = SDL_aligned_alloc(128, gsKit_texture_size_ee(ps2_tex->Width, ps2_tex->Height, ps2_tex->PSM));
 
     if (!ps2_tex->Mem) {
-        SDL_free(ps2_tex);
+        SDL_free(texturedata);
         return false;
     }
 
-    texture->internal = ps2_tex;
+    texture->internal = texturedata;
 
     return true;
 }
@@ -163,7 +178,10 @@ static bool PS2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
 static bool PS2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                            const SDL_Rect *rect, void **pixels, int *pitch)
 {
-    GSTEXTURE *ps2_texture = (GSTEXTURE *)texture->internal;
+    PS2_TextureData *texturedata = (PS2_TextureData *)texture->internal;
+    GSTEXTURE *ps2_texture = &texturedata->texture;
+
+    SDL_copyp(&texturedata->locked_rect, rect);
 
     *pixels =
         (void *)((Uint8 *)ps2_texture->Mem + rect->y * ps2_texture->Width * SDL_BYTESPERPIXEL(texture->format) +
@@ -174,8 +192,21 @@ static bool PS2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
 static void PS2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
-    GSTEXTURE *ps2_texture = (GSTEXTURE *)texture->internal;
+    PS2_TextureData *texturedata = (PS2_TextureData *)texture->internal;
+    GSTEXTURE *ps2_texture = &texturedata->texture;
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
+    const SDL_Rect *rect = &texturedata->locked_rect;
+
+    // Convert alpha from 0-255 to the GS range 0-0x80
+    if (SDL_BYTESPERPIXEL(texture->format) == 4 && SDL_ISPIXELFORMAT_ALPHA(texture->format)) {
+        for (int y = rect->y; y < rect->y + rect->h; ++y) {
+            Uint8 *pixels = (Uint8 *)ps2_texture->Mem + (y * ps2_texture->Width + rect->x) * 4;
+            for (int x = 0; x < rect->w; ++x) {
+                Uint8 a = pixels[x * 4 + 3];
+                pixels[x * 4 + 3] = (Uint8)((a * 128 + 127) / 255);
+            }
+        }
+    }
 
     gsKit_TexManager_invalidate(data->gsGlobal, ps2_texture);
 }
@@ -190,20 +221,9 @@ static bool PS2_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     PS2_LockTexture(renderer, texture, rect, (void **)&dst, &dpitch);
     length = rect->w * SDL_BYTESPERPIXEL(texture->format);
-    const bool has_alpha32 = (SDL_BYTESPERPIXEL(texture->format) == 4 &&
-                          SDL_ISPIXELFORMAT_ALPHA(texture->format));
 
     for (row = 0; row < rect->h; ++row) {
         SDL_memcpy(dst, src, length);
-
-        // Convert alpha from 0-255 to the GS range 0-0x80
-        if (has_alpha32) {
-            for (int x = 0; x < rect->w; ++x) {
-                Uint8 a = dst[x * 4 + 3];
-                dst[x * 4 + 3] = (Uint8)((a * 128 + 127) / 255);
-            }
-        }
-
         src += pitch;
         dst += dpitch;
     }
@@ -222,11 +242,10 @@ static bool PS2_QueueSetViewport(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
     const SDL_Rect *viewport = &cmd->data.viewport.rect;
-    data->viewport = (SDL_Rect *)viewport;
 
+    // This is used when the vertices are queued
     data->gsGlobal->OffsetX = (int)((2048.0f + (float)viewport->x) * 16.0f);
     data->gsGlobal->OffsetY = (int)((2048.0f + (float)viewport->y) * 16.0f);
-    gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(viewport->x, viewport->x + viewport->w - 1, viewport->y, viewport->y + viewport->h - 1));
 
     return true;
 }
@@ -273,7 +292,7 @@ static bool PS2_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SD
 
     if (texture) {
         GSPRIMUVPOINT *vertices = (GSPRIMUVPOINT *) SDL_AllocateRenderVertices(renderer, count * sizeof(GSPRIMUVPOINT), 4, &cmd->data.draw.first);
-        GSTEXTURE *ps2_tex = (GSTEXTURE *) texture->internal;
+        GSTEXTURE *ps2_tex = &((PS2_TextureData *)texture->internal)->texture;
 
         if (!vertices) {
             return false;
@@ -342,26 +361,60 @@ static bool PS2_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SD
     return true;
 }
 
+// Cuts off everything that isn't in an area of this size at 0,0
+static void PS2_ClampRect(SDL_Rect *rect, int w, int h)
+{
+    if (rect->x < 0) {
+        rect->w += rect->x;
+        rect->x = 0;
+    }
+    if (rect->y < 0) {
+        rect->h += rect->y;
+        rect->y = 0;
+    }
+    rect->w = SDL_min(rect->w, w - rect->x);
+    rect->h = SDL_min(rect->h, h - rect->y);
+}
+
+static void PS2_UpdateScissor(PS2_RenderData *data)
+{
+    const SDL_Rect *viewport = &data->viewport;
+    SDL_Rect rect = { 0, 0, viewport->w, viewport->h };
+
+    if (data->cliprect_enabled) {
+        // This is relative to the viewport
+        SDL_copyp(&rect, &data->cliprect);
+        PS2_ClampRect(&rect, viewport->w, viewport->h);
+    }
+    rect.x += viewport->x;
+    rect.y += viewport->y;
+    PS2_ClampRect(&rect, data->gsGlobal->Width, data->gsGlobal->Height);
+
+    if (SDL_RectEmpty(&rect)) {
+        // The last pixel is part of the region, so it has to be in front of the first one
+        gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(1, 0, 1, 0));
+    } else {
+        gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(rect.x, rect.x + rect.w - 1, rect.y, rect.y + rect.h - 1));
+    }
+}
+
 static bool PS2_RenderSetViewPort(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
-    return true; // nothing to do in this backend.
+    PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
+
+    SDL_copyp(&data->viewport, &cmd->data.viewport.rect);
+    PS2_UpdateScissor(data);
+
+    return true;
 }
 
 static bool PS2_RenderSetClipRect(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
-    SDL_Rect *viewport = data->viewport;
 
-    const SDL_Rect *rect = &cmd->data.cliprect.rect;
-
-    if (cmd->data.cliprect.enabled) {
-        // We need to do it relative to saved viewport
-        viewport->x += rect->x;
-        viewport->y += rect->y;
-        viewport->w = SDL_min(viewport->w, rect->w);
-        viewport->h = SDL_min(viewport->h, rect->h);
-    }
-    gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(viewport->x, viewport->x + viewport->w - 1, viewport->y, viewport->y + viewport->h - 1));
+    data->cliprect_enabled = cmd->data.cliprect.enabled;
+    SDL_copyp(&data->cliprect, &cmd->data.cliprect.rect);
+    PS2_UpdateScissor(data);
 
     return true;
 }
@@ -377,7 +430,6 @@ static bool PS2_RenderSetDrawColor(SDL_Renderer *renderer, SDL_RenderCommand *cm
 static bool PS2_RenderClear(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 {
     int offsetX, offsetY;
-    SDL_Rect *viewport;
 
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
 
@@ -395,8 +447,7 @@ static bool PS2_RenderClear(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
     data->gsGlobal->OffsetY = offsetY;
 
     // // Put back view port
-    viewport = data->viewport;
-    gsKit_set_scissor(data->gsGlobal, GS_SETREG_SCISSOR(viewport->x, viewport->x + viewport->w - 1, viewport->y, viewport->y + viewport->h - 1));
+    PS2_UpdateScissor(data);
 
     return true;
 }
@@ -462,7 +513,7 @@ static bool PS2_RenderGeometry(SDL_Renderer *renderer, void *vertices, SDL_Rende
 
     if (cmd->data.draw.texture) {
         const GSPRIMUVPOINT *verts = (GSPRIMUVPOINT *) ((Uint8*)vertices + cmd->data.draw.first);
-        GSTEXTURE *ps2_tex = (GSTEXTURE *)cmd->data.draw.texture->internal;
+        GSTEXTURE *ps2_tex = &((PS2_TextureData *)cmd->data.draw.texture->internal)->texture;
 
         switch (cmd->data.draw.texture_scale_mode) {
         case SDL_SCALEMODE_PIXELART:
@@ -523,7 +574,6 @@ static bool PS2_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
         case SDL_RENDERCMD_SETVIEWPORT:
         {
             PS2_RenderSetViewPort(renderer, cmd);
-            // FIXME: We need to update the clip rect too, see https://github.com/libsdl-org/SDL/issues/9094
             break;
         }
         case SDL_RENDERCMD_SETCLIPRECT:
@@ -598,22 +648,22 @@ static bool PS2_RenderPresent(SDL_Renderer *renderer)
 
 static void PS2_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
-    GSTEXTURE *ps2_texture = (GSTEXTURE *)texture->internal;
+    PS2_TextureData *texturedata = (PS2_TextureData *)texture->internal;
     PS2_RenderData *data = (PS2_RenderData *)renderer->internal;
 
     if (!data) {
         return;
     }
 
-    if (!ps2_texture) {
+    if (!texturedata) {
         return;
     }
 
     // Free from vram
-    gsKit_TexManager_free(data->gsGlobal, ps2_texture);
+    gsKit_TexManager_free(data->gsGlobal, &texturedata->texture);
 
-    SDL_aligned_free(ps2_texture->Mem);
-    SDL_free(ps2_texture);
+    SDL_aligned_free(texturedata->texture.Mem);
+    SDL_free(texturedata);
     texture->internal = NULL;
 }
 

@@ -67,6 +67,11 @@ static bool SDL_OPENXR_INTERNAL_ValidationLayerAvailable(void)
     }
 
     XrApiLayerProperties *apiLayerProperties = SDL_stack_alloc(XrApiLayerProperties, apiLayerCount);
+    for (Uint32 i = 0; i < apiLayerCount; i++) {
+        apiLayerProperties[i].type = XR_TYPE_API_LAYER_PROPERTIES;
+        apiLayerProperties[i].next = NULL;
+    }
+
     if (XR_FAILED(xrEnumerateApiLayerProperties(apiLayerCount, &apiLayerCount, apiLayerProperties))) {
         SDL_stack_free(apiLayerProperties);
         return false;

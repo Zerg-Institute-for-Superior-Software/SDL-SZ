@@ -237,6 +237,7 @@ typedef struct
     bool guitar_tilt_supported;
     bool guitar_effects_selector_supported;
     HIDAPI_PS5_EnhancedReportHint enhanced_report_hint;
+    SDL_AtomicInt pending_enhanced_report_hint; // -1 if there is no new value
     bool enhanced_reports;
     bool enhanced_mode;
     bool enhanced_mode_available;
@@ -249,6 +250,7 @@ typedef struct
     Uint64 last_packet;
     int player_index;
     bool player_lights;
+    SDL_AtomicInt player_lights_hint;
     bool enhanced_rumble;
     Uint8 rumble_left;
     Uint8 rumble_right;
@@ -665,8 +667,8 @@ static void HIDAPI_DriverPS5_LoadCalibrationData(SDL_HIDAPI_Device *device)
 #ifdef DEBUG_PS5_CALIBRATION
             SDL_Log("calibration[%d] bias = %d, sensitivity = %f", i, ctx->calibration[i].bias, ctx->calibration[i].sensitivity);
 #endif
-            // Some controllers have a bad calibration
-            if ((SDL_abs(ctx->calibration[i].bias) > 1024) || (SDL_fabsf(1.0f - ctx->calibration[i].sensitivity / divisor) > 0.5f)) {
+            // Some controllers have a bad calibration, the sensitivity can even be NaN
+            if ((SDL_abs(ctx->calibration[i].bias) > 1024) || !(SDL_fabsf(1.0f - ctx->calibration[i].sensitivity / divisor) <= 0.5f)) {
 #ifdef DEBUG_PS5_CALIBRATION
                 SDL_Log("invalid calibration, ignoring");
 #endif
@@ -916,32 +918,64 @@ static void HIDAPI_DriverPS5_UpdateEnhancedModeOnApplicationUsage(SDL_DriverPS5_
     }
 }
 
+static void HIDAPI_DriverPS5_ApplyEnhancedReportHint(SDL_DriverPS5_Context *ctx)
+{
+    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+
+    if (enhanced_report_hint >= 0) {
+        HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, (HIDAPI_PS5_EnhancedReportHint)enhanced_report_hint);
+    }
+}
+
 static void SDLCALL SDL_PS5EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
+    HIDAPI_PS5_EnhancedReportHint enhanced_report_hint;
 
     if (ctx->device->is_bluetooth) {
         if (hint && SDL_strcasecmp(hint, "auto") == 0) {
-            HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_AUTO);
+            enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_AUTO;
         } else if (SDL_GetStringBoolean(hint, true)) {
-            HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_ON);
+            enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_ON;
         } else {
-            HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_OFF);
+            enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_OFF;
         }
     } else {
-        HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_ON);
+        enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_ON;
+    }
+
+    SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, enhanced_report_hint);
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
+        SDL_UnlockJoysticks();
+    }
+}
+
+static void HIDAPI_DriverPS5_ApplyPlayerLEDHint(SDL_DriverPS5_Context *ctx)
+{
+    const bool player_lights = (SDL_GetAtomicInt(&ctx->player_lights_hint) != 0);
+
+    if (player_lights != ctx->player_lights) {
+        ctx->player_lights = player_lights;
+
+        HIDAPI_DriverPS5_UpdateEffects(ctx, k_EDS5EffectPadLights, false);
     }
 }
 
 static void SDLCALL SDL_PS5PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
-    bool player_lights = SDL_GetStringBoolean(hint, true);
 
-    if (player_lights != ctx->player_lights) {
-        ctx->player_lights = player_lights;
+    SDL_SetAtomicInt(&ctx->player_lights_hint, SDL_GetStringBoolean(hint, true));
 
-        HIDAPI_DriverPS5_UpdateEffects(ctx, k_EDS5EffectPadLights, false);
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS5_ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -1562,10 +1596,17 @@ static bool HIDAPI_DriverPS5_IsPacketValid(SDL_DriverPS5_Context *ctx, Uint8 *da
                 return false;
             }
         }
-        return true;
+        if (size == 10) {
+            // This is non-enhanced mode, this packet is fine
+            return true;
+        }
+        if (size >= (1 + (ctx->use_alternate_report ? sizeof(PS5StatePacketAlt_t) : sizeof(PS5StatePacket_t)))) {
+            return true;
+        }
+        break;
 
     case k_EPS5ReportIdBluetoothState:
-        if (VerifyCRC(data, size)) {
+        if (size >= 78 && VerifyCRC(data, size)) {
             return true;
         }
         break;
@@ -1586,6 +1627,11 @@ static bool HIDAPI_DriverPS5_UpdateDevice(SDL_HIDAPI_Device *device)
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
+    }
+
+    if (joystick) {
+        HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
+        HIDAPI_DriverPS5_ApplyPlayerLEDHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

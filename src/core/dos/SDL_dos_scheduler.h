@@ -63,6 +63,7 @@ typedef struct DOS_ThreadContext
     // Join support
     volatile bool finished; // Set when thread function returns
     int join_waiter;        // ID of thread waiting in WaitThread, or -1
+    bool detached;          // Nobody will join this thread, destroy it when it exits
 } DOS_ThreadContext;
 
 // Initialize the scheduler. Must be called before any thread operations.
@@ -87,6 +88,9 @@ void DOS_ExitThread(int status);
 
 // Block until the specified thread finishes. Returns the thread's exit status.
 int DOS_JoinThread(int thread_id);
+
+// Destroy the specified thread when it finishes, or now if it's FINISHED already.
+void DOS_DetachThread(int thread_id);
 
 // Get the current thread's ID.
 int DOS_GetCurrentThreadID(void);

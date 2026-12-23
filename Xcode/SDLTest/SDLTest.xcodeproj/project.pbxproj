@@ -141,8 +141,10 @@
 		F35E56D42983130F00A43A5F /* testautomation_events.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BB2983130B00A43A5F /* testautomation_events.c */; };
 		F35E56D52983130F00A43A5F /* testautomation_clipboard.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BC2983130B00A43A5F /* testautomation_clipboard.c */; };
 		F35E56D62983130F00A43A5F /* testautomation_timer.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BD2983130B00A43A5F /* testautomation_timer.c */; };
+		F36C7A122F1A3B4500D1E5A1 /* testautomation_thread.c in Sources */ = {isa = PBXBuildFile; fileRef = F36C7A112F1A3B4500D1E5A1 /* testautomation_thread.c */; };
 		F35E56D72983130F00A43A5F /* testautomation_stdlib.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BE2983130C00A43A5F /* testautomation_stdlib.c */; };
 		F3A1B2C42EDC000100A14611 /* testautomation_storage.c in Sources */ = {isa = PBXBuildFile; fileRef = F3A1B2C52EDC000100A14611 /* testautomation_storage.c */; };
+		F3A1B2C62EDC000100A14611 /* testautomation_filesystem.c in Sources */ = {isa = PBXBuildFile; fileRef = F3A1B2C72EDC000100A14611 /* testautomation_filesystem.c */; };
 		F35E56D82983130F00A43A5F /* testautomation_images.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BF2983130C00A43A5F /* testautomation_images.c */; };
 		F35E56D92983130F00A43A5F /* testautomation_pixels.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56C02983130C00A43A5F /* testautomation_pixels.c */; };
 		F35E56DA2983130F00A43A5F /* testautomation_video.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56C12983130C00A43A5F /* testautomation_video.c */; };
@@ -1351,8 +1353,10 @@
 		F35E56BB2983130B00A43A5F /* testautomation_events.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_events.c; sourceTree = "<group>"; };
 		F35E56BC2983130B00A43A5F /* testautomation_clipboard.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_clipboard.c; sourceTree = "<group>"; };
 		F35E56BD2983130B00A43A5F /* testautomation_timer.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_timer.c; sourceTree = "<group>"; };
+		F36C7A112F1A3B4500D1E5A1 /* testautomation_thread.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_thread.c; sourceTree = "<group>"; };
 		F35E56BE2983130C00A43A5F /* testautomation_stdlib.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_stdlib.c; sourceTree = "<group>"; };
 		F3A1B2C52EDC000100A14611 /* testautomation_storage.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_storage.c; sourceTree = "<group>"; };
+		F3A1B2C72EDC000100A14611 /* testautomation_filesystem.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_filesystem.c; sourceTree = "<group>"; };
 		F35E56BF2983130C00A43A5F /* testautomation_images.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_images.c; sourceTree = "<group>"; };
 		F35E56C02983130C00A43A5F /* testautomation_pixels.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_pixels.c; sourceTree = "<group>"; };
 		F35E56C12983130C00A43A5F /* testautomation_video.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_video.c; sourceTree = "<group>"; };
@@ -1844,6 +1848,7 @@
 				F38908B42E81276900CE01D5 /* testautomation_blit.c */,
 				F35E56BC2983130B00A43A5F /* testautomation_clipboard.c */,
 				F35E56BB2983130B00A43A5F /* testautomation_events.c */,
+				F3A1B2C72EDC000100A14611 /* testautomation_filesystem.c */,
 				F35E56C92983130E00A43A5F /* testautomation_guid.c */,
 				F35E56B72983130A00A43A5F /* testautomation_hints.c */,
 				F38908B52E81276900CE01D5 /* testautomation_images.h */,
@@ -1869,6 +1874,7 @@
 				F35E56CB2983130F00A43A5F /* testautomation_surface.c */,
 				A1A8594B2BC72FC20045DD6C /* testautomation_time.c */,
 				F35E56BD2983130B00A43A5F /* testautomation_timer.c */,
+				F36C7A112F1A3B4500D1E5A1 /* testautomation_thread.c */,
 				F35E56C12983130C00A43A5F /* testautomation_video.c */,
 				F36C342C2C0F869B00991150 /* testcamera.c */,
 				F3E1CE6E2FF7421F00D25F4E /* testcolorspace.c */,
@@ -3563,6 +3569,7 @@
 				F35E56E52983130F00A43A5F /* testautomation_mouse.c in Sources */,
 				F35E56D72983130F00A43A5F /* testautomation_stdlib.c in Sources */,
 				F3A1B2C42EDC000100A14611 /* testautomation_storage.c in Sources */,
+				F3A1B2C62EDC000100A14611 /* testautomation_filesystem.c in Sources */,
 				F35E56D92983130F00A43A5F /* testautomation_pixels.c in Sources */,
 				F35E56E42983130F00A43A5F /* testautomation.c in Sources */,
 				F35E56CF2983130F00A43A5F /* testautomation_main.c in Sources */,
@@ -3576,6 +3583,7 @@
 				A1A859542BC72FC20045DD6C /* testautomation_time.c in Sources */,
 				F35E56E12983130F00A43A5F /* testautomation_guid.c in Sources */,
 				F35E56D62983130F00A43A5F /* testautomation_timer.c in Sources */,
+				F36C7A122F1A3B4500D1E5A1 /* testautomation_thread.c in Sources */,
 				F35E56DA2983130F00A43A5F /* testautomation_video.c in Sources */,
 				F35E56D02983130F00A43A5F /* testautomation_hints.c in Sources */,
 				A1A8594E2BC72FC20045DD6C /* testautomation_properties.c in Sources */,

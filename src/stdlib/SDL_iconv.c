@@ -126,11 +126,7 @@ static struct
     { "US-ASCII", ENCODING_ASCII },
     { "8859-1", ENCODING_LATIN1 },
     { "ISO-8859-1", ENCODING_LATIN1 },
-#if defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_OS2)
-    { "WCHAR_T", ENCODING_UTF16LE },
-#else
-    { "WCHAR_T", ENCODING_UCS4NATIVE },
-#endif
+    { "WCHAR_T", (sizeof(wchar_t) == 2) ? ENCODING_UTF16NATIVE : ENCODING_UCS4NATIVE },
     { "UTF8", ENCODING_UTF8 },
     { "UTF-8", ENCODING_UTF8 },
     { "UTF16", ENCODING_UTF16 },
@@ -277,6 +273,12 @@ size_t SDL_iconv(SDL_iconv_t cd,
             if (n == 0) {
                 // We can't tell, default to host order
                 cd->src_fmt = ENCODING_UTF16NATIVE;
+            } else if (p == (Uint8 *)src) {
+                // The byte order marker is not a part of the text
+                src += 2;
+                srclen -= 2;
+                *inbuf = src;
+                *inbytesleft = srclen;
             }
         }
         break;
@@ -301,6 +303,12 @@ size_t SDL_iconv(SDL_iconv_t cd,
             if (n == 0) {
                 // We can't tell, default to host order
                 cd->src_fmt = ENCODING_UTF32NATIVE;
+            } else if (p == (Uint8 *)src) {
+                // The byte order marker is not a part of the text
+                src += 4;
+                srclen -= 4;
+                *inbuf = src;
+                *inbytesleft = srclen;
             }
         }
         break;
@@ -316,6 +324,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
         dst += 2;
         dstlen -= 2;
         cd->dst_fmt = ENCODING_UTF16NATIVE;
+        *outbuf = dst;
+        *outbytesleft = dstlen;
         break;
     case ENCODING_UTF32:
         // Default to host order, need to add byte order marker
@@ -326,6 +336,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
         dst += 4;
         dstlen -= 4;
         cd->dst_fmt = ENCODING_UTF32NATIVE;
+        *outbuf = dst;
+        *outbytesleft = dstlen;
         break;
     }
 
@@ -403,10 +415,10 @@ size_t SDL_iconv(SDL_iconv_t cd,
             }
             ++src;
             --srclen;
-            if (srclen < left) {
-                return SDL_ICONV_EINVAL;
-            }
             while (left--) {
+                if (!srclen) {
+                    return SDL_ICONV_EINVAL;
+                }
                 ++p;
                 if ((p[0] & 0xC0) != 0x80) {
                     /* Skip illegal sequences
@@ -460,8 +472,6 @@ size_t SDL_iconv(SDL_iconv_t cd,
             }
             p = (Uint8 *)src;
             W2 = ((Uint16)p[0] << 8) | (Uint16)p[1];
-            src += 2;
-            srclen -= 2;
             if (W2 < 0xDC00 || W2 > 0xDFFF) {
                 /* Skip illegal sequences
                    return SDL_ICONV_EILSEQ;
@@ -469,6 +479,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
                 ch = UNKNOWN_UNICODE;
                 break;
             }
+            src += 2;
+            srclen -= 2;
             ch = (((Uint32)(W1 & 0x3FF) << 10) |
                   (Uint32)(W2 & 0x3FF)) +
                  0x10000;
@@ -499,8 +511,6 @@ size_t SDL_iconv(SDL_iconv_t cd,
             }
             p = (Uint8 *)src;
             W2 = ((Uint16)p[1] << 8) | (Uint16)p[0];
-            src += 2;
-            srclen -= 2;
             if (W2 < 0xDC00 || W2 > 0xDFFF) {
                 /* Skip illegal sequences
                    return SDL_ICONV_EILSEQ;
@@ -508,6 +518,8 @@ size_t SDL_iconv(SDL_iconv_t cd,
                 ch = UNKNOWN_UNICODE;
                 break;
             }
+            src += 2;
+            srclen -= 2;
             ch = (((Uint32)(W1 & 0x3FF) << 10) |
                   (Uint32)(W2 & 0x3FF)) +
                  0x10000;

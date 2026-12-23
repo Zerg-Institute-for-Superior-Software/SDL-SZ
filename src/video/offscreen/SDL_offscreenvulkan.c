@@ -165,6 +165,8 @@ bool OFFSCREEN_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 fail:
     SDL_UnloadObject(_this->vulkan_config.loader_handle);
     _this->vulkan_config.loader_handle = NULL;
+    _this->vulkan_config.vkGetInstanceProcAddr = NULL;
+    _this->vulkan_config.vkEnumerateInstanceExtensionProperties = NULL;
     return false;
 }
 
@@ -173,6 +175,8 @@ void OFFSCREEN_Vulkan_UnloadLibrary(SDL_VideoDevice *_this)
     if (_this->vulkan_config.loader_handle) {
         SDL_UnloadObject(_this->vulkan_config.loader_handle);
         _this->vulkan_config.loader_handle = NULL;
+        _this->vulkan_config.vkGetInstanceProcAddr = NULL;
+        _this->vulkan_config.vkEnumerateInstanceExtensionProperties = NULL;
     }
 }
 

@@ -371,7 +371,7 @@ static hid_device_info *CopyHIDDeviceInfo( const hid_device_info *pInfo )
 {
 	hid_device_info *pCopy = new hid_device_info;
 	*pCopy = *pInfo;
-	pCopy->path = SDL_strdup( pInfo->path );
+	pCopy->path = strdup( pInfo->path );
 	pCopy->product_string = CreateWStringFromWString( pInfo->product_string );
 	pCopy->manufacturer_string = CreateWStringFromWString( pInfo->manufacturer_string );
 	pCopy->serial_number = CreateWStringFromWString( pInfo->serial_number );
@@ -604,17 +604,15 @@ public:
 		}
 
 		const hid_buffer &buffer = m_vecData.front();
-		size_t nDataLen = buffer.size() > length ? length : buffer.size();
-		if ( m_bIsBLESteamController )
+		size_t nHeaderLen = 0;
+		if ( m_bIsBLESteamController && length > 0 )
 		{
 			data[0] = m_nReportID;
-			SDL_memcpy( data + 1, buffer.data(), nDataLen );
-			++nDataLen;
+			nHeaderLen = 1;
 		}
-		else
-		{
-			SDL_memcpy( data, buffer.data(), nDataLen );
-		}
+		size_t nDataLen = buffer.size() > length - nHeaderLen ? length - nHeaderLen : buffer.size();
+		SDL_memcpy( data + nHeaderLen, buffer.data(), nDataLen );
+		nDataLen += nHeaderLen;
 		m_vecData.pop_front();
 
 //		LOGV("Read %u bytes", nDataLen);
@@ -721,10 +719,10 @@ public:
 
 			size_t uBytesToCopy = 0;
 
-			if ( bFeature && m_reportResponse.size() > 0 )
+			if ( m_reportResponse.size() > 0 )
 			{
 				// Make sure we preserve the report value if it isn't already in the report.
-				bool bHasReportAlready = ( *pData == *m_reportResponse.data() );
+				bool bHasReportAlready = ( !bFeature || *pData == *m_reportResponse.data() );
 
 				// Make sure we only copy as much as will fit, deducting one byte for the report if we need to leave it intact.
 				size_t nSafeDataLen = nDataLen - ( bHasReportAlready ? 0 : 1 );
@@ -1343,7 +1341,7 @@ int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *device, wchar_t 
 		hid_device_ref<CHIDDevice> pDevice = FindDevice( device->m_nId );
 		if ( pDevice )
 		{
-			wcsncpy( string, pDevice->GetDeviceInfo()->manufacturer_string, maxlen );
+			SDL_wcslcpy( string, pDevice->GetDeviceInfo()->manufacturer_string, maxlen );
 			return 0;
 		}
 	}
@@ -1357,7 +1355,7 @@ int HID_API_EXPORT_CALL hid_get_product_string(hid_device *device, wchar_t *stri
 		hid_device_ref<CHIDDevice> pDevice = FindDevice( device->m_nId );
 		if ( pDevice )
 		{
-			wcsncpy( string, pDevice->GetDeviceInfo()->product_string, maxlen );
+			SDL_wcslcpy( string, pDevice->GetDeviceInfo()->product_string, maxlen );
 			return 0;
 		}
 	}
@@ -1371,7 +1369,7 @@ int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *device, wchar_t
 		hid_device_ref<CHIDDevice> pDevice = FindDevice( device->m_nId );
 		if ( pDevice )
 		{
-			wcsncpy( string, pDevice->GetDeviceInfo()->serial_number, maxlen );
+			SDL_wcslcpy( string, pDevice->GetDeviceInfo()->serial_number, maxlen );
 			return 0;
 		}
 	}

@@ -347,7 +347,14 @@ static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
 {
     SDL_WindowData *data = window->internal;
     HWND hwnd = data->hwnd;
-    bool had_focus = (SDL_GetKeyboardFocus() == window);
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+
+    // The keyboard focus may be on a child popup, but only its toplevel parent is activated and deactivated
+    while (focus && focus != window && SDL_WINDOW_IS_POPUP(focus)) {
+        focus = focus->parent;
+    }
+
+    bool had_focus = (focus == window);
     bool has_focus = (GetForegroundWindow() == hwnd);
 
     if (had_focus == has_focus || has_focus != expect_focus) {
@@ -1305,6 +1312,13 @@ static bool DispatchModalLoopMessageHook(HWND *hwnd, UINT *msg, WPARAM *wParam, 
     return false;
 }
 
+// The keyboard focus may be on a child popup, but its toplevel parent is active and gets the messages
+static bool WIN_TextInputActive(SDL_WindowData *data)
+{
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+    return SDL_TextInputActive(focus ? focus : data->window);
+}
+
 LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     SDL_WindowData *data;
@@ -1736,7 +1750,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
         }
 
-        if (virtual_key || !data->videodata->raw_keyboard_enabled || data->window->text_input_active) {
+        if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
             if (!IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
                 SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, rawcode, code, true);
@@ -1763,7 +1777,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SDL_Scancode code = WindowsScanCodeToSDLScanCode(lParam, wParam, &rawcode, &virtual_key);
         const bool *keyboardState = SDL_GetKeyboardState(NULL);
 
-        if (virtual_key || !data->videodata->raw_keyboard_enabled || data->window->text_input_active) {
+        if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
             if (IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
                 SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, rawcode, code, true);
@@ -1783,7 +1797,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (wParam == UNICODE_NOCHAR) {
             returnCode = 1;
         } else {
-            if (SDL_TextInputActive(data->window)) {
+            if (WIN_TextInputActive(data)) {
                 char text[5];
                 char *end = SDL_UCS4ToUTF8((Uint32)wParam, text);
                 *end = '\0';
@@ -1794,7 +1808,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         break;
 
     case WM_CHAR:
-        if (SDL_TextInputActive(data->window)) {
+        if (WIN_TextInputActive(data)) {
             /* Characters outside Unicode Basic Multilingual Plane (BMP)
              * are coded as so called "surrogate pair" in two separate UTF-16 character events.
              * Cache high surrogate until next character event. */
@@ -1862,7 +1876,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         int w, h;
         int min_w, min_h;
         int max_w, max_h;
-        BOOL constrain_max_size;
+        BOOL constrain_max_w, constrain_max_h;
 
         // If this is an expected size change, allow it
         if (data->expected_resize) {
@@ -1883,13 +1897,10 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
            size so we don't need to call AdjustWindowRectEx twice */
         min_w -= w;
         min_h -= h;
-        if (max_w && max_h) {
-            max_w -= w;
-            max_h -= h;
-            constrain_max_size = TRUE;
-        } else {
-            constrain_max_size = FALSE;
-        }
+        constrain_max_w = (max_w != 0);
+        constrain_max_h = (max_h != 0);
+        max_w -= w;
+        max_h -= h;
 
         if (!(SDL_GetWindowFlags(data->window) & SDL_WINDOW_BORDERLESS) && !SDL_WINDOW_IS_POPUP(data->window)) {
             size.top = 0;
@@ -1917,8 +1928,10 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             info->ptMinTrackSize.x = (LONG)w + min_w;
             info->ptMinTrackSize.y = (LONG)h + min_h;
-            if (constrain_max_size) {
+            if (constrain_max_w) {
                 info->ptMaxTrackSize.x = (LONG)w + max_w;
+            }
+            if (constrain_max_h) {
                 info->ptMaxTrackSize.y = (LONG)h + max_h;
             }
         } else {
@@ -2275,10 +2288,13 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (ShouldClearWindowOnEraseBackground(data)) {
             RECT client_rect;
             HBRUSH brush;
+            HDC hdc;
             data->videodata->cleared = true;
             GetClientRect(hwnd, &client_rect);
             brush = CreateSolidBrush(0);
-            FillRect(GetDC(hwnd), &client_rect, brush);
+            hdc = GetDC(hwnd);
+            FillRect(hdc, &client_rect, brush);
+            ReleaseDC(hwnd, hdc);
             DeleteObject(brush);
         }
         return 1;
@@ -2705,7 +2721,8 @@ int WIN_WaitEventTimeout(SDL_VideoDevice *_this, Sint64 timeoutNS)
     if (g_WindowsEnableMessageLoop) {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
         DWORD timeout, ret;
-        timeout = timeoutNS < 0 ? INFINITE : (DWORD)SDL_NS_TO_MS(timeoutNS);
+        // Round up, so that this doesn't return before the timeout, or not wait at all
+        timeout = timeoutNS < 0 ? INFINITE : (DWORD)SDL_NS_TO_MS(timeoutNS + (SDL_NS_PER_MS - 1));
         ret = MsgWaitForMultipleObjects(0, NULL, FALSE, timeout, QS_ALLINPUT);
         if (ret == WAIT_OBJECT_0) {
             return 1;

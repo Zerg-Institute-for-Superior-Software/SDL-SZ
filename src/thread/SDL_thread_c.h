@@ -89,6 +89,9 @@ typedef struct
 // This is how many TLS entries we allocate at once
 #define TLS_ALLOC_CHUNKSIZE 4
 
+// This is how often SDL_CleanupTLS() looks for values that were set by the destructors of others
+#define TLS_MAX_CLEANUP_PASSES 4
+
 extern void SDL_InitTLSData(void);
 extern void SDL_QuitTLSData(void);
 

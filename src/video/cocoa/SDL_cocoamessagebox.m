@@ -118,7 +118,12 @@ static void Cocoa_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, i
         if (messageboxdata->flags & SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT) {
             clicked = messageboxdata->numbuttons - 1 - clicked;
         }
-        *buttonID = buttons[clicked].buttonID;
+        // If no buttons were added, the alert has a default button
+        if (clicked >= 0 && clicked < messageboxdata->numbuttons) {
+            *buttonID = buttons[clicked].buttonID;
+        } else {
+            *buttonID = -1;
+        }
         *result = true;
     } else {
         *result = SDL_SetError("Did not get a valid `clicked button' id: %ld", (long)clicked);

@@ -251,10 +251,12 @@ _m_prefetch(void *__P)
 #  define SDL_NEON_INTRINSICS 1
 #  include <arm_neon.h>
 #endif
-#if !defined(SDL_DISABLE_SVE2)
-#  define SDL_SVE2_INTRINSICS 1
-#  if defined(__ARM_FEATURE_SVE)
-#    include <arm_sve.h>
+#if defined(__aarch64__) && defined(__has_include) && !defined(SDL_DISABLE_SVE2)
+#  if __has_include(<arm_sve.h>)
+#    define SDL_SVE2_INTRINSICS 1
+#    if defined(__ARM_FEATURE_SVE)
+#      include <arm_sve.h>
+#    endif
 #  endif
 #endif
 

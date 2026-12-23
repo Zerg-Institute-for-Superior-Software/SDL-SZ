@@ -368,6 +368,9 @@ static bool Emscripten_ShowMessagebox(const SDL_MessageBoxData *messageboxdata, 
         EM_ASM({
             alert(UTF8ToString($0) + "\n\n" + UTF8ToString($1));
         }, messageboxdata->title, messageboxdata->message);
+
+        // An alert only has an OK button, so this can't tell which one of several buttons the user wanted.
+        *buttonID = (messageboxdata->numbuttons == 1) ? messageboxdata->buttons[0].buttonID : -1;
     }
     return true;
 }
@@ -658,6 +661,12 @@ static void Emscripten_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
         SDL_WindowData *data = window->internal;
         if (window == Emscripten_fill_document_window) {
             return;  // canvas size is being dictated by the browser window size, refuse request.
+        }
+
+        if (window->flags & SDL_WINDOW_FULLSCREEN) {
+            // Can't resize the window
+            window->last_size_pending = false;
+            return;
         }
 
         // update pixel ratio

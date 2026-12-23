@@ -59,17 +59,17 @@ bool SDL_SetupUbuntuTouchGlobalProperties(SDL_PropertiesID props)
     }
 
     char *it = SDL_strchr(buffer, '_');
-    if (!*it) {
+    if (!it) {
         SDL_SetError("Malformed APP_ID");
         SDL_free(buffer);
-        return NULL;
+        return false;
     }
 
     char *it2 = SDL_strchr(it + 1, '_');
-    if (!*it2) {
+    if (!it2) {
         SDL_SetError("Malformed APP_ID");
         SDL_free(buffer);
-        return NULL;
+        return false;
     }
 
     *it++ = '\0';

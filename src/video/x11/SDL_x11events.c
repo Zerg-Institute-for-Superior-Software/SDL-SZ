@@ -107,8 +107,15 @@ static void X11_ReadProperty(SDL_x11Prop *p, Display *disp, Window w, Atom prop)
     do {
         if (ret) {
             X11_XFree(ret);
+            ret = NULL;
         }
-        X11_XGetWindowProperty(disp, w, prop, 0, bytes_fetch, False, AnyPropertyType, &type, &fmt, &count, &bytes_left, &ret);
+        if (X11_XGetWindowProperty(disp, w, prop, 0, bytes_fetch, False, AnyPropertyType, &type, &fmt, &count, &bytes_left, &ret) != Success) {
+            // The window is gone
+            type = None;
+            fmt = 0;
+            count = 0;
+            break;
+        }
         bytes_fetch += bytes_left;
     } while (bytes_left != 0);
 
@@ -128,6 +135,9 @@ static Atom X11_PickTarget(Display *disp, Atom list[], int list_count)
 
     for (int i = 0; i < list_count && request != text_uri_request; i++) {
         char *name = X11_XGetAtomName(disp, list[i]);
+        if (!name) {
+            continue;
+        }
         // Preferred MIME targets
         if ((SDL_strcmp("text/uri-list", name) == 0) ||
             (SDL_strcmp("text/plain;charset=utf-8", name) == 0) ||
@@ -812,6 +822,20 @@ static int BadWindowErrorHandler(Display *d, XErrorEvent *e)
     return 0;
 }
 
+/* Sends a message to the source of a drag, which can quit at any time.
+   Returns false if its window is gone. */
+static bool X11_SendToDragSource(Display *display, Window source, XClientMessageEvent *message)
+{
+    x11_last_error = 0;
+    XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
+
+    X11_XSendEvent(display, source, False, NoEventMask, (XEvent *)message);
+    X11_XSync(display, False);
+
+    X11_XSetErrorHandler(prev_handler);
+    return x11_last_error != BadWindow;
+}
+
 static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xevent)
 {
     int i;
@@ -870,18 +894,20 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
         if (req->target == XA_TARGETS) {
             Atom *supportedFormats;
             supportedFormats = SDL_malloc((clipboard->mime_count + 1) * sizeof(Atom));
-            supportedFormats[0] = XA_TARGETS;
-            mime_formats = 1;
-            for (i = 0; i < clipboard->mime_count; ++i) {
-                supportedFormats[mime_formats++] = X11_XInternAtom(display, clipboard->mime_types[i], False);
+            if (supportedFormats) {
+                supportedFormats[0] = XA_TARGETS;
+                mime_formats = 1;
+                for (i = 0; i < clipboard->mime_count; ++i) {
+                    supportedFormats[mime_formats++] = X11_XInternAtom(display, clipboard->mime_types[i], False);
+                }
+                X11_XChangeProperty(display, req->requestor, req->property,
+                                    XA_ATOM, 32, PropModeReplace,
+                                    (unsigned char *)supportedFormats,
+                                    mime_formats);
+                sevent.xselection.property = req->property;
+                sevent.xselection.target = XA_TARGETS;
+                SDL_free(supportedFormats);
             }
-            X11_XChangeProperty(display, req->requestor, req->property,
-                                XA_ATOM, 32, PropModeReplace,
-                                (unsigned char *)supportedFormats,
-                                mime_formats);
-            sevent.xselection.property = req->property;
-            sevent.xselection.target = XA_TARGETS;
-            SDL_free(supportedFormats);
         } else {
             if (clipboard->callback) {
                 for (i = 0; i < clipboard->mime_count; ++i) {
@@ -920,7 +946,9 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
         SDL_Log("window CLIPBOARD: SelectionNotify (requestor = 0x%lx, target = %s, property = %s)",
                xsel->requestor, targetName, propName);
 #endif
-        if (xsel->target == videodata->atoms.TARGETS && xsel->property == videodata->atoms.SDL_FORMATS) {
+        // If the application has set the clipboard since the request, the types of the previous owner don't matter
+        if (xsel->target == videodata->atoms.TARGETS && xsel->property == videodata->atoms.SDL_FORMATS &&
+            X11_XGetSelectionOwner(display, videodata->atoms.CLIPBOARD) != videodata->clipboard_window) {
             /* the new mime formats are the SDL_FORMATS property as an array of Atoms */
             Atom atom = None;
             Atom *patom;
@@ -932,13 +960,25 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
 
             X11_XGetWindowProperty(display, GetWindow(_this), videodata->atoms.SDL_FORMATS, 0, 200,
                                             0, XA_ATOM, &atom, &format_property, &length, &bytes_left, &data);
+            if (format_property != 32) {
+                length = 0;
+            }
+
+            // Leave out what isn't an atom, asking for its name is an error
+            unsigned long num_atoms = 0;
+            XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
 
             int allocationsize = (length + 1) * sizeof(char *);
             for (j = 0, patom = (Atom *)data; j < length; j++, patom++) {
                 char *atomStr = X11_XGetAtomName(display, *patom);
-                allocationsize += SDL_strlen(atomStr) + 1;
-                X11_XFree(atomStr);
+                if (atomStr) {
+                    allocationsize += SDL_strlen(atomStr) + 1;
+                    X11_XFree(atomStr);
+                    ((Atom *)data)[num_atoms++] = *patom;
+                }
             }
+            X11_XSetErrorHandler(prev_handler);
+            length = num_atoms;
 
             char **new_mime_types = SDL_AllocateTemporaryMemory(allocationsize);
             if (new_mime_types) {
@@ -966,7 +1006,13 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
             }
         }
 
-        videodata->selection_waiting = false;
+        /* The types that SDL has asked for by itself aren't what a paste waits for. Every other target is accepted,
+           because some owners don't name it if they refuse, for example applications that use SDL 2. */
+        const bool is_types = (xsel->property == videodata->atoms.SDL_FORMATS) ||
+                              (xsel->target == videodata->atoms.TARGETS && videodata->selection_target_wanted != videodata->atoms.TARGETS);
+        if (xsel->selection == videodata->selection_wanted && !is_types) {
+            videodata->selection_waiting = false;
+        }
     } break;
 
     case SelectionClear:
@@ -978,6 +1024,11 @@ static void X11_HandleClipboardEvent(SDL_VideoDevice *_this, const XEvent *xeven
         SDL_Log("window CLIPBOARD: SelectionClear (requestor = 0x%lx, target = 0x%lx)",
                xevent->xselection.requestor, xevent->xselection.target);
 #endif
+
+        if (X11_XGetSelectionOwner(display, xevent->xselectionclear.selection) == videodata->clipboard_window) {
+            // This is about older data, the application has set new data since then
+            break;
+        }
 
         if (xevent->xselectionclear.selection == XA_PRIMARY) {
             clipboard = &videodata->primary_selection;
@@ -1078,6 +1129,13 @@ Uint64 X11_GetEventTimestamp(unsigned long time)
     return SDL_GetTicksNS();
 }
 
+// The keyboard focus may be on a child popup, but the X server sends the key events to its toplevel parent.
+static bool X11_TextInputActive(SDL_WindowData *data)
+{
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+    return SDL_TextInputActive(focus ? focus : data->window);
+}
+
 void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_KeyboardID keyboardID, XEvent *xevent)
 {
     SDL_VideoData *videodata = _this->internal;
@@ -1085,7 +1143,8 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
     KeyCode keycode = xevent->xkey.keycode;
     KeySym keysym = NoSymbol;
     int text_length = 0;
-    char text[64];
+    char text_buffer[64];
+    char *text = text_buffer;
     Status status = 0;
     bool handled_by_ime = false;
     bool pressed = (xevent->type == KeyPress);
@@ -1114,7 +1173,7 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
         videodata->keyboard.locked_modifiers = xevent->xkey.state & (LockMask | videodata->keyboard.numlock_mask | videodata->keyboard.scrolllock_mask);
     }
 
-    if (SDL_TextInputActive(windowdata->window)) {
+    if (X11_TextInputActive(windowdata)) {
         // filter events catches XIM events and sends them to the correct handler
         if (X11_XFilterEvent(xevent, None)) {
 #ifdef DEBUG_XEVENTS
@@ -1127,13 +1186,23 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
         if (!handled_by_ime) {
 #ifdef X_HAVE_UTF8_STRING
             if (windowdata->ic && xevent->type == KeyPress) {
-                text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, sizeof(text) - 1,
+                text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, sizeof(text_buffer) - 1,
                                       &keysym, &status);
+                if (status == XBufferOverflow) {
+                    // An input method can commit whole sentences, text_length is the size that is needed
+                    char *long_text = (char *)SDL_malloc(text_length + 1);
+                    if (long_text) {
+                        text = long_text;
+                        text[0] = '\0';
+                        text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, text_length,
+                                              &keysym, &status);
+                    }
+                }
             } else {
-                text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+                text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text_buffer) - 1, &keysym, NULL);
             }
 #else
-            text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+            text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text_buffer) - 1, &keysym, NULL);
 #endif
         }
     }
@@ -1157,6 +1226,10 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
             X11_HandleModifierKeys(videodata, scancode, false);
             SDL_SendKeyboardKeyIgnoreModifiers(timestamp, keyboardID, keycode, scancode, false);
         }
+    }
+
+    if (text != text_buffer) {
+        SDL_free(text);
     }
 
     if (pressed) {
@@ -1247,7 +1320,7 @@ void X11_GetBorderValues(SDL_WindowData *data)
     // Some compositors will send extents even when the border hint is turned off. Ignore them in this case.
     if (!(data->window->flags & SDL_WINDOW_BORDERLESS)) {
         if (X11_XGetWindowProperty(display, data->xwindow, videodata->atoms._NET_FRAME_EXTENTS, 0, 16, 0, XA_CARDINAL, &type, &format, &nitems, &bytes_after, &property) == Success) {
-            if (type != None && nitems == 4) {
+            if (format == 32 && nitems == 4) {
                 data->border_left = (int)((long *)property)[0];
                 data->border_right = (int)((long *)property)[1];
                 data->border_top = (int)((long *)property)[2];
@@ -1735,7 +1808,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
         if (!xevent->xconfigure.send_event) {
             unsigned int NumChildren;
             Window ChildReturn, Root, Parent;
-            Window *Children;
+            Window *Children = NULL;
             /* Translate these coordinates back to relative to root.
              *
              * XTranslateCoordinates can generate a BadWindow error if called during a racy
@@ -1745,6 +1818,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
 
             X11_XQueryTree(data->videodata->display, xevent->xconfigure.window, &Root, &Parent, &Children, &NumChildren);
+            if (Children) {
+                X11_XFree(Children);
+            }
             X11_XTranslateCoordinates(xevent->xconfigure.display,
                                       Parent, DefaultRootWindow(xevent->xconfigure.display),
                                       xevent->xconfigure.x, xevent->xconfigure.y,
@@ -1802,17 +1878,20 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             SDL_Log("More then 3 data types : %d", (int)use_list);
 #endif
 
+            // The source can be gone, or its types may not be atoms
+            XErrorHandler prev_handler = X11_XSetErrorHandler(BadWindowErrorHandler);
             if (use_list) {
                 // fetch conversion targets
                 SDL_x11Prop p;
                 X11_ReadProperty(&p, display, data->xdnd_source, videodata->atoms.XdndTypeList);
                 // pick one
-                data->xdnd_req = X11_PickTarget(display, (Atom *)p.data, p.count);
+                data->xdnd_req = (p.format == 32) ? X11_PickTarget(display, (Atom *)p.data, p.count) : None;
                 X11_XFree(p.data);
             } else {
                 // pick from list of three
                 data->xdnd_req = X11_PickTargetFromAtoms(display, xevent->xclient.data.l[2], xevent->xclient.data.l[3], xevent->xclient.data.l[4]);
             }
+            X11_XSetErrorHandler(prev_handler);
         } else if (xevent->xclient.message_type == videodata->atoms.XdndLeave) {
 #ifdef DEBUG_XEVENTS
             SDL_Log("XID of source window : 0x%lx", xevent->xclient.data.l[0]);
@@ -1857,10 +1936,13 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             m.data.l[3] = 0;
             m.data.l[4] = videodata->atoms.XdndActionCopy; // we only accept copying anyway
 
-            X11_XSendEvent(display, xevent->xclient.data.l[0], False, NoEventMask, (XEvent *)&m);
-            X11_XFlush(display);
+            if (!X11_SendToDragSource(display, xevent->xclient.data.l[0], &m)) {
+                // There will be no XdndLeave or XdndDrop
+                SDL_SendDropComplete(data->window);
+                data->xdnd_req = None;
+                data->dnd_seq_active = false;
+            }
         } else if (xevent->xclient.message_type == videodata->atoms.XdndDrop) {
-            data->dnd_seq_active = false;
             if (data->xdnd_req == None) {
                 // say again - not interested!
                 SDL_zero(m);
@@ -1872,7 +1954,10 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                 m.data.l[0] = data->xwindow;
                 m.data.l[1] = 0;
                 m.data.l[2] = None; // fail!
-                X11_XSendEvent(display, xevent->xclient.data.l[0], False, NoEventMask, (XEvent *)&m);
+                X11_SendToDragSource(display, xevent->xclient.data.l[0], &m);
+                if (data->dnd_seq_active) {
+                    SDL_SendDropComplete(data->window);
+                }
             } else {
                 // convert
                 if (xdnd_version >= 1) {
@@ -1881,6 +1966,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                     X11_XConvertSelection(display, videodata->atoms.XdndSelection, data->xdnd_req, videodata->atoms.PRIMARY, data->xwindow, CurrentTime);
                 }
             }
+            data->dnd_seq_active = false;
         } else if ((xevent->xclient.message_type == videodata->atoms.WM_PROTOCOLS) &&
                    (xevent->xclient.format == 32) &&
                    (xevent->xclient.data.l[0] == videodata->atoms._NET_WM_PING)) {
@@ -2216,7 +2302,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             if (X11_XGetWindowProperty(display, data->xwindow, videodata->atoms.WM_STATE,
                                        0L, 2L, False, videodata->atoms.WM_STATE,
                                        &type, &format, &nitems, &bytes_after, &prop_data) == Success) {
-                if (nitems > 0) {
+                if (format == 32 && nitems > 0) {
                     // WM_STATE: 0=Withdrawn, 1=Normal, 3=Iconic
                     Uint32 state = *(Uint32 *)prop_data;
 
@@ -2270,7 +2356,12 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
         if (target == data->xdnd_req) {
             // read data
             SDL_x11Prop p;
-            X11_ReadProperty(&p, display, data->xwindow, videodata->atoms.PRIMARY);
+            bool accepted = false;
+
+            SDL_zero(p);
+            if (xevent->xselection.property != None) {
+                X11_ReadProperty(&p, display, data->xwindow, videodata->atoms.PRIMARY);
+            }
 
             if (p.format == 8) {
                 char *saveptr = NULL;
@@ -2292,8 +2383,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                     }
                     X11_XFree(name);
                 }
-                SDL_SendDropComplete(data->window);
+                accepted = true;
             }
+            SDL_SendDropComplete(data->window);
             X11_XFree(p.data);
 
             // send reply
@@ -2304,11 +2396,9 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             m.message_type = videodata->atoms.XdndFinished;
             m.format = 32;
             m.data.l[0] = data->xwindow;
-            m.data.l[1] = 1;
-            m.data.l[2] = videodata->atoms.XdndActionCopy;
-            X11_XSendEvent(display, data->xdnd_source, False, NoEventMask, (XEvent *)&m);
-
-            X11_XSync(display, False);
+            m.data.l[1] = accepted;
+            m.data.l[2] = accepted ? videodata->atoms.XdndActionCopy : None;
+            X11_SendToDragSource(display, data->xdnd_source, &m);
         }
     } break;
 
@@ -2436,9 +2526,12 @@ void X11_PumpEvents(SDL_VideoDevice *_this)
             if (_this->displays[i]->fullscreen_window) {
                 _this->displays[i]->internal->mode_switch_deadline_ns = 0;
             } else if (SDL_GetTicksNS() >= _this->displays[i]->internal->mode_switch_deadline_ns) {
-                SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                             "Time out elapsed after mode switch on display %" SDL_PRIu32 " with no window becoming fullscreen; reverting", _this->displays[i]->id);
-                SDL_SetDisplayModeForDisplay(_this->displays[i], NULL);
+                // There is nothing to revert if it was a switch back to the desktop mode.
+                if (_this->displays[i]->current_mode != &_this->displays[i]->desktop_mode) {
+                    SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                                 "Time out elapsed after mode switch on display %" SDL_PRIu32 " with no window becoming fullscreen; reverting", _this->displays[i]->id);
+                    SDL_SetDisplayModeForDisplay(_this->displays[i], NULL);
+                }
                 _this->displays[i]->internal->mode_switch_deadline_ns = 0;
             }
         }

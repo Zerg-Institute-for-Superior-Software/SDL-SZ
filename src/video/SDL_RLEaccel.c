@@ -291,7 +291,7 @@
     ALPHA_BLIT16_50(to, from, length, bpp, alpha, 0xf7deU)
 
 #define ALPHA_BLIT16_555_50(to, from, length, bpp, alpha) \
-    ALPHA_BLIT16_50(to, from, length, bpp, alpha, 0xfbdeU)
+    ALPHA_BLIT16_50(to, from, length, bpp, alpha, 0x7bdeU)
 
 #define CHOOSE_BLIT(blitter, alpha, fmt)                                                                                                              \
     do {                                                                                                                                              \
@@ -460,7 +460,7 @@ static bool SDLCALL SDL_RLEBlit(SDL_Surface *surf_src, const SDL_Rect *srcrect,
     // Set up the source and destination pointers
     x = dstrect->x;
     y = dstrect->y;
-    dstbuf = (Uint8 *)surf_dst->pixels + y * surf_dst->pitch + x * surf_src->fmt->bytes_per_pixel;
+    dstbuf = (Uint8 *)surf_dst->pixels + (size_t)y * surf_dst->pitch + x * surf_src->fmt->bytes_per_pixel;
     srcbuf = (Uint8 *)surf_src->map.data + sizeof(SDL_PixelFormat);
 
     {
@@ -506,7 +506,8 @@ static bool SDLCALL SDL_RLEBlit(SDL_Surface *surf_src, const SDL_Rect *srcrect,
         }
     }
 
-    alpha = surf_src->map.info.a;
+    // The alpha modulation is only used for blending
+    alpha = (surf_src->map.info.flags & SDL_COPY_BLEND) ? surf_src->map.info.a : 255;
     // if left or right edge clipping needed, call clip blit
     if (srcrect->x || srcrect->w != surf_src->w) {
         RLEClipBlit(w, srcbuf, surf_dst, dstbuf, srcrect, alpha);
@@ -573,6 +574,15 @@ done:
         d &= 0xff00;                                     \
         d = (d + ((s - d) * alpha >> 8)) & 0xff00;       \
         dst = d1 | d | 0xff000000;                       \
+    } while (0)
+
+// The same for destinations that have an alpha channel in the top 8 bits
+#define BLIT_TRANSL_8888(src, dst)                                    \
+    do {                                                              \
+        unsigned srcA = (src) >> 24;                                  \
+        unsigned dstA = srcA + ((dst) >> 24) * (255 - srcA) / 255;    \
+        BLIT_TRANSL_888(src, dst);                                    \
+        dst = ((dst) & 0x00ffffff) | (dstA << 24);                    \
     } while (0)
 
 /*
@@ -691,7 +701,11 @@ static void RLEAlphaClipBlit(int w, Uint8 *srcbuf, SDL_Surface *surf_dst,
         }
         break;
     case 4:
-        RLEALPHACLIPBLIT(Uint32, Uint16, BLIT_TRANSL_888);
+        if (df->Amask) {
+            RLEALPHACLIPBLIT(Uint32, Uint16, BLIT_TRANSL_8888);
+        } else {
+            RLEALPHACLIPBLIT(Uint32, Uint16, BLIT_TRANSL_888);
+        }
         break;
     }
 }
@@ -714,7 +728,7 @@ static bool SDLCALL SDL_RLEAlphaBlit(SDL_Surface *surf_src, const SDL_Rect *srcr
 
     x = dstrect->x;
     y = dstrect->y;
-    dstbuf = (Uint8 *)surf_dst->pixels + y * surf_dst->pitch + x * df->bytes_per_pixel;
+    dstbuf = (Uint8 *)surf_dst->pixels + (size_t)y * surf_dst->pitch + x * df->bytes_per_pixel;
     srcbuf = (Uint8 *)surf_src->map.data + sizeof(SDL_PixelFormat);
 
     {
@@ -840,7 +854,11 @@ static bool SDLCALL SDL_RLEAlphaBlit(SDL_Surface *surf_src, const SDL_Rect *srcr
             }
             break;
         case 4:
-            RLEALPHABLIT(Uint32, Uint16, BLIT_TRANSL_888);
+            if (df->Amask) {
+                RLEALPHABLIT(Uint32, Uint16, BLIT_TRANSL_8888);
+            } else {
+                RLEALPHABLIT(Uint32, Uint16, BLIT_TRANSL_888);
+            }
             break;
         }
     }
@@ -941,11 +959,12 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
 {
     SDL_Surface *dest;
     const SDL_PixelFormatDetails *df;
-    int maxsize = 0;
+    Uint64 maxsize = 0;
     int max_opaque_run;
     int max_transl_run = 65535;
     unsigned masksum;
     Uint8 *rlebuf, *dst;
+    Uint32 *aligned_row = NULL;
     int (*copy_opaque)(void *, const Uint32 *, int,
                        const SDL_PixelFormatDetails *, const SDL_PixelFormatDetails *);
     int (*copy_transl)(void *, const Uint32 *, int,
@@ -965,7 +984,10 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
     masksum = df->Rmask | df->Gmask | df->Bmask;
     switch (df->bytes_per_pixel) {
     case 2:
-        // 16bpp: only support 565 and 555 formats
+        // 16bpp: only support 565 and 555 formats without alpha
+        if (df->Amask) {
+            return false;
+        }
         switch (masksum) {
         case 0xffff:
             if (df->Gmask == 0x07e0 || df->Rmask == 0x07e0 || df->Bmask == 0x07e0) {
@@ -990,7 +1012,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
 
         /* worst case is alternating opaque and translucent pixels,
            with room for alignment padding between lines */
-        maxsize = surface->h * (2 + (4 + 2) * (surface->w + 1)) + 2;
+        maxsize = (Uint64)surface->h * (2 + (4 + 2) * ((Uint64)surface->w + 1)) + 2;
         break;
     case 4:
         if (masksum != 0x00ffffff) {
@@ -1001,16 +1023,26 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
         max_opaque_run = 255; // runs stored as short ints
 
         // worst case is alternating opaque and translucent pixels
-        maxsize = surface->h * 2 * 4 * (surface->w + 1) + 4;
+        maxsize = (Uint64)surface->h * 2 * 4 * ((Uint64)surface->w + 1) + 4;
         break;
     default:
         return false; // anything else unsupported right now
     }
 
     maxsize += sizeof(SDL_PixelFormat);
-    rlebuf = (Uint8 *)SDL_malloc(maxsize);
+    if (maxsize > SDL_SIZE_MAX) {
+        return false;
+    }
+    rlebuf = (Uint8 *)SDL_malloc((size_t)maxsize);
     if (!rlebuf) {
         return false;
+    }
+    if (!SDL_PixelsAligned(surface->format, surface->pixels, surface->pitch)) {
+        aligned_row = (Uint32 *)SDL_malloc((size_t)surface->w * sizeof(Uint32));
+        if (!aligned_row) {
+            SDL_free(rlebuf);
+            return false;
+        }
     }
     // save the destination format so we can undo the encoding later
     *(SDL_PixelFormat *)rlebuf = dest->format;
@@ -1021,7 +1053,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
         int x, y;
         int h = surface->h, w = surface->w;
         const SDL_PixelFormatDetails *sf = surface->fmt;
-        Uint32 *src = (Uint32 *)surface->pixels;
+        const Uint8 *row = (const Uint8 *)surface->pixels;
         Uint8 *lastline = dst; // end of last non-blank line
 
         // opaque counts are 8 or 16 bits, depending on target depth
@@ -1041,8 +1073,15 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
     (((Uint16 *)dst)[0] = (Uint16)n, ((Uint16 *)dst)[1] = (Uint16)m, dst += 4)
 
         for (y = 0; y < h; y++) {
+            const Uint32 *src = (const Uint32 *)row;
             int runstart, skipstart;
             int blankline = 0;
+
+            if (aligned_row) {
+                SDL_memcpy(aligned_row, row, (size_t)w * sizeof(Uint32));
+                src = aligned_row;
+            }
+
             // First encode all opaque pixels of a scan line
             x = 0;
             do {
@@ -1117,7 +1156,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
                 }
             } while (x < w);
 
-            src += surface->pitch >> 2;
+            row += surface->pitch;
         }
         dst = lastline; // back up past trailing blank lines
         ADD_OPAQUE_COUNTS(0, 0);
@@ -1125,6 +1164,8 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
 
 #undef ADD_OPAQUE_COUNTS
 #undef ADD_TRANSL_COUNTS
+
+    SDL_free(aligned_row);
 
     // reallocate the buffer to release unused memory
     {
@@ -1175,7 +1216,7 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     int maxn;
     int y;
     Uint8 *srcbuf, *lastline;
-    int maxsize = 0;
+    Uint64 maxsize = 0;
     const int bpp = surface->fmt->bytes_per_pixel;
     getpix_func getpix;
     Uint32 ckey, rgbmask;
@@ -1191,16 +1232,16 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     case 1:
         /* worst case is alternating opaque and transparent pixels,
            starting with an opaque pixel */
-        maxsize = surface->h * 3 * (surface->w / 2 + 1) + 2;
+        maxsize = (Uint64)surface->h * 3 * (surface->w / 2 + 1) + 2;
         break;
     case 2:
     case 3:
         // worst case is solid runs, at most 255 pixels wide
-        maxsize = surface->h * (2 * (surface->w / 255 + 1) + surface->w * bpp) + 2;
+        maxsize = (Uint64)surface->h * (2 * (surface->w / 255 + 1) + (Uint64)surface->w * bpp) + 2;
         break;
     case 4:
         // worst case is solid runs, at most 65535 pixels wide
-        maxsize = surface->h * (4 * (surface->w / 65535 + 1) + surface->w * 4) + 4;
+        maxsize = (Uint64)surface->h * (4 * (surface->w / 65535 + 1) + (Uint64)surface->w * 4) + 4;
         break;
 
     default:
@@ -1208,7 +1249,10 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     }
 
     maxsize += sizeof(SDL_PixelFormat);
-    rlebuf = (Uint8 *)SDL_malloc(maxsize);
+    if (maxsize > SDL_SIZE_MAX) {
+        return false;
+    }
+    rlebuf = (Uint8 *)SDL_malloc((size_t)maxsize);
     if (!rlebuf) {
         return false;
     }
@@ -1219,7 +1263,11 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
     srcbuf = (Uint8 *)surface->pixels;
     maxn = bpp == 4 ? 65535 : 255;
     dst = rlebuf + sizeof(SDL_PixelFormat);
-    rgbmask = surface->fmt->Rmask | surface->fmt->Gmask | surface->fmt->Bmask;
+    if (SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
+        rgbmask = 0xFF;
+    } else {
+        rgbmask = surface->fmt->Rmask | surface->fmt->Gmask | surface->fmt->Bmask;
+    }
     ckey = surface->map.info.colorkey & rgbmask;
     lastline = dst;
     getpix = getpixes[bpp - 1];
@@ -1335,9 +1383,17 @@ bool SDL_RLESurface(SDL_Surface *surface)
 
     // Pass on combinations not supported
     if ((flags & SDL_COPY_MODULATE_COLOR) ||
-        ((flags & SDL_COPY_MODULATE_ALPHA) && SDL_ISPIXELFORMAT_ALPHA(surface->format)) ||
+        ((flags & SDL_COPY_MODULATE_ALPHA) && (SDL_ISPIXELFORMAT_ALPHA(surface->format) || SDL_ISPIXELFORMAT_10BIT(surface->format))) ||
+        ((flags & SDL_COPY_MODULATE_ALPHA) && (flags & SDL_COPY_BLEND) && SDL_BYTESPERPIXEL(surface->format) == 1) ||
+        ((flags & SDL_COPY_COLORKEY) && (flags & SDL_COPY_BLEND) && SDL_ISPIXELFORMAT_ALPHA(surface->format)) ||
         (flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD | SDL_COPY_ADD_PREMULTIPLIED | SDL_COPY_MOD | SDL_COPY_MUL)) ||
         (flags & SDL_COPY_NEAREST)) {
+        return false;
+    }
+
+    // The encoded pixels are copied, translucent palette colors have to be blended
+    if ((flags & SDL_COPY_BLEND) && surface->palette &&
+        !SDL_IsPaletteOpaqueWithColorKey(surface->palette, surface->map.info.colorkey)) {
         return false;
     }
 

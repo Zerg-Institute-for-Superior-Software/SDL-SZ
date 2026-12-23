@@ -1,0 +1,85 @@
+# SDL's Android code, compiled on the host against fake headers of the Android NDK.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    return()
+endif()
+
+function(add_android_regression_test NAME)
+    add_sdl_regression_test(android/${NAME}
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/ndk"
+        ${ARGN}
+    )
+endfunction()
+
+if(SDL_DUMMYAUDIO)
+    add_android_regression_test(aaudio
+        SOURCES regress_android_aaudio.c
+        CASES
+            record_after_error
+    )
+endif()
+
+add_android_regression_test(core
+    SOURCES regress_android_core.c
+    CASES
+        asset_times
+        assets_on_two_threads
+        missing_package
+        open_file_descriptor
+)
+
+if(SDL_HAPTIC)
+    add_android_regression_test(haptic
+        SOURCES regress_android_haptic.c
+        CASES
+            close_frees_memory
+            create_second_effect
+            destroy_running_effect
+            open_after_failure
+            stop_all_effects
+    )
+endif()
+
+if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
+    add_android_regression_test(hid
+        SOURCES regress_android_hid.cpp
+        CASES
+            enumeration_allocator
+            get_input_report
+            read_buffer_size
+            short_string_buffer
+    )
+endif()
+
+add_android_regression_test(iostream
+    SOURCES regress_android_iostream.c
+    CASES
+        open_directory
+)
+
+# The Java code. This needs a JDK, and is skipped if there is none.
+add_custom_target(regress_android_java SOURCES # There is nothing to build
+    regress_android_java.py
+    java/HIDRegression.java
+    java/android_stubs.java.in
+)
+add_sdl_regression_script(android/java
+    SCRIPT regress_android_java.py
+    TIMEOUT 120
+    CASES
+        ble_early_disconnect
+        ble_lost_answer
+        ble_refused_request
+        ble_report_length
+        ble_slow_answer
+        broadcast_without_device
+        usb_report_id
+)
+
+if(SDL_SENSOR_DUMMY)
+    add_android_regression_test(sensor
+        SOURCES regress_android_sensor.c
+        CASES
+            failed_enable
+            failed_event_queue
+    )
+endif()

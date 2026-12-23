@@ -98,6 +98,8 @@ static bool HIDAPI_DriverSteamHori_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
     SDL_AssertJoysticksLocked();
 
     SDL_zeroa(ctx->last_state);
+    ctx->last_state[5] = 0x0F; // The D-pad is centered, 0 is up
+    ctx->last_state[24] = 0xFF; // The battery level isn't known yet
 
     /* Initialize the joystick capabilities */
     joystick->nbuttons = SDL_GAMEPAD_NUM_HORI_BUTTONS;
@@ -106,10 +108,7 @@ static bool HIDAPI_DriverSteamHori_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
 
     ctx->wireless = device->product_id == USB_PRODUCT_HORI_STEAM_CONTROLLER_BT;
 
-    if (ctx->wireless && device->serial) {
-        joystick->serial = SDL_strdup(device->serial);
-        ctx->serial_needs_init = false;
-    } else if (!ctx->wireless) {
+    if (!ctx->wireless) {
         // Need to actual read from the device to init the serial
         HIDAPI_DriverSteamHori_UpdateDevice(device);
     }
@@ -164,7 +163,7 @@ static float RemapValClamped(float val, float A, float B, float C, float D)
 #define REPORT_HEADER_USB 0x07
 #define REPORT_HEADER_BT  0x00
 
-static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL_DriverSteamHori_Context *ctx, Uint8 *data, int size)
+static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, SDL_DriverSteamHori_Context *ctx, Uint8 *data, int size)
 {
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
@@ -172,6 +171,11 @@ static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL
     // Make sure it's gamepad state and not OTA FW update info
     if (data[0] != REPORT_HEADER_USB && data[0] != REPORT_HEADER_BT) {
         /* We don't know how to handle this report */
+        return;
+    }
+
+    // The battery level is the last part that every report has
+    if (size < 25) {
         return;
     }
 
@@ -251,13 +255,12 @@ static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_HORI_FL, ((data[7] & 0x80) != 0));
     }
 
-    if (!ctx->wireless && ctx->serial_needs_init) {
+    if (!ctx->wireless && ctx->serial_needs_init && size >= 44) {
         char serial[18];
         (void)SDL_snprintf(serial, sizeof(serial), "%.2x-%.2x-%.2x-%.2x-%.2x-%.2x",
                                 data[38], data[39], data[40], data[41], data[42], data[43]);
 
-        SDL_AssertJoysticksLocked();
-        joystick->serial = SDL_strdup(serial);
+        HIDAPI_SetDeviceSerial(device, serial);
         ctx->serial_needs_init = false;
     }
 
@@ -313,7 +316,7 @@ static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL
 
     if (ctx->last_state[24] != data[24]) {
         bool bCharging = (data[24] & 0x10) != 0;
-        int percent = (data[24] & 0xF) * 10;
+        int percent = SDL_min((data[24] & 0xF) * 10, 100);
         SDL_PowerState state;
 
         if (bCharging) {
@@ -351,7 +354,7 @@ static bool HIDAPI_DriverSteamHori_UpdateDevice(SDL_HIDAPI_Device *device)
             continue;
         }
 
-        HIDAPI_DriverSteamHori_HandleStatePacket(joystick, ctx, data, size);
+        HIDAPI_DriverSteamHori_HandleStatePacket(device, joystick, ctx, data, size);
     }
 
     if (size < 0) {

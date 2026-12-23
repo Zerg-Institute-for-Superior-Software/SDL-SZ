@@ -63,7 +63,13 @@ static Uint64 GetFileModificationTime(const char *file)
     struct stat sb;
 
     if (stat(file, &sb) == 0) {
-        modification_time = (Uint64)sb.st_mtime;
+        // The file can change more than once in a second
+        modification_time = SDL_SECONDS_TO_NS((Uint64)sb.st_mtime);
+#if defined(HAVE_ST_MTIM)
+        modification_time += sb.st_mtim.tv_nsec;
+#elif defined(SDL_PLATFORM_APPLE)
+        modification_time += sb.st_mtimespec.tv_nsec;
+#endif
     }
 #endif
     return modification_time;

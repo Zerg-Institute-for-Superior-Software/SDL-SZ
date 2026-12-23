@@ -1,0 +1,39 @@
+add_sdl_regression_test(audio_device
+    SOURCES regress_audio_device.c
+    DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1 SDL_ASSERT_LEVEL=2
+    CASES
+        count_drivers_in_two_threads
+        default_change_post_open_fails
+        unbind_during_close
+        unbind_during_default_change
+        unbind_two_devices
+        unbind_stream_twice
+        open_post_open_fails
+        open_without_memory_for_id
+        use_during_close
+        unplug_during_lookup
+        unplug_during_find
+        keep_streams_over_quit
+        leave_device_during_reopen
+        default_change_during_post_open
+        default_change_during_callback
+        default_change_opens_device
+        default_change_before_open
+        unplug_during_post_open
+        use_in_callback_during_post_open
+        reopen_post_open_fails
+        bind_bound_streams
+        bind_stream_twice
+        bind_in_two_orders
+        change_format_during_quit
+        set_channel_map_during_iterate
+        channel_map_of_closed_device
+        close_device_in_callback
+        close_last_device_in_callback
+        close_last_device_during_quit
+        open_better_format_in_callback
+        use_other_device_during_quit
+        use_streams_during_quit
+        complete_data_during_quit
+        destroy_stream_during_close
+)

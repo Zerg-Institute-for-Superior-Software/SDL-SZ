@@ -111,6 +111,11 @@ bool WIN_UpdateWindowShape(SDL_VideoDevice *_this, SDL_Window *window, SDL_Surfa
             AddRegion(&mask, 0, -rect.top + shape->h, -rect.left + shape->w + rect.right + 1, -rect.top + shape->h + rect.bottom + 1);
         }
 
+        if (!mask) {
+            // Nothing is opaque. No region would mean that everything is.
+            mask = CreateRectRgn(0, 0, 0, 0);
+        }
+
         if (stretched) {
             SDL_DestroySurface(stretched);
         }

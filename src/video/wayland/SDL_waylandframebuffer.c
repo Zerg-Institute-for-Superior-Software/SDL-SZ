@@ -144,7 +144,9 @@ void Wayland_WaitForSwapInterval(SDL_WindowData *wind)
              */
             if (WAYLAND_wl_display_prepare_read_queue(videodata->display, wind->presentation.queue) != 0) {
                 // We have some pending events. Check if the frame callback happened.
-                WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue);
+                if (WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue) < 0) {
+                    break; // The connection was lost, and the events stay in the queue.
+                }
                 continue;
             }
 
@@ -163,8 +165,10 @@ void Wayland_WaitForSwapInterval(SDL_WindowData *wind)
             }
 
             // We have events. Read and dispatch them.
-            WAYLAND_wl_display_read_events(videodata->display);
-            WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue);
+            if (WAYLAND_wl_display_read_events(videodata->display) < 0 ||
+                WAYLAND_wl_display_dispatch_queue_pending(videodata->display, wind->presentation.queue) < 0) {
+                break;
+            }
         }
         SDL_SetAtomicInt(&wind->presentation.swap_interval_ready, 0);
     }
@@ -206,6 +210,11 @@ bool Wayland_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *window,
 
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
+
+    // The protocol limits the pool with all buffers to the size of a signed 32-bit integer.
+    if ((Sint64)w * h > SDL_MAX_SINT32 / (4 * BUFFER_COUNT)) {
+        return SDL_SetError("The window is too large for a framebuffer");
+    }
 
     Wayland_Framebuffer *framebuffer = SDL_calloc(1, sizeof(Wayland_Framebuffer));
     if (!framebuffer) {

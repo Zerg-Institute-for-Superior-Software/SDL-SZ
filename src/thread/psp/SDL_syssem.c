@@ -75,6 +75,8 @@ bool SDL_WaitSemaphoreTimeoutNS(SDL_Semaphore *sem, Sint64 timeoutNS)
 {
 	SceUInt timeoutUS;
     SceUInt *pTimeout = NULL;
+    Uint64 remainingUS = 0;
+    int res;
 
     if (!sem) {
         return true;
@@ -85,11 +87,18 @@ bool SDL_WaitSemaphoreTimeoutNS(SDL_Semaphore *sem, Sint64 timeoutNS)
     }
 
     if (timeoutNS > 0) {
-        timeoutUS = (SceUInt)SDL_NS_TO_US(timeoutNS); // Convert to microseconds.
+        remainingUS = (Uint64)SDL_NS_TO_US(timeoutNS); // Convert to microseconds.
         pTimeout = &timeoutUS;
     }
 
-    return (sceKernelWaitSema(sem->semid, 1, pTimeout) == 0);
+    // The timeouts of the kernel have 32 bits, that's less than 72 minutes, so this might need to wait more than once.
+    do {
+        timeoutUS = (SceUInt)SDL_min(remainingUS, SDL_MAX_UINT32);
+        remainingUS -= timeoutUS;
+        res = sceKernelWaitSema(sem->semid, 1, pTimeout);
+    } while (res == (int)SCE_KERNEL_ERROR_WAIT_TIMEOUT && remainingUS > 0);
+
+    return (res == 0);
 }
 
 // Returns the current count of the semaphore

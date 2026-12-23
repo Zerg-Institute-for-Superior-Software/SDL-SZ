@@ -390,6 +390,10 @@ extern SDL_DECLSPEC SDL_AsyncIOQueue * SDLCALL SDL_CreateAsyncIOQueue(void);
  * those tasks are finished. All those tasks will be deallocated. Their
  * results will be lost to the app.
  *
+ * This doesn't wait for an SDL_CloseAsyncIO() that can't start yet, because
+ * the results of other tasks for the same file are still in another queue. The
+ * file will be closed later, when the app has collected those results.
+ *
  * Any pending reads from SDL_LoadFileAsync() that are still in this queue
  * will have their buffers deallocated by this function, to prevent a memory
  * leak.

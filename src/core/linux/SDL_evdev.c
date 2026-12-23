@@ -101,14 +101,9 @@ typedef struct SDL_evdevlist_item
         int current_slot;
         struct
         {
-            enum
-            {
-                EVDEV_TOUCH_SLOTDELTA_NONE = 0,
-                EVDEV_TOUCH_SLOTDELTA_DOWN,
-                EVDEV_TOUCH_SLOTDELTA_UP,
-                EVDEV_TOUCH_SLOTDELTA_MOVE
-            } delta;
-            int tracking_id;
+            int tracking_id; // the contact in this slot, 0 if there is none
+            int finger_id;   // the contact that was sent as a finger, 0 if there is none
+            bool moved;
             int x, y, pressure;
         } *slots;
 
@@ -366,15 +361,51 @@ int SDL_EVDEV_GetDeviceCount(int device_class)
     return count;
 }
 
+static void SDL_EVDEV_send_touches(SDL_evdevlist_item *item, Uint64 timestamp)
+{
+    SDL_Window *window = SDL_GetMouse()->focus;
+
+    for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
+        const float norm_x = (float)(item->touchscreen_data->slots[j].x - item->touchscreen_data->min_x) /
+                             (float)item->touchscreen_data->range_x;
+        const float norm_y = (float)(item->touchscreen_data->slots[j].y - item->touchscreen_data->min_y) /
+                             (float)item->touchscreen_data->range_y;
+        float norm_pressure;
+
+        if (item->touchscreen_data->range_pressure > 0) {
+            norm_pressure = (float)(item->touchscreen_data->slots[j].pressure - item->touchscreen_data->min_pressure) /
+                            (float)item->touchscreen_data->range_pressure;
+        } else {
+            // This touchscreen does not support pressure
+            norm_pressure = 1.0f;
+        }
+
+        /* FIXME: the touch's window shouldn't be null, but
+         * the coordinate space of touch positions needs to
+         * be window-relative in that case. */
+        if (item->touchscreen_data->slots[j].finger_id != 0 &&
+            item->touchscreen_data->slots[j].finger_id != item->touchscreen_data->slots[j].tracking_id) {
+            SDL_SendTouch(timestamp, item->fd, item->touchscreen_data->slots[j].finger_id, window, SDL_EVENT_FINGER_UP, norm_x, norm_y, norm_pressure);
+            item->touchscreen_data->slots[j].finger_id = 0;
+        }
+        if (item->touchscreen_data->slots[j].finger_id != item->touchscreen_data->slots[j].tracking_id) {
+            SDL_SendTouch(timestamp, item->fd, item->touchscreen_data->slots[j].tracking_id, window, SDL_EVENT_FINGER_DOWN, norm_x, norm_y, norm_pressure);
+            item->touchscreen_data->slots[j].finger_id = item->touchscreen_data->slots[j].tracking_id;
+        } else if (item->touchscreen_data->slots[j].finger_id != 0 && item->touchscreen_data->slots[j].moved) {
+            SDL_SendTouchMotion(timestamp, item->fd, item->touchscreen_data->slots[j].finger_id, window, norm_x, norm_y, norm_pressure);
+        }
+        item->touchscreen_data->slots[j].moved = false;
+    }
+}
+
 void SDL_EVDEV_Poll(void)
 {
     struct input_event events[32];
-    int i, j, len;
+    int i, len;
     SDL_evdevlist_item *item;
     SDL_Scancode scancode;
     int mouse_button;
     SDL_Mouse *mouse;
-    float norm_x, norm_y, norm_pressure;
 
     if (!_this) {
         return;
@@ -395,11 +426,13 @@ void SDL_EVDEV_Poll(void)
             for (i = 0; i < len; ++i) {
                 struct input_event *event = &events[i];
 
-                /* special handling for touchscreen, that should eventually be
-                   used for all devices */
-                if (item->out_of_sync && item->is_touchscreen &&
-                    event->type == EV_SYN && event->code != SYN_REPORT) {
-                    break;
+                /* These events are older than the state that we'll get from the
+                   device, and they may not be for the slot that is current then.
+                   This is only done for touches, but it should eventually be used
+                   for all devices */
+                if (item->out_of_sync &&
+                    (event->type == EV_ABS || (event->type == EV_KEY && event->code == BTN_TOUCH))) {
+                    continue;
                 }
 
                 switch (event->type) {
@@ -417,10 +450,11 @@ void SDL_EVDEV_Poll(void)
                        next finger after earliest is released) */
                     if (item->is_touchscreen && event->code == BTN_TOUCH) {
                         if (item->touchscreen_data->max_slots == 1) {
-                            if (event->value) {
-                                item->touchscreen_data->slots[0].delta = EVDEV_TOUCH_SLOTDELTA_DOWN;
-                            } else {
-                                item->touchscreen_data->slots[0].delta = EVDEV_TOUCH_SLOTDELTA_UP;
+                            if (!event->value) {
+                                item->touchscreen_data->slots[0].tracking_id = 0;
+                            } else if (item->touchscreen_data->slots[0].tracking_id == 0) {
+                                // This device has no tracking IDs
+                                item->touchscreen_data->slots[0].tracking_id = 1;
                             }
                         }
                         break;
@@ -450,39 +484,28 @@ void SDL_EVDEV_Poll(void)
                         if (!item->is_touchscreen) { // FIXME: temp hack
                             break;
                         }
-                        if (event->value >= 0) {
-                            item->touchscreen_data->slots[item->touchscreen_data->current_slot].tracking_id = event->value + 1;
-                            item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta = EVDEV_TOUCH_SLOTDELTA_DOWN;
-                        } else {
-                            item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta = EVDEV_TOUCH_SLOTDELTA_UP;
-                        }
+                        item->touchscreen_data->slots[item->touchscreen_data->current_slot].tracking_id = (event->value >= 0) ? (event->value + 1) : 0;
                         break;
                     case ABS_MT_POSITION_X:
                         if (!item->is_touchscreen) { // FIXME: temp hack
                             break;
                         }
                         item->touchscreen_data->slots[item->touchscreen_data->current_slot].x = event->value;
-                        if (item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta == EVDEV_TOUCH_SLOTDELTA_NONE) {
-                            item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta = EVDEV_TOUCH_SLOTDELTA_MOVE;
-                        }
+                        item->touchscreen_data->slots[item->touchscreen_data->current_slot].moved = true;
                         break;
                     case ABS_MT_POSITION_Y:
                         if (!item->is_touchscreen) { // FIXME: temp hack
                             break;
                         }
                         item->touchscreen_data->slots[item->touchscreen_data->current_slot].y = event->value;
-                        if (item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta == EVDEV_TOUCH_SLOTDELTA_NONE) {
-                            item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta = EVDEV_TOUCH_SLOTDELTA_MOVE;
-                        }
+                        item->touchscreen_data->slots[item->touchscreen_data->current_slot].moved = true;
                         break;
                     case ABS_MT_PRESSURE:
                         if (!item->is_touchscreen) { // FIXME: temp hack
                             break;
                         }
                         item->touchscreen_data->slots[item->touchscreen_data->current_slot].pressure = event->value;
-                        if (item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta == EVDEV_TOUCH_SLOTDELTA_NONE) {
-                            item->touchscreen_data->slots[item->touchscreen_data->current_slot].delta = EVDEV_TOUCH_SLOTDELTA_MOVE;
-                        }
+                        item->touchscreen_data->slots[item->touchscreen_data->current_slot].moved = true;
                         break;
                     case ABS_X:
                         if (item->is_touchscreen) {
@@ -490,6 +513,7 @@ void SDL_EVDEV_Poll(void)
                                 break;
                             }
                             item->touchscreen_data->slots[0].x = event->value;
+                            item->touchscreen_data->slots[0].moved = true;
                         } else if (!item->relative_mouse) {
                             item->mouse_x = event->value;
                         }
@@ -500,6 +524,7 @@ void SDL_EVDEV_Poll(void)
                                 break;
                             }
                             item->touchscreen_data->slots[0].y = event->value;
+                            item->touchscreen_data->slots[0].moved = true;
                         } else if (!item->relative_mouse) {
                             item->mouse_y = event->value;
                         }
@@ -585,51 +610,16 @@ void SDL_EVDEV_Poll(void)
                             break;
                         }
 
-                        for (j = 0; j < item->touchscreen_data->max_slots; j++) {
-                            norm_x = (float)(item->touchscreen_data->slots[j].x - item->touchscreen_data->min_x) /
-                                     (float)item->touchscreen_data->range_x;
-                            norm_y = (float)(item->touchscreen_data->slots[j].y - item->touchscreen_data->min_y) /
-                                     (float)item->touchscreen_data->range_y;
-
-                            if (item->touchscreen_data->range_pressure > 0) {
-                                norm_pressure = (float)(item->touchscreen_data->slots[j].pressure - item->touchscreen_data->min_pressure) /
-                                                (float)item->touchscreen_data->range_pressure;
-                            } else {
-                                // This touchscreen does not support pressure
-                                norm_pressure = 1.0f;
-                            }
-
-                            /* FIXME: the touch's window shouldn't be null, but
-                             * the coordinate space of touch positions needs to
-                             * be window-relative in that case. */
-                            switch (item->touchscreen_data->slots[j].delta) {
-                            case EVDEV_TOUCH_SLOTDELTA_DOWN:
-                                SDL_SendTouch(SDL_EVDEV_GetEventTimestamp(event), item->fd, item->touchscreen_data->slots[j].tracking_id, mouse->focus, SDL_EVENT_FINGER_DOWN, norm_x, norm_y, norm_pressure);
-                                item->touchscreen_data->slots[j].delta = EVDEV_TOUCH_SLOTDELTA_NONE;
-                                break;
-                            case EVDEV_TOUCH_SLOTDELTA_UP:
-                                SDL_SendTouch(SDL_EVDEV_GetEventTimestamp(event), item->fd, item->touchscreen_data->slots[j].tracking_id, mouse->focus, SDL_EVENT_FINGER_UP, norm_x, norm_y, norm_pressure);
-                                item->touchscreen_data->slots[j].tracking_id = 0;
-                                item->touchscreen_data->slots[j].delta = EVDEV_TOUCH_SLOTDELTA_NONE;
-                                break;
-                            case EVDEV_TOUCH_SLOTDELTA_MOVE:
-                                SDL_SendTouchMotion(SDL_EVDEV_GetEventTimestamp(event), item->fd, item->touchscreen_data->slots[j].tracking_id, mouse->focus, norm_x, norm_y, norm_pressure);
-                                item->touchscreen_data->slots[j].delta = EVDEV_TOUCH_SLOTDELTA_NONE;
-                                break;
-                            default:
-                                break;
-                            }
-                        }
-
-                        if (item->out_of_sync) {
-                            item->out_of_sync = false;
+                        if (!item->out_of_sync) {
+                            SDL_EVDEV_send_touches(item, SDL_EVDEV_GetEventTimestamp(event));
                         }
                         break;
                     case SYN_DROPPED:
+#ifdef EVIOCGMTSLOTS
                         if (item->is_touchscreen) {
                             item->out_of_sync = true;
                         }
-                        SDL_EVDEV_sync_device(item);
+#endif
                         break;
                     default:
                         break;
@@ -637,6 +627,13 @@ void SDL_EVDEV_Poll(void)
                     break;
                 }
             }
+        }
+
+        if (item->out_of_sync) {
+            // All queued events have been read
+            SDL_EVDEV_sync_device(item);
+            SDL_EVDEV_send_touches(item, SDL_GetTicksNS());
+            item->out_of_sync = false;
         }
     }
 }
@@ -667,8 +664,9 @@ static bool SDL_EVDEV_init_keyboard(SDL_evdevlist_item *item, int udev_class)
 {
     char name[128];
 
-    name[0] = '\0';
-    ioctl(item->fd, EVIOCGNAME(sizeof(name)), name);
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    ioctl(item->fd, EVIOCGNAME(sizeof(name) - 1), name);
 
     SDL_AddKeyboard((SDL_KeyboardID)item->fd, name);
 
@@ -686,8 +684,9 @@ static bool SDL_EVDEV_init_mouse(SDL_evdevlist_item *item, int udev_class)
     int ret;
     struct input_absinfo abs_info;
 
-    name[0] = '\0';
-    ioctl(item->fd, EVIOCGNAME(sizeof(name)), name);
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    ioctl(item->fd, EVIOCGNAME(sizeof(name) - 1), name);
 
     SDL_AddMouse((SDL_MouseID)item->fd, name);
 
@@ -733,8 +732,9 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
         return false;
     }
 
-    name[0] = '\0';
-    ioctl(item->fd, EVIOCGNAME(sizeof(name)), name);
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    ioctl(item->fd, EVIOCGNAME(sizeof(name) - 1), name);
 
     item->touchscreen_data->name = SDL_strdup(name);
     if (!item->touchscreen_data->name) {
@@ -827,6 +827,28 @@ static void SDL_EVDEV_destroy_touchscreen(SDL_evdevlist_item *item)
     SDL_free(item->touchscreen_data);
 }
 
+#ifdef EVIOCGMTSLOTS
+static void SDL_EVDEV_sync_single_touch(SDL_evdevlist_item *item)
+{
+    unsigned long keybit[NBITS(KEY_MAX)] = { 0 };
+    struct input_absinfo abs_info;
+
+    if (ioctl(item->fd, EVIOCGKEY(sizeof(keybit)), keybit) < 0) {
+        return;
+    }
+    item->touchscreen_data->slots[0].tracking_id = test_bit(BTN_TOUCH, keybit) ? 1 : 0;
+
+    if (ioctl(item->fd, EVIOCGABS(ABS_X), &abs_info) >= 0) {
+        item->touchscreen_data->slots[0].x = abs_info.value;
+        item->touchscreen_data->slots[0].moved = true;
+    }
+    if (ioctl(item->fd, EVIOCGABS(ABS_Y), &abs_info) >= 0) {
+        item->touchscreen_data->slots[0].y = abs_info.value;
+        item->touchscreen_data->slots[0].moved = true;
+    }
+}
+#endif // EVIOCGMTSLOTS
+
 static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
 {
 #ifdef EVIOCGMTSLOTS
@@ -863,27 +885,15 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
     ret = ioctl(item->fd, EVIOCGMTSLOTS(mt_req_size), mt_req_code);
     if (ret < 0) {
         SDL_free(mt_req_code);
+        if (item->touchscreen_data->max_slots == 1) {
+            // This device doesn't have slots
+            SDL_EVDEV_sync_single_touch(item);
+        }
         return;
     }
     for (i = 0; i < item->touchscreen_data->max_slots; i++) {
-        /*
-         * This doesn't account for the very edge case of the user removing their
-         * finger and replacing it on the screen during the time we're out of sync,
-         * which'll mean that we're not going from down -> up or up -> down, we're
-         * going from down -> down but with a different tracking id, meaning we'd
-         * have to tell SDL of the two events, but since we wait till SYN_REPORT in
-         * SDL_EVDEV_Poll to tell SDL, the current structure of this code doesn't
-         * allow it. Lets just pray to God it doesn't happen.
-         */
-        if (item->touchscreen_data->slots[i].tracking_id == 0 &&
-            mt_req_values[i] >= 0) {
-            item->touchscreen_data->slots[i].tracking_id = mt_req_values[i] + 1;
-            item->touchscreen_data->slots[i].delta = EVDEV_TOUCH_SLOTDELTA_DOWN;
-        } else if (item->touchscreen_data->slots[i].tracking_id != 0 &&
-                   mt_req_values[i] < 0) {
-            item->touchscreen_data->slots[i].tracking_id = 0;
-            item->touchscreen_data->slots[i].delta = EVDEV_TOUCH_SLOTDELTA_UP;
-        }
+        // SDL_EVDEV_send_touches compares this with the finger that was sent for the slot
+        item->touchscreen_data->slots[i].tracking_id = (mt_req_values[i] >= 0) ? (mt_req_values[i] + 1) : 0;
     }
 
     *mt_req_code = ABS_MT_POSITION_X;
@@ -896,11 +906,7 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
         if (item->touchscreen_data->slots[i].tracking_id != 0 &&
             item->touchscreen_data->slots[i].x != mt_req_values[i]) {
             item->touchscreen_data->slots[i].x = mt_req_values[i];
-            if (item->touchscreen_data->slots[i].delta ==
-                EVDEV_TOUCH_SLOTDELTA_NONE) {
-                item->touchscreen_data->slots[i].delta =
-                    EVDEV_TOUCH_SLOTDELTA_MOVE;
-            }
+            item->touchscreen_data->slots[i].moved = true;
         }
     }
 
@@ -914,11 +920,7 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
         if (item->touchscreen_data->slots[i].tracking_id != 0 &&
             item->touchscreen_data->slots[i].y != mt_req_values[i]) {
             item->touchscreen_data->slots[i].y = mt_req_values[i];
-            if (item->touchscreen_data->slots[i].delta ==
-                EVDEV_TOUCH_SLOTDELTA_NONE) {
-                item->touchscreen_data->slots[i].delta =
-                    EVDEV_TOUCH_SLOTDELTA_MOVE;
-            }
+            item->touchscreen_data->slots[i].moved = true;
         }
     }
 
@@ -932,11 +934,7 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
         if (item->touchscreen_data->slots[i].tracking_id != 0 &&
             item->touchscreen_data->slots[i].pressure != mt_req_values[i]) {
             item->touchscreen_data->slots[i].pressure = mt_req_values[i];
-            if (item->touchscreen_data->slots[i].delta ==
-                EVDEV_TOUCH_SLOTDELTA_NONE) {
-                item->touchscreen_data->slots[i].delta =
-                    EVDEV_TOUCH_SLOTDELTA_MOVE;
-            }
+            item->touchscreen_data->slots[i].moved = true;
         }
     }
 

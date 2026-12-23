@@ -50,28 +50,42 @@ typedef struct
 {
     SDL_Surface *surface;
     SDL_Surface *window;
-    bool window_retained;
+    SDL_Surface *output; // The surface that we're holding a reference to
+    bool output_is_window_surface;
 } SW_RenderData;
 
-static void SW_SetOutputSurface(SW_RenderData *data, SDL_Surface *surface)
+static bool SW_IsWindowSurface(SDL_Surface *surface)
 {
-    bool retained = false;
-    if (surface && !(surface->internal_flags & SDL_INTERNAL_SURFACE_DONTFREE)) {
-        // This isn't a window surface, so keep a reference to it while we're using it for output.
+    // Windows set this flag on their surface, and clear it when they replace or destroy the surface
+    return surface && (surface->internal_flags & SDL_INTERNAL_SURFACE_DONTFREE);
+}
+
+static void SW_ReleaseOutputSurface(SDL_Surface *surface)
+{
+    if (SW_IsWindowSurface(surface)) {
+        // SDL_DestroySurface() ignores surfaces that are still used by their window
+        --surface->refcount;
+    } else {
+        SDL_DestroySurface(surface);
+    }
+}
+
+static void SW_SetOutputSurface(SDL_Renderer *renderer, SW_RenderData *data, SDL_Surface *surface)
+{
+    SDL_Surface *previous = data->output;
+
+    // The surface has to stay alive for as long as we're drawing to it
+    if (surface) {
         ++surface->refcount;
-        retained = true;
     }
-
-    if (data->window_retained) {
-        SDL_DestroySurface(data->window);
-    }
-
-    // Draw to the new output surface if we aren't using a render target
-    if (data->surface == data->window) {
+    data->output = surface;
+    data->output_is_window_surface = SW_IsWindowSurface(surface);
+    data->window = surface;
+    if (!renderer->target) {
         data->surface = surface;
     }
-    data->window = surface;
-    data->window_retained = retained;
+
+    SW_ReleaseOutputSurface(previous);
 }
 
 static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
@@ -79,15 +93,20 @@ static SDL_Surface *SW_ActivateRenderer(SDL_Renderer *renderer)
     SW_RenderData *data = (SW_RenderData *)renderer->internal;
     SDL_Window *window = renderer->window;
 
-    if (window && (!data->window || !window->surface_valid)) {
-        SDL_Surface *surface = SDL_GetWindowSurface(window);
-        if (surface) {
-            SW_SetOutputSurface(data, surface);
-        }
+    if (renderer->target) {
+        // We're drawing to a texture, so it doesn't matter whether the window surface is valid
+        return data->surface;
     }
-    if (!data->surface) {
-        data->surface = data->window;
+
+    if (window) {
+        // The old window surface is gone even if there isn't a new one
+        data->window = SDL_GetWindowSurface(window);
+    } else if (data->output_is_window_surface && !SW_IsWindowSurface(data->output)) {
+        // The pixels are gone, only our reference keeps the surface itself alive
+        SDL_SetError("Window surface is invalid, please call SDL_GetWindowSurface() to get a new surface");
+        return NULL;
     }
+    data->surface = data->window;
     return data->surface;
 }
 
@@ -96,26 +115,36 @@ static void SW_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event)
     SW_RenderData *data = (SW_RenderData *)renderer->internal;
 
     if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-        SW_SetOutputSurface(data, NULL);
+        if (!renderer->target) {
+            data->surface = NULL;
+        }
+        data->window = NULL;
     }
 }
 
 static bool SW_GetOutputSize(SDL_Renderer *renderer, int *w, int *h)
 {
     SW_RenderData *data = (SW_RenderData *)renderer->internal;
+    SDL_Window *window = renderer->window;
+    SDL_Surface *surface = data->window;
 
-    if (data->window) {
+    if (window) {
+        // The window surface can go away at any time, and it still has the old size while we handle a resize event
+        surface = (data->window && window->surface_valid) ? window->surface : NULL;
+    }
+
+    if (surface) {
         if (w) {
-            *w = data->window->w;
+            *w = surface->w;
         }
         if (h) {
-            *h = data->window->h;
+            *h = surface->h;
         }
         return true;
     }
 
-    if (renderer->window) {
-        SDL_GetWindowSizeInPixels(renderer->window, w, h);
+    if (window) {
+        SDL_GetWindowSizeInPixels(window, w, h);
         return true;
     }
 
@@ -161,6 +190,11 @@ static bool SW_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
         return SDL_SetError("Can't create surface");
     }
     texture->internal = surface;
+
+    // 10-bit surfaces are HDR10 by default, but everything that isn't HDR10 is drawn as sRGB
+    if (SDL_COLORSPACETRANSFER(texture->colorspace) != SDL_TRANSFER_CHARACTERISTICS_PQ) {
+        SDL_SetSurfaceColorspace(surface, SDL_COLORSPACE_SRGB);
+    }
 
     Uint8 r = (Uint8)SDL_roundf(SDL_clamp(texture->color.r, 0.0f, 1.0f) * 255.0f);
     Uint8 g = (Uint8)SDL_roundf(SDL_clamp(texture->color.g, 0.0f, 1.0f) * 255.0f);
@@ -265,6 +299,25 @@ static bool SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, c
     return true;
 }
 
+// Convert a scaled position or size to pixels
+static int GetPixels(float value)
+{
+    return (int)SDL_RemoveScaleError(value);
+}
+
+// Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to the viewport
+static void GetFillRange(float position, float size, int *pixel_position, int *pixel_size)
+{
+    const double limit = (double)(SDL_MAX_SINT32 / 2);
+    const double first = SDL_trunc(SDL_RemoveScaleError(position));
+    const double last = first + SDL_trunc(SDL_RemoveScaleError(size));
+    const double start = SDL_min(first, last);
+    const double end = SDL_max(first, last);
+
+    *pixel_position = (int)SDL_clamp(start, -limit, limit);
+    *pixel_size = (int)SDL_clamp(end, -limit, limit) - *pixel_position;
+}
+
 static bool SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FRect *rects, int count)
 {
     SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
@@ -277,18 +330,8 @@ static bool SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, co
     cmd->data.draw.count = count;
 
     for (i = 0; i < count; i++, verts++, rects++) {
-        verts->x = (int)rects->x;
-        verts->w = (int)rects->w;
-        if (verts->w < 0) {
-            verts->w = -verts->w;
-            verts->x -= verts->w;
-        }
-        verts->y = (int)rects->y;
-        verts->h = (int)rects->h;
-        if (verts->h < 0) {
-            verts->h = -verts->h;
-            verts->y -= verts->h;
-        }
+        GetFillRange(rects->x, rects->w, &verts->x, &verts->w);
+        GetFillRange(rects->y, rects->h, &verts->y, &verts->h);
     }
 
     return true;
@@ -311,10 +354,10 @@ static bool SW_QueueCopy(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Tex
     verts->h = (int)srcrect->h;
     verts++;
 
-    verts->x = (int)dstrect->x;
-    verts->y = (int)dstrect->y;
-    verts->w = (int)dstrect->w;
-    verts->h = (int)dstrect->h;
+    verts->x = GetPixels(dstrect->x);
+    verts->y = GetPixels(dstrect->y);
+    verts->w = GetPixels(dstrect->w);
+    verts->h = GetPixels(dstrect->h);
 
     return true;
 }
@@ -323,18 +366,92 @@ typedef struct CopyExData
 {
     SDL_Rect srcrect;
     SDL_Rect dstrect;
+    SDL_FPoint fraction; // The part of the position that's lost in dstrect, it can be whole pixels once it's scaled
     double angle;
     SDL_FPoint center;
     SDL_FlipMode flip;
     float scale_x;
     float scale_y;
+    bool has_turned_rect;
+    SDL_Rect turned_rect; // Where a flip or a right angle ends up on a scaled renderer, this is already scaled
 } CopyExData;
+
+typedef struct CopyExDataAlign
+{
+    char c;
+    CopyExData d;
+} CopyExDataAlign;
+
+/* Flips and right angles on a scaled renderer don't need the detour over an image with the size of the unscaled
+ * destination, which loses texels and fractions of the size: the turned image is a rectangle that can be scaled as
+ * it is, like SW_QueueCopy() does it. */
+static void SW_ScaleTurnedCopy(CopyExData *data, const SDL_FRect *dstrect)
+{
+    // This is calculated with doubles so that a side that doesn't move keeps its exact position
+    const double center_x = (double)dstrect->x + data->center.x;
+    const double center_y = (double)dstrect->y + data->center.y;
+    int angle90 = (int)SDL_fmod(data->angle / 90.0, 4.0);
+    SDL_FRect turned;
+    int w, h;
+
+    if (angle90 < 0) {
+        angle90 += 4;
+    }
+    switch (angle90) {
+    case 0:
+        turned.x = dstrect->x;
+        turned.y = dstrect->y;
+        break;
+    case 1:
+        turned.x = (float)(center_x + data->center.y - dstrect->h);
+        turned.y = (float)(center_y - data->center.x);
+        break;
+    case 2:
+        turned.x = (float)(center_x + data->center.x - dstrect->w);
+        turned.y = (float)(center_y + data->center.y - dstrect->h);
+        break;
+    default:
+        turned.x = (float)(center_x - data->center.y);
+        turned.y = (float)(center_y + data->center.x - dstrect->w);
+        break;
+    }
+    turned.w = (angle90 & 1) ? dstrect->h : dstrect->w;
+    turned.h = (angle90 & 1) ? dstrect->w : dstrect->h;
+
+    data->has_turned_rect = true;
+    data->turned_rect.x = GetPixels(turned.x * data->scale_x);
+    data->turned_rect.y = GetPixels(turned.y * data->scale_y);
+    data->turned_rect.w = GetPixels(turned.w * data->scale_x);
+    data->turned_rect.h = GetPixels(turned.h * data->scale_y);
+
+    // The image that gets turned doesn't have to be larger than the texture or the final size
+    w = (angle90 & 1) ? data->turned_rect.h : data->turned_rect.w;
+    h = (angle90 & 1) ? data->turned_rect.w : data->turned_rect.h;
+    data->dstrect.w = SDL_min(w, SDL_max(data->srcrect.w, 1));
+    data->dstrect.h = SDL_min(h, SDL_max(data->srcrect.h, 1));
+}
+
+/* Scaling the coordinates and rotating at the final size keeps all texels, but a scale that isn't uniform also changes
+ * the shape of the rotated texture, so it has to be applied after the rotation. A difference that moves no corner by a
+ * pixel doesn't matter, the scale of a logical presentation is often rounded like that. */
+static bool SW_CanScaleBeforeRotation(const SDL_FRect *dstrect, const SDL_FPoint *center, float scale_x, float scale_y)
+{
+    // No corner is farther away from the center than this
+    const float distance = SDL_max(SDL_fabsf(center->x), SDL_fabsf(dstrect->w - center->x)) +
+                           SDL_max(SDL_fabsf(center->y), SDL_fabsf(dstrect->h - center->y));
+
+    // SDLgfx_rotateSurface() has 16 bits for the integer part of its coordinates, stay well below that
+    return SDL_fabsf(scale_x - scale_y) * distance < 1.0f && SDL_max(scale_x, scale_y) * distance < 8192.0f;
+}
 
 static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                           const SDL_FRect *srcrect, const SDL_FRect *dstrect,
                           const double angle, const SDL_FPoint *center, const SDL_FlipMode flip, float scale_x, float scale_y)
 {
-    CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), 0, &cmd->data.draw.first);
+    CopyExData *verts = (CopyExData *)SDL_AllocateRenderVertices(renderer, sizeof(CopyExData), offsetof(CopyExDataAlign, d), &cmd->data.draw.first);
+    const bool right_angle = (SDL_fmod(angle, 90.0) == 0.0);
+    SDL_FRect scaled_dstrect;
+    SDL_FPoint scaled_center;
 
     if (!verts) {
         return false;
@@ -342,43 +459,72 @@ static bool SW_QueueCopyEx(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_T
 
     cmd->data.draw.count = 1;
 
+    if (!right_angle && SW_CanScaleBeforeRotation(dstrect, center, scale_x, scale_y)) {
+        scaled_dstrect.x = dstrect->x * scale_x;
+        scaled_dstrect.y = dstrect->y * scale_y;
+        scaled_dstrect.w = dstrect->w * scale_x;
+        scaled_dstrect.h = dstrect->h * scale_y;
+        scaled_center.x = center->x * scale_x;
+        scaled_center.y = center->y * scale_y;
+        dstrect = &scaled_dstrect;
+        center = &scaled_center;
+        scale_x = 1.0f;
+        scale_y = 1.0f;
+    }
+
     verts->srcrect.x = (int)srcrect->x;
     verts->srcrect.y = (int)srcrect->y;
     verts->srcrect.w = (int)srcrect->w;
     verts->srcrect.h = (int)srcrect->h;
-    verts->dstrect.x = (int)dstrect->x;
-    verts->dstrect.y = (int)dstrect->y;
-    verts->dstrect.w = (int)dstrect->w;
-    verts->dstrect.h = (int)dstrect->h;
+    verts->dstrect.x = GetPixels(dstrect->x);
+    verts->dstrect.y = GetPixels(dstrect->y);
+    verts->dstrect.w = GetPixels(dstrect->w);
+    verts->dstrect.h = GetPixels(dstrect->h);
+    verts->fraction.x = (scale_x != 1.0f) ? (dstrect->x - verts->dstrect.x) : 0.0f;
+    verts->fraction.y = (scale_y != 1.0f) ? (dstrect->y - verts->dstrect.y) : 0.0f;
     verts->angle = angle;
     SDL_copyp(&verts->center, center);
     verts->flip = flip;
     verts->scale_x = scale_x;
     verts->scale_y = scale_y;
+    verts->has_turned_rect = false;
+
+    if ((scale_x != 1.0f || scale_y != 1.0f) && right_angle) {
+        SW_ScaleTurnedCopy(verts, dstrect);
+    }
 
     return true;
 }
 
-static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *surface, SDL_Rect *dstrect,
-                          float scale_x, float scale_y, SDL_ScaleMode scaleMode)
+static bool Blit_to_Screen(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *surface, const SDL_Rect *dstrect,
+                          const SDL_FPoint *fraction, const SDL_Rect *turned_rect, const SDL_Point *offset, float scale_x, float scale_y, SDL_ScaleMode scaleMode)
 {
     bool result;
+    SDL_Rect r = *dstrect;
     // Renderer scaling, if needed
-    if (scale_x != 1.0f || scale_y != 1.0f) {
-        SDL_Rect r;
-        r.x = (int)((float)dstrect->x * scale_x);
-        r.y = (int)((float)dstrect->y * scale_y);
-        r.w = (int)((float)dstrect->w * scale_x);
-        r.h = (int)((float)dstrect->h * scale_y);
+    if (turned_rect) {
+        r.x = turned_rect->x + offset->x;
+        r.y = turned_rect->y + offset->y;
+        r.w = turned_rect->w;
+        r.h = turned_rect->h;
+        result = SDL_BlitSurfaceScaled(src, srcrect, surface, &r, scaleMode);
+    } else if (scale_x != 1.0f || scale_y != 1.0f) {
+        r.x = GetPixels(((float)dstrect->x + fraction->x) * scale_x) + offset->x;
+        r.y = GetPixels(((float)dstrect->y + fraction->y) * scale_y) + offset->y;
+        r.w = GetPixels((float)dstrect->w * scale_x);
+        r.h = GetPixels((float)dstrect->h * scale_y);
         result = SDL_BlitSurfaceScaled(src, srcrect, surface, &r, scaleMode);
     } else {
-        result = SDL_BlitSurface(src, srcrect, surface, dstrect);
+        r.x += offset->x;
+        r.y += offset->y;
+        result = SDL_BlitSurface(src, srcrect, surface, &r);
     }
     return result;
 }
 
+// The offset is in pixels of the surface, everything else is not scaled yet, except for the optional turned_rect that replaces the calculated destination
 static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Texture *texture,
-                            const SDL_Rect *srcrect, const SDL_Rect *final_rect,
+                            const SDL_Rect *srcrect, const SDL_Rect *final_rect, const SDL_FPoint *fraction, const SDL_Rect *turned_rect, const SDL_Point *offset,
                             const double angle, const SDL_FPoint *center, const SDL_FlipMode flip, float scale_x, float scale_y, const SDL_ScaleMode scaleMode)
 {
     SDL_Surface *src = (SDL_Surface *)texture->internal;
@@ -394,6 +540,11 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
 
     if (!SDL_SurfaceValid(surface)) {
         return false;
+    }
+
+    // The source is clipped to the texture, but it can be an empty rectangle at its right or bottom edge
+    if (srcrect->x >= src->w || srcrect->y >= src->h) {
+        return true; // no texels to draw
     }
 
     tmp_rect.x = 0;
@@ -423,6 +574,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
     if (src->palette) {
         SDL_SetSurfacePalette(src_clone, src->palette);
     }
+    SDL_SetSurfaceColorspace(src_clone, SDL_GetSurfaceColorspace(src));
 
     SDL_GetSurfaceBlendMode(src, &blendmode);
     SDL_GetSurfaceAlphaMod(src, &alphaMod);
@@ -488,21 +640,22 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
     SDL_SetSurfaceBlendMode(src_clone, blendmode);
 
     if (result) {
+        const int smooth = (scaleMode == SDL_SCALEMODE_NEAREST || scaleMode == SDL_SCALEMODE_PIXELART) ? 0 : 1;
         SDL_Rect rect_dest;
         double cangle, sangle;
 
         SDLgfx_rotozoomSurfaceSizeTrig(tmp_rect.w, tmp_rect.h, angle, center,
                                        &rect_dest, &cangle, &sangle);
         src_rotated = SDLgfx_rotateSurface(src_clone, angle,
-                                           (scaleMode == SDL_SCALEMODE_NEAREST || scaleMode == SDL_SCALEMODE_PIXELART) ? 0 : 1, flip & SDL_FLIP_HORIZONTAL, flip & SDL_FLIP_VERTICAL,
+                                           smooth, flip & SDL_FLIP_HORIZONTAL, flip & SDL_FLIP_VERTICAL,
                                            &rect_dest, cangle, sangle, center);
         if (!src_rotated) {
             result = false;
         }
         if (result && mask) {
-            // The mask needed for the NONE blend mode gets rotated with the same parameters.
+            // The mask needed for the NONE blend mode gets rotated with the same parameters, so that it covers the same pixels.
             mask_rotated = SDLgfx_rotateSurface(mask, angle,
-                                                false, 0, 0,
+                                                smooth, 0, 0,
                                                 &rect_dest, cangle, sangle, center);
             if (!mask_rotated) {
                 result = false;
@@ -525,41 +678,48 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                     SDL_SetSurfaceColorMod(src_rotated, rMod, gMod, bMod);
                 }
                 // Renderer scaling, if needed
-                result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, scale_x, scale_y, scaleMode);
+                result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, fraction, turned_rect, offset, scale_x, scale_y, scaleMode);
             } else {
                 /* The NONE blend mode requires three steps to get the pixels onto the destination surface.
                  * First, the area where the rotated pixels will be blitted to get set to zero.
                  * This is accomplished by simply blitting a mask with the NONE blend mode.
                  * The colorkey set by the rotate function will discard the correct pixels.
+                 *
+                 * If the destination doesn't have alpha, the mask keeps the MOD blend mode and the second step isn't
+                 * needed. Then the pixels at the edges, where a filter mixes the mask with the white colorkey, fade out
+                 * the destination in the same way as the last step fades in the texture.
                  */
-                SDL_Rect mask_rect = tmp_rect;
-                SDL_SetSurfaceBlendMode(mask_rotated, SDL_BLENDMODE_NONE);
-                // Renderer scaling, if needed
-                result = Blit_to_Screen(mask_rotated, NULL, surface, &mask_rect, scale_x, scale_y, scaleMode);
-                if (result) {
+                const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(surface->format);
+                if (has_alpha) {
+                    SDL_SetSurfaceBlendMode(mask_rotated, SDL_BLENDMODE_NONE);
+                }
+                // Renderer scaling, if needed. With the NONE blend mode the mixed pixels would be copied.
+                result = Blit_to_Screen(mask_rotated, NULL, surface, &tmp_rect, fraction, turned_rect, offset, scale_x, scale_y, has_alpha ? SDL_SCALEMODE_NEAREST : scaleMode);
+                if (result && has_alpha) {
                     /* The next step copies the alpha value. This is done with the BLEND blend mode and
                      * by modulating the source colors with 0. Since the destination is all zeros, this
                      * will effectively set the destination alpha to the source alpha.
                      */
                     SDL_SetSurfaceColorMod(src_rotated, 0, 0, 0);
-                    mask_rect = tmp_rect;
                     // Renderer scaling, if needed
-                    result = Blit_to_Screen(src_rotated, NULL, surface, &mask_rect, scale_x, scale_y, scaleMode);
-                    if (result) {
-                        /* The last step gets the color values in place. The ADD blend mode simply adds them to
-                         * the destination (where the color values are all zero). However, because the ADD blend
-                         * mode modulates the colors with the alpha channel, a surface without an alpha mask needs
-                         * to be created. This makes all source pixels opaque and the colors get copied correctly.
-                         */
-                        SDL_Surface *src_rotated_rgb = SDL_CreateSurfaceFrom(src_rotated->w, src_rotated->h, src_rotated->format, src_rotated->pixels, src_rotated->pitch);
-                        if (!src_rotated_rgb) {
-                            result = false;
-                        } else {
-                            SDL_SetSurfaceBlendMode(src_rotated_rgb, SDL_BLENDMODE_ADD);
-                            // Renderer scaling, if needed
-                            result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, scale_x, scale_y, scaleMode);
-                            SDL_DestroySurface(src_rotated_rgb);
-                        }
+                    result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, fraction, turned_rect, offset, scale_x, scale_y, scaleMode);
+                }
+                if (result) {
+                    /* The last step gets the color values in place. The ADD blend mode simply adds them to
+                     * the destination (where the color values are all zero). However, because the ADD blend
+                     * mode modulates the colors with the alpha channel, a surface without an alpha mask needs
+                     * to be created. This makes all source pixels opaque and the colors get copied correctly.
+                     */
+                    const SDL_PixelFormatDetails *fmt = src_rotated->fmt;
+                    const SDL_PixelFormat format = SDL_GetPixelFormatForMasks(fmt->bits_per_pixel, fmt->Rmask, fmt->Gmask, fmt->Bmask, 0);
+                    SDL_Surface *src_rotated_rgb = SDL_CreateSurfaceFrom(src_rotated->w, src_rotated->h, format, src_rotated->pixels, src_rotated->pitch);
+                    if (!src_rotated_rgb) {
+                        result = false;
+                    } else {
+                        SDL_SetSurfaceBlendMode(src_rotated_rgb, SDL_BLENDMODE_ADD);
+                        // Renderer scaling, if needed
+                        result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, fraction, turned_rect, offset, scale_x, scale_y, scaleMode);
+                        SDL_DestroySurface(src_rotated_rgb);
                     }
                 }
                 SDL_DestroySurface(mask_rotated);
@@ -594,6 +754,26 @@ typedef struct GeometryCopyData
     SDL_Point dst;
     SDL_Color color;
 } GeometryCopyData;
+
+// Convert a position to pixels, and limit the positions that don't fit into an int
+static int GetGeometryPosition(float pos)
+{
+    if (pos >= (float)SDL_MAX_SINT32) {
+        return SDL_MAX_SINT32;
+    } else if (pos > (float)SDL_MIN_SINT32) {
+        return GetPixels(pos);
+    }
+    return SDL_MIN_SINT32;
+}
+
+/* Convert a texture coordinate to a texel. A coordinate that was calculated as "texel / size" can come out
+ * slightly below the texel again, that must not select the previous one. */
+static int GetGeometryTexel(float coord, int size)
+{
+    const float texel = coord * size;
+    const float nearest = SDL_roundf(texel);
+    return (int)((SDL_fabsf(texel - nearest) < (1.0f / 64.0f)) ? nearest : SDL_floorf(texel));
+}
 
 static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
                             const float *xy, int xy_stride, const SDL_FColor *color, int color_stride, const float *uv, int uv_stride,
@@ -636,12 +816,11 @@ static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL
 
             uv_ = (float *)((char *)uv + j * uv_stride);
 
-            ptr->src.x = (int)(uv_[0] * texture->w);
-            ptr->src.y = (int)(uv_[1] * texture->h);
+            ptr->src.x = GetGeometryTexel(uv_[0], texture->w);
+            ptr->src.y = GetGeometryTexel(uv_[1], texture->h);
 
-            ptr->dst.x = (int)(xy_[0] * scale_x);
-            ptr->dst.y = (int)(xy_[1] * scale_y);
-            trianglepoint_2_fixedpoint(&ptr->dst);
+            ptr->dst.x = GetGeometryPosition(xy_[0] * scale_x);
+            ptr->dst.y = GetGeometryPosition(xy_[1] * scale_y);
 
             ptr->color.r = (Uint8)SDL_roundf(SDL_clamp(col_.r * color_scale, 0.0f, 1.0f) * 255.0f);
             ptr->color.g = (Uint8)SDL_roundf(SDL_clamp(col_.g * color_scale, 0.0f, 1.0f) * 255.0f);
@@ -670,9 +849,8 @@ static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL
             xy_ = (float *)((char *)xy + j * xy_stride);
             col_ = *(SDL_FColor *)((char *)color + j * color_stride);
 
-            ptr->dst.x = (int)(xy_[0] * scale_x);
-            ptr->dst.y = (int)(xy_[1] * scale_y);
-            trianglepoint_2_fixedpoint(&ptr->dst);
+            ptr->dst.x = GetGeometryPosition(xy_[0] * scale_x);
+            ptr->dst.y = GetGeometryPosition(xy_[1] * scale_y);
 
             ptr->color.r = (Uint8)SDL_roundf(SDL_clamp(col_.r * color_scale, 0.0f, 1.0f) * 255.0f);
             ptr->color.g = (Uint8)SDL_roundf(SDL_clamp(col_.g * color_scale, 0.0f, 1.0f) * 255.0f);
@@ -737,14 +915,9 @@ static void SW_InvalidateCachedState(SDL_Renderer *renderer)
 }
 
 
-static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
+static void SW_RunCommands(SDL_Renderer *renderer, SDL_Surface *surface, SDL_RenderCommand *cmd, void *vertices)
 {
-    SDL_Surface *surface = SW_ActivateRenderer(renderer);
     SW_DrawStateCache drawstate;
-
-    if (!SDL_SurfaceValid(surface)) {
-        return false;
-    }
 
     drawstate.viewport = NULL;
     drawstate.cliprect = NULL;
@@ -899,7 +1072,11 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
             } else {
                 // Prevent to do scaling + clipping on viewport boundaries as it may lose proportion
                 if (dstrect->x < 0 || dstrect->y < 0 || dstrect->x + dstrect->w > surface->w || dstrect->y + dstrect->h > surface->h) {
-                    SDL_PixelFormat tmp_format = SDL_ISPIXELFORMAT_ALPHA(src->format) ? SDL_PIXELFORMAT_ARGB8888 : surface->format;
+                    // Palettes can have transparent colors, and the intermediate surface doesn't have a palette
+                    SDL_PixelFormat tmp_format = surface->format;
+                    if (SDL_ISPIXELFORMAT_ALPHA(src->format) || SDL_ISPIXELFORMAT_INDEXED(src->format) || SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
+                        tmp_format = SDL_PIXELFORMAT_ARGB8888;
+                    }
                     SDL_Surface *tmp = SDL_CreateSurfaceUninitialized(dstrect->w, dstrect->h, tmp_format);
                     // Scale to an intermediate surface, then blit
                     if (tmp) {
@@ -910,6 +1087,10 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
                         SDL_GetSurfaceBlendMode(src, &blendmode);
                         SDL_GetSurfaceAlphaMod(src, &alphaMod);
                         SDL_GetSurfaceColorMod(src, &rMod, &gMod, &bMod);
+
+                        if (tmp_format == surface->format) {
+                            SDL_SetSurfaceColorspace(tmp, SDL_GetSurfaceColorspace(surface));
+                        }
 
                         r.x = 0;
                         r.y = 0;
@@ -940,19 +1121,18 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
         case SDL_RENDERCMD_COPY_EX:
         {
             CopyExData *copydata = (CopyExData *)(((Uint8 *)vertices) + cmd->data.draw.first);
+            SDL_Point offset = { 0, 0 };
             SetDrawState(surface, &drawstate);
             PrepTextureForCopy(cmd, &drawstate, &copydata->srcrect);
 
             // Apply viewport
-            if (drawstate.viewport &&
-                (drawstate.viewport->x || drawstate.viewport->y) &&
-                (copydata->scale_x > 0.0f && copydata->scale_y > 0.0f)) {
-                copydata->dstrect.x += (int)(drawstate.viewport->x / copydata->scale_x);
-                copydata->dstrect.y += (int)(drawstate.viewport->y / copydata->scale_y);
+            if (drawstate.viewport) {
+                offset.x = drawstate.viewport->x;
+                offset.y = drawstate.viewport->y;
             }
 
             SW_RenderCopyEx(renderer, surface, cmd->data.draw.texture, &copydata->srcrect,
-                            &copydata->dstrect, copydata->angle, &copydata->center, copydata->flip,
+                            &copydata->dstrect, &copydata->fraction, copydata->has_turned_rect ? &copydata->turned_rect : NULL, &offset, copydata->angle, &copydata->center, copydata->flip,
                             copydata->scale_x, copydata->scale_y, cmd->data.draw.texture_scale_mode);
             break;
         }
@@ -964,6 +1144,8 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
             const int count = (int)cmd->data.draw.count;
             SDL_Texture *texture = cmd->data.draw.texture;
             const SDL_BlendMode blend = cmd->data.draw.blend;
+            const int viewport_x = drawstate.viewport ? drawstate.viewport->x : 0;
+            const int viewport_y = drawstate.viewport ? drawstate.viewport->y : 0;
 
             SetDrawState(surface, &drawstate);
 
@@ -975,15 +1157,8 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
                 PrepTextureForCopy(cmd, &drawstate, NULL);
 
                 // Apply viewport
-                if (drawstate.viewport && (drawstate.viewport->x || drawstate.viewport->y)) {
-                    SDL_Point vp;
-                    vp.x = drawstate.viewport->x;
-                    vp.y = drawstate.viewport->y;
-                    trianglepoint_2_fixedpoint(&vp);
-                    for (i = 0; i < count; i++) {
-                        ptr[i].dst.x += vp.x;
-                        ptr[i].dst.y += vp.y;
-                    }
+                for (i = 0; i < count; i++) {
+                    trianglepoint_2_fixedpoint(&ptr[i].dst, viewport_x, viewport_y);
                 }
 
                 for (i = 0; i < count; i += 3, ptr += 3) {
@@ -1000,15 +1175,8 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
                 GeometryFillData *ptr = (GeometryFillData *)verts;
 
                 // Apply viewport
-                if (drawstate.viewport && (drawstate.viewport->x || drawstate.viewport->y)) {
-                    SDL_Point vp;
-                    vp.x = drawstate.viewport->x;
-                    vp.y = drawstate.viewport->y;
-                    trianglepoint_2_fixedpoint(&vp);
-                    for (i = 0; i < count; i++) {
-                        ptr[i].dst.x += vp.x;
-                        ptr[i].dst.y += vp.y;
-                    }
+                for (i = 0; i < count; i++) {
+                    trianglepoint_2_fixedpoint(&ptr[i].dst, viewport_x, viewport_y);
                 }
 
                 for (i = 0; i < count; i += 3, ptr += 3) {
@@ -1024,13 +1192,54 @@ static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
 
         cmd = cmd->next;
     }
+}
 
-    return true;
+static bool SW_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
+{
+    SDL_Surface *surface = SW_ActivateRenderer(renderer);
+
+    if (!SDL_SurfaceValid(surface)) {
+        return false;
+    }
+
+    if (surface->w == 0 || !surface->pixels || SDL_PixelsAligned(surface->format, NULL, surface->pitch)) {
+        SW_RunCommands(renderer, surface, cmd, vertices);
+        return true;
+    }
+
+    // The functions that draw lines and rects can only step over whole pixels, so use a copy with another pitch
+    void *pixels = surface->pixels;
+    const int pitch = surface->pitch;
+    size_t copy_size, copy_pitch;
+    void *copy;
+    bool result = false;
+
+    if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, &copy_size, &copy_pitch, false)) {
+        return false;
+    }
+    if (copy_pitch > SDL_MAX_SINT32) {
+        return SDL_SetError("pitch would overflow");
+    }
+    copy = SDL_malloc(copy_size);
+    if (!copy) {
+        return false;
+    }
+    if (SDL_ConvertPixels(surface->w, surface->h, surface->format, pixels, pitch, surface->format, copy, (int)copy_pitch)) {
+        surface->pixels = copy;
+        surface->pitch = (int)copy_pitch;
+        SW_RunCommands(renderer, surface, cmd, vertices);
+        surface->pixels = pixels;
+        surface->pitch = pitch;
+        result = SDL_ConvertPixels(surface->w, surface->h, surface->format, copy, (int)copy_pitch, surface->format, pixels, pitch);
+    }
+    SDL_free(copy);
+    return result;
 }
 
 static SDL_Surface *SW_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
     SDL_Surface *surface = SW_ActivateRenderer(renderer);
+    SDL_Surface *output;
     void *pixels;
 
     if (!SDL_SurfaceValid(surface)) {
@@ -1051,7 +1260,11 @@ static SDL_Surface *SW_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *
                       rect->y * surface->pitch +
                       rect->x * surface->fmt->bytes_per_pixel);
 
-    return SDL_DuplicatePixels(rect->w, rect->h, surface->format, SDL_COLORSPACE_SRGB, pixels, surface->pitch);
+    output = SDL_DuplicatePixels(rect->w, rect->h, surface->format, SDL_COLORSPACE_SRGB, pixels, surface->pitch);
+    if (output) {
+        SDL_SetSurfacePalette(output, surface->palette);
+    }
+    return output;
 }
 
 static bool SW_RenderPresent(SDL_Renderer *renderer)
@@ -1079,16 +1292,18 @@ static void SW_DestroyRenderer(SDL_Renderer *renderer)
     if (window) {
         SDL_DestroyWindowSurface(window);
     }
-    if (data->window_retained) {
-        SDL_DestroySurface(data->window);
+    if (data) {
+        SW_ReleaseOutputSurface(data->output);
+        SDL_free(data);
     }
-    SDL_free(data);
 }
 
 static void SW_SelectBestFormats(SDL_Renderer *renderer, SDL_PixelFormat format)
 {
-    // Prefer the format used by the framebuffer by default.
-    SDL_AddSupportedTextureFormat(renderer, format);
+    // Prefer the format used by the framebuffer by default, unless a texture needs a palette for it.
+    if (!SDL_ISPIXELFORMAT_INDEXED(format)) {
+        SDL_AddSupportedTextureFormat(renderer, format);
+    }
 
     switch (format) {
     case SDL_PIXELFORMAT_XRGB4444:
@@ -1199,7 +1414,7 @@ bool SW_UpdateRendererSurface(SDL_Renderer *renderer, SDL_Surface *surface)
     }
 
     if (data->window != surface) {
-        SW_SetOutputSurface(data, surface);
+        SW_SetOutputSurface(renderer, data, surface);
 
         if (surface) {
             renderer->num_texture_formats = 0;
@@ -1236,7 +1451,7 @@ bool SW_CreateRendererForSurface(SDL_Renderer *renderer, SDL_Surface *surface, S
     if (!data) {
         return false;
     }
-    SW_SetOutputSurface(data, surface);
+    SW_SetOutputSurface(renderer, data, surface);
 
     renderer->WindowEvent = SW_WindowEvent;
     renderer->GetOutputSize = SW_GetOutputSize;
@@ -1268,9 +1483,8 @@ bool SW_CreateRendererForSurface(SDL_Renderer *renderer, SDL_Surface *surface, S
 
     renderer->name = SW_RenderDriver.name;
 
-    if (surface) {
-        SW_SelectBestFormats(renderer, surface->format);
-    }
+    // Textures can be created before there is a surface
+    SW_SelectBestFormats(renderer, surface ? surface->format : SDL_PIXELFORMAT_XRGB8888);
 
     return true;
 }

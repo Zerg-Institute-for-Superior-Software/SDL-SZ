@@ -406,11 +406,11 @@ SDL_Sensor *SDL_OpenSensor(SDL_SensorID instance_id)
 
     // Create and initialize the sensor
     sensor = (SDL_Sensor *)SDL_calloc(1, sizeof(*sensor));
-    if (!sensor) {
+    if (!sensor || !SDL_SetObjectValid(sensor, SDL_OBJECT_TYPE_SENSOR, true)) {
+        SDL_free(sensor);
         SDL_UnlockSensors();
         return NULL;
     }
-    SDL_SetObjectValid(sensor, SDL_OBJECT_TYPE_SENSOR, true);
     sensor->driver = driver;
     sensor->instance_id = instance_id;
     sensor->type = driver->GetDeviceType(device_index);

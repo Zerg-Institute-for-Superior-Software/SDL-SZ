@@ -99,6 +99,7 @@ typedef struct
     GLenum texture_address_mode_v;
     void *pixels;
     int pitch;
+    SDL_Rect locked_rect;
 } GLES_TextureData;
 
 static bool GLES_SetError(const char *prefix, GLenum result)
@@ -356,7 +357,6 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
     }
 
     renderdata->glGetError();
-    renderdata->glEnable(GL_TEXTURE_2D);
     renderdata->glGenTextures(1, &data->texture);
     result = renderdata->glGetError();
     if (result != GL_NO_ERROR) {
@@ -366,6 +366,7 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
         SDL_free(data);
         return GLES_SetError("glGenTextures()", result);
     }
+    texture->internal = data; // GLES_DestroyTexture() cleans up if there is an error after this
 
     data->textype = GL_TEXTURE_2D;
     /* no NPOV textures allowed in OpenGL ES (yet) */
@@ -381,10 +382,12 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
     data->texture_address_mode_v = SDL_TEXTURE_ADDRESS_CLAMP;
 
     renderdata->glBindTexture(data->textype, data->texture);
+    renderdata->drawstate.texture = texture;
     renderdata->glTexImage2D(data->textype, 0, internalFormat, texture_w,
                              texture_h, 0, format, textype, NULL);
 
     SetTextureScaleMode(renderdata, data->textype, texture->format, texture->scaleMode);
+    SetTextureAddressMode(renderdata, data->textype, data->texture_address_mode_u, data->texture_address_mode_v);
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {
         renderdata->glGenFramebuffersOES(1, &data->fbo);
@@ -393,27 +396,14 @@ static bool GLES_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
         const GLenum status = renderdata->glCheckFramebufferStatusOES(GL_FRAMEBUFFER_OES);
         renderdata->glBindFramebufferOES(GL_FRAMEBUFFER_OES, renderer->target ? ((GLES_TextureData *)renderer->target->internal)->fbo : renderdata->window_framebuffer);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE_OES) {
-            renderdata->glDeleteFramebuffersOES(1, &data->fbo);
-            SDL_free(data->pixels);
-            SDL_free(data);
             return SDL_SetError("Texture framebuffer was incomplete (0x%X)", (unsigned int) status);
         }
     }
 
-    renderdata->glDisable(GL_TEXTURE_2D);
-    renderdata->drawstate.texture = texture;
-    renderdata->drawstate.texturing = false;
-
     result = renderdata->glGetError();
     if (result != GL_NO_ERROR) {
-        if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
-            SDL_free(data->pixels);
-        }
-        SDL_free(data);
         return GLES_SetError("glTexImage2D()", result);
     }
-
-    texture->internal = data;
     return true;
 }
 
@@ -453,7 +443,6 @@ static bool GLES_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     /* Create a texture subimage with the supplied data */
     renderdata->glGetError();
-    renderdata->glEnable(data->textype);
     renderdata->glBindTexture(data->textype, data->texture);
     renderdata->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     renderdata->glTexSubImage2D(data->textype,
@@ -465,11 +454,9 @@ static bool GLES_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                                 data->format,
                                 data->formattype,
                                 src);
-    renderdata->glDisable(data->textype);
     SDL_free(blob);
 
     renderdata->drawstate.texture = texture;
-    renderdata->drawstate.texturing = false;
 
     if (renderdata->glGetError() != GL_NO_ERROR) {
         return SDL_SetError("Failed to update texture");
@@ -482,6 +469,7 @@ static bool GLES_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 {
     GLES_TextureData *data = (GLES_TextureData *)texture->internal;
 
+    data->locked_rect = *rect;
     *pixels =
         (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
                  rect->x * SDL_BYTESPERPIXEL(texture->format));
@@ -492,25 +480,28 @@ static bool GLES_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 static void GLES_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES_TextureData *data = (GLES_TextureData *)texture->internal;
-    SDL_Rect rect;
+    const SDL_Rect *rect;
+    void *pixels;
 
-    /* We do whole texture updates, at least for now */
-    rect.x = 0;
-    rect.y = 0;
-    rect.w = texture->w;
-    rect.h = texture->h;
-    GLES_UpdateTexture(renderer, texture, &rect, data->pixels, data->pitch);
+    rect = &data->locked_rect;
+    pixels =
+        (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
+                 rect->x * SDL_BYTESPERPIXEL(texture->format));
+    GLES_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
 }
 
 static bool GLES_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES_RenderData *data = (GLES_RenderData *)renderer->internal;
 
+    GLES_ActivateRenderer(renderer);
+
     if (!data->GL_OES_framebuffer_object_supported) {
         return SDL_SetError("Can't enable render target support in this renderer");
     }
 
     data->drawstate.viewport_dirty = true;
+    data->drawstate.cliprect_dirty = true;
 
     data->glBindFramebufferOES(GL_FRAMEBUFFER_OES, texture ? ((GLES_TextureData *)texture->internal)->fbo : data->window_framebuffer);
 
@@ -807,6 +798,7 @@ static bool GLES_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd,
             if (SDL_memcmp(viewport, &cmd->data.viewport.rect, sizeof(cmd->data.viewport.rect)) != 0) {
                 SDL_copyp(viewport, &cmd->data.viewport.rect);
                 data->drawstate.viewport_dirty = true;
+                data->drawstate.cliprect_dirty = true;
             }
             break;
         }
@@ -927,7 +919,10 @@ static SDL_Surface *GLES_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect
     SDL_PixelFormat format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_RGBA32;
     SDL_Surface *surface;
 
-    surface = SDL_CreateSurfaceUninitialized(rect->w, rect->h, format);
+    GLES_ActivateRenderer(renderer);
+
+    // glReadPixels() doesn't write pixels that are outside of the framebuffer
+    surface = SDL_CreateSurfaceZeroed(rect->w, rect->h, format);
     if (!surface) {
         return NULL;
     }
@@ -1001,6 +996,10 @@ static void GLES_DestroyRenderer(SDL_Renderer *renderer)
 static bool GLES_SetVSync(SDL_Renderer *renderer, const int vsync)
 {
     int interval = 0;
+
+    if (!GLES_ActivateRenderer(renderer)) {
+        return false;
+    }
 
     if (!SDL_GL_SetSwapInterval(vsync)) {
         return false;
@@ -1102,6 +1101,9 @@ static bool GLES_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_
     }
 
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBA32);
+
+    // Textures are padded to a power of two, and GL_REPEAT would repeat the padding
+    renderer->npot_texture_wrap_unsupported = true;
 
     // Check for debug output support
     if (SDL_GL_GetAttribute(SDL_GL_CONTEXT_FLAGS, &value) &&

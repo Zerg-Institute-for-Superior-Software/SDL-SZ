@@ -22,6 +22,7 @@
 
 #include "SDL_syscamera.h"
 #include "SDL_camera_c.h"
+#include "../SDL_list.h"
 #include "../video/SDL_pixels_c.h"
 #include "../video/SDL_surface_c.h"
 #include "../thread/SDL_systhread.h"
@@ -63,6 +64,9 @@ static const CameraBootStrap *const bootstrap[] = {
 };
 
 static SDL_CameraDriver camera_driver;
+
+// The structs of the cameras that were destroyed. See DestroyCameraHashItem(). The device_hash_lock protects this list.
+static SDL_ListNode *destroyed_cameras;
 
 
 int SDL_GetNumCameraDrivers(void)
@@ -128,32 +132,69 @@ static bool ZombieWaitDevice(SDL_Camera *device)
 {
     if (!SDL_GetAtomicInt(&device->shutdown)) {
         // !!! FIXME: this is bad for several reasons (uses double, could be precalculated, doesn't track elapsed time).
-        const double duration = ((double) device->actual_spec.framerate_denominator / ((double) device->actual_spec.framerate_numerator));
+        double duration = 1.0 / 30.0;  // for cameras without a fixed framerate.
+        if (device->actual_spec.framerate_numerator > 0 && device->actual_spec.framerate_denominator > 0) {
+            duration = ((double) device->actual_spec.framerate_denominator / ((double) device->actual_spec.framerate_numerator));
+        }
         SDL_Delay((Uint32) (duration * 1000.0));
     }
     return true;
 }
 
-static size_t GetFrameBufLen(const SDL_CameraSpec *spec)
+// Creates a black image for cameras that provide MJPG. This is a baseline JPEG with 4:2:0 chroma subsampling, where only the
+//  first block says which color it has, and all others are the same, so we don't need more than two trivial Huffman tables.
+static Uint8 *CreateBlackJPEG(int w, int h, size_t *len)
 {
-    const size_t w = (const size_t) spec->width;
-    const size_t h = (const size_t) spec->height;
-    const size_t wxh = w * h;
-    const SDL_PixelFormat fmt = spec->format;
+    static const Uint8 quantizers[] = {
+        0xFF, 0xD8,  // start of image
+        0xFF, 0xDB, 0, 67, 0x00  // quantization table, followed by its 64 values
+    };
+    static const Uint8 tables[] = {
+        0xFF, 0xC4, 0, 21, 0x00, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4,  // DC: "0" is no change, "10" is followed by a change of 4 bits
+        0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // AC: "0" is the end of the block
+        0xFF, 0xC0, 0, 17, 8  // start of frame, followed by the size
+    };
+    static const Uint8 components[] = {
+        3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0,  // Y has twice the resolution of Cb and Cr
+        0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0  // start of scan
+    };
 
-    switch (fmt) {
-        // Some YUV formats have a larger Y plane than their U or V planes.
-        case SDL_PIXELFORMAT_YV12:
-        case SDL_PIXELFORMAT_IYUV:
-        case SDL_PIXELFORMAT_NV12:
-        case SDL_PIXELFORMAT_NV21:
-            return wxh + (wxh / 2);
-
-        default: break;
+    if (w > 0xFFFF || h > 0xFFFF) {
+        SDL_SetError("Too large for a JPEG");
+        return NULL;
     }
 
-    // this is correct for most things.
-    return wxh * SDL_BYTESPERPIXEL(fmt);
+    // There are 6 blocks for 16x16 pixels, and "00" for each of them. The first one is "10" "0111" "0" instead, a change of -8 from gray.
+    const size_t num_bits = ((size_t)((w + 15) / 16) * ((h + 15) / 16) * 12) + 5;
+    const size_t num_bytes = (num_bits + 7) / 8;
+
+    *len = sizeof (quantizers) + 64 + sizeof (tables) + 4 + sizeof (components) + num_bytes + 2;
+    Uint8 *jpeg = (Uint8 *) SDL_aligned_alloc(SDL_GetSIMDAlignment(), *len);
+    if (!jpeg) {
+        return NULL;
+    }
+
+    Uint8 *dst = jpeg;
+    SDL_memcpy(dst, quantizers, sizeof (quantizers));
+    dst += sizeof (quantizers);
+    SDL_memset(dst, 128, 64);  // -8 * 128 / 8 is the difference from gray to black.
+    dst += 64;
+    SDL_memcpy(dst, tables, sizeof (tables));
+    dst += sizeof (tables);
+    *(dst++) = (Uint8) (h >> 8);
+    *(dst++) = (Uint8) h;
+    *(dst++) = (Uint8) (w >> 8);
+    *(dst++) = (Uint8) w;
+    SDL_memcpy(dst, components, sizeof (components));
+    dst += sizeof (components);
+    SDL_memset(dst, 0, num_bytes);
+    dst[0] = 0x9C;
+    dst[num_bytes - 1] |= 0xFF >> (num_bits % 8);  // the rest of the last byte has to be filled with ones. This never needs all 8 bits.
+    dst += num_bytes;
+    *(dst++) = 0xFF;  // end of image
+    *(dst++) = 0xD9;
+
+    return jpeg;
 }
 
 static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface *frame, Uint64 *timestampNS, float *rotation)
@@ -162,22 +203,37 @@ static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface 
 
     if (!device->zombie_pixels) {
         // attempt to allocate and initialize a fake frame of pixels.
-        const size_t buflen = GetFrameBufLen(&device->actual_spec);
-        device->zombie_pixels = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
+        size_t buflen, pitch;
+        if (spec->format == SDL_PIXELFORMAT_MJPG) {
+            device->zombie_pixels = CreateBlackJPEG(spec->width, spec->height, &buflen);
+            pitch = buflen;
+        } else if (SDL_CalculateSurfaceSize(spec->format, spec->width, spec->height, &buflen, &pitch, true)) {
+            device->zombie_pixels = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
+        }
         if (!device->zombie_pixels) {
             *timestampNS = 0;
             return SDL_CAMERA_FRAME_SKIP; // oh well, say there isn't a frame yet, so we'll go back to waiting. Maybe allocation will succeed later...?
         }
+        device->zombie_pitch = (int)pitch;
 
         Uint8 *dst = device->zombie_pixels;
+        const size_t luma_len = pitch * spec->height;  // the size of the Y plane, in planar formats.
         switch (spec->format) {
             // in YUV formats, the U and V values must be 128 to get a black frame. If set to zero, it'll be bright green.
             case SDL_PIXELFORMAT_YV12:
             case SDL_PIXELFORMAT_IYUV:
             case SDL_PIXELFORMAT_NV12:
             case SDL_PIXELFORMAT_NV21:
-                SDL_memset(dst, 0, spec->width * spec->height);  // set Y to zero.
-                SDL_memset(dst + (spec->width * spec->height), 128, (spec->width * spec->height) / 2); // set U and V to 128.
+                SDL_memset(dst, 0, luma_len);  // set Y to zero.
+                SDL_memset(dst + luma_len, 128, buflen - luma_len); // set U and V to 128.
+                break;
+
+            case SDL_PIXELFORMAT_P010:
+                // The same with 16 bits per value.
+                SDL_memset(dst, 0, luma_len);
+                for (size_t i = luma_len; i < buflen; i += 2) {
+                    *(Uint16 *)(dst + i) = 0x8000;
+                }
                 break;
 
             case SDL_PIXELFORMAT_YUY2:
@@ -202,6 +258,9 @@ static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface 
                 }
                 break;
 
+            case SDL_PIXELFORMAT_MJPG:
+                break;  // this is complete already.
+
             default:
                 // just zero everything else, it'll _probably_ be okay.
                 SDL_memset(dst, 0, buflen);
@@ -212,12 +271,7 @@ static SDL_CameraFrameResult ZombieAcquireFrame(SDL_Camera *device, SDL_Surface 
 
     *timestampNS = SDL_GetTicksNS();
     frame->pixels = device->zombie_pixels;
-
-    // SDL (currently) wants the pitch of YUV formats to be the pitch of the (1-byte-per-pixel) Y plane.
-    frame->pitch = spec->width;
-    if (!SDL_ISPIXELFORMAT_FOURCC(spec->format)) {  // checking if it's not FOURCC to only do this for non-YUV data is good enough for now.
-        frame->pitch *= SDL_BYTESPERPIXEL(spec->format);
-    }
+    frame->pitch = device->zombie_pitch;
 
     #if DEBUG_CAMERA
     SDL_Log("CAMERA: dev[%p] Acquired Zombie frame, timestamp %llu", device, (unsigned long long) *timestampNS);
@@ -240,22 +294,45 @@ static void ObtainPhysicalCameraObj(SDL_Camera *device);
 static void ReleaseCamera(SDL_Camera *device);
 
 
+// Call this with the device locked (once!). If another thread is closing the camera, this waits until that is done.
+static void WaitForCameraClose(SDL_Camera *device)
+{
+    while (device->closing) {
+        SDL_WaitCondition(device->close_cond, device->lock);
+    }
+}
+
+// Don't hold the device lock when calling this, as the camera's thread needs it to finish.
 static void ClosePhysicalCamera(SDL_Camera *device)
 {
     if (!device || (device->hidden == NULL)) {
         return;  // device is not open.
     }
 
-    SDL_SetAtomicInt(&device->shutdown, 1);
+    ObtainPhysicalCameraObj(device);
+    WaitForCameraClose(device);
+    if (device->hidden == NULL) {
+        ReleaseCamera(device);
+        return;  // another thread has just closed it.
+    }
 
-// !!! FIXME: the close_cond stuff from audio might help the race condition here.
+    SDL_SetAtomicInt(&device->shutdown, 1);
+    device->closing = true;
+
+    // the platform's own thread might still work on a frame, wait until it's done with our surfaces.
+    while (device->iterating) {
+        SDL_WaitCondition(device->close_cond, device->lock);
+    }
+
+    // don't hold the lock while waiting for a thread, it needs the lock to finish.
+    SDL_UnlockMutex(device->lock);
 
     if (device->thread != NULL) {
         SDL_WaitThread(device->thread, NULL);
         device->thread = NULL;
     }
 
-    ObtainPhysicalCameraObj(device);
+    SDL_LockMutex(device->lock);
 
     // release frames that are queued up somewhere...
     if (!device->needs_conversion && !device->needs_scaling) {
@@ -267,10 +344,14 @@ static void ClosePhysicalCamera(SDL_Camera *device)
         }
     }
 
+    SDL_UnlockMutex(device->lock);
     camera_driver.impl.CloseDevice(device);
+    SDL_LockMutex(device->lock);
+
     device->hidden = NULL;  // just in case backend didn't reset this.
 
     SDL_DestroyProperties(device->props);
+    device->props = 0;
 
     SDL_DestroySurface(device->acquire_surface);
     device->acquire_surface = NULL;
@@ -294,6 +375,10 @@ static void ClosePhysicalCamera(SDL_Camera *device)
     device->adjust_timestamp = 0;
 
     SDL_zero(device->spec);
+
+    device->closing = false;
+    SDL_BroadcastCondition(device->close_cond);
+
     UnrefPhysicalCamera(device);  // we're closed, release a reference.
 
     ReleaseCamera(device);
@@ -302,10 +387,17 @@ static void ClosePhysicalCamera(SDL_Camera *device)
 // Don't hold the device lock when calling this, as we may destroy the device!
 void UnrefPhysicalCamera(SDL_Camera *device)
 {
+    const SDL_CameraID instance_id = device->instance_id;
+
     if (SDL_AtomicDecRef(&device->refcount)) {
         // take it out of the device list. This will call DestroyCameraHashItem to clean up the object.
         SDL_LockRWLockForWriting(camera_driver.device_hash_lock);
-        if (SDL_RemoveFromHashTable(camera_driver.device_hash, (const void *) (uintptr_t) device->instance_id)) {
+        // Until we had the lock, another thread could still find the device in the list. If so, that thread
+        //  either still uses it and will destroy it later, or it's gone already, so don't touch `device` here.
+        SDL_Camera *listed = NULL;
+        SDL_FindInHashTable(camera_driver.device_hash, (const void *) (uintptr_t) instance_id, (const void **) &listed);
+        if (listed && (SDL_GetAtomicInt(&listed->refcount) == 0)) {
+            SDL_RemoveFromHashTable(camera_driver.device_hash, (const void *) (uintptr_t) instance_id);
             SDL_AddAtomicInt(&camera_driver.device_count, -1);
         }
         SDL_UnlockRWLock(camera_driver.device_hash_lock);
@@ -317,6 +409,19 @@ void RefPhysicalCamera(SDL_Camera *device)
     SDL_AtomicIncRef(&device->refcount);
 }
 
+// Take a reference, unless the last one is gone already.
+static bool RefPhysicalCameraIfAlive(SDL_Camera *device)
+{
+    int refcount;
+    do {
+        refcount = SDL_GetAtomicInt(&device->refcount);
+        if (refcount == 0) {
+            return false;
+        }
+    } while (!SDL_CompareAndSwapAtomicInt(&device->refcount, refcount, refcount + 1));
+    return true;
+}
+
 static void ObtainPhysicalCameraObj(SDL_Camera *device) SDL_NO_THREAD_SAFETY_ANALYSIS  // !!! FIXME: SDL_ACQUIRE
 {
     if (device) {
@@ -325,7 +430,7 @@ static void ObtainPhysicalCameraObj(SDL_Camera *device) SDL_NO_THREAD_SAFETY_ANA
     }
 }
 
-static SDL_Camera *ObtainPhysicalCamera(SDL_CameraID devid)  // !!! FIXME: SDL_ACQUIRE
+static SDL_Camera *ObtainPhysicalCamera(SDL_CameraID devid) SDL_NO_THREAD_SAFETY_ANALYSIS  // !!! FIXME: SDL_ACQUIRE
 {
     if (!SDL_GetCurrentCameraDriver()) {
         SDL_SetError("Camera subsystem is not initialized");
@@ -335,11 +440,14 @@ static SDL_Camera *ObtainPhysicalCamera(SDL_CameraID devid)  // !!! FIXME: SDL_A
     SDL_Camera *device = NULL;
     SDL_LockRWLockForReading(camera_driver.device_hash_lock);
     SDL_FindInHashTable(camera_driver.device_hash, (const void *) (uintptr_t) devid, (const void **) &device);
+    if (device) {
+        RefPhysicalCamera(device);  // another thread might destroy the device as soon as the list is unlocked.
+    }
     SDL_UnlockRWLock(camera_driver.device_hash_lock);
     if (!device) {
         SDL_SetError("Invalid camera device instance ID");
     } else {
-        ObtainPhysicalCameraObj(device);
+        SDL_LockMutex(device->lock);
     }
     return device;
 }
@@ -455,8 +563,17 @@ SDL_Camera *SDL_AddCamera(const char *name, SDL_CameraPosition position, int num
         return NULL;
     }
 
+    device->close_cond = SDL_CreateCondition();
+    if (!device->close_cond) {
+        SDL_DestroyMutex(device->lock);
+        SDL_free(device->name);
+        SDL_free(device);
+        return NULL;
+    }
+
     device->all_specs = (SDL_CameraSpec *)SDL_calloc(num_specs + 1, sizeof (*specs));
     if (!device->all_specs) {
+        SDL_DestroyCondition(device->close_cond);
         SDL_DestroyMutex(device->lock);
         SDL_free(device->name);
         SDL_free(device);
@@ -504,6 +621,7 @@ SDL_Camera *SDL_AddCamera(const char *name, SDL_CameraPosition position, int num
     if (SDL_InsertIntoHashTable(camera_driver.device_hash, (const void *) (uintptr_t) device->instance_id, device, false)) {
         SDL_AddAtomicInt(&camera_driver.device_count, 1);
     } else {
+        SDL_DestroyCondition(device->close_cond);
         SDL_DestroyMutex(device->lock);
         SDL_free(device->all_specs);
         SDL_free(device->name);
@@ -548,7 +666,11 @@ void SDL_CameraDisconnected(SDL_Camera *device)
     pending.next = NULL;
     SDL_PendingCameraEvent *pending_tail = &pending;
 
-    ObtainPhysicalCameraObj(device);
+    // If the backend found this camera in the list, another thread may have disconnected and destroyed it since.
+    if (!RefPhysicalCameraIfAlive(device)) {
+        return;
+    }
+    SDL_LockMutex(device->lock);
 
     const bool first_disconnect = SDL_CompareAndSwapAtomicInt(&device->zombie, 0, 1);
     if (first_disconnect) {   // if already disconnected this device, don't do it twice.
@@ -727,7 +849,10 @@ typedef struct GetOneCameraData
 static bool SDLCALL GetOneCamera(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
 {
     GetOneCameraData *data = (GetOneCameraData *) userdata;
-    data->result[data->devs_seen++] = (SDL_CameraID) (uintptr_t) key;
+    SDL_Camera *device = (SDL_Camera *) value;  // this is normally risky, but we hold the device_hash_lock here.
+    if (!SDL_GetAtomicInt(&device->zombie)) {  // skip cameras that are gone, but that the app hasn't closed yet.
+        data->result[data->devs_seen++] = (SDL_CameraID) (uintptr_t) key;
+    }
     return true;  // keep iterating.
 }
 
@@ -754,7 +879,8 @@ SDL_CameraID *SDL_GetCameras(int *count)
     } else {
         GetOneCameraData data = { result, 0 };
         SDL_IterateHashTable(camera_driver.device_hash, GetOneCamera, &data);
-        SDL_assert(data.devs_seen == num_devices);
+        SDL_assert(data.devs_seen <= num_devices);
+        num_devices = data.devs_seen;  // might be less if we skipped any.
         result[num_devices] = 0;  // null-terminated.
     }
     SDL_UnlockRWLock(camera_driver.device_hash_lock);
@@ -888,6 +1014,7 @@ bool SDL_CameraThreadIterate(SDL_Camera *device)
 
     // we can let go of the lock once we've tried to grab a frame of video and maybe moved the output frame off the empty list.
     // this lets us chew up the CPU for conversion and scaling without blocking other threads.
+    device->iterating++;  // ...but the device can't be closed until we're done.
     SDL_UnlockMutex(device->lock);
 
     if (failed) {
@@ -956,6 +1083,11 @@ bool SDL_CameraThreadIterate(SDL_Camera *device)
             SDL_UnlockMutex(device->lock);
         }
     }
+
+    SDL_LockMutex(device->lock);
+    device->iterating--;
+    SDL_BroadcastCondition(device->close_cond);
+    SDL_UnlockMutex(device->lock);
 
     return true;  // always go on if not shutting down, even if device failed.
 }
@@ -1306,6 +1438,19 @@ static void ChooseBestCameraSpec(SDL_Camera *device, const SDL_CameraSpec *spec,
     SDL_assert(closest->format != SDL_PIXELFORMAT_UNKNOWN);
 }
 
+// Cleans up after SDL_OpenCamera() has failed. This releases the device.
+static void AbortOpenCamera(SDL_Camera *device)
+{
+    const bool needs_close = (device->hidden != NULL);  // check this now, another thread might open the camera once it's unlocked.
+    SDL_SetAtomicInt(&device->shutdown, 1);  // the platform's own thread might be waiting for the lock to give us the first frame.
+    ReleaseCamera(device);
+    if (needs_close) {
+        ClosePhysicalCamera(device);  // in case anything is half-initialized. This also releases the reference that open devices hold.
+    } else {
+        UnrefPhysicalCamera(device);
+    }
+}
+
 SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
 {
     SDL_Camera *device = ObtainPhysicalCamera(instance_id);
@@ -1313,9 +1458,17 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
         return NULL;
     }
 
+    WaitForCameraClose(device);
+
     if (device->hidden != NULL) {
         ReleaseCamera(device);
         SDL_SetError("Camera already opened");  // we may remove this limitation at some point.
+        return NULL;
+    }
+
+    if (SDL_GetAtomicInt(&device->zombie)) {  // it was still in the list because another thread hadn't closed it yet.
+        ReleaseCamera(device);
+        SDL_SetError("Camera was disconnected");
         return NULL;
     }
 
@@ -1335,9 +1488,10 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
             closest.width, closest.height, SDL_GetPixelFormatName(closest.format), closest.framerate_numerator, closest.framerate_denominator);
     #endif
 
+    RefPhysicalCamera(device);  // we're opening it, hold a reference until it's closed.
+
     if (!camera_driver.impl.OpenDevice(device, &closest)) {
-        ClosePhysicalCamera(device);  // in case anything is half-initialized.
-        ReleaseCamera(device);
+        AbortOpenCamera(device);
         return NULL;
     }
 
@@ -1350,8 +1504,7 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
     //  itself, later but before the app is allowed to acquire images.
     if (closest.format != SDL_PIXELFORMAT_UNKNOWN) {
         if (!SDL_PrepareCameraSurfaces(device)) {
-            ClosePhysicalCamera(device);
-            ReleaseCamera(device);
+            AbortOpenCamera(device);
             return NULL;
         }
     }
@@ -1364,14 +1517,11 @@ SDL_Camera *SDL_OpenCamera(SDL_CameraID instance_id, const SDL_CameraSpec *spec)
         SDL_GetCameraThreadName(device, threadname, sizeof (threadname));
         device->thread = SDL_CreateThread(CameraThread, threadname, device);
         if (!device->thread) {
-            ClosePhysicalCamera(device);
-            ReleaseCamera(device);
+            AbortOpenCamera(device);
             SDL_SetError("Couldn't create camera thread");
             return NULL;
         }
     }
-
-    RefPhysicalCamera(device);  // we're open, hold a reference.
 
     ReleaseCamera(device);  // unlock, we're good to go!
 
@@ -1536,6 +1686,14 @@ static void CompleteCameraEntryPoints(void)
     #undef FILL_STUB
 }
 
+// Frees what DestroyCameraHashItem() has kept.
+static void FreeDestroyedCamera(SDL_Camera *device)
+{
+    SDL_DestroyCondition(device->close_cond);
+    SDL_DestroyMutex(device->lock);
+    SDL_free(device);
+}
+
 void SDL_QuitCamera(void)
 {
     if (!camera_driver.name) {  // not initialized?!
@@ -1546,21 +1704,26 @@ void SDL_QuitCamera(void)
     SDL_SetAtomicInt(&camera_driver.shutting_down, 1);
     SDL_HashTable *device_hash = camera_driver.device_hash;
     camera_driver.device_hash = NULL;
-    SDL_PendingCameraEvent *pending_events = camera_driver.pending_events.next;
-    camera_driver.pending_events.next = NULL;
     SDL_SetAtomicInt(&camera_driver.device_count, 0);
     SDL_UnlockRWLock(camera_driver.device_hash_lock);
-
-    SDL_PendingCameraEvent *pending_next = NULL;
-    for (SDL_PendingCameraEvent *i = pending_events; i; i = pending_next) {
-        pending_next = i->next;
-        SDL_free(i);
-    }
 
     SDL_DestroyHashTable(device_hash);
 
     // Free the driver data
     camera_driver.impl.Deinitialize();
+
+    // The backend can't have a pointer to a camera anymore.
+    for (SDL_ListNode *i = destroyed_cameras; i; i = i->next) {
+        FreeDestroyedCamera((SDL_Camera *) i->entry);
+    }
+    SDL_ListClear(&destroyed_cameras);
+
+    // Drop these last, the threads of open cameras could still add events until now.
+    SDL_PendingCameraEvent *pending_next = NULL;
+    for (SDL_PendingCameraEvent *i = camera_driver.pending_events.next; i; i = pending_next) {
+        pending_next = i->next;
+        SDL_free(i);
+    }
 
     SDL_DestroyRWLock(camera_driver.device_hash_lock);
 
@@ -1578,10 +1741,15 @@ static void SDLCALL DestroyCameraHashItem(void *userdata, const void *key, const
 
     ClosePhysicalCamera(device);
     camera_driver.impl.FreeDeviceHandle(device);
-    SDL_DestroyMutex(device->lock);
     SDL_free(device->all_specs);
     SDL_free(device->name);
-    SDL_free(device);
+
+    // A thread of the backend may have found this camera just before it was taken out of the list, to report that it was
+    //  disconnected. Keep the struct, so SDL_CameraDisconnected() can see that there are no references left. If SDL quits,
+    //  there still are some, so it also needs the lock.
+    if (!SDL_ListAdd(&destroyed_cameras, device)) {
+        FreeDestroyedCamera(device);
+    }
 }
 
 bool SDL_InitCamera(const char *driver_name)

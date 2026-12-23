@@ -1,0 +1,235 @@
+// A small fake of the Metal shading language, to run the fragment shaders of the GPU renderer on the CPU.
+// It has only what SPIRV-Cross uses for these shaders.
+#ifndef fake_metal_stdlib_
+#define fake_metal_stdlib_
+
+#include <math.h>
+#include <stdlib.h>
+
+// The functions that also exist for a single number must be the ones of the C++ library, or a call would be ambiguous
+#include <cmath>
+#include <cstdlib>
+
+namespace metal
+{
+
+template <int N>
+struct vec;
+
+// Some of the components of a vector with N components
+template <int N, int... I>
+struct components
+{
+    float v[N];
+
+    operator vec<sizeof...(I)>() const { return vec<sizeof...(I)>(v[I]...); }
+};
+
+template <>
+struct vec<2>
+{
+    union
+    {
+        struct
+        {
+            float x, y;
+        };
+        float v[2];
+        components<2, 0, 1> xy;
+        components<2, 1, 0> yx;
+    };
+
+    vec() : v() {}
+    explicit vec(float f) : v{ f, f } {}
+    vec(float a, float b) : v{ a, b } {}
+};
+
+template <>
+struct vec<3>
+{
+    union
+    {
+        struct
+        {
+            float x, y, z;
+        };
+        float v[3];
+        components<3, 0, 1, 2> xyz;
+    };
+
+    vec() : v() {}
+    explicit vec(float f) : v{ f, f, f } {}
+    vec(float a, float b, float c) : v{ a, b, c } {}
+    vec(float a, const vec<2> &b) : v{ a, b.x, b.y } {}
+};
+
+template <>
+struct vec<4>
+{
+    union
+    {
+        struct
+        {
+            float x, y, z, w;
+        };
+        float v[4];
+        components<4, 0, 1> xy;
+        components<4, 1, 0> yx;
+        components<4, 2, 3> zw;
+        components<4, 0, 3> xw;
+        components<4, 2, 1> zy;
+        components<4, 0, 1, 2> xyz;
+    };
+
+    vec() : v() {}
+    explicit vec(float f) : v{ f, f, f, f } {}
+    vec(float a, float b, float c, float d) : v{ a, b, c, d } {}
+    vec(const vec<2> &a, const vec<2> &b) : v{ a.x, a.y, b.x, b.y } {}
+    vec(const vec<3> &a, float b) : v{ a.x, a.y, a.z, b } {}
+};
+
+typedef vec<2> float2;
+typedef vec<3> float3;
+typedef vec<4> float4;
+
+struct float3x3
+{
+    float3 columns[3];
+
+    float3x3(const float3 &a, const float3 &b, const float3 &c) : columns{ a, b, c } {}
+};
+
+using std::abs;
+
+// The C library can have this function for double. The shaders call it with a constant, which is a double in C++.
+template <typename T>
+inline float powr(float x, T y)
+{
+    return powf(x, (float)y);
+}
+
+inline float fract(float x) { return x - floorf(x); }
+
+inline float smoothstep(float edge0, float edge1, float x)
+{
+    const float t = fminf(fmaxf((x - edge0) / (edge1 - edge0), 0.0f), 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+namespace fast
+{
+inline float max(float x, float y) { return fmaxf(x, y); }
+} // namespace fast
+
+namespace precise = fast;
+
+// These can't be templates, because the components of a vector have to be converted to a vector.
+// The expression is for the component i.
+#define FAKE_METAL_EACH(type, expression)                                \
+    {                                                                    \
+        type result;                                                     \
+        for (int i = 0; i < (int)(sizeof(type) / sizeof(float)); ++i) {  \
+            result.v[i] = (expression);                                  \
+        }                                                                \
+        return result;                                                   \
+    }
+
+#define FAKE_METAL_OPERATOR(type, op)                                                            \
+    inline type operator op(const type &a, const type &b) FAKE_METAL_EACH(type, a.v[i] op b.v[i]) \
+    inline type operator op(const type &a, float b) FAKE_METAL_EACH(type, a.v[i] op b)            \
+    inline type operator op(float a, const type &b) FAKE_METAL_EACH(type, a op b.v[i])
+
+#define FAKE_METAL_VECTOR(type)                                                                                                          \
+    FAKE_METAL_OPERATOR(type, +)                                                                                                         \
+    FAKE_METAL_OPERATOR(type, -)                                                                                                         \
+    FAKE_METAL_OPERATOR(type, *)                                                                                                         \
+    FAKE_METAL_OPERATOR(type, /)                                                                                                         \
+    inline type abs(const type &x) FAKE_METAL_EACH(type, fabsf(x.v[i]))                                                                  \
+    inline type floor(const type &x) FAKE_METAL_EACH(type, floorf(x.v[i]))                                                               \
+    inline type fract(const type &x) FAKE_METAL_EACH(type, fract(x.v[i]))                                                                \
+    inline type powr(const type &x, const type &y) FAKE_METAL_EACH(type, powf(x.v[i], y.v[i]))                                           \
+    inline type mix(const type &x, const type &y, const type &a) FAKE_METAL_EACH(type, x.v[i] + (y.v[i] - x.v[i]) * a.v[i])              \
+    inline type smoothstep(const type &a, const type &b, const type &x) FAKE_METAL_EACH(type, smoothstep(a.v[i], b.v[i], x.v[i]))        \
+    namespace fast                                                                                                                       \
+    {                                                                                                                                    \
+    inline type max(const type &x, const type &y) FAKE_METAL_EACH(type, fmaxf(x.v[i], y.v[i]))                                           \
+    inline type clamp(const type &x, const type &lo, const type &hi) FAKE_METAL_EACH(type, fminf(fmaxf(x.v[i], lo.v[i]), hi.v[i]))       \
+    }
+
+FAKE_METAL_VECTOR(float2)
+FAKE_METAL_VECTOR(float3)
+FAKE_METAL_VECTOR(float4)
+
+inline float dot(const float3 &a, const float3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+inline float3 operator*(const float3 &v, const float3x3 &m)
+{
+    return float3(dot(v, m.columns[0]), dot(v, m.columns[1]), dot(v, m.columns[2]));
+}
+
+// The derivatives of the texture coordinate. The shaders don't need any others, and a flat picture has the same ones everywhere.
+static float2 fake_dfdx, fake_dfdy;
+
+inline float2 dfdx(const float2 &) { return fake_dfdx; }
+inline float2 dfdy(const float2 &) { return fake_dfdy; }
+inline float2 fwidth(const float2 &x) { return abs(dfdx(x)) + abs(dfdy(x)); }
+
+struct gradient2d
+{
+    gradient2d(const float2 &, const float2 &) {}
+};
+
+struct sampler
+{
+    bool linear;
+    bool repeat;
+};
+
+template <typename T>
+struct texture2d
+{
+    const float4 *texels;
+    int w, h;
+
+    static int Address(int i, int size, bool repeat)
+    {
+        if (repeat) {
+            i %= size;
+            return (i < 0) ? i + size : i;
+        }
+        return (i < 0) ? 0 : (i < size) ? i : size - 1;
+    }
+
+    float4 Texel(const sampler &s, int x, int y) const
+    {
+        return texels[Address(y, h, s.repeat) * w + Address(x, w, s.repeat)];
+    }
+
+    float4 sample(const sampler &s, const float2 &uv) const
+    {
+        const float x = uv.x * w;
+        const float y = uv.y * h;
+
+        if (s.linear) {
+            const float left = floorf(x - 0.5f);
+            const float top = floorf(y - 0.5f);
+            const float4 u(x - 0.5f - left);
+            const float4 v(y - 0.5f - top);
+            const int l = (int)left;
+            const int t = (int)top;
+
+            return mix(mix(Texel(s, l, t), Texel(s, l + 1, t), u), mix(Texel(s, l, t + 1), Texel(s, l + 1, t + 1), u), v);
+        }
+        return Texel(s, (int)floorf(x), (int)floorf(y));
+    }
+
+    // The textures have no mipmaps
+    float4 sample(const sampler &s, const float2 &uv, const gradient2d &) const
+    {
+        return sample(s, uv);
+    }
+};
+
+} // namespace metal
+
+#endif // fake_metal_stdlib_

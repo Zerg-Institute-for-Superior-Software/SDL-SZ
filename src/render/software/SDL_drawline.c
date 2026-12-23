@@ -31,7 +31,7 @@ static void SDL_DrawLine1(SDL_Surface *dst, int x1, int y1, int x2, int y2, Uint
 {
     if (y1 == y2) {
         int length;
-        int pitch = (dst->pitch / dst->fmt->bytes_per_pixel);
+        size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel;
         Uint8 *pixels;
         if (x1 <= x2) {
             pixels = (Uint8 *)dst->pixels + y1 * pitch + x1;
@@ -82,6 +82,13 @@ static void SDL_DrawLine2(SDL_Surface *dst, int x1, int y1, int x2, int y2, Uint
     }
 }
 
+static void SDL_DrawLine3(SDL_Surface *dst, int x1, int y1, int x2, int y2, Uint32 color,
+                          bool draw_end)
+{
+    // The other macros can't be used, because the pitch doesn't have to be a multiple of 3
+    BLINE(x1, y1, x2, y2, DRAW_FASTSETPIXELXY3, draw_end);
+}
+
 static void SDL_DrawLine4(SDL_Surface *dst, int x1, int y1, int x2, int y2, Uint32 color,
                           bool draw_end)
 {
@@ -127,6 +134,8 @@ static DrawLineFunc SDL_CalculateDrawLineFunc(const SDL_PixelFormatDetails *fmt)
         return SDL_DrawLine1;
     case 2:
         return SDL_DrawLine2;
+    case 3:
+        return SDL_DrawLine3;
     case 4:
         return SDL_DrawLine4;
     }

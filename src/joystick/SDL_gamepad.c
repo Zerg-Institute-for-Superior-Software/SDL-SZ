@@ -104,6 +104,7 @@ typedef struct GamepadMapping_t
     char *name _guarded;
     char *mapping _guarded;
     SDL_GamepadMappingPriority priority _guarded;
+    int refcount _guarded; // one for the list of mappings and one for each open gamepad that uses it
     struct GamepadMapping_t *next _guarded;
 } GamepadMapping_t;
 
@@ -122,7 +123,7 @@ typedef struct
 
 static GamepadMapping_t *s_pSupportedGamepads SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
 static GamepadMapping_t *s_pDefaultMapping SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
-static MappingChangeTracker *s_mappingChangeTracker SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
+static MappingChangeTracker *s_mappingChangeTracker SDL_GUARDED_BY(SDL_joystick_lock) = NULL; // NULL while tracking if out of memory
 static SDL_HashTable *s_gamepadInstanceIDs SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
 #ifdef SDL_JOYSTICK_XINPUT
 static GamepadMapping_t *s_pXInputMapping SDL_GUARDED_BY(SDL_joystick_lock) = NULL;
@@ -136,13 +137,13 @@ struct SDL_Gamepad
     SDL_Joystick *joystick _guarded; // underlying joystick device
     int ref_count _guarded;
 
-    const char *name _guarded;
     SDL_GamepadType type _guarded;
     SDL_GamepadFaceStyle face_style _guarded;
     GamepadMapping_t *mapping _guarded;
     int num_bindings _guarded;
     SDL_GamepadBinding *bindings _guarded;
     SDL_GamepadBinding **last_match_axis _guarded;
+    Sint8 last_button_event[SDL_GAMEPAD_BUTTON_COUNT] _guarded; // 1 if the button went down, -1 if it went up, 0 if there was no event yet
     Uint8 *last_hat_mask _guarded;
     Uint64 guide_button_down _guarded;
 
@@ -200,7 +201,7 @@ static const struct SDL_GamepadBlacklistWords SDL_gamepad_blacklist_words[] = {
     {" Accelerometer",  GAMEPAD_BLACKLIST_END},
     {" IR",             GAMEPAD_BLACKLIST_END},
     {" Motion Plus",    GAMEPAD_BLACKLIST_END},
-    {" Nunchuk",        GAMEPAD_BLACKLIST_END},
+    {" Remote Nunchuk", GAMEPAD_BLACKLIST_END}, // But "Nintendo Wii Remote with Nunchuk" is the whole controller
 #endif
 
     // The Google Pixel fingerprint sensor, as well as other fingerprint sensors, reports itself as a joystick
@@ -246,9 +247,10 @@ static bool HasSameOutput(SDL_GamepadBinding *a, SDL_GamepadBinding *b)
 
 static void ResetOutput(Uint64 timestamp, SDL_Gamepad *gamepad, SDL_GamepadBinding *bind)
 {
+    // Another binding with the same output can still be active
     if (bind->output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
-        SDL_SendGamepadAxis(timestamp, gamepad, bind->output.axis.axis, 0);
-    } else {
+        SDL_SendGamepadAxis(timestamp, gamepad, bind->output.axis.axis, SDL_GetGamepadAxis(gamepad, bind->output.axis.axis));
+    } else if (!SDL_GetGamepadButton(gamepad, bind->output.button)) {
         SDL_SendGamepadButton(timestamp, gamepad, bind->output.button, false);
     }
 }
@@ -302,7 +304,11 @@ static void HandleJoystickAxis(Uint64 timestamp, SDL_Gamepad *gamepad, int axis,
             } else {
                 down = (value >= threshold);
             }
-            SDL_SendGamepadButton(timestamp, gamepad, match->output.button, down);
+            if (down) {
+                SDL_SendGamepadButton(timestamp, gamepad, match->output.button, true);
+            } else {
+                ResetOutput(timestamp, gamepad, match);
+            }
         }
     }
     gamepad->last_match_axis[axis] = match;
@@ -318,11 +324,12 @@ static void HandleJoystickButton(Uint64 timestamp, SDL_Gamepad *gamepad, int but
         SDL_GamepadBinding *binding = &gamepad->bindings[i];
         if (binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON &&
             button == binding->input.button) {
-            if (binding->output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
-                int value = down ? binding->output.axis.axis_max : binding->output.axis.axis_min;
-                SDL_SendGamepadAxis(timestamp, gamepad, binding->output.axis.axis, (Sint16)value);
+            if (!down) {
+                ResetOutput(timestamp, gamepad, binding);
+            } else if (binding->output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
+                SDL_SendGamepadAxis(timestamp, gamepad, binding->output.axis.axis, (Sint16)binding->output.axis.axis_max);
             } else {
-                SDL_SendGamepadButton(timestamp, gamepad, binding->output.button, down);
+                SDL_SendGamepadButton(timestamp, gamepad, binding->output.button, true);
             }
             break;
         }
@@ -419,7 +426,10 @@ static const char *SDL_UpdateGamepadNameForID(SDL_JoystickID instance_id)
 
     if (!name || SDL_strcmp(name, current_name) != 0) {
         name = SDL_strdup(current_name);
-        SDL_InsertIntoHashTable(SDL_gamepad_names, (const void *)(uintptr_t)instance_id, name, true);
+        if (!SDL_InsertIntoHashTable(SDL_gamepad_names, (const void *)(uintptr_t)instance_id, name, true)) {
+            SDL_free(name);
+            return SDL_GetPersistentString(current_name);
+        }
     }
     return name;
 }
@@ -600,6 +610,9 @@ static void PushMappingChangeTracking(void)
         return;
     }
     s_mappingChangeTracker = (MappingChangeTracker *)SDL_calloc(1, sizeof(*tracker));
+    if (!s_mappingChangeTracker) {
+        return;
+    }
     s_mappingChangeTracker->refcount = 1;
 
     // Save the list of joysticks and associated mappings
@@ -628,8 +641,10 @@ static void AddMappingChangeTracking(GamepadMapping_t *mapping)
 
     SDL_AssertJoysticksLocked();
 
-    SDL_assert(s_mappingChangeTracker != NULL);
     tracker = s_mappingChangeTracker;
+    if (!tracker) {
+        return;
+    }
     num_mappings = tracker->num_changed_mappings;
     new_mappings = (GamepadMapping_t **)SDL_realloc(tracker->changed_mappings, (num_mappings + 1) * sizeof(*new_mappings));
     if (new_mappings) {
@@ -660,8 +675,10 @@ static void PopMappingChangeTracking(void)
 
     SDL_AssertJoysticksLocked();
 
-    SDL_assert(s_mappingChangeTracker != NULL);
     tracker = s_mappingChangeTracker;
+    if (!tracker) {
+        return;
+    }
     --tracker->refcount;
     if (tracker->refcount > 0) {
         return;
@@ -676,18 +693,22 @@ static void PopMappingChangeTracking(void)
             SDL_Gamepad *gamepad = SDL_GetGamepadFromID(joystick);
             GamepadMapping_t *new_mapping = SDL_PrivateGetGamepadMapping(joystick, false);
             GamepadMapping_t *old_mapping = gamepad ? gamepad->mapping : tracker->joystick_mappings[i];
+            const bool was_gamepad = (tracker->joystick_mappings[i] != NULL); // an open gamepad keeps its mapping when it's gone from the database
 
-            if (new_mapping && !old_mapping) {
+            if (new_mapping && !was_gamepad) {
                 if (s_gamepadInstanceIDs) {
                     SDL_InsertIntoHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)joystick, (const void *)true, true);
                 }
+                if (gamepad) {
+                    SDL_PrivateLoadButtonMapping(gamepad, new_mapping);
+                }
                 SDL_PrivateGamepadAdded(joystick);
-            } else if (old_mapping && !new_mapping) {
+            } else if (was_gamepad && !new_mapping) {
                 if (s_gamepadInstanceIDs) {
                     SDL_InsertIntoHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)joystick, (const void *)false, true);
                 }
                 SDL_PrivateGamepadRemoved(joystick);
-            } else if (old_mapping != new_mapping || HasMappingChangeTracking(tracker, new_mapping)) {
+            } else if (new_mapping && (old_mapping != new_mapping || HasMappingChangeTracking(tracker, new_mapping))) {
                 if (gamepad) {
                     SDL_PrivateLoadButtonMapping(gamepad, new_mapping);
                 }
@@ -1606,6 +1627,14 @@ static GamepadMapping_t *SDL_PrivateFindGamepadMappingForGUID(SDL_GUID guid)
     return NULL;
 }
 
+#if defined(SDL_JOYSTICK_IOKIT) || defined(SDL_JOYSTICK_DINPUT) || defined(SDL_JOYSTICK_ANDROID)
+// SDL_GetJoystickGUIDBus() doesn't know the bus if the GUID has a name instead of a vendor ID
+static bool SDL_IsGamepadGUIDOnBus(SDL_GUID guid, Uint16 bus)
+{
+    return guid.data[0] == (bus & 0xFF) && guid.data[1] == (bus >> 8);
+}
+#endif
+
 static GamepadMapping_t *SDL_PrivateGetGamepadMappingForGUID(SDL_GUID guid, bool adding_mapping)
 {
     GamepadMapping_t *mapping;
@@ -1621,7 +1650,7 @@ static GamepadMapping_t *SDL_PrivateGetGamepadMappingForGUID(SDL_GUID guid, bool
 
 #if defined(SDL_JOYSTICK_IOKIT) || defined(SDL_JOYSTICK_DINPUT)
     // IOKit and DirectInput used to report Bluetooth gamepads on the USB bus, so fall back to existing mappings for those
-    if (SDL_GetJoystickGUIDBus(guid) == SDL_HARDWARE_BUS_BLUETOOTH && guid.data[14] == 0) {
+    if (SDL_IsGamepadGUIDOnBus(guid, SDL_HARDWARE_BUS_BLUETOOTH) && SDL_GetJoystickGUIDDriverSignature(guid) == 0) {
         SDL_GUID usb_guid = guid;
 
         SDL_SetJoystickGUIDBus(&usb_guid, SDL_HARDWARE_BUS_USB);
@@ -1634,7 +1663,7 @@ static GamepadMapping_t *SDL_PrivateGetGamepadMappingForGUID(SDL_GUID guid, bool
 
 #ifdef SDL_JOYSTICK_ANDROID
     // Android used to report all gamepads on the Bluetooth bus, so fall back to existing mappings for those
-    if (SDL_GetJoystickGUIDBus(guid) == SDL_HARDWARE_BUS_USB &&
+    if (SDL_IsGamepadGUIDOnBus(guid, SDL_HARDWARE_BUS_USB) &&
         !SDL_IsJoystickHIDAPI(guid) && !SDL_IsJoystickVIRTUAL(guid)) {
         SDL_GUID bluetooth_guid = guid;
 
@@ -1921,6 +1950,19 @@ const char *SDL_GetGamepadStringForButton(SDL_GamepadButton button)
 }
 
 /*
+ * read an axis or button number, which has to fit into the Uint8 that is used for them in joystick events
+ */
+static bool SDL_PrivateParseGamepadInputNumber(const char *string, int *number)
+{
+    const long value = SDL_strtol(string, NULL, 10);
+    if (value < 0 || value > SDL_MAX_UINT8) {
+        return false;
+    }
+    *number = (int)value;
+    return true;
+}
+
+/*
  * given a gamepad button name and a joystick name update our mapping structure with it
  */
 static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szGameButton, const char *szJoystickButton)
@@ -1944,10 +1986,10 @@ static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szG
         half_axis_output = *szGameButton++;
     }
 
-    if (SDL_strstr(gamepad->mapping->mapping, ",hint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") != NULL) {
+    if (SDL_strstr(gamepad->mapping->mapping, "hint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") != NULL) {
         axby_mapping = true;
     }
-    if (SDL_strstr(gamepad->mapping->mapping, ",hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") != NULL) {
+    if (SDL_strstr(gamepad->mapping->mapping, "hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") != NULL) {
         baxy_mapping = true;
     }
 
@@ -1990,7 +2032,9 @@ static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szG
 
     if (szJoystickButton[0] == 'a' && SDL_isdigit((unsigned char)szJoystickButton[1])) {
         bind.input_type = SDL_GAMEPAD_BINDTYPE_AXIS;
-        bind.input.axis.axis = SDL_atoi(&szJoystickButton[1]);
+        if (!SDL_PrivateParseGamepadInputNumber(&szJoystickButton[1], &bind.input.axis.axis)) {
+            return false;
+        }
         if (half_axis_input == '+') {
             bind.input.axis.axis_min = 0;
             bind.input.axis.axis_max = SDL_JOYSTICK_AXIS_MAX;
@@ -2008,7 +2052,9 @@ static bool SDL_PrivateParseGamepadElement(SDL_Gamepad *gamepad, const char *szG
         }
     } else if (szJoystickButton[0] == 'b' && SDL_isdigit((unsigned char)szJoystickButton[1])) {
         bind.input_type = SDL_GAMEPAD_BINDTYPE_BUTTON;
-        bind.input.button = SDL_atoi(&szJoystickButton[1]);
+        if (!SDL_PrivateParseGamepadInputNumber(&szJoystickButton[1], &bind.input.button)) {
+            return false;
+        }
     } else if (szJoystickButton[0] == 'h' && SDL_isdigit((unsigned char)szJoystickButton[1]) &&
                szJoystickButton[2] == '.' && SDL_isdigit((unsigned char)szJoystickButton[3])) {
         int hat = SDL_atoi(&szJoystickButton[1]);
@@ -2068,14 +2114,14 @@ static bool SDL_PrivateParseGamepadConfigString(SDL_Gamepad *gamepad, const char
             SDL_zeroa(szJoystickButton);
 
         } else if (bGameButton) {
-            if (i >= sizeof(szGameButton)) {
+            if (i >= sizeof(szGameButton) - 1) {
                 szGameButton[sizeof(szGameButton) - 1] = '\0';
                 return SDL_SetError("Button name too large: %s", szGameButton);
             }
             szGameButton[i] = *pchPos;
             i++;
         } else {
-            if (i >= sizeof(szJoystickButton)) {
+            if (i >= sizeof(szJoystickButton) - 1) {
                 szJoystickButton[sizeof(szJoystickButton) - 1] = '\0';
                 return SDL_SetError("Joystick button name too large: %s", szJoystickButton);
             }
@@ -2192,9 +2238,9 @@ static void SDL_FixupHIDAPIMapping(SDL_Gamepad *gamepad)
 
     for (int i = 0; i < gamepad->num_bindings; ++i) {
         SDL_GamepadBinding *binding = &gamepad->bindings[i];
-        if (binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON &&
-            binding->output_type == SDL_GAMEPAD_BINDTYPE_BUTTON) {
-            switch (binding->output.button) {
+        if (binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON) {
+            // The joystick buttons of SDL2 have the same numbers as the gamepad buttons
+            switch (binding->input.button) {
             case SDL_GAMEPAD_BUTTON_DPAD_UP:
                 binding->input_type = SDL_GAMEPAD_BINDTYPE_HAT;
                 binding->input.hat.hat = 0;
@@ -2216,12 +2262,23 @@ static void SDL_FixupHIDAPIMapping(SDL_Gamepad *gamepad)
                 binding->input.hat.hat_mask = SDL_HAT_RIGHT;
                 break;
             default:
-                if (binding->output.button > SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+                if (binding->input.button > SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
                     binding->input.button -= 4;
                 }
                 break;
             }
         }
+    }
+}
+
+static void SDL_PrivateReleaseGamepadMapping(GamepadMapping_t *mapping)
+{
+    SDL_AssertJoysticksLocked();
+
+    if (mapping && --mapping->refcount == 0) {
+        SDL_free(mapping->name);
+        SDL_free(mapping->mapping);
+        SDL_free(mapping);
     }
 }
 
@@ -2234,12 +2291,14 @@ static void SDL_PrivateLoadButtonMapping(SDL_Gamepad *gamepad, GamepadMapping_t 
 
     SDL_AssertJoysticksLocked();
 
-    gamepad->name = pGamepadMapping->name;
-    gamepad->num_bindings = 0;
+    ++pGamepadMapping->refcount;
+    SDL_PrivateReleaseGamepadMapping(gamepad->mapping);
     gamepad->mapping = pGamepadMapping;
+    gamepad->num_bindings = 0;
     if (gamepad->joystick->naxes != 0 && gamepad->last_match_axis) {
         SDL_memset(gamepad->last_match_axis, 0, gamepad->joystick->naxes * sizeof(*gamepad->last_match_axis));
     }
+    SDL_zeroa(gamepad->last_button_event);
 
     SDL_UpdateGamepadType(gamepad);
     SDL_UpdateGamepadFaceStyle(gamepad);
@@ -2354,6 +2413,9 @@ static char *SDL_PrivateGetGamepadMappingFromMappingString(const char *pMapping)
     }
 
     result = SDL_strdup(pSecondComma + 1); // mapping is everything after the 3rd comma
+    if (!result) {
+        return NULL;
+    }
 
     // Trim whitespace
     length = SDL_strlen(result);
@@ -2469,6 +2531,7 @@ static GamepadMapping_t *SDL_PrivateAddMappingForGUID(SDL_GUID jGUID, const char
         pGamepadMapping->mapping = pchMapping;
         pGamepadMapping->next = NULL;
         pGamepadMapping->priority = priority;
+        pGamepadMapping->refcount = 1;
 
         if (s_pSupportedGamepads) {
             // Add the mapping to the end of the list
@@ -2555,7 +2618,8 @@ static GamepadMapping_t *SDL_PrivateGenerateAutomaticGamepadMapping(const char *
     SDL_SetJoystickGUIDCRC(&guid, 0);
 
     // Remove any commas in the name
-    SDL_strlcpy(name_string, name, sizeof(name_string));
+    // If there was no memory for the name, use the name of the joystick when it's needed
+    SDL_strlcpy(name_string, name ? name : "*", sizeof(name_string));
     {
         char *spot;
         for (spot = name_string; *spot; ++spot) {
@@ -2675,15 +2739,21 @@ int SDL_AddGamepadMappingsFromIO(SDL_IOStream *src, bool closeio)
         // Extract and verify the platform
         tmp = SDL_strstr(line, SDL_GAMEPAD_PLATFORM_FIELD);
         if (tmp) {
-            tmp += SDL_GAMEPAD_PLATFORM_FIELD_SIZE;
-            comma = SDL_strchr(tmp, ',');
+            platform = tmp + SDL_GAMEPAD_PLATFORM_FIELD_SIZE;
+            comma = SDL_strchr(platform, ',');
             if (comma) {
-                platform = tmp;
                 platform_len = comma - platform;
-                if (SDL_PrivateIsGamepadPlatformMatch(platform, platform_len) &&
-                    SDL_AddGamepadMapping(line) > 0) {
-                    gamepads++;
+            } else {
+                // This is the last element, there can be a carriage return behind it
+                platform_len = SDL_strlen(platform);
+                while (platform_len > 0 && SDL_isspace((unsigned char)platform[platform_len - 1])) {
+                    --platform_len;
                 }
+            }
+            if ((comma || platform_len > 0) &&
+                SDL_PrivateIsGamepadPlatformMatch(platform, platform_len) &&
+                SDL_AddGamepadMapping(line) > 0) {
+                gamepads++;
             }
         }
 
@@ -2721,6 +2791,13 @@ bool SDL_ReloadGamepadMappings(void)
 
     SDL_QuitGamepadMappings();
     SDL_InitGamepadMappings();
+
+    // Create the automatic mappings again, and remember which joysticks are gamepads for when they are removed
+    if (s_mappingChangeTracker && s_mappingChangeTracker->joysticks) {
+        for (int i = 0; s_mappingChangeTracker->joysticks[i]; ++i) {
+            SDL_IsGamepad(s_mappingChangeTracker->joysticks[i]);
+        }
+    }
 
     PopMappingChangeTracking();
 
@@ -2843,7 +2920,13 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
     SDL_GetJoystickGUIDInfo(guid, &vendor, &product, NULL, NULL);
     if (SDL_IsJoystickGameCube(vendor, product) &&
         SDL_strstr(mappingString, "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS") == NULL) {
-        SDL_asprintf(&appended, "%shint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,", mappingString);
+        // The comma after the last element is optional
+        size_t length = SDL_strlen(mappingString);
+        while (length > 0 && SDL_isspace((unsigned char)mappingString[length - 1])) {
+            --length;
+        }
+        const char *comma = (length > 0 && mappingString[length - 1] == ',') ? "" : ",";
+        SDL_asprintf(&appended, "%.*s%shint:SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,", (int)length, mappingString, comma);
         if (appended) {
             mappingString = appended;
         }
@@ -2945,8 +3028,20 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
     }
 #endif
 
+#ifdef SDL_JOYSTICK_XINPUT
+    // Only overwrite the mapping if the priority is the same or higher.
+    if (is_xinput_mapping && s_pXInputMapping && s_pXInputMapping->priority > priority) {
+        result = 0;
+        goto done;
+    }
+#endif
+
+    // The default and XInput mappings have to be set before the changes are evaluated
+    PushMappingChangeTracking();
+
     pGamepadMapping = SDL_PrivateAddMappingForGUID(guid, mappingString, &existing, priority);
     if (!pGamepadMapping) {
+        PopMappingChangeTracking();
         goto done;
     }
 
@@ -2958,11 +3053,15 @@ static int SDL_PrivateAddGamepadMapping(const char *mappingString, SDL_GamepadMa
         }
 #ifdef SDL_JOYSTICK_XINPUT
         else if (is_xinput_mapping) {
+            // This one has no GUID, so it's always added as a new mapping
+            existing = (s_pXInputMapping != NULL);
             s_pXInputMapping = pGamepadMapping;
         }
 #endif
-        result = 1;
+        result = existing ? 0 : 1;
     }
+
+    PopMappingChangeTracking();
 done:
     SDL_free(appended);
     SDL_free(remapped);
@@ -3475,15 +3574,19 @@ bool SDL_IsGamepad(SDL_JoystickID instance_id)
             SDL_FindInHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)instance_id, &value)) {
             result = (bool)(uintptr_t)value;
         } else {
-            if (SDL_PrivateGetGamepadMapping(instance_id, true) != NULL) {
+            const SDL_GUID guid = SDL_GetJoystickGUIDForID(instance_id);
+            const bool connected = !SDL_IsZeroGUID(&guid);
+
+            if (connected && SDL_PrivateGetGamepadMapping(instance_id, true) != NULL) {
                 result = true;
             } else {
                 result = false;
             }
-            if (!s_gamepadInstanceIDs) {
+            // A joystick that is connected later can get an ID that isn't used now
+            if (connected && !s_gamepadInstanceIDs) {
                 s_gamepadInstanceIDs = SDL_CreateHashTable(0, false, SDL_HashID, SDL_KeyMatchID, NULL, NULL);
             }
-            if (s_gamepadInstanceIDs) {
+            if (connected && s_gamepadInstanceIDs) {
                 SDL_InsertIntoHashTable(s_gamepadInstanceIDs, (void *)(uintptr_t)instance_id, (void *)(uintptr_t)result, true);
             }
         }
@@ -3592,11 +3695,11 @@ SDL_Gamepad *SDL_OpenGamepad(SDL_JoystickID instance_id)
 
     // Create and initialize the gamepad
     gamepad = (SDL_Gamepad *)SDL_calloc(1, sizeof(*gamepad));
-    if (!gamepad) {
+    if (!gamepad || !SDL_SetObjectValid(gamepad, SDL_OBJECT_TYPE_GAMEPAD, true)) {
+        SDL_free(gamepad);
         SDL_UnlockJoysticks();
         return NULL;
     }
-    SDL_SetObjectValid(gamepad, SDL_OBJECT_TYPE_GAMEPAD, true);
 
     gamepad->joystick = SDL_OpenJoystick(instance_id);
     if (!gamepad->joystick) {
@@ -3789,6 +3892,11 @@ bool SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button)
             if (binding->output_type == SDL_GAMEPAD_BINDTYPE_BUTTON && binding->output.button == button) {
                 if (binding->input_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
                     bool valid_input_range;
+
+                    // Missing axes return zero, which is above the threshold for the whole axis
+                    if (binding->input.axis.axis < 0 || binding->input.axis.axis >= gamepad->joystick->naxes) {
+                        continue;
+                    }
 
                     int value = SDL_GetJoystickAxis(gamepad->joystick, binding->input.axis.axis);
                     int threshold = binding->input.axis.axis_min + (binding->input.axis.axis_max - binding->input.axis.axis_min) / 2;
@@ -4190,11 +4298,11 @@ const char *SDL_GetGamepadName(SDL_Gamepad *gamepad)
     {
         CHECK_GAMEPAD_MAGIC(gamepad, NULL);
 
-        if (SDL_strcmp(gamepad->name, "*") == 0 ||
+        if (SDL_strcmp(gamepad->mapping->name, "*") == 0 ||
             gamepad->joystick->steam_handle != 0) {
             result = SDL_GetJoystickName(gamepad->joystick);
         } else {
-            result = SDL_GetPersistentString(gamepad->name);
+            result = SDL_GetPersistentString(gamepad->mapping->name);
         }
     }
     SDL_UnlockJoysticks();
@@ -4540,6 +4648,7 @@ void SDL_CloseGamepad(SDL_Gamepad *gamepad)
     }
 
     SDL_SetObjectValid(gamepad, SDL_OBJECT_TYPE_GAMEPAD, false);
+    SDL_PrivateReleaseGamepadMapping(gamepad->mapping);
     SDL_free(gamepad->bindings);
     SDL_free(gamepad->last_match_axis);
     SDL_free(gamepad->last_hat_mask);
@@ -4585,10 +4694,12 @@ void SDL_QuitGamepadMappings(void)
     while (s_pSupportedGamepads) {
         pGamepadMap = s_pSupportedGamepads;
         s_pSupportedGamepads = s_pSupportedGamepads->next;
-        SDL_free(pGamepadMap->name);
-        SDL_free(pGamepadMap->mapping);
-        SDL_free(pGamepadMap);
+        SDL_PrivateReleaseGamepadMapping(pGamepadMap);
     }
+    s_pDefaultMapping = NULL;
+#ifdef SDL_JOYSTICK_XINPUT
+    s_pXInputMapping = NULL;
+#endif
 
     SDL_FreeVIDPIDList(&SDL_allowed_gamepads);
     SDL_FreeVIDPIDList(&SDL_ignored_gamepads);
@@ -4633,7 +4744,8 @@ static void SDL_SendGamepadButton(Uint64 timestamp, SDL_Gamepad *gamepad, SDL_Ga
             gamepad->guide_button_down = now;
 
             if (gamepad->joystick->delayed_guide_button) {
-                // Skip duplicate press
+                // Skip duplicate press, and the release that is no longer true
+                gamepad->joystick->delayed_guide_button = false;
                 return;
             }
         } else {
@@ -4644,6 +4756,13 @@ static void SDL_SendGamepadButton(Uint64 timestamp, SDL_Gamepad *gamepad, SDL_Ga
             gamepad->joystick->delayed_guide_button = false;
         }
     }
+
+    // Make sure we're not sending duplicate events, an axis can press the button again with every movement
+    const Sint8 button_event = down ? 1 : -1;
+    if (button_event == gamepad->last_button_event[button]) {
+        return;
+    }
+    gamepad->last_button_event[button] = button_event;
 
     // translate the event, if desired
     SDL_EventType event_type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;

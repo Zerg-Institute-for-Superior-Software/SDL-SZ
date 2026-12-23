@@ -34,19 +34,24 @@ static bool SDL_SendDrop(SDL_Window *window, const SDL_EventType evtype, const c
     static float last_drop_y = 0;
     bool posted = false;
 
+    // The state of the drop has to be right even if the application doesn't want all of the events
+    if (evtype == SDL_EVENT_DROP_POSITION) {
+        last_drop_x = x;
+        last_drop_y = y;
+    }
+
     // Post the event, if desired
     if (SDL_EventEnabled(evtype)) {
         const bool need_begin = window ? !window->is_dropping : !app_is_dropping;
         SDL_Event event;
 
         if (need_begin) {
-            SDL_zero(event);
-            event.type = SDL_EVENT_DROP_BEGIN;
-            event.common.timestamp = 0;
-            event.drop.windowID = window ? window->id : 0;
-            posted = SDL_PushEvent(&event);
-            if (!posted) {
-                return false;
+            if (SDL_EventEnabled(SDL_EVENT_DROP_BEGIN)) {
+                SDL_zero(event);
+                event.type = SDL_EVENT_DROP_BEGIN;
+                event.common.timestamp = 0;
+                event.drop.windowID = window ? window->id : 0;
+                SDL_PushEvent(&event);
             }
             if (window) {
                 window->is_dropping = true;
@@ -72,24 +77,20 @@ static bool SDL_SendDrop(SDL_Window *window, const SDL_EventType evtype, const c
         }
         event.drop.windowID = window ? window->id : 0;
 
-        if (evtype == SDL_EVENT_DROP_POSITION) {
-            last_drop_x = x;
-            last_drop_y = y;
-        }
         event.drop.x = last_drop_x;
         event.drop.y = last_drop_y;
         posted = SDL_PushEvent(&event);
+    }
 
-        if (posted && (evtype == SDL_EVENT_DROP_COMPLETE)) {
-            if (window) {
-                window->is_dropping = false;
-            } else {
-                app_is_dropping = false;
-            }
-
-            last_drop_x = 0;
-            last_drop_y = 0;
+    if (evtype == SDL_EVENT_DROP_COMPLETE) {
+        if (window) {
+            window->is_dropping = false;
+        } else {
+            app_is_dropping = false;
         }
+
+        last_drop_x = 0;
+        last_drop_y = 0;
     }
     return posted;
 }

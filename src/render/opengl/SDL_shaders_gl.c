@@ -52,6 +52,7 @@ struct GL_ShaderContext
     PFNGLSHADERSOURCEARBPROC glShaderSourceARB;
     PFNGLUNIFORM1IARBPROC glUniform1iARB;
     PFNGLUNIFORM1FARBPROC glUniform1fARB;
+    PFNGLUNIFORM2FARBPROC glUniform2fARB;
     PFNGLUNIFORM3FARBPROC glUniform3fARB;
     PFNGLUNIFORM4FARBPROC glUniform4fARB;
     PFNGLUSEPROGRAMOBJECTARBPROC glUseProgramObjectARB;
@@ -161,6 +162,7 @@ struct GL_ShaderContext
 "uniform vec3 Rcoeff;\n"                                        \
 "uniform vec3 Gcoeff;\n"                                        \
 "uniform vec3 Bcoeff;\n"                                        \
+"uniform vec2 UVpadding; // the part of the U/V planes that is outside of the texture\n" \
 "\n"                                                            \
 
 #define YUV_SHADER_BODY                                         \
@@ -175,7 +177,7 @@ struct GL_ShaderContext
 "    yuv.x = texture2D(tex0, tcoord).r;\n"                      \
 "\n"                                                            \
 "    // Get the U and V values \n"                              \
-"    tcoord *= UVCoordScale;\n"                                 \
+"    tcoord = (tcoord - fract(tcoord) * UVpadding) * UVCoordScale;\n" \
 "    yuv.y = texture2D(tex1, tcoord).r;\n"                      \
 "    yuv.z = texture2D(tex2, tcoord).r;\n"                      \
 "\n"                                                            \
@@ -198,6 +200,7 @@ struct GL_ShaderContext
 "uniform vec3 Rcoeff;\n"                                        \
 "uniform vec3 Gcoeff;\n"                                        \
 "uniform vec3 Bcoeff;\n"                                        \
+"uniform vec2 UVpadding; // the part of the U/V planes that is outside of the texture\n" \
 "\n"                                                            \
 
 #define NV12_RA_SHADER_BODY                                     \
@@ -212,7 +215,7 @@ struct GL_ShaderContext
 "    yuv.x = texture2D(tex0, tcoord).r;\n"                      \
 "\n"                                                            \
 "    // Get the U and V values \n"                              \
-"    tcoord *= UVCoordScale;\n"                                 \
+"    tcoord = (tcoord - fract(tcoord) * UVpadding) * UVCoordScale;\n" \
 "    yuv.yz = texture2D(tex1, tcoord).ra;\n"                    \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
@@ -237,7 +240,7 @@ struct GL_ShaderContext
 "    yuv.x = texture2D(tex0, tcoord).r;\n"                      \
 "\n"                                                            \
 "    // Get the U and V values \n"                              \
-"    tcoord *= UVCoordScale;\n"                                 \
+"    tcoord = (tcoord - fract(tcoord) * UVpadding) * UVCoordScale;\n" \
 "    yuv.yz = texture2D(tex1, tcoord).rg;\n"                    \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
@@ -262,7 +265,7 @@ struct GL_ShaderContext
 "    yuv.x = texture2D(tex0, tcoord).r;\n"                      \
 "\n"                                                            \
 "    // Get the U and V values \n"                              \
-"    tcoord *= UVCoordScale;\n"                                 \
+"    tcoord = (tcoord - fract(tcoord) * UVpadding) * UVCoordScale;\n" \
 "    yuv.yz = texture2D(tex1, tcoord).ar;\n"                    \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
@@ -287,7 +290,7 @@ struct GL_ShaderContext
 "    yuv.x = texture2D(tex0, tcoord).r;\n"                      \
 "\n"                                                            \
 "    // Get the U and V values \n"                              \
-"    tcoord *= UVCoordScale;\n"                                 \
+"    tcoord = (tcoord - fract(tcoord) * UVpadding) * UVCoordScale;\n" \
 "    yuv.yz = texture2D(tex1, tcoord).gr;\n"                    \
 "\n"                                                            \
 "    // Do the color transform \n"                              \
@@ -651,6 +654,7 @@ GL_ShaderContext *GL_CreateShaderContext(void)
         ctx->glShaderSourceARB = (PFNGLSHADERSOURCEARBPROC)SDL_GL_GetProcAddress("glShaderSourceARB");
         ctx->glUniform1iARB = (PFNGLUNIFORM1IARBPROC)SDL_GL_GetProcAddress("glUniform1iARB");
         ctx->glUniform1fARB = (PFNGLUNIFORM1FARBPROC)SDL_GL_GetProcAddress("glUniform1fARB");
+        ctx->glUniform2fARB = (PFNGLUNIFORM2FARBPROC)SDL_GL_GetProcAddress("glUniform2fARB");
         ctx->glUniform3fARB = (PFNGLUNIFORM3FARBPROC)SDL_GL_GetProcAddress("glUniform3fARB");
         ctx->glUniform4fARB = (PFNGLUNIFORM4FARBPROC)SDL_GL_GetProcAddress("glUniform4fARB");
         ctx->glUseProgramObjectARB = (PFNGLUSEPROGRAMOBJECTARBPROC)SDL_GL_GetProcAddress("glUseProgramObjectARB");
@@ -667,6 +671,7 @@ GL_ShaderContext *GL_CreateShaderContext(void)
             ctx->glShaderSourceARB &&
             ctx->glUniform1iARB &&
             ctx->glUniform1fARB &&
+            ctx->glUniform2fARB &&
             ctx->glUniform3fARB &&
             ctx->glUseProgramObjectARB) {
             shaders_supported = true;
@@ -708,7 +713,7 @@ void GL_SelectShader(GL_ShaderContext *ctx, GL_Shader shader, const float *shade
         shader == SHADER_RGBA_PIXELART) {
         shader_params_len = 4 * sizeof(float);
     } else if (shader >= SHADER_YUV) {
-        shader_params_len = 16 * sizeof(float);
+        shader_params_len = NUM_YUV_SHADER_PARAMS * sizeof(float);
     }
     SDL_assert(!shader_params || shader_params_len > 0);
 
@@ -726,7 +731,7 @@ void GL_SelectShader(GL_ShaderContext *ctx, GL_Shader shader, const float *shade
         }
 
         if (shader >= SHADER_YUV) {
-            // YUV shader params are Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0
+            // YUV shader params are Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0, UVpadding, 0, 0
             location = ctx->glGetUniformLocationARB(program, "Yoffset");
             if (location >= 0) {
                 ctx->glUniform3fARB(location, shader_params[0], shader_params[1], shader_params[2]);
@@ -742,6 +747,10 @@ void GL_SelectShader(GL_ShaderContext *ctx, GL_Shader shader, const float *shade
             location = ctx->glGetUniformLocationARB(program, "Bcoeff");
             if (location >= 0) {
                 ctx->glUniform3fARB(location, shader_params[12], shader_params[13], shader_params[14]);
+            }
+            location = ctx->glGetUniformLocationARB(program, "UVpadding");
+            if (location >= 0) {
+                ctx->glUniform2fARB(location, shader_params[16], shader_params[17]);
             }
         }
 

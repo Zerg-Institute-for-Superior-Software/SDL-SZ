@@ -212,6 +212,7 @@ static HRESULT STDMETHODCALLTYPE Impl_OnActivated_Invoke(__FITypedEventHandler_2
             if (SUCCEEDED(hr)) {
                 PCWSTR tag = WIN_WindowsGetStringRawBuffer(hsTag, NULL);
                 id = (SDL_NotificationID)SDL_wcstoul(tag, NULL, 10);
+                WIN_WindowsDeleteString(hsTag);
             }
             pToastNotification2->lpVtbl->Release(pToastNotification2);
         }
@@ -222,14 +223,16 @@ static HRESULT STDMETHODCALLTYPE Impl_OnActivated_Invoke(__FITypedEventHandler_2
             if (SUCCEEDED(hr)) {
                 PCWCHAR wstr = WIN_WindowsGetStringRawBuffer(hsEventString, NULL);
                 if (wstr) {
-                    char tmp[512];
-                    const int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, tmp, sizeof(tmp), NULL, NULL);
-                    if (len > 0 && len <= sizeof(tmp)) {
-                        SDL_SendNotificationAction(id, tmp);
+                    char *action_id = WIN_StringToUTF8W(wstr);
+                    if (action_id) {
+                        SDL_SendNotificationAction(id, action_id);
+                        SDL_free(action_id);
                     }
                 }
+                WIN_WindowsDeleteString(hsEventString);
             }
         }
+        pEventArgs->lpVtbl->Release(pEventArgs);
     }
 
     return S_OK;
@@ -340,15 +343,9 @@ static bool IsInPackage()
     }
 
     if (WIN_GetCurrentPackageFullName) {
+        // This returns ERROR_INSUFFICIENT_BUFFER in a package, because there is no buffer for the name.
         UINT32 length = 0;
-        LONG rc = WIN_GetCurrentPackageFullName(&length, NULL);
-        if (rc != ERROR_INSUFFICIENT_BUFFER) {
-            if (rc == APPMODEL_ERROR_NO_PACKAGE) {
-                return false;
-            } else {
-                return true;
-            }
-        }
+        return WIN_GetCurrentPackageFullName(&length, NULL) != APPMODEL_ERROR_NO_PACKAGE;
     }
 
     return false;
@@ -407,6 +404,11 @@ static void CleanupIcons()
 
     for (ToastIcon *i = toast_icons; i; i = toast_icons) {
         DeleteFileW(i->icon_file);
+
+        // GetTempFileNameW() reserved the name with an empty file that doesn't have the .png extension.
+        i->icon_file[SDL_wcslen(i->icon_file) - 4] = L'\0';
+        DeleteFileW(i->icon_file);
+
         toast_icons = i->next;
         SDL_free(i);
     }
@@ -472,16 +474,14 @@ static WCHAR *SaveToastImage(SDL_Surface *icon)
         WCHAR *temp_path = NULL;
         size_t path_len = 0;
 
-        // Stop any timers so they won't fire in the middle of this.
-        if (cleanup_timer_id) {
-            KillTimer(NULL, cleanup_timer_id);
-        }
-
         path_len = GetTempPathW(0, NULL);
         if (!path_len) {
             return NULL;
         }
         temp_path = SDL_realloc(temp_path, (path_len + 1) * sizeof(WCHAR));
+        if (!temp_path) {
+            return NULL;
+        }
         path_len = GetTempPathW((DWORD)path_len + 1, temp_path);
         if (!path_len) {
             SDL_free(temp_path);
@@ -499,6 +499,16 @@ static WCHAR *SaveToastImage(SDL_Surface *icon)
 
         WCHAR *path_buf = NULL;
         ToastIcon *toast_icon = SDL_calloc(1, sizeof(ToastIcon) + (path_len * sizeof(WCHAR)));
+        if (!toast_icon) {
+            DeleteFileW(file_name);
+            return NULL;
+        }
+
+        // Stop any timers so they won't fire in the middle of this.
+        if (cleanup_timer_id) {
+            KillTimer(NULL, cleanup_timer_id);
+        }
+
         toast_icon->next = toast_icons;
         toast_icons = toast_icon;
         path_buf = toast_icon->icon_file;
@@ -506,14 +516,12 @@ static WCHAR *SaveToastImage(SDL_Surface *icon)
         SDL_wcslcat(path_buf, file_name, path_len);
         SDL_wcslcat(path_buf, L".png", path_len);
 
-        const int len = WideCharToMultiByte(CP_UTF8, 0, path_buf, -1, NULL, 0, NULL, NULL);
-        char *png_path = SDL_malloc(len * sizeof(char));
-        WideCharToMultiByte(CP_UTF8, 0, path_buf, -1, png_path, len, NULL, NULL);
-        SDL_SavePNG(icon, png_path);
+        char *png_path = WIN_StringToUTF8W(path_buf);
+        const bool saved = png_path && SDL_SavePNG(icon, png_path);
         SDL_free(png_path);
 
         // Duplicate the path, since the source object will be destroyed by a timer.
-        path_buf = SDL_wcsdup(path_buf);
+        path_buf = saved ? SDL_wcsdup(path_buf) : NULL;
 
         // Schedule a cleanup of icons 5 seconds from now.
         cleanup_timer_id = SetTimer(NULL, 0, 5000, IconCleanupCallback);
@@ -543,6 +551,9 @@ static WCHAR *GetAppMetadata(const char *metadata_name)
         }
     } else {
         WCHAR *wszExePath = GetExePath();
+        if (!wszExePath) {
+            return NULL;
+        }
 
         for (WCHAR *c = wszExePath + SDL_wcslen(wszExePath); c >= wszExePath; --c) {
             if (*c == L'/' || *c == L'\\') {
@@ -662,6 +673,9 @@ static bool InitToastSystem()
     // Get the application ID and name.
     WCHAR *app_id = GetAppMetadata(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
     WCHAR *app_name = GetAppMetadata(SDL_PROP_APP_METADATA_NAME_STRING);
+    if (!app_id || !app_name) {
+        goto cleanup;
+    }
 
     // Create the persistent appID string.
     hr = WIN_WindowsCreateString(app_id, (UINT32)SDL_wcslen(app_id), &hsAppId);
@@ -761,16 +775,91 @@ cleanup:
     return initialization_status == WIN32_NOTIFICATIONS_INITIALIZED;
 }
 
+static bool AppendXml(SDL_IOStream *dst, const WCHAR *xml)
+{
+    const size_t size = SDL_wcslen(xml) * sizeof(WCHAR);
+
+    return SDL_WriteIO(dst, xml, size) == size;
+}
+
+// Appends text so that it can be used in an element and in a double-quoted attribute.
+static bool AppendXmlEscaped(SDL_IOStream *dst, const WCHAR *text)
+{
+    for (; *text; ++text) {
+        const WCHAR *escaped = NULL;
+
+        switch (*text) {
+        case L'&':
+            escaped = L"&amp;";
+            break;
+        case L'<':
+            escaped = L"&lt;";
+            break;
+        case L'>':
+            escaped = L"&gt;";
+            break;
+        case L'"':
+            escaped = L"&quot;";
+            break;
+        // An XML parser turns these into spaces in attributes, unless they are escaped.
+        case L'\t':
+            escaped = L"&#9;";
+            break;
+        case L'\n':
+            escaped = L"&#10;";
+            break;
+        case L'\r':
+            escaped = L"&#13;";
+            break;
+        default:
+            if (*text < 0x20 || *text > 0xFFFD) {
+                // XML can't represent these characters, not even as an entity.
+                escaped = L"\xFFFD";
+            }
+            break;
+        }
+
+        if (escaped) {
+            if (!AppendXml(dst, escaped)) {
+                return false;
+            }
+        } else if (SDL_WriteIO(dst, text, sizeof(*text)) < sizeof(*text)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool AppendXmlEscapedUTF8(SDL_IOStream *dst, const char *text)
+{
+    if (!text) {
+        return true;
+    }
+
+    const int wclen = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+    if (wclen <= 0) {
+        return false;
+    }
+    WCHAR *wcbuf = SDL_malloc(wclen * sizeof(WCHAR));
+    if (!wcbuf) {
+        return false;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, wcbuf, wclen);
+
+    const bool ret = AppendXmlEscaped(dst, wcbuf);
+    SDL_free(wcbuf);
+
+    return ret;
+}
+
 static bool AppendXmlAudio(SDL_IOStream *dst, const char *sound)
 {
     static const WCHAR *default_sound_path = L"ms-winsoundevent:Notification.Default";
 
-    WCHAR buf[512];
-    WCHAR *buf_ptr = buf;
     WCHAR *path_format = NULL;
     const WCHAR *silent_str = L"false";
     const WCHAR *sound_path = default_sound_path;
-    int buf_len = SDL_arraysize(buf);
 
     if (SDL_strcmp(sound, "silent") == 0) {
         silent_str = L"true";
@@ -820,149 +909,49 @@ static bool AppendXmlAudio(SDL_IOStream *dst, const char *sound)
         }
     }
 
-    for (;;) {
-        const int len = SDL_swprintf(buf_ptr, buf_len, L"<audio src=\"%ls\" loop=\"false\" silent=\"%ls\"/>", sound_path, silent_str);
-        if (len < buf_len) {
-            buf_len = len;
-            break;
-        }
-
-        buf_ptr = SDL_malloc((len + 1) * sizeof(WCHAR));
-        buf_len = len;
-    }
-
+    const bool res = AppendXml(dst, L"<audio src=\"") &&
+                     AppendXmlEscaped(dst, sound_path) &&
+                     AppendXml(dst, L"\" loop=\"false\" silent=\"") &&
+                     AppendXml(dst, silent_str) &&
+                     AppendXml(dst, L"\"/>");
     SDL_free(path_format);
-
-    const size_t write_size = buf_len * sizeof(WCHAR);
-    const bool res = SDL_WriteIO(dst, buf_ptr, write_size) == write_size;
-
-    if (buf_ptr != buf) {
-        SDL_free(buf_ptr);
-    }
 
     return res;
 }
 
 static bool AppendXmlAction(SDL_IOStream *dst, const char *label, const char *action)
 {
-    char static_buf[512];
-    char *buf = static_buf;
-    int buf_len = SDL_arraysize(static_buf);
-
-    for (;;) {
-        int ret = SDL_snprintf(buf, buf_len, "<action content=\"%s\" activationType=\"foreground\" arguments=\"%s\"/>", label, action);
-        if (ret < buf_len) {
-            buf_len = ret + 1;
-            break;
-        }
-
-        buf_len = ret + 1;
-        buf = SDL_realloc(buf, ret);
-        if (!buf) {
-            return false;
-        }
-    }
-
-    // We know that, at most, an equal number of wide chars are needed for conversion.
-    WCHAR *wcbuf = SDL_malloc(buf_len * sizeof(WCHAR));
-    bool ret = true;
-
-    if (!wcbuf) {
-        ret = false;
-        goto done;
-    }
-    int wclen = MultiByteToWideChar(CP_UTF8, 0, buf, -1, wcbuf, buf_len);
-    if (wclen <= 0) {
-        ret = false;
-        goto done;
-    }
-
-    const size_t size = (wclen - 1) * sizeof(WCHAR);
-    if (SDL_WriteIO(dst, wcbuf, size) < size) {
-        ret = false;
-    }
-
-done:
-    SDL_free(wcbuf);
-    if (buf != static_buf) {
-        SDL_free(buf);
-    }
-
-    return ret;
+    return AppendXml(dst, L"<action content=\"") &&
+           AppendXmlEscapedUTF8(dst, label) &&
+           AppendXml(dst, L"\" activationType=\"foreground\" arguments=\"") &&
+           AppendXmlEscapedUTF8(dst, action) &&
+           AppendXml(dst, L"\"/>");
 }
 
 static bool AppendXmlImage(SDL_IOStream *dst, const WCHAR *image_path)
 {
-    WCHAR static_buf[512];
-    WCHAR *buf = static_buf;
-    int buf_len = SDL_arraysize(static_buf);
-    bool ret = true;
-
-    for (;;) {
-        const int len = SDL_swprintf(buf, buf_len, L"<image id=\"1\" placement=\"appLogoOverride\" src=\"file:///%ls\"></image>", image_path);
-        if (len < buf_len) {
-            const size_t size = len * sizeof(WCHAR);
-            if (SDL_WriteIO(dst, buf, size) < size) {
-                ret = false;
-            }
-            break;
-        }
-
-        buf_len = len + 1;
-        buf = SDL_realloc(buf, len * sizeof(WCHAR));
-        if (!buf) {
-            return false;
-        }
+    if (!image_path) {
+        return true;
     }
 
-    if (buf != static_buf) {
-        SDL_free(buf);
-    }
-
-    return ret;
+    return AppendXml(dst, L"<image id=\"1\" placement=\"appLogoOverride\" src=\"file:///") &&
+           AppendXmlEscaped(dst, image_path) &&
+           AppendXml(dst, L"\"></image>");
 }
 
 #define XML_TOAST_OPENING_STR L"<toast scenario=\"default\" activationType=\"foreground\" launch=\"default\">" \
                               L"<visual>"                                                                      \
                               L"<binding template=\"ToastGeneric\">"
 #define XML_TOAST_CLOSING_STR   L"</toast>"
-#define XML_TEXT_OPENING_STR    L"<text><![CDATA["
-#define XML_TEXT_CLOSING_STR    L"]]></text>"
 #define XML_ACTIONS_OPENING_STR L"<actions>"
 #define XML_ACTIONS_CLOSING_STR L"</actions>"
 #define XML_VISUAL_CLOSING_STR  L"</binding></visual>"
 
 static bool AppendXmlText(SDL_IOStream *dst, const char *text)
 {
-    const int wclen = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
-    if (wclen <= 0) {
-        return false;
-    }
-    WCHAR *wcbuf = SDL_malloc(wclen * sizeof(WCHAR));
-    if (!wcbuf) {
-        return false;
-    }
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, wcbuf, wclen);
-
-    size_t size = sizeof(XML_TEXT_OPENING_STR) - sizeof(WCHAR);
-    if (SDL_WriteIO(dst, XML_TEXT_OPENING_STR, size) < size) {
-        SDL_free(wcbuf);
-        return false;
-    }
-
-    size = (wclen - 1) * sizeof(WCHAR);
-    if (SDL_WriteIO(dst, wcbuf, size) < size) {
-        SDL_free(wcbuf);
-        return false;
-    }
-    SDL_free(wcbuf);
-
-    size = sizeof(XML_TEXT_CLOSING_STR) - sizeof(WCHAR);
-    if (SDL_WriteIO(dst, XML_TEXT_CLOSING_STR, size) < size) {
-        return false;
-    }
-
-    return true;
+    return AppendXml(dst, L"<text>") &&
+           AppendXmlEscapedUTF8(dst, text) &&
+           AppendXml(dst, L"</text>");
 }
 
 static WCHAR *BuildNotificationXml(SDL_PropertiesID props, const WCHAR *icon_path, Uint32 *wchar_count)
@@ -989,7 +978,7 @@ static WCHAR *BuildNotificationXml(SDL_PropertiesID props, const WCHAR *icon_pat
     if (!AppendXmlText(dst, title)) {
         goto done;
     }
-    if (!AppendXmlText(dst, message)) {
+    if (message && !AppendXmlText(dst, message)) {
         goto done;
     }
 
@@ -1199,21 +1188,17 @@ SDL_NotificationID SDL_SYS_ShowNotification(SDL_PropertiesID props)
 
         SDL_swprintf(tag, SDL_arraysize(tag), L"%" SDL_PRIu32, new_id);
         hr = WIN_WindowsCreateStringReference(tag, (UINT32)SDL_wcslen(tag), &hshTag, &hsTag);
-        if (FAILED(hr)) {
-            goto cleanup;
+        if (SUCCEEDED(hr)) {
+            hr = pToastNotification2->lpVtbl->put_Group(pToastNotification2, hsGroupId);
         }
-
-        hr = pToastNotification2->lpVtbl->put_Group(pToastNotification2, hsGroupId);
-        if (FAILED(hr)) {
-            goto cleanup;
-        }
-
-        hr = pToastNotification2->lpVtbl->put_Tag(pToastNotification2, hsTag);
-        if (FAILED(hr)) {
-            goto cleanup;
+        if (SUCCEEDED(hr)) {
+            hr = pToastNotification2->lpVtbl->put_Tag(pToastNotification2, hsTag);
         }
 
         pToastNotification2->lpVtbl->Release(pToastNotification2);
+        if (FAILED(hr)) {
+            goto cleanup;
+        }
     }
 
     /* Set the priority.
@@ -1229,11 +1214,10 @@ SDL_NotificationID SDL_SYS_ShowNotification(SDL_PropertiesID props)
         }
 
         hr = pToastNotification4->lpVtbl->put_Priority(pToastNotification4, toast_priority);
+        pToastNotification4->lpVtbl->Release(pToastNotification4);
         if (FAILED(hr)) {
             goto cleanup;
         }
-
-        pToastNotification4->lpVtbl->Release(pToastNotification4);
     }
 
     // Finally, show the notification.
@@ -1243,6 +1227,9 @@ SDL_NotificationID SDL_SYS_ShowNotification(SDL_PropertiesID props)
     }
 
 cleanup:
+    if (FAILED(hr)) {
+        WIN_SetErrorFromHRESULT("Couldn't show the notification", hr);
+    }
     if (pToastNotification) {
         pToastNotification->lpVtbl->Release(pToastNotification);
     }

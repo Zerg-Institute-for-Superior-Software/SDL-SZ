@@ -105,7 +105,6 @@ struct SDL_VideoData
     struct gbm_device *gbm_dev;
 
     bool video_init;             // Has VideoInit succeeded?
-    bool vulkan_mode;            // Are we in Vulkan mode? One VK window is enough to be.
     bool async_pageflip_support; // Does the hardware support async. pageflips?
 
     SDL_Window **windows;
@@ -117,6 +116,8 @@ struct SDL_VideoData
     bool gbm_init;
 
     bool is_atomic;  // true if atomic interfaces are supported.
+
+    bool vt_switched_away; // Is the user on another VT? We don't have any surfaces then.
 };
 
 struct SDL_DisplayModeData
@@ -130,7 +131,7 @@ struct SDL_DisplayData
     KMSDRM_crtc crtc;
     KMSDRM_connector connector;
 
-    drmModeModeInfo mode;
+    drmModeModeInfo mode; // The mode set by the window that was shown last. It's zero if the TTY buffer is shown.
     drmModeModeInfo original_mode;
     drmModeModeInfo fullscreen_mode;
 
@@ -144,6 +145,7 @@ struct SDL_DisplayData
     struct gbm_bo *cursor_bo;
     int cursor_bo_drm_fd;
     uint64_t cursor_w, cursor_h;
+    int cursor_hot_x, cursor_hot_y; // The hot spot of the cursor in the BO.
 
     /* Central atomic request list, used for the prop
        changeset related to pageflip in SwapWindow. */
@@ -167,6 +169,7 @@ struct SDL_WindowData
     struct gbm_surface *gs;
     struct gbm_bo *bo;
     struct gbm_bo *next_bo;
+    drmModeModeInfo mode; // The surfaces have the size of this mode.
 
     bool waiting_for_flip;
     bool double_buffer;
@@ -175,6 +178,9 @@ struct SDL_WindowData
     bool egl_surface_dirty;
 
     bool fullscreen;
+
+    /* Does this window need the GBM device and EGL? Then it has the surfaces above. */
+    bool uses_gbm;
 
     /* This dictates what approach we'll use for SwapBuffers. */
     bool (*swap_window)(SDL_VideoDevice *_this, SDL_Window *window);

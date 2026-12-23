@@ -629,6 +629,7 @@ void Cocoa_HandleKeyEvent(SDL_VideoDevice *_this, NSEvent *event)
 
 void Cocoa_QuitKeyboard(SDL_VideoDevice *_this)
 {
+    SDL_RemoveHintCallback(SDL_HINT_MAC_OPTION_AS_ALT, SDL_MacOptionAsAltChanged, _this);
 }
 
 typedef int CGSConnection;

@@ -47,6 +47,9 @@
 #define VITA_GXM_PENDING_SWAPS 2
 #define VITA_GXM_POOL_SIZE     2 * 1024 * 1024
 
+// The most vertices of a draw call with 16-bit indices that are whole points, lines and triangles
+#define VITA_GXM_MAX_DRAW_COUNT 65532
+
 typedef struct
 {
     void *address;
@@ -96,7 +99,9 @@ typedef struct blend_fragment_programs
 {
     fragment_programs blend_mode_none;
     fragment_programs blend_mode_blend;
+    fragment_programs blend_mode_blend_premultiplied;
     fragment_programs blend_mode_add;
+    fragment_programs blend_mode_add_premultiplied;
     fragment_programs blend_mode_mod;
     fragment_programs blend_mode_mul;
 } blend_fragment_programs;

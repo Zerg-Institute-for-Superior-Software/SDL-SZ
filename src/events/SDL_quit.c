@@ -167,8 +167,7 @@ void SDL_SendPendingSignalEvents(void)
 {
 #ifdef HAVE_SIGNAL_SUPPORT
     if (send_quit_pending) {
-        SDL_SendQuit();
-        SDL_assert(!send_quit_pending);
+        SDL_SendQuit(); // This may already be pending again after that, if there was another signal
     }
 
 #ifdef SDL_BACKGROUNDING_SIGNAL

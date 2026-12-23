@@ -357,8 +357,10 @@ static bool HIDGetDeviceProduct(io_service_t dev, char *name)
     CFMutableDictionaryRef hidProperties, usbProperties;
     io_registry_entry_t parent1, parent2;
     kern_return_t ret;
+    bool result = false;
 
     hidProperties = usbProperties = 0;
+    parent1 = parent2 = IO_OBJECT_NULL;
 
     ret = IORegistryEntryCreateCFProperties(dev, &hidProperties,
                                             kCFAllocatorDefault, kNilOptions);
@@ -389,30 +391,31 @@ static bool HIDGetDeviceProduct(io_service_t dev, char *name)
                 refCF = CFDictionaryGetValue(usbProperties,
                                              CFSTR("USB Product Name"));
             }
-            if (refCF) {
-                if (!CFStringGetCString(refCF, name, 256,
-                                        CFStringGetSystemEncoding())) {
-                    return SDL_SetError("Haptic: CFStringGetCString error retrieving pDevice->product.");
-                }
+            if (refCF && !CFStringGetCString(refCF, name, 256,
+                                             CFStringGetSystemEncoding())) {
+                SDL_SetError("Haptic: CFStringGetCString error retrieving pDevice->product.");
+            } else {
+                result = true;
             }
 
             CFRelease(usbProperties);
         } else {
-            return SDL_SetError("Haptic: IORegistryEntryCreateCFProperties failed to create usbProperties.");
-        }
-
-        // Release stuff.
-        if (kIOReturnSuccess != IOObjectRelease(parent2)) {
-            SDL_SetError("Haptic: IOObjectRelease error with parent2.");
-        }
-        if (kIOReturnSuccess != IOObjectRelease(parent1)) {
-            SDL_SetError("Haptic: IOObjectRelease error with parent1.");
+            SDL_SetError("Haptic: IORegistryEntryCreateCFProperties failed to create usbProperties.");
         }
     } else {
-        return SDL_SetError("Haptic: Error getting registry entries.");
+        SDL_SetError("Haptic: Error getting registry entries.");
     }
 
-    return true;
+    // Release stuff.
+    if (parent2 != IO_OBJECT_NULL && kIOReturnSuccess != IOObjectRelease(parent2)) {
+        SDL_SetError("Haptic: IOObjectRelease error with parent2.");
+    }
+    if (parent1 != IO_OBJECT_NULL && kIOReturnSuccess != IOObjectRelease(parent1)) {
+        SDL_SetError("Haptic: IOObjectRelease error with parent1.");
+    }
+    CFRelease(hidProperties);
+
+    return result;
 }
 
 #define FF_TEST(ff, s)                    \
@@ -579,7 +582,7 @@ int SDL_SYS_HapticMouse(void)
         ++device_index;
     }
 
-    return 0;
+    return -1;
 }
 
 /*
@@ -604,11 +607,14 @@ bool SDL_SYS_JoystickIsHaptic(SDL_Joystick *joystick)
 bool SDL_SYS_JoystickSameHaptic(SDL_Haptic *haptic, SDL_Joystick *joystick)
 {
 #ifdef SDL_JOYSTICK_IOKIT
+    SDL_hapticlist_item *item;
+
     if (joystick->driver != &SDL_DARWIN_JoystickDriver) {
         return false;
     }
-    if (IOObjectIsEqualTo((io_object_t)((size_t)haptic->hwdata->device),
-                          joystick->hwdata->ffservice)) {
+    item = HapticByInstanceID(haptic->instance_id);
+    if (item && IOObjectIsEqualTo((io_object_t)item->dev,
+                                  joystick->hwdata->ffservice)) {
         return true;
     }
 #endif
@@ -686,6 +692,18 @@ void SDL_SYS_HapticQuit(void)
     numhaptics = -1;
     SDL_hapticlist = NULL;
     SDL_hapticlist_tail = NULL;
+}
+
+/*
+ * Converts the length of an effect to an FFEFFECT duration in microseconds.
+ */
+static DWORD FFGetDuration(Uint32 length)
+{
+    if (length == SDL_HAPTIC_INFINITY) {
+        return FF_INFINITE;
+    }
+    // Longer ones (about 71 minutes) would overflow.
+    return SDL_min(length, (FF_INFINITE - 1) / 1000) * 1000;
 }
 
 /*
@@ -803,7 +821,7 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
     if (src->constant.direction.type == SDL_HAPTIC_STEERING_AXIS) {
         dest->cAxes = 1;
     } else {
-        dest->cAxes = haptic->naxes;
+        dest->cAxes = SDL_min(haptic->naxes, 3); // The hint for the number of axes allows more.
     }
     if (dest->cAxes > 0) {
         axes = SDL_malloc(sizeof(DWORD) * dest->cAxes);
@@ -835,9 +853,9 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         dest->lpvTypeSpecificParams = constant;
 
         // Generics
-        dest->dwDuration = hap_constant->length * 1000; // In microseconds.
+        dest->dwDuration = FFGetDuration(hap_constant->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_constant->button);
-        dest->dwTriggerRepeatInterval = hap_constant->interval;
+        dest->dwTriggerRepeatInterval = hap_constant->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_constant->delay * 1000; // In microseconds.
 
         // Direction.
@@ -879,9 +897,9 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         dest->lpvTypeSpecificParams = periodic;
 
         // Generics
-        dest->dwDuration = hap_periodic->length * 1000; // In microseconds.
+        dest->dwDuration = FFGetDuration(hap_periodic->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_periodic->button);
-        dest->dwTriggerRepeatInterval = hap_periodic->interval;
+        dest->dwTriggerRepeatInterval = hap_periodic->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_periodic->delay * 1000; // In microseconds.
 
         // Direction.
@@ -932,9 +950,9 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         dest->lpvTypeSpecificParams = condition;
 
         // Generics
-        dest->dwDuration = hap_condition->length * 1000; // In microseconds.
+        dest->dwDuration = FFGetDuration(hap_condition->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_condition->button);
-        dest->dwTriggerRepeatInterval = hap_condition->interval;
+        dest->dwTriggerRepeatInterval = hap_condition->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_condition->delay * 1000; // In microseconds.
 
         // Direction.
@@ -962,9 +980,9 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         dest->lpvTypeSpecificParams = ramp;
 
         // Generics
-        dest->dwDuration = hap_ramp->length * 1000; // In microseconds.
+        dest->dwDuration = FFGetDuration(hap_ramp->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_ramp->button);
-        dest->dwTriggerRepeatInterval = hap_ramp->interval;
+        dest->dwTriggerRepeatInterval = hap_ramp->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_ramp->delay * 1000; // In microseconds.
 
         // Direction.
@@ -998,6 +1016,10 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         custom->cSamples = hap_custom->samples;
         custom->rglForceData =
             SDL_malloc(sizeof(LONG) * custom->cSamples * custom->cChannels);
+        if (!custom->rglForceData) {
+            SDL_free(custom);
+            return false;
+        }
         for (i = 0; i < hap_custom->samples * hap_custom->channels; i++) { // Copy data.
             custom->rglForceData[i] = CCONVERT(hap_custom->data[i]);
         }
@@ -1005,9 +1027,9 @@ static bool SDL_SYS_ToFFEFFECT(SDL_Haptic *haptic, FFEFFECT *dest, const SDL_Hap
         dest->lpvTypeSpecificParams = custom;
 
         // Generics
-        dest->dwDuration = hap_custom->length * 1000; // In microseconds.
+        dest->dwDuration = FFGetDuration(hap_custom->length);
         dest->dwTriggerButton = FFGetTriggerButton(hap_custom->button);
-        dest->dwTriggerRepeatInterval = hap_custom->interval;
+        dest->dwTriggerRepeatInterval = hap_custom->interval * 1000; // In microseconds.
         dest->dwStartDelay = hap_custom->delay * 1000; // In microseconds.
 
         // Direction.

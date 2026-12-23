@@ -59,6 +59,17 @@ typedef struct _SRWLOCK
 } SRWLOCK, *PSRWLOCK;
 #endif
 
+#ifndef CONDITION_VARIABLE_INIT
+#define CONDITION_VARIABLE_INIT \
+    {                           \
+        0                       \
+    }
+typedef struct CONDITION_VARIABLE
+{
+    PVOID Ptr;
+} CONDITION_VARIABLE, *PCONDITION_VARIABLE;
+#endif
+
 typedef struct SDL_mutex_srw
 {
     SRWLOCK srw;

@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
+#include "testautomation_memory.h"
 
 /* Private helpers */
 
@@ -407,7 +408,7 @@ static int SDLCALL video_getClosestDisplayModeCurrentResolution(void *arg)
                 SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
 
                 /* Check that one gets the current resolution back again */
-                if (result == 0) {
+                if (result) {
                     SDLTest_AssertCheck(closest.w == current.w,
                                         "Verify returned width matches current width; expected: %d, got: %d",
                                         current.w, closest.w);
@@ -2063,7 +2064,7 @@ static int SDLCALL video_getSetWindowState(void *arg)
     if (SDL_strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0 || SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0) {
         const char *desktop = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "XDG_CURRENT_DESKTOP");
         if (!desktop || (SDL_strcmp(desktop, "GNOME") != 0 && SDL_strcmp(desktop, "KDE") != 0)) {
-            SDLTest_Log("Skipping test video_getSetWindowState: desktop environment %s not supported", desktop);
+            SDLTest_Log("Skipping test video_getSetWindowState: desktop environment %s not supported", desktop ? desktop : "(unknown)");
             return TEST_SKIPPED;
         }
     }
@@ -2317,16 +2318,12 @@ static int SDLCALL video_getSetWindowState(void *arg)
     SDLTest_AssertPass("SDL_MaximizeWindow()");
     SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
 
-    desiredW = windowedW + 10;
-    desiredH = windowedH + 10;
-    result = SDL_SetWindowSize(window, desiredW, desiredH);
+    result = SDL_SetWindowSize(window, desiredW + 10, desiredH + 10);
     SDLTest_AssertPass("SDL_SetWindowSize()");
     SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
 
     if (!skipPos) {
-        desiredX = windowedX + 10;
-        desiredY = windowedY + 10;
-        result = SDL_SetWindowPosition(window, desiredX, desiredY);
+        result = SDL_SetWindowPosition(window, desiredX + 10, desiredY + 10);
         SDLTest_AssertPass("SDL_SetWindowPosition()");
         SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
     }
@@ -2343,21 +2340,22 @@ static int SDLCALL video_getSetWindowState(void *arg)
     SDLTest_AssertPass("SDL_GetWindowFlags()");
     SDLTest_AssertCheck(!(flags & SDL_WINDOW_MAXIMIZED), "Verify that the `SDL_WINDOW_MAXIMIZED` flag is cleared: %s", !(flags & SDL_WINDOW_MAXIMIZED) ? "true" : "false");
 
+    /* Make sure the window has the same size and position as before it was maximized. */
     if (!skipPos) {
-        int previousX = desiredX + 1;
-        int previousY = desiredY + 1;
-        SDL_GetWindowPosition(window, &previousX, &previousY);
+        currentX = desiredX + 1;
+        currentY = desiredY + 1;
+        SDL_GetWindowPosition(window, &currentX, &currentY);
         SDLTest_AssertPass("Call to SDL_GetWindowPosition()");
-        SDLTest_AssertCheck(desiredX == currentX, "Verify returned X coordinate; expected: %d, got: %d", previousX, currentX);
-        SDLTest_AssertCheck(desiredY == currentY, "Verify returned Y coordinate; expected: %d, got: %d", previousY, currentY);
+        SDLTest_AssertCheck(desiredX == currentX, "Verify returned X coordinate; expected: %d, got: %d", desiredX, currentX);
+        SDLTest_AssertCheck(desiredY == currentY, "Verify returned Y coordinate; expected: %d, got: %d", desiredY, currentY);
     }
 
-    int previousW = desiredW + 1;
-    int previousH = desiredH + 1;
-    SDL_GetWindowSize(window, &previousW, &previousH);
+    currentW = desiredW + 1;
+    currentH = desiredH + 1;
+    SDL_GetWindowSize(window, &currentW, &currentH);
     SDLTest_AssertPass("Call to SDL_GetWindowSize()");
-    SDLTest_AssertCheck(desiredW == currentW, "Verify returned width; expected: %d, got: %d", previousW, currentW);
-    SDLTest_AssertCheck(desiredH == currentH, "Verify returned height; expected: %d, got: %d", previousH, currentH);
+    SDLTest_AssertCheck(desiredW == currentW, "Verify returned width; expected: %d, got: %d", desiredW, currentW);
+    SDLTest_AssertCheck(desiredH == currentH, "Verify returned height; expected: %d, got: %d", desiredH, currentH);
 
     /* Change size and position, maximize and restore */
     desiredW = windowedW - 5;
@@ -2673,6 +2671,562 @@ static int SDLCALL video_raiseWindow(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests giving the keyboard focus to a popup menu that was created without it
+ *
+ * \sa SDL_CreatePopupWindow
+ * \sa SDL_SetWindowFocusable
+ */
+static int SDLCALL video_makePopupFocusable(void *arg)
+{
+    const bool is_x11 = (SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0);
+    SDL_Window *parent;
+    SDL_Window *popup;
+    bool result;
+
+    parent = createVideoSuiteTestWindow("video_makePopupFocusable");
+    if (!parent) {
+        return TEST_ABORTED;
+    }
+
+    popup = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE);
+    if (!popup) {
+        SDLTest_Log("Skipping test: SDL_CreatePopupWindow() failed: %s", SDL_GetError());
+        destroyVideoSuiteTestWindow(parent);
+        return TEST_SKIPPED;
+    }
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_NOT_FOCUSABLE) != 0, "Validate that the popup is not focusable");
+
+    /* No popup has had the keyboard focus yet */
+    result = SDL_SetWindowFocusable(popup, true);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(popup, true)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_NOT_FOCUSABLE) == 0, "Validate that the popup is focusable");
+    if (is_x11) {
+        SDLTest_AssertCheck(SDL_GetKeyboardFocus() == popup, "Validate that the popup has the keyboard focus");
+    }
+
+    result = SDL_SetWindowFocusable(popup, false);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(popup, false)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_NOT_FOCUSABLE) != 0, "Validate that the popup is not focusable");
+    if (is_x11) {
+        SDLTest_AssertCheck(SDL_GetKeyboardFocus() == parent, "Validate that the parent has the keyboard focus");
+    }
+
+    destroyVideoSuiteTestWindow(popup);
+    destroyVideoSuiteTestWindow(parent);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that nothing uses a popup menu anymore after it was made unfocusable and destroyed
+ *
+ * \sa SDL_DestroyWindow
+ * \sa SDL_SetWindowFocusable
+ */
+static int SDLCALL video_destroyUnfocusablePopup(void *arg)
+{
+    const bool is_x11 = (SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0);
+    SDL_Window *parent;
+    SDL_Window *other = NULL;
+    SDL_Window *popup;
+    SDL_Window *second_popup = NULL;
+    bool result;
+    int returnValue = TEST_COMPLETED;
+    int i;
+
+    parent = createVideoSuiteTestWindow("video_destroyUnfocusablePopup");
+    if (!parent) {
+        return TEST_ABORTED;
+    }
+
+    /* This popup takes the keyboard focus from its parent */
+    popup = SDL_CreatePopupWindow(parent, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU);
+    if (!popup) {
+        SDLTest_Log("Skipping test: SDL_CreatePopupWindow() failed: %s", SDL_GetError());
+        returnValue = TEST_SKIPPED;
+        goto cleanup;
+    }
+    second_popup = SDL_CreatePopupWindow(parent, 70, 10, 50, 50, SDL_WINDOW_POPUP_MENU | SDL_WINDOW_NOT_FOCUSABLE);
+    SDLTest_AssertCheck(second_popup != NULL, "Validate that the second popup is not NULL");
+
+    /* Move the keyboard focus to another window of the application */
+    other = createVideoSuiteTestWindow("video_destroyUnfocusablePopup 2");
+    SDL_RaiseWindow(other);
+    for (i = 0; i < 100 && SDL_GetKeyboardFocus() != other; ++i) {
+        SDL_PumpEvents();
+        SDL_Delay(10);
+    }
+    if (SDL_GetKeyboardFocus() != other) {
+        SDLTest_Log("Skipping test: can't move the keyboard focus to another window");
+        returnValue = TEST_SKIPPED;
+        goto cleanup;
+    }
+    SDLTest_AssertCheck((SDL_GetWindowFlags(popup) & SDL_WINDOW_INPUT_FOCUS) == 0, "Validate that the popup lost the keyboard focus");
+
+    result = SDL_SetWindowFocusable(popup, false);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(popup, false)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    destroyVideoSuiteTestWindow(popup);
+    popup = NULL;
+
+    /* This looks for the popup of the parent that has the focus */
+    result = SDL_SetWindowFocusable(second_popup, true);
+    SDLTest_AssertPass("Call to SDL_SetWindowFocusable(second_popup, true)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    if (is_x11) {
+        SDLTest_AssertCheck(SDL_GetKeyboardFocus() == second_popup, "Validate that the second popup has the keyboard focus");
+    }
+
+cleanup:
+    destroyVideoSuiteTestWindow(popup);
+    destroyVideoSuiteTestWindow(second_popup);
+    destroyVideoSuiteTestWindow(other);
+    destroyVideoSuiteTestWindow(parent);
+
+    return returnValue;
+}
+
+/**
+ * Create a hidden window with an OpenGL context that is current on this thread. Returns NULL if there is no OpenGL.
+ */
+static SDL_Window *createOpenGLTestWindow(const char *title, SDL_GLContext *context)
+{
+    SDL_Window *window = SDL_CreateWindow(title, 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+
+    *context = window ? SDL_GL_CreateContext(window) : NULL;
+    if (!*context) {
+        SDLTest_Log("Can't create an OpenGL context: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return NULL;
+    }
+    return window;
+}
+
+typedef struct OpenGLThreadData
+{
+    SDL_Window *window;
+    SDL_Window *spare_window;
+    SDL_GLContext context;
+    SDL_Semaphore *is_current; /* signaled when the context is current */
+    SDL_Semaphore *release;    /* the thread waits for this, then it releases the context and ends */
+    bool result;
+} OpenGLThreadData;
+
+static int SDLCALL makeCurrentThread(void *userdata)
+{
+    OpenGLThreadData *data = (OpenGLThreadData *)userdata;
+
+    data->result = SDL_GL_MakeCurrent(data->window, data->context);
+    SDL_SignalSemaphore(data->is_current);
+    SDL_WaitSemaphore(data->release);
+    /* The window may be gone, and some drivers use the current window to release the context */
+    SDL_GL_MakeCurrent(data->spare_window, data->context);
+    SDL_GL_MakeCurrent(NULL, NULL);
+    return 0;
+}
+
+/* Returns after the thread has made its window current */
+static SDL_Thread *startMakeCurrentThread(OpenGLThreadData *data)
+{
+    SDL_Thread *thread = SDL_CreateThread(makeCurrentThread, "OpenGL", data);
+
+    SDLTest_AssertCheck(thread != NULL, "Validate that the thread is not NULL");
+    if (thread) {
+        SDL_WaitSemaphore(data->is_current);
+        SDLTest_AssertCheck(data->result, "Validate that the second window can be made current on another thread");
+    }
+    return thread;
+}
+
+/**
+ * Tests destroying OpenGL windows after another thread made its own window current
+ *
+ * \sa SDL_DestroyWindow
+ * \sa SDL_GL_GetCurrentWindow
+ */
+static int SDLCALL video_destroyWindowWithOpenGLThread(void *arg)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    OpenGLThreadData data;
+    SDL_Thread *thread;
+
+    window = createOpenGLTestWindow("video_destroyWindowWithOpenGLThread", &context);
+    if (!window) {
+        return TEST_SKIPPED;
+    }
+    SDL_zero(data);
+    data.is_current = SDL_CreateSemaphore(0);
+    data.release = SDL_CreateSemaphore(0);
+    data.spare_window = SDL_CreateWindow("video_destroyWindowWithOpenGLThread spare", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(data.spare_window != NULL, "Validate that the spare window is not NULL");
+
+    /* Destroy the window that is current on a thread, while another one is current on this thread */
+    data.window = createOpenGLTestWindow("video_destroyWindowWithOpenGLThread 2", &data.context);
+    SDLTest_AssertCheck(data.window != NULL, "Validate that the second window is not NULL");
+    SDLTest_AssertCheck(SDL_GL_MakeCurrent(window, context), "Validate that the first window can be made current on the main thread");
+    thread = startMakeCurrentThread(&data);
+    SDL_DestroyWindow(data.window);
+    SDLTest_AssertPass("Call to SDL_DestroyWindow() for the second window");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentWindow() == window, "Validate that the first window is still current");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentContext() == context, "Validate that the first context is still current");
+    SDLTest_AssertCheck(SDL_GL_SwapWindow(window), "Validate that SDL_GL_SwapWindow() succeeds for the first window");
+    SDL_SignalSemaphore(data.release);
+    SDL_WaitThread(thread, NULL);
+    SDL_GL_DestroyContext(data.context);
+
+    /* Destroy the window that is current on this thread, while another one is current on a thread */
+    data.window = createOpenGLTestWindow("video_destroyWindowWithOpenGLThread 3", &data.context);
+    SDLTest_AssertCheck(data.window != NULL, "Validate that the second window is not NULL");
+    SDLTest_AssertCheck(SDL_GL_MakeCurrent(window, context), "Validate that the first window can be made current on the main thread");
+    thread = startMakeCurrentThread(&data);
+    SDL_DestroyWindow(window);
+    SDLTest_AssertPass("Call to SDL_DestroyWindow() for the first window");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentWindow() == NULL, "Validate that no window is current");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentContext() == NULL, "Validate that no context is current");
+    SDL_SignalSemaphore(data.release);
+    SDL_WaitThread(thread, NULL);
+    SDL_GL_DestroyContext(context);
+    SDL_GL_DestroyContext(data.context);
+    SDL_DestroyWindow(data.window);
+    SDL_DestroyWindow(data.spare_window);
+
+    SDL_DestroySemaphore(data.release);
+    SDL_DestroySemaphore(data.is_current);
+
+    return TEST_COMPLETED;
+}
+
+/* The calling convention of the OpenGL functions */
+#ifdef SDL_PLATFORM_WINDOWS
+#define OPENGL_CALL __stdcall
+#else
+#define OPENGL_CALL
+#endif
+
+/* Returns 1 if new OpenGL contexts have GL_FRAMEBUFFER_SRGB enabled with this hint, 0 if they don't, and -1 if there is no OpenGL */
+static int getFramebufferSRGBState(const char *hint)
+{
+    typedef Uint8(OPENGL_CALL *glIsEnabledFunc)(unsigned int);
+    const unsigned int framebuffer_srgb = 0x8DB9;
+    glIsEnabledFunc gl_is_enabled;
+    SDL_Window *window;
+    SDL_GLContext context;
+    int result = -1;
+
+    SDL_SetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER, hint);
+    window = createOpenGLTestWindow("video_skipSRGBHint", &context);
+    if (window) {
+        gl_is_enabled = (glIsEnabledFunc)SDL_GL_GetProcAddress("glIsEnabled");
+        if (gl_is_enabled) {
+            result = gl_is_enabled(framebuffer_srgb) ? 1 : 0;
+        }
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+    }
+    SDL_ResetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER);
+    return result;
+}
+
+/**
+ * Tests the values of SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER
+ *
+ * \sa SDL_GL_CreateContext
+ */
+static int SDLCALL video_skipSRGBHint(void *arg)
+{
+    int state;
+    int expected;
+
+    expected = getFramebufferSRGBState(NULL);
+    if (expected < 0) {
+        return TEST_SKIPPED;
+    }
+
+    state = getFramebufferSRGBState("0");
+    SDLTest_AssertCheck(state == 0, "Validate that sRGB is disabled with the hint \"0\"; expected: 0, got: %d", state);
+
+    state = getFramebufferSRGBState("skip");
+    SDLTest_AssertCheck(state == expected, "Validate that the hint \"skip\" doesn't change the sRGB state; expected: %d, got: %d", expected, state);
+
+    return TEST_COMPLETED;
+}
+
+/* Returns true if window surfaces belong to the video driver, and false if they are drawn with an accelerated renderer */
+static bool hasNativeWindowSurface(void)
+{
+    SDL_Window *window = SDL_CreateWindow("hasNativeWindowSurface", 64, 64, SDL_WINDOW_HIDDEN);
+    const bool result = SDL_GetWindowSurface(window) && !SDL_GetRenderer(window);
+
+    SDL_DestroyWindow(window);
+    return result;
+}
+
+/**
+ * Tests that SDL_GetWindowSurface() only returns surfaces that can be used, even if there isn't enough memory
+ *
+ * \sa SDL_GetWindowSurface
+ * \sa SDL_UpdateWindowSurface
+ */
+static int SDLCALL video_getWindowSurfaceWithoutMemory(void *arg)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+    bool failed;
+    int i = 0;
+
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    if (!hasNativeWindowSurface()) {
+        SDLTest_Log("Skipping test: %s has no window surfaces of its own", SDL_GetCurrentVideoDriver());
+        SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+        return TEST_SKIPPED;
+    }
+
+    window = createVideoSuiteTestWindow("video_getWindowSurfaceWithoutMemory");
+    if (!window) {
+        SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+        return TEST_ABORTED;
+    }
+
+    do {
+        FailAllocation(i);
+        surface = SDL_GetWindowSurface(window);
+        failed = RestoreAllocations();
+        SDLTest_AssertPass("Call to SDL_GetWindowSurface() %s allocation %d", failed ? "with failing" : "without failing", i);
+        if (surface) {
+            SDLTest_AssertCheck(SDL_FillSurfaceRect(surface, NULL, 0), "Validate that SDL_FillSurfaceRect() succeeds with the surface");
+            SDLTest_AssertCheck(SDL_UpdateWindowSurface(window), "Validate that SDL_UpdateWindowSurface() succeeds with the surface");
+        }
+        SDLTest_AssertCheck(SDL_DestroyWindowSurface(window), "Validate that SDL_DestroyWindowSurface() succeeds");
+        ++i;
+    } while (failed && i < 100);
+
+    SDLTest_AssertCheck(!failed, "Validate that SDL_GetWindowSurface() was called without a failing allocation");
+    SDLTest_AssertCheck(surface != NULL, "Validate that there is a surface if no allocation fails");
+
+    destroyVideoSuiteTestWindow(window);
+    SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+
+    return TEST_COMPLETED;
+}
+
+static void checkFloatbuffersAttribute(bool expected_result, int expected_value)
+{
+    int value = 77;
+    bool result;
+
+    SDL_ClearError();
+    result = SDL_GL_GetAttribute(SDL_GL_FLOATBUFFERS, &value);
+    SDLTest_AssertPass("Call to SDL_GL_GetAttribute(SDL_GL_FLOATBUFFERS)");
+    SDLTest_AssertCheck(result == expected_result, "Verify return value; expected: %d, got: %d", expected_result, result);
+    SDLTest_AssertCheck(value == expected_value, "Verify attribute value; expected: %d, got: %d", expected_value, value);
+    if (!result) {
+        SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "Validate that there is an error message, got: '%s'", SDL_GetError());
+    }
+}
+
+/**
+ * Tests getting the attribute for floating point framebuffers, without OpenGL and with a context
+ *
+ * \sa SDL_GL_GetAttribute
+ */
+static int SDLCALL video_getFloatbuffersAttribute(void *arg)
+{
+    typedef void(OPENGL_CALL *glGetIntegervFunc)(unsigned int, int *);
+    const unsigned int rgba_float_mode = 0x8820;
+    SDL_Window *window;
+    SDL_GLContext context;
+
+    checkFloatbuffersAttribute(false, 0);
+
+    window = createOpenGLTestWindow("video_getFloatbuffersAttribute", &context);
+    if (window) {
+        const bool supported = SDL_GL_ExtensionSupported("GL_ARB_color_buffer_float");
+        glGetIntegervFunc gl_get_integerv = (glGetIntegervFunc)SDL_GL_GetProcAddress("glGetIntegerv");
+        int expected = 0;
+
+        SDLTest_Log("GL_ARB_color_buffer_float is %ssupported", supported ? "" : "not ");
+        if (supported && gl_get_integerv) {
+            gl_get_integerv(rgba_float_mode, &expected);
+        }
+        checkFloatbuffersAttribute(supported, expected);
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests setting and getting the OpenGL attribute for reset notifications
+ *
+ * \sa SDL_GL_SetAttribute
+ * \sa SDL_GL_GetAttribute
+ */
+static int SDLCALL video_getResetNotificationAttribute(void *arg)
+{
+    static const int values[] = { SDL_GL_CONTEXT_RESET_LOSE_CONTEXT, SDL_GL_CONTEXT_RESET_NO_NOTIFICATION, SDL_GL_CONTEXT_RESET_LOSE_CONTEXT };
+    int value;
+    bool result;
+    int i;
+
+    for (i = 0; i < (int)SDL_arraysize(values); ++i) {
+        result = SDL_GL_SetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, values[i]);
+        SDLTest_AssertPass("Call to SDL_GL_SetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, %d)", values[i]);
+        SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+
+        value = 77;
+        result = SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, &value);
+        SDLTest_AssertPass("Call to SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION)");
+        SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+        SDLTest_AssertCheck(value == values[i], "Verify attribute value; expected: %d, got: %d", values[i], value);
+    }
+
+    SDL_GL_ResetAttributes();
+    value = 77;
+    result = SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, &value);
+    SDLTest_AssertPass("Call to SDL_GL_GetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION) after SDL_GL_ResetAttributes()");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDLTest_AssertCheck(value == SDL_GL_CONTEXT_RESET_NO_NOTIFICATION, "Verify attribute value; expected: %d, got: %d", SDL_GL_CONTEXT_RESET_NO_NOTIFICATION, value);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests that SDL_SetWindowSize() has no effect on a fullscreen window
+ *
+ * \sa SDL_SetWindowSize
+ * \sa SDL_SetWindowFullscreen
+ */
+static int SDLCALL video_setWindowSizeWhileFullscreen(void *arg)
+{
+    const int windowed_w = 320, windowed_h = 240;
+    SDL_Window *window;
+    int fullscreen_w = 0, fullscreen_h = 0;
+    int w = 0, h = 0;
+    bool result;
+
+    if (!VideoSupportsWindowResizing()) {
+        SDLTest_Log("Skipping test: %s doesn't support setting the window size", SDL_GetCurrentVideoDriver());
+        return TEST_SKIPPED;
+    }
+
+    window = SDL_CreateWindow("video_setWindowSizeWhileFullscreen", windowed_w, windowed_h, SDL_WINDOW_RESIZABLE);
+    SDLTest_AssertCheck(window != NULL, "Validate that returned window is not NULL");
+    if (!window) {
+        return TEST_ABORTED;
+    }
+
+    if (!SDL_SetWindowFullscreen(window, true) || !SDL_SyncWindow(window) || !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) {
+        SDLTest_Log("Skipping test: can't make the window fullscreen");
+        SDL_DestroyWindow(window);
+        return TEST_SKIPPED;
+    }
+    SDL_GetWindowSize(window, &fullscreen_w, &fullscreen_h);
+    SDLTest_Log("The size of the fullscreen window is %dx%d", fullscreen_w, fullscreen_h);
+    SDL_PumpEvents();
+    SDL_FlushEvent(SDL_EVENT_WINDOW_RESIZED);
+
+    result = SDL_SetWindowSize(window, 400, 300);
+    SDLTest_AssertPass("Call to SDL_SetWindowSize(400, 300)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    result = SDL_SyncWindow(window);
+    SDLTest_AssertPass("Call to SDL_SyncWindow()");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDL_GetWindowSize(window, &w, &h);
+    SDLTest_AssertCheck(w == fullscreen_w && h == fullscreen_h, "Verify the size of the fullscreen window; expected: %dx%d, got: %dx%d", fullscreen_w, fullscreen_h, w, h);
+    SDL_PumpEvents();
+    SDLTest_AssertCheck(!SDL_HasEvent(SDL_EVENT_WINDOW_RESIZED), "Validate that there is no SDL_EVENT_WINDOW_RESIZED event");
+
+    result = SDL_SetWindowFullscreen(window, false);
+    SDLTest_AssertPass("Call to SDL_SetWindowFullscreen(false)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDL_SyncWindow(window);
+    SDL_GetWindowSize(window, &w, &h);
+    SDLTest_AssertCheck(w == windowed_w && h == windowed_h, "Verify the size of the window; expected: %dx%d, got: %dx%d", windowed_w, windowed_h, w, h);
+
+    result = SDL_SetWindowSize(window, 400, 300);
+    SDLTest_AssertPass("Call to SDL_SetWindowSize(400, 300)");
+    SDLTest_AssertCheck(result, "Verify return value; expected: true, got: %d", result);
+    SDL_SyncWindow(window);
+    SDL_GetWindowSize(window, &w, &h);
+    SDLTest_AssertCheck(w == 400 && h == 300, "Verify the size of the window; expected: 400x300, got: %dx%d", w, h);
+
+    SDL_DestroyWindow(window);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Checks that aspect ratio limits don't make a window without a width or height
+ *
+ * \sa SDL_SetWindowAspectRatio
+ * \sa SDL_SetWindowSize
+ */
+static int SDLCALL video_setAspectRatioOfSmallWindow(void *arg)
+{
+    static const struct
+    {
+        int w, h;
+        float aspect;
+        int expected_w, expected_h; /* 0 if the window can't have the size that the aspect ratio asks for */
+    } tests[] = {
+        { 100, 100, 4.0f, 100, 25 },
+        { 100, 100, 0.25f, 25, 100 },
+        { 10, 10, 32.0f, 0, 0 },
+        { 10, 10, 1.0f / 32.0f, 0, 0 },
+        { 1, 1, 21.0f / 9.0f, 0, 0 },
+        { 1, 1, 9.0f / 21.0f, 0, 0 }
+    };
+    SDL_Window *window;
+    int i, w, h;
+    bool result;
+
+    if (!VideoSupportsWindowResizing()) {
+        SDLTest_Log("Skipping test: %s doesn't support resizing windows", SDL_GetCurrentVideoDriver());
+        return TEST_SKIPPED;
+    }
+
+    window = createVideoSuiteTestWindow("video_setAspectRatioOfSmallWindow Test Window");
+    if (!window) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        /* First resize the window with the limits in place, and then set them for a window that has the size */
+        int limits_first;
+        for (limits_first = 1; limits_first >= 0; --limits_first) {
+            const float aspect = limits_first ? tests[i].aspect : 0.0f;
+
+            result = SDL_SetWindowAspectRatio(window, aspect, aspect);
+            SDLTest_AssertCheck(result, "SDL_SetWindowAspectRatio(%f, %f) should succeed", aspect, aspect);
+            result = SDL_SetWindowSize(window, tests[i].w, tests[i].h);
+            SDLTest_AssertCheck(result, "SDL_SetWindowSize(%d, %d) should succeed", tests[i].w, tests[i].h);
+            if (!limits_first) {
+                result = SDL_SetWindowAspectRatio(window, tests[i].aspect, tests[i].aspect);
+                SDLTest_AssertCheck(result, "SDL_SetWindowAspectRatio(%f, %f) should succeed", tests[i].aspect, tests[i].aspect);
+            }
+            SDL_SyncWindow(window);
+
+            w = h = -1;
+            result = SDL_GetWindowSize(window, &w, &h);
+            SDLTest_AssertCheck(result, "SDL_GetWindowSize() should succeed");
+            if (tests[i].expected_w) {
+                SDLTest_AssertCheck(w == tests[i].expected_w && h == tests[i].expected_h, "Verify size; expected: %dx%d, got: %dx%d", tests[i].expected_w, tests[i].expected_h, w, h);
+            } else {
+                SDLTest_AssertCheck(w >= 1 && h >= 1, "Verify size; expected: at least 1x1, got: %dx%d", w, h);
+            }
+        }
+    }
+
+    destroyVideoSuiteTestWindow(window);
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Video test cases */
@@ -2769,6 +3323,41 @@ static const SDLTest_TestCaseReference videoTestGetWindowSurfaceRetry = {
 static const SDLTest_TestCaseReference videoTestRaiseWindow = {
     video_raiseWindow, "video_raiseWindow", "Checks window focus", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference videoTestSetAspectRatioOfSmallWindow = {
+    video_setAspectRatioOfSmallWindow, "video_setAspectRatioOfSmallWindow", "Checks that aspect ratio limits don't make a window without a width or height", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestMakePopupFocusable = {
+    video_makePopupFocusable, "video_makePopupFocusable", "Checks giving the keyboard focus to a popup that was created without it", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestDestroyUnfocusablePopup = {
+    video_destroyUnfocusablePopup, "video_destroyUnfocusablePopup", "Checks that a destroyed popup can't get the keyboard focus back", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestDestroyWindowWithOpenGLThread = {
+    video_destroyWindowWithOpenGLThread, "video_destroyWindowWithOpenGLThread", "Checks destroying OpenGL windows after another thread made its own window current", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestSkipSRGBHint = {
+    video_skipSRGBHint, "video_skipSRGBHint", "Checks that the hint for sRGB framebuffers can be set to skip", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestGetWindowSurfaceWithoutMemory = {
+    video_getWindowSurfaceWithoutMemory, "video_getWindowSurfaceWithoutMemory", "Checks that a window surface can be used if an allocation failed", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestGetFloatbuffersAttribute = {
+    video_getFloatbuffersAttribute, "video_getFloatbuffersAttribute", "Checks the attribute for floating point framebuffers", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestGetResetNotificationAttribute = {
+    video_getResetNotificationAttribute, "video_getResetNotificationAttribute", "Checks the attribute for reset notifications", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference videoTestSetWindowSizeWhileFullscreen = {
+    video_setWindowSizeWhileFullscreen, "video_setWindowSizeWhileFullscreen", "Checks that the size of a fullscreen window can't be set", TEST_ENABLED
+};
 
 /* Sequence of Video test cases */
 static const SDLTest_TestCaseReference *videoTests[] = {
@@ -2796,6 +3385,15 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestGetWindowSurface,
     &videoTestGetWindowSurfaceRetry,
     &videoTestRaiseWindow,
+    &videoTestMakePopupFocusable,
+    &videoTestDestroyUnfocusablePopup,
+    &videoTestDestroyWindowWithOpenGLThread,
+    &videoTestSkipSRGBHint,
+    &videoTestGetWindowSurfaceWithoutMemory,
+    &videoTestGetFloatbuffersAttribute,
+    &videoTestGetResetNotificationAttribute,
+    &videoTestSetWindowSizeWhileFullscreen,
+    &videoTestSetAspectRatioOfSmallWindow,
     NULL
 };
 

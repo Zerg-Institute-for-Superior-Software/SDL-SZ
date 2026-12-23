@@ -338,7 +338,7 @@ static bool kbd_vt_init(int console_fd)
 SDL_EVDEV_keyboard_state *SDL_EVDEV_kbd_init(void)
 {
     SDL_EVDEV_keyboard_state *kbd;
-    char flag_state;
+    int flag_state;
 
     kbd = (SDL_EVDEV_keyboard_state *)SDL_calloc(1, sizeof(SDL_EVDEV_keyboard_state));
     if (!kbd) {
@@ -347,14 +347,21 @@ SDL_EVDEV_keyboard_state *SDL_EVDEV_kbd_init(void)
 
     kbd->npadch = -1;
 
+    kbd->accents = SDL_calloc(1, sizeof(accentmap_t));
+    kbd->key_map = SDL_calloc(1, sizeof(keymap_t));
+    kbd->kbInfo = SDL_calloc(1, sizeof(keyboard_info_t));
+    if (!kbd->accents || !kbd->key_map || !kbd->kbInfo) {
+        SDL_free(kbd->accents);
+        SDL_free(kbd->key_map);
+        SDL_free(kbd->kbInfo);
+        SDL_free(kbd);
+        return NULL;
+    }
+
     // This might fail if we're not connected to a tty (e.g. on the Steam Link)
     kbd->keyboard_fd = kbd->console_fd = open("/dev/tty", O_RDONLY | O_CLOEXEC);
 
     kbd->shift_state = 0;
-
-    kbd->accents = SDL_calloc(1, sizeof(accentmap_t));
-    kbd->key_map = SDL_calloc(1, sizeof(keymap_t));
-    kbd->kbInfo = SDL_calloc(1, sizeof(keyboard_info_t));
 
     ioctl(kbd->console_fd, KDGKBINFO, kbd->kbInfo);
 
@@ -415,6 +422,13 @@ void SDL_EVDEV_kbd_quit(SDL_EVDEV_keyboard_state *kbd)
         kbd->console_fd = kbd->keyboard_fd = -1;
     }
 
+    if (kbd->accents != &accentmap_default_us_acc) {
+        SDL_free(kbd->accents);
+    }
+    if (kbd->key_map != &keymap_default_us_acc) {
+        SDL_free(kbd->key_map);
+    }
+    SDL_free(kbd->kbInfo);
     SDL_free(kbd);
 }
 
@@ -668,6 +682,10 @@ void SDL_EVDEV_kbd_keycode(SDL_EVDEV_keyboard_state *kbd, unsigned int keycode, 
         }
         if (keycode > 95) {
             keycode -= 7;
+        }
+        if (keycode >= ALTGR_OFFSET) {
+            // The rest of the map is for the same keys together with AltGr
+            return;
         }
         if (vc_kbd_led(kbd, ALKED) || (kbd->shift_state & 0x8)) {
             keycode += ALTGR_OFFSET;

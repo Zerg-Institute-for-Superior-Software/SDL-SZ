@@ -24,6 +24,7 @@
 
 #include "../../SDL_properties_c.h"
 #include "../../events/SDL_mouse_c.h"
+#include "../SDL_pixels_c.h"
 #include "../SDL_sysvideo.h"
 #include "SDL_dosframebuffer_c.h"
 #include "SDL_dosmodes.h"
@@ -47,6 +48,7 @@ typedef struct DOSFramebufferState
     int vram_w;
     int vram_h;
     int bpp; // bytes per pixel
+    Uint32 win_palette_version; // version of the window surface's palette that was copied to `surface`
 
     // dosmemput path state (use_dosmemput)
     Uint32 vram_phys;      // base address for dosmemput (e.g. 0xA0000)
@@ -160,12 +162,13 @@ void DOSVESA_InvalidateCachedFramebuffer(void)
     fb_state.vram_ptr = NULL;
     fb_state.vram_phys = 0;
     fb_state.use_dosmemput = false;
-    // Clear the LFB surface pointer so UpdateWindowFramebuffer won't try
+    // Destroy the LFB surface so UpdateWindowFramebuffer won't try
     // to blit into VRAM after the DPMI mapping has been freed.
+    SDL_DestroySurface(fb_state.lfb_surface);
     fb_state.lfb_surface = NULL;
 }
 
-// Create a system-RAM surface (with a blank palette if INDEX8 and update the VGA DAC).
+// Create a system-RAM surface (with a default palette and a black screen if INDEX8).
 static SDL_Surface *CreateSystemSurface(SDL_VideoData *data, int w, int h, SDL_PixelFormat surface_format)
 {
     SDL_Surface *surface = SDL_CreateSurfaceZeroed(w, h, surface_format);
@@ -178,19 +181,14 @@ static SDL_Surface *CreateSystemSurface(SDL_VideoData *data, int w, int h, SDL_P
     if (surface_format == SDL_PIXELFORMAT_INDEX8) {
         SDL_Palette *palette = SDL_CreateSurfacePalette(surface);
         if (palette) {
-            // Initialize palette to all-black so that transitions start
-            // from black instead of flashing uninitialized (white) colors.
-            SDL_Color black[256];
-            SDL_zeroa(black);
-            for (int i = 0; i < 256; i++) {
-                black[i].a = SDL_ALPHA_OPAQUE;
-            }
-            SDL_SetPaletteColors(palette, black, 0, 256);
+            // These are the colors until the app sets its own palette.
+            // Index 0 is black, so a cleared surface is a black screen.
+            SDL_DitherPalette(palette);
         }
         data->palette_version = 0; // force DAC update on first present
 
-        // Also program the VGA DAC to all-black right now, so no flash
-        // of stale/white palette colors before the first present.
+        // Program the VGA DAC to all-black until then, so that transitions
+        // start from black instead of flashing stale/white palette colors.
         outportb(VGA_DAC_WRITE_INDEX, 0);
         for (int i = 0; i < 256; i++) {
             outportb(VGA_DAC_DATA, 0);
@@ -200,6 +198,21 @@ static SDL_Surface *CreateSystemSurface(SDL_VideoData *data, int w, int h, SDL_P
     }
 
     return surface;
+}
+
+// Create the window surface for INDEX8 modes here, because SDL_GetWindowSurface()
+// would create one without a palette. This has to be the last step that can fail.
+static bool CreateIndexedWindowSurface(SDL_VideoDevice *device, SDL_Window *window, SDL_Surface *surface)
+{
+    if (surface->format == SDL_PIXELFORMAT_INDEX8) {
+        window->surface = SDL_CreateSurfaceFrom(surface->w, surface->h, surface->format, surface->pixels, surface->pitch);
+        if (!window->surface) {
+            DOSVESA_DestroyWindowFramebuffer(device, window);
+            return false;
+        }
+        SDL_SetSurfacePalette(window->surface, SDL_GetSurfacePalette(surface));
+    }
+    return true;
 }
 
 // Normal (non-direct-FB) path: system-RAM surface with optional LFB blit,
@@ -248,17 +261,20 @@ static bool CreateNormalFramebuffer(SDL_VideoDevice *device, SDL_Window *window,
     // (For banked mode, the framebuffer was already zeroed in DOSVESA_SetDisplayMode.)
 
     // Save the info and return!
+    if (!SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface)) {
+        return false; // This already destroyed the surface
+    }
     fb_state.surface = surface;
-    SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface);
 
     *format = surface_format;
     *pixels = surface->pixels;
     *pitch = surface->pitch;
-    return true;
+    return CreateIndexedWindowSurface(device, window, surface);
 }
 
 bool DOSVESA_CreateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window, SDL_PixelFormat *format, void **pixels, int *pitch)
 {
+    SDL_DestroySurface(fb_state.lfb_surface);
     SDL_zero(fb_state);
 
     SDL_VideoData *data = device->internal;
@@ -292,7 +308,9 @@ bool DOSVESA_CreateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
                 return false;
             }
 
-            SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface);
+            if (!SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface)) {
+                return false; // This already destroyed the surface
+            }
 
             fb_state.surface = surface;
             fb_state.direct_fb = true;
@@ -341,7 +359,7 @@ bool DOSVESA_CreateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
             *format = surface_format;
             *pixels = surface->pixels;
             *pitch = surface->pitch;
-            return true;
+            return CreateIndexedWindowSurface(device, window, surface);
         }
         // else: couldn't get a direct pointer, fall through to normal path.
     }
@@ -693,7 +711,8 @@ bool DOSVESA_UpdateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
         // Sync: if the app set colors on the window surface palette,
         // copy them to the internal surface so the blit works correctly.
         if (win_palette && src_palette && win_palette != src_palette &&
-            win_palette->version != src_palette->version) {
+            win_palette->version != fb_state.win_palette_version) {
+            fb_state.win_palette_version = win_palette->version;
             SDL_SetPaletteColors(src_palette, win_palette->colors, 0,
                                  SDL_min(win_palette->ncolors, src_palette->ncolors));
 
@@ -968,6 +987,7 @@ void DOSVESA_DestroyWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *windo
     // setting a new mode, and the LFB surface's pixels pointer may be stale
     // if the DPMI mapping was freed before this function is called.
     (void)device;
+    SDL_DestroySurface(fb_state.lfb_surface);
     SDL_zero(fb_state);
     SDL_ClearProperty(SDL_GetWindowProperties(window), DOS_SURFACE);
 }

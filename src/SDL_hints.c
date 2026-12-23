@@ -33,11 +33,20 @@ typedef struct SDL_HintWatch
     struct SDL_HintWatch *next;
 } SDL_HintWatch;
 
+// A running loop over the callbacks of a hint. They can be nested, if a callback sets the hint again.
+typedef struct SDL_HintIterator
+{
+    SDL_HintWatch *next;
+    struct SDL_HintIterator *outer;
+    bool hint_destroyed;
+} SDL_HintIterator;
+
 typedef struct SDL_Hint
 {
     char *value;
     SDL_HintPriority priority;
     SDL_HintWatch *callbacks;
+    SDL_HintIterator *iterators;
 } SDL_Hint;
 
 static SDL_AtomicU32 SDL_hint_props;
@@ -73,9 +82,25 @@ static SDL_PropertiesID GetHintProperties(bool create)
     return props;
 }
 
+SDL_PropertiesID SDL_LockHints(void)
+{
+    const SDL_PropertiesID hints = GetHintProperties(true);
+    if (hints) {
+        SDL_LockProperties(hints);
+    }
+    return hints;
+}
+
 static void SDLCALL CleanupHintProperty(void *userdata, void *value)
 {
     SDL_Hint *hint = (SDL_Hint *) value;
+
+    // If a callback of this hint has called SDL_Quit(), end the loops that are still running
+    for (SDL_HintIterator *iterator = hint->iterators; iterator; iterator = iterator->outer) {
+        iterator->next = NULL;
+        iterator->hint_destroyed = true;
+    }
+
     SDL_free(hint->value);
 
     SDL_HintWatch *entry = hint->callbacks;
@@ -84,7 +109,29 @@ static void SDLCALL CleanupHintProperty(void *userdata, void *value)
         entry = entry->next;
         SDL_free(freeable);
     }
-    SDL_free(hint);
+    if (!hint->iterators) {
+        SDL_free(hint);  // otherwise the outermost loop does this
+    }
+}
+
+static void CallHintCallbacks(SDL_Hint *hint, const char *name, const char *old_value, const char *new_value)
+{
+    SDL_HintIterator iterator;
+
+    iterator.next = hint->callbacks;
+    iterator.outer = hint->iterators;
+    iterator.hint_destroyed = false;
+    hint->iterators = &iterator;
+    while (iterator.next) {
+        // Move on before the call, SDL_RemoveHintCallback() updates the iterator if the next entry is deleted
+        SDL_HintWatch *entry = iterator.next;
+        iterator.next = entry->next;
+        entry->callback(entry->userdata, name, old_value, new_value);
+    }
+    hint->iterators = iterator.outer;
+    if (iterator.hint_destroyed && !iterator.outer) {
+        SDL_free(hint);
+    }
 }
 
 static const char *GetHintEnvironmentVariable(const char *name)
@@ -127,32 +174,40 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
         if (priority >= hint->priority) {
             if (hint->value != value && (!value || !hint->value || SDL_strcmp(hint->value, value) != 0)) {
                 char *old_value = hint->value;
-
-                hint->value = value ? SDL_strdup(value) : NULL;
-                SDL_HintWatch *entry = hint->callbacks;
-                while (entry) {
-                    // Save the next entry in case this one is deleted
-                    SDL_HintWatch *next = entry->next;
-                    entry->callback(entry->userdata, name, old_value, value);
-                    entry = next;
+                char *new_value = value ? SDL_strdup(value) : NULL;
+                if (value && !new_value) {
+                    SDL_UnlockProperties(hints);
+                    return false;
                 }
+
+                // Update the hint first, the callbacks might call SDL_GetHint()
+                hint->value = new_value;
+                hint->priority = priority;
+                CallHintCallbacks(hint, name, old_value, value);
                 SDL_free(old_value);
+            } else {
+                hint->priority = priority;
             }
-            hint->priority = priority;
             result = true;
         }
     } else {  // Couldn't find the hint? Add a new one.
         hint = (SDL_Hint *)SDL_malloc(sizeof(*hint));
         if (hint) {
             hint->value = value ? SDL_strdup(value) : NULL;
+            if (value && !hint->value) {
+                SDL_free(hint);
+                SDL_UnlockProperties(hints);
+                return false;
+            }
             hint->priority = priority;
             hint->callbacks = NULL;
+            hint->iterators = NULL;
             result = SDL_SetPointerPropertyWithCleanup(hints, name, hint, CleanupHintProperty, NULL);
         }
     }
 
 #ifdef SDL_PLATFORM_ANDROID
-    if (SDL_strcmp(name, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
+    if (result && SDL_strcmp(name, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
         // Special handling for this hint, which needs to persist outside the normal application flow
         Android_SetAllowRecreateActivity(SDL_GetStringBoolean(value, false));
     }
@@ -182,18 +237,13 @@ bool SDL_ResetHint(const char *name)
 
     SDL_Hint *hint = (SDL_Hint *)SDL_GetPointerProperty(hints, name, NULL);
     if (hint) {
-        // Reset the hint before calling the callbacks, so they see the default value
         char *old_value = hint->value;
+
+        // Update the hint first, the callbacks might call SDL_GetHint()
         hint->value = NULL;
         hint->priority = SDL_HINT_DEFAULT;
-
         if ((!env && old_value) || (env && !old_value) || (env && SDL_strcmp(env, old_value) != 0)) {
-            for (SDL_HintWatch *entry = hint->callbacks; entry;) {
-                // Save the next entry in case this one is deleted
-                SDL_HintWatch *next = entry->next;
-                entry->callback(entry->userdata, name, old_value, env);
-                entry = next;
-            }
+            CallHintCallbacks(hint, name, old_value, env);
         }
         SDL_free(old_value);
         result = true;
@@ -223,20 +273,13 @@ static void SDLCALL ResetHintsCallback(void *userdata, SDL_PropertiesID hints, c
     }
 
     const char *env = GetHintEnvironmentVariable(name);
-
-    // Reset the hint before calling the callbacks, so they see the default value
     char *old_value = hint->value;
+
+    // Update the hint first, the callbacks might call SDL_GetHint()
     hint->value = NULL;
     hint->priority = SDL_HINT_DEFAULT;
-
     if ((!env && old_value) || (env && !old_value) || (env && SDL_strcmp(env, old_value) != 0)) {
-        SDL_HintWatch *entry = hint->callbacks;
-        while (entry) {
-            // Save the next entry in case this one is deleted
-            SDL_HintWatch *next = entry->next;
-            entry->callback(entry->userdata, name, old_value, env);
-            entry = next;
-        }
+        CallHintCallbacks(hint, name, old_value, env);
     }
     SDL_free(old_value);
 
@@ -361,7 +404,14 @@ bool SDL_AddHintCallback(const char *name, SDL_HintCallback callback, void *user
             hint->value = NULL;
             hint->priority = SDL_HINT_DEFAULT;
             hint->callbacks = NULL;
+            hint->iterators = NULL;
             result = SDL_SetPointerPropertyWithCleanup(hints, name, hint, CleanupHintProperty, NULL);
+            if (!result) {
+                // The hint was already freed by CleanupHintProperty()
+                SDL_free(entry);
+                SDL_UnlockProperties(hints);
+                return false;
+            }
         }
     }
 
@@ -399,6 +449,11 @@ void SDL_RemoveHintCallback(const char *name, SDL_HintCallback callback, void *u
                     prev->next = entry->next;
                 } else {
                     hint->callbacks = entry->next;
+                }
+                for (SDL_HintIterator *iterator = hint->iterators; iterator; iterator = iterator->outer) {
+                    if (iterator->next == entry) {
+                        iterator->next = entry->next;
+                    }
                 }
                 SDL_free(entry);
                 break;

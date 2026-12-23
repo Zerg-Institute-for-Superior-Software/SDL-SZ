@@ -28,7 +28,7 @@
 #include "../../events/SDL_mouse_c.h"
 #include "../../events/SDL_touch_c.h"
 
-static bool xfixes_initialized = true;
+static bool xfixes_initialized = false;
 static int xfixes_selection_notify_event = 0;
 
 static int query_xfixes_version(Display *display, int major, int minor)
@@ -53,6 +53,8 @@ void X11_InitXfixes(SDL_VideoDevice *_this)
 
     Atom XA_CLIPBOARD = data->atoms.CLIPBOARD;
 
+    xfixes_initialized = false;
+
     if (!SDL_X11_HAVE_XFIXES ||
         !X11_XQueryExtension(data->display, "XFIXES", &fixes_opcode, &event, &error)) {
         return;
@@ -71,7 +73,7 @@ void X11_InitXfixes(SDL_VideoDevice *_this)
         return; // X server does not support the version we want at all.
     }
 
-    xfixes_initialized = 1;
+    xfixes_initialized = true;
 }
 
 bool X11_XfixesIsInitialized(void)
@@ -86,6 +88,10 @@ int X11_GetXFixesSelectionNotifyEvent(void)
 
 bool X11_SetWindowMouseRect(SDL_VideoDevice *_this, SDL_Window *window)
 {
+    if (!X11_XfixesIsInitialized()) {
+        return SDL_Unsupported();
+    }
+
     if (SDL_RectEmpty(&window->mouse_rect) || SDL_IsMousePassthroughWindow(window)) {
         X11_ConfineCursorWithFlags(_this, window, NULL, 0);
     } else {

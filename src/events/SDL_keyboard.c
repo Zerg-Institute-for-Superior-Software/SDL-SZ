@@ -24,6 +24,7 @@
 
 #include "SDL_events_c.h"
 #include "SDL_keymap_c.h"
+#include "../stdlib/SDL_sysstdlib.h"
 #include "../video/SDL_sysvideo.h"
 
 #if 0
@@ -52,6 +53,7 @@ typedef struct SDL_Keyboard
     Uint8 keysource[SDL_SCANCODE_COUNT];
     bool keystate[SDL_SCANCODE_COUNT];
     SDL_Keymap *keymap;
+    bool non_latin_events;
     Uint32 keycode_options;
     bool autorelease_pending;
     Uint64 hardware_timestamp;
@@ -143,7 +145,13 @@ void SDL_AddKeyboard(SDL_KeyboardID keyboardID, const char *name)
     if (!name) {
         name = "Keyboard";
     }
-    SDL_InsertIntoHashTable(SDL_keyboard_names, (const void *)(uintptr_t)keyboardID, SDL_strdup(name), true);
+    // There is no table for the names if the video subsystem isn't initialized
+    if (SDL_keyboard_names) {
+        char *name_copy = SDL_strdup(name);
+        if (!SDL_InsertIntoHashTable(SDL_keyboard_names, (const void *)(uintptr_t)keyboardID, name_copy, true)) {
+            SDL_free(name_copy);
+        }
+    }
 
     SDL_Event event;
     SDL_zero(event);
@@ -262,12 +270,28 @@ SDL_Keymap *SDL_GetCurrentKeymap(bool ignore_options)
     return keymap;
 }
 
+SDL_Keymod SDL_GetKeymapEventModifiers(SDL_Keymap *keymap, SDL_Scancode scancode)
+{
+    SDL_Keyboard *keyboard = &SDL_keyboard;
+
+    if ((keyboard->keycode_options & KEYCODE_OPTION_FRENCH_NUMBERS) &&
+        (SDL_GetKeymapFlags(keymap) & SDL_KEYMAP_FRENCH_NUMBERS) &&
+        (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_0)) {
+        // Add the shift state to generate a numeric keycode
+        return SDL_KMOD_SHIFT;
+    }
+
+    // We won't be applying any modifiers by default
+    return SDL_KMOD_NONE;
+}
+
 void SDL_SetKeymap(SDL_Keymap *keymap, bool send_event)
 {
     SDL_Keyboard *keyboard = &SDL_keyboard;
 
-    const Uint32 keymap_flags = SDL_GetKeymapFlags(keymap);
-    if (keymap_flags & SDL_KEYMAP_AUTO_RELEASE) {
+    // The other keymaps belong to the video driver
+    const Uint32 old_keymap_flags = SDL_GetKeymapFlags(keyboard->keymap);
+    if (keyboard->keymap != keymap && (old_keymap_flags & SDL_KEYMAP_AUTO_RELEASE)) {
         SDL_DestroyKeymap(keyboard->keymap);
     }
 
@@ -299,6 +323,48 @@ static void SetKeymapEntry(SDL_Scancode scancode, SDL_Keymod modstate, SDL_Keyco
     }
 
     SDL_SetKeymapEntry(keyboard->keymap, scancode, modstate, keycode);
+}
+
+static bool IsNonLatinLetter(SDL_Keycode keycode)
+{
+    // The other blocks contain Latin letters, or symbols that are also on Latin keyboards
+    return (keycode >= 0x370 && keycode < 0x1E00) ||
+           (keycode >= 0x1F00 && keycode < 0x2000) ||
+           keycode >= 0x2C80;
+}
+
+/* Some platforms don't provide a keymap, but the keycode of each key that is pressed.
+ * We put these in a keymap, but it isn't complete, so SDL_DetermineKeymapLayout() can't be used for it.
+ */
+static void SetKeymapEntryFromEvent(SDL_Scancode scancode, SDL_Keymod modstate, SDL_Keycode keycode)
+{
+    SDL_Keyboard *keyboard = &SDL_keyboard;
+    const bool shifted = (modstate & (SDL_KMOD_SHIFT | SDL_KMOD_CAPS)) != 0;
+
+    SetKeymapEntry(scancode, modstate, keycode);
+
+    if (modstate & (SDL_KMOD_ALT | SDL_KMOD_MODE | SDL_KMOD_LEVEL5)) {
+        return;
+    }
+
+    // The last letter tells us the kind of layout, because the user can switch to another one.
+    // Shifted Latin letters don't, because they are also on Hebrew keyboards.
+    if (IsNonLatinLetter(keycode)) {
+        keyboard->non_latin_events = true;
+    } else if (!shifted && SDL_isalpha((int)keycode)) {
+        keyboard->non_latin_events = false;
+    }
+
+    // Key events contain the keycode without modifiers. If the first press of a letter has shift or
+    // caps lock, we don't know that yet, but it's normally the lowercase letter.
+    if (shifted) {
+        Uint32 folded[3];
+
+        if (SDL_GetKeymapKeycode(keyboard->keymap, scancode, SDL_KMOD_NONE) == SDL_GetKeymapKeycode(NULL, scancode, SDL_KMOD_NONE) &&
+            SDL_CaseFoldUnicode(keycode, folded) == 1 && folded[0] != keycode) {
+            SetKeymapEntry(scancode, SDL_KMOD_NONE, folded[0]);
+        }
+    }
 }
 
 SDL_Window *SDL_GetKeyboardFocus(void)
@@ -471,20 +537,23 @@ SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode, SDL_Keymod modstate, b
 
     if (key_event) {
         SDL_Keymap *keymap = SDL_GetCurrentKeymap(false);
-        const Uint32 keymap_flags = SDL_GetKeymapFlags(keymap);
         const bool numlock = (modstate & SDL_KMOD_NUM) != 0;
 
-        // We won't be applying any modifiers by default
-        modstate = SDL_KMOD_NONE;
-
-        if ((keyboard->keycode_options & KEYCODE_OPTION_FRENCH_NUMBERS) &&
-            (keymap_flags & SDL_KEYMAP_FRENCH_NUMBERS) &&
-            (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_0)) {
-            // Add the shift state to generate a numeric keycode
-            modstate |= SDL_KMOD_SHIFT;
+        if (keyboard->keymap && !(SDL_GetKeymapFlags(keyboard->keymap) & SDL_KEYMAP_LAYOUT_DETERMINED)) {
+            // This keymap has the keycodes that we got with key events, so use them unless an option replaces them
+            keymap = keyboard->keymap;
+            if ((keyboard->keycode_options & KEYCODE_OPTION_LATIN_LETTERS) && keyboard->non_latin_events) {
+                // We'll use the default QWERTY keymap
+                keymap = NULL;
+            } else if ((keyboard->keycode_options & KEYCODE_OPTION_FRENCH_NUMBERS) &&
+                       (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_0) &&
+                       !SDL_isdigit((int)SDL_GetKeymapKeycode(keymap, scancode, SDL_KMOD_NONE))) {
+                // The default keymap has the numbers in this row
+                keymap = NULL;
+            }
         }
 
-        SDL_Keycode keycode = SDL_GetKeymapKeycode(keymap, scancode, modstate);
+        SDL_Keycode keycode = SDL_GetKeymapKeycode(keymap, scancode, SDL_GetKeymapEventModifiers(keymap, scancode));
 
         if (keyboard->keycode_options & KEYCODE_OPTION_HIDE_NUMPAD) {
             keycode = SDL_ConvertNumpadKeycode(keycode, numlock);
@@ -690,7 +759,7 @@ bool SDL_SendKeyboardKeyAndKeycode(Uint64 timestamp, SDL_KeyboardID keyboardID, 
 {
     if (down) {
         // Make sure we have this keycode in our keymap
-        SetKeymapEntry(scancode, SDL_GetModState(), keycode);
+        SetKeymapEntryFromEvent(scancode, SDL_GetModState(), keycode);
     }
 
     return SDL_SendKeyboardKeyInternal(timestamp, KEYBOARD_HARDWARE, keyboardID, rawcode, scancode, down);
@@ -907,6 +976,7 @@ void SDL_QuitKeyboard(void)
         SDL_DestroyKeymap(SDL_keyboard.keymap);
         SDL_keyboard.keymap = NULL;
     }
+    SDL_keyboard.non_latin_events = false;
 
     SDL_RemoveHintCallback(SDL_HINT_KEYCODE_OPTIONS,
                         SDL_KeycodeOptionsChanged, &SDL_keyboard);

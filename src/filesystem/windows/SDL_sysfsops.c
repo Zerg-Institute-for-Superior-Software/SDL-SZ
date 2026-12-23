@@ -60,7 +60,10 @@ bool SDL_SYS_EnumerateDirectory(const char *path, SDL_EnumerateDirectoryCallback
         while ((patternlen > 0) && ((pattern[patternlen] == '\\') || (pattern[patternlen] == '/'))) {
             pattern[patternlen--] ='\0';
         }
-        pattern[++patternlen] = '\\';
+        if ((pattern[patternlen] != '\\') && (pattern[patternlen] != '/')) {
+            patternlen++;  // the path isn't just the root directory, so the separator goes after it.
+        }
+        pattern[patternlen] = '\\';
         pattern[++patternlen] = '*';
         pattern[++patternlen] = '\0';
 
@@ -184,11 +187,11 @@ bool SDL_SYS_CreateDirectory(const char *path)
 
     DWORD rc = CreateDirectoryW(wpath, NULL);
     if (!rc && (GetLastError() == ERROR_ALREADY_EXISTS)) {
-        WIN32_FILE_ATTRIBUTE_DATA winstat;
-        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat)) {
-            if (winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                rc = 1;  // exists and is already a directory: cool.
-            }
+        SDL_PathInfo info;
+        if (SDL_SYS_GetPathInfo(path, &info) && (info.type == SDL_PATHTYPE_DIRECTORY)) {
+            rc = 1;  // exists and is already a directory: cool.
+        } else {
+            SetLastError(ERROR_ALREADY_EXISTS);
         }
     }
 
@@ -196,6 +199,69 @@ bool SDL_SYS_CreateDirectory(const char *path)
     if (!rc) {
         return WIN_SetError("Couldn't create directory");
     }
+    return true;
+}
+
+// GetFileAttributesExW() reports a symlink or junction itself, but opening one leads to what it points to.
+static BOOL FollowLink(const WCHAR *wpath, WIN32_FILE_ATTRIBUTE_DATA *winstat)
+{
+    HANDLE file = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        // Reparse points that aren't links, like the aliases of store apps, can fail with this error. They only have their own information.
+        return (GetLastError() == ERROR_CANT_ACCESS_FILE);
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileinfo;
+    const BOOL rc = GetFileInformationByHandle(file, &fileinfo);
+    if (rc) {
+        winstat->dwFileAttributes = fileinfo.dwFileAttributes;
+        winstat->ftCreationTime = fileinfo.ftCreationTime;
+        winstat->ftLastAccessTime = fileinfo.ftLastAccessTime;
+        winstat->ftLastWriteTime = fileinfo.ftLastWriteTime;
+        winstat->nFileSizeHigh = fileinfo.nFileSizeHigh;
+        winstat->nFileSizeLow = fileinfo.nFileSizeLow;
+    }
+    CloseHandle(file);
+    return rc;
+}
+
+bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *inode)
+{
+    // Without the separator, "C:" would be the current directory of that drive, but SDL_SYS_EnumerateDirectory() uses its root.
+    const size_t slen = SDL_strlen(path);
+    const bool need_sep = (slen > 0) && (path[slen - 1] != '\\') && (path[slen - 1] != '/');
+    char *dirpath = NULL;
+    if (SDL_asprintf(&dirpath, "%s%s", path, need_sep ? "\\" : "") < 0) {
+        return false;
+    }
+
+    WCHAR *wpath = WIN_UTF8ToStringW(dirpath);
+    SDL_free(dirpath);
+    if (!wpath) {
+        return false;
+    }
+
+    HANDLE dir = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    SDL_free(wpath);
+    if (dir == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileinfo;
+    const BOOL rc = GetFileInformationByHandle(dir, &fileinfo);
+    CloseHandle(dir);
+    if (!rc) {
+        return false;
+    }
+
+    // These values mean that the filesystem has no ID for the directory, or one that doesn't fit into 64 bits.
+    const Uint64 index = (((Uint64) fileinfo.nFileIndexHigh) << 32) | fileinfo.nFileIndexLow;
+    if ((index == 0) || (index == SDL_MAX_UINT64)) {
+        return false;
+    }
+
+    *device = fileinfo.dwVolumeSerialNumber;
+    *inode = index;
     return true;
 }
 
@@ -207,7 +273,10 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     }
 
     WIN32_FILE_ATTRIBUTE_DATA winstat;
-    const BOOL rc = GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat);
+    BOOL rc = GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat);
+    if (rc && (winstat.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        rc = FollowLink(wpath, &winstat);
+    }
     SDL_free(wpath);
     if (!rc) {
         return WIN_SetError("Can't stat");

@@ -214,6 +214,9 @@ bool SDL_SendWindowEvent(SDL_Window *window, SDL_EventType windowevent, int data
         }
         window->flags &= ~SDL_WINDOW_FULLSCREEN;
         break;
+    case SDL_EVENT_WINDOW_DESTROYED:
+        SDL_ReleaseWakeupWindow(window);
+        break;
     default:
         break;
     }

@@ -45,17 +45,6 @@ static SDL_cond_impl_t SDL_cond_impl_active = { 0 };
  * Native Windows Condition Variable (SRW Locks)
  */
 
-#ifndef CONDITION_VARIABLE_INIT
-#define CONDITION_VARIABLE_INIT \
-    {                           \
-        0                       \
-    }
-typedef struct CONDITION_VARIABLE
-{
-    PVOID Ptr;
-} CONDITION_VARIABLE, *PCONDITION_VARIABLE;
-#endif
-
 typedef VOID (WINAPI *pfnWakeConditionVariable)(PCONDITION_VARIABLE);
 typedef VOID (WINAPI *pfnWakeAllConditionVariable)(PCONDITION_VARIABLE);
 typedef BOOL (WINAPI *pfnSleepConditionVariableSRW)(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG);
@@ -104,7 +93,9 @@ static bool SDL_WaitConditionTimeoutNS_cv(SDL_Condition *_cond, SDL_Mutex *_mute
     if (timeoutNS < 0) {
         timeout = INFINITE;
     } else {
-        timeout = (DWORD)SDL_NS_TO_MS(timeoutNS);
+        // Round up, so that a wait for less than a millisecond doesn't return immediately
+        const Uint64 timeoutMS = ((Uint64)timeoutNS + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS;
+        timeout = (DWORD)SDL_min(timeoutMS, INFINITE - 1);
     }
 
     if (SDL_mutex_impl_active.Type == SDL_MUTEX_SRW) {

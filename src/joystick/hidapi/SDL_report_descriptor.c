@@ -25,6 +25,10 @@
 // This is a very simple (and non-compliant!) report descriptor parser
 // used to quickly parse Xbox Bluetooth reports
 
+// More than any real device has. The descriptor comes from the device, so we can't trust it.
+#define MAX_INPUT_FIELDS 4096
+#define MAX_REPORT_BITS  (16384 * 8)
+
 typedef enum
 {
     DescriptorItemTypeMain = 0,
@@ -264,11 +268,18 @@ static bool AddInputFields(DescriptorContext *ctx)
         return true;
     }
 
+    if (ctx->global.report_count > (Uint32)(MAX_INPUT_FIELDS - ctx->field_count) ||
+        ctx->global.report_size > (MAX_REPORT_BITS - ctx->field_offset) / ctx->global.report_count) {
+        return SDL_SetError("Invalid descriptor");
+    }
+
     if (ctx->local.usage_count == 0 &&
         ctx->local.usage_minimum > 0 &&
         ctx->local.usage_maximum >= ctx->local.usage_minimum) {
-        for (usage = ctx->local.usage_minimum; usage <= ctx->local.usage_maximum; ++usage) {
-            if (!AddUsage(ctx, usage)) {
+        // Only as many usages as there are fields can be used
+        const Uint32 last = SDL_min(ctx->local.usage_maximum - ctx->local.usage_minimum, ctx->global.report_count - 1);
+        for (Uint32 i = 0; i <= last; ++i) {
+            if (!AddUsage(ctx, ctx->local.usage_minimum + i)) {
                 return false;
             }
         }
@@ -557,35 +568,25 @@ void SDL_DestroyDescriptor(SDL_ReportDescriptor *descriptor)
 
 bool SDL_ReadReportData(const Uint8 *data, size_t size, int bit_offset, int bit_size, Uint32 *value)
 {
-    int offset = (bit_offset / 8);
-    if ((size_t)offset >= size) {
-        *value = 0;
+    *value = 0;
+    if (bit_size > 32) {
+        return SDL_SetError("Report field is too big");
+    }
+
+    const size_t offset = (bit_offset / 8);
+    const int shift = (bit_offset % 8);
+    const size_t length = (shift + bit_size + 7) / 8;
+    if (offset + length > size) {
         return SDL_SetError("Out of bounds reading report data");
     }
 
-    *value = ReadValue(data + offset, (bit_size + 7) / 8);
-
-    int shift = (bit_offset % 8);
-    if (shift > 0) {
-        *value >>= shift;
+    *value = ReadValue(data + offset, SDL_min(length, 4)) >> shift;
+    if (length > 4) {
+        *value |= (Uint32)data[offset + 4] << (32 - shift);
     }
 
-    switch (bit_size) {
-    case 1:
-        *value &= 0x1;
-        break;
-    case 4:
-        *value &= 0xf;
-        break;
-    case 10:
-        *value &= 0x3ff;
-        break;
-    case 15:
-        *value &= 0x7fff;
-        break;
-    default:
-        SDL_assert((bit_size % 8) == 0);
-        break;
+    if (bit_size < 32) {
+        *value &= ((Uint32)1 << bit_size) - 1;
     }
     return true;
 }

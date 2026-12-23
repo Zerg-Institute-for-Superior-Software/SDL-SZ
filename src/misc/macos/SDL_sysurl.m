@@ -30,6 +30,9 @@ bool SDL_SYS_OpenURL(const char *url)
 {
     @autoreleasepool {
         CFURLRef cfurl = CFURLCreateWithBytes(NULL, (const UInt8 *)url, SDL_strlen(url), kCFStringEncodingUTF8, NULL);
+        if (!cfurl) {
+            return SDL_SetError("Invalid URL");
+        }
         OSStatus status = LSOpenCFURLRef(cfurl, NULL);
         CFRelease(cfurl);
         if (status != noErr) {

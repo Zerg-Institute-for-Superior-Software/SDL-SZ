@@ -104,6 +104,7 @@ typedef struct
     void *frontbuffer;         /**< main screen buffer */
     void *backbuffer;          /**< buffer presented to display */
     SDL_Texture *boundTarget;  /**< currently bound rendertarget */
+    bool target_dirty;         /**< whether the current rendertarget has to be bound again */
     bool initialized;      /**< is driver initialized */
     bool displayListAvail; /**< is the display list already initialized for this frame */
     unsigned int psm;          /**< format of the display buffers */
@@ -111,6 +112,7 @@ typedef struct
 
     bool vsync;                       /**< whether we do vsync */
     PSP_BlendState blendState;            /**< current blend mode */
+    bool texture_dirty;                   /**< whether the current texture has to be set again */
     PSP_TextureData *most_recent_target;  /**< start of render target LRU double linked list */
     PSP_TextureData *least_recent_target; /**< end of the LRU list */
 
@@ -276,6 +278,12 @@ static void TextureStorageFree(void *storage)
     }
 }
 
+static bool TextureCanSwizzle(PSP_TextureData *psp_texture)
+{
+    // Swizzled textures consist of blocks with 16 bytes and 8 rows
+    return psp_texture->pitch >= 16 && psp_texture->textureHeight >= 8;
+}
+
 static bool TextureSwizzle(PSP_TextureData *psp_texture, void *dst)
 {
     int bytewidth, height;
@@ -405,8 +413,10 @@ static bool TextureUnswizzle(PSP_TextureData *psp_texture, void *dst)
 static bool TextureSpillToSram(PSP_RenderData *data, PSP_TextureData *psp_texture)
 {
     // Assumes the texture is in VRAM
-    if (psp_texture->swizzled) {
-        // Texture was swizzled in vram, just copy to system memory
+    data->texture_dirty = true; // it could be the current texture
+    data->target_dirty = true;  // or the current target
+    if (psp_texture->swizzled || !TextureCanSwizzle(psp_texture)) {
+        // Texture was swizzled in vram or is too small for it, just copy to system memory
         void *sdata = SDL_malloc(psp_texture->size);
         if (!sdata) {
             return false;
@@ -415,6 +425,7 @@ static bool TextureSpillToSram(PSP_RenderData *data, PSP_TextureData *psp_textur
         SDL_memcpy(sdata, psp_texture->data, psp_texture->size);
         vfree(psp_texture->data);
         psp_texture->data = sdata;
+        sceKernelDcacheWritebackRange(psp_texture->data, psp_texture->size);
         return true;
     } else {
         return TextureSwizzle(psp_texture, NULL); // Will realloc in sysram
@@ -425,6 +436,8 @@ static bool TexturePromoteToVram(PSP_RenderData *data, PSP_TextureData *psp_text
 {
     // Assumes texture in sram and a large enough continuous block in vram
     void *tdata = vramalloc(psp_texture->size);
+
+    data->texture_dirty = true; // it could be the current texture
     if (psp_texture->swizzled && target) {
         return TextureUnswizzle(psp_texture, tdata);
     } else {
@@ -553,7 +566,7 @@ static bool PSP_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
 
 static bool TextureShouldSwizzle(PSP_TextureData *psp_texture, SDL_Texture *texture)
 {
-    return !((texture->access == SDL_TEXTUREACCESS_TARGET) && InVram(psp_texture->data)) && texture->access != SDL_TEXTUREACCESS_STREAMING && (texture->w >= 16 || texture->h >= 16);
+    return !((texture->access == SDL_TEXTUREACCESS_TARGET) && InVram(psp_texture->data)) && texture->access != SDL_TEXTUREACCESS_STREAMING && (texture->w >= 16 || texture->h >= 16) && TextureCanSwizzle(psp_texture);
 }
 
 static void SetTextureScaleMode(SDL_ScaleMode scaleMode)
@@ -605,14 +618,39 @@ static void TextureActivate(SDL_Texture *texture)
 static bool PSP_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                            const SDL_Rect *rect, void **pixels, int *pitch);
 
+static void UpdateSwizzledTexture(PSP_TextureData *psp_texture, const SDL_Rect *rect, const Uint8 *src, int pitch)
+{
+    const int bpp = psp_texture->bits >> 3;
+    const int left = rect->x * bpp;
+    const int right = left + rect->w * bpp;
+    int x, y, length;
+
+    for (y = rect->y; y < rect->y + rect->h; ++y) {
+        // Start of the row in the first block
+        Uint8 *dst = (Uint8 *)psp_texture->data + (y / 8) * psp_texture->pitch * 8 + (y % 8) * 16;
+
+        for (x = left; x < right; x += length) {
+            length = SDL_min(16 - (x % 16), right - x);
+            SDL_memcpy(dst + (x / 16) * 128 + (x % 16), src + (x - left), length);
+        }
+        src += pitch;
+    }
+}
+
 static bool PSP_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                              const SDL_Rect *rect, const void *pixels, int pitch)
 {
-    /*  PSP_TextureData *psp_texture = (PSP_TextureData *) texture->internal; */
+    PSP_TextureData *psp_texture = (PSP_TextureData *)texture->internal;
     const Uint8 *src;
     Uint8 *dst;
     int row, length, dpitch;
     src = pixels;
+
+    if (psp_texture->swizzled) {
+        UpdateSwizzledTexture(psp_texture, rect, src, pitch);
+        sceKernelDcacheWritebackAll();
+        return true;
+    }
 
     PSP_LockTexture(renderer, texture, rect, (void **)&dst, &dpitch);
     length = rect->w * SDL_BYTESPERPIXEL(texture->format);
@@ -999,7 +1037,7 @@ static void StartDrawing(SDL_Renderer *renderer)
     }
 
     // Check if we need a draw buffer change
-    if (renderer->target != data->boundTarget) {
+    if (renderer->target != data->boundTarget || data->target_dirty) {
         SDL_Texture *texture = renderer->target;
         if (texture) {
             PSP_TextureData *psp_texture = (PSP_TextureData *)texture->internal;
@@ -1010,6 +1048,7 @@ static void StartDrawing(SDL_Renderer *renderer)
             sceGuDrawBufferList(data->psm, vrelptr(data->frontbuffer), PSP_FRAME_BUFFER_WIDTH);
         }
         data->boundTarget = texture;
+        data->target_dirty = false;
     }
 }
 
@@ -1067,13 +1106,14 @@ static void PSP_SetBlendState(PSP_RenderData *data, PSP_BlendState *state)
         sceGuShadeModel(state->shadeModel);
     }
 
-    if (state->texture != current->texture) {
+    if (state->texture != current->texture || data->texture_dirty) {
         if (state->texture) {
             TextureActivate(state->texture);
             sceGuEnable(GU_TEXTURE_2D);
         } else {
             sceGuDisable(GU_TEXTURE_2D);
         }
+        data->texture_dirty = false;
     }
 
     if (state->texture) {
@@ -1089,10 +1129,9 @@ static void PSP_InvalidateCachedState(SDL_Renderer *renderer)
     // currently this doesn't do anything. If this needs to do something (and someone is mixing their own rendering calls in!), update this.
 }
 
+// The clip rect is relative to the viewport
 static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
 {
-    int max_x_v, max_y_v, max_x_c, max_y_c;
-
     if (clip->x < 0) {
         clip->w += clip->x;
         clip->x = 0;
@@ -1103,22 +1142,12 @@ static void ClampCliprectToViewport(SDL_Rect *clip, const SDL_Rect *viewport)
         clip->y = 0;
     }
 
-    max_x_c = clip->x + clip->w;
-    max_y_c = clip->y + clip->h;
-
-    max_x_v = viewport->x + viewport->w;
-    max_y_v = viewport->y + viewport->h;
-
-    if (max_x_c > max_x_v) {
-        clip->w -= (max_x_v - max_x_c);
-    }
-
-    if (max_y_c > max_y_v) {
-        clip->h -= (max_y_v - max_y_c);
-    }
+    clip->w = SDL_min(clip->w, viewport->w - clip->x);
+    clip->h = SDL_min(clip->h, viewport->h - clip->y);
 }
 
-static void SetDrawState(PSP_RenderData *data)
+// Returns false if nothing would be visible
+static bool SetDrawState(PSP_RenderData *data)
 {
     if (data->drawstate.viewport_dirty) {
         SDL_Rect *viewport = &data->drawstate.viewport;
@@ -1143,16 +1172,20 @@ static void SetDrawState(PSP_RenderData *data)
     if ((data->drawstate.cliprect_enabled || data->drawstate.viewport_is_set) && data->drawstate.cliprect_dirty) {
         SDL_Rect rect;
         SDL_Rect *viewport = &data->drawstate.viewport;
+        const SDL_Rect drawable = { 0, 0, data->drawstate.drawablew, data->drawstate.drawableh };
         SDL_copyp(&rect, &data->drawstate.cliprect);
-        if (data->drawstate.viewport_is_set) {
-            ClampCliprectToViewport(&rect, viewport);
-            rect.x += viewport->x;
-            rect.y += viewport->y;
+        ClampCliprectToViewport(&rect, viewport);
+        rect.x += viewport->x;
+        rect.y += viewport->y;
+        ClampCliprectToViewport(&rect, &drawable);
+        if (SDL_RectEmpty(&rect)) {
+            return false; // sceGuScissor() can't set an empty region
         }
         sceGuEnable(GU_SCISSOR_TEST);
         sceGuScissor(rect.x, rect.y, rect.w, rect.h);
         data->drawstate.cliprect_dirty = false;
     }
+    return true;
 }
 
 #define PSP_VERTICES_FUNK(FunkName, Type) \
@@ -1261,6 +1294,7 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                     SDL_copyp(&data->drawstate.cliprect, viewport);
                     data->drawstate.cliprect.x = 0;
                     data->drawstate.cliprect.y = 0;
+                    data->drawstate.cliprect_dirty = true;
                 }
             }
 
@@ -1296,7 +1330,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_FLAT
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertV(&data->drawstate, gpumem, cmd, count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_POINTS, GU_VERTEX_32BITF | GU_TRANSFORM_2D, count, 0, verts);
@@ -1316,7 +1352,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_FLAT
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertV(&data->drawstate, gpumem, cmd, count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_LINE_STRIP, GU_VERTEX_32BITF | GU_TRANSFORM_2D, count, 0, verts);
@@ -1336,7 +1374,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_FLAT
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertV(&data->drawstate, gpumem, cmd, 2 * count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_SPRITES, GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2 * count, 0, verts);
@@ -1356,7 +1396,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_SMOOTH
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertTV(&data->drawstate, gpumem, cmd, 2 * count);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2 * count, 0, verts);
@@ -1375,7 +1417,9 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                 .mode = cmd->data.draw.blend,
                 .shadeModel = GU_SMOOTH
             };
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             verts = PSP_GetVertTV(&data->drawstate, gpumem, cmd, 4);
             PSP_SetBlendState(data, &state);
             sceGuDrawArray(GU_TRIANGLE_FAN, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 4, 0, verts);
@@ -1385,13 +1429,22 @@ static bool PSP_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
         case SDL_RENDERCMD_GEOMETRY:
         {
             const size_t count = cmd->data.draw.count;
-            SetDrawState(data);
+            if (!SetDrawState(data)) {
+                break;
+            }
             if (!cmd->data.draw.texture) {
                 const VertCV *verts = PSP_GetVertCV(&data->drawstate, gpumem, cmd, count);
-                sceGuDisable(GU_TEXTURE_2D);
-                // In GU_SMOOTH mode
+                PSP_BlendState state = {
+                    .color = data->drawstate.color,
+                    .texture = NULL,
+                    .texture_scale_mode = SDL_SCALEMODE_INVALID,
+                    .texture_address_mode_u = SDL_TEXTURE_ADDRESS_INVALID,
+                    .texture_address_mode_v = SDL_TEXTURE_ADDRESS_INVALID,
+                    .mode = cmd->data.draw.blend,
+                    .shadeModel = GU_SMOOTH
+                };
+                PSP_SetBlendState(data, &state);
                 sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, count, 0, verts);
-                sceGuEnable(GU_TEXTURE_2D);
             } else {
                 const VertTCV *verts; // = (VertTCV *)(gpumem + cmd->data.draw.first);
                 PSP_BlendState state = {
@@ -1453,6 +1506,11 @@ static void PSP_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 
     if (!psp_texture) {
         return;
+    }
+
+    if (renderdata->blendState.texture == texture) {
+        // The next texture can have the same address
+        renderdata->texture_dirty = true;
     }
 
     LRUTargetRemove(renderdata, psp_texture);

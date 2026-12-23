@@ -139,6 +139,7 @@ typedef struct
     float last_quat[4];
 
     bool player_lights;
+    SDL_AtomicInt player_lights_hint;
     int player_index;
 
     bool vertical_mode;
@@ -289,16 +290,29 @@ static int ReadFlashBlock(SDL_DriverSwitch2_Context *ctx, Uint32 address, Uint8 
     return 0;
 }
 
-static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+static void ApplyPlayerLEDHint(SDL_DriverSwitch2_Context *ctx)
 {
-    SDL_DriverSwitch2_Context *ctx = (SDL_DriverSwitch2_Context *)userdata;
-    bool player_lights = SDL_GetStringBoolean(hint, true);
+    bool player_lights = (SDL_GetAtomicInt(&ctx->player_lights_hint) != 0);
 
     if (player_lights != ctx->player_lights) {
         ctx->player_lights = player_lights;
 
         UpdateSlotLED(ctx);
         HIDAPI_UpdateDeviceProperties(ctx->device);
+    }
+}
+
+static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverSwitch2_Context *ctx = (SDL_DriverSwitch2_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->player_lights_hint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -646,6 +660,8 @@ static bool HIDAPI_DriverSwitch2_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joy
     joystick->naxes = SDL_GAMEPAD_AXIS_COUNT;
     joystick->nhats = 1;
 
+    SDL_zeroa(ctx->last_state);
+
     ctx->rumble_hi_freq = 0x187;
     ctx->rumble_lo_freq = 0x112;
 
@@ -696,6 +712,10 @@ static bool HIDAPI_DriverSwitch2_SetJoystickSensorsEnabled(SDL_HIDAPI_Device *de
             return SDL_SetError("Couldn't set sensors enabled: %d\n", res);
         }
         RecvBulkData(ctx, reply, sizeof(reply));
+    }
+    if (enabled) {
+        // Don't compare the next sample with the rotation from the last time the sensors were enabled
+        SDL_zeroa(ctx->last_quat);
     }
     ctx->sensors_enabled = enabled;
     return true;
@@ -1200,7 +1220,7 @@ static void HandleMiniControllerStateR(Uint64 timestamp, SDL_Joystick *joystick,
         SDL_GAMEPAD_AXIS_LEFTY,
         &ctx->left_stick.x,
         (float) (data[6] | ((data[7] & 0x0F) << 8)),
-        true
+        false
     );
     MapJoystickAxis(
         timestamp,
@@ -1208,7 +1228,7 @@ static void HandleMiniControllerStateR(Uint64 timestamp, SDL_Joystick *joystick,
         SDL_GAMEPAD_AXIS_LEFTX,
         &ctx->left_stick.y,
         (float) ((data[7] >> 4) | (data[8] << 4)),
-        true
+        false
     );
 }
 
@@ -1505,7 +1525,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             break;
         }
 
-        Uint32 sensor_timestamp = (Uint32) (data[0x2b] | (data[0x2c] << 8U) | (data[0x2d] << 16U) | (data[0x2e] << 24U));
+        Uint32 sensor_timestamp = data[0x2b] | (data[0x2c] << 8U) | (data[0x2d] << 16U) | ((Uint32) data[0x2e] << 24U);
         if (sensor_timestamp) {
             if (ctx->last_sensor_timestamp) {
                 ctx->sensor_ticks += (Uint32)(sensor_timestamp - ctx->last_sensor_timestamp);
@@ -1522,7 +1542,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             } else if (ctx->sample_count == 100) {
                 // Calculate timestamp coefficient
                 // Timestamp are normally microseconds but sometimes it's something else for no apparent reason
-                Uint64 coeff = 1000 * (sensor_timestamp - ctx->first_sensor_timestamp) / (ctx->sample_count * 4);
+                Uint64 coeff = 1000 * (Uint64)(sensor_timestamp - ctx->first_sensor_timestamp) / (ctx->sample_count * 4);
                 if ((coeff + 100000) / 200000 == 5) {
                     // Within 10% of 1000
                     ctx->sensor_ts_coeff = 10000;
@@ -1550,7 +1570,7 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             }
         }
         if (ctx->sensors_enabled && sensor_timestamp && ctx->sensors_ready) {
-            sensor_timestamp_ns = sensor_timestamp * ctx->sensor_ts_coeff / 10;
+            sensor_timestamp_ns = ctx->sensor_ticks * ctx->sensor_ts_coeff / 10;
             const float accel_scale = SDL_STANDARD_GRAVITY * 8.f / INT16_MAX;
 
             accel_data[0] = (Sint16)(data[0x31] | (data[0x32] << 8)) * accel_scale;
@@ -1620,6 +1640,10 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
             case 30:
                 sample = motion_data[0] | ((motion_data[1] & 0xF) << 8);
                 delta = (motion_data[1] >> 4) | (motion_data[2] << 4);
+                if (delta == 0) {
+                    // There is no new sample since the last report
+                    break;
+                }
                 if (sample < (ctx->sensor_ticks & 0xFFF)) {
                     ctx->sensor_ticks &= ~0xFFF;
                     ctx->sensor_ticks += sample + 0x1000;
@@ -1668,10 +1692,10 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
                 gyro_data[0] = SDL_atan2f(2 * (diff_quat[0] * diff_quat[3] + diff_quat[1] * diff_quat[2]), 1 - 2 * (diff_quat[2] * diff_quat[2] + diff_quat[3] * diff_quat[3]));
                 gyro_data[1] = -SDL_atan2f(2 * (diff_quat[0] * diff_quat[1] + diff_quat[2] * diff_quat[3]), 1 - 2 * (diff_quat[1] * diff_quat[1] + diff_quat[2] * diff_quat[2]));
                 gyro_data[2] = SDL_asinf(2 * (diff_quat[0] * diff_quat[2] - diff_quat[1] * diff_quat[3]));
-                gyro_data[0] *= 800 / delta;
-                gyro_data[1] *= 800 / delta;
-                gyro_data[2] *= 800 / delta;
-                memcpy(ctx->last_quat, quat_data, sizeof(ctx->last_quat));
+                gyro_data[0] *= 800.0f / delta;
+                gyro_data[1] *= 800.0f / delta;
+                gyro_data[2] *= 800.0f / delta;
+                SDL_memcpy(ctx->last_quat, quat_data, sizeof(ctx->last_quat));
                 sensor_timestamp_ns = ctx->sensor_ticks * 1250000;
                 sensor_data_ok = true;
                 break;
@@ -1743,6 +1767,10 @@ static bool HIDAPI_DriverSwitch2_UpdateDevice(SDL_HIDAPI_Device *device)
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
     } else {
         return false;
+    }
+
+    if (joystick) {
+        ApplyPlayerLEDHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

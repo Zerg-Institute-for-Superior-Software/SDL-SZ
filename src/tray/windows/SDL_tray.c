@@ -76,6 +76,7 @@ struct SDL_TrayEntry {
     SDL_TrayMenu *parent;
     UINT_PTR id;
 
+    bool separator;
     char label_cache[4096];
     SDL_TrayEntryFlags flags;
     SDL_TrayCallback callback;
@@ -128,6 +129,26 @@ static SDL_TrayEntry *find_entry_in_menu(SDL_TrayMenu *menu, UINT_PTR id)
     }
 
     return NULL;
+}
+
+static UINT_PTR get_next_entry_id(SDL_TrayMenu *menu)
+{
+    static UINT_PTR last_id = 0;
+
+    while (menu->parent_entry) {
+        menu = menu->parent_entry->parent;
+    }
+
+    // WM_COMMAND only has 16 bits for the ID, so reuse the ones that are free in this tray
+    for (int i = 0; i < 0xFFFF; i++) {
+        last_id = (last_id % 0xFFFF) + 1;
+        if (!find_entry_in_menu(menu, last_id)) {
+            return last_id;
+        }
+    }
+
+    SDL_SetError("Too many tray entries");
+    return 0;
 }
 
 static SDL_TrayEntry *find_entry_with_id(SDL_Tray *tray, UINT_PTR id)
@@ -448,6 +469,10 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
         SDL_free(tray);
         return NULL;
     }
+    if (!SDL_RegisterTray(tray)) {
+        SDL_free(tray);
+        return NULL;
+    }
     tray->hwnd = CreateWindowEx(0, TEXT("SDL_TRAY"), NULL, WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, 0, CW_USEDEFAULT, 0, NULL, NULL, NULL, NULL);
 
@@ -484,8 +509,6 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
     Shell_NotifyIconW(NIM_SETVERSION, &tray->nid);
 
     SetWindowLongPtr(tray->hwnd, GWLP_USERDATA, (LONG_PTR) tray);
-
-    SDL_RegisterTray(tray);
 
     return tray;
 }
@@ -542,6 +565,9 @@ void SDL_SetTrayTooltip(SDL_Tray *tray, const char *tooltip)
 
     if (tooltip) {
         wchar_t *tooltipw = WIN_UTF8ToStringW(tooltip);
+        if (!tooltipw) {
+            return;
+        }
         SDL_wcslcpy(tray->nid.szTip, tooltipw, sizeof(tray->nid.szTip) / sizeof(*tray->nid.szTip));
         SDL_free(tooltipw);
     } else {
@@ -696,6 +722,7 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
     entry->callback = NULL;
     entry->userdata = NULL;
     entry->submenu = NULL;
+    entry->separator = (label == NULL);
     SDL_snprintf(entry->label_cache, sizeof(entry->label_cache), "%s", label ? label : "");
 
     if (label != NULL && flags & SDL_TRAYENTRY_SUBMENU) {
@@ -714,36 +741,35 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
 
         entry->id = (UINT_PTR) entry->submenu->hMenu;
     } else {
-        entry->id = get_next_id();
+        entry->id = get_next_entry_id(menu);
+        if (!entry->id) {
+            SDL_free(entry);
+            SDL_free(label_w);
+            return NULL;
+        }
     }
 
     SDL_TrayEntry **new_entries = (SDL_TrayEntry **)SDL_realloc(menu->entries, (menu->nEntries + 2) * sizeof(*new_entries));
     if (!new_entries) {
-        SDL_free(entry);
         SDL_free(label_w);
         if (entry->submenu) {
             DestroyMenu(entry->submenu->hMenu);
             SDL_free(entry->submenu);
         }
+        SDL_free(entry);
         return NULL;
     }
 
     menu->entries = new_entries;
-    menu->nEntries++;
+    menu->entries[menu->nEntries] = NULL;
 
-    for (int i = menu->nEntries - 1; i > pos; i--) {
-        menu->entries[i] = menu->entries[i - 1];
-    }
-
-    new_entries[pos] = entry;
-    new_entries[menu->nEntries] = NULL;
-
+    BOOL inserted;
     if (label == NULL) {
-        InsertMenuW(menu->hMenu, windows_compatible_pos, MF_SEPARATOR | MF_BYPOSITION, entry->id, NULL);
+        inserted = InsertMenuW(menu->hMenu, windows_compatible_pos, MF_SEPARATOR | MF_BYPOSITION, entry->id, NULL);
     } else {
         UINT mf = MF_STRING | MF_BYPOSITION;
         if (flags & SDL_TRAYENTRY_SUBMENU) {
-            mf = MF_POPUP;
+            mf |= MF_POPUP;
         }
 
         if (flags & SDL_TRAYENTRY_DISABLED) {
@@ -754,27 +780,50 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
             mf |= MF_CHECKED;
         }
 
-        InsertMenuW(menu->hMenu, windows_compatible_pos, mf, entry->id, label_w);
-
-        SDL_free(label_w);
+        inserted = InsertMenuW(menu->hMenu, windows_compatible_pos, mf, entry->id, label_w);
     }
+
+    if (!inserted) {
+        WIN_SetError("Couldn't insert tray entry");
+        SDL_free(label_w);
+        if (entry->submenu) {
+            DestroyMenu(entry->submenu->hMenu);
+            SDL_free(entry->submenu);
+        }
+        SDL_free(entry);
+        return NULL;
+    }
+    SDL_free(label_w);
+
+    menu->nEntries++;
+
+    for (int i = menu->nEntries - 1; i > pos; i--) {
+        menu->entries[i] = menu->entries[i - 1];
+    }
+
+    menu->entries[pos] = entry;
+    menu->entries[menu->nEntries] = NULL;
 
     return entry;
 }
 
 void SDL_SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
 {
-    if (!entry) {
+    // An entry can't change between a separator and an ordinary entry
+    if (!entry || entry->separator || !label) {
         return;
     }
-
-    SDL_snprintf(entry->label_cache, sizeof(entry->label_cache), "%s", label);
 
     wchar_t *label_w = escape_label(label);
 
     if (!label_w) {
         return;
     }
+
+    // The new label can be a part of the current one, from SDL_GetTrayEntryLabel()
+    const size_t label_len = SDL_min(SDL_strlen(label), sizeof(entry->label_cache) - 1);
+    SDL_memmove(entry->label_cache, label, label_len);
+    entry->label_cache[label_len] = '\0';
 
     MENUITEMINFOW mii;
     mii.cbSize = sizeof(MENUITEMINFOW);
@@ -797,7 +846,7 @@ const char *SDL_GetTrayEntryLabel(SDL_TrayEntry *entry)
         return NULL;
     }
 
-    return entry->label_cache;
+    return entry->separator ? NULL : entry->label_cache;
 }
 
 void SDL_SetTrayEntryChecked(SDL_TrayEntry *entry, bool checked)
@@ -940,7 +989,7 @@ bool SDL_GetTrayEntryEnabled(SDL_TrayEntry *entry)
 
     GetMenuItemInfoW(entry->parent->hMenu, (UINT) entry->id, FALSE, &mii);
 
-    return ((mii.fState & MFS_ENABLED) != 0);
+    return ((mii.fState & MFS_DISABLED) == 0);
 }
 
 void SDL_SetTrayEntryCallback(SDL_TrayEntry *entry, SDL_TrayCallback callback, void *userdata)

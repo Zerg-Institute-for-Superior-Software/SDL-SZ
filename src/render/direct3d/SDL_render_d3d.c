@@ -98,6 +98,7 @@ typedef struct
     UINT shader_params_length;
     const float *shader_params;
     float palette_shader_params[4];
+    float yuv_shader_params[20];
 
     // YV12 texture support
     bool yuv;
@@ -622,7 +623,7 @@ static bool D3D_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
             // Skip to the correct offset into the next texture
             pixels = (const void *)((const Uint8 *)pixels + ((rect->h + 1) / 2) * ((pitch + 1) / 2));
-            if (!D3D_UpdateTextureRep(data->device, texture->format == SDL_PIXELFORMAT_YV12 ? &texturedata->utexture : &texturedata->vtexture, rect->x / 2, (rect->y + 1) / 2, (rect->w + 1) / 2, (rect->h + 1) / 2, pixels, (pitch + 1) / 2)) {
+            if (!D3D_UpdateTextureRep(data->device, texture->format == SDL_PIXELFORMAT_YV12 ? &texturedata->utexture : &texturedata->vtexture, rect->x / 2, rect->y / 2, (rect->w + 1) / 2, (rect->h + 1) / 2, pixels, (pitch + 1) / 2)) {
                 return false;
             }
         }
@@ -677,11 +678,9 @@ static bool D3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
             return false;
         }
 
-        texturedata->shader_params_length = 4; // The YUV shader takes 4 float4 parameters
-        texturedata->shader_params = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
-        if (texturedata->shader_params == NULL) {
-            return SDL_SetError("Unsupported YUV colorspace");
-        }
+        // The size of the U and V planes is rounded up, so they extend past the edge of the Y plane
+        texturedata->yuv_shader_params[16] = (texture->w & 1) ? 1.0f / (texture->w + 1) : 0.0f;
+        texturedata->yuv_shader_params[17] = (texture->h & 1) ? 1.0f / (texture->h + 1) : 0.0f;
     }
     if (texture->format == SDL_PIXELFORMAT_I444) {
         texturedata->yuv = true;
@@ -693,12 +692,15 @@ static bool D3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
         if (!D3D_CreateTextureRep(data->device, &texturedata->vtexture, usage, texture->format, PixelFormatToD3DFMT(texture->format), texture->w, texture->h)) {
             return false;
         }
-
-        texturedata->shader_params_length = 4; // The YUV shader takes 4 float4 parameters
-        texturedata->shader_params = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
-        if (texturedata->shader_params == NULL) {
+    }
+    if (texturedata->yuv) {
+        const float *YCbCr_matrix = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
+        if (!YCbCr_matrix) {
             return SDL_SetError("Unsupported YUV colorspace");
         }
+        SDL_memcpy(texturedata->yuv_shader_params, YCbCr_matrix, 16 * sizeof(float));
+        texturedata->shader_params_length = 5; // The YUV shader takes 5 float4 parameters
+        texturedata->shader_params = texturedata->yuv_shader_params;
     }
     return true;
 }
@@ -776,19 +778,18 @@ static bool D3D_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (texturedata->yuv) {
         // It's more efficient to upload directly...
         if (!texturedata->pixels) {
-            size_t size, calculated_pitch;
-            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, &calculated_pitch)) {
+            size_t size;
+            if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, NULL)) {
                 return false;
             }
-            texturedata->pitch = (int)calculated_pitch;
             texturedata->pixels = (Uint8 *)SDL_malloc(size);
             if (!texturedata->pixels) {
                 return false;
             }
         }
-        *pixels =
-            (void *)(texturedata->pixels + rect->y * texturedata->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
+        texturedata->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
+        *pixels = texturedata->pixels;
         *pitch = texturedata->pitch;
     } else
     {
@@ -824,11 +825,7 @@ static void D3D_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
         return;
     }
     if (texturedata->yuv) {
-        const SDL_Rect *rect = &texturedata->locked_rect;
-        void *pixels =
-            (void *)(texturedata->pixels + rect->y * texturedata->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
-        D3D_UpdateTexture(renderer, texture, rect, pixels, texturedata->pitch);
+        D3D_UpdateTexture(renderer, texture, &texturedata->locked_rect, texturedata->pixels, texturedata->pitch);
     } else
     {
         IDirect3DTexture9_UnlockRect(texturedata->texture.staging, 0);
@@ -1068,6 +1065,11 @@ static void UpdateTextureAddressMode(D3D_RenderData *data, SDL_TextureAddressMod
     }
 }
 
+static D3D9_Shader GetPaletteShader(SDL_ScaleMode scale_mode)
+{
+    return (scale_mode == SDL_SCALEMODE_LINEAR) ? SHADER_PALETTE_LINEAR : SHADER_PALETTE_NEAREST;
+}
+
 static bool SetupTextureState(D3D_RenderData *data, SDL_Texture *texture, SDL_ScaleMode scale_mode, D3D9_Shader *shader, const float **shader_params)
 {
     D3D_TextureData *texturedata = (D3D_TextureData *)texture->internal;
@@ -1077,11 +1079,7 @@ static bool SetupTextureState(D3D_RenderData *data, SDL_Texture *texture, SDL_Sc
     }
 
     if (texture->format == SDL_PIXELFORMAT_INDEX8) {
-        if (scale_mode == SDL_SCALEMODE_LINEAR) {
-            *shader = SHADER_PALETTE_LINEAR;
-        } else {
-            *shader = SHADER_PALETTE_NEAREST;
-        }
+        *shader = GetPaletteShader(scale_mode);
     } else if (texturedata->yuv) {
         *shader = SHADER_YUV;
     }
@@ -1112,7 +1110,9 @@ static bool SetDrawState(D3D_RenderData *data, const SDL_RenderCommand *cmd)
     SDL_Texture *texture = cmd->data.draw.texture;
     const SDL_BlendMode blend = cmd->data.draw.blend;
 
-    if (texture != data->drawstate.texture || data->drawstate.texture_state_dirty) {
+    if (texture != data->drawstate.texture || data->drawstate.texture_state_dirty ||
+        (texture && texture->format == SDL_PIXELFORMAT_INDEX8 &&
+         data->drawstate.shader != GetPaletteShader(cmd->data.draw.texture_scale_mode))) {
         D3D_TextureData *oldtexturedata = data->drawstate.texture ? (D3D_TextureData *)data->drawstate.texture->internal : NULL;
         D3D_TextureData *newtexturedata = texture ? (D3D_TextureData *)texture->internal : NULL;
         D3D9_Shader shader = SHADER_NONE;
@@ -1144,8 +1144,7 @@ static bool SetDrawState(D3D_RenderData *data, const SDL_RenderCommand *cmd)
 
         if (shader_params != data->drawstate.shader_params || data->drawstate.texture_state_dirty) {
             if (shader_params) {
-                const UINT shader_params_length = 4; // The YUV shader takes 4 float4 parameters
-                const HRESULT result = IDirect3DDevice9_SetPixelShaderConstantF(data->device, 0, shader_params, shader_params_length);
+                const HRESULT result = IDirect3DDevice9_SetPixelShaderConstantF(data->device, 0, shader_params, newtexturedata->shader_params_length);
                 if (FAILED(result)) {
                     return D3D_SetError("IDirect3DDevice9_SetPixelShaderConstantF()", result);
                 }
@@ -1551,6 +1550,11 @@ static SDL_Surface *D3D_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
         backBuffer = data->currentRenderTarget;
     } else {
         backBuffer = data->defaultRenderTarget;
+    }
+    if (!backBuffer) {
+        // The device was lost and couldn't be reset yet
+        SDL_SetError("Back buffer is not currently available");
+        return NULL;
     }
 
     result = IDirect3DSurface9_GetDesc(backBuffer, &desc);

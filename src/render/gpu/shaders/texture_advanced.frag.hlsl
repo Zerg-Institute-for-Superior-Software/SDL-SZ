@@ -176,6 +176,15 @@ float2 GetPixelArtUV(float2 uv)
     return (floor(tx) + 0.5 + txOffset) * texel_size.xy;
 }
 
+// The planes with the chroma of 4:2:0 textures have (size + 1) / 2 samples, so if the size is odd,
+// the last sample covers a pixel that is outside of the texture. texel_size is 0 for 4:4:4 textures.
+float2 GetChromaUV(float2 uv)
+{
+    float2 is_odd = frac(texel_size.zw * 0.5) * 2.0;
+
+    return uv - frac(uv) * is_odd / (texel_size.zw + 1.0);
+}
+
 float4 GetInputColor(PSInput input)
 {
     float4 rgba;
@@ -202,7 +211,7 @@ float4 GetInputColor(PSInput input)
     } else if (texture_type == TEXTURETYPE_NV12) {
         float3 yuv;
         yuv.x = texture0.Sample(sampler0, input.v_uv).r;
-        yuv.yz = texture1.Sample(sampler0, input.v_uv).rg;
+        yuv.yz = texture1.Sample(sampler0, GetChromaUV(input.v_uv)).rg;
 
         yuv += Yoffset.xyz;
         rgba.r = dot(yuv, Rcoeff.xyz);
@@ -212,7 +221,7 @@ float4 GetInputColor(PSInput input)
     } else if (texture_type == TEXTURETYPE_NV21) {
         float3 yuv;
         yuv.x = texture0.Sample(sampler0, input.v_uv).r;
-        yuv.yz = texture1.Sample(sampler0, input.v_uv).gr;
+        yuv.yz = texture1.Sample(sampler0, GetChromaUV(input.v_uv)).gr;
 
         yuv += Yoffset.xyz;
         rgba.r = dot(yuv, Rcoeff.xyz);
@@ -220,10 +229,11 @@ float4 GetInputColor(PSInput input)
         rgba.b = dot(yuv, Bcoeff.xyz);
         rgba.a = 1.0;
     } else if (texture_type == TEXTURETYPE_YUV) {
+        float2 chroma_uv = GetChromaUV(input.v_uv);
         float3 yuv;
         yuv.x = texture0.Sample(sampler0, input.v_uv).r;
-        yuv.y = texture1.Sample(sampler0, input.v_uv).r;
-        yuv.z = texture2.Sample(sampler0, input.v_uv).r;
+        yuv.y = texture1.Sample(sampler0, chroma_uv).r;
+        yuv.z = texture2.Sample(sampler0, chroma_uv).r;
 
         yuv += Yoffset.xyz;
         rgba.r = dot(yuv, Rcoeff.xyz);

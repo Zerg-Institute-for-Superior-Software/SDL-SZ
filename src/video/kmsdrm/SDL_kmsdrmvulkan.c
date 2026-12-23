@@ -297,6 +297,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     // Get the physical devices.
     physical_devices = SDL_malloc(sizeof(VkPhysicalDevice) * gpu_count);
     device_props = SDL_malloc(sizeof(VkPhysicalDeviceProperties));
+    if (!physical_devices || !device_props) {
+        goto clean;
+    }
     vkEnumeratePhysicalDevices(instance, &gpu_count, physical_devices);
 
     // Iterate on the physical devices.
@@ -332,9 +335,18 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
 
     // Get the props of the displays of the physical device.
     display_props = (VkDisplayPropertiesKHR *)SDL_malloc(display_count * sizeof(*display_props));
+    if (!display_props) {
+        goto clean;
+    }
     vkGetPhysicalDeviceDisplayPropertiesKHR(gpu,
                                             &display_count,
                                             display_props);
+
+    // The GPU doesn't need to have all displays that SDL knows.
+    if (display_index < 0 || (uint32_t)display_index >= display_count) {
+        SDL_SetError("Vulkan can't find the display of the window.");
+        goto clean;
+    }
 
     // Get the chosen display based on the display index.
     display = display_props[display_index].display;
@@ -351,6 +363,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     }
 
     mode_props = (VkDisplayModePropertiesKHR *)SDL_malloc(mode_count * sizeof(*mode_props));
+    if (!mode_props) {
+        goto clean;
+    }
     vkGetDisplayModePropertiesKHR(gpu,
                                   display,
                                   &mode_count, mode_props);
@@ -416,6 +431,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
         goto clean;
     }
     plane_props = SDL_malloc(sizeof(VkDisplayPlanePropertiesKHR) * plane_count);
+    if (!plane_props) {
+        goto clean;
+    }
     vkGetPhysicalDeviceDisplayPlanePropertiesKHR(gpu, &plane_count, plane_props);
 
     /* Iterate on the list of planes of the physical device
@@ -428,6 +446,12 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
         uint32_t supported_displays_count = 0;
         VkDisplayKHR *supported_displays;
 
+        /* The plane must be bound to the chosen display, or not in use.
+           If none of these is true, iterate to another plane. */
+        if (!((plane_props[i].currentDisplay == display) || (plane_props[i].currentDisplay == VK_NULL_HANDLE))) {
+            continue;
+        }
+
         // See if the plane is compatible with the current display.
         vkGetDisplayPlaneSupportedDisplaysKHR(gpu, i, &supported_displays_count, NULL);
         if (supported_displays_count == 0) {
@@ -437,14 +461,11 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
 
         // Get the list of displays supported by this plane.
         supported_displays = (VkDisplayKHR *)SDL_malloc(sizeof(VkDisplayKHR) * supported_displays_count);
+        if (!supported_displays) {
+            goto clean;
+        }
         vkGetDisplayPlaneSupportedDisplaysKHR(gpu, i,
                                               &supported_displays_count, supported_displays);
-
-        /* The plane must be bound to the chosen display, or not in use.
-           If none of these is true, iterate to another plane. */
-        if (!((plane_props[i].currentDisplay == display) || (plane_props[i].currentDisplay == VK_NULL_HANDLE))) {
-            continue;
-        }
 
         /* Iterate the list of displays supported by this plane
            in order to find out if the chosen display is among them. */
@@ -465,8 +486,9 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
         }
 
         // Want a plane that supports the alpha mode we have chosen.
+        SDL_zero(plane_caps);
         vkGetDisplayPlaneCapabilitiesKHR(gpu, display_mode, i, &plane_caps);
-        if (plane_caps.supportedAlpha == alpha_mode) {
+        if (plane_caps.supportedAlpha & alpha_mode) {
             // Yep, this plane is alright.
             _plane = i;
             break;

@@ -55,6 +55,8 @@ static SDL_AtomicU32 SDL_last_properties_id;
 static SDL_AtomicU32 SDL_global_properties;
 
 
+// The cleanup function might change the group that the property is in, so when replacing the contents
+//  of a property, store the new ones first and then call this with a copy of the old ones.
 static void SDL_FreePropertyContents(SDL_Property *property, bool cleanup)
 {
     switch (property->type) {
@@ -106,6 +108,12 @@ static void SDL_FreeProperties(SDL_Properties *properties)
 
 bool SDL_InitProperties(void)
 {
+    // A cleanup function that is called by SDL_QuitProperties() can't wait for it to complete.
+    if (SDL_GetAtomicInt(&SDL_properties_init.status) == SDL_INIT_STATUS_UNINITIALIZING &&
+        SDL_properties_init.thread == SDL_GetCurrentThreadID()) {
+        return SDL_SetError("Properties are shutting down");
+    }
+
     if (!SDL_ShouldInit(&SDL_properties_init)) {
         return true;
     }
@@ -222,6 +230,38 @@ SDL_PropertiesID SDL_CreateProperties(void)
     return props;  // All done!
 }
 
+static bool SDLCALL AddPropertyNameSize(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    size_t *size = (size_t *)userdata;
+    *size += SDL_strlen((const char *)key) + 1;
+    return true;  // keep iterating.
+}
+
+static bool SDLCALL CopyPropertyName(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    char **dst = (char **)userdata;
+    const size_t size = SDL_strlen((const char *)key) + 1;
+    SDL_memcpy(*dst, key, size);
+    *dst += size;
+    return true;  // keep iterating.
+}
+
+// Copy the names of all properties, one after the other, into a buffer that the caller has to free.
+// Application callbacks might add or remove properties, which isn't allowed while iterating the hash table,
+//  so loops that call them go through this list instead.
+static char *GetPropertyNames(const SDL_Properties *properties, size_t *size)
+{
+    *size = 0;
+    SDL_IterateHashTable(properties->props, AddPropertyNameSize, size);
+
+    char *names = (char *)SDL_malloc(*size);
+    if (names) {
+        char *dst = names;
+        SDL_IterateHashTable(properties->props, CopyPropertyName, &dst);
+    }
+    return names;
+}
+
 typedef struct CopyOnePropertyData
 {
     SDL_Properties *dst_properties;
@@ -255,6 +295,7 @@ static bool SDLCALL CopyOneProperty(void *userdata, const SDL_HashTable *table, 
     }
 
     SDL_copyp(dst_property, src_property);
+    dst_property->string_storage = NULL;  // the cached string belongs to the source property.
     if (src_property->type == SDL_PROPERTY_TYPE_STRING) {
         dst_property->value.string_value = SDL_strdup(src_property->value.string_value);
         if (!dst_property->value.string_value) {
@@ -294,16 +335,31 @@ bool SDL_CopyProperties(SDL_PropertiesID src, SDL_PropertiesID dst)
         return SDL_InvalidParamError("dst");
     }
 
-    bool result = true;
-    SDL_LockMutex(src_properties->lock);
-    SDL_LockMutex(dst_properties->lock);
+    // Always lock in the same order, another thread might be copying in the other direction.
+    SDL_Mutex *first_lock = (src < dst) ? src_properties->lock : dst_properties->lock;
+    SDL_Mutex *second_lock = (src < dst) ? dst_properties->lock : src_properties->lock;
+
+    bool result = false;
+    SDL_LockMutex(first_lock);
+    SDL_LockMutex(second_lock);
     {
-        CopyOnePropertyData data = { dst_properties, true };
-        SDL_IterateHashTable(src_properties->props, CopyOneProperty, &data);
-        result = data.result;
+        // The cleanup functions of overwritten properties might change the source
+        size_t size;
+        char *names = GetPropertyNames(src_properties, &size);
+        if (names) {
+            CopyOnePropertyData data = { dst_properties, true };
+            for (const char *name = names; name < names + size; name += SDL_strlen(name) + 1) {
+                const SDL_Property *src_property = NULL;
+                if (SDL_FindInHashTable(src_properties->props, name, (const void **)&src_property)) {
+                    CopyOneProperty(&data, src_properties->props, name, src_property);
+                }
+            }
+            SDL_free(names);
+            result = data.result;
+        }
     }
-    SDL_UnlockMutex(dst_properties->lock);
-    SDL_UnlockMutex(src_properties->lock);
+    SDL_UnlockMutex(second_lock);
+    SDL_UnlockMutex(first_lock);
 
     return result;
 }
@@ -329,7 +385,7 @@ void SDL_UnlockProperties(SDL_PropertiesID props)
 {
     SDL_Properties *properties = NULL;
 
-    if (!props) {
+    if (!props || !SDL_properties) {
         return;
     }
 
@@ -380,12 +436,13 @@ bool SDL_SetPointerPropertyWithCleanup(SDL_PropertiesID props, const char *name,
                     existing->userdata == userdata) {
                     // The value is already set
                 } else {
-                    SDL_FreePropertyContents(existing, true);
-
+                    SDL_Property old = *existing;
+                    SDL_zerop(existing);
                     existing->type = SDL_PROPERTY_TYPE_POINTER;
                     existing->value.pointer_value = value;
                     existing->cleanup = cleanup;
                     existing->userdata = userdata;
+                    SDL_FreePropertyContents(&old, true);
                 }
             } else {
                 char *key = SDL_strdup(name);
@@ -398,7 +455,7 @@ bool SDL_SetPointerPropertyWithCleanup(SDL_PropertiesID props, const char *name,
                 }
                 if (!key || !property ||
                     !SDL_InsertIntoHashTable(properties->props, key, property, false)) {
-                    SDL_FreePropertyWithCleanup(key, property, NULL, true);
+                    SDL_FreePropertyWithCleanup(key, property, NULL, false); // the cleanup function is called below
                     result = false;
                 }
             }
@@ -457,9 +514,11 @@ bool SDL_SetStringProperty(SDL_PropertiesID props, const char *name, const char 
                 } else {
                     char *string = SDL_strdup(value);
                     if (string) {
-                        SDL_FreePropertyContents(existing, true);
+                        SDL_Property old = *existing;
+                        SDL_zerop(existing);
                         existing->type = SDL_PROPERTY_TYPE_STRING;
                         existing->value.string_value = string;
+                        SDL_FreePropertyContents(&old, true);
                     } else {
                         result = false;
                     }
@@ -500,11 +559,16 @@ bool SDL_SetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 valu
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type != SDL_PROPERTY_TYPE_NUMBER) {
-                SDL_FreePropertyContents(existing, true);
+            if (existing->type == SDL_PROPERTY_TYPE_NUMBER &&
+                existing->value.number_value == value) {
+                // The value is already set
+            } else {
+                SDL_Property old = *existing;
+                SDL_zerop(existing);
                 existing->type = SDL_PROPERTY_TYPE_NUMBER;
+                existing->value.number_value = value;
+                SDL_FreePropertyContents(&old, true);
             }
-            existing->value.number_value = value;
         } else {
             char *key = SDL_strdup(name);
             SDL_Property *property = (SDL_Property *)SDL_calloc(1, sizeof(*property));
@@ -533,11 +597,16 @@ bool SDL_SetFloatProperty(SDL_PropertiesID props, const char *name, float value)
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type != SDL_PROPERTY_TYPE_FLOAT) {
-                SDL_FreePropertyContents(existing, true);
+            if (existing->type == SDL_PROPERTY_TYPE_FLOAT &&
+                SDL_memcmp(&existing->value.float_value, &value, sizeof(value)) == 0) {
+                // The value is already set. This compares the bits because 0.0f == -0.0f.
+            } else {
+                SDL_Property old = *existing;
+                SDL_zerop(existing);
                 existing->type = SDL_PROPERTY_TYPE_FLOAT;
+                existing->value.float_value = value;
+                SDL_FreePropertyContents(&old, true);
             }
-            existing->value.float_value = value;
         } else {
             char *key = SDL_strdup(name);
             SDL_Property *property = (SDL_Property *)SDL_calloc(1, sizeof(*property));
@@ -566,11 +635,15 @@ bool SDL_SetBooleanProperty(SDL_PropertiesID props, const char *name, bool value
     if (result) {
         SDL_Property *existing;
         if (SDL_FindInHashTable(properties->props, name, (const void **)&existing)) {
-            if (existing->type != SDL_PROPERTY_TYPE_BOOLEAN) {
-                SDL_FreePropertyContents(existing, true);
+            if (existing->type == SDL_PROPERTY_TYPE_BOOLEAN) {
+                existing->value.boolean_value = value;
+            } else {
+                SDL_Property old = *existing;
+                SDL_zerop(existing);
                 existing->type = SDL_PROPERTY_TYPE_BOOLEAN;
+                existing->value.boolean_value = value;
+                SDL_FreePropertyContents(&old, true);
             }
-            existing->value.boolean_value = value;
         } else {
             char *key = SDL_strdup(name);
             SDL_Property *property = (SDL_Property *)SDL_calloc(1, sizeof(*property));
@@ -826,23 +899,6 @@ int SDL_GetNumProperties(SDL_PropertiesID props)
 }
 
 
-typedef struct EnumerateOnePropertyData
-{
-    SDL_EnumeratePropertiesCallback callback;
-    void *userdata;
-    SDL_PropertiesID props;
-} EnumerateOnePropertyData;
-
-
-static bool SDLCALL EnumerateOneProperty(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
-{
-    (void) table;
-    (void) value;
-    const EnumerateOnePropertyData *data = (const EnumerateOnePropertyData *) userdata;
-    data->callback(data->userdata, data->props, (const char *)key);
-    return true;  // keep iterating.
-}
-
 bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCallback callback, void *userdata)
 {
     SDL_Properties *properties = NULL;
@@ -859,14 +915,30 @@ bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCall
         return SDL_InvalidParamError("props");
     }
 
+    bool result = false;
     SDL_LockMutex(properties->lock);
     {
-        EnumerateOnePropertyData data = { callback, userdata, props };
-        SDL_IterateHashTable(properties->props, EnumerateOneProperty, &data);
+        size_t size;
+        char *names = GetPropertyNames(properties, &size);
+        if (names) {
+            for (const char *name = names; name < names + size; name += SDL_strlen(name) + 1) {
+                if (SDL_FindInHashTable(properties->props, name, NULL)) {
+                    callback(userdata, props, name);
+
+                    // SDL_ResetHints() calls hint callbacks here, and one of them might have called SDL_Quit()
+                    if (!SDL_properties || !SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, NULL)) {
+                        SDL_free(names);
+                        return true;
+                    }
+                }
+            }
+            SDL_free(names);
+            result = true;
+        }
     }
     SDL_UnlockMutex(properties->lock);
 
-    return true;
+    return result;
 }
 
 static void SDLCALL SDL_DumpPropertiesCallback(void *userdata, SDL_PropertiesID props, const char *name)
@@ -909,8 +981,9 @@ void SDL_DestroyProperties(SDL_PropertiesID props)
         //  which isn't allowed with rwlocks. So manually look it up and remove/free it.
         SDL_Properties *properties = NULL;
         if (SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties)) {
-            SDL_FreeProperties(properties);
+            // Remove it first, so the cleanup functions can't change the group while it's being freed.
             SDL_RemoveFromHashTable(SDL_properties, (const void *)(uintptr_t)props);
+            SDL_FreeProperties(properties);
         }
     }
 }

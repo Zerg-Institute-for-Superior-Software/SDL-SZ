@@ -51,6 +51,9 @@ extern void SDL_SetKeymap(SDL_Keymap *keymap, bool send_event);
  */
 extern SDL_Keymap *SDL_GetCurrentKeymap(bool ignore_options);
 
+// Get the modifiers for which a keymap has the keycode that key events contain, whatever modifiers are pressed
+extern SDL_Keymod SDL_GetKeymapEventModifiers(SDL_Keymap *keymap, SDL_Scancode scancode);
+
 // Set the keyboard focus window
 extern bool SDL_SetKeyboardFocus(SDL_Window *window);
 

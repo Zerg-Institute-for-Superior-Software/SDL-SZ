@@ -24,35 +24,35 @@
 #ifdef SDL_THREAD_DOS
 
 /* DOS thread-local storage — uses per-thread static array indexed by
-   the scheduler's thread ID. With only DOS_MAX_THREADS (8) threads,
-   a simple static array is efficient and avoids any dynamic allocation. */
+   the scheduler's thread ID. With only DOS_MAX_THREADS threads, a
+   simple static array is efficient and avoids any dynamic allocation. */
 
 #include "../../core/dos/SDL_dos_scheduler.h"
 #include "../SDL_thread_c.h"
 
-static SDL_TLSData *tls_data[DOS_MAX_THREADS];
+static SDL_TLSData *tls_data[DOS_MAX_THREADS]; // thread IDs start at 1
 
 void SDL_SYS_InitTLSData(void)
 {
-    SDL_zeroa(tls_data);
+    // This is called for every SDL_SetTLS(), so it must keep the existing data.
 }
 
 SDL_TLSData *SDL_SYS_GetTLSData(void)
 {
     int tid = DOS_GetCurrentThreadID();
-    if (tid < 0 || tid >= DOS_MAX_THREADS) {
+    if (tid < 1 || tid > DOS_MAX_THREADS) {
         return NULL;
     }
-    return tls_data[tid];
+    return tls_data[tid - 1];
 }
 
 bool SDL_SYS_SetTLSData(SDL_TLSData *data)
 {
     int tid = DOS_GetCurrentThreadID();
-    if (tid < 0 || tid >= DOS_MAX_THREADS) {
-        return SDL_SetError("Invalid thread ID for TLS");
+    if (tid < 1 || tid > DOS_MAX_THREADS) {
+        return false;
     }
-    tls_data[tid] = data;
+    tls_data[tid - 1] = data;
     return true;
 }
 

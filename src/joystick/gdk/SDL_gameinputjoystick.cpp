@@ -882,6 +882,7 @@ static void GAMEINPUT_DrumUpdate(SDL_Joystick *joystick, IGameInputReading *read
         uint8_t rawData[40];
         SDL_memset(rawData, 0, sizeof(rawData));
         size_t len = rawState->GetRawData(sizeof(rawData), rawData);
+        rawState->Release();
         Uint8 hat = 0;
         uint16_t buttons = rawData[0] | rawData[1] << 8;
         if (len >= 6) {
@@ -936,6 +937,7 @@ static void GAMEINPUT_GuitarUpdate(SDL_Joystick *joystick, IGameInputReading *re
         uint8_t rawData[40];
         SDL_memset(rawData, 0, sizeof(rawData));
         size_t len = rawState->GetRawData(sizeof(rawData), rawData);
+        rawState->Release();
         uint16_t buttons = rawData[0] | rawData[1] << 8;
         if (len >= 10) {
             for (btnidx = 0; btnidx < SDL_arraysize(s_GuitarButtons); ++btnidx) {
@@ -966,7 +968,10 @@ static void GAMEINPUT_GuitarUpdate(SDL_Joystick *joystick, IGameInputReading *re
             SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (rawData[6]) ? 32767 : -32768);
             // Align pickup selector mappings with PS3 instruments
             static const Sint16 effects_mappings[] = {-26880, -13568, -1792, 11008, 24576};
-            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[rawData[4] >> 4]);
+            Uint8 effect = rawData[4] >> 4;
+            if (effect < SDL_arraysize(effects_mappings)) {
+                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[effect]);
+            }
         }
     }
 #endif // GAMEINPUT_API_VERSION >= 4

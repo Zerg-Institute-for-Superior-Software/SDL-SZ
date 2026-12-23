@@ -23,6 +23,7 @@
 #ifdef SDL_VIDEO_RENDER_SW
 
 #include "SDL_draw.h"
+#include "SDL_blendfillrect.h"
 #include "SDL_blendpoint.h"
 
 static bool SDL_BlendPoint_RGB555(SDL_Surface *dst, int x, int y, SDL_BlendMode blendMode, Uint8 r,
@@ -195,7 +196,12 @@ static bool SDL_BlendPoint_RGB(SDL_Surface *dst, int x, int y, SDL_BlendMode ble
         }
         return true;
     default:
-        return SDL_Unsupported();
+    {
+        const SDL_Rect rect = { x, y, 1, 1 };
+        SDL_BlendCache cache;
+        SDL_zeroa(cache.known);
+        return SDL_BlendFillRect_RGB13(dst, &rect, blendMode, r, g, b, a, &cache);
+    }
     }
 }
 
@@ -206,6 +212,29 @@ static bool SDL_BlendPoint_RGBA(SDL_Surface *dst, int x, int y, SDL_BlendMode bl
     unsigned inva = 0xff - a;
 
     switch (fmt->bytes_per_pixel) {
+    case 2:
+        switch (blendMode) {
+        case SDL_BLENDMODE_BLEND:
+            DRAW_SETPIXELXY2_BLEND_RGBA(x, y);
+            break;
+        case SDL_BLENDMODE_BLEND_PREMULTIPLIED:
+            DRAW_SETPIXELXY2_BLEND_CLAMPED_RGBA(x, y);
+            break;
+        case SDL_BLENDMODE_ADD:
+        case SDL_BLENDMODE_ADD_PREMULTIPLIED:
+            DRAW_SETPIXELXY2_ADD_RGBA(x, y);
+            break;
+        case SDL_BLENDMODE_MOD:
+            DRAW_SETPIXELXY2_MOD_RGBA(x, y);
+            break;
+        case SDL_BLENDMODE_MUL:
+            DRAW_SETPIXELXY2_MUL_RGBA(x, y);
+            break;
+        default:
+            DRAW_SETPIXELXY2_RGBA(x, y);
+            break;
+        }
+        return true;
     case 4:
         switch (blendMode) {
         case SDL_BLENDMODE_BLEND:
@@ -268,7 +297,10 @@ bool SDL_BlendPoint(SDL_Surface *dst, int x, int y, SDL_BlendMode blendMode, Uin
     case 16:
         switch (dst->fmt->Rmask) {
         case 0xF800:
-            return SDL_BlendPoint_RGB565(dst, x, y, blendMode, r, g, b, a);
+            if (!dst->fmt->Amask) {
+                return SDL_BlendPoint_RGB565(dst, x, y, blendMode, r, g, b, a);
+            }
+            break;
         }
         break;
     case 32:
@@ -329,7 +361,9 @@ bool SDL_BlendPoints(SDL_Surface *dst, const SDL_Point *points, int count, SDL_B
     case 16:
         switch (dst->fmt->Rmask) {
         case 0xF800:
-            func = SDL_BlendPoint_RGB565;
+            if (!dst->fmt->Amask) {
+                func = SDL_BlendPoint_RGB565;
+            }
             break;
         }
         break;

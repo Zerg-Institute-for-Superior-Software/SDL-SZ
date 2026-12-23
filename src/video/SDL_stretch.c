@@ -41,6 +41,28 @@ static bool SDL_CanLinearStretchFormat(SDL_PixelFormat format)
     return false;
 }
 
+// Check whether a part of a YUV surface can be written like a smaller image with the same pitch
+static bool SDL_CanWriteYUVRect(const SDL_Surface *surface, const SDL_Rect *rect)
+{
+    switch (surface->format) {
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    case SDL_PIXELFORMAT_YVYU:
+        // U and V are swapped if this begins with the second pixel of a pair
+        return (rect->x & 1) == 0;
+    case SDL_PIXELFORMAT_NV12:
+    case SDL_PIXELFORMAT_NV21:
+    case SDL_PIXELFORMAT_P010:
+        // The color plane has the same number of bytes per pixel, and is found using the height
+        return (rect->x & 1) == 0 && rect->h == surface->h;
+    case SDL_PIXELFORMAT_I444:
+    case SDL_PIXELFORMAT_I4FL:
+        return rect->h == surface->h;
+    default:
+        return rect->x == 0 && rect->h == surface->h;
+    }
+}
+
 bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst, const SDL_Rect *dstrect, SDL_ScaleMode scaleMode)
 {
     bool result;
@@ -59,8 +81,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
     // Verify the blit rectangles
     if (srcrect) {
         if ((srcrect->x < 0) || (srcrect->y < 0) ||
-            ((srcrect->x + srcrect->w) > src->w) ||
-            ((srcrect->y + srcrect->h) > src->h)) {
+            (srcrect->w > (src->w - srcrect->x)) ||
+            (srcrect->h > (src->h - srcrect->y))) {
             return SDL_SetError("Invalid source blit rectangle");
         }
     } else {
@@ -72,8 +94,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
     }
     if (dstrect) {
         if ((dstrect->x < 0) || (dstrect->y < 0) ||
-            ((dstrect->x + dstrect->w) > dst->w) ||
-            ((dstrect->y + dstrect->h) > dst->h)) {
+            (dstrect->w > (dst->w - dstrect->x)) ||
+            (dstrect->h > (dst->h - dstrect->y))) {
             return SDL_SetError("Invalid destination blit rectangle");
         }
     } else {
@@ -84,8 +106,19 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
         dstrect = &full_dst;
     }
 
-    if (dstrect->w <= 0 || dstrect->h <= 0) {
+    if (srcrect->w <= 0 || srcrect->h <= 0 || dstrect->w <= 0 || dstrect->h <= 0) {
         return true;
+    }
+
+    CHECK_PARAM(!src->pixels && !(src->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
+        return SDL_InvalidParamError("src");
+    }
+    CHECK_PARAM(!dst->pixels && !(dst->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
+        return SDL_InvalidParamError("dst");
+    }
+
+    if (SDL_ISPIXELFORMAT_FOURCC(dst->format) && !SDL_CanWriteYUVRect(dst, dstrect)) {
+        return SDL_SetError("Can't stretch to this part of a YUV surface");
     }
 
     if (srcrect->w > SDL_MAX_UINT16 || srcrect->h > SDL_MAX_UINT16 ||
@@ -116,7 +149,7 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
                             dst_tmp->format, SDL_COLORSPACE_SRGB, 0,
                             dst_tmp->pixels, dst_tmp->pitch,
                             dst->format, dst->colorspace, SDL_GetSurfaceProperties(dst),
-                            (Uint8 *)dst->pixels + dstrect->y * dst->pitch + dstrect->x * SDL_BYTESPERPIXEL(dst->format), dst->pitch);
+                            (Uint8 *)dst->pixels + (size_t)dstrect->y * dst->pitch + dstrect->x * SDL_BYTESPERPIXEL(dst->format), dst->pitch);
             }
         } else {
             result = false;
@@ -142,6 +175,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
         if (!SDL_CanLinearStretchFormat(src->format)) {
             return SDL_SetError("Wrong format");
         }
+    } else if (SDL_BITSPERPIXEL(src->format) < 8) {
+        return SDL_SetError("Wrong format");
     }
 
     // Lock the destination if it's in hardware
@@ -373,6 +408,37 @@ static bool scale_mat(const Uint32 *src, int src_w, int src_h, int src_pitch, Ui
             dst += 1;
         }
         dst = (Uint32 *)((Uint8 *)dst + dst_gap);
+    }
+    return true;
+}
+
+// All other functions read two pixels of a row, so they need a source with at least two columns
+static bool scale_mat_one_column(const Uint32 *src, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+{
+    Sint64 fp_sum_h;
+    int fp_step_h, left_pad_h, right_pad_h;
+    int i;
+
+    get_scaler_datas(src_h, dst_h, &fp_sum_h, &fp_step_h, &left_pad_h, &right_pad_h);
+
+    for (i = 0; i < dst_h; i++) {
+        Uint32 color;
+
+        if (i < left_pad_h) {
+            color = *src;
+        } else if (i > dst_h - 1 - right_pad_h) {
+            color = *(const Uint32 *)((const Uint8 *)src + (size_t)(src_h - 1) * src_pitch);
+        } else {
+            const Uint32 *src_h0 = (const Uint32 *)((const Uint8 *)src + (size_t)SRC_INDEX(fp_sum_h) * src_pitch);
+            const Uint32 *src_h1 = (const Uint32 *)((const Uint8 *)src_h0 + src_pitch);
+            const int frac_h0 = FRAC(fp_sum_h);
+
+            INTERPOL(src_h0, src_h1, frac_h0, FRAC_ONE - frac_h0, &color);
+        }
+        fp_sum_h += fp_step_h;
+
+        SDL_memset4(dst, color, dst_w);
+        dst = (Uint32 *)((Uint8 *)dst + dst_pitch);
     }
     return true;
 }
@@ -817,8 +883,12 @@ bool SDL_StretchSurfaceUncheckedLinear(SDL_Surface *s, const SDL_Rect *srcrect, 
     int dst_h = dstrect->h;
     int src_pitch = s->pitch;
     int dst_pitch = d->pitch;
-    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * 4 + srcrect->y * src_pitch);
-    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * 4 + dstrect->y * dst_pitch);
+    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * 4 + (size_t)srcrect->y * src_pitch);
+    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * 4 + (size_t)dstrect->y * dst_pitch);
+
+    if (src_w == 1) {
+        return scale_mat_one_column(src, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
+    }
 
 #ifdef SDL_NEON_INTRINSICS
     if (!result && hasNEON()) {
@@ -855,7 +925,7 @@ static bool SDL_ConvertAndStretchSurfaceUncheckedLinear(SDL_Surface *src, const 
         goto done;
     }
     if (!SDL_ConvertPixelsAndColorspace(srcrect->w, srcrect->h, src->format, src->colorspace, src->props,
-                                        (const Uint8 *)src->pixels + srcrect->y * src->pitch + srcrect->x * SDL_BYTESPERPIXEL(src->format), src->pitch,
+                                        (const Uint8 *)src->pixels + (size_t)srcrect->y * src->pitch + srcrect->x * SDL_BYTESPERPIXEL(src->format), src->pitch,
                                         format, colorspace, props,
                                         src_tmp->pixels, src_tmp->pitch)) {
         goto done;
@@ -873,7 +943,7 @@ static bool SDL_ConvertAndStretchSurfaceUncheckedLinear(SDL_Surface *src, const 
                                                 format, colorspace, props,
                                                 dst_tmp->pixels, dst_tmp->pitch,
                                                 dst->format, dst->colorspace, dst->props,
-                                                (Uint8 *)dst->pixels + dstrect->y * dst->pitch + dstrect->x * SDL_BYTESPERPIXEL(dst->format), dst->pitch);
+                                                (Uint8 *)dst->pixels + (size_t)dstrect->y * dst->pitch + dstrect->x * SDL_BYTESPERPIXEL(dst->format), dst->pitch);
     }
 
 done:
@@ -979,6 +1049,22 @@ static bool scale_mat_nearest_4(const Uint32 *src_ptr, int src_w, int src_h, int
     return true;
 }
 
+static bool scale_mat_nearest_n(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch, Uint32 bpp)
+{
+    SDL_SCALE_NEAREST__START
+    for (i = 0; i < dst_h; i++) {
+        SDL_SCALE_NEAREST__HEIGHT
+        while (n--) {
+            srcx = bpp * (posx >> 16);
+            posx += incx;
+            SDL_memcpy((Uint8 *)dst, (const Uint8 *)src_h0 + srcx, bpp);
+            dst = (Uint32 *)((Uint8 *)dst + bpp);
+        }
+        dst = (Uint32 *)((Uint8 *)dst + dst_gap);
+    }
+    return true;
+}
+
 bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect, SDL_Surface *d, const SDL_Rect *dstrect)
 {
     int src_w = srcrect->w;
@@ -989,8 +1075,8 @@ bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect,
     int dst_pitch = d->pitch;
     int bpp = SDL_BYTESPERPIXEL(d->format);
 
-    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * bpp + srcrect->y * src_pitch);
-    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * bpp + dstrect->y * dst_pitch);
+    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * bpp + (size_t)srcrect->y * src_pitch);
+    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * bpp + (size_t)dstrect->y * dst_pitch);
 
     if (bpp == 4) {
         return scale_mat_nearest_4(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
@@ -998,7 +1084,9 @@ bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect,
         return scale_mat_nearest_3(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
     } else if (bpp == 2) {
         return scale_mat_nearest_2(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
-    } else {
+    } else if (bpp == 1) {
         return scale_mat_nearest_1(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
+    } else {
+        return scale_mat_nearest_n(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch, bpp);
     }
 }

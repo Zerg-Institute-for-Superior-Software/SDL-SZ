@@ -4,6 +4,7 @@
 #include "testautomation_suites.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_test.h>
+#include <SDL3/SDL_vulkan.h>
 
 /* ================= Test Case Implementation ================== */
 
@@ -208,6 +209,33 @@ static int SDLCALL subsystems_dependRefCountWithExtraInit(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Asks for the Vulkan extensions while the video subsystem isn't initialized.
+ *
+ * \sa SDL_Vulkan_GetInstanceExtensions
+ *
+ */
+static int SDLCALL subsystems_vulkanExtensionsWithoutVideo(void *arg)
+{
+    char const *const *extensions;
+    Uint32 count = 77;
+
+    SDLTest_AssertCheck(SDL_WasInit(SDL_INIT_VIDEO) == 0, "Check that the video subsystem isn't initialized");
+
+    SDL_ClearError();
+    extensions = SDL_Vulkan_GetInstanceExtensions(&count);
+    SDLTest_AssertPass("Call to SDL_Vulkan_GetInstanceExtensions(&count)");
+    SDLTest_AssertCheck(extensions == NULL, "Check that there are no extensions");
+    SDLTest_AssertCheck(count == 0, "Check the number of extensions, expected: 0, got: %u", (unsigned int)count);
+    SDLTest_AssertCheck(SDL_GetError()[0] != '\0', "Check that there is an error message, got: '%s'", SDL_GetError());
+
+    extensions = SDL_Vulkan_GetInstanceExtensions(NULL);
+    SDLTest_AssertPass("Call to SDL_Vulkan_GetInstanceExtensions(NULL)");
+    SDLTest_AssertCheck(extensions == NULL, "Check that there are no extensions");
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Subsystems test cases */
@@ -227,9 +255,13 @@ static const SDLTest_TestCaseReference subsystemsTest4 = {
     subsystems_dependRefCountWithExtraInit, "subsystems_dependRefCountWithExtraInit", "Check reference count of subsystem dependencies.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference subsystemsTestVulkanExtensionsWithoutVideo = {
+    subsystems_vulkanExtensionsWithoutVideo, "subsystems_vulkanExtensionsWithoutVideo", "Check that the Vulkan extensions can be requested without the video subsystem.", TEST_ENABLED
+};
+
 /* Sequence of Events test cases */
 static const SDLTest_TestCaseReference *subsystemsTests[] = {
-    &subsystemsTest1, &subsystemsTest2, &subsystemsTest3, &subsystemsTest4, NULL
+    &subsystemsTest1, &subsystemsTest2, &subsystemsTest3, &subsystemsTest4, &subsystemsTestVulkanExtensionsWithoutVideo, NULL
 };
 
 /* Events test suite (global) */

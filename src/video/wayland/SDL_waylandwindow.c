@@ -24,6 +24,7 @@
 #ifdef SDL_VIDEO_DRIVER_WAYLAND
 
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include "../SDL_sysvideo.h"
 #include "../../events/SDL_events_c.h"
@@ -440,6 +441,7 @@ static void ConfigureWindowGeometry(SDL_Window *window)
                 const int32_t int_scale = SDL_max(window->current_fullscreen_mode.w / viewport_width, 1);
 
                 wl_surface_set_buffer_scale(data->surface, int_scale);
+                data->fullscreen_buffer_scale_set = true;
                 data->current.logical_width = window->current_fullscreen_mode.w;
                 data->current.logical_height = window->current_fullscreen_mode.h;
             }
@@ -549,7 +551,8 @@ static void ConfigureWindowGeometry(SDL_Window *window)
         window_size_changed = data->requested.logical_width != data->current.logical_width ||
                               data->requested.logical_height != data->current.logical_height ||
                               viewport_width != data->current.viewport_width ||
-                              viewport_height != data->current.viewport_height;
+                              viewport_height != data->current.viewport_height ||
+                              data->fullscreen_buffer_scale_set;
 
         buffer_size_changed = data->current.pixel_width != old_pixel_width ||
                               data->current.pixel_height != old_pixel_height;
@@ -560,7 +563,11 @@ static void ConfigureWindowGeometry(SDL_Window *window)
             } else if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) {
                 // Don't change this if the DPI awareness flag is unset, as an application may have set this manually on a custom or external surface.
                 wl_surface_set_buffer_scale(data->surface, (int32_t)scale_factor);
+            } else if (data->fullscreen_buffer_scale_set) {
+                // Leaving exclusive fullscreen, which set the scale.
+                wl_surface_set_buffer_scale(data->surface, 1);
             }
+            data->fullscreen_buffer_scale_set = false;
 
             data->current.logical_width = data->requested.logical_width;
             data->current.logical_height = data->requested.logical_height;
@@ -687,7 +694,9 @@ static void ConfigureWindowGeometry(SDL_Window *window)
 
         // Ensure that child popup windows are still in bounds.
         for (SDL_Window *child = window->first_child; child; child = child->next_sibling) {
-            RepositionPopup(child, true);
+            if (child->internal) {
+                RepositionPopup(child, true);
+            }
         }
     }
 
@@ -780,7 +789,9 @@ static void FlushPendingEvents(SDL_Window *window)
     const bool last_size_pending = window->last_size_pending;
 
     while (window->internal->pending_state_deadline_count) {
-        WAYLAND_wl_display_roundtrip(window->internal->waylandData->display);
+        if (WAYLAND_wl_display_roundtrip(window->internal->waylandData->display) < 0) {
+            break; // The connection was lost.
+        }
     }
 
     window->last_position_pending = last_position_pending;
@@ -796,7 +807,8 @@ void Wayland_UpdateWindowPosition(SDL_Window *window)
     SDL_WindowData *wind = window->internal;
     SDL_DisplayData *display;
 
-    if (wind->outputs && wind->num_outputs) {
+    // Events can be dispatched while a window is being recreated, when it has no internal data.
+    if (wind && wind->outputs && wind->num_outputs) {
         display = wind->outputs[wind->num_outputs - 1];
     } else {
         // A window may not be on any displays if minimized.
@@ -907,16 +919,18 @@ static void UpdateWindowFullscreen(SDL_Window *window, bool fullscreen)
     }
 }
 
-static void SetKeyboardFocus(SDL_Window *window, bool set_focus)
+static SDL_Window *GetToplevelParent(SDL_Window *window)
 {
-    SDL_Window *toplevel = window;
-
-    // Find the toplevel parent
-    while (SDL_WINDOW_IS_POPUP(toplevel)) {
-        toplevel = toplevel->parent;
+    while (SDL_WINDOW_IS_POPUP(window)) {
+        window = window->parent;
     }
 
-    toplevel->keyboard_focus = window;
+    return window;
+}
+
+static void SetKeyboardFocus(SDL_Window *window, bool set_focus)
+{
+    GetToplevelParent(window)->keyboard_focus = window;
 
     if (set_focus && !window->is_hiding && !window->is_destroying) {
         SDL_SetKeyboardFocus(window);
@@ -953,6 +967,9 @@ static void surface_frame_done(void *data, struct wl_callback *cb, uint32_t time
 
         // If any child windows are waiting on this window to be shown, show them now
         for (SDL_Window *w = wind->sdlwindow->first_child; w; w = w->next_sibling) {
+            if (!w->internal) {
+                continue; // The window is being recreated, and will be shown after that.
+            }
             if (w->internal->shell_surface_status == WAYLAND_SHELL_SURFACE_STATUS_SHOW_PENDING) {
                 Wayland_ShowWindow(SDL_GetVideoDevice(), w);
             } else if (w->internal->reparenting_required) {
@@ -1995,7 +2012,6 @@ void Wayland_RemoveOutputFromWindow(SDL_WindowData *window, SDL_DisplayData *dis
 static void handle_surface_enter(void *data, struct wl_surface *surface, struct wl_output *output)
 {
     SDL_WindowData *window = data;
-    SDL_DisplayData *internal = wl_output_get_user_data(output);
     SDL_DisplayData **new_outputs;
 
     if (!Wayland_OwnsOutput(output) || !Wayland_OwnsSurface(surface)) {
@@ -2008,7 +2024,7 @@ static void handle_surface_enter(void *data, struct wl_surface *surface, struct 
         return;
     }
     window->outputs = new_outputs;
-    window->outputs[window->num_outputs++] = internal;
+    window->outputs[window->num_outputs++] = (SDL_DisplayData *)wl_output_get_user_data(output);
 
     // Update the scale factor after the move so that fullscreen outputs are updated.
     if (!window->is_fullscreen || window->num_outputs == 1) {
@@ -2230,7 +2246,7 @@ static void RegisterToplevelForSession(SDL_WindowData *data)
                     // Windows added to a session must not have a duplicate ID string, or a protocol error will result.
                     for (SDL_Window *w = viddev->windows; w; w = w->next) {
                         SDL_WindowData *d = w->internal;
-                        if (d->session_id && SDL_strcmp(d->session_id, id) == 0) {
+                        if (d && d->session_id && SDL_strcmp(d->session_id, id) == 0) {
                             SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Duplicate window ID string %s found; window will not be added to session", id);
                             return;
                         }
@@ -2322,7 +2338,11 @@ void Wayland_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
     // Always roundtrip to ensure there are no pending buffer attachments.
     do {
-        WAYLAND_wl_display_roundtrip(c->display);
+        if (WAYLAND_wl_display_roundtrip(c->display) < 0) {
+            if (!Wayland_HandleDisplayDisconnected(_this)) {
+                return;
+            }
+        }
     } while (data->show_hide_sync_required);
 
     data->shell_surface_status = WAYLAND_SHELL_SURFACE_STATUS_WAITING_FOR_CONFIGURE;
@@ -2520,6 +2540,10 @@ void Wayland_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
                     }
                 }
             }
+        }
+        if (data->shell_surface_type == WAYLAND_SHELL_SURFACE_TYPE_LIBDECOR) {
+            // The compositor refused to draw decorations, and the window was already shown again with libdecor.
+            return;
         }
     } else {
         // Nothing to see here, just commit.
@@ -2812,7 +2836,7 @@ SDL_FullscreenResult Wayland_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
                                  SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
 {
     SDL_WindowData *wind = window->internal;
-    struct wl_output *output = display->internal->output;
+    const SDL_DisplayID displayID = display->id;
 
     // Custom surfaces have no toplevel to make fullscreen.
     if (wind->shell_surface_type == WAYLAND_SHELL_SURFACE_TYPE_CUSTOM) {
@@ -2836,6 +2860,14 @@ SDL_FullscreenResult Wayland_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
     wind->drop_fullscreen_requests = true;
     FlushPendingEvents(window);
     wind->drop_fullscreen_requests = false;
+
+    // The display is gone if one of the events above removed it.
+    display = SDL_GetVideoDisplay(displayID);
+    if (!display && fullscreen && window->fullscreen_exclusive) {
+        // The mode is gone too, so leave the window as it is.
+        return SDL_FULLSCREEN_PENDING;
+    }
+    struct wl_output *output = display ? display->internal->output : NULL;
 
     // Nothing to do if the window is not fullscreen, and this isn't an explicit enter request.
     if (!wind->is_fullscreen) {
@@ -2877,7 +2909,7 @@ SDL_FullscreenResult Wayland_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
          * If the window is already positioned on the target output, just update the
          * window geometry.
          */
-        if (wind->last_displayID != display->id) {
+        if (wind->last_displayID != displayID) {
             wind->fullscreen_was_positioned = true;
             SetFullscreen(window, output, true);
         } else {
@@ -3178,6 +3210,7 @@ bool Wayland_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
     data->wm_caps = WAYLAND_WM_CAPS_ALL;
 
     data->scale_factor = 1.0;
+    data->icc_fd = -1;
 
     if (SDL_WINDOW_IS_POPUP(window)) {
         data->scale_to_display = window->parent->internal->scale_to_display;
@@ -3465,6 +3498,10 @@ float Wayland_GetWindowContentScale(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *wind = window->internal;
 
+    if (!wind) {
+        return window->display_scale; // The window is being recreated, and will get its scale then.
+    }
+
     if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY || wind->scale_to_display || wind->fullscreen_exclusive) {
         return (float)wind->scale_factor;
     }
@@ -3569,8 +3606,10 @@ static int icon_sort_callback(const void *a, const void *b)
 {
     const SDL_Surface *s1 = *(const SDL_Surface **)a;
     const SDL_Surface *s2 = *(const SDL_Surface **)b;
+    const Sint64 area1 = (Sint64)s1->w * s1->h;
+    const Sint64 area2 = (Sint64)s2->w * s2->h;
 
-    return (s1->w * s1->h) <= (s2->w * s2->h) ? -1 : 1;
+    return (area1 > area2) - (area1 < area2);
 }
 
 bool Wayland_SetWindowIcon(SDL_VideoDevice *_this, SDL_Window *window, SDL_Surface *icon)
@@ -3721,7 +3760,9 @@ bool Wayland_SyncWindow(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_WindowData *wind = window->internal;
 
     do {
-        WAYLAND_wl_display_roundtrip(_this->internal->display);
+        if (WAYLAND_wl_display_roundtrip(_this->internal->display) < 0) {
+            return SDL_SetError("The connection to the Wayland display was lost");
+        }
     } while (wind->pending_state_deadline_count);
 
     return true;
@@ -3736,7 +3777,8 @@ bool Wayland_SetWindowFocusable(SDL_VideoDevice *_this, SDL_Window *window, bool
 {
     if (window->flags & SDL_WINDOW_POPUP_MENU) {
         if (!(window->flags & SDL_WINDOW_HIDDEN)) {
-            if (!focusable && (window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            // If the application isn't active, the popup doesn't have the focus now, but it would get it back later.
+            if (!focusable && GetToplevelParent(window)->keyboard_focus == window) {
                 SDL_Window *new_focus;
                 const bool set_focus = SDL_ShouldRelinquishPopupFocus(window, &new_focus);
                 SetKeyboardFocus(new_focus, set_focus);
@@ -3800,9 +3842,12 @@ bool Wayland_SuspendScreenSaver(SDL_VideoDevice *_this)
        be able to inhibit idle once the first window is created.
     */
     if (data->idle_inhibit_manager) {
-        SDL_Window *window = _this->windows;
-        while (window) {
+        for (SDL_Window *window = _this->windows; window; window = window->next) {
             SDL_WindowData *win_data = window->internal;
+
+            if (!win_data) {
+                continue; // The window is being recreated, and will get its inhibitor then.
+            }
 
             if (_this->suspend_screensaver && !win_data->idle_inhibitor) {
                 win_data->idle_inhibitor =
@@ -3812,8 +3857,6 @@ bool Wayland_SuspendScreenSaver(SDL_VideoDevice *_this)
                 zwp_idle_inhibitor_v1_destroy(win_data->idle_inhibitor);
                 win_data->idle_inhibitor = NULL;
             }
-
-            window = window->next;
         }
     }
 
@@ -3889,6 +3932,10 @@ void Wayland_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
         if (wind->wp_color_management_surface_feedback) {
             Wayland_FreeColorInfoState(wind->color_info_state);
             wp_color_management_surface_feedback_v1_destroy(wind->wp_color_management_surface_feedback);
+        }
+
+        if (wind->icc_fd >= 0) {
+            close(wind->icc_fd);
         }
 
         SDL_free(wind->outputs);

@@ -36,6 +36,10 @@
 
 #define BFT_BITMAP 0x4d42 // 'BM'
 
+#ifndef BI_ALPHABITFIELDS
+#define BI_ALPHABITFIELDS 6
+#endif
+
 // Assume we can directly read and write BMP fields without byte swapping
 SDL_COMPILE_TIME_ASSERT(verify_byte_order, SDL_BYTEORDER == SDL_LIL_ENDIAN);
 
@@ -77,15 +81,62 @@ static void WIN_CloseClipboard(void)
     CloseClipboard();
 }
 
+// Returns the size of the palette or color masks after the header
+// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader#color-tables
+static Uint64 GetColorTableSize(const BITMAPINFOHEADER *pbih)
+{
+    Uint64 masks_size;
+
+    switch (pbih->biCompression) {
+    case BI_RGB:
+    case BI_RLE8:
+    case BI_RLE4:
+        if (pbih->biBitCount > 8) {
+            return 0;
+        }
+        return sizeof(RGBQUAD) * (pbih->biClrUsed == 0 ? (Uint64)1 << pbih->biBitCount : pbih->biClrUsed);
+    case BI_BITFIELDS:
+        masks_size = 3 * sizeof(DWORD);
+        break;
+    case BI_ALPHABITFIELDS:
+        // https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa452885(v=msdn.10)
+        masks_size = 4 * sizeof(DWORD);
+        break;
+    default: // FOURCC
+        return sizeof(RGBQUAD) * (Uint64)pbih->biClrUsed;
+    }
+
+    // The later versions of the header contain the masks
+    return (pbih->biSize >= sizeof(*pbih) + masks_size) ? 0 : masks_size;
+}
+
+static bool IsUncompressed(const BITMAPINFOHEADER *pbih)
+{
+    return (pbih->biCompression == BI_RGB || pbih->biCompression == BI_BITFIELDS || pbih->biCompression == BI_ALPHABITFIELDS);
+}
+
+// Returns the size of the pixels, or 0 if the header is invalid
+static Uint64 GetPixelsSize(const BITMAPINFOHEADER *pbih)
+{
+    if (pbih->biSizeImage == 0 && IsUncompressed(pbih) && pbih->biWidth > 0 && pbih->biBitCount <= 32) {
+        // The size is optional for uncompressed images. Each row is padded to 32 bits, and the height is negative for top-down images.
+        const Uint64 pitch = ((Uint64)pbih->biWidth * pbih->biBitCount + 31) / 32 * 4;
+        const Sint64 height = pbih->biHeight;
+
+        return pitch * (height < 0 ? -height : height);
+    }
+    return pbih->biSizeImage;
+}
+
 static HANDLE WIN_ConvertBMPtoDIB(const void *bmp, size_t bmp_size, UINT *format)
 {
     HANDLE hMem = NULL;
 
-    if (bmp && bmp_size > sizeof(BITMAPFILEHEADER) && ((BITMAPFILEHEADER *)bmp)->bfType == BFT_BITMAP) {
+    if (bmp && bmp_size >= sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) && ((BITMAPFILEHEADER *)bmp)->bfType == BFT_BITMAP) {
         BITMAPFILEHEADER *pbfh = (BITMAPFILEHEADER *)bmp;
         BITMAPINFOHEADER *pbih = (BITMAPINFOHEADER *)((Uint8 *)bmp + sizeof(BITMAPFILEHEADER));
-        size_t bih_size = pbih->biSize + pbih->biClrUsed * sizeof(RGBQUAD);
-        size_t pixels_size = pbih->biSizeImage;
+        Uint64 bih_size = pbih->biSize + GetColorTableSize(pbih);
+        Uint64 pixels_size = GetPixelsSize(pbih);
 
         if (pbih->biSize >= sizeof(BITMAPV5HEADER)) {
             *format = CF_DIBV5;
@@ -93,16 +144,23 @@ static HANDLE WIN_ConvertBMPtoDIB(const void *bmp, size_t bmp_size, UINT *format
             *format = CF_DIB;
         }
 
-        if (pbfh->bfOffBits >= (sizeof(BITMAPFILEHEADER) + bih_size) &&
+        if (pbih->biSize >= sizeof(BITMAPINFOHEADER) &&
+            pbfh->bfOffBits >= (sizeof(BITMAPFILEHEADER) + bih_size) &&
+            pixels_size > 0 && pixels_size <= SDL_MAX_UINT32 &&
             (pbfh->bfOffBits + pixels_size) <= bmp_size) {
             const Uint8 *pixels = (const Uint8 *)bmp + pbfh->bfOffBits;
-            size_t dib_size = bih_size + pixels_size;
+            size_t dib_size = (size_t)(bih_size + pixels_size);
             hMem = GlobalAlloc(GMEM_MOVEABLE, dib_size);
             if (hMem) {
                 LPVOID dst = GlobalLock(hMem);
                 if (dst) {
-                    SDL_memcpy(dst, pbih, bih_size);
-                    SDL_memcpy((Uint8 *)dst + bih_size, pixels, pixels_size);
+                    SDL_memcpy(dst, pbih, (size_t)bih_size);
+                    SDL_memcpy((Uint8 *)dst + (size_t)bih_size, pixels, (size_t)pixels_size);
+                    ((BITMAPINFOHEADER *)dst)->biSizeImage = (DWORD)pixels_size;
+                    if (IsUncompressed(pbih) && pbih->biBitCount > 8) {
+                        // A file can have an optional color table for these, but it isn't expected on the clipboard
+                        ((BITMAPINFOHEADER *)dst)->biClrUsed = 0;
+                    }
                     GlobalUnlock(hMem);
                 } else {
                     WIN_SetError("GlobalLock()");
@@ -121,6 +179,19 @@ static HANDLE WIN_ConvertBMPtoDIB(const void *bmp, size_t bmp_size, UINT *format
     return hMem;
 }
 
+// Windows repeats the color masks after the header if it converts another format to CF_DIBV5
+static bool HasRepeatedColorMasks(const BITMAPINFOHEADER *pbih, size_t mem_size)
+{
+    const size_t masks_size = 3 * sizeof(DWORD);
+    const Uint8 *header_masks = (const Uint8 *)pbih + sizeof(*pbih);
+    const Uint8 *repeated_masks = (const Uint8 *)pbih + pbih->biSize;
+
+    return (pbih->biCompression == BI_BITFIELDS &&
+            pbih->biSize >= sizeof(*pbih) + masks_size &&
+            (Uint64)pbih->biSize + masks_size + pbih->biSizeImage <= mem_size &&
+            SDL_memcmp(header_masks, repeated_masks, masks_size) == 0);
+}
+
 static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
 {
     void *bmp = NULL;
@@ -131,29 +202,12 @@ static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
         if (dib) {
             BITMAPINFOHEADER *pbih = (BITMAPINFOHEADER *)dib;
 
-            // https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader#color-tables
-            size_t color_table_size;
-            switch (pbih->biCompression) {
-            case BI_RGB:
-                if (pbih->biBitCount <= 8) {
-                    color_table_size = sizeof(RGBQUAD) * (pbih->biClrUsed == 0 ? 1 << pbih->biBitCount : pbih->biClrUsed);
-                } else {
-                    color_table_size = 0;
-                }
-                break;
-            case BI_BITFIELDS:
-                color_table_size = 3 * sizeof(DWORD);
-                break;
-            case 6 /* BI_ALPHABITFIELDS */:
-                // https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa452885(v=msdn.10)
-                color_table_size = 4 * sizeof(DWORD);
-                break;
-            default: // FOURCC
-                color_table_size = sizeof(RGBQUAD) * pbih->biClrUsed;
+            Uint64 bih_size = pbih->biSize + GetColorTableSize(pbih);
+            if (HasRepeatedColorMasks(pbih, mem_size)) {
+                bih_size += 3 * sizeof(DWORD);
             }
 
-            size_t bih_size = pbih->biSize + color_table_size;
-            size_t dib_size = bih_size + pbih->biSizeImage;
+            Uint64 dib_size = bih_size + pbih->biSizeImage;
             if (dib_size <= mem_size) {
                 size_t bmp_size = sizeof(BITMAPFILEHEADER) + mem_size;
                 bmp = SDL_malloc(bmp_size);
@@ -163,7 +217,7 @@ static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
                     pbfh->bfSize = (DWORD)bmp_size;
                     pbfh->bfReserved1 = 0;
                     pbfh->bfReserved2 = 0;
-                    pbfh->bfOffBits = (DWORD)(sizeof(BITMAPFILEHEADER) + pbih->biSize + color_table_size);
+                    pbfh->bfOffBits = (DWORD)(sizeof(BITMAPFILEHEADER) + bih_size);
                     SDL_memcpy((Uint8 *)bmp + sizeof(BITMAPFILEHEADER), dib, mem_size);
                     *size = bmp_size;
                 }

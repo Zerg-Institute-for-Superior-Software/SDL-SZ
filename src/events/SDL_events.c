@@ -119,15 +119,16 @@ static SDL_AtomicInt SDL_sentinel_pending;
 
 typedef struct
 {
-    Uint32 bits[8];
+    SDL_AtomicU32 bits[8];
 } SDL_DisabledEventBlock;
 
-static SDL_DisabledEventBlock *SDL_disabled_events[256];
+static void *SDL_disabled_events[256]; // Atomic pointers to SDL_DisabledEventBlock
 static SDL_AtomicInt SDL_userevents;
 
 typedef struct SDL_TemporaryMemory
 {
     void *memory;
+    Uint64 serial; // The order in which the entries were added to the list of a thread
     struct SDL_TemporaryMemory *prev;
     struct SDL_TemporaryMemory *next;
 } SDL_TemporaryMemory;
@@ -136,6 +137,8 @@ typedef struct SDL_TemporaryMemoryState
 {
     SDL_TemporaryMemory *head;
     SDL_TemporaryMemory *tail;
+    Uint64 last_serial;
+    Uint64 last_kept_serial; // Entries up to this one were there before the current event callback
 } SDL_TemporaryMemoryState;
 
 static SDL_TLSID SDL_temporary_memory;
@@ -143,6 +146,7 @@ static SDL_TLSID SDL_temporary_memory;
 typedef struct SDL_EventEntry
 {
     SDL_Event event;
+    Uint64 serial; // The order in which the entries were added to the queue, 0 if this isn't in the queue
     SDL_TemporaryMemory *memory;
     struct SDL_EventEntry *prev;
     struct SDL_EventEntry *next;
@@ -157,11 +161,46 @@ static struct
     SDL_EventEntry *head;
     SDL_EventEntry *tail;
     SDL_EventEntry *free;
-} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL };
+    SDL_AtomicInt app_calls; // Not 0 while the thread that has the lock is calling the application
+    Uint64 last_serial;
+    Uint64 last_freed_serial; // Entries up to this one were freed in SDL_StopEventLoop()
+} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL, { 0 }, 0, 0 };
 
 
 SDL_Mutex *SDL_event_lock = NULL; // This needs to support recursive locks
 SDL_Mutex *SDL_joystick_lock = NULL; // This needs to support recursive locks
+static SDL_Mutex *SDL_main_callbacks_lock = NULL;
+
+// Held while another thread uses the window that receives wakeup events, never while calling the application
+static SDL_Mutex *SDL_wakeup_lock = NULL;
+
+// The video device that has a wakeup window, only set while the main thread waits for events.
+// Other threads can't use SDL_GetVideoDevice() instead, because the main thread may be freeing the device.
+static SDL_VideoDevice *SDL_wakeup_device = NULL;
+
+// The number of callbacks for the main thread that are running, only used in this thread
+static int SDL_main_callbacks_depth = 0;
+
+// Set if SDL_QuitEvents() couldn't remove the event watches, because another thread was calling them
+static SDL_AtomicInt SDL_event_watches_outdated;
+
+// Call this with SDL_event_lock locked
+static void SDL_RemoveOutdatedEventWatches(void)
+{
+    if (SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
+        if (SDL_event_watchers.dispatching > 0) {
+            // This is called in an event watch, so the list is still in use
+            for (int i = 0; i < SDL_event_watchers.count; ++i) {
+                SDL_event_watchers.watchers[i].removed = true;
+            }
+            SDL_event_watchers.removed = true;
+            SDL_zero(SDL_event_watchers.filter);
+        } else {
+            SDL_QuitEventWatchList(&SDL_event_watchers);
+        }
+        SDL_SetAtomicInt(&SDL_event_watches_outdated, 0);
+    }
+}
 
 void SDL_CreateEventLock(void)
 {
@@ -171,17 +210,43 @@ void SDL_CreateEventLock(void)
     if (!SDL_joystick_lock) {
         SDL_joystick_lock = SDL_CreateMutex();
     }
+    if (!SDL_main_callbacks_lock) {
+        SDL_main_callbacks_lock = SDL_CreateMutex();
+    }
+    if (!SDL_wakeup_lock) {
+        SDL_wakeup_lock = SDL_CreateMutex();
+    }
 }
 
 void SDL_DestroyEventLock(void)
 {
     if (SDL_event_lock) {
-        SDL_DestroyMutex(SDL_event_lock);
-        SDL_event_lock = NULL;
+        if (!SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
+            SDL_DestroyMutex(SDL_event_lock);
+            SDL_event_lock = NULL;
+        } else if (SDL_TryLockMutex(SDL_event_lock)) {
+            SDL_RemoveOutdatedEventWatches();
+            SDL_UnlockMutex(SDL_event_lock);
+            SDL_DestroyMutex(SDL_event_lock);
+            SDL_event_lock = NULL;
+        }
+        // Otherwise an event watch is still running in another thread, keep the lock until the next time
     }
     if (SDL_joystick_lock) {
         SDL_DestroyMutex(SDL_joystick_lock);
         SDL_joystick_lock = NULL;
+    }
+    if (SDL_main_callbacks_lock) {
+        SDL_DestroyMutex(SDL_main_callbacks_lock);
+        SDL_main_callbacks_lock = NULL;
+    }
+    if (SDL_wakeup_lock) {
+        SDL_DestroyMutex(SDL_wakeup_lock);
+        SDL_wakeup_lock = NULL;
+    }
+    if (SDL_EventQ.lock) {
+        SDL_DestroyMutex(SDL_EventQ.lock);
+        SDL_EventQ.lock = NULL;
     }
 }
 
@@ -189,6 +254,7 @@ static void SDL_CleanupTemporaryMemory(void *data)
 {
     SDL_TemporaryMemoryState *state = (SDL_TemporaryMemoryState *)data;
 
+    state->last_kept_serial = 0;
     SDL_FreeTemporaryMemory();
     SDL_free(state);
 }
@@ -231,6 +297,7 @@ static SDL_TemporaryMemory *SDL_GetTemporaryMemoryEntry(SDL_TemporaryMemoryState
 
 static void SDL_LinkTemporaryMemoryEntry(SDL_TemporaryMemoryState *state, SDL_TemporaryMemory *entry)
 {
+    entry->serial = ++state->last_serial;
     entry->prev = state->tail;
     entry->next = NULL;
 
@@ -322,6 +389,9 @@ static void SDL_TransferTemporaryMemoryToEvent(SDL_EventEntry *event)
         break;
     case SDL_EVENT_CLIPBOARD_UPDATE:
         SDL_LinkTemporaryMemoryToEvent(event, event->event.clipboard.mime_types);
+        break;
+    case SDL_EVENT_NOTIFICATION_ACTION_INVOKED:
+        SDL_LinkTemporaryMemoryToEvent(event, event->event.notification.action_id);
         break;
     case SDL2_SYSWMEVENT:
         // We need to copy the stack pointer into temporary memory
@@ -420,8 +490,9 @@ void SDL_FreeTemporaryMemory(void)
         return;
     }
 
-    while (state->head) {
-        SDL_TemporaryMemory *entry = state->head;
+    // The callers of an event callback still use what was there before it was called
+    while (state->tail && state->tail->serial > state->last_kept_serial) {
+        SDL_TemporaryMemory *entry = state->tail;
 
         SDL_UnlinkTemporaryMemoryEntry(state, entry);
         SDL_FreeTemporaryMemoryEntry(state, entry, true);
@@ -483,8 +554,31 @@ static void SDLCALL SDL_EventLoggingChanged(void *userdata, const char *name, co
     SDL_EventLoggingVerbosity = (hint && *hint) ? SDL_clamp(SDL_atoi(hint), 0, 3) : 0;
 }
 
+// Print the name and the details of an event, and return the length that is needed for all of it
+static int SDL_AddDetail(char *buf, int buflen, const char *name, SDL_PRINTF_FORMAT_STRING const char *fmt, ...) SDL_PRINTF_VARARG_FUNC(4);
+static int SDL_AddDetail(char *buf, int buflen, const char *name, SDL_PRINTF_FORMAT_STRING const char *fmt, ...)
+{
+    const int name_length = SDL_snprintf(buf, buflen, "%s", name);
+    int details_length;
+    va_list ap;
+
+    va_start(ap, fmt);
+    if (name_length < buflen) {
+        details_length = SDL_vsnprintf(buf + name_length, buflen - name_length, fmt, ap);
+    } else {
+        details_length = SDL_vsnprintf(NULL, 0, fmt, ap);
+    }
+    va_end(ap);
+
+    return name_length + details_length;
+}
+
 int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 {
+    if (!buf) {
+        buflen = 0;
+    }
+
     if (!event) {
         return SDL_snprintf(buf, buflen, "(null)");
     }
@@ -493,13 +587,12 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
     SDL_COMPILE_TIME_ASSERT(pen_axisnames_array_matches, SDL_arraysize(pen_axisnames) == SDL_PEN_AXIS_COUNT);
 
     char name[64];
-    char details[128];
+    int rc = 0;
 
-// this is to make (void)SDL_snprintf() calls cleaner.
+// this is to make the SDL_AddDetail() calls cleaner.
 #define uint unsigned int
 
     name[0] = '\0';
-    details[0] = '\0';
 
     // !!! FIXME: This code is kinda ugly, sorry.
 
@@ -511,7 +604,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         } else {
             plusstr[0] = '\0';
         }
-        (void)SDL_snprintf(details, sizeof(details), "%s (timestamp=%" SDL_PRIu64 " windowid=%u code=%d data1=%p data2=%p)",
+        rc = SDL_AddDetail(buf, buflen, name, "%s (timestamp=%" SDL_PRIu64 " windowid=%u code=%d data1=%p data2=%p)",
                            plusstr, event->user.timestamp, (uint)event->user.windowID,
                            (int)event->user.code, event->user.data1, event->user.data2);
     }
@@ -521,10 +614,10 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
     case x:               \
         SDL_strlcpy(name, #x, sizeof(name));
         SDL_EVENT_CASE(SDL_EVENT_FIRST)
-        SDL_strlcpy(details, " (THIS IS PROBABLY A BUG!)", sizeof(details));
+        rc = SDL_AddDetail(buf, buflen, name, " (THIS IS PROBABLY A BUG!)");
         break;
         SDL_EVENT_CASE(SDL_EVENT_QUIT)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 ")", event->quit.timestamp);
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 ")", event->quit.timestamp);
         break;
         SDL_EVENT_CASE(SDL_EVENT_TERMINATING)
         break;
@@ -550,7 +643,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #define SDL_RENDEREVENT_CASE(x)                \
     case x:                                    \
         SDL_strlcpy(name, #x, sizeof(name));   \
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " event=%s windowid=%u)", \
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " event=%s windowid=%u)", \
                            event->display.timestamp, name, (uint)event->render.windowID); \
         break
         SDL_RENDEREVENT_CASE(SDL_EVENT_RENDER_TARGETS_RESET);
@@ -560,7 +653,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #define SDL_DISPLAYEVENT_CASE(x)               \
     case x:                                    \
         SDL_strlcpy(name, #x, sizeof(name));   \
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " display=%u event=%s data1=%d, data2=%d)", \
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " display=%u event=%s data1=%d, data2=%d)", \
                            event->display.timestamp, (uint)event->display.displayID, name, (int)event->display.data1, (int)event->display.data2); \
         break
         SDL_DISPLAYEVENT_CASE(SDL_EVENT_DISPLAY_ORIENTATION);
@@ -576,7 +669,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #define SDL_WINDOWEVENT_CASE(x)                \
     case x:                                    \
         SDL_strlcpy(name, #x, sizeof(name)); \
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u event=%s data1=%d data2=%d)", \
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u event=%s data1=%d data2=%d)", \
                            event->window.timestamp, (uint)event->window.windowID, name, (int)event->window.data1, (int)event->window.data2); \
         break
         SDL_WINDOWEVENT_CASE(SDL_EVENT_WINDOW_SHOWN);
@@ -607,7 +700,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         SDL_WINDOWEVENT_CASE(SDL_EVENT_WINDOW_SETTINGS_CHANGED);
 #undef SDL_WINDOWEVENT_CASE
 
-#define PRINT_KEYDEV_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%u)", event->kdevice.timestamp, (uint)event->kdevice.which)
+#define PRINT_KEYDEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%u)", event->kdevice.timestamp, (uint)event->kdevice.which)
         SDL_EVENT_CASE(SDL_EVENT_KEYBOARD_ADDED)
         PRINT_KEYDEV_EVENT(event);
         break;
@@ -617,7 +710,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_KEYDEV_EVENT
 
 #define PRINT_KEY_EVENT(event)                                                                                                              \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u state=%s repeat=%s scancode=%u keycode=%u mod=0x%x)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u state=%s repeat=%s scancode=%u keycode=%u mod=0x%x)", \
                        event->key.timestamp, (uint)event->key.windowID, (uint)event->key.which,                                       \
                        event->key.down ? "pressed" : "released",                                                            \
                        event->key.repeat ? "true" : "false",                                                                                \
@@ -633,26 +726,26 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_KEY_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_TEXT_EDITING)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u text='%s' start=%d length=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u text='%s' start=%d length=%d)",
                            event->edit.timestamp, (uint)event->edit.windowID,
                            event->edit.text, (int)event->edit.start, (int)event->edit.length);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_TEXT_EDITING_CANDIDATES)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u num_candidates=%d selected_candidate=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u num_candidates=%d selected_candidate=%d)",
                            event->edit_candidates.timestamp, (uint)event->edit_candidates.windowID,
                            (int)event->edit_candidates.num_candidates, (int)event->edit_candidates.selected_candidate);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_TEXT_INPUT)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u text='%s')", event->text.timestamp, (uint)event->text.windowID, event->text.text);
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u text='%s')", event->text.timestamp, (uint)event->text.windowID, event->text.text);
         break;
         SDL_EVENT_CASE(SDL_EVENT_SCREEN_KEYBOARD_SHOWN)
         break;
         SDL_EVENT_CASE(SDL_EVENT_SCREEN_KEYBOARD_HIDDEN)
         break;
 
-#define PRINT_MOUSEDEV_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%u)", event->mdevice.timestamp, (uint)event->mdevice.which)
+#define PRINT_MOUSEDEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%u)", event->mdevice.timestamp, (uint)event->mdevice.which)
         SDL_EVENT_CASE(SDL_EVENT_MOUSE_ADDED)
         PRINT_MOUSEDEV_EVENT(event);
         break;
@@ -662,7 +755,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_MOUSEDEV_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_MOUSE_MOTION)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u state=%u x=%g y=%g xrel=%g yrel=%g)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u state=%u x=%g y=%g xrel=%g yrel=%g)",
                            event->motion.timestamp, (uint)event->motion.windowID,
                            (uint)event->motion.which, (uint)event->motion.state,
                            event->motion.x, event->motion.y,
@@ -670,7 +763,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         break;
 
 #define PRINT_MBUTTON_EVENT(event)                                                                                              \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u button=%u state=%s clicks=%u x=%g y=%g)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u button=%u state=%s clicks=%u x=%g y=%g)", \
                        event->button.timestamp, (uint)event->button.windowID,                                             \
                        (uint)event->button.which, (uint)event->button.button,                                                   \
                        event->button.down ? "pressed" : "released",                                                             \
@@ -684,7 +777,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_MBUTTON_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_MOUSE_WHEEL)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u x=%g y=%g integer_x=%d integer_y=%d direction=%s)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u x=%g y=%g integer_x=%d integer_y=%d direction=%s)",
                            event->wheel.timestamp, (uint)event->wheel.windowID,
                            (uint)event->wheel.which, event->wheel.x, event->wheel.y,
                            (int)event->wheel.integer_x, (int)event->wheel.integer_y,
@@ -692,25 +785,25 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_AXIS_MOTION)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d axis=%u value=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d axis=%u value=%d)",
                            event->jaxis.timestamp, (int)event->jaxis.which,
                            (uint)event->jaxis.axis, (int)event->jaxis.value);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_BALL_MOTION)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d ball=%u xrel=%d yrel=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d ball=%u xrel=%d yrel=%d)",
                            event->jball.timestamp, (int)event->jball.which,
                            (uint)event->jball.ball, (int)event->jball.xrel, (int)event->jball.yrel);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_HAT_MOTION)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d hat=%u value=%u)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d hat=%u value=%u)",
                            event->jhat.timestamp, (int)event->jhat.which,
                            (uint)event->jhat.hat, (uint)event->jhat.value);
         break;
 
 #define PRINT_JBUTTON_EVENT(event)                                                              \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d button=%u state=%s)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d button=%u state=%s)", \
                        event->jbutton.timestamp, (int)event->jbutton.which,               \
                        (uint)event->jbutton.button, event->jbutton.down ? "pressed" : "released")
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_BUTTON_DOWN)
@@ -722,12 +815,12 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_JBUTTON_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_BATTERY_UPDATED)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d state=%u percent=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d state=%u percent=%d)",
                            event->jbattery.timestamp, (int)event->jbattery.which,
                            event->jbattery.state, event->jbattery.percent);
         break;
 
-#define PRINT_JOYDEV_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d)", event->jdevice.timestamp, (int)event->jdevice.which)
+#define PRINT_JOYDEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d)", event->jdevice.timestamp, (int)event->jdevice.which)
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_ADDED)
         PRINT_JOYDEV_EVENT(event);
         break;
@@ -740,13 +833,13 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_JOYDEV_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_GAMEPAD_AXIS_MOTION)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d axis=%u value=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d axis=%u value=%d)",
                            event->gaxis.timestamp, (int)event->gaxis.which,
                            (uint)event->gaxis.axis, (int)event->gaxis.value);
         break;
 
 #define PRINT_CBUTTON_EVENT(event)                                                              \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d button=%u state=%s)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d button=%u state=%s)", \
                        event->gbutton.timestamp, (int)event->gbutton.which,               \
                        (uint)event->gbutton.button, event->gbutton.down ? "pressed" : "released")
         SDL_EVENT_CASE(SDL_EVENT_GAMEPAD_BUTTON_DOWN)
@@ -757,7 +850,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         break;
 #undef PRINT_CBUTTON_EVENT
 
-#define PRINT_GAMEPADDEV_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d)", event->gdevice.timestamp, (int)event->gdevice.which)
+#define PRINT_GAMEPADDEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d)", event->gdevice.timestamp, (int)event->gdevice.which)
         SDL_EVENT_CASE(SDL_EVENT_GAMEPAD_ADDED)
         PRINT_GAMEPADDEV_EVENT(event);
         break;
@@ -776,7 +869,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_GAMEPADDEV_EVENT
 
 #define PRINT_CTOUCHPAD_EVENT(event)                                                                                     \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d touchpad=%d finger=%d x=%f y=%f pressure=%f)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d touchpad=%d finger=%d x=%f y=%f pressure=%f)", \
                        event->gtouchpad.timestamp, (int)event->gtouchpad.which,                                    \
                        (int)event->gtouchpad.touchpad, (int)event->gtouchpad.finger,                                     \
                        event->gtouchpad.x, event->gtouchpad.y, event->gtouchpad.pressure)
@@ -792,13 +885,13 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_CTOUCHPAD_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_GAMEPAD_SENSOR_UPDATE)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d sensor=%d data[0]=%f data[1]=%f data[2]=%f)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d sensor=%d data[0]=%f data[1]=%f data[2]=%f)",
                            event->gsensor.timestamp, (int)event->gsensor.which, (int)event->gsensor.sensor,
                            event->gsensor.data[0], event->gsensor.data[1], event->gsensor.data[2]);
         break;
 
 #define PRINT_CAPSENSE_EVENT(event)                                                                            \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d capsense=%u state=%s)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d capsense=%u state=%s)", \
                        event->gcapsense.timestamp, (int)event->gcapsense.which,                                \
                        event->gcapsense.capsense, event->gcapsense.down ? "touch" : "release")
         SDL_EVENT_CASE(SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH)
@@ -810,7 +903,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_CAPSENSE_EVENT
 
 #define PRINT_FINGER_EVENT(event)                                                                                                                      \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " touchid=%" SDL_PRIu64 " fingerid=%" SDL_PRIu64 " x=%f y=%f dx=%f dy=%f pressure=%f)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " touchid=%" SDL_PRIu64 " fingerid=%" SDL_PRIu64 " x=%f y=%f dx=%f dy=%f pressure=%f)", \
                        event->tfinger.timestamp, event->tfinger.touchID,                                                              \
                        event->tfinger.fingerID, event->tfinger.x, event->tfinger.y,                                                         \
                        event->tfinger.dx, event->tfinger.dy, event->tfinger.pressure)
@@ -829,7 +922,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_FINGER_EVENT
 
 #define PRINT_PINCH_EVENT(event)                                                                                                                      \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " scale=%f)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " scale=%f)", \
                        event->pinch.timestamp, event->pinch.scale)
         SDL_EVENT_CASE(SDL_EVENT_PINCH_BEGIN)
         PRINT_PINCH_EVENT(event);
@@ -843,7 +936,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_PINCH_EVENT
 
 #define PRINT_HOLD_EVENT(event)                                                                                                                      \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " fingers=%u)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " fingers=%u)", \
                        event->hold.timestamp, (uint)event->hold.fingers)
         SDL_EVENT_CASE(SDL_EVENT_HOLD_BEGIN)
         PRINT_HOLD_EVENT(event);
@@ -854,7 +947,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_HOLD_EVENT
 
 #define PRINT_PTOUCH_EVENT(event)                                                                             \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g eraser=%s state=%s)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g eraser=%s state=%s)", \
                        event->ptouch.timestamp, (uint)event->ptouch.windowID, (uint)event->ptouch.which, (uint)event->ptouch.pen_state, event->ptouch.x, event->ptouch.y, \
                        event->ptouch.eraser ? "yes" : "no", event->ptouch.down ? "down" : "up")
         SDL_EVENT_CASE(SDL_EVENT_PEN_DOWN)
@@ -866,7 +959,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_PTOUCH_EVENT
 
 #define PRINT_PPROXIMITY_EVENT(event)                                                                             \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u)", \
                        event->pproximity.timestamp, (uint)event->pproximity.windowID, (uint)event->pproximity.which)
         SDL_EVENT_CASE(SDL_EVENT_PEN_PROXIMITY_IN)
         PRINT_PPROXIMITY_EVENT(event);
@@ -877,18 +970,18 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_PPROXIMITY_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_PEN_AXIS)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g axis=%s value=%g)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g axis=%s value=%g)",
                            event->paxis.timestamp, (uint)event->paxis.windowID, (uint)event->paxis.which, (uint)event->paxis.pen_state, event->paxis.x, event->paxis.y,
                            ((((int) event->paxis.axis) >= 0) && (event->paxis.axis < SDL_arraysize(pen_axisnames))) ? pen_axisnames[event->paxis.axis] : "[UNKNOWN]", event->paxis.value);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_PEN_MOTION)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g)",
                            event->pmotion.timestamp, (uint)event->pmotion.windowID, (uint)event->pmotion.which, (uint)event->pmotion.pen_state, event->pmotion.x, event->pmotion.y);
         break;
 
 #define PRINT_PBUTTON_EVENT(event)                                                                                                               \
-    (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g button=%u state=%s)", \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " windowid=%u which=%u pen_state=%u x=%g y=%g button=%u state=%s)", \
                        event->pbutton.timestamp, (uint)event->pbutton.windowID, (uint)event->pbutton.which, (uint)event->pbutton.pen_state, event->pbutton.x, event->pbutton.y, \
                        (uint)event->pbutton.button, event->pbutton.down ? "down" : "up")
         SDL_EVENT_CASE(SDL_EVENT_PEN_BUTTON_DOWN)
@@ -899,7 +992,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         break;
 #undef PRINT_PBUTTON_EVENT
 
-#define PRINT_DROP_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (data='%s' timestamp=%" SDL_PRIu64 " windowid=%u x=%f y=%f)", event->drop.data, event->drop.timestamp, (uint)event->drop.windowID, event->drop.x, event->drop.y)
+#define PRINT_DROP_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (data='%s' timestamp=%" SDL_PRIu64 " windowid=%u x=%f y=%f)", event->drop.data, event->drop.timestamp, (uint)event->drop.windowID, event->drop.x, event->drop.y)
         SDL_EVENT_CASE(SDL_EVENT_DROP_FILE)
         PRINT_DROP_EVENT(event);
         break;
@@ -917,7 +1010,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         break;
 #undef PRINT_DROP_EVENT
 
-#define PRINT_AUDIODEV_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%u recording=%s)", event->adevice.timestamp, (uint)event->adevice.which, event->adevice.recording ? "true" : "false")
+#define PRINT_AUDIODEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%u recording=%s)", event->adevice.timestamp, (uint)event->adevice.which, event->adevice.recording ? "true" : "false")
         SDL_EVENT_CASE(SDL_EVENT_AUDIO_DEVICE_ADDED)
         PRINT_AUDIODEV_EVENT(event);
         break;
@@ -929,7 +1022,7 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         break;
 #undef PRINT_AUDIODEV_EVENT
 
-#define PRINT_CAMERADEV_EVENT(event) (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%u)", event->cdevice.timestamp, (uint)event->cdevice.which)
+#define PRINT_CAMERADEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%u)", event->cdevice.timestamp, (uint)event->cdevice.which)
         SDL_EVENT_CASE(SDL_EVENT_CAMERA_DEVICE_ADDED)
         PRINT_CAMERADEV_EVENT(event);
         break;
@@ -945,12 +1038,12 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_CAMERADEV_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_NOTIFICATION_ACTION_INVOKED)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d button_id='%s')",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d button_id='%s')",
                            event->notification.timestamp, (uint)event->notification.which, event->notification.action_id);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_SENSOR_UPDATE)
-        (void)SDL_snprintf(details, sizeof(details), " (timestamp=%" SDL_PRIu64 " which=%d data[0]=%f data[1]=%f data[2]=%f data[3]=%f data[4]=%f data[5]=%f)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d data[0]=%f data[1]=%f data[2]=%f data[3]=%f data[4]=%f data[5]=%f)",
                            event->sensor.timestamp, (int)event->sensor.which,
                            event->sensor.data[0], event->sensor.data[1], event->sensor.data[2],
                            event->sensor.data[3], event->sensor.data[4], event->sensor.data[5]);
@@ -969,19 +1062,17 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
             } else {
                 SDL_strlcpy(name, "UNKNOWN", sizeof(name));
             }
-            (void)SDL_snprintf(details, sizeof(details), " 0x%x", (uint)event->type);
+            rc = SDL_AddDetail(buf, buflen, name, " 0x%x", (uint)event->type);
         }
         break;
     }
 #undef uint
 
-    int retval = 0;
-    if (name[0]) {
-        retval = SDL_snprintf(buf, buflen, "%s%s", name, details);
-    } else if (buf && (buflen > 0)) {
-        *buf = '\0';
+    if (rc == 0) {
+        // This event has no details, or not even a name
+        rc = SDL_snprintf(buf, buflen, "%s", name);
     }
-    return retval;
+    return rc;
 }
 
 static void SDL_LogEvent(const SDL_Event *event)
@@ -1008,21 +1099,27 @@ static void SDL_LogEvent(const SDL_Event *event)
     }
 
     char buf[256];
-    const int rc = SDL_GetEventDescription(event, buf, sizeof (buf));
-    SDL_assert(rc < sizeof (buf));  // if this overflows, we should make `buf` larger, but this is currently larger than the max SDL_GetEventDescription returns.
+    SDL_GetEventDescription(event, buf, sizeof (buf));  // long texts and file names are cut off here.
     if (buf[0]) {
         SDL_Log("SDL EVENT: %s", buf);
     }
 }
+
+static void SDL_CancelRunningMainThreadCallbacks(void);
 
 void SDL_StopEventLoop(void)
 {
     const char *report = SDL_GetHint("SDL_EVENT_QUEUE_STATISTICS");
     int i;
     SDL_EventEntry *entry;
-    SDL_Mutex *lock = SDL_EventQ.lock;
 
-    SDL_LockMutex(lock);
+    if (!SDL_TryLockMutex(SDL_EventQ.lock)) {
+        if (SDL_GetAtomicInt(&SDL_EventQ.app_calls) > 0) {
+            // An event filter may wait for a callback that comes after the one that is quitting the events
+            SDL_CancelRunningMainThreadCallbacks();
+        }
+        SDL_LockMutex(SDL_EventQ.lock);
+    }
 
     SDL_EventQ.active = false;
 
@@ -1049,6 +1146,7 @@ void SDL_StopEventLoop(void)
     SDL_EventQ.head = NULL;
     SDL_EventQ.tail = NULL;
     SDL_EventQ.free = NULL;
+    SDL_EventQ.last_freed_serial = SDL_EventQ.last_serial;
     SDL_SetAtomicInt(&SDL_sentinel_pending, 0);
 
     // Clear disabled event state
@@ -1057,13 +1155,28 @@ void SDL_StopEventLoop(void)
         SDL_disabled_events[i] = NULL;
     }
 
-    SDL_QuitEventWatchList(&SDL_event_watchers);
-    SDL_QuitWindowEventWatch();
+    // Other threads may be waiting for the lock, so it's only destroyed in SDL_DestroyEventLock()
+    SDL_UnlockMutex(SDL_EventQ.lock);
+}
 
-    SDL_EventQ.lock = NULL;
-
-    SDL_UnlockMutex(lock);
-    SDL_DestroyMutex(lock);
+static void SDL_QuitEventWatches(void)
+{
+    // Another thread may be calling the event watches, this waits until it's done
+    bool locked = true;
+    if (SDL_main_callbacks_depth == 0) {
+        SDL_LockMutex(SDL_event_lock);
+    } else {
+        // But if a callback is quitting the events, the event watch may be waiting for it or for one that comes after it
+        locked = SDL_TryLockMutex(SDL_event_lock);
+    }
+    if (locked) {
+        SDL_QuitEventWatchList(&SDL_event_watchers);
+    }
+    SDL_SetAtomicInt(&SDL_event_watches_outdated, locked ? 0 : 1);
+    SDL_QuitWindowEventWatch(); // Only the main thread uses these
+    if (locked) {
+        SDL_UnlockMutex(SDL_event_lock);
+    }
 }
 
 // This function (and associated calls) may be called more than once
@@ -1123,16 +1236,19 @@ static int SDL_AddEvent(SDL_Event *event)
         SDL_EventQ.free = entry->next;
     }
 
-    if (SDL_EventLoggingVerbosity > 0) {
-        SDL_LogEvent(event);
-    }
-
     SDL_copyp(&entry->event, event);
     if (event->type == SDL_EVENT_POLL_SENTINEL) {
         SDL_AddAtomicInt(&SDL_sentinel_pending, 1);
     }
     entry->memory = NULL;
     SDL_TransferTemporaryMemoryToEvent(entry);
+
+    // The log output function may pump events, which frees the temporary memory of this thread
+    if (SDL_EventLoggingVerbosity > 0) {
+        SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
+        SDL_LogEvent(event);
+        SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
+    }
 
     if (SDL_EventQ.tail) {
         SDL_EventQ.tail->next = entry;
@@ -1146,6 +1262,7 @@ static int SDL_AddEvent(SDL_Event *event)
         entry->prev = NULL;
         entry->next = NULL;
     }
+    entry->serial = ++SDL_EventQ.last_serial;
 
     final_count = SDL_AddAtomicInt(&SDL_EventQ.count, 1) + 1;
     if (final_count > SDL_EventQ.max_events_seen) {
@@ -1180,10 +1297,44 @@ static void SDL_CutEvent(SDL_EventEntry *entry)
         SDL_AddAtomicInt(&SDL_sentinel_pending, -1);
     }
 
+    entry->serial = 0;
     entry->next = SDL_EventQ.free;
     SDL_EventQ.free = entry;
     SDL_assert(SDL_GetAtomicInt(&SDL_EventQ.count) > 0);
     SDL_AddAtomicInt(&SDL_EventQ.count, -1);
+}
+
+// Cut all events not accepted by the filter -- called with the queue locked
+static void SDL_FilterQueuedEvents(SDL_EventFilter filter, void *userdata)
+{
+    // Events that the filter adds aren't passed to it, a filter that replaces events would never be done
+    const Uint64 last_serial = SDL_EventQ.last_serial;
+    SDL_EventEntry *entry, *next;
+
+    for (entry = SDL_EventQ.head; entry && entry->serial <= last_serial; entry = next) {
+        const Uint64 serial = entry->serial;
+        Uint64 next_serial;
+        bool accepted;
+
+        next = entry->next;
+        next_serial = next ? next->serial : 0;
+
+        accepted = filter(userdata, &entry->event);
+
+        // The filter may have used the queue, so these entries may have been cut, added again or freed
+        if (serial <= SDL_EventQ.last_freed_serial) {
+            break;
+        }
+        if (entry->serial == serial) {
+            next = entry->next;
+            if (!accepted) {
+                SDL_CutEvent(entry);
+            }
+        } else if (next && next->serial != next_serial) {
+            for (next = SDL_EventQ.head; next && next->serial < serial; next = next->next) {
+            }
+        }
+    }
 }
 
 static void SDL_SendWakeupEvent(void)
@@ -1191,17 +1342,30 @@ static void SDL_SendWakeupEvent(void)
 #ifdef SDL_PLATFORM_ANDROID
     Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 #else
-    SDL_VideoDevice *_this = SDL_GetVideoDevice();
-    if (_this == NULL || !_this->SendWakeupEvent) {
-        return;
+    SDL_LockMutex(SDL_wakeup_lock);
+    {
+        SDL_VideoDevice *_this = SDL_wakeup_device;
+        if (_this) {
+            // We only want to do this once while waiting for an event, so set it to NULL here
+            SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+            SDL_wakeup_device = NULL;
+            if (wakeup_window) {
+                _this->SendWakeupEvent(_this, wakeup_window);
+            }
+        }
     }
-
-    // We only want to do this once while waiting for an event, so set it to NULL atomically here
-    SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
-    if (wakeup_window) {
-        _this->SendWakeupEvent(_this, wakeup_window);
-    }
+    SDL_UnlockMutex(SDL_wakeup_lock);
 #endif
+}
+
+// Call this before the window is destroyed. No other thread uses it for a wakeup event after this returns.
+void SDL_ReleaseWakeupWindow(SDL_Window *window)
+{
+    SDL_LockMutex(SDL_wakeup_lock);
+    if (SDL_wakeup_device && SDL_CompareAndSwapAtomicPointer(&SDL_wakeup_device->wakeup_window, window, NULL)) {
+        SDL_wakeup_device = NULL;
+    }
+    SDL_UnlockMutex(SDL_wakeup_lock);
 }
 
 // Lock the event queue, take a peep at it, and unlock it
@@ -1301,7 +1465,7 @@ bool SDL_HasEvents(Uint32 minType, Uint32 maxType)
         if (SDL_EventQ.active) {
             for (SDL_EventEntry *entry = SDL_EventQ.head; entry; entry = entry->next) {
                 const Uint32 type = entry->event.type;
-                if (minType <= type && type <= maxType) {
+                if (minType <= type && type <= maxType && type != SDL_EVENT_POLL_SENTINEL) {
                     found = true;
                     break;
                 }
@@ -1363,12 +1527,15 @@ typedef struct SDL_MainThreadCallbackEntry
     void *userdata;
     SDL_AtomicInt state;
     SDL_Semaphore *semaphore;
+    Uint64 batch; // Set by SDL_RunMainThreadCallbacks(), higher for callbacks that were taken out of the queue later
     struct SDL_MainThreadCallbackEntry *next;
 } SDL_MainThreadCallbackEntry;
 
-static SDL_Mutex *SDL_main_callbacks_lock;
+// These are protected by SDL_main_callbacks_lock
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_head;
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_tail;
+static SDL_MainThreadCallbackEntry *SDL_main_callbacks_running; // Taken out of the queue by SDL_RunMainThreadCallbacks(), but not called yet
+static bool SDL_main_callbacks_canceled; // Set by SDL_QuitEvents() until the events are initialized again
 
 static SDL_MainThreadCallbackEntry *SDL_CreateMainThreadCallback(SDL_MainThreadCallback callback, void *userdata, bool wait_complete)
 {
@@ -1389,6 +1556,7 @@ static SDL_MainThreadCallbackEntry *SDL_CreateMainThreadCallback(SDL_MainThreadC
     } else {
         entry->semaphore = NULL;
     }
+    entry->batch = 0;
     entry->next = NULL;
 
     return entry;
@@ -1402,25 +1570,19 @@ static void SDL_DestroyMainThreadCallback(SDL_MainThreadCallbackEntry *entry)
     SDL_free(entry);
 }
 
-static void SDL_InitMainThreadCallbacks(void)
+void SDL_InitMainThreadCallbacks(void)
 {
-    SDL_main_callbacks_lock = SDL_CreateMutex();
-    SDL_assert(SDL_main_callbacks_head == NULL &&
-               SDL_main_callbacks_tail == NULL);
-}
-
-static void SDL_QuitMainThreadCallbacks(void)
-{
-    SDL_MainThreadCallbackEntry *entry;
-
     SDL_LockMutex(SDL_main_callbacks_lock);
     {
-        entry = SDL_main_callbacks_head;
-        SDL_main_callbacks_head = NULL;
-        SDL_main_callbacks_tail = NULL;
+        SDL_assert(SDL_main_callbacks_head == NULL &&
+                   SDL_main_callbacks_tail == NULL);
+        SDL_main_callbacks_canceled = false;
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
+}
 
+static void SDL_CancelMainThreadCallbacks(SDL_MainThreadCallbackEntry *entry)
+{
     while (entry) {
         SDL_MainThreadCallbackEntry *next = entry->next;
 
@@ -1434,12 +1596,9 @@ static void SDL_QuitMainThreadCallbacks(void)
         }
         entry = next;
     }
-
-    SDL_DestroyMutex(SDL_main_callbacks_lock);
-    SDL_main_callbacks_lock = NULL;
 }
 
-static void SDL_RunMainThreadCallbacks(void)
+static void SDL_QuitMainThreadCallbacks(void)
 {
     SDL_MainThreadCallbackEntry *entry;
 
@@ -1448,13 +1607,80 @@ static void SDL_RunMainThreadCallbacks(void)
         entry = SDL_main_callbacks_head;
         SDL_main_callbacks_head = NULL;
         SDL_main_callbacks_tail = NULL;
+        SDL_main_callbacks_canceled = true;
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
-    while (entry) {
-        SDL_MainThreadCallbackEntry *next = entry->next;
+    SDL_CancelMainThreadCallbacks(entry);
+}
 
+// Cancels the callbacks that SDL_RunMainThreadCallbacks() hasn't called yet, if other threads are waiting for them
+static void SDL_CancelRunningMainThreadCallbacks(void)
+{
+    SDL_MainThreadCallbackEntry *canceled = NULL;
+
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    {
+        SDL_MainThreadCallbackEntry **link = &SDL_main_callbacks_running;
+        while (*link) {
+            SDL_MainThreadCallbackEntry *entry = *link;
+            if (entry->semaphore) {
+                *link = entry->next;
+                entry->next = canceled;
+                canceled = entry;
+            } else {
+                link = &entry->next;
+            }
+        }
+    }
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+    SDL_CancelMainThreadCallbacks(canceled);
+}
+
+static void SDL_RunMainThreadCallbacks(void)
+{
+    static Uint64 last_batch; // Protected by SDL_main_callbacks_lock
+    SDL_MainThreadCallbackEntry *entry;
+    Uint64 batch;
+
+    SDL_LockMutex(SDL_main_callbacks_lock);
+    {
+        batch = ++last_batch;
+        for (entry = SDL_main_callbacks_head; entry; entry = entry->next) {
+            entry->batch = batch;
+        }
+        if (SDL_main_callbacks_head) {
+            // A callback may pump events, then the ones that come after it are still here
+            SDL_main_callbacks_tail->next = SDL_main_callbacks_running;
+            SDL_main_callbacks_running = SDL_main_callbacks_head;
+            SDL_main_callbacks_head = NULL;
+            SDL_main_callbacks_tail = NULL;
+        }
+    }
+    SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+    for (;;) {
+        SDL_LockMutex(SDL_main_callbacks_lock);
+        {
+            entry = SDL_main_callbacks_running;
+            if (entry && entry->batch < batch) {
+                // This one comes after the callback that is pumping events
+                entry = NULL;
+            }
+            if (entry) {
+                SDL_main_callbacks_running = entry->next;
+            }
+        }
+        SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+        if (!entry) {
+            break;
+        }
+
+        ++SDL_main_callbacks_depth;
         entry->callback(entry->userdata);
+        --SDL_main_callbacks_depth;
 
         if (entry->semaphore) {
             // Let the waiting thread know this is done
@@ -1464,7 +1690,6 @@ static void SDL_RunMainThreadCallbacks(void)
             // Nobody's waiting for this, clean it up
             SDL_DestroyMainThreadCallback(entry);
         }
-        entry = next;
     }
 }
 
@@ -1481,9 +1706,13 @@ bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool w
         return false;
     }
 
+    bool canceled;
     SDL_LockMutex(SDL_main_callbacks_lock);
     {
-        if (SDL_main_callbacks_tail) {
+        canceled = SDL_main_callbacks_canceled;
+        if (canceled) {
+            // The main thread doesn't run callbacks any more
+        } else if (SDL_main_callbacks_tail) {
             SDL_main_callbacks_tail->next = entry;
             SDL_main_callbacks_tail = entry;
         } else {
@@ -1492,6 +1721,11 @@ bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool w
         }
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
+
+    if (canceled) {
+        SDL_DestroyMainThreadCallback(entry);
+        return SDL_SetError("Callback canceled");
+    }
 
     // If the main thread is waiting for events, wake it up
     SDL_SendWakeupEvent();
@@ -1670,7 +1904,27 @@ static bool SDL_HasMainThreadCallbacks(void)
     return result;
 }
 
-static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Window *wakeup_window, SDL_Event *event, Uint64 start, Sint64 timeoutNS)
+static SDL_Window *SDL_find_active_window(SDL_VideoDevice *_this)
+{
+    SDL_Window *window;
+    for (window = _this->windows; window; window = window->next) {
+        if (!window->is_destroying) {
+            return window;
+        }
+    }
+    return NULL;
+}
+
+// If another thread is using the previous window for a wakeup event, this waits until it's done
+static void SDL_SetWakeupWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_LockMutex(SDL_wakeup_lock);
+    SDL_SetAtomicPointer(&_this->wakeup_window, window);
+    SDL_wakeup_device = window ? _this : NULL;
+    SDL_UnlockMutex(SDL_wakeup_lock);
+}
+
+static int SDL_WaitEventTimeout_Device(SDL_Event *event, Uint64 start, Sint64 timeoutNS)
 {
     Sint64 loop_timeoutNS = timeoutNS;
     Sint64 poll_intervalNS = SDL_events_get_polling_interval();
@@ -1710,16 +1964,30 @@ static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Window *wakeu
                 loop_timeoutNS = poll_intervalNS;
             }
         }
-        SDL_SetAtomicPointer(&_this->wakeup_window, wakeup_window);
+        // Look if the driver can wait and if a window is available to send the wakeup event.
+        // Pumping events runs callbacks, which may have shut down the video subsystem or destroyed
+        // the window of the previous wait.
+        SDL_VideoDevice *_this = SDL_GetVideoDevice();
+        if (!_this || !_this->WaitEventTimeout || !_this->SendWakeupEvent) {
+            return -1;
+        }
+        SDL_Window *wakeup_window = SDL_find_active_window(_this);
+        if (!wakeup_window) {
+            return -1;
+        }
+        SDL_SetWakeupWindow(_this, wakeup_window);
         // Check again before waiting: another thread might have added an event
         // or a main thread callback before wakeup_window was set
         if (SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0 ||
             SDL_HasMainThreadCallbacks()) {
-            SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+            SDL_SetWakeupWindow(_this, NULL);
             continue;
         }
         status = _this->WaitEventTimeout(_this, loop_timeoutNS);
-        SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
+        // Some drivers dispatch events while they wait, so the device may be gone here as well
+        if (_this == SDL_GetVideoDevice()) {
+            SDL_SetWakeupWindow(_this, NULL);
+        }
         if (status == 0 && poll_intervalNS != SDL_MAX_SINT64 && loop_timeoutNS == poll_intervalNS) {
             // We may have woken up to poll. Try again
             continue;
@@ -1731,17 +1999,6 @@ static int SDL_WaitEventTimeout_Device(SDL_VideoDevice *_this, SDL_Window *wakeu
           to let SDL_PeepEvents pick it up .*/
     }
     return 0;
-}
-
-static SDL_Window *SDL_find_active_window(SDL_VideoDevice *_this)
-{
-    SDL_Window *window;
-    for (window = _this->windows; window; window = window->next) {
-        if (!window->is_destroying) {
-            return window;
-        }
-    }
-    return NULL;
 }
 
 #endif // !SDL_PLATFORM_ANDROID
@@ -1845,22 +2102,15 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
         Android_PumpEvents(delay);
     }
 #else
-    SDL_VideoDevice *_this = SDL_GetVideoDevice();
-    if (_this && _this->WaitEventTimeout && _this->SendWakeupEvent) {
-        // Look if a shown window is available to send the wakeup event.
-        SDL_Window *wakeup_window = SDL_find_active_window(_this);
-        if (wakeup_window) {
-            result = SDL_WaitEventTimeout_Device(_this, wakeup_window, event, start, timeoutNS);
-            if (result > 0) {
-                return true;
-            } else if (result == 0) {
-                return false;
-            } else {
-                /* There may be implementation-defined conditions where the backend cannot
-                 * reliably wait for the next event. If that happens, fall back to polling.
-                 */
-            }
-        }
+    result = SDL_WaitEventTimeout_Device(event, start, timeoutNS);
+    if (result > 0) {
+        return true;
+    } else if (result == 0) {
+        return false;
+    } else {
+        /* There may be implementation-defined conditions where the backend cannot
+         * reliably wait for the next event. If that happens, fall back to polling.
+         */
     }
 
     for (;;) {
@@ -1886,11 +2136,33 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
 
 static bool SDL_CallEventWatchers(SDL_Event *event)
 {
+    SDL_TemporaryMemoryState *state;
+    Uint64 last_kept_serial = 0;
+    bool result;
+
     if (event->common.type == SDL_EVENT_POLL_SENTINEL) {
         return true;
     }
+    if (SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
+        // Nothing was added since SDL_QuitEvents()
+        return true;
+    }
 
-    return SDL_DispatchEventWatchList(&SDL_event_watchers, event);
+    // The callbacks may pump events, and that must not free the memory of this event
+    state = SDL_GetTemporaryMemoryState(false);
+    if (state) {
+        last_kept_serial = state->last_kept_serial;
+        state->last_kept_serial = state->last_serial;
+    }
+
+    result = SDL_DispatchEventWatchList(&SDL_event_watchers, event);
+
+    // The callbacks may have created or freed the state
+    state = SDL_GetTemporaryMemoryState(false);
+    if (state) {
+        state->last_kept_serial = last_kept_serial;
+    }
+    return result;
 }
 
 bool SDL_PushEvent(SDL_Event *event)
@@ -1913,23 +2185,20 @@ bool SDL_PushEvent(SDL_Event *event)
 
 void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
 {
-    SDL_EventEntry *event, *next;
     SDL_LockMutex(SDL_event_lock);
     {
+        SDL_RemoveOutdatedEventWatches();
+
         // Set filter and discard pending events
         SDL_event_watchers.filter.callback = filter;
         SDL_event_watchers.filter.userdata = userdata;
         if (filter) {
-            // Cut all events not accepted by the filter
             SDL_LockMutex(SDL_EventQ.lock);
+            SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
             {
-                for (event = SDL_EventQ.head; event; event = next) {
-                    next = event->next;
-                    if (!filter(userdata, &event->event)) {
-                        SDL_CutEvent(event);
-                    }
-                }
+                SDL_FilterQueuedEvents(filter, userdata);
             }
+            SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
             SDL_UnlockMutex(SDL_EventQ.lock);
         }
     }
@@ -1942,6 +2211,7 @@ bool SDL_GetEventFilter(SDL_EventFilter *filter, void **userdata)
 
     SDL_LockMutex(SDL_event_lock);
     {
+        SDL_RemoveOutdatedEventWatches();
         event_ok = SDL_event_watchers.filter;
     }
     SDL_UnlockMutex(SDL_event_lock);
@@ -1957,47 +2227,80 @@ bool SDL_GetEventFilter(SDL_EventFilter *filter, void **userdata)
 
 bool SDL_AddEventWatch(SDL_EventFilter filter, void *userdata)
 {
-    return SDL_AddEventWatchList(&SDL_event_watchers, filter, userdata);
+    bool result;
+
+    SDL_LockMutex(SDL_event_lock);
+    {
+        SDL_RemoveOutdatedEventWatches();
+        result = SDL_AddEventWatchList(&SDL_event_watchers, filter, userdata);
+    }
+    SDL_UnlockMutex(SDL_event_lock);
+
+    return result;
 }
 
 void SDL_RemoveEventWatch(SDL_EventFilter filter, void *userdata)
 {
-    SDL_RemoveEventWatchList(&SDL_event_watchers, filter, userdata);
+    SDL_LockMutex(SDL_event_lock);
+    {
+        SDL_RemoveOutdatedEventWatches();
+        SDL_RemoveEventWatchList(&SDL_event_watchers, filter, userdata);
+    }
+    SDL_UnlockMutex(SDL_event_lock);
 }
 
 void SDL_FilterEvents(SDL_EventFilter filter, void *userdata)
 {
     SDL_LockMutex(SDL_EventQ.lock);
+    SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
     {
-        SDL_EventEntry *entry, *next;
-        for (entry = SDL_EventQ.head; entry; entry = next) {
-            next = entry->next;
-            if (!filter(userdata, &entry->event)) {
-                SDL_CutEvent(entry);
-            }
+        SDL_FilterQueuedEvents(filter, userdata);
+    }
+    SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
+    SDL_UnlockMutex(SDL_EventQ.lock);
+}
+
+// Returns true if this changed the state. Other threads may be changing the state of other events.
+static bool SDL_ChangeEventEnabled(Uint32 type, bool enabled)
+{
+    Uint8 hi = ((type >> 8) & 0xff);
+    Uint8 lo = (type & 0xff);
+    const Uint32 mask = (1U << (lo & 31));
+    Uint32 old_bits, new_bits;
+    SDL_DisabledEventBlock *block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
+
+    if (!block) {
+        if (enabled) {
+            return false;
+        }
+
+        block = (SDL_DisabledEventBlock *)SDL_calloc(1, sizeof(*block));
+        if (!block) {
+            // Out of memory, nothing we can do...
+            return false;
+        }
+        if (!SDL_CompareAndSwapAtomicPointer(&SDL_disabled_events[hi], NULL, block)) {
+            // Another thread was faster
+            SDL_free(block);
+            block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
         }
     }
-    SDL_UnlockMutex(SDL_EventQ.lock);
+
+    do {
+        old_bits = SDL_GetAtomicU32(&block->bits[lo / 32]);
+        new_bits = enabled ? (old_bits & ~mask) : (old_bits | mask);
+        if (new_bits == old_bits) {
+            return false;
+        }
+    } while (!SDL_CompareAndSwapAtomicU32(&block->bits[lo / 32], old_bits, new_bits));
+
+    return true;
 }
 
 void SDL_SetEventEnabled(Uint32 type, bool enabled)
 {
-    bool current_state;
-    Uint8 hi = ((type >> 8) & 0xff);
-    Uint8 lo = (type & 0xff);
-
-    if (SDL_disabled_events[hi] &&
-        (SDL_disabled_events[hi]->bits[lo / 32] & (1U << (lo & 31)))) {
-        current_state = false;
-    } else {
-        current_state = true;
-    }
-
-    if ((enabled != false) != current_state) {
+    if (SDL_ChangeEventEnabled(type, enabled)) {
         if (enabled) {
-            SDL_assert(SDL_disabled_events[hi] != NULL);
-            SDL_disabled_events[hi]->bits[lo / 32] &= ~(1U << (lo & 31));
-
             // Gamepad events depend on joystick events
             switch (type) {
             case SDL_EVENT_GAMEPAD_ADDED:
@@ -2021,15 +2324,8 @@ void SDL_SetEventEnabled(Uint32 type, bool enabled)
                 break;
             }
         } else {
-            // Disable this event type and discard pending events
-            if (!SDL_disabled_events[hi]) {
-                SDL_disabled_events[hi] = (SDL_DisabledEventBlock *)SDL_calloc(1, sizeof(SDL_DisabledEventBlock));
-            }
-            // Out of memory, nothing we can do...
-            if (SDL_disabled_events[hi]) {
-                SDL_disabled_events[hi]->bits[lo / 32] |= (1U << (lo & 31));
-                SDL_FlushEvent(type);
-            }
+            // Discard pending events
+            SDL_FlushEvent(type);
         }
 
         /* turn off drag'n'drop support if we've disabled the events.
@@ -2044,9 +2340,9 @@ bool SDL_EventEnabled(Uint32 type)
 {
     Uint8 hi = ((type >> 8) & 0xff);
     Uint8 lo = (type & 0xff);
+    SDL_DisabledEventBlock *block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
 
-    if (SDL_disabled_events[hi] &&
-        (SDL_disabled_events[hi]->bits[lo / 32] & (1U << (lo & 31)))) {
+    if (block && (SDL_GetAtomicU32(&block->bits[lo / 32]) & (1U << (lo & 31)))) {
         return false;
     } else {
         return true;
@@ -2058,10 +2354,17 @@ Uint32 SDL_RegisterEvents(int numevents)
     Uint32 event_base = 0;
 
     if (numevents > 0) {
-        int value = SDL_AddAtomicInt(&SDL_userevents, numevents);
-        if (value >= 0 && value <= (SDL_EVENT_LAST - SDL_EVENT_USER)) {
-            event_base = (Uint32)(SDL_EVENT_USER + value);
-        }
+        const int max_userevents = SDL_EVENT_LAST - SDL_EVENT_USER + 1;
+        int value;
+
+        do {
+            value = SDL_GetAtomicInt(&SDL_userevents);
+            if (numevents > max_userevents - value) {
+                return 0;
+            }
+        } while (!SDL_CompareAndSwapAtomicInt(&SDL_userevents, value, value + numevents));
+
+        event_base = (Uint32)(SDL_EVENT_USER + value);
     }
     return event_base;
 }
@@ -2121,7 +2424,6 @@ bool SDL_InitEvents(void)
 #endif
     SDL_AddHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
     SDL_AddHintCallback(SDL_HINT_POLL_SENTINEL, SDL_PollSentinelChanged, NULL);
-    SDL_InitMainThreadCallbacks();
     if (!SDL_StartEventLoop()) {
         SDL_RemoveHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
         return false;
@@ -2135,8 +2437,9 @@ bool SDL_InitEvents(void)
 void SDL_QuitEvents(void)
 {
     SDL_QuitQuit();
+    SDL_QuitMainThreadCallbacks(); // Before anything that waits for event filters and watches in other threads, because they may wait for a callback
     SDL_StopEventLoop();
-    SDL_QuitMainThreadCallbacks();
+    SDL_QuitEventWatches();
     SDL_RemoveHintCallback(SDL_HINT_POLL_SENTINEL, SDL_PollSentinelChanged, NULL);
     SDL_RemoveHintCallback(SDL_HINT_EVENT_LOGGING, SDL_EventLoggingChanged, NULL);
 #ifndef SDL_JOYSTICK_DISABLED

@@ -49,6 +49,16 @@ void VITA_InitKeyboard(void)
     }
 }
 
+static bool HasKey(const Uint8 *keys, Uint8 key)
+{
+    for (int i = 0; i < 6; i++) {
+        if (keys[i] == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void VITA_PollKeyboard(void)
 {
     // We skip polling keyboard if no window is created
@@ -168,20 +178,21 @@ void VITA_PollKeyboard(void)
 
             prev_modifiers = k_reports[numReports - 1].modifiers[0];
 
-            for (int i = 0; i < 6; i++) {
+            {
+                // A key that is held can move to another place when other keys are released
+                const Uint8 *keys = k_reports[numReports - 1].keycodes;
 
-                int keyCode = k_reports[numReports - 1].keycodes[i];
-
-                if (keyCode != prev_keys[i]) {
-
-                    if (prev_keys[i]) {
+                for (int i = 0; i < 6; i++) {
+                    if (prev_keys[i] && !HasKey(keys, prev_keys[i])) {
                         SDL_SendKeyboardKey(0, keyboardID, 0, prev_keys[i], false);
                     }
-                    if (keyCode) {
-                        SDL_SendKeyboardKey(0, keyboardID, 0, keyCode, true);
-                    }
-                    prev_keys[i] = keyCode;
                 }
+                for (int i = 0; i < 6; i++) {
+                    if (keys[i] && !HasKey(prev_keys, keys[i])) {
+                        SDL_SendKeyboardKey(0, keyboardID, 0, keys[i], true);
+                    }
+                }
+                SDL_memcpy(prev_keys, keys, sizeof(prev_keys));
             }
         }
     }

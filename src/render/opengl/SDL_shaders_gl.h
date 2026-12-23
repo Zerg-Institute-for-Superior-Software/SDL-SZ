@@ -46,6 +46,9 @@ typedef enum
     NUM_SHADERS
 } GL_Shader;
 
+// Yoffset, 0, Rcoeff, 0, Gcoeff, 0, Bcoeff, 0, UVpadding, 0, 0
+#define NUM_YUV_SHADER_PARAMS 20
+
 typedef struct GL_ShaderContext GL_ShaderContext;
 
 extern GL_ShaderContext *GL_CreateShaderContext(void);

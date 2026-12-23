@@ -22,6 +22,7 @@
 
 #ifdef SDL_HAVE_BLIT_0
 
+#include "SDL_pixels_c.h"
 #include "SDL_surface_c.h"
 
 // Functions to blit from bitmaps to other surfaces
@@ -736,6 +737,25 @@ SDL_FORCE_INLINE void BlitBto4Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     }
 }
 
+// Pixels may have an index that isn't in the palette, they are black
+static void GetBitmapColors(const SDL_Palette *palette, Uint8 alpha, SDL_Color colors[16])
+{
+    const int ncolors = SDL_min(palette->ncolors, 16);
+    bool is_opaque, has_alpha_channel;
+    int i;
+
+    SDL_DetectPalette(palette, &is_opaque, &has_alpha_channel);
+    SDL_memset(colors, 0, 16 * sizeof(*colors));
+    SDL_memcpy(colors, palette->colors, ncolors * sizeof(*colors));
+    for (i = 0; i < 16; ++i) {
+        if (is_opaque || i >= ncolors) {
+            colors[i].a = alpha;
+        } else {
+            colors[i].a = (Uint8)((colors[i].a * alpha) / 255);
+        }
+    }
+}
+
 static void BlitBtoNAlpha(SDL_BlitInfo *info)
 {
     int width = info->dst_w;
@@ -744,15 +764,16 @@ static void BlitBtoNAlpha(SDL_BlitInfo *info)
     Uint8 *dst = info->dst;
     int srcskip = info->src_skip;
     int dstskip = info->dst_skip;
-    const SDL_Color *srcpal = info->src_pal->colors;
+    SDL_Color srcpal[16];
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
     int srcbpp, dstbpp;
     int c;
     Uint32 pixelvalue, mask, align;
-    unsigned sR, sG, sB;
+    unsigned sR, sG, sB, sA;
     unsigned dR, dG, dB, dA;
-    const unsigned A = info->a;
+
+    GetBitmapColors(info->src_pal, info->a, srcpal);
 
     width += info->leading_skip;
 
@@ -785,8 +806,9 @@ static void BlitBtoNAlpha(SDL_BlitInfo *info)
                     sR = srcpal[bit].r;
                     sG = srcpal[bit].g;
                     sB = srcpal[bit].b;
+                    sA = srcpal[bit].a;
                     DISEMBLE_RGBA(dst, dstbpp, dstfmt, pixelvalue, dR, dG, dB, dA);
-                    ALPHA_BLEND_RGBA(sR, sG, sB, A, dR, dG, dB, dA);
+                    ALPHA_BLEND_RGBA(sR, sG, sB, sA, dR, dG, dB, dA);
                     ASSEMBLE_RGBA(dst, dstbpp, dstfmt, dR, dG, dB, dA);
                 }
                 byte >>= srcbpp;
@@ -813,8 +835,9 @@ static void BlitBtoNAlpha(SDL_BlitInfo *info)
                     sR = srcpal[bit].r;
                     sG = srcpal[bit].g;
                     sB = srcpal[bit].b;
+                    sA = srcpal[bit].a;
                     DISEMBLE_RGBA(dst, dstbpp, dstfmt, pixelvalue, dR, dG, dB, dA);
-                    ALPHA_BLEND_RGBA(sR, sG, sB, A, dR, dG, dB, dA);
+                    ALPHA_BLEND_RGBA(sR, sG, sB, sA, dR, dG, dB, dA);
                     ASSEMBLE_RGBA(dst, dstbpp, dstfmt, dR, dG, dB, dA);
                 }
                 byte <<= srcbpp;
@@ -836,14 +859,15 @@ static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    const SDL_Color *srcpal = info->src_pal->colors;
+    SDL_Color srcpal[16];
     int srcbpp, dstbpp;
     int c;
     Uint32 pixelvalue, mask, align;
-    unsigned sR, sG, sB;
+    unsigned sR, sG, sB, sA;
     unsigned dR, dG, dB, dA;
-    const unsigned A = info->a;
     Uint32 ckey = info->colorkey;
+
+    GetBitmapColors(info->src_pal, info->a, srcpal);
 
     width += info->leading_skip;
 
@@ -876,8 +900,9 @@ static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
                     sR = srcpal[bit].r;
                     sG = srcpal[bit].g;
                     sB = srcpal[bit].b;
+                    sA = srcpal[bit].a;
                     DISEMBLE_RGBA(dst, dstbpp, dstfmt, pixelvalue, dR, dG, dB, dA);
-                    ALPHA_BLEND_RGBA(sR, sG, sB, A, dR, dG, dB, dA);
+                    ALPHA_BLEND_RGBA(sR, sG, sB, sA, dR, dG, dB, dA);
                     ASSEMBLE_RGBA(dst, dstbpp, dstfmt, dR, dG, dB, dA);
                 }
                 byte >>= srcbpp;
@@ -904,8 +929,9 @@ static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
                     sR = srcpal[bit].r;
                     sG = srcpal[bit].g;
                     sB = srcpal[bit].b;
+                    sA = srcpal[bit].a;
                     DISEMBLE_RGBA(dst, dstbpp, dstfmt, pixelvalue, dR, dG, dB, dA);
-                    ALPHA_BLEND_RGBA(sR, sG, sB, A, dR, dG, dB, dA);
+                    ALPHA_BLEND_RGBA(sR, sG, sB, sA, dR, dG, dB, dA);
                     ASSEMBLE_RGBA(dst, dstbpp, dstfmt, dR, dG, dB, dA);
                 }
                 byte <<= srcbpp;

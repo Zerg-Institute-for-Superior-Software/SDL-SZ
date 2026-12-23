@@ -32,6 +32,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#if !defined(HAVE_PIPE2) && !defined(SDL_THREADS_DISABLED)
+#include <pthread.h>
+#endif
 
 #include "../SDL_sysprocess.h"
 #include "../../io/SDL_iostream_c.h"
@@ -46,9 +49,33 @@
 #define READ_END 0
 #define WRITE_END 1
 
+// A process that another thread creates must not inherit a new pipe. Without pipe2() that could happen until the pipe has
+// the close-on-exec flag, so no process can be created in the meantime.
+#if !defined(HAVE_PIPE2) && !defined(SDL_THREADS_DISABLED)
+static pthread_mutex_t inherit_lock = PTHREAD_MUTEX_INITIALIZER;
+#define LockInheritance()   pthread_mutex_lock(&inherit_lock)
+#define UnlockInheritance() pthread_mutex_unlock(&inherit_lock)
+#else
+#define LockInheritance()
+#define UnlockInheritance()
+#endif
+
 struct SDL_ProcessData {
     pid_t pid;
+    SDL_ProcessData *next;
 };
+
+// Processes that were still running when they were destroyed. Somebody has to wait for them once they exit, or they stay
+// around as zombies.
+static SDL_SpinLock destroyed_processes_lock;
+static SDL_ProcessData *destroyed_processes;
+
+// What the child that launches a background process reports back
+typedef struct BackgroundLaunch
+{
+    pid_t pid;
+    int error;
+} BackgroundLaunch;
 
 static void CleanupStream(void *userdata, void *value)
 {
@@ -58,6 +85,7 @@ static void CleanupStream(void *userdata, void *value)
     SDL_ClearProperty(process->props, property);
 }
 
+// The stream owns the file descriptor. It is also closed if this fails.
 static bool SetupStream(SDL_Process *process, int fd, const char *mode, const char *property)
 {
     // Set the file descriptor to non-blocking mode
@@ -68,10 +96,18 @@ static bool SetupStream(SDL_Process *process, int fd, const char *mode, const ch
         return false;
     }
 
-    SDL_SetPointerPropertyWithCleanup(SDL_GetIOProperties(io), "SDL.internal.process", process, CleanupStream, (void *)property);
-    SDL_SetPointerProperty(process->props, property, io);
+    SDL_PropertiesID props = SDL_GetIOProperties(io);
+    if (!props ||
+        !SDL_SetPointerPropertyWithCleanup(props, "SDL.internal.process", process, CleanupStream, (void *)property) ||
+        !SDL_SetPointerProperty(process->props, property, io)) {
+        SDL_CloseIO(io);
+        return false;
+    }
     return true;
 }
+
+// Set if SIGPIPE is ignored because of SDL and not because of the application
+static SDL_AtomicInt sigpipe_ignored;
 
 static void IgnoreSignal(int sig)
 {
@@ -83,6 +119,9 @@ static void IgnoreSignal(int sig)
 #else
     if (action.sa_handler == SIG_DFL) {
 #endif
+        if (sig == SIGPIPE) {
+            SDL_SetAtomicInt(&sigpipe_ignored, 1);
+        }
         action.sa_handler = SIG_IGN;
         sigaction(sig, &action, NULL);
     }
@@ -90,13 +129,22 @@ static void IgnoreSignal(int sig)
 
 static bool CreatePipe(int fds[2])
 {
+    // Make sure the pipe isn't accidentally inherited by another thread creating a process
+#ifdef HAVE_PIPE2
+    if (pipe2(fds, O_CLOEXEC) < 0) {
+        return SDL_SetError("pipe2() failed: %s", strerror(errno));
+    }
+#else
+    LockInheritance();
     if (pipe(fds) < 0) {
+        SDL_SetError("pipe() failed: %s", strerror(errno));
+        UnlockInheritance();
         return false;
     }
-
-    // Make sure the pipe isn't accidentally inherited by another thread creating a process
     fcntl(fds[READ_END], F_SETFD, fcntl(fds[READ_END], F_GETFD) | FD_CLOEXEC);
     fcntl(fds[WRITE_END], F_SETFD, fcntl(fds[WRITE_END], F_GETFD) | FD_CLOEXEC);
+    UnlockInheritance();
+#endif
 
     // Make sure we don't crash if we write when the pipe is closed
     IgnoreSignal(SIGPIPE);
@@ -104,7 +152,87 @@ static bool CreatePipe(int fds[2])
     return true;
 }
 
-static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *result)
+// Threads created by SDL block these signals, see SDL_SYS_SetupThread(). A new process inherits the mask, but it should get
+// them. If only some of them are blocked, that's up to the application.
+static void UnblockThreadSignals(sigset_t *mask)
+{
+    static const int thread_signals[] = {
+        SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGTERM, SIGWINCH,
+        SIGVTALRM, SIGPROF
+    };
+
+    for (int i = 0; i < SDL_arraysize(thread_signals); ++i) {
+        if (!sigismember(mask, thread_signals[i])) {
+            return;
+        }
+    }
+    for (int i = 0; i < SDL_arraysize(thread_signals); ++i) {
+        sigdelset(mask, thread_signals[i]);
+    }
+}
+
+// A new process should start with the signal state of the application, without the changes that SDL made
+static bool SetSpawnSignals(posix_spawnattr_t *attr)
+{
+    struct sigaction action;
+    sigset_t mask;
+    sigset_t default_signals;
+    int result;
+
+#ifdef SDL_THREADS_DISABLED
+    sigprocmask(SIG_SETMASK, NULL, &mask);
+#else
+    pthread_sigmask(SIG_SETMASK, NULL, &mask);
+#endif
+    UnblockThreadSignals(&mask);
+
+    // SDL can start to ignore SIGPIPE at any time before the process is created, even if it doesn't do that yet
+    sigemptyset(&default_signals);
+    sigaction(SIGPIPE, NULL, &action);
+    if (action.sa_handler != SIG_IGN || SDL_GetAtomicInt(&sigpipe_ignored)) {
+        sigaddset(&default_signals, SIGPIPE);
+    }
+
+    result = posix_spawnattr_setsigmask(attr, &mask);
+    if (result == 0) {
+        result = posix_spawnattr_setsigdefault(attr, &default_signals);
+    }
+    if (result == 0) {
+        result = posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    }
+    if (result != 0) {
+        return SDL_SetError("Couldn't set the signals of the process: %s", strerror(result));
+    }
+    return true;
+}
+
+static pid_t WaitForPID(pid_t pid, int *status, int options)
+{
+    pid_t result;
+    do {
+        result = waitpid(pid, status, options);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+
+static void ReapDestroyedProcesses(void)
+{
+    SDL_LockSpinlock(&destroyed_processes_lock);
+    SDL_ProcessData **link = &destroyed_processes;
+    while (*link) {
+        SDL_ProcessData *data = *link;
+        if (WaitForPID(data->pid, NULL, WNOHANG) == 0) {
+            // Still running
+            link = &data->next;
+        } else {
+            *link = data->next;
+            SDL_free(data);
+        }
+    }
+    SDL_UnlockSpinlock(&destroyed_processes_lock);
+}
+
+static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *result, int *nonblocking_fd)
 {
     SDL_IOStream *io = (SDL_IOStream *)SDL_GetPointerProperty(props, property, NULL);
     if (!io) {
@@ -116,6 +244,13 @@ static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *resul
     if (fd < 0) {
         SDL_SetError("%s doesn't have SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER available", property);
         return false;
+    }
+
+    // The streams of a process are non-blocking. The new process would share this mode, and programs don't expect it.
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0 && (flags & O_NONBLOCK)) {
+        fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+        *nonblocking_fd = fd;
     }
 
     *result = fd;
@@ -171,7 +306,10 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     int stdin_pipe[2] = { -1, -1 };
     int stdout_pipe[2] = { -1, -1 };
     int stderr_pipe[2] = { -1, -1 };
+    int nonblocking_fds[3] = { -1, -1, -1 };
     int fd = -1;
+
+    ReapDestroyedProcesses();
 
     // Keep the malloc() before exec() so that an OOM won't run a process at all
     envp = SDL_GetEnvironmentVariables(env);
@@ -189,6 +327,11 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     posix_spawnattr_t attr;
     posix_spawn_file_actions_t fa;
 
+    // Changing the value once the PID is known can't fail
+    if (!SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, 0)) {
+        goto posix_spawn_fail_none;
+    }
+
     if (posix_spawnattr_init(&attr) != 0) {
         SDL_SetError("posix_spawnattr_init failed: %s", strerror(errno));
         goto posix_spawn_fail_none;
@@ -197,6 +340,10 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     if (posix_spawn_file_actions_init(&fa) != 0) {
         SDL_SetError("posix_spawn_file_actions_init failed: %s", strerror(errno));
         goto posix_spawn_fail_attr;
+    }
+
+    if (!SetSpawnSignals(&attr)) {
+        goto posix_spawn_fail_all;
     }
 
     if (working_directory) {
@@ -238,7 +385,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
 
     switch (stdin_option) {
     case SDL_PROCESS_STDIO_REDIRECT:
-        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDIN_POINTER, &fd)) {
+        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDIN_POINTER, &fd, &nonblocking_fds[STDIN_FILENO])) {
             goto posix_spawn_fail_all;
         }
         if (posix_spawn_file_actions_adddup2(&fa, fd, STDIN_FILENO) != 0) {
@@ -268,7 +415,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
 
     switch (stdout_option) {
     case SDL_PROCESS_STDIO_REDIRECT:
-        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, &fd)) {
+        if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, &fd, &nonblocking_fds[STDOUT_FILENO])) {
             goto posix_spawn_fail_all;
         }
         if (posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO) != 0) {
@@ -304,7 +451,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     } else {
         switch (stderr_option) {
         case SDL_PROCESS_STDIO_REDIRECT:
-            if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDERR_POINTER, &fd)) {
+            if (!GetStreamFD(props, SDL_PROP_PROCESS_CREATE_STDERR_POINTER, &fd, &nonblocking_fds[STDERR_FILENO])) {
                 goto posix_spawn_fail_all;
             }
             if (posix_spawn_file_actions_adddup2(&fa, fd, STDERR_FILENO) != 0) {
@@ -333,34 +480,62 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         }
     }
 
+    // Set up the streams before there is a process, SDL_DestroyProcess() closes them if it can't be created
+    if (stdin_option == SDL_PROCESS_STDIO_APP) {
+        fd = stdin_pipe[WRITE_END];
+        stdin_pipe[WRITE_END] = -1;
+        if (!SetupStream(process, fd, "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
+            goto posix_spawn_fail_all;
+        }
+    }
+
+    if (stdout_option == SDL_PROCESS_STDIO_APP) {
+        fd = stdout_pipe[READ_END];
+        stdout_pipe[READ_END] = -1;
+        if (!SetupStream(process, fd, "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
+            goto posix_spawn_fail_all;
+        }
+    }
+
+    if (stderr_option == SDL_PROCESS_STDIO_APP) {
+        fd = stderr_pipe[READ_END];
+        stderr_pipe[READ_END] = -1;
+        if (!SetupStream(process, fd, "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
+            goto posix_spawn_fail_all;
+        }
+    }
+
     if (!AddFileDescriptorCloseActions(&fa)) {
         goto posix_spawn_fail_all;
     }
 
     // Spawn the new process
-    int result = 0;
     if (process->background) {
-        int status = -1;
+        BackgroundLaunch launch;
         int pid_pipe[2];
         if (!CreatePipe(pid_pipe)) {
             goto posix_spawn_fail_all;
         }
+        LockInheritance();
         const pid_t pid = fork();
+        if (pid != 0) {
+            UnlockInheritance();
+        }
         switch (pid) {
         case -1:
             SDL_SetError("fork() failed: %s", strerror(errno));
+            close(pid_pipe[READ_END]);
+            close(pid_pipe[WRITE_END]);
             goto posix_spawn_fail_all;
 
         case 0:
             // Detach from the terminal and launch the process
             setsid();
-            result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
-            if (result != 0) {
-                _exit(result);
-            }
+            SDL_zero(launch);
+            launch.error = posix_spawnp(&launch.pid, args[0], &fa, &attr, args, envp);
             // Write the PID back to the parent so it can be waited on
             close(pid_pipe[READ_END]);
-            if (write(pid_pipe[WRITE_END], &data->pid, sizeof(data->pid)) != sizeof(data->pid)) {
+            if (write(pid_pipe[WRITE_END], &launch, sizeof(launch)) != sizeof(launch)) {
                 _exit(errno);
             }
             close(pid_pipe[WRITE_END]);
@@ -369,24 +544,28 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         default:
             // Wait for the child to launch and report the PID back
             close(pid_pipe[WRITE_END]);
-            ssize_t bytes_read = read(pid_pipe[READ_END], &data->pid, sizeof(data->pid));
+            ssize_t bytes_read;
+            do {
+                bytes_read = read(pid_pipe[READ_END], &launch, sizeof(launch));
+            } while (bytes_read < 0 && errno == EINTR);
             close(pid_pipe[READ_END]);
-            if ((size_t)bytes_read != sizeof(data->pid)) {
-                SDL_SetError("Failed to read child PID from pipe: %s", strerror(errno));
+            // The child exits after its report, don't leave it as a zombie
+            WaitForPID(pid, NULL, 0);
+            if ((size_t)bytes_read != sizeof(launch)) {
+                SDL_SetError("Failed to read child PID from pipe");
                 goto posix_spawn_fail_all;
             }
-            if (waitpid(pid, &status, 0) < 0) {
-                SDL_SetError("waitpid() failed: %s", strerror(errno));
+            if (launch.error != 0) {
+                SDL_SetError("posix_spawn() failed: %s", strerror(launch.error));
                 goto posix_spawn_fail_all;
             }
-            if (status != 0) {
-                SDL_SetError("posix_spawn() failed: %d", status);
-                goto posix_spawn_fail_all;
-            }
+            data->pid = launch.pid;
             break;
         }
     } else {
-        result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
+        LockInheritance();
+        int result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
+        UnlockInheritance();
         if (result != 0) {
             SDL_SetError("posix_spawn() failed: %s", strerror(result));
             goto posix_spawn_fail_all;
@@ -395,23 +574,12 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, data->pid);
 
     if (stdin_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdin_pipe[WRITE_END], "wb", SDL_PROP_PROCESS_STDIN_POINTER)) {
-            close(stdin_pipe[WRITE_END]);
-        }
         close(stdin_pipe[READ_END]);
     }
-
     if (stdout_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stdout_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDOUT_POINTER)) {
-            close(stdout_pipe[READ_END]);
-        }
         close(stdout_pipe[WRITE_END]);
     }
-
     if (stderr_option == SDL_PROCESS_STDIO_APP) {
-        if (!SetupStream(process, stderr_pipe[READ_END], "rb", SDL_PROP_PROCESS_STDERR_POINTER)) {
-            close(stderr_pipe[READ_END]);
-        }
         close(stderr_pipe[WRITE_END]);
     }
 
@@ -430,6 +598,12 @@ posix_spawn_fail_attr:
     posix_spawnattr_destroy(&attr);
 
 posix_spawn_fail_none:
+    // The application can still use its streams, so put them back into the mode that they had
+    for (int i = 0; i < SDL_arraysize(nonblocking_fds); ++i) {
+        if (nonblocking_fds[i] >= 0) {
+            fcntl(nonblocking_fds[i], F_SETFL, fcntl(nonblocking_fds[i], F_GETFL) | O_NONBLOCK);
+        }
+    }
     if (stdin_pipe[READ_END] >= 0) {
         close(stdin_pipe[READ_END]);
     }
@@ -482,7 +656,7 @@ bool SDL_SYS_WaitProcess(SDL_Process *process, bool block, int *exitcode)
         *exitcode = 0;
         return true;
     } else {
-        ret = waitpid(pid, &wstatus, block ? 0 : WNOHANG);
+        ret = WaitForPID(pid, &wstatus, block ? 0 : WNOHANG);
         if (ret < 0) {
             if (errno == ECHILD) {
                 // We can't get the status because something else waited or
@@ -530,7 +704,16 @@ void SDL_SYS_DestroyProcess(SDL_Process *process)
         SDL_CloseIO(io);
     }
 
-    SDL_free(process->internal);
+    SDL_ProcessData *data = process->internal;
+    if (process->alive && !process->background) {
+        SDL_LockSpinlock(&destroyed_processes_lock);
+        data->next = destroyed_processes;
+        destroyed_processes = data;
+        SDL_UnlockSpinlock(&destroyed_processes_lock);
+    } else {
+        SDL_free(data);
+    }
+    ReapDestroyedProcesses();
 }
 
 #endif // SDL_PROCESS_POSIX

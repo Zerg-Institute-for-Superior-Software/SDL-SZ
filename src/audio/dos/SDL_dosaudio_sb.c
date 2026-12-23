@@ -174,7 +174,7 @@ static bool DOSSOUNDBLASTER_WaitDevice(SDL_AudioDevice *device)
     // when there is room so the cooperative main thread can process events.
     DOS_Yield();
 
-    for (;;) {
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
         // Available space = ring_size - (write - read).
         // ring_write is ours (audio thread only), ring_read is advanced by
         // the ISR. Read the ISR's copy so we see the latest drain position.
@@ -184,6 +184,7 @@ static bool DOSSOUNDBLASTER_WaitDevice(SDL_AudioDevice *device)
         }
         DOS_Yield();
     }
+    return true;
 }
 
 static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)
@@ -205,14 +206,16 @@ static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)
         device->spec.channels = 1;
     }
 
-    // Accept whatever frequency SDL3's audio layer passes in. For SB16 (DSP >= 4)
-    // the hardware supports 5000–44100 Hz via DSP command 0x41. For pre-SB16,
-    // clamp to hardware limits:
+    // Clamp the frequency to hardware limits. For SB16 (DSP >= 4) the hardware
+    // supports 5000–44100 Hz via DSP command 0x41. For pre-SB16:
     //   SB 1.x: max ~23 kHz mono
     //   SB 2.0 (DSP 2.x): max 44100 Hz mono (high-speed), ~23 kHz normal
     //   SB Pro (DSP 3.x): max 22050 Hz stereo, max 44100 Hz mono
-    if (!is_sb16 && device->spec.freq > 22050) {
-        device->spec.freq = 22050; // clamp to safe max for pre-SB16
+    // and the time constant can't express less than ~3.9 kHz.
+    if (is_sb16) {
+        device->spec.freq = SDL_clamp(device->spec.freq, 5000, 44100);
+    } else {
+        device->spec.freq = SDL_clamp(device->spec.freq, 4000, 22050); // safe range for pre-SB16
     }
     device->sample_frames = SDL_GetDefaultSampleFramesFromFreq(device->spec.freq);
 
@@ -241,7 +244,6 @@ static bool DOSSOUNDBLASTER_OpenDevice(SDL_AudioDevice *device)
     // allocate conventional memory for the DMA buffer.
     hidden->dma_channel = is_sb16 ? soundblaster_highdma_channel : soundblaster_dma_channel;
     if (hidden->dma_channel < 0) {
-        SDL_free(hidden);
         return SDL_SetError("No %s DMA channel configured in BLASTER environment variable",
                             is_sb16 ? "high (16-bit)" : "low (8-bit)");
     }
@@ -562,15 +564,21 @@ static bool IsSoundBlasterPresent(void)
             break;
 
         case 'I': // IRQ
-            soundblaster_irq = num;
+            if (num >= 1 && num <= 15) {
+                soundblaster_irq = num;
+            }
             break;
 
         case 'D': // DMA channel
-            soundblaster_dma_channel = num;
+            if (num <= 3) {
+                soundblaster_dma_channel = num;
+            }
             break;
 
         case 'H': // High DMA channel
-            soundblaster_highdma_channel = num;
+            if (num >= 5 && num <= 7) {
+                soundblaster_highdma_channel = num;
+            }
             break;
 
         // don't care about these.

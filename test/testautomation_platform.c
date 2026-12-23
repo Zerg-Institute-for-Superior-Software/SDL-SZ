@@ -490,6 +490,122 @@ static int SDLCALL platform_testGetPowerInfo(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Sets SDL_HINT_PREFERRED_LOCALES and compares the result of SDL_GetPreferredLocales() with
+ * a list in which the entries are separated by '|'.
+ */
+static void checkPreferredLocales(const char *hint, const char *expected, int expected_count)
+{
+    char text[512] = "";
+    int count = -1;
+    int entries = 0;
+    SDL_Locale **locales;
+
+    SDL_SetHintWithPriority(SDL_HINT_PREFERRED_LOCALES, hint, SDL_HINT_OVERRIDE);
+    locales = SDL_GetPreferredLocales(&count);
+    SDLTest_AssertPass("Call to SDL_GetPreferredLocales() with the hint '%s'", hint);
+
+    while (locales && locales[entries]) {
+        const SDL_Locale *locale = locales[entries++];
+        SDL_strlcat(text, (entries > 1) ? "|" : "", sizeof(text));
+        SDL_strlcat(text, locale->language ? locale->language : "(NULL)", sizeof(text));
+        if (locale->country) {
+            SDL_strlcat(text, "_", sizeof(text));
+            SDL_strlcat(text, locale->country, sizeof(text));
+        }
+    }
+    SDLTest_AssertCheck(SDL_strcmp(text, expected) == 0, "Check locales, expected: '%s', got: '%s'", expected, text);
+    SDLTest_AssertCheck(entries == expected_count, "Check number of entries before NULL, expected: %d, got: %d", expected_count, entries);
+    SDLTest_AssertCheck(count == expected_count, "Check count, expected: %d, got: %d", expected_count, count);
+    SDLTest_AssertCheck((locales != NULL) == (expected_count > 0), "Check that there is only a list if it has entries, got: %p", (void *)locales);
+    SDL_free(locales);
+}
+
+/**
+ * Tests SDL_GetPreferredLocales with empty entries in the hint
+ */
+static int SDLCALL platform_testPreferredLocalesEmptyEntries(void *arg)
+{
+    checkPreferredLocales("en_GB,jp,es_PT", "en_GB|jp|es_PT", 3);
+    checkPreferredLocales(" en_GB , jp ", "en_GB|jp", 2);
+    checkPreferredLocales("en_GB,", "en_GB", 1);
+    checkPreferredLocales("en_GB, ", "en_GB", 1);
+    checkPreferredLocales("en_GB,,de_DE", "en_GB|de_DE", 2);
+    checkPreferredLocales("en, ,fr", "en|fr", 2);
+    checkPreferredLocales(",en_GB", "en_GB", 1);
+    checkPreferredLocales(" ,, en_GB,jp ,,", "en_GB|jp", 2);
+    checkPreferredLocales("", "", 0);
+    checkPreferredLocales(",", "", 0);
+    checkPreferredLocales(" , ,", "", 0);
+    SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_GetPreferredLocales with a long list in the hint
+ */
+static int SDLCALL platform_testPreferredLocalesLongList(void *arg)
+{
+    checkPreferredLocales("en_GB,de_DE,fr_FR,es_ES,it_IT,pt_BR,nl_NL,sv_SE,da_DK,nb_NO,fi_FI,pl_PL,cs_CZ,hu_HU,ro_RO,"
+                          "el_GR,tr_TR,ru_RU,uk_UA,bg_BG,hr_HR,ast_ES,haw_US,ja_JP,ko_KR,zh_CN,eo",
+                          "en_GB|de_DE|fr_FR|es_ES|it_IT|pt_BR|nl_NL|sv_SE|da_DK|nb_NO|fi_FI|pl_PL|cs_CZ|hu_HU|ro_RO|"
+                          "el_GR|tr_TR|ru_RU|uk_UA|bg_BG|hr_HR|ast_ES|haw_US|ja_JP|ko_KR|zh_CN|eo",
+                          27);
+    SDL_ResetHint(SDL_HINT_PREFERRED_LOCALES);
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * Tests SDL_EncodeURL with every byte and with UTF-8 text
+ *
+ * \sa SDL_EncodeURL
+ */
+static int SDLCALL platform_testEncodeURL(void *arg)
+{
+    static const char unreserved[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789=._~";
+    static const char hex_digits[] = "0123456789ABCDEF";
+    static const struct
+    {
+        const char *text;
+        const char *no_encode_chars;
+        const char *expected;
+    } url_tests[] = {
+        { "", NULL, "" },
+        { "hello world", NULL, "hello%20world" },
+        { "/a b/c", "/", "/a%20b/c" },
+        { "M\xC3\xBCller", NULL, "M%C3%BCller" },                       /* U+00FC */
+        { "\xE6\x97\xA5\xE6\x9C\xAC", NULL, "%E6%97%A5%E6%9C%AC" },     /* U+65E5 U+672C */
+        { "\xF0\x9F\x98\x80", NULL, "%F0%9F%98%80" },                   /* U+1F600 */
+        { "\xC3\xBC/\xC3\xA9", "/\xBC", "%C3\xBC/%C3%A9" }
+    };
+    char *encoded;
+    int i;
+
+    for (i = 1; i < 256; ++i) {
+        const char text[2] = { (char)i, '\0' };
+        char expected[4] = { (char)i, '\0', '\0', '\0' };
+
+        if (!SDL_strchr(unreserved, i)) {
+            expected[0] = '%';
+            expected[1] = hex_digits[i / 16];
+            expected[2] = hex_digits[i % 16];
+        }
+        encoded = SDL_EncodeURL(text, NULL);
+        SDLTest_AssertCheck(encoded && SDL_strcmp(encoded, expected) == 0, "Encode byte 0x%02x, expected: '%s', got: '%s'", (unsigned int)i, expected, encoded);
+        SDL_free(encoded);
+    }
+
+    for (i = 0; i < SDL_arraysize(url_tests); ++i) {
+        encoded = SDL_EncodeURL(url_tests[i].text, url_tests[i].no_encode_chars);
+        SDLTest_AssertCheck(encoded && SDL_strcmp(encoded, url_tests[i].expected) == 0, "Encode '%s', expected: '%s', got: '%s'", url_tests[i].text, url_tests[i].expected, encoded);
+        SDL_free(encoded);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Platform test cases */
@@ -533,6 +649,18 @@ static const SDLTest_TestCaseReference platformTest10 = {
     platform_testGetPowerInfo, "platform_testGetPowerInfo", "Tests SDL_GetPowerInfo function", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference platformTest11 = {
+    platform_testPreferredLocalesEmptyEntries, "platform_testPreferredLocalesEmptyEntries", "Tests SDL_GetPreferredLocales with empty entries in the hint", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference platformTest12 = {
+    platform_testPreferredLocalesLongList, "platform_testPreferredLocalesLongList", "Tests SDL_GetPreferredLocales with a long list in the hint", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference platformTest13 = {
+    platform_testEncodeURL, "platform_testEncodeURL", "Tests SDL_EncodeURL with every byte and with UTF-8 text", TEST_ENABLED
+};
+
 /* Sequence of Platform test cases */
 static const SDLTest_TestCaseReference *platformTests[] = {
     &platformTest1,
@@ -545,6 +673,9 @@ static const SDLTest_TestCaseReference *platformTests[] = {
     &platformTest8,
     &platformTest9,
     &platformTest10,
+    &platformTest11,
+    &platformTest12,
+    &platformTest13,
     NULL
 };
 

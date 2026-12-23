@@ -45,6 +45,7 @@ static bool PSP_initialized = false;
 
 static void PSP_Destroy(SDL_VideoDevice *device)
 {
+    SDL_free(device->gl_data);
     SDL_free(device->internal);
     SDL_free(device);
 }
@@ -187,7 +188,12 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	unsigned char list[64] __attribute__((aligned(64)));
 	pspUtilityMsgDialogParams dialog;
 	int status;
+	int button;
     void *guBuffer = NULL;
+
+	// too many buttons
+	if (messageboxdata->numbuttons > 2)
+		return SDL_SetError("messageboxdata->numbuttons valid values are 0, 1, 2");
 
 	// check if it's possible to use existing video context
 	if (SDL_GetKeyboardFocus() == NULL) {
@@ -204,17 +210,19 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	// copy the message in, 512 bytes max
 	SDL_snprintf(dialog.message, sizeof(dialog.message), "%s\r\n\r\n%s", messageboxdata->title, messageboxdata->message);
 
-	// too many buttons
-	if (messageboxdata->numbuttons > 2)
-		return SDL_SetError("messageboxdata->numbuttons valid values are 0, 1, 2");
-
 	// we only have two options, "yes/no" or "ok"
 	if (messageboxdata->numbuttons == 2)
 		dialog.options |= PSP_UTILITY_MSGDIALOG_OPTION_YESNO_BUTTONS | PSP_UTILITY_MSGDIALOG_OPTION_DEFAULT_NO;
 
 	// start dialog
 	if (sceUtilityMsgDialogInitStart(&dialog) != 0)
+	{
+		if (guBuffer)
+		{
+			term_temporal_gu(guBuffer);
+		}
 		return SDL_SetError("sceUtilityMsgDialogInitStart() failed for some reason");
+	}
 
 	// loop while the dialog is active
 	status = PSP_UTILITY_DIALOG_NONE;
@@ -252,12 +260,11 @@ bool PSP_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 	}
 
 	// success
-	if (dialog.buttonPressed == PSP_UTILITY_MSGDIALOG_RESULT_YES)
-		*buttonID = messageboxdata->buttons[0].buttonID;
-	else if (dialog.buttonPressed == PSP_UTILITY_MSGDIALOG_RESULT_NO)
-		*buttonID = messageboxdata->buttons[1].buttonID;
+	button = (dialog.buttonPressed == PSP_UTILITY_MSGDIALOG_RESULT_NO) ? 1 : 0;
+	if (button < messageboxdata->numbuttons)
+		*buttonID = messageboxdata->buttons[button].buttonID;
 	else
-		*buttonID = messageboxdata->buttons[0].buttonID;
+		*buttonID = -1;
 
 	return true;
 }
@@ -385,6 +392,8 @@ void PSP_RestoreWindow(SDL_VideoDevice *_this, SDL_Window *window)
 }
 void PSP_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
+    SDL_free(window->internal);
+    window->internal = NULL;
 }
 
 bool PSP_HasScreenKeyboardSupport(SDL_VideoDevice *_this)

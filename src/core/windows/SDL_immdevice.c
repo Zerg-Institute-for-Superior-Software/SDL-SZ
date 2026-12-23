@@ -59,21 +59,29 @@ static const PROPERTYKEY SDL_PKEY_AudioEndpoint_StableId = { { 0x1da5d803, 0xd49
 static const PROPERTYKEY SDL_PKEY_Device_ContainerId = { { 0x8c7ed206, 0x3f8a, 0x4827,{ 0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c, } }, 2 };
 /* *INDENT-ON* */ // clang-format on
 
+typedef struct FindByDevIDData
+{
+    LPCWSTR devid;
+    bool recording;
+} FindByDevIDData;
+
 static bool FindByDevIDCallback(void *userdata, SDL_AudioDevice *device)
 {
-    LPCWSTR devid = (LPCWSTR)userdata;
-    if (devid && device && device->handle) {
+    const FindByDevIDData *data = (const FindByDevIDData *)userdata;
+    if (data->devid && device && device->handle && (device->recording == data->recording) && !SDL_GetAtomicInt(&device->zombie)) {  // lost devices don't come back, see AddDevice.
         const SDL_IMMDevice_HandleData *handle = (const SDL_IMMDevice_HandleData *)device->handle;
-        if (handle->immdevice_id && SDL_wcscmp(handle->immdevice_id, devid) == 0) {
+        if (handle->immdevice_id && SDL_wcscmp(handle->immdevice_id, data->devid) == 0) {
             return true;
         }
     }
     return false;
 }
 
-static SDL_AudioDevice *SDL_IMMDevice_FindByDevID(LPCWSTR devid)
+// A playback endpoint can have two devices, because we can also record what it plays, so you have to say which one you want.
+static SDL_AudioDevice *SDL_IMMDevice_FindByDevID(LPCWSTR devid, bool recording)
 {
-    return SDL_FindPhysicalAudioDeviceByCallback(FindByDevIDCallback, (void *) devid);
+    FindByDevIDData data = { devid, recording };
+    return SDL_FindPhysicalAudioDeviceByCallback(FindByDevIDCallback, &data);
 }
 
 LPGUID SDL_IMMDevice_GetDirectSoundGUID(SDL_AudioDevice *device)
@@ -146,30 +154,13 @@ void SDL_IMMDevice_FreeDeviceHandle(SDL_AudioDevice *device)
     }
 }
 
-static SDL_AudioDevice *SDL_IMMDevice_Add(const bool recording, const char *devname, WAVEFORMATEXTENSIBLE *fmt, LPCWSTR devid, GUID *dsoundguid, const char *container_id, const char *unique_id, SDL_AudioFormat force_format, bool supports_recording_playback_devices)
+static SDL_AudioDevice *AddDevice(const bool recording, const char *devname, const SDL_AudioSpec *spec, LPCWSTR devid, const GUID *dsoundguid, const char *container_id, const char *unique_id)
 {
-    /* You can have multiple endpoints on a device that are mutually exclusive ("Speakers" vs "Line Out" or whatever).
-       In a perfect world, things that are unplugged won't be in this collection. The only gotcha is probably for
-       phones and tablets, where you might have an internal speaker and a headphone jack and expect both to be
-       available and switch automatically. (!!! FIXME...?) */
-
-    if (!devname) {
-        return NULL;
-    }
-
     // see if we already have this one first.
-    SDL_AudioDevice *device = SDL_IMMDevice_FindByDevID(devid);
-    if (device) {
-        if (SDL_GetAtomicInt(&device->zombie)) {
-            // whoa, it came back! This can happen if you unplug and replug USB headphones while we're still keeping the SDL object alive.
-            // Kill this device's IMMDevice id; the device will go away when the app closes it, or maybe a new default device is chosen
-            // (possibly this reconnected device), so we just want to make sure IMMDevice doesn't try to find the old device by the existing ID string.
-            SDL_IMMDevice_HandleData *handle = (SDL_IMMDevice_HandleData *) device->handle;
-            SDL_free(handle->immdevice_id);
-            handle->immdevice_id = NULL;
-            device = NULL;  // add a new device, below.
-        }
-    }
+    // If you unplug and replug USB headphones while we're still keeping the SDL object alive, there is an old device with the same IMMDevice id.
+    // This doesn't find it, so we add a new device, below. The old one will go away when the app closes it, or maybe a new default device is
+    // chosen (possibly this reconnected device). Don't touch its id until then, the management thread of WASAPI might still be using it.
+    SDL_AudioDevice *device = SDL_IMMDevice_FindByDevID(devid, recording);
 
     if (!device) {
         // handle is freed by SDL_IMMDevice_FreeDeviceHandle!
@@ -184,41 +175,37 @@ static SDL_AudioDevice *SDL_IMMDevice_Add(const bool recording, const char *devn
         }
         SDL_copyp(&handle->directsound_guid, dsoundguid);
 
-        SDL_AudioSpec spec;
-        SDL_zero(spec);
-        spec.channels = (Uint8)fmt->Format.nChannels;
-        spec.freq = fmt->Format.nSamplesPerSec;
-        spec.format = (force_format != SDL_AUDIO_UNKNOWN) ? force_format : SDL_WaveFormatExToSDLFormat((WAVEFORMATEX *)fmt);
-
-        device = SDL_AddAudioDevice(recording, devname, container_id, unique_id, &spec, handle);
-
-        if (!recording && supports_recording_playback_devices) {
-            // handle is freed by SDL_IMMDevice_FreeDeviceHandle!
-            SDL_IMMDevice_HandleData *recording_handle = (SDL_IMMDevice_HandleData *)SDL_malloc(sizeof(*recording_handle));
-            if (!recording_handle) {
-                return NULL;
-            }
-
-            recording_handle->immdevice_id = SDL_wcsdup(devid);
-            if (!recording_handle->immdevice_id) {
-                SDL_free(recording_handle);
-                return NULL;
-            }
-
-            SDL_copyp(&recording_handle->directsound_guid, dsoundguid);
-
-            if (!SDL_AddAudioDevice(true, devname, container_id, unique_id, &spec, recording_handle)) {
-                SDL_free(recording_handle->immdevice_id);
-                SDL_free(recording_handle);
-            }
-        }
-
+        device = SDL_AddAudioDevice(recording, devname, container_id, unique_id, spec, handle);
         if (!device) {
             SDL_free(handle->immdevice_id);
             SDL_free(handle);
         }
     }
 
+    return device;
+}
+
+static SDL_AudioDevice *SDL_IMMDevice_Add(const bool recording, const char *devname, WAVEFORMATEXTENSIBLE *fmt, LPCWSTR devid, GUID *dsoundguid, const char *container_id, const char *unique_id, SDL_AudioFormat force_format, bool supports_recording_playback_devices)
+{
+    /* You can have multiple endpoints on a device that are mutually exclusive ("Speakers" vs "Line Out" or whatever).
+       In a perfect world, things that are unplugged won't be in this collection. The only gotcha is probably for
+       phones and tablets, where you might have an internal speaker and a headphone jack and expect both to be
+       available and switch automatically. (!!! FIXME...?) */
+
+    if (!devname) {
+        return NULL;
+    }
+
+    SDL_AudioSpec spec;
+    SDL_zero(spec);
+    spec.channels = (Uint8)fmt->Format.nChannels;
+    spec.freq = fmt->Format.nSamplesPerSec;
+    spec.format = (force_format != SDL_AUDIO_UNKNOWN) ? force_format : SDL_WaveFormatExToSDLFormat((WAVEFORMATEX *)fmt);
+
+    SDL_AudioDevice *device = AddDevice(recording, devname, &spec, devid, dsoundguid, container_id, unique_id);
+    if (!recording && supports_recording_playback_devices) {
+        AddDevice(true, devname, &spec, devid, dsoundguid, container_id, unique_id);
+    }
     return device;
 }
 
@@ -269,7 +256,7 @@ static ULONG STDMETHODCALLTYPE SDLMMNotificationClient_Release(IMMNotificationCl
 static HRESULT STDMETHODCALLTYPE SDLMMNotificationClient_OnDefaultDeviceChanged(IMMNotificationClient *iclient, EDataFlow flow, ERole role, LPCWSTR pwstrDeviceId)
 {
     if (role == SDL_IMMDevice_role) {
-        immcallbacks.default_audio_device_changed(SDL_IMMDevice_FindByDevID(pwstrDeviceId));
+        immcallbacks.default_audio_device_changed(SDL_IMMDevice_FindByDevID(pwstrDeviceId, flow == eCapture));
     }
     return S_OK;
 }
@@ -314,7 +301,10 @@ static HRESULT STDMETHODCALLTYPE SDLMMNotificationClient_OnDeviceStateChanged(IM
                     SDL_free(container_id);
                     SDL_free(unique_id);
                 } else {
-                    immcallbacks.audio_device_disconnected(SDL_IMMDevice_FindByDevID(pwstrDeviceId));
+                    immcallbacks.audio_device_disconnected(SDL_IMMDevice_FindByDevID(pwstrDeviceId, recording));
+                    if (!recording) {  // there might be a device that records from this one, too.
+                        immcallbacks.audio_device_disconnected(SDL_IMMDevice_FindByDevID(pwstrDeviceId, true));
+                    }
                 }
             }
             IMMEndpoint_Release(endpoint);
@@ -398,13 +388,17 @@ bool SDL_IMMDevice_Get(SDL_AudioDevice *device, IMMDevice **immdevice, bool reco
     SDL_assert(device != NULL);
     SDL_assert(immdevice != NULL);
 
+    if (!enumerator) {  // the audio subsystem is quitting, but there are still audio threads that might want to open their device again.
+        return SDL_SetError("IMMDevice support was shut down");
+    }
+
     LPCWSTR devid = SDL_IMMDevice_GetDevID(device);
     SDL_assert(devid != NULL);
 
     HRESULT ret;
     while ((ret = IMMDeviceEnumerator_GetDevice(enumerator, devid, immdevice)) == E_NOTFOUND) {
         const Uint64 now = SDL_GetTicks();
-        if (timeout > now) {
+        if ((timeout > now) && !SDL_GetAtomicInt(&device->zombie)) {  // if we lost this device in the meantime, only a new one can use this endpoint.
             const Uint64 ticksleft = timeout - now;
             SDL_Delay((Uint32)SDL_min(ticksleft, 300));   // wait awhile and try again.
             continue;

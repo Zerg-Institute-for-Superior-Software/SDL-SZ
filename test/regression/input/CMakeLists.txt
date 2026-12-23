@@ -1,0 +1,31 @@
+add_sdl_regression_test(input
+    SOURCES regress_input.c
+    CASES
+        keysym_without_unicode
+        quit_with_animated_cursor
+        touch_queries_without_video
+        relative_motion_after_resize
+        button_released_on_destroyed_window
+        finger_down_twice
+        finger_up_without_window
+        remove_touch_device_with_finger
+        quit_with_finger_down
+        mouse_emulation_disabled_during_touch
+        mouse_emulation_disabled_during_pen_stroke
+        touch_emulation_disabled_during_click
+        quit_during_click_with_touch_emulation
+        remove_touching_pen
+        touching_pen_leaves_proximity
+        pen_leaves_with_destroyed_window
+        pen_emulation_without_pen_events
+        keycodes_from_key_events
+        non_latin_keycodes_from_key_events
+        typed_characters
+        more_typed_characters_than_scancodes
+        replace_keymap_entries
+        key_names_on_french_keyboard
+        add_keyboard_without_video
+        replace_keymap
+        add_mouse_out_of_memory
+        remove_touch_device_watcher_changes_devices
+)

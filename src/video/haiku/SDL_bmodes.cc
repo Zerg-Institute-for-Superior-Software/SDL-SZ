@@ -41,10 +41,10 @@ extern "C" {
 #define WRAP_BMODE 1 // FIXME: Some debate as to whether this is necessary
 
 #if WRAP_BMODE
-/* This wrapper is here so that the internal can be freed without freeing
-   the display_mode structure */
+/* SDL frees the internal data together with the mode, so this holds a copy
+   of the display_mode structure */
 struct SDL_DisplayModeData {
-    display_mode *bmode;
+    display_mode bmode;
 };
 #endif
 
@@ -61,7 +61,7 @@ static SDL_INLINE SDL_BLooper *_GetBeLooper()
 static SDL_INLINE display_mode * _ExtractBMode(SDL_DisplayMode *mode)
 {
 #if WRAP_BMODE
-    return mode->internal->bmode;
+    return &mode->internal->bmode;
 #else
     return (display_mode *)mode->internal;
 #endif
@@ -179,7 +179,7 @@ static void _BDisplayModeToSdlDisplayMode(display_mode *bmode, SDL_DisplayMode *
 
 #if WRAP_BMODE
     SDL_DisplayModeData *data = (SDL_DisplayModeData *)SDL_calloc(1, sizeof(SDL_DisplayModeData));
-    data->bmode = bmode;
+    data->bmode = *bmode;
 
     mode->internal = data;
 #else
@@ -252,7 +252,11 @@ bool HAIKU_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
                 // FIXME: Apparently there are errors with colorspace changes
                 if (bmodes[i].space == this_bmode.space) {
                     _BDisplayModeToSdlDisplayMode(&bmodes[i], &mode);
-                    SDL_AddFullscreenDisplayMode(display, &mode);
+                    if (!SDL_AddFullscreenDisplayMode(display, &mode)) {
+#if WRAP_BMODE
+                        SDL_free(mode.internal);
+#endif
+                    }
                 }
             }
             retval = true;
@@ -278,7 +282,7 @@ bool HAIKU_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL
 
     // FIXME: Is the first option always going to be the right one?
     uint32 c = 0, i;
-    display_mode *bmode_list;
+    display_mode *bmode_list = NULL;
     bscreen.GetModeList(&bmode_list, &c);
     for (i = 0; i < c; ++i) {
         if (    bmode_list[i].space == bmode->space &&
@@ -289,11 +293,11 @@ bool HAIKU_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL
         }
     }
 
-    if (bscreen.SetMode(bmode) != B_OK) {
+    const status_t status = bscreen.SetMode(bmode);
+    free(bmode_list); // This should NOT be SDL_free()
+    if (status != B_OK) {
         return SDL_SetError("Bad video mode");
     }
-
-    free(bmode_list); // This should NOT be SDL_free()
 
 #ifdef SDL_VIDEO_OPENGL
     /* FIXME: Is there some way to reboot the OpenGL context?  This doesn't

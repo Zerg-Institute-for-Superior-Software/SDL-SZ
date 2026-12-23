@@ -35,6 +35,28 @@ extern "C" {
 
 #include "SDL_ngageaudio.hpp"
 
+// SDL can close the device at any time while the audio threads run, and its mutexes do nothing on
+// this platform. The threads may use the device only between AcquireDevice() and ReleaseDevice().
+static SDL_AtomicInt gDeviceUsers;
+
+static SDL_AudioDevice *AcquireDevice()
+{
+    SDL_AddAtomicInt(&gDeviceUsers, 1);
+    return NGAGE_GetAudioDeviceAddr();
+}
+
+static void ReleaseDevice()
+{
+    SDL_AddAtomicInt(&gDeviceUsers, -1);
+}
+
+void NGAGE_WaitForAudioDeviceUsers(void)
+{
+    while (SDL_GetAtomicInt(&gDeviceUsers) > 0) {
+        User::After(1000);
+    }
+}
+
 CAudio::CAudio() : CActive(EPriorityStandard), iBufDes(NULL, 0) {}
 
 CAudio *CAudio::NewL(TInt aLatency)
@@ -160,7 +182,6 @@ TInt CAudio::ProcessThreadCB(TAny *aPtr)
         return KErrNoMemory;
 
     CAudio *self = static_cast<CAudio *>(aPtr);
-    SDL_AudioDevice *device = NGAGE_GetAudioDeviceAddr();
 
     TInt processTick = 40000; // Default 40ms
     const char *tickHint = SDL_GetHint(SDL_HINT_AUDIO_NGAGE_PROCESS_TICK);
@@ -169,13 +190,22 @@ TInt CAudio::ProcessThreadCB(TAny *aPtr)
     }
 
     while (self->iStreamStarted) {
-        if (self->iState == EStatePlaying && !self->iBufferReady) {
-            /* Ask SDL to mix audio into buffer[fill_index]*/
-            SDL_PlaybackAudioThreadIterate(device);
+        TBool mixed = EFalse;
 
-            /*  Signal AudioThreadCB to write it*/
-            self->iBufferReady = ETrue;
-        } else {
+        if (self->iState == EStatePlaying && !self->iBufferReady) {
+            SDL_AudioDevice *device = AcquireDevice();
+            if (device) {
+                /* Ask SDL to mix audio into buffer[fill_index]*/
+                SDL_PlaybackAudioThreadIterate(device);
+
+                /*  Signal AudioThreadCB to write it*/
+                self->iBufferReady = ETrue;
+                mixed = ETrue;
+            }
+            ReleaseDevice();
+        }
+
+        if (!mixed) {
             /*if we are not ready to obtain the mix data we sleep a bit this thread*/
             User::After(processTick);
         }
@@ -220,9 +250,7 @@ TInt AudioThreadCB(TAny *aParams)
 
             /*there is some mix data sound ready*/
             if (audio->iBufferReady) {
-                audio->iBufferReady = EFalse;
-
-                SDL_AudioDevice *device = NGAGE_GetAudioDeviceAddr();
+                SDL_AudioDevice *device = AcquireDevice();
 
                 if (device && device->hidden) {
                     SDL_PrivateAudioData *phdata = (SDL_PrivateAudioData *)device->hidden;
@@ -239,6 +267,10 @@ TInt AudioThreadCB(TAny *aParams)
                         phdata->fill_index = 1 - phdata->fill_index;
                     }
                 }
+                ReleaseDevice();
+
+                /*ProcessThreadCB can mix now, not before the buffers have been swapped*/
+                audio->iBufferReady = EFalse;
             }
 
             /*sleep a bit this thread not to hog the CPU*/
@@ -265,16 +297,17 @@ void CAudio::MaoscOpenComplete(TInt aError)
     if (aError == KErrNone) {
         /*setting the volume to max, users can change the volume later of their channels individually in code*/
         iStream->SetVolume(iStream->MaxVolume());
-        iStreamStarted = ETrue;
 
         /* Wait until SDL has set devptr and hidden data*/
-        SDL_AudioDevice *device = NULL;
-        while (!device || !device->hidden) {
+        while (!NGAGE_GetAudioDeviceAddr()) {
+            if (!gAudioRunning) {
+                return; /* The app ends, and it never opened a device.*/
+            }
             User::After(10000); // 10ms poll
-            device = NGAGE_GetAudioDeviceAddr();
         }
 
         /* Now start the ProcessThreadCB thread*/
+        iStreamStarted = ETrue;
         StartThread();
 
         /* Kickstart: device is guaranteed valid now*/
@@ -369,6 +402,9 @@ void DeinitAudio()
     User::WaitForRequest(status);
 
     audioThread.Close();
+
+    // ProcessThreadCB was killed, maybe while it was using the device.
+    SDL_SetAtomicInt(&gDeviceUsers, 0);
 }
 
 #endif // SDL_AUDIO_DRIVER_NGAGE

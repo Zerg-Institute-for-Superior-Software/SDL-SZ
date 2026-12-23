@@ -385,6 +385,8 @@ static bool FlushRenderCommandsIfGPURenderStateNeeded(SDL_GPURenderState *state)
 
 bool SDL_FlushRenderer(SDL_Renderer *renderer)
 {
+    CHECK_RENDERER_MAGIC(renderer, false);
+
     if (!FlushRenderCommands(renderer)) {
         return false;
     }
@@ -452,20 +454,34 @@ static SDL_RenderCommand *AllocateRenderCommand(SDL_Renderer *renderer)
     return result;
 }
 
+// Whole numbers can be slightly off after scaling, don't let that turn into another pixel
+float SDL_RemoveScaleError(float value)
+{
+    // Calculating the logical scale, multiplying it with the render scale, and using the result are rounded by up to half an epsilon each
+    const float tolerance = SDL_fabsf(value) * (1.5f * SDL_FLT_EPSILON);
+    const float nearest = SDL_roundf(value);
+    return (SDL_fabsf(value - nearest) <= tolerance) ? nearest : value;
+}
+
+// Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to others
+static void GetPixelRange(float position, float offset, float size, int *pixel_position, int *pixel_size)
+{
+    const double limit = (double)(1 << 28);
+    const double start = SDL_floorf(SDL_RemoveScaleError(position) + offset);
+    const double end = start + SDL_ceilf(SDL_RemoveScaleError(size));
+
+    *pixel_position = (int)SDL_clamp(start, -limit, limit);
+    *pixel_size = (int)SDL_clamp(end, -limit, limit) - *pixel_position;
+}
+
 static void UpdatePixelViewport(SDL_Renderer *renderer, SDL_RenderViewState *view)
 {
-    view->pixel_viewport.x = (int)SDL_floorf((view->viewport.x * view->current_scale.x) + view->logical_offset.x);
-    view->pixel_viewport.y = (int)SDL_floorf((view->viewport.y * view->current_scale.y) + view->logical_offset.y);
-    if (view->viewport.w >= 0) {
-        view->pixel_viewport.w = (int)SDL_ceilf(view->viewport.w * view->current_scale.x);
-    } else {
-        view->pixel_viewport.w = view->pixel_w;
-    }
-    if (view->viewport.h >= 0) {
-        view->pixel_viewport.h = (int)SDL_ceilf(view->viewport.h * view->current_scale.y);
-    } else {
-        view->pixel_viewport.h = view->pixel_h;
-    }
+    const float x = view->viewport.x * view->current_scale.x;
+    const float y = view->viewport.y * view->current_scale.y;
+    const float w = (view->viewport.w >= 0) ? (view->viewport.w * view->current_scale.x) : (float)view->pixel_w;
+    const float h = (view->viewport.h >= 0) ? (view->viewport.h * view->current_scale.y) : (float)view->pixel_h;
+    GetPixelRange(x, view->logical_offset.x, w, &view->pixel_viewport.x, &view->pixel_viewport.w);
+    GetPixelRange(y, view->logical_offset.y, h, &view->pixel_viewport.y, &view->pixel_viewport.h);
 }
 
 static bool QueueCmdSetViewport(SDL_Renderer *renderer)
@@ -499,10 +515,8 @@ static void UpdatePixelClipRect(SDL_Renderer *renderer, SDL_RenderViewState *vie
 {
     const float scale_x = view->current_scale.x;
     const float scale_y = view->current_scale.y;
-    view->pixel_clip_rect.x = (int)SDL_floorf(view->clip_rect.x * scale_x);
-    view->pixel_clip_rect.y = (int)SDL_floorf(view->clip_rect.y * scale_y);
-    view->pixel_clip_rect.w = (int)SDL_ceilf(view->clip_rect.w * scale_x);
-    view->pixel_clip_rect.h = (int)SDL_ceilf(view->clip_rect.h * scale_y);
+    GetPixelRange(view->clip_rect.x * scale_x, 0.0f, view->clip_rect.w * scale_x, &view->pixel_clip_rect.x, &view->pixel_clip_rect.w);
+    GetPixelRange(view->clip_rect.y * scale_y, 0.0f, view->clip_rect.h * scale_y, &view->pixel_clip_rect.y, &view->pixel_clip_rect.h);
 }
 
 static bool QueueCmdSetClipRect(SDL_Renderer *renderer)
@@ -537,7 +551,8 @@ static bool QueueCmdSetDrawColor(SDL_Renderer *renderer, SDL_FColor *color)
         color->r != renderer->last_queued_color.r ||
         color->g != renderer->last_queued_color.g ||
         color->b != renderer->last_queued_color.b ||
-        color->a != renderer->last_queued_color.a) {
+        color->a != renderer->last_queued_color.a ||
+        renderer->color_scale != renderer->last_queued_color_scale) {
         SDL_RenderCommand *cmd = AllocateRenderCommand(renderer);
         result = false;
 
@@ -551,6 +566,7 @@ static bool QueueCmdSetDrawColor(SDL_Renderer *renderer, SDL_FColor *color)
                 cmd->command = SDL_RENDERCMD_NO_OP;
             } else {
                 renderer->last_queued_color = *color;
+                renderer->last_queued_color_scale = renderer->color_scale;
                 renderer->color_queued = true;
             }
         }
@@ -963,7 +979,7 @@ static void UpdateHDRProperties(SDL_Renderer *renderer)
     UpdateColorScale(renderer);
 }
 
-static void UpdateLogicalPresentation(SDL_Renderer *renderer);
+static void UpdateLogicalPresentation(SDL_Renderer *renderer, SDL_RenderViewState *view);
 
 
 int SDL_GetNumRenderDrivers(void)
@@ -1005,10 +1021,7 @@ static bool SDL_RendererEventWatch(void *userdata, SDL_Event *event)
     if (event->type == SDL_EVENT_WINDOW_RESIZED ||
         event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
         event->type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED) {
-            SDL_RenderViewState *view = renderer->view;
-            renderer->view = &renderer->main_view;  // only update the main_view (the window framebuffer) for window changes.
-            UpdateLogicalPresentation(renderer);
-            renderer->view = view;  // put us back on whatever the current render target's actual view is.
+            UpdateLogicalPresentation(renderer, &renderer->main_view);  // only update the main_view (the window framebuffer) for window changes.
     } else if (event->type == SDL_EVENT_WINDOW_HIDDEN) {
         renderer->hidden = true;
     } else if (event->type == SDL_EVENT_WINDOW_SHOWN) {
@@ -1176,18 +1189,11 @@ static bool SDL_UpdateSoftwareRendererOutput(SDL_Renderer *renderer, SDL_Window 
 
     renderer->window = window;
 
-    if (surface) {
-        renderer->main_view.pixel_w = surface->w;
-        renderer->main_view.pixel_h = surface->h;
-    } else {
-        renderer->main_view.pixel_w = 0;
-        renderer->main_view.pixel_h = 0;
-    }
+    renderer->main_view.viewport.x = 0;
+    renderer->main_view.viewport.y = 0;
     renderer->main_view.viewport.w = -1;
     renderer->main_view.viewport.h = -1;
-    UpdatePixelViewport(renderer, &renderer->main_view);
-    UpdatePixelClipRect(renderer, &renderer->main_view);
-    UpdateMainViewDimensions(renderer);
+    UpdateLogicalPresentation(renderer, &renderer->main_view);
 
     renderer->SDR_white_point = 1.0f;
     renderer->HDR_headroom = 1.0f;
@@ -1285,11 +1291,13 @@ SDL_Renderer *SDL_CreateRendererWithProperties(SDL_PropertiesID props)
 #endif
 
     SDL_Renderer *renderer = (SDL_Renderer *)SDL_calloc(1, sizeof(*renderer));
+    if (renderer && !SDL_SetObjectValid(renderer, SDL_OBJECT_TYPE_RENDERER, true)) {
+        SDL_free(renderer);
+        renderer = NULL;
+    }
     if (!renderer) {
         goto error;
     }
-
-    SDL_SetObjectValid(renderer, SDL_OBJECT_TYPE_RENDERER, true);
 
     hint = SDL_GetHint(SDL_HINT_RENDER_VSYNC);
     if (hint && *hint) {
@@ -1480,25 +1488,28 @@ error:
 
 SDL_Renderer *SDL_CreateRenderer(SDL_Window *window, const char *name)
 {
-    SDL_Renderer *renderer;
+    SDL_Renderer *renderer = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
-    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, name);
-    renderer = SDL_CreateRendererWithProperties(props);
+    if (props &&
+        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window) &&
+        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, name)) {
+        renderer = SDL_CreateRendererWithProperties(props);
+    }
     SDL_DestroyProperties(props);
     return renderer;
 }
 
 SDL_Renderer *SDL_CreateGPURenderer(SDL_GPUDevice *device, SDL_Window *window)
 {
-    SDL_Renderer *renderer;
+    SDL_Renderer *renderer = NULL;
 
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER, device);
-    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
-    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
-
-    renderer = SDL_CreateRendererWithProperties(props);
+    if (props &&
+        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER, device) &&
+        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window) &&
+        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER)) {
+        renderer = SDL_CreateRendererWithProperties(props);
+    }
     SDL_DestroyProperties(props);
     return renderer;
 }
@@ -1518,12 +1529,14 @@ SDL_GPUDevice *SDL_GetGPURendererDevice(SDL_Renderer *renderer)
 SDL_Renderer *SDL_CreateSoftwareRenderer(SDL_Surface *surface)
 {
 #ifdef SDL_VIDEO_RENDER_SW
-    SDL_Renderer *renderer;
+    SDL_Renderer *renderer = NULL;
 
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_SOFTWARE_RENDERER);
-    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_SURFACE_POINTER, surface);
-    renderer = SDL_CreateRendererWithProperties(props);
+    if (props &&
+        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_SOFTWARE_RENDERER) &&
+        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_SURFACE_POINTER, surface)) {
+        renderer = SDL_CreateRendererWithProperties(props);
+    }
     SDL_DestroyProperties(props);
     return renderer;
 #else
@@ -1632,9 +1645,40 @@ static bool IsSupportedFormat(SDL_Renderer *renderer, SDL_PixelFormat format)
     return false;
 }
 
+// Check whether the application wants to use its own texture with this renderer
+static bool HasApplicationTexture(SDL_Renderer *renderer, SDL_PropertiesID props)
+{
+    static const struct
+    {
+        const char *renderer;
+        const char *property;
+    } textures[] = {
+        { "direct3d11", SDL_PROP_TEXTURE_CREATE_D3D11_TEXTURE_POINTER },
+        { "direct3d12", SDL_PROP_TEXTURE_CREATE_D3D12_TEXTURE_POINTER },
+        { "metal", SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER },
+        { "metal", SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_POINTER },
+        { "opengl", SDL_PROP_TEXTURE_CREATE_OPENGL_TEXTURE_NUMBER },
+        { "opengles2", SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER },
+        { "vulkan", SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER },
+        { SDL_GPU_RENDERER, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER }
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        if (SDL_strcmp(renderer->name, textures[i].renderer) == 0 &&
+            (SDL_GetPointerProperty(props, textures[i].property, NULL) ||
+             SDL_GetNumberProperty(props, textures[i].property, 0))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_PixelFormat format, bool hasAlpha)
 {
     int i;
+
+    hasAlpha = hasAlpha || SDL_ISPIXELFORMAT_ALPHA(format);
 
     if (format == SDL_PIXELFORMAT_MJPG) {
         // We'll decode to SDL_PIXELFORMAT_NV12 or SDL_PIXELFORMAT_RGBA32
@@ -1658,13 +1702,15 @@ static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_Pix
     } else if (SDL_ISPIXELFORMAT_10BIT(format) || SDL_ISPIXELFORMAT_FLOAT(format)) {
         if (SDL_ISPIXELFORMAT_10BIT(format)) {
             for (i = 0; i < renderer->num_texture_formats; ++i) {
-                if (SDL_ISPIXELFORMAT_10BIT(renderer->texture_formats[i])) {
+                if (SDL_ISPIXELFORMAT_10BIT(renderer->texture_formats[i]) &&
+                    (!hasAlpha || SDL_ISPIXELFORMAT_ALPHA(renderer->texture_formats[i]))) {
                     return renderer->texture_formats[i];
                 }
             }
         }
         for (i = 0; i < renderer->num_texture_formats; ++i) {
-            if (SDL_ISPIXELFORMAT_FLOAT(renderer->texture_formats[i])) {
+            if (SDL_ISPIXELFORMAT_FLOAT(renderer->texture_formats[i]) &&
+                (!hasAlpha || SDL_ISPIXELFORMAT_ALPHA(renderer->texture_formats[i]))) {
                 return renderer->texture_formats[i];
             }
         }
@@ -1678,7 +1724,6 @@ static SDL_PixelFormat GetClosestSupportedFormat(SDL_Renderer *renderer, SDL_Pix
     } else {
         int type = SDL_PIXELTYPE(format);
         int layout = SDL_PIXELLAYOUT(format);
-        hasAlpha = hasAlpha || SDL_ISPIXELFORMAT_ALPHA(format);
 
         // We just want to match the first format that has the same channels
         for (i = 0; i < renderer->num_texture_formats; ++i) {
@@ -1712,7 +1757,9 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     int h = (int)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 0);
     SDL_Palette *palette = (SDL_Palette *)SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_PALETTE_POINTER, NULL);
     SDL_Colorspace default_colorspace;
+    bool supported_format;
     bool texture_is_fourcc_and_target;
+    bool draw_as_srgb;
 
     CHECK_RENDERER_MAGIC(renderer, NULL);
 
@@ -1742,14 +1789,25 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
         return NULL;
     }
 
+    supported_format = IsSupportedFormat(renderer, format);
+    if (!supported_format && HasApplicationTexture(renderer, props)) {
+        // The pixels of a texture that belongs to the application can't be converted.
+        // The GPU renderer only lists formats that also work for render targets, and checks the other ones itself.
+        if (access == SDL_TEXTUREACCESS_TARGET || SDL_strcmp(renderer->name, SDL_GPU_RENDERER) != 0) {
+            SDL_SetError("Existing %s textures are not supported by the %s renderer", SDL_GetPixelFormatName(format), renderer->name);
+            return NULL;
+        }
+        supported_format = true;
+    }
+
     default_colorspace = SDL_GetDefaultColorspaceForFormat(format);
 
     texture = (SDL_Texture *)SDL_calloc(1, sizeof(*texture));
-    if (!texture) {
+    if (!texture || !SDL_SetObjectValid(texture, SDL_OBJECT_TYPE_TEXTURE, true)) {
+        SDL_free(texture);
         return NULL;
     }
     texture->refcount = 1;
-    SDL_SetObjectValid(texture, SDL_OBJECT_TYPE_TEXTURE, true);
     texture->colorspace = (SDL_Colorspace)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, default_colorspace);
     texture->format = format;
     texture->access = access;
@@ -1788,14 +1846,20 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     // FOURCC format cannot be used directly by renderer back-ends for target texture
     texture_is_fourcc_and_target = (access == SDL_TEXTUREACCESS_TARGET && SDL_ISPIXELFORMAT_FOURCC(format));
 
-    if (!texture_is_fourcc_and_target && IsSupportedFormat(renderer, format)) {
+    // The software renderer can't convert colors to HDR10, so it draws to a native texture that is sRGB
+    draw_as_srgb = (renderer->software && access == SDL_TEXTUREACCESS_TARGET);
+
+    if (!texture_is_fourcc_and_target && supported_format &&
+        !(draw_as_srgb && SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_TRANSFER_CHARACTERISTICS_PQ)) {
         if (!renderer->CreateTexture(renderer, texture, props)) {
             SDL_DestroyTexture(texture);
             return NULL;
         }
     } else {
         SDL_PixelFormat closest_format;
-        SDL_PropertiesID native_props = SDL_CreateProperties();
+        SDL_Colorspace native_colorspace;
+        SDL_TextureAccess native_access = texture->access;
+        SDL_PropertiesID native_props;
 
         if (!texture_is_fourcc_and_target) {
             closest_format = GetClosestSupportedFormat(renderer, format, false);
@@ -1804,27 +1868,30 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
         }
 
         if (format == SDL_PIXELFORMAT_MJPG && closest_format == SDL_PIXELFORMAT_NV12) {
-            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_JPEG);
+            native_colorspace = SDL_COLORSPACE_JPEG;
         } else {
-            default_colorspace = SDL_GetDefaultColorspaceForFormat(closest_format);
+            default_colorspace = draw_as_srgb ? SDL_COLORSPACE_SRGB : SDL_GetDefaultColorspaceForFormat(closest_format);
             if (SDL_COLORSPACETYPE(texture->colorspace) == SDL_COLORSPACETYPE(default_colorspace) &&
                 SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_COLORSPACETRANSFER(default_colorspace)) {
-                SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, texture->colorspace);
+                native_colorspace = texture->colorspace;
             } else {
-                SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, default_colorspace);
+                native_colorspace = default_colorspace;
             }
         }
-        SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, closest_format);
         if (SDL_ISPIXELFORMAT_INDEXED(texture->format)) {
             // We're going to be uploading pixels frequently as the palette changes
-            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
-        } else {
-            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, texture->access);
+            native_access = SDL_TEXTUREACCESS_STREAMING;
         }
-        SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, texture->w);
-        SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, texture->h);
 
-        texture->native = SDL_CreateTextureWithProperties(renderer, native_props);
+        native_props = SDL_CreateProperties();
+        if (native_props &&
+            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, native_colorspace) &&
+            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, closest_format) &&
+            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, native_access) &&
+            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, texture->w) &&
+            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, texture->h)) {
+            texture->native = SDL_CreateTextureWithProperties(renderer, native_props);
+        }
         SDL_DestroyProperties(native_props);
         if (!texture->native) {
             SDL_DestroyTexture(texture);
@@ -1897,13 +1964,15 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
 
 SDL_Texture *SDL_CreateTexture(SDL_Renderer *renderer, SDL_PixelFormat format, SDL_TextureAccess access, int w, int h)
 {
-    SDL_Texture *texture;
+    SDL_Texture *texture = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, access);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h);
-    texture = SDL_CreateTextureWithProperties(renderer, props);
+    if (props &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, access) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h)) {
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+    }
     SDL_DestroyProperties(props);
     return texture;
 }
@@ -1911,6 +1980,8 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *renderer, SDL_PixelFormat format, S
 static bool SDL_UpdateTextureFromSurface(SDL_Texture *texture, SDL_Rect *rect, SDL_Surface *surface)
 {
     bool direct_update;
+    bool result;
+
     if (surface->format == texture->format &&
         SDL_GetSurfaceColorspace(surface) == texture->colorspace) {
         if (SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
@@ -1931,22 +2002,25 @@ static bool SDL_UpdateTextureFromSurface(SDL_Texture *texture, SDL_Rect *rect, S
 
     if (direct_update) {
         if (SDL_MUSTLOCK(surface)) {
-            if (SDL_LockSurface(surface)) {
-                SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
+            result = SDL_LockSurface(surface);
+            if (result) {
+                result = SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
                 SDL_UnlockSurface(surface);
             }
         } else {
-            SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
+            result = SDL_UpdateTexture(texture, rect, surface->pixels, surface->pitch);
         }
     } else {
         // Set up a destination surface for the texture update
         SDL_Surface *temp = SDL_ConvertSurfaceAndColorspace(surface, texture->format, texture->public_palette, texture->colorspace, SDL_GetSurfaceProperties(surface));
+        result = false;
         if (temp) {
-            SDL_UpdateTexture(texture, NULL, temp->pixels, temp->pitch);
+            result = SDL_UpdateTexture(texture, NULL, temp->pixels, temp->pitch);
             SDL_DestroySurface(temp);
-        } else {
-            return false;
         }
+    }
+    if (!result) {
+        return false;
     }
 
     {
@@ -1975,7 +2049,7 @@ SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *renderer, SDL_Surface *s
 {
     int i;
     SDL_PixelFormat format = SDL_PIXELFORMAT_UNKNOWN;
-    SDL_Texture *texture;
+    SDL_Texture *texture = NULL;
     SDL_PropertiesID props;
     SDL_Colorspace surface_colorspace = SDL_COLORSPACE_UNKNOWN;
     SDL_Colorspace texture_colorspace = SDL_COLORSPACE_UNKNOWN;
@@ -2035,19 +2109,19 @@ SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *renderer, SDL_Surface *s
     }
 
     props = SDL_CreateProperties();
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, texture_colorspace);
-    if (surface_colorspace == texture_colorspace) {
-        SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT,
-                             SDL_GetSurfaceSDRWhitePoint(surface, surface_colorspace));
+    if (props &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, texture_colorspace) &&
+        (surface_colorspace != texture_colorspace ||
+         SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT,
+                              SDL_GetSurfaceSDRWhitePoint(surface, surface_colorspace))) &&
+        SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT,
+                             SDL_GetSurfaceHDRHeadroom(surface, surface_colorspace)) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, surface->w) &&
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, surface->h)) {
+        texture = SDL_CreateTextureWithProperties(renderer, props);
     }
-    SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT,
-                         SDL_GetSurfaceHDRHeadroom(surface, surface_colorspace));
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, surface->w);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, surface->h);
-
-    texture = SDL_CreateTextureWithProperties(renderer, props);
     SDL_DestroyProperties(props);
     if (!texture) {
         return NULL;
@@ -2124,6 +2198,9 @@ bool SDL_SetTexturePalette(SDL_Texture *texture, SDL_Palette *palette)
     if (palette != texture->public_palette) {
         SDL_Renderer *renderer = texture->renderer;
 
+        // Queued commands look up the palette when they are run
+        FlushRenderCommandsIfTextureNeeded(texture);
+
         if (texture->public_palette) {
             SDL_DestroyPalette(texture->public_palette);
 
@@ -2143,7 +2220,7 @@ bool SDL_SetTexturePalette(SDL_Texture *texture, SDL_Palette *palette)
         texture->palette_version = 0;
 
         if (texture->public_palette) {
-            ++texture->public_palette->refcount;
+            SDL_AtomicIncRef((SDL_AtomicInt *)&texture->public_palette->refcount);
 
             if (!texture->native) {
                 SDL_TexturePaletteKey key = { palette, texture->palette_colorkey };
@@ -2432,7 +2509,7 @@ static bool SDL_UpdateTextureYUV(SDL_Texture *texture, const SDL_Rect *rect,
             }
             result = SDL_SW_CopyYUVToRGB(texture->yuv, rect, native->format, rect->w, rect->h, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }
@@ -2461,6 +2538,7 @@ static bool SDL_UpdateTexturePaletteSurface(SDL_Texture *texture, const SDL_Rect
 static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch)
 {
     SDL_Texture *native = texture->native;
+    bool result = true;
 
     if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
         // We can lock the texture and copy to it
@@ -2470,27 +2548,33 @@ static bool SDL_UpdateTextureNative(SDL_Texture *texture, const SDL_Rect *rect, 
         if (!SDL_LockTexture(native, rect, &native_pixels, &native_pitch)) {
             return false;
         }
-        SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
-                                       texture->format, texture->colorspace, 0, pixels, pitch,
-                                       native->format, native->colorspace, 0, native_pixels, native_pitch);
+        result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
+                                                texture->format, texture->colorspace, 0, pixels, pitch,
+                                                native->format, native->colorspace, 0, native_pixels, native_pitch);
         SDL_UnlockTexture(native);
     } else {
         // Use a temporary buffer for updating
         const int temp_pitch = (((rect->w * SDL_BYTESPERPIXEL(native->format)) + 3) & ~3);
-        const size_t alloclen = (size_t)rect->h * temp_pitch;
+        size_t alloclen = (size_t)rect->h * temp_pitch;
+        if (native->format == SDL_PIXELFORMAT_NV12) {
+            // MJPG is decoded to NV12, which has a UV plane with half of the rows
+            alloclen += (size_t)((rect->h + 1) / 2) * temp_pitch;
+        }
         if (alloclen > 0) {
             void *temp_pixels = SDL_malloc(alloclen);
             if (!temp_pixels) {
                 return false;
             }
-            SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
-                                           texture->format, texture->colorspace, 0, pixels, pitch,
-                                           native->format, native->colorspace, 0, temp_pixels, temp_pitch);
-            SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+            result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
+                                                    texture->format, texture->colorspace, 0, pixels, pitch,
+                                                    native->format, native->colorspace, 0, temp_pixels, temp_pitch);
+            if (result) {
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+            }
             SDL_free(temp_pixels);
         }
     }
-    return true;
+    return result;
 }
 
 bool SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch)
@@ -2511,7 +2595,7 @@ bool SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *p
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
             return true;
         }
     }
@@ -2580,7 +2664,7 @@ static bool SDL_UpdateTextureYUVPlanar(SDL_Texture *texture, const SDL_Rect *rec
             }
             result = SDL_SW_CopyYUVToRGB(texture->yuv, rect, native->format, rect->w, rect->h, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }
@@ -2631,7 +2715,7 @@ static bool SDL_UpdateTextureNVPlanar(SDL_Texture *texture, const SDL_Rect *rect
             }
             result = SDL_SW_CopyYUVToRGB(texture->yuv, rect, native->format, rect->w, rect->h, temp_pixels, temp_pitch);
             if (result) {
-                SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
+                result = SDL_UpdateTexture(native, rect, temp_pixels, temp_pitch);
             }
             SDL_free(temp_pixels);
         }
@@ -2683,7 +2767,9 @@ bool SDL_UpdateYUVTexture(SDL_Texture *texture, const SDL_Rect *rect,
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        SDL_GetRectIntersection(rect, &real_rect, &real_rect);
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
+            return true;
+        }
     }
 
     if (real_rect.w == 0 || real_rect.h == 0) {
@@ -2743,7 +2829,9 @@ bool SDL_UpdateNVTexture(SDL_Texture *texture, const SDL_Rect *rect,
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        SDL_GetRectIntersection(rect, &real_rect, &real_rect);
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
+            return true;
+        }
     }
 
     if (real_rect.w == 0 || real_rect.h == 0) {
@@ -2789,12 +2877,138 @@ static bool SDL_LockTexturePaletteSurface(SDL_Texture *texture, const SDL_Rect *
 
 static bool SDL_LockTextureNative(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
 {
+    if (!texture->pixels) {
+        // MJPG data doesn't have a fixed size
+        return SDL_SetError("%s textures can't be locked", SDL_GetPixelFormatName(texture->format));
+    }
+
     texture->locked_rect = *rect;
     *pixels = (void *)((Uint8 *)texture->pixels +
                        rect->y * texture->pitch +
                        rect->x * SDL_BYTESPERPIXEL(texture->format));
     *pitch = texture->pitch;
     return true;
+}
+
+// Use a temporary buffer when the rect is empty or extends outside the texture, and copy the visible part on unlock
+static bool SDL_LockTextureOutside(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
+{
+    size_t outside_size, outside_pitch;
+
+    if (!SDL_CalculateSurfaceSize(texture->format, SDL_max(rect->w, 1), SDL_max(rect->h, 1), &outside_size, &outside_pitch, false)) {
+        return false;
+    }
+    if (outside_size == 0) {
+        // MJPG data doesn't have a fixed size
+        return SDL_SetError("%s textures can't be locked", SDL_GetPixelFormatName(texture->format));
+    }
+    if (outside_pitch > SDL_MAX_SINT32) {
+        return SDL_SetError("pitch would overflow");
+    }
+
+    texture->locked_outside = SDL_malloc(outside_size);
+    if (!texture->locked_outside) {
+        return false;
+    }
+    texture->locked_rect = *rect;
+    *pixels = texture->locked_outside;
+    *pitch = (int)outside_pitch;
+    return true;
+}
+
+static void SDL_UnlockTextureOutside(SDL_Texture *texture)
+{
+    Uint8 *pixels = (Uint8 *)texture->locked_outside;
+    const SDL_Rect rect = texture->locked_rect;
+    const SDL_Rect full_rect = { 0, 0, texture->w, texture->h };
+    SDL_Rect clipped;
+
+    texture->locked_outside = NULL;
+
+    if (SDL_ClipRect(&rect, &full_rect, &clipped)) {
+        size_t outside_pitch = 0;
+        if (SDL_CalculateSurfaceSize(texture->format, rect.w, rect.h, NULL, &outside_pitch, false)) {
+            const int dx = clipped.x - rect.x;
+            const int dy = clipped.y - rect.y;
+            const int pitch = (int)outside_pitch;
+
+            switch (texture->format) {
+            case SDL_PIXELFORMAT_YV12:
+            case SDL_PIXELFORMAT_IYUV:
+            case SDL_PIXELFORMAT_I0FL:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const int cpitch = ((rect.w + 1) / 2) * bpp;
+                const size_t ysize = (size_t)rect.h * pitch;
+                const size_t csize = (size_t)((rect.h + 1) / 2) * cpitch;
+                const size_t coff = (size_t)(dy / 2) * cpitch + (size_t)(dx / 2) * bpp;
+                const Uint8 *yplane = pixels + (size_t)dy * pitch + (size_t)dx * bpp;
+                const Uint8 *plane1 = pixels + ysize + coff;
+                const Uint8 *plane2 = pixels + ysize + csize + coff;
+                if (texture->format == SDL_PIXELFORMAT_YV12) {
+                    SDL_UpdateYUVTexture(texture, &clipped, yplane, pitch, plane2, cpitch, plane1, cpitch);
+                } else {
+                    SDL_UpdateYUVTexture(texture, &clipped, yplane, pitch, plane1, cpitch, plane2, cpitch);
+                }
+            } break;
+            case SDL_PIXELFORMAT_I444:
+            case SDL_PIXELFORMAT_I4FL:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const size_t psize = (size_t)rect.h * pitch;
+                const size_t off = (size_t)dy * pitch + (size_t)dx * bpp;
+                const Uint8 *yplane = pixels + off;
+                const Uint8 *uplane = pixels + psize + off;
+                const Uint8 *vplane = pixels + 2 * psize + off;
+                SDL_UpdateYUVTexture(texture, &clipped, yplane, pitch, uplane, pitch, vplane, pitch);
+            } break;
+            case SDL_PIXELFORMAT_NV12:
+            case SDL_PIXELFORMAT_NV21:
+            case SDL_PIXELFORMAT_P010:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const int uvpitch = 2 * ((rect.w + 1) / 2) * bpp;
+                const Uint8 *yplane = pixels + (size_t)dy * pitch + (size_t)dx * bpp;
+                const Uint8 *uvplane = pixels + (size_t)rect.h * pitch + (size_t)(dy / 2) * uvpitch + (size_t)(dx / 2) * 2 * bpp;
+                SDL_UpdateNVTexture(texture, &clipped, yplane, pitch, uvplane, uvpitch);
+            } break;
+            case SDL_PIXELFORMAT_YUY2:
+            case SDL_PIXELFORMAT_UYVY:
+            case SDL_PIXELFORMAT_YVYU:
+            {
+                if (dx & 1) {
+                    const int luma = (texture->format == SDL_PIXELFORMAT_UYVY) ? 1 : 0;
+                    const int chroma = 1 - luma;
+                    for (int y = 0; y < clipped.h; ++y) {
+                        Uint8 *row = pixels + (size_t)(dy + y) * pitch;
+                        for (int m = 0; m < (clipped.w + 1) / 2; ++m) {
+                            const int p = dx + 2 * m;
+                            const Uint8 c0 = row[(size_t)(p - 1) * 2 + chroma];
+                            const Uint8 c1 = row[(size_t)p * 2 + chroma];
+                            const Uint8 y0 = row[(size_t)p * 2 + luma];
+                            const Uint8 y1 = (2 * m + 1 < clipped.w) ? row[(size_t)(p + 1) * 2 + luma] : y0;
+                            row[(size_t)m * 4 + luma] = y0;
+                            row[(size_t)m * 4 + chroma] = c0;
+                            row[(size_t)m * 4 + 2 + luma] = y1;
+                            row[(size_t)m * 4 + 2 + chroma] = c1;
+                        }
+                    }
+                    SDL_UpdateTexture(texture, &clipped, pixels + (size_t)dy * pitch, pitch);
+                } else {
+                    SDL_UpdateTexture(texture, &clipped, pixels + (size_t)dy * pitch + (size_t)dx * 2, pitch);
+                }
+            } break;
+            default:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const size_t xoff = (bpp > 0) ? ((size_t)dx * bpp) : (((size_t)dx * SDL_BITSPERPIXEL(texture->format)) / 8);
+                SDL_UpdateTexture(texture, &clipped, pixels + (size_t)dy * pitch + xoff, pitch);
+            } break;
+            }
+        }
+    }
+
+    SDL_free(pixels);
 }
 
 bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
@@ -2813,6 +3027,15 @@ bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, 
         full_rect.w = texture->w;
         full_rect.h = texture->h;
         rect = &full_rect;
+    }
+
+    SDL_free(texture->locked_outside);
+    texture->locked_outside = NULL;
+    if (rect->w <= 0 || rect->h <= 0 ||
+        rect->x < 0 || rect->y < 0 ||
+        rect->w > texture->w || rect->h > texture->h ||
+        rect->x > texture->w - rect->w || rect->y > texture->h - rect->h) {
+        return SDL_LockTextureOutside(texture, rect, pixels, pitch);
     }
 
 #ifdef SDL_HAVE_YUV
@@ -2854,7 +3077,10 @@ bool SDL_LockTextureToSurface(SDL_Texture *texture, const SDL_Rect *rect, SDL_Su
     real_rect.w = texture->w;
     real_rect.h = texture->h;
     if (rect) {
-        SDL_GetRectIntersection(rect, &real_rect, &real_rect);
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect) &&
+            (real_rect.w < 0 || real_rect.h < 0)) {
+            return SDL_InvalidParamError("rect");
+        }
     }
 
     if (!SDL_LockTexture(texture, &real_rect, &pixels, &pitch)) {
@@ -2865,6 +3091,10 @@ bool SDL_LockTextureToSurface(SDL_Texture *texture, const SDL_Rect *rect, SDL_Su
     if (!texture->locked_surface) {
         SDL_UnlockTexture(texture);
         return false;
+    }
+    if (texture->native && !texture->palette_surface) {
+        // The pixels are converted from this colorspace when the texture is unlocked
+        SDL_SetSurfaceColorspace(texture->locked_surface, texture->colorspace);
     }
     if (texture->public_palette) {
         SDL_SetSurfacePalette(texture->locked_surface, texture->public_palette);
@@ -2915,9 +3145,9 @@ static void SDL_UnlockTextureNative(SDL_Texture *texture)
     if (!SDL_LockTexture(native, rect, &native_pixels, &native_pitch)) {
         return;
     }
-    SDL_ConvertPixels(rect->w, rect->h,
-                      texture->format, pixels, pitch,
-                      native->format, native_pixels, native_pitch);
+    SDL_ConvertPixelsAndColorspace(rect->w, rect->h,
+                                   texture->format, texture->colorspace, 0, pixels, pitch,
+                                   native->format, native->colorspace, 0, native_pixels, native_pitch);
     SDL_UnlockTexture(native);
 }
 
@@ -2929,6 +3159,9 @@ void SDL_UnlockTexture(SDL_Texture *texture)
         return;
     }
 
+    if (texture->locked_outside) {
+        SDL_UnlockTextureOutside(texture);
+    } else
 #ifdef SDL_HAVE_YUV
     if (texture->yuv) {
         SDL_UnlockTextureYUV(texture);
@@ -2947,6 +3180,23 @@ void SDL_UnlockTexture(SDL_Texture *texture)
         SDL_DestroySurface(texture->locked_surface);
         texture->locked_surface = NULL;
     }
+    SDL_free(texture->locked_outside);
+    texture->locked_outside = NULL;
+}
+
+static bool SetRenderTargetInternal(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    renderer->target = texture;
+    if (texture) {
+        renderer->view = &texture->view;
+        renderer->current_colorspace = texture->colorspace;
+    } else {
+        renderer->view = &renderer->main_view;
+        renderer->current_colorspace = renderer->output_colorspace;
+    }
+    UpdateColorScale(renderer);
+
+    return renderer->SetRenderTarget(renderer, texture);
 }
 
 bool SDL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
@@ -2979,17 +3229,13 @@ bool SDL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 
     SDL_LockMutex(renderer->target_mutex);
 
-    renderer->target = texture;
-    if (texture) {
-        renderer->view = &texture->view;
-        renderer->current_colorspace = texture->colorspace;
-    } else {
-        renderer->view = &renderer->main_view;
-        renderer->current_colorspace = renderer->output_colorspace;
-    }
-    UpdateColorScale(renderer);
-
-    if (!renderer->SetRenderTarget(renderer, texture)) {
+    SDL_Texture *previous_target = renderer->target;
+    if (!SetRenderTargetInternal(renderer, texture)) {
+        // Go back to the previous target, or to the window if that isn't available either.
+        // The previous target may be about to be destroyed if the window was requested.
+        if (texture && !SetRenderTargetInternal(renderer, previous_target) && previous_target) {
+            SetRenderTargetInternal(renderer, NULL);
+        }
         SDL_UnlockMutex(renderer->target_mutex);
         return false;
     }
@@ -3017,9 +3263,8 @@ SDL_Texture *SDL_GetRenderTarget(SDL_Renderer *renderer)
     return (SDL_Texture *) SDL_GetPointerProperty(SDL_GetTextureProperties(renderer->target), SDL_PROP_TEXTURE_PARENT_POINTER, renderer->target);
 }
 
-static void UpdateLogicalPresentation(SDL_Renderer *renderer)
+static void UpdateLogicalPresentation(SDL_Renderer *renderer, SDL_RenderViewState *view)
 {
-    SDL_RenderViewState *view = renderer->view;
     const bool is_main_view = (view == &renderer->main_view);
     const float logical_w = view->logical_w;
     const float logical_h = view->logical_h;
@@ -3093,39 +3338,35 @@ static void UpdateLogicalPresentation(SDL_Renderer *renderer)
         } else if (want_aspect > real_aspect) {
             if (view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_LETTERBOX) {
                 // We want a wider aspect ratio than is available - letterbox it
-                const float scale = output_w / logical_w;
                 view->logical_dst_rect.x = 0.0f;
                 view->logical_dst_rect.w = output_w;
-                view->logical_dst_rect.h = SDL_floorf(logical_h * scale);
+                view->logical_dst_rect.h = (float)((Sint64)view->logical_h * iwidth / view->logical_w);
                 view->logical_dst_rect.y = (output_h - view->logical_dst_rect.h) / 2.0f;
             } else { // view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_OVERSCAN
                 /* We want a wider aspect ratio than is available -
                    zoom so logical height matches the real height
                    and the width will grow off the screen
                  */
-                const float scale = output_h / logical_h;
                 view->logical_dst_rect.y = 0.0f;
                 view->logical_dst_rect.h = output_h;
-                view->logical_dst_rect.w = SDL_floorf(logical_w * scale);
+                view->logical_dst_rect.w = (float)((Sint64)view->logical_w * iheight / view->logical_h);
                 view->logical_dst_rect.x = (output_w - view->logical_dst_rect.w) / 2.0f;
             }
         } else {
             if (view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_LETTERBOX) {
                 // We want a narrower aspect ratio than is available - use side-bars
-                const float scale = output_h / logical_h;
                 view->logical_dst_rect.y = 0.0f;
                 view->logical_dst_rect.h = output_h;
-                view->logical_dst_rect.w = SDL_floorf(logical_w * scale);
+                view->logical_dst_rect.w = (float)((Sint64)view->logical_w * iheight / view->logical_h);
                 view->logical_dst_rect.x = (output_w - view->logical_dst_rect.w) / 2.0f;
             } else { // view->logical_presentation_mode == SDL_LOGICAL_PRESENTATION_OVERSCAN
                 /* We want a narrower aspect ratio than is available -
                    zoom so logical width matches the real width
                    and the height will grow off the screen
                  */
-                const float scale = output_w / logical_w;
                 view->logical_dst_rect.x = 0.0f;
                 view->logical_dst_rect.w = output_w;
-                view->logical_dst_rect.h = SDL_floorf(logical_h * scale);
+                view->logical_dst_rect.h = (float)((Sint64)view->logical_h * iwidth / view->logical_w);
                 view->logical_dst_rect.y = (output_h - view->logical_dst_rect.h) / 2.0f;
             }
         }
@@ -3147,8 +3388,10 @@ static void UpdateLogicalPresentation(SDL_Renderer *renderer)
     view->pixel_h = (int) view->logical_dst_rect.h;
     UpdatePixelViewport(renderer, view);
     UpdatePixelClipRect(renderer, view);
-    QueueCmdSetViewport(renderer);
-    QueueCmdSetClipRect(renderer);
+    if (view == renderer->view) {
+        QueueCmdSetViewport(renderer);
+        QueueCmdSetClipRect(renderer);
+    }
 }
 
 bool SDL_SetRenderLogicalPresentation(SDL_Renderer *renderer, int w, int h, SDL_RendererLogicalPresentation mode)
@@ -3165,7 +3408,7 @@ bool SDL_SetRenderLogicalPresentation(SDL_Renderer *renderer, int w, int h, SDL_
     }
     view->logical_presentation_mode = mode;
 
-    UpdateLogicalPresentation(renderer);
+    UpdateLogicalPresentation(renderer, view);
 
     return true;
 }
@@ -3204,7 +3447,7 @@ bool SDL_SetRenderLogicalPresentationRect(SDL_Renderer *renderer, const SDL_FRec
         SDL_zero(view->custom_dst_rect);
     }
 
-    UpdateLogicalPresentation(renderer);
+    UpdateLogicalPresentation(renderer, view);
 
     return true;
 }
@@ -3375,6 +3618,22 @@ bool SDL_ConvertEventToRenderCoordinates(SDL_Renderer *renderer, SDL_Event *even
     return true;
 }
 
+static int FloatToInt(float value)
+{
+    if (value >= (float)SDL_MAX_SINT32) {
+        return SDL_MAX_SINT32; // This can't be represented as a float, so it was rounded up
+    }
+    return (int)SDL_max(value, (float)SDL_MIN_SINT32);
+}
+
+static void GetEnclosingRect(const SDL_FRect *frect, SDL_Rect *rect)
+{
+    rect->x = FloatToInt(SDL_floorf(SDL_RemoveScaleError(frect->x)));
+    rect->y = FloatToInt(SDL_floorf(SDL_RemoveScaleError(frect->y)));
+    rect->w = FloatToInt(SDL_ceilf(SDL_RemoveScaleError(frect->w)));
+    rect->h = FloatToInt(SDL_ceilf(SDL_RemoveScaleError(frect->h)));
+}
+
 bool SDL_SetRenderViewport(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
     if (rect) {
@@ -3395,10 +3654,7 @@ bool SDL_GetRenderViewport(SDL_Renderer *renderer, SDL_Rect *rect)
     SDL_FRect frect;
     if (SDL_GetRenderViewportFloat(renderer, &frect)) {
         if (rect) {
-            rect->x = (int)SDL_floorf(frect.x);
-            rect->y = (int)SDL_floorf(frect.y);
-            rect->w = (int)SDL_ceilf(frect.w);
-            rect->h = (int)SDL_ceilf(frect.h);
+            GetEnclosingRect(&frect, rect);
         }
         return true;
     } else {
@@ -3425,6 +3681,12 @@ bool SDL_SetRenderViewportFloat(SDL_Renderer *renderer, const SDL_FRect *rect)
     return QueueCmdSetViewport(renderer);
 }
 
+static float GetScaledOutputSize(int size, float scale)
+{
+    // The scale is 0 if the output is empty and there is a logical size
+    return (scale != 0.0f) ? (size / scale) : 0.0f;
+}
+
 bool SDL_GetRenderViewportFloat(SDL_Renderer *renderer, SDL_FRect *rect)
 {
     if (rect) {
@@ -3440,12 +3702,12 @@ bool SDL_GetRenderViewportFloat(SDL_Renderer *renderer, SDL_FRect *rect)
         if (view->viewport.w >= 0.0f) {
             rect->w = view->viewport.w;
         } else {
-            rect->w = view->pixel_w / view->current_scale.x;
+            rect->w = GetScaledOutputSize(view->pixel_w, view->current_scale.x);
         }
         if (view->viewport.h >= 0.0f) {
             rect->h = view->viewport.h;
         } else {
-            rect->h = view->pixel_h / view->current_scale.y;
+            rect->h = GetScaledOutputSize(view->pixel_h, view->current_scale.y);
         }
     }
     return true;
@@ -3471,13 +3733,13 @@ static void GetRenderViewportSize(SDL_Renderer *renderer, SDL_FRect *rect)
     if (view->viewport.w >= 0.0f) {
         rect->w = view->viewport.w;
     } else {
-        rect->w = view->pixel_w / scale_x;
+        rect->w = GetScaledOutputSize(view->pixel_w, scale_x);
     }
 
     if (view->viewport.h >= 0.0f) {
         rect->h = view->viewport.h;
     } else {
-        rect->h = view->pixel_h / scale_y;
+        rect->h = GetScaledOutputSize(view->pixel_h, scale_y);
     }
 }
 
@@ -3511,6 +3773,13 @@ bool SDL_GetRenderSafeArea(SDL_Renderer *renderer, SDL_Rect *rect)
             return false;
         }
 
+        // These are relative to the viewport, but the position of the viewport and the result aren't
+        const SDL_RenderViewState *view = renderer->view;
+        minx += view->viewport.x;
+        miny += view->viewport.y;
+        maxx += view->viewport.x;
+        maxy += view->viewport.y;
+
         rect->x = (int)SDL_ceilf(minx);
         rect->y = (int)SDL_ceilf(miny);
         rect->w = (int)SDL_ceilf(maxx - minx);
@@ -3521,7 +3790,7 @@ bool SDL_GetRenderSafeArea(SDL_Renderer *renderer, SDL_Rect *rect)
         if (!SDL_GetRenderViewport(renderer, &viewport)) {
             return false;
         }
-        if (!SDL_GetRectIntersection(rect, &viewport, rect)) {
+        if (!SDL_ClipRect(&viewport, rect, rect)) {
             return SDL_SetError("No safe area within viewport");
         }
     }
@@ -3548,10 +3817,7 @@ bool SDL_GetRenderClipRect(SDL_Renderer *renderer, SDL_Rect *rect)
     SDL_FRect frect;
     if (SDL_GetRenderClipRectFloat(renderer, &frect)) {
         if (rect) {
-            rect->x = (int)SDL_floorf(frect.x);
-            rect->y = (int)SDL_floorf(frect.y);
-            rect->w = (int)SDL_ceilf(frect.w);
-            rect->h = (int)SDL_ceilf(frect.h);
+            GetEnclosingRect(&frect, rect);
         }
         return true;
     } else {
@@ -3685,16 +3951,16 @@ bool SDL_GetRenderDrawColor(SDL_Renderer *renderer, Uint8 *r, Uint8 *g, Uint8 *b
     }
 
     if (r) {
-        *r = (Uint8)(fR * 255.0f);
+        *r = (Uint8)SDL_roundf(SDL_clamp(fR, 0.0f, 1.0f) * 255.0f);
     }
     if (g) {
-        *g = (Uint8)(fG * 255.0f);
+        *g = (Uint8)SDL_roundf(SDL_clamp(fG, 0.0f, 1.0f) * 255.0f);
     }
     if (b) {
-        *b = (Uint8)(fB * 255.0f);
+        *b = (Uint8)SDL_roundf(SDL_clamp(fB, 0.0f, 1.0f) * 255.0f);
     }
     if (a) {
-        *a = (Uint8)(fA * 255.0f);
+        *a = (Uint8)SDL_roundf(SDL_clamp(fA, 0.0f, 1.0f) * 255.0f);
     }
     return true;
 }
@@ -3896,10 +4162,20 @@ bool SDL_RenderLine(SDL_Renderer *renderer, float x1, float y1, float x2, float 
     return SDL_RenderLines(renderer, points, 2);
 }
 
+// Get how many points of a line fit in a number of output pixels. A scale below 1 puts several points in a pixel.
+static int GetMaxVisiblePoints(int pixels, float scale)
+{
+    // The upper limit keeps integer math with the result from overflowing
+    const float points = SDL_ceilf((float)pixels / SDL_min(scale, 1.0f));
+    return (int)SDL_max(SDL_min(points, (float)(1 << 27)), 0.0f);
+}
+
 static bool RenderLineBresenham(SDL_Renderer *renderer, int x1, int y1, int x2, int y2, bool draw_last)
 {
     const SDL_RenderViewState *view = renderer->view;
-    const int MAX_PIXELS = SDL_max(view->pixel_w, view->pixel_h) * 4;
+    const float scale_x = view->current_scale.x;
+    const float scale_y = view->current_scale.y;
+    const int MAX_PIXELS = SDL_max(GetMaxVisiblePoints(view->pixel_w, scale_x), GetMaxVisiblePoints(view->pixel_h, scale_y)) * 4;
     int i, deltax, deltay, numpixels;
     int d, dinc1, dinc2;
     int x, xinc1, xinc2;
@@ -3912,9 +4188,10 @@ static bool RenderLineBresenham(SDL_Renderer *renderer, int x1, int y1, int x2, 
     /* the backend might clip this further to the clipping rect, but we
        just want a basic safety against generating millions of points for
        massive lines. */
-    viewport = view->pixel_viewport;
     viewport.x = 0;
     viewport.y = 0;
+    viewport.w = GetMaxVisiblePoints(view->pixel_viewport.w, scale_x);
+    viewport.h = GetMaxVisiblePoints(view->pixel_viewport.h, scale_y);
     if (!SDL_GetRectAndLineIntersection(&viewport, &x1, &y1, &x2, &y2)) {
         return true;
     }
@@ -4112,6 +4389,7 @@ bool SDL_RenderLines(SDL_Renderer *renderer, const SDL_FPoint *points, int count
 
                 q.x *= scale_x;
                 q.y *= scale_y;
+                const bool is_repeated = (i > 0 && p.x == q.x && p.y == q.y);
 
                 *ptr_xy++ = q.x;
                 *ptr_xy++ = q.y;
@@ -4128,14 +4406,15 @@ bool SDL_RenderLines(SDL_Renderer *renderer, const SDL_FPoint *points, int count
     *ptr_indices++ = cur_index + (i3);  \
     num_indices += 3;
 
-                // closed polyline, don´t draw twice the point
-                if (i || !is_looping) {
+                // closed polyline or repeated point, don´t draw twice the point
+                // (if all points are the same, only the last one is drawn)
+                if (is_repeated ? (i == count - 1 && num_indices == 0) : (i || !is_looping)) {
                     ADD_TRIANGLE(4, 5, 6)
                     ADD_TRIANGLE(4, 6, 7)
                 }
 
-                // first point only, no segment
-                if (i == 0) {
+                // first or repeated point only, no segment
+                if (i == 0 || is_repeated) {
                     p = q;
                     cur_index += 4;
                     continue;
@@ -4528,13 +4807,16 @@ bool SDL_RenderTextureAffine(SDL_Renderer *renderer, SDL_Texture *texture,
 
 bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
                       const SDL_FRect *srcrect, const SDL_FRect *dstrect,
-                      const double angle, const SDL_FPoint *center, const SDL_FlipMode flip)
+                      double angle, const SDL_FPoint *center, const SDL_FlipMode flip)
 {
     SDL_FRect real_srcrect;
     SDL_FPoint real_center;
     bool result;
 
-    if (flip == SDL_FLIP_NONE && (int)(angle / 360) == angle / 360) { // fast path when we don't need rotation or flipping
+    // Remove full turns while the angle is still precise, the renderers convert it to smaller types
+    angle = SDL_fmod(angle, 360.0);
+
+    if (flip == SDL_FLIP_NONE && angle == 0.0) { // fast path when we don't need rotation or flipping
         return SDL_RenderTexture(renderer, texture, srcrect, dstrect);
     }
 
@@ -4731,15 +5013,13 @@ static bool SDL_RenderTextureTiled_Iterate(SDL_Renderer *renderer, SDL_Texture *
         return true;
     }
 
-    float float_rows, float_cols;
-    float remaining_w = SDL_modff(dstrect->w / tile_width, &float_cols);
-    float remaining_h = SDL_modff(dstrect->h / tile_height, &float_rows);
-    float remaining_src_w = remaining_w * srcrect->w;
-    float remaining_src_h = remaining_h * srcrect->h;
-    float remaining_dst_w = remaining_w * tile_width;
-    float remaining_dst_h = remaining_h * tile_height;
-    int rows = (int)float_rows;
-    int cols = (int)float_cols;
+    int rows = (int)(dstrect->h / tile_height);
+    int cols = (int)(dstrect->w / tile_width);
+    // These have to be exact for integer sizes, because the software renderer truncates them
+    float remaining_dst_w = dstrect->w - (float)cols * tile_width;
+    float remaining_dst_h = dstrect->h - (float)rows * tile_height;
+    float remaining_src_w = dstrect->w / scale - (float)cols * srcrect->w;
+    float remaining_src_h = dstrect->h / scale - (float)rows * srcrect->h;
     SDL_FRect curr_src, curr_dst;
 
     SDL_copyp(&curr_src, srcrect);
@@ -5204,6 +5484,30 @@ static int remap_indices(
     return k;
 }
 
+/* Convert a texture coordinate to texels. A coordinate that was calculated as "texel / size" can come out
+ * slightly below the texel again, and the software renderer would truncate it to the previous one. */
+static float GetTexelPosition(float coord, float size)
+{
+    const float texel = coord * size;
+    const float nearest = SDL_roundf(texel);
+    return (SDL_fabsf(texel - nearest) < (1.0f / 64.0f)) ? nearest : texel;
+}
+
+// Get the color of a texel, only for the software renderer
+static bool GetTexelColor(SDL_Texture *texture, int x, int y, SDL_FColor *color)
+{
+    SDL_Surface *surface = (SDL_Surface *)texture->internal;
+    bool result;
+
+    // A surface that is RLE encoded has no pixels until it is locked
+    if (!SDL_LockSurface(surface)) {
+        return false;
+    }
+    result = SDL_ReadSurfacePixelFloat(surface, x, y, &color->r, &color->g, &color->b, &color->a);
+    SDL_UnlockSurface(surface);
+    return result;
+}
+
 #define DEBUG_SW_RENDER_GEOMETRY 0
 // For the software renderer, try to reinterpret triangles as SDL_Rect
 static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
@@ -5221,6 +5525,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
     float texw = 0.0f, texh = 0.0f;
     SDL_BlendMode blendMode = SDL_BLENDMODE_NONE;
     float r = 0, g = 0, b = 0, a = 0;
+    SDL_FColor texture_color = { 1.0f, 1.0f, 1.0f, 1.0f };
     const SDL_RenderViewState *view = renderer->view;
     const float scale_x = view->current_scale.x;
     const float scale_y = view->current_scale.y;
@@ -5231,6 +5536,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
 
     if (texture) {
         SDL_GetTextureSize(texture, &texw, &texh);
+        texture_color = texture->color;
     }
 
     prev[0] = -1;
@@ -5386,6 +5692,19 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
                 is_rectangle = 0;
 #endif
             }
+
+            // Check if the triangles share the diagonal A B, and C and C2 are on opposite sides of it
+            xy2_ = (const float *)((const char *)xy + C * xy_stride);
+            if ((A == prev[0] || A == prev[1] || A == prev[2]) &&
+                (B == prev[0] || B == prev[1] || B == prev[2]) &&
+                (xy2_[0] != x2 || xy2_[1] != y2)) {
+                // ok
+            } else {
+                is_quad = 0;
+#if DEBUG_SW_RENDER_GEOMETRY
+                is_rectangle = 0;
+#endif
+            }
         }
 
         // Check if uniformly colored
@@ -5406,16 +5725,21 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             }
         }
 
-        // Check if UVs within range
-        if (is_quad && uv) {
-            const float *uv0_ = (const float *)((const char *)uv + A * color_stride);
-            const float *uv1_ = (const float *)((const char *)uv + B * color_stride);
-            const float *uv2_ = (const float *)((const char *)uv + C * color_stride);
-            const float *uv3_ = (const float *)((const char *)uv + C2 * color_stride);
-            if (uv0_[0] >= 0.0f && uv0_[0] <= 1.0f &&
-                uv1_[0] >= 0.0f && uv1_[0] <= 1.0f &&
-                uv2_[0] >= 0.0f && uv2_[0] <= 1.0f &&
-                uv3_[0] >= 0.0f && uv3_[0] <= 1.0f) {
+        // Check if UVs within range, and if they map the texture to the rectangle without a rotation
+        if (is_quad && texture) {
+            const float *xy0_ = (const float *)((const char *)xy + A * xy_stride);
+            const float *xy2_ = (const float *)((const char *)xy + C * xy_stride);
+            const float *uv0_ = (const float *)((const char *)uv + A * uv_stride);
+            const float *uv1_ = (const float *)((const char *)uv + B * uv_stride);
+            const float *uv2_ = (const float *)((const char *)uv + C * uv_stride);
+            const float *uv3_ = (const float *)((const char *)uv + C2 * uv_stride);
+            const bool C_is_below_A = (xy0_[0] == xy2_[0]);
+            const float *bottom_left = C_is_below_A ? uv2_ : uv3_;
+            const float *top_right = C_is_below_A ? uv3_ : uv2_;
+            if (uv0_[0] >= 0.0f && uv0_[0] <= 1.0f && uv0_[1] >= 0.0f && uv0_[1] <= 1.0f &&
+                uv1_[0] >= 0.0f && uv1_[0] <= 1.0f && uv1_[1] >= 0.0f && uv1_[1] <= 1.0f &&
+                bottom_left[0] == uv0_[0] && bottom_left[1] == uv1_[1] &&
+                top_right[0] == uv1_[0] && top_right[1] == uv0_[1]) {
                 // ok
             } else {
                 is_quad = 0;
@@ -5428,6 +5752,9 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             SDL_FRect d;
             const float *xy0_, *xy1_, *uv0_, *uv1_;
             const SDL_FColor *col0_ = (const SDL_FColor *)((const char *)color + k0 * color_stride);
+            SDL_FColor fill_color = *col0_;
+            SDL_BlendMode fill_blend = blendMode;
+            bool is_fill = !texture;
 
             xy0_ = (const float *)((const char *)xy + A * xy_stride);
             xy1_ = (const float *)((const char *)xy + B * xy_stride);
@@ -5435,10 +5762,35 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             if (texture) {
                 uv0_ = (const float *)((const char *)uv + A * uv_stride);
                 uv1_ = (const float *)((const char *)uv + B * uv_stride);
-                s.x = uv0_[0] * texw;
-                s.y = uv0_[1] * texh;
-                s.w = uv1_[0] * texw - s.x;
-                s.h = uv1_[1] * texh - s.y;
+                s.x = GetTexelPosition(uv0_[0], texw);
+                s.y = GetTexelPosition(uv0_[1], texh);
+                s.w = GetTexelPosition(uv1_[0], texw) - s.x;
+                s.h = GetTexelPosition(uv1_[1], texh) - s.y;
+
+                // The same coordinate on both sides selects one column or row of texels
+                is_fill = (s.w == 0.0f && s.h == 0.0f);
+                if (s.w == 0.0f) {
+                    s.x = SDL_min(SDL_floorf(s.x), texw - 1.0f);
+                    s.w = 1.0f;
+                }
+                if (s.h == 0.0f) {
+                    s.y = SDL_min(SDL_floorf(s.y), texh - 1.0f);
+                    s.h = 1.0f;
+                }
+
+                // Filling with the color of a single texel is a lot faster than scaling it to the rectangle
+                if (is_fill) {
+                    SDL_FColor texel;
+                    result = GetTexelColor(texture, (int)s.x, (int)s.y, &texel);
+                    if (!result) {
+                        goto end;
+                    }
+                    fill_color.r *= texel.r;
+                    fill_color.g *= texel.g;
+                    fill_color.b *= texel.b;
+                    fill_color.a *= texel.a;
+                    fill_blend = texture->blendMode;
+                }
             } else {
                 s.x = s.y = s.w = s.h = 0;
             }
@@ -5449,7 +5801,7 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
             d.h = xy1_[1] - d.y;
 
             // Rect + texture
-            if (texture && s.w != 0 && s.h != 0) {
+            if (!is_fill) {
                 SDL_SetTextureAlphaModFloat(texture, col0_->a);
                 SDL_SetTextureColorModFloat(texture, col0_->r, col0_->g, col0_->b);
                 if (s.w > 0 && s.h > 0) {
@@ -5473,9 +5825,9 @@ static bool SDLCALL SDL_SW_RenderGeometryRaw(SDL_Renderer *renderer,
                 SDL_Log("Rect-COPY: RGB %f %f %f - Alpha:%f - texture=%p: src=(%d,%d, %d x %d) dst (%f, %f, %f x %f)", col0_->r, col0_->g, col0_->b, col0_->a,
                         (void *)texture, s.x, s.y, s.w, s.h, d.x, d.y, d.w, d.h);
 #endif
-            } else if (d.w != 0.0f && d.h != 0.0f) { // Rect, no texture
-                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderDrawColorFloat(renderer, col0_->r, col0_->g, col0_->b, col0_->a);
+            } else if (d.w != 0.0f && d.h != 0.0f) { // Rect, no texture or a single texel
+                SDL_SetRenderDrawBlendMode(renderer, fill_blend);
+                SDL_SetRenderDrawColorFloat(renderer, fill_color.r, fill_color.g, fill_color.b, fill_color.a);
                 SDL_RenderFillRect(renderer, &d);
 #if DEBUG_SW_RENDER_GEOMETRY
                 SDL_Log("Rect-FILL: RGB %f %f %f - Alpha:%f - texture=%p: dst (%f, %f, %f x %f)", col0_->r, col0_->g, col0_->b, col0_->a,
@@ -5526,6 +5878,9 @@ end:
     // Restore
     SDL_SetRenderDrawBlendMode(renderer, blendMode);
     SDL_SetRenderDrawColorFloat(renderer, r, g, b, a);
+    if (texture) {
+        texture->color = texture_color;
+    }
 
     return result;
 }
@@ -5720,10 +6075,21 @@ SDL_Surface *SDL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 
     FlushRenderCommands(renderer); // we need to render before we read the results.
 
-    SDL_Rect real_rect = renderer->view->pixel_viewport;
+    // The viewport can be larger than the output, for example with SDL_LOGICAL_PRESENTATION_OVERSCAN
+    SDL_Rect real_rect = { 0, 0, 0, 0 };
+    if (renderer->target) {
+        real_rect.w = renderer->target->w;
+        real_rect.h = renderer->target->h;
+    } else if (!SDL_GetRenderOutputSize(renderer, &real_rect.w, &real_rect.h)) {
+        return NULL;
+    }
+    if (!SDL_GetRectIntersection(&renderer->view->pixel_viewport, &real_rect, &real_rect)) {
+        SDL_SetError("The current viewport is outside of the output");
+        return NULL;
+    }
 
     if (rect) {
-        if (!SDL_GetRectIntersection(rect, &real_rect, &real_rect)) {
+        if (!SDL_ClipRect(rect, &real_rect, &real_rect)) {
             SDL_SetError("Can't read outside the current viewport");
             return NULL;
         }
@@ -5780,7 +6146,25 @@ static void SDL_RenderApplyWindowShape(SDL_Renderer *renderer)
     }
 
     if (renderer->shape_texture) {
+        // The shape is for the whole window, whatever part of it the application is drawing to
+        SDL_RenderViewState *view = &renderer->main_view;
+        const SDL_RenderViewState saved_view = *view;
+        SDL_GPURenderState *saved_gpu_render_state = renderer->gpu_render_state;
+
+        view->viewport.x = view->viewport.y = 0.0f;
+        view->viewport.w = view->viewport.h = -1.0f;
+        view->clipping_enabled = false;
+        view->scale.x = view->scale.y = 1.0f;
+        view->logical_presentation_mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+        UpdateLogicalPresentation(renderer, view);
+        renderer->gpu_render_state = NULL;
+
         SDL_RenderTexture(renderer, renderer->shape_texture, NULL, NULL);
+
+        renderer->gpu_render_state = saved_gpu_render_state;
+        *view = saved_view;
+        QueueCmdSetViewport(renderer);
+        QueueCmdSetClipRect(renderer);
     }
 }
 
@@ -5900,6 +6284,7 @@ static void SDL_DestroyTextureInternal(SDL_Texture *texture, bool is_destroying)
         SDL_DestroySurface(texture->locked_surface);
         texture->locked_surface = NULL;
     }
+    SDL_free(texture->locked_outside);
 
     SDL_free(texture);
 }
@@ -6174,24 +6559,25 @@ bool SDL_SetRenderVSync(SDL_Renderer *renderer, int vsync)
     renderer->wanted_vsync = vsync ? true : false;
 
     // for the software renderer, forward the call to the presentation renderer
+    bool vsync_set = false;
 #ifdef SDL_VIDEO_RENDER_SW
     if (renderer->software) {
-        if (!renderer->window) {
-            if (!vsync) {
-                return true;
-            } else {
-                return SDL_Unsupported();
-            }
+        if (renderer->window) {
+            vsync_set = SDL_SetWindowSurfaceVSync(renderer->window, vsync);
+        } else if (!vsync) {
+            vsync_set = true;
+        } else {
+            return SDL_Unsupported();
         }
-        if (SDL_SetWindowSurfaceVSync(renderer->window, vsync)) {
+        if (vsync_set) {
             renderer->simulate_vsync = false;
-            return true;
         }
     }
 #endif
 
-    if (!renderer->SetVSync ||
-        !renderer->SetVSync(renderer, vsync)) {
+    if (!vsync_set &&
+        (!renderer->SetVSync ||
+         !renderer->SetVSync(renderer, vsync))) {
         switch (vsync) {
         case 0:
             renderer->simulate_vsync = false;
@@ -6574,18 +6960,17 @@ bool SDL_SetGPURenderStateFragmentUniforms(SDL_GPURenderState *state, Uint32 slo
     if (!buffers) {
         return false;
     }
+    state->uniform_buffers = buffers;
 
     SDL_GPURenderStateUniformBuffer *buffer = &buffers[state->num_uniform_buffers];
     buffer->slot_index = slot_index;
     buffer->length = length;
     buffer->data = SDL_malloc(length);
     if (!buffer->data) {
-        SDL_free(buffers);
         return false;
     }
     SDL_memcpy(buffer->data, data, length);
 
-    state->uniform_buffers = buffers;
     ++state->num_uniform_buffers;
     return true;
 }
@@ -6606,12 +6991,18 @@ void SDL_DestroyGPURenderState(SDL_GPURenderState *state)
 
     FlushRenderCommandsIfGPURenderStateNeeded(state);
 
-    if (state->num_uniform_buffers > 0) {
-        for (int i = 0; i < state->num_uniform_buffers; i++) {
-            SDL_free(state->uniform_buffers[i].data);
-        }
-        SDL_free(state->uniform_buffers);
+    if (state->renderer->DestroyGPURenderState && !state->renderer->destroyed) {
+        state->renderer->DestroyGPURenderState(state->renderer, state);
     }
+
+    if (state->renderer->gpu_render_state == state) {
+        state->renderer->gpu_render_state = NULL;
+    }
+
+    for (int i = 0; i < state->num_uniform_buffers; i++) {
+        SDL_free(state->uniform_buffers[i].data);
+    }
+    SDL_free(state->uniform_buffers);
     SDL_free(state->sampler_bindings);
     SDL_free(state->storage_textures);
     SDL_free(state->storage_buffers);

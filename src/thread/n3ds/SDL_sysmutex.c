@@ -50,7 +50,7 @@ void SDL_LockMutex(SDL_Mutex *mutex) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doe
 bool SDL_TryLockMutex(SDL_Mutex *mutex)
 {
     if (mutex) {
-        return RecursiveLock_TryLock(&mutex->lock);
+        return RecursiveLock_TryLock(&mutex->lock) == 0;
     }
     return true;
 }

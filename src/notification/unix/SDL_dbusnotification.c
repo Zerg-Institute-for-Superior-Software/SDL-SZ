@@ -205,7 +205,7 @@ static bool HasDesktopFile(const char *app_id)
         }
     }
 
-    SDL_snprintf(path, SDL_arraysize(path), "/usr/share/local/applications/%s.desktop", app_id);
+    SDL_snprintf(path, SDL_arraysize(path), "/usr/local/share/applications/%s.desktop", app_id);
     if (stat(path, &st) == 0) {
         return true;
     }
@@ -663,7 +663,7 @@ static SDL_NotificationID ShowCoreNotification(SDL_DBusContext *dbus, SDL_Proper
 
     // Body
     tmpstr = message ? message : "";
-    if (!dbus->message_iter_append_basic(&iter, DBUS_TYPE_STRING, &message)) {
+    if (!dbus->message_iter_append_basic(&iter, DBUS_TYPE_STRING, &tmpstr)) {
         goto failure;
     }
 
@@ -727,8 +727,10 @@ static SDL_NotificationID ShowCoreNotification(SDL_DBusContext *dbus, SDL_Proper
 
         dbus->error_free(&error);
         dbus->message_unref(msg);
+        msg = NULL;
 
         if (!dbus->message_iter_init(reply, &reply_iter)) {
+            dbus->message_unref(reply);
             goto failure;
         }
         if (dbus->message_iter_get_arg_type(&reply_iter) != DBUS_TYPE_UINT32) {
@@ -739,6 +741,13 @@ static SDL_NotificationID ShowCoreNotification(SDL_DBusContext *dbus, SDL_Proper
         dbus->message_unref(reply);
     }
 
+    // The ID is in the list already if this replaces another notification.
+    for (Uint32 i = 0; i < core_id_count; ++i) {
+        if (core_id_list[i] == message_id) {
+            RemoveIDFromListAtIndex(i);
+            break;
+        }
+    }
     if (core_id_count == SDL_arraysize(core_id_list)) {
         RemoveIDFromListAtIndex(0);
     }
@@ -808,7 +817,7 @@ static DBusHandlerResult PortalNotificationFilter(DBusConnection *conn, DBusMess
         if (SDL_strncmp(str, SDL_NOTIFICATION_PREAMBLE, sizeof(SDL_NOTIFICATION_PREAMBLE) - 1) != 0) {
             goto not_our_signal;
         }
-        const Uint32 id = (Uint32)SDL_strtoul(str + sizeof(SDL_NOTIFICATION_PREAMBLE), NULL, 10);
+        const Uint32 id = (Uint32)SDL_strtoul(str + sizeof(SDL_NOTIFICATION_PREAMBLE) - 1, NULL, 10);
         if (!id) {
             goto not_our_signal;
         }
@@ -843,35 +852,43 @@ static DBusHandlerResult PortalNotificationFilter(DBusConnection *conn, DBusMess
             }
 
             // System properties array.
-            if (dbus->message_iter_get_arg_type(&param_iter) == DBUS_TYPE_ARRAY) {
-                DBusMessageIter pdata_iter;
+            if (dbus->message_iter_get_arg_type(&param_iter) == DBUS_TYPE_VARIANT) {
+                DBusMessageIter pdata_variant, pdata_iter;
 
-                dbus->message_iter_recurse(&param_iter, &pdata_iter);
-                while (dbus->message_iter_get_arg_type(&pdata_iter) == DBUS_TYPE_DICT_ENTRY) {
-                    DBusMessageIter dict_entry_iter;
+                dbus->message_iter_recurse(&param_iter, &pdata_variant);
+                if (dbus->message_iter_get_arg_type(&pdata_variant) == DBUS_TYPE_ARRAY) {
+                    dbus->message_iter_recurse(&pdata_variant, &pdata_iter);
+                    while (dbus->message_iter_get_arg_type(&pdata_iter) == DBUS_TYPE_DICT_ENTRY) {
+                        DBusMessageIter dict_entry_iter;
 
-                    // Enter the dictionary entry.
-                    dbus->message_iter_recurse(&param_iter, &dict_entry_iter);
+                        // Enter the dictionary entry.
+                        dbus->message_iter_recurse(&pdata_iter, &dict_entry_iter);
 
-                    // Get the key
-                    const char *key = NULL;
-                    dbus->message_iter_get_basic(&dict_entry_iter, &key);
-
-                    // Get the activation token string.
-                    if (SDL_strcmp(key, "activation-token") == 0) {
-                        DBusMessageIter dict_val_iter;
-                        // Enter the value variant.
-                        dbus->message_iter_recurse(&dict_entry_iter, &dict_val_iter);
-
-                        if (dbus->message_iter_get_arg_type(&dict_val_iter) == DBUS_TYPE_STRING) {
-                            dbus->message_iter_get_basic(&dict_val_iter, &token);
+                        // Get the key
+                        const char *key = NULL;
+                        if (dbus->message_iter_get_arg_type(&dict_entry_iter) == DBUS_TYPE_STRING) {
+                            dbus->message_iter_get_basic(&dict_entry_iter, &key);
                         }
 
-                        // Found the activation token, nothing else to do.
-                        break;
-                    }
+                        // Get the activation token string.
+                        if (key && SDL_strcmp(key, "activation-token") == 0) {
+                            DBusMessageIter dict_val_iter;
 
-                    dbus->message_iter_next(&pdata_iter);
+                            // Enter the value variant.
+                            dbus->message_iter_next(&dict_entry_iter);
+                            if (dbus->message_iter_get_arg_type(&dict_entry_iter) == DBUS_TYPE_VARIANT) {
+                                dbus->message_iter_recurse(&dict_entry_iter, &dict_val_iter);
+                                if (dbus->message_iter_get_arg_type(&dict_val_iter) == DBUS_TYPE_STRING) {
+                                    dbus->message_iter_get_basic(&dict_val_iter, &token);
+                                }
+                            }
+
+                            // Found the activation token, nothing else to do.
+                            break;
+                        }
+
+                        dbus->message_iter_next(&pdata_iter);
+                    }
                 }
             }
         }
@@ -1033,7 +1050,7 @@ static bool SetFileSize(int fd, off_t size)
 
     if (ret == 0) {
         return true;
-    } else if (ret != EINVAL && errno != EOPNOTSUPP) {
+    } else if (ret != EINVAL && ret != EOPNOTSUPP) {
         return false;
     }
 #endif
@@ -1084,6 +1101,8 @@ static bool SetPortalSound(SDL_DBusContext *dbus, DBusMessageIter *iterInit, con
     }
 
     if (!SetFileSize(mem_fd, st.st_size)) {
+        close(read_fd);
+        close(mem_fd);
         return false;
     }
 
@@ -1332,7 +1351,7 @@ static SDL_NotificationID ShowPortalNotification(SDL_DBusContext *dbus, SDL_Prop
     if (!AppendStringOption(dbus, &array, "title", title)) {
         goto failure;
     }
-    if (!AppendStringOption(dbus, &array, "body", message)) {
+    if (message && !AppendStringOption(dbus, &array, "body", message)) {
         goto failure;
     }
     if (!AppendStringOption(dbus, &array, "default-action", "default")) {
@@ -1402,13 +1421,13 @@ static SDL_NotificationID ShowPortalNotification(SDL_DBusContext *dbus, SDL_Prop
         dbus->error_init(&err);
         DBusMessage *reply = dbus->connection_send_with_reply_and_block(conn, msg, -1, &err);
         dbus->message_unref(msg);
+        msg = NULL;
 
         if (!reply) {
             if (err.message) {
                 SDL_SetError("Notification failed: %s", err.message);
                 error_set = true;
             }
-            dbus->message_unref(reply);
             dbus->error_free(&err);
             goto failure;
         }
