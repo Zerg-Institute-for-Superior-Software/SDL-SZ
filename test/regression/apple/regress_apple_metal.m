@@ -1266,6 +1266,47 @@ static void cycling_without_memory(void)
     DestroyDevice(device);
 }
 
+/* A window that couldn't be claimed can be claimed later */
+static void claimed_window_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *windows[4];
+    int num_failed = 0;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        windows[i] = CreateClaimedWindow(device);
+        SDL_ReleaseWindowFromGPUDevice(device, windows[i]);
+    }
+
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        bool result;
+
+        CHECK_INT(num_views, i);
+        SDL_ClearError();
+        FailReallocations(true);
+        result = SDL_ClaimWindowForGPUDevice(device, windows[i]);
+        FailReallocations(false);
+        if (!result) {
+            ++num_failed;
+            CHECK(*SDL_GetError() != '\0');
+            CHECK_INT(num_views, i);
+            CHECK(SDL_GetGPUSwapchainTextureFormat(device, windows[i]) == SDL_GPU_TEXTUREFORMAT_INVALID);
+            CHECK(SDL_ClaimWindowForGPUDevice(device, windows[i]));
+        }
+        PresentFrame(device, windows[i]);
+    }
+    CHECK(num_failed > 0);
+    CHECK_INT(num_views, SDL_arraysize(windows));
+
+    DestroyDevice(device);
+    CHECK_INT(num_views, 0);
+    for (i = 0; i < SDL_arraysize(windows); ++i) {
+        SDL_DestroyWindow(windows[i]);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1287,6 +1328,7 @@ static const RegressionCase cases[] = {
     { "second_window_without_memory", second_window_without_memory },
     { "timestamps_without_memory", timestamps_without_memory },
     { "cycling_without_memory", cycling_without_memory },
+    { "claimed_window_without_memory", claimed_window_without_memory },
     { NULL, NULL }
 };
 

@@ -4457,20 +4457,35 @@ static bool METAL_ClaimWindow(
             windowData->refcount = 1;
 
             if (METAL_INTERNAL_CreateSwapchain(renderer, windowData, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) {
-                SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, windowData);
+                bool claimed = false;
 
                 SDL_LockMutex(renderer->windowLock);
 
                 if (renderer->claimedWindowCount >= renderer->claimedWindowCapacity) {
-                    renderer->claimedWindowCapacity *= 2;
-                    renderer->claimedWindows = SDL_realloc(
+                    MetalWindowData **claimedWindows = SDL_realloc(
                         renderer->claimedWindows,
-                        renderer->claimedWindowCapacity * sizeof(MetalWindowData *));
+                        renderer->claimedWindowCapacity * 2 * sizeof(MetalWindowData *));
+                    if (claimedWindows) {
+                        renderer->claimedWindows = claimedWindows;
+                        renderer->claimedWindowCapacity *= 2;
+                    }
                 }
-                renderer->claimedWindows[renderer->claimedWindowCount] = windowData;
-                renderer->claimedWindowCount += 1;
+
+                if (renderer->claimedWindowCount < renderer->claimedWindowCapacity &&
+                    SDL_SetPointerProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA, windowData)) {
+                    renderer->claimedWindows[renderer->claimedWindowCount] = windowData;
+                    renderer->claimedWindowCount += 1;
+                    claimed = true;
+                }
 
                 SDL_UnlockMutex(renderer->windowLock);
+
+                if (!claimed) { // OOM
+                    SDL_Metal_DestroyView(windowData->view);
+                    windowData->layer = nil;
+                    SDL_free(windowData);
+                    return false;
+                }
 
                 return true;
             } else {
