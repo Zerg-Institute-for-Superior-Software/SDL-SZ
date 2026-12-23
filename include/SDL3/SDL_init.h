@@ -349,7 +349,9 @@ typedef void (SDLCALL *SDL_MainThreadCallback)(void *userdata);
  *
  * Be careful of deadlocks when using this functionality. You should not have
  * the main thread wait for the current thread while this function is being
- * called with `wait_complete` true.
+ * called with `wait_complete` true. For the same reason, you should not set
+ * `wait_complete` to true in an event filter or event watch, as the main
+ * thread might have to wait until that is finished.
  *
  * \param callback the callback to call on the main thread.
  * \param userdata a pointer that is passed to `callback`.
