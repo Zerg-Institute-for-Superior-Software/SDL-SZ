@@ -15,6 +15,7 @@ if(HAVE_LIBUDEV_H)
             non_ascii_strings
             manufacturer_from_database
             manufacturer_for_all_usages
+            open_out_of_memory
     )
 endif()
 
@@ -28,5 +29,6 @@ if(HAVE_LIBUSB)
             open_without_device_list
             indexed_string_without_buffer
             missing_serial_number
+            open_out_of_memory
     )
 endif()

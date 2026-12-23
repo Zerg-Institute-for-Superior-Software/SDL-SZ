@@ -548,6 +548,48 @@ static void missing_serial_number(void)
     CloseDevice(dev);
 }
 
+static SDL_calloc_func original_calloc;
+static size_t failing_size;
+static int num_failed;
+
+static void *SDLCALL FailingCalloc(size_t nmemb, size_t size)
+{
+    if (size == failing_size) {
+        ++num_failed;
+        return NULL;
+    }
+    return original_calloc(nmemb, size);
+}
+
+static void CheckOpenWithoutMemory(size_t size)
+{
+    failing_size = size;
+    num_failed = 0;
+    CHECK(SDL_hid_open_path(device_path) == NULL);
+    CHECK(SDL_GetError()[0] != '\0');
+    CHECK_INT(num_failed, 1);
+    CHECK_INT(usb.num_open, 0);
+    CHECK(SDL_hid_open(0x1209, 0x0001, NULL) == NULL);
+    CHECK(SDL_GetError()[0] != '\0');
+    CHECK_INT(num_failed, 2);
+    CHECK_INT(usb.num_open, 0);
+}
+
+static void open_out_of_memory(void)
+{
+    SDL_malloc_func original_malloc;
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+
+    InitHIDAPI();
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(original_malloc, FailingCalloc, original_realloc, original_free);
+    CheckOpenWithoutMemory(sizeof(struct SDL_hid_device));
+    CheckOpenWithoutMemory(sizeof(LIBUSB_hid_device));
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    QuitHIDAPI();
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
@@ -555,6 +597,7 @@ static const RegressionCase cases[] = {
     { "open_without_device_list", open_without_device_list },
     { "indexed_string_without_buffer", indexed_string_without_buffer },
     { "missing_serial_number", missing_serial_number },
+    { "open_out_of_memory", open_out_of_memory },
     { NULL, NULL }
 };
 

@@ -202,6 +202,9 @@ static int return_data(hid_device *dev, unsigned char *data, size_t length);
 static hid_device *new_hid_device(void)
 {
 	hid_device *dev = (hid_device*) calloc(1, sizeof(hid_device));
+	if (!dev)
+		return NULL;
+
 	dev->blocking = 1;
 
 	hidapi_thread_state_init(&dev->thread_state);
@@ -1643,6 +1646,8 @@ HID_API_EXPORT hid_device *hid_open_path(const char *path)
 		return NULL;
 
 	dev = new_hid_device();
+	if (!dev)
+		return NULL;
 
 	if (libusb_get_device_list(usb_context, &devs) < 0) {
 		free_hid_device(dev);
@@ -1721,6 +1726,8 @@ HID_API_EXPORT hid_device * HID_API_CALL hid_libusb_wrap_sys_device(intptr_t sys
 		return NULL;
 
 	dev = new_hid_device();
+	if (!dev)
+		return NULL;
 
 	res = libusb_wrap_sys_device(usb_context, sys_dev, &dev->device_handle);
 	if (res < 0) {

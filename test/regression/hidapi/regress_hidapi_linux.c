@@ -654,6 +654,41 @@ static void manufacturer_for_all_usages(void)
     QuitHIDAPI();
 }
 
+static SDL_calloc_func original_calloc;
+static int num_failed;
+
+/* There is no memory for the SDL_hid_device, but the backend has allocated its own data by then */
+static void *SDLCALL FailingCalloc(size_t nmemb, size_t size)
+{
+    if (size == sizeof(struct SDL_hid_device)) {
+        ++num_failed;
+        return NULL;
+    }
+    return original_calloc(nmemb, size);
+}
+
+static void open_out_of_memory(void)
+{
+    FakeDevice *device = PlugDevice(0, "HID_ID=0005:0000054C:000009CC\nHID_NAME=Pad\nHID_UNIQ=p1\n", gamepad_descriptor, sizeof(gamepad_descriptor));
+    SDL_malloc_func original_malloc;
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+
+    InitHIDAPI();
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(original_malloc, FailingCalloc, original_realloc, original_free);
+    CHECK(SDL_hid_open_path(device->node) == NULL);
+    CHECK(SDL_GetError()[0] != '\0');
+    CHECK_INT(num_failed, 1);
+    CHECK_INT(device->num_open, 0);
+    CHECK(SDL_hid_open(0x054C, 0x09CC, NULL) == NULL);
+    CHECK(SDL_GetError()[0] != '\0');
+    CHECK_INT(num_failed, 2);
+    CHECK_INT(device->num_open, 0);
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    QuitHIDAPI();
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
@@ -663,6 +698,7 @@ static const RegressionCase cases[] = {
     { "non_ascii_strings", non_ascii_strings },
     { "manufacturer_from_database", manufacturer_from_database },
     { "manufacturer_for_all_usages", manufacturer_for_all_usages },
+    { "open_out_of_memory", open_out_of_memory },
     { NULL, NULL }
 };
 
