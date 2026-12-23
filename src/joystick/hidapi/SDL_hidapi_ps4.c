@@ -796,6 +796,15 @@ static void HIDAPI_DriverPS4_UpdateEnhancedModeOnApplicationUsage(SDL_DriverPS4_
     }
 }
 
+static void HIDAPI_DriverPS4_ApplyEnhancedReportHint(SDL_DriverPS4_Context *ctx)
+{
+    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+
+    if (enhanced_report_hint >= 0) {
+        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, (HIDAPI_PS4_EnhancedReportHint)enhanced_report_hint);
+    }
+}
+
 static void SDLCALL SDL_PS4EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS4_Context *ctx = (SDL_DriverPS4_Context *)userdata;
@@ -813,16 +822,26 @@ static void SDLCALL SDL_PS4EnhancedReportsChanged(void *userdata, const char *na
         enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_ON;
     }
 
-    // This can be called on any thread with the hints locked, so it can't wait for the joystick lock
     SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, enhanced_report_hint);
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS4_ApplyEnhancedReportHint(ctx);
+        SDL_UnlockJoysticks();
+    }
 }
 
-static void HIDAPI_DriverPS4_ApplyEnhancedReportHint(SDL_DriverPS4_Context *ctx)
+static void HIDAPI_DriverPS4_ApplyReportIntervalHint(SDL_DriverPS4_Context *ctx)
 {
-    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+    const int new_report_interval = SDL_GetAtomicInt(&ctx->report_interval_hint);
 
-    if (enhanced_report_hint >= 0) {
-        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, (HIDAPI_PS4_EnhancedReportHint)enhanced_report_hint);
+    if (new_report_interval != ctx->report_interval) {
+        ctx->report_interval = (Uint8)new_report_interval;
+
+        HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false);
+        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
+        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
     }
 }
 
@@ -846,20 +865,13 @@ static void SDLCALL SDL_PS4ReportIntervalHintChanged(void *userdata, const char 
         }
     }
 
-    // This can be called on any thread with the hints locked, so it can't wait for the joystick lock
     SDL_SetAtomicInt(&ctx->report_interval_hint, new_report_interval);
-}
 
-static void HIDAPI_DriverPS4_ApplyReportIntervalHint(SDL_DriverPS4_Context *ctx)
-{
-    const int new_report_interval = SDL_GetAtomicInt(&ctx->report_interval_hint);
-
-    if (new_report_interval != ctx->report_interval) {
-        ctx->report_interval = (Uint8)new_report_interval;
-
-        HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false);
-        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
-        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS4_ApplyReportIntervalHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -923,10 +935,8 @@ static bool HIDAPI_DriverPS4_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
 
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL,
                         SDL_PS4ReportIntervalHintChanged, ctx);
-    HIDAPI_DriverPS4_ApplyReportIntervalHint(ctx);
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,
                         SDL_PS4EnhancedReportsChanged, ctx);
-    HIDAPI_DriverPS4_ApplyEnhancedReportHint(ctx);
 
     return true;
 }

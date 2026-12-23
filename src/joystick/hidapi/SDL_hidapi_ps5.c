@@ -918,6 +918,15 @@ static void HIDAPI_DriverPS5_UpdateEnhancedModeOnApplicationUsage(SDL_DriverPS5_
     }
 }
 
+static void HIDAPI_DriverPS5_ApplyEnhancedReportHint(SDL_DriverPS5_Context *ctx)
+{
+    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+
+    if (enhanced_report_hint >= 0) {
+        HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, (HIDAPI_PS5_EnhancedReportHint)enhanced_report_hint);
+    }
+}
+
 static void SDLCALL SDL_PS5EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
@@ -935,25 +944,14 @@ static void SDLCALL SDL_PS5EnhancedReportsChanged(void *userdata, const char *na
         enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_ON;
     }
 
-    // This can be called on any thread with the hints locked, so it can't wait for the joystick lock
     SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, enhanced_report_hint);
-}
 
-static void HIDAPI_DriverPS5_ApplyEnhancedReportHint(SDL_DriverPS5_Context *ctx)
-{
-    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
-
-    if (enhanced_report_hint >= 0) {
-        HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, (HIDAPI_PS5_EnhancedReportHint)enhanced_report_hint);
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
+        SDL_UnlockJoysticks();
     }
-}
-
-static void SDLCALL SDL_PS5PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
-{
-    SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
-
-    // This can be called on any thread, and the joystick may be in use on another one
-    SDL_SetAtomicInt(&ctx->player_lights_hint, SDL_GetStringBoolean(hint, true));
 }
 
 static void HIDAPI_DriverPS5_ApplyPlayerLEDHint(SDL_DriverPS5_Context *ctx)
@@ -964,6 +962,20 @@ static void HIDAPI_DriverPS5_ApplyPlayerLEDHint(SDL_DriverPS5_Context *ctx)
         ctx->player_lights = player_lights;
 
         HIDAPI_DriverPS5_UpdateEffects(ctx, k_EDS5EffectPadLights, false);
+    }
+}
+
+static void SDLCALL SDL_PS5PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->player_lights_hint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        HIDAPI_DriverPS5_ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -1020,7 +1032,6 @@ static bool HIDAPI_DriverPS5_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
 
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,
                         SDL_PS5EnhancedReportsChanged, ctx);
-    HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_PS5_PLAYER_LED,
                         SDL_PS5PlayerLEDHintChanged, ctx);
 

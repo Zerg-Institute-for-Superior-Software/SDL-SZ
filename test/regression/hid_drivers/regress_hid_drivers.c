@@ -994,6 +994,52 @@ static void ps5_player_led_hint(void)
     SDL_CloseJoystick(joystick);
 }
 
+/* Without another thread in the way, a new hint doesn't need an update */
+static void CheckEnhancedReportsWithoutUpdate(Uint16 product_id)
+{
+    SDL_Gamepad *gamepad;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    gamepad = OpenSonyBluetoothGamepad(product_id);
+    CHECK(!SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+    CHECK(SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true));
+
+    if (product_id == 0x09cc) {
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL, "1");
+        CHECK_INT(SDL_GetGamepadSensorDataRate(gamepad, SDL_SENSOR_GYRO), 1000);
+    }
+
+    SDL_CloseGamepad(gamepad);
+}
+
+static void ps4_hints_without_update(void)
+{
+    CheckEnhancedReportsWithoutUpdate(0x09cc);
+}
+
+static void ps5_hints_without_update(void)
+{
+    CheckEnhancedReportsWithoutUpdate(0x0ce6);
+}
+
+static void ps5_player_led_hint_before_closing(void)
+{
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x054c, 0x0ce6, 0, 0, 0);
+    FakeHid_SetWriteHook(ReadPS5LEDs);
+    InitJoysticks();
+    joystick = OpenJoystick();
+    CHECK(SDL_SetJoystickPlayerIndex(joystick, 0));
+    CHECK(WaitForValue(&ps5_player_leds, 0x24));
+
+    /* For example a game that leaves the controller dark when it quits */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_PLAYER_LED, "0");
+    SDL_CloseJoystick(joystick);
+    CHECK(WaitForValue(&ps5_player_leds, 0));
+}
+
 static SDL_AtomicInt xbox360_led;
 
 /* Remembers the state of the ring of light, which is 0 if it's off and 6 to 9 for a player */
@@ -1085,6 +1131,9 @@ static const RegressionCase cases[] = {
     { "ps5_player_led_hint", ps5_player_led_hint },
     { "xbox360_player_led_hint", xbox360_player_led_hint },
     { "xbox360w_player_led_hint", xbox360w_player_led_hint },
+    { "ps4_hints_without_update", ps4_hints_without_update },
+    { "ps5_hints_without_update", ps5_hints_without_update },
+    { "ps5_player_led_hint_before_closing", ps5_player_led_hint_before_closing },
     { NULL, NULL }
 };
 
