@@ -258,11 +258,97 @@ static void set_in_cleanup_after_update(void)
     CHECK_INT(second.num_cleanups, 1);
 }
 
+/* The application replaces, clears or loses its data, and sets the clipboard when that is cleaned up */
+static void set_in_cleanup(void)
+{
+    InitVideo();
+    SDL_GetVideoDevice()->SetClipboardData = SetDriverData;
+    {
+        OwnData other = { "other" };
+        OwnData first = { "first", &other };
+        OwnData second = { "second" };
+
+        CHECK(SetOwnData(&first));
+        CHECK(SetOwnData(&second));
+        CHECK_INT(first.num_cleanups, 1);
+        CHECK_INT(other.num_cleanups, 1);
+        CHECK_INT(second.num_cleanups, 0);
+        CheckText("second");
+        CHECK(SDL_ClearClipboardData());
+        CHECK_INT(second.num_cleanups, 1);
+        CheckText("");
+    }
+    {
+        OwnData other = { "other" };
+        OwnData first = { "first", &other };
+
+        CHECK(SetOwnData(&first));
+        CHECK(SDL_ClearClipboardData());
+        CHECK_INT(first.num_cleanups, 1);
+        CHECK_INT(other.num_cleanups, 1);
+        CheckText("");
+    }
+    {
+        /* This is how the drivers for X11 and Wayland say that another program has replaced the data */
+        OwnData other = { "other" };
+        OwnData first = { "first", &other };
+        Uint32 sequence;
+
+        CHECK(SetOwnData(&first));
+        sequence = SDL_GetVideoDevice()->clipboard_sequence;
+        SDL_CancelClipboardData(sequence);
+        CHECK_INT(first.num_cleanups, 1);
+        CHECK_INT(other.num_cleanups, 0);
+        CheckText("other");
+        SDL_CancelClipboardData(sequence);
+        CheckText("other");
+        SDL_Quit();
+        CHECK_INT(other.num_cleanups, 1);
+    }
+}
+
+/* An application that always wants to have something in the clipboard */
+static int num_sets;
+
+static void SDLCALL SetAgain(void *userdata)
+{
+    static bool busy;
+
+    if (!busy) {
+        static const char *const text_types[] = { "text/plain;charset=utf-8" };
+        static OwnData data = { "again" };
+
+        busy = true;
+        REQUIRE(++num_sets < 100);
+        CHECK(SDL_SetClipboardData(GetOwnData, SetAgain, &data, text_types, SDL_arraysize(text_types)));
+        busy = false;
+    }
+}
+
+static void always_set_in_cleanup(void)
+{
+    static const char *const text_types[] = { "text/plain;charset=utf-8" };
+    OwnData first = { "first" };
+
+    InitVideo();
+    CHECK(SDL_SetClipboardData(GetOwnData, SetAgain, &first, text_types, SDL_arraysize(text_types)));
+    CHECK(SDL_SetClipboardText("text"));
+    CheckText("text");
+    CHECK(num_sets > 0);
+
+    CHECK(SDL_SetClipboardData(GetOwnData, SetAgain, &first, text_types, SDL_arraysize(text_types)));
+    SDL_SendClipboardUpdate(false, SDL_CopyClipboardMimeTypes(mime_types, SDL_arraysize(mime_types), true), SDL_arraysize(mime_types));
+    CheckText("again");
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "mime_types_out_of_memory", mime_types_out_of_memory },
     { "driver_text_out_of_memory", driver_text_out_of_memory },
     { "set_text_out_of_memory", set_text_out_of_memory },
     { "set_in_cleanup_after_update", set_in_cleanup_after_update },
+    { "set_in_cleanup", set_in_cleanup },
+    { "always_set_in_cleanup", always_set_in_cleanup },
     { NULL, NULL }
 };
 

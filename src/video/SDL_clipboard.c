@@ -25,18 +25,42 @@
 #include "../events/SDL_events_c.h"
 #include "../events/SDL_clipboardevents_c.h"
 
-void SDL_FreeClipboardMimeTypes(SDL_VideoDevice *_this)
+static void SDL_FreeMimeTypes(char **mime_types, size_t num_mime_types)
 {
-    if (_this->clipboard_mime_types) {
-        for (size_t i = 0; i < _this->num_clipboard_mime_types; ++i) {
-            SDL_free(_this->clipboard_mime_types[i]);
-        }
-        SDL_free(_this->clipboard_mime_types);
-        _this->clipboard_mime_types = NULL;
-        _this->num_clipboard_mime_types = 0;
+    for (size_t i = 0; i < num_mime_types; ++i) {
+        SDL_free(mime_types[i]);
     }
+    SDL_free(mime_types);
 }
 
+void SDL_FreeClipboardMimeTypes(SDL_VideoDevice *_this)
+{
+    SDL_FreeMimeTypes(_this->clipboard_mime_types, _this->num_clipboard_mime_types);
+    _this->clipboard_mime_types = NULL;
+    _this->num_clipboard_mime_types = 0;
+}
+
+static void SDL_CleanupClipboardData(SDL_VideoDevice *_this)
+{
+    SDL_ClipboardCleanupCallback cleanup = _this->clipboard_cleanup;
+    void *userdata = _this->clipboard_userdata;
+    char **mime_types = _this->clipboard_mime_types;
+    const size_t num_mime_types = _this->num_clipboard_mime_types;
+
+    _this->clipboard_mime_types = NULL;
+    _this->num_clipboard_mime_types = 0;
+    _this->clipboard_callback = NULL;
+    _this->clipboard_cleanup = NULL;
+    _this->clipboard_userdata = NULL;
+
+    // The application may set the clipboard here, so the old data has to be gone already
+    if (cleanup) {
+        cleanup(userdata);
+    }
+
+    // The driver may use the list while the application pumps events
+    SDL_FreeMimeTypes(mime_types, num_mime_types);
+}
 
 void SDL_CancelClipboardData(Uint32 sequence)
 {
@@ -51,15 +75,12 @@ void SDL_CancelClipboardData(Uint32 sequence)
         return;
     }
 
-    if (_this->clipboard_cleanup) {
-        _this->clipboard_cleanup(_this->clipboard_userdata);
+    SDL_CleanupClipboardData(_this);
+
+    if (!sequence) {
+        // Cancel what the cleanup callback has set. This isn't a loop, because a callback may set the clipboard every time.
+        SDL_CleanupClipboardData(_this);
     }
-
-    SDL_FreeClipboardMimeTypes(_this);
-
-    _this->clipboard_callback = NULL;
-    _this->clipboard_cleanup = NULL;
-    _this->clipboard_userdata = NULL;
 }
 
 bool SDL_SaveClipboardMimeTypes(const char *const *mime_types, size_t num_mime_types)
