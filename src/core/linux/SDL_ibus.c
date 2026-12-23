@@ -426,6 +426,8 @@ static void IBus_ReleaseConnection(SDL_DBusContext *dbus)
         // if using portal, ibus_conn == session_conn; don't close it here.
         if (!ibus_is_portal_interface) {
             dbus->connection_close(ibus_conn);
+        } else if (input_ctx_path) {
+            dbus->connection_unregister_object_path(ibus_conn, input_ctx_path);
         }
         dbus->connection_unref(ibus_conn);
         ibus_conn = NULL;
@@ -623,11 +625,6 @@ void SDL_IBus_Quit(void)
 {
     SDL_DBusContext *dbus;
 
-    if (input_ctx_path) {
-        SDL_free(input_ctx_path);
-        input_ctx_path = NULL;
-    }
-
     if (ibus_addr_file) {
         SDL_free(ibus_addr_file);
         ibus_addr_file = NULL;
@@ -637,6 +634,11 @@ void SDL_IBus_Quit(void)
 
     if (dbus) {
         IBus_ReleaseConnection(dbus);
+    }
+
+    if (input_ctx_path) {
+        SDL_free(input_ctx_path);
+        input_ctx_path = NULL;
     }
 
     ibus_conn = NULL;

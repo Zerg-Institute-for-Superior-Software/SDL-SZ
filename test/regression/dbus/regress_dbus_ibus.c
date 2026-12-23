@@ -385,7 +385,7 @@ static const char *CommitText(const char *struct_name)
     dbus_message_iter_init_append(signal, &iter);
     AppendText(&iter, struct_name, "IBusAttrList", ATTRIBUTE_NONE);
     SendSignalToSDL(IBUS_PORTAL_SERVICE, signal);
-    SDL_IBus_PumpEvents();
+    SDL_PumpEvents(); /* handles the messages of the session bus */
 
     text[0] = '\0';
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_INPUT, SDL_EVENT_TEXT_INPUT) == 1) {
@@ -440,6 +440,18 @@ static void text_with_wrong_struct_name(void)
     Stop();
 }
 
+/* The connection to the session bus is still used for other things then */
+static void signal_after_quit(void)
+{
+    StartWithTextInput();
+    CHECK(SDL_strcmp(CommitText("IBusText"), "hello") == 0);
+    SDL_IBus_Quit();
+    CHECK(SDL_strcmp(CommitText("IBusText"), "") == 0);
+    REQUIRE(SDL_IBus_Init());
+    CHECK(SDL_strcmp(CommitText("IBusText"), "hello") == 0);
+    Stop();
+}
+
 static const RegressionCase cases[] = {
     { "address_from_environment", address_from_environment },
     { "address_from_file", address_from_file },
@@ -448,6 +460,7 @@ static const RegressionCase cases[] = {
     { "release_lost_connection", release_lost_connection },
     { "release_portal_connection", release_portal_connection },
     { "release_refused_connection", release_refused_connection },
+    { "signal_after_quit", signal_after_quit },
     { "text_with_wrong_struct_name", text_with_wrong_struct_name },
     { NULL, NULL }
 };
