@@ -200,9 +200,41 @@ static void small_string_buffers(void)
     hid_close(dev);
 }
 
+/* Only complete reports get to the app */
+static void short_notification(void)
+{
+    static const size_t lengths[] = { TRITON_REPORT_LENGTH - 1, 12, 1, 0 };
+    hid_device *dev = OpenController(TRITON_BLE_PID);
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(lengths); ++i) {
+        printf("%u bytes\n", (unsigned int)lengths[i]);
+        fflush(stdout);
+        SendReport(triton, 10, lengths[i]);
+        CheckRead(dev, TRITON_REPORT_ID, 10, 64, 0);
+        SendReport(triton, 100, TRITON_REPORT_LENGTH);
+        CheckRead(dev, TRITON_REPORT_ID, 100, 64, TRITON_REPORT_LENGTH + 1);
+        CheckRead(dev, TRITON_REPORT_ID, 0, 64, 0);
+    }
+
+    /* The end of a longer one is ignored */
+    SendReport(triton, 10, TRITON_REPORT_LENGTH + 15);
+    CheckRead(dev, TRITON_REPORT_ID, 10, 64, TRITON_REPORT_LENGTH + 1);
+    CheckRead(dev, TRITON_REPORT_ID, 0, 64, 0);
+    hid_close(dev);
+
+    dev = OpenController(D0G_BLE2_PID);
+    SendReport(steam_controller, 10, REPORT_LENGTH - 1);
+    CheckRead(dev, REPORT_ID, 10, 64, 0);
+    SendReport(steam_controller, 100, REPORT_LENGTH);
+    CheckRead(dev, REPORT_ID, 100, 64, REPORT_LENGTH + 1);
+    hid_close(dev);
+}
+
 static const RegressionCase cases[] = {
     { "read_into_small_buffer", read_into_small_buffer },
     { "small_string_buffers", small_string_buffers },
+    { "short_notification", short_notification },
     { NULL, NULL }
 };
 

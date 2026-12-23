@@ -59,6 +59,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             CASES
                 read_into_small_buffer
                 small_string_buffers
+                short_notification
         )
     endif()
 else()

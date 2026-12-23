@@ -811,6 +811,11 @@ static void process_pending_events(void)
 		if ( _inputReports && data.length != _inputReports->_cbElem )
 		{
             NSLog( @"HIDBLE: incoming data is %lu bytes should be exactly %d", (unsigned long)data.length, _inputReports->_cbElem );
+			if ( data.length < (NSUInteger)_inputReports->_cbElem )
+			{
+				// RingBuffer_write() needs all bytes of the report
+				return;
+			}
 		}
 		if ( !RingBuffer_write( _inputReports, (const uint8_t *)data.bytes ) )
 		{
