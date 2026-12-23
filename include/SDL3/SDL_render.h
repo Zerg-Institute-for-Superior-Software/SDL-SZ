@@ -1550,6 +1550,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UpdateNVTexture(SDL_Texture *texture,
  * You must use SDL_UnlockTexture() to unlock the pixels and apply any
  * changes.
  *
+ * Locking an area that is empty or completely outside of the texture succeeds,
+ * but doesn't change the texture.
+ *
  * \param texture the texture to lock for access, which was created with
  *                `SDL_TEXTUREACCESS_STREAMING`.
  * \param rect an SDL_Rect structure representing the area to lock for access;

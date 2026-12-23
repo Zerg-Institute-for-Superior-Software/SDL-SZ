@@ -123,6 +123,7 @@ struct SDL_Texture
     int pitch;
     SDL_Rect locked_rect;
     SDL_Surface *locked_surface; // Locked region exposed as a SDL surface
+    void *locked_outside;        // Memory for a locked region without pixels of the texture, which the renderer doesn't know about
 
     Uint32 last_command_generation; // last command queue generation this texture was in.
 

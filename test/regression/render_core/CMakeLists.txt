@@ -12,6 +12,7 @@ add_sdl_regression_test(render_core
         destroy_current_gpu_state
         failed_render_target
         failed_texture_update
+        empty_texture_locks
         window_shape_with_gpu_state
         rotation_by_many_turns
 )

@@ -2846,6 +2846,31 @@ static bool SDL_LockTextureNative(SDL_Texture *texture, const SDL_Rect *rect, vo
     return true;
 }
 
+// There is nothing to update if the rect has no pixels of the texture, but the application may still write the pixels that it has locked
+static bool SDL_LockTextureOutside(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
+{
+    size_t outside_size, outside_pitch;
+
+    if (!SDL_CalculateSurfaceSize(texture->format, SDL_max(rect->w, 1), SDL_max(rect->h, 1), &outside_size, &outside_pitch, false)) {
+        return false;
+    }
+    if (outside_size == 0) {
+        // MJPG data doesn't have a fixed size
+        return SDL_SetError("%s textures can't be locked", SDL_GetPixelFormatName(texture->format));
+    }
+    if (outside_pitch > SDL_MAX_SINT32) {
+        return SDL_SetError("pitch would overflow");
+    }
+
+    texture->locked_outside = SDL_malloc(outside_size);
+    if (!texture->locked_outside) {
+        return false;
+    }
+    *pixels = texture->locked_outside;
+    *pitch = (int)outside_pitch;
+    return true;
+}
+
 bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
 {
     SDL_Rect full_rect;
@@ -2862,6 +2887,12 @@ bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, 
         full_rect.w = texture->w;
         full_rect.h = texture->h;
         rect = &full_rect;
+    }
+
+    SDL_free(texture->locked_outside);
+    texture->locked_outside = NULL;
+    if (SDL_RectEmpty(rect) || rect->x >= texture->w || rect->y >= texture->h || rect->x <= -rect->w || rect->y <= -rect->h) {
+        return SDL_LockTextureOutside(texture, rect, pixels, pitch);
     }
 
 #ifdef SDL_HAVE_YUV
@@ -2985,6 +3016,9 @@ void SDL_UnlockTexture(SDL_Texture *texture)
         return;
     }
 
+    if (texture->locked_outside) {
+        // nothing to do.
+    } else
 #ifdef SDL_HAVE_YUV
     if (texture->yuv) {
         SDL_UnlockTextureYUV(texture);
@@ -3003,6 +3037,8 @@ void SDL_UnlockTexture(SDL_Texture *texture)
         SDL_DestroySurface(texture->locked_surface);
         texture->locked_surface = NULL;
     }
+    SDL_free(texture->locked_outside);
+    texture->locked_outside = NULL;
 }
 
 static bool SetRenderTargetInternal(SDL_Renderer *renderer, SDL_Texture *texture)
@@ -6105,6 +6141,7 @@ static void SDL_DestroyTextureInternal(SDL_Texture *texture, bool is_destroying)
         SDL_DestroySurface(texture->locked_surface);
         texture->locked_surface = NULL;
     }
+    SDL_free(texture->locked_outside);
 
     SDL_free(texture);
 }

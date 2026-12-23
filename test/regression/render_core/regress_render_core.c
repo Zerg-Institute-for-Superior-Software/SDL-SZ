@@ -500,6 +500,119 @@ static void failed_texture_update(void)
     DestroyRenderer(renderer);
 }
 
+static bool (*RealLockTexture)(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch);
+static void (*RealUnlockTexture)(SDL_Renderer *renderer, SDL_Texture *texture);
+static int num_locks, num_unlocks;
+
+static bool CountLockTexture(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
+{
+    ++num_locks;
+    return RealLockTexture(renderer, texture, rect, pixels, pitch);
+}
+
+static void CountUnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    ++num_unlocks;
+    RealUnlockTexture(renderer, texture);
+}
+
+/* Locking a rectangle without pixels of the texture reached the renderer. Some failed, and others ended the program. */
+static void empty_texture_locks(void)
+{
+    /* The renderer is limited to the first format, so the others use all kinds of textures in SDL_render.c */
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8,
+        SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_I444
+    };
+    static const SDL_Rect empty[] = { { 2, 2, 0, 4 }, { 2, 2, 4, 0 }, { 2, 2, 0, 0 }, { 0, 0, 0, 8 }, { 8, 8, 0, 0 }, { 20, 20, 0, 0 } };
+    static const SDL_Rect outside[] = { { 8, 0, 40, 30 }, { 0, 8, 2, 2 }, { -2, 0, 2, 2 }, { 0, -2, 2, 2 }, { 20, 20, 3, 5 }, { -20, 4, 2, 2 } };
+    static const SDL_Rect huge = { 20, 20, SDL_MAX_SINT32, SDL_MAX_SINT32 };
+    static const SDL_Rect corners[] = { { 7, 7, 1, 1 }, { 0, 0, 1, 1 } };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j;
+
+    REQUIRE(renderer->texture_formats[0] == formats[0]);
+    renderer->num_texture_formats = 1;
+
+    RealLockTexture = renderer->LockTexture;
+    RealUnlockTexture = renderer->UnlockTexture;
+    renderer->LockTexture = CountLockTexture;
+    renderer->UnlockTexture = CountUnlockTexture;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SDL_Texture *texture = SDL_CreateTexture(renderer, formats[i], SDL_TEXTUREACCESS_STREAMING, 8, 8);
+        SDL_Surface *surface;
+        void *pixels;
+        int pitch;
+
+        if (!texture && SDL_ISPIXELFORMAT_FOURCC(formats[i])) {
+            continue; /* SDL was built without support for YUV */
+        }
+        REQUIRE(texture != NULL);
+
+        num_locks = num_unlocks = 0;
+        for (j = 0; j < SDL_arraysize(empty); ++j) {
+            printf("%s, %d,%d %dx%d\n", SDL_GetPixelFormatName(formats[i]), empty[j].x, empty[j].y, empty[j].w, empty[j].h);
+            pixels = NULL;
+            pitch = -1;
+            CHECK(SDL_LockTexture(texture, &empty[j], &pixels, &pitch));
+            REQUIRE(pixels != NULL);
+            CHECK(pitch > 0);
+            SDL_memset(pixels, 0xFF, (size_t)pitch * empty[j].h);
+            SDL_UnlockTexture(texture);
+        }
+        for (j = 0; j < 3; ++j) {
+            surface = NULL;
+            CHECK(SDL_LockTextureToSurface(texture, &empty[j], &surface));
+            REQUIRE(surface != NULL);
+            CHECK_INT(surface->w, empty[j].w);
+            CHECK_INT(surface->h, empty[j].h);
+            SDL_UnlockTexture(texture);
+            CHECK(texture->locked_surface == NULL);
+        }
+        for (j = 0; j < SDL_arraysize(outside); ++j) {
+            /* The application may write all pixels that it has locked */
+            pixels = NULL;
+            pitch = -1;
+            CHECK(SDL_LockTexture(texture, &outside[j], &pixels, &pitch));
+            REQUIRE(pixels != NULL);
+            CHECK(pitch >= outside[j].w * SDL_BYTESPERPIXEL(formats[i]));
+            SDL_memset(pixels, 0xFF, (size_t)pitch * outside[j].h);
+            if (j > 0) {
+                /* Another lock or SDL_DestroyTexture() can follow without this */
+                SDL_UnlockTexture(texture);
+            }
+        }
+        if (i == 0) {
+            CHECK(!SDL_LockTexture(texture, &huge, &pixels, &pitch));
+        }
+        CHECK_INT(num_locks, 0);
+        CHECK_INT(num_unlocks, 0);
+
+        /* These have a pixel of the texture */
+        for (j = 0; j < SDL_arraysize(corners) && !SDL_ISPIXELFORMAT_FOURCC(formats[i]); ++j) {
+            REQUIRE(SDL_LockTexture(texture, &corners[j], &pixels, &pitch));
+            *(Uint8 *)pixels = 0;
+            SDL_UnlockTexture(texture);
+        }
+        CHECK_INT(num_locks, i < 2 ? 2 : 0);
+        CHECK_INT(num_unlocks, num_locks);
+        num_locks = num_unlocks = 0;
+
+        /* The next lock is complete again */
+        REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+        SDL_memset(pixels, 0, (size_t)pitch * 8);
+        SDL_UnlockTexture(texture);
+        CHECK_INT(num_locks, texture->palette_surface ? 0 : 1);
+        CHECK_INT(num_unlocks, num_locks);
+
+        CHECK(SDL_LockTexture(texture, &outside[0], &pixels, &pitch));
+        SDL_DestroyTexture(texture);
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static bool (*RealRunCommandQueue)(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize);
 static int num_shape_draws, num_other_draws;
 
@@ -659,6 +772,7 @@ int main(int argc, char *argv[])
         { "destroy_current_gpu_state", destroy_current_gpu_state },
         { "failed_render_target", failed_render_target },
         { "failed_texture_update", failed_texture_update },
+        { "empty_texture_locks", empty_texture_locks },
         { "window_shape_with_gpu_state", window_shape_with_gpu_state },
         { "rotation_by_many_turns", rotation_by_many_turns },
         { NULL, NULL }
