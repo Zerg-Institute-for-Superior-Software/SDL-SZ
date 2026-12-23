@@ -29,6 +29,13 @@ if(NOT WIN32)
     )
 endif()
 
+# Tests in testautomation_video.c, with fake functions that return wrong results
+add_sdl_regression_test(testlib/video
+    SOURCES regress_testlib_video.c
+    CASES
+        closest_display_mode
+)
+
 # The code for Windows, with a fake dbghelp.dll
 set(fake_windows "")
 if(NOT WIN32)

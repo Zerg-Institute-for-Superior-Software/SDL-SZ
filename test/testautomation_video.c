@@ -407,7 +407,7 @@ static int SDLCALL video_getClosestDisplayModeCurrentResolution(void *arg)
                 SDLTest_AssertCheck(result == true, "Verify return value; expected: true, got: %d", result);
 
                 /* Check that one gets the current resolution back again */
-                if (result == 0) {
+                if (result) {
                     SDLTest_AssertCheck(closest.w == current.w,
                                         "Verify returned width matches current width; expected: %d, got: %d",
                                         current.w, closest.w);
