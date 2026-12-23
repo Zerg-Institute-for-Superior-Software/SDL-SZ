@@ -613,6 +613,67 @@ static void cube_array_formats(void)
     DestroyDevice(device);
 }
 
+/* The label of the Metal buffer that is currently behind an SDL buffer */
+static bool HasLabel(const void *buffer, const char *label)
+{
+    @autoreleasepool {
+        return [((const MetalBufferContainer *)buffer)->activeBuffer->handle.label isEqualToString:@(label)];
+    }
+}
+
+/* All the Metal buffers have the name that the SDL buffer was created with */
+static void buffer_name_after_cycle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUTransferBufferCreateInfo transfer_info;
+    SDL_GPUBuffer *buffer, *renamed_buffer;
+    SDL_GPUTransferBuffer *transfer_buffer;
+    const void *data;
+
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    info.size = 16;
+    info.props = SDL_CreateProperties();
+    SDL_SetStringProperty(info.props, SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, "particles");
+    buffer = SDL_CreateGPUBuffer(device, &info);
+    renamed_buffer = SDL_CreateGPUBuffer(device, &info);
+    SDL_DestroyProperties(info.props);
+    REQUIRE(buffer != NULL && renamed_buffer != NULL);
+    SDL_SetGPUBufferName(device, renamed_buffer, "sparks");
+
+    SDL_zero(transfer_info);
+    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    transfer_info.size = 16;
+    transfer_info.props = SDL_CreateProperties();
+    SDL_SetStringProperty(transfer_info.props, SDL_PROP_GPU_TRANSFERBUFFER_CREATE_NAME_STRING, "staging");
+    transfer_buffer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+    SDL_DestroyProperties(transfer_info.props);
+    REQUIRE(transfer_buffer != NULL);
+
+    CHECK(HasLabel(buffer, "particles"));
+    CHECK(HasLabel(renamed_buffer, "sparks"));
+    CHECK(HasLabel(transfer_buffer, "staging"));
+
+    /* The second upload can't use the same Metal buffers, because the first one is not done */
+    UploadBuffer(device, transfer_buffer, buffer, 16, true);
+    UploadBuffer(device, transfer_buffer, renamed_buffer, 16, true);
+    data = SDL_MapGPUTransferBuffer(device, transfer_buffer, false);
+    CHECK(SDL_MapGPUTransferBuffer(device, transfer_buffer, true) != data);
+    UploadBuffer(device, transfer_buffer, buffer, 16, true);
+    UploadBuffer(device, transfer_buffer, renamed_buffer, 16, true);
+
+    CHECK_INT(((const MetalBufferContainer *)buffer)->bufferCount, 2);
+    CHECK(HasLabel(buffer, "particles"));
+    CHECK(HasLabel(renamed_buffer, "sparks"));
+    CHECK(HasLabel(transfer_buffer, "staging"));
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUBuffer(device, renamed_buffer);
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -624,6 +685,7 @@ static const RegressionCase cases[] = {
     { "download_compressed_slices", download_compressed_slices },
     { "window_claimed_twice", window_claimed_twice },
     { "cube_array_formats", cube_array_formats },
+    { "buffer_name_after_cycle", buffer_name_after_cycle },
     { NULL, NULL }
 };
 

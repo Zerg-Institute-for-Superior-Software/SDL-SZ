@@ -1687,7 +1687,7 @@ static MetalBufferContainer *METAL_INTERNAL_CreateBufferContainer(
     container->isPrivate = isPrivate;
     container->isWriteOnly = isWriteOnly;
     container->debugName = NULL;
-    if (container->debugName != NULL) {
+    if (debugName != NULL) {
         container->debugName = SDL_strdup(debugName);
     }
 

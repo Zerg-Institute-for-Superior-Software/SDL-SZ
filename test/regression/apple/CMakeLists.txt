@@ -33,6 +33,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             download_compressed_slices
             window_claimed_twice
             cube_array_formats
+            buffer_name_after_cycle
     )
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")
