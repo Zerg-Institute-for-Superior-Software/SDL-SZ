@@ -585,6 +585,34 @@ static void window_claimed_twice(void)
     SDL_Quit();
 }
 
+/* The type of a texture doesn't change what the device can do with the format */
+static void cube_array_formats(void)
+{
+    static const struct
+    {
+        SDL_GPUTextureFormat format;
+        SDL_GPUTextureUsageFlags usage;
+        bool supported; /* by the fake device, whose GPU is not from Apple */
+    } formats[] = {
+        { SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, true },
+        { SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, true },
+        { SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, false },
+        { SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, false },
+        { SDL_GPU_TEXTUREFORMAT_ASTC_4x4_FLOAT, SDL_GPU_TEXTUREUSAGE_SAMPLER, false },
+        { SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, false },
+        { SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT, SDL_GPU_TEXTUREUSAGE_SAMPLER, false },
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    size_t i;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        printf("format %d\n", (int)formats[i].format);
+        CHECK_INT(SDL_GPUTextureSupportsFormat(device, formats[i].format, SDL_GPU_TEXTURETYPE_CUBE, formats[i].usage), formats[i].supported);
+        CHECK_INT(SDL_GPUTextureSupportsFormat(device, formats[i].format, SDL_GPU_TEXTURETYPE_CUBE_ARRAY, formats[i].usage), formats[i].supported);
+    }
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -595,6 +623,7 @@ static const RegressionCase cases[] = {
     { "download_pitch", download_pitch },
     { "download_compressed_slices", download_compressed_slices },
     { "window_claimed_twice", window_claimed_twice },
+    { "cube_array_formats", cube_array_formats },
     { NULL, NULL }
 };
 

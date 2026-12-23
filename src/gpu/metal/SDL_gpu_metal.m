@@ -4835,11 +4835,9 @@ static bool METAL_SupportsTextureFormat(
             }
         }
 
+#ifndef SDL_PLATFORM_MACOS
         // Cube arrays are not supported on older iOS devices
         if (type == SDL_GPU_TEXTURETYPE_CUBE_ARRAY) {
-#ifdef SDL_PLATFORM_MACOS
-            return true;
-#else
             if (@available(iOS 13.0, tvOS 13.0, *)) {
                 if (!([renderer->device supportsFamily:MTLGPUFamilyCommon2] ||
                       [renderer->device supportsFamily:MTLGPUFamilyApple4])) {
@@ -4848,8 +4846,8 @@ static bool METAL_SupportsTextureFormat(
             } else {
                 return false;
             }
-#endif
         }
+#endif
 
         switch (format) {
         // Apple GPU exclusive
