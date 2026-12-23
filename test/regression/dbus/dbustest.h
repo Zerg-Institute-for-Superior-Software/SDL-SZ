@@ -59,7 +59,7 @@ static DBusMessage *signal_to_send;
 
 /* Lets the service send a signal. SDL has received it when this returns, and handles it in the next SDL_PumpEvents().
  * This takes over the reference to the message. */
-static void SendSignalToSDL(const char *service_name, DBusMessage *signal)
+static inline void SendSignalToSDL(const char *service_name, DBusMessage *signal)
 {
     DBusMessage *call = dbus_message_new_method_call(service_name, "/test", "test.Service", "SendSignal");
     DBusMessage *reply;

@@ -314,7 +314,6 @@ static char *IBus_GetDBusAddressFilename(void)
     const char *disp_env;
     char config_dir[PATH_MAX];
     char *display = NULL;
-    const char *addr;
     const char *conf_env;
     char *key;
     char file_path[PATH_MAX];
@@ -330,13 +329,7 @@ static char *IBus_GetDBusAddressFilename(void)
         return NULL;
     }
 
-    // Use this environment variable if it exists.
-    addr = SDL_getenv("IBUS_ADDRESS");
-    if (addr && *addr) {
-        return SDL_strdup(addr);
-    }
-
-    /* Otherwise, we have to get the hostname, display, machine id, config dir
+    /* We have to get the hostname, display, machine id, config dir
        and look up the address from a filepath using all those bits, eek. */
     disp_env = SDL_getenv("DISPLAY");
 
@@ -551,10 +544,17 @@ bool SDL_IBus_Init(void)
     SDL_DBusContext *dbus = SDL_DBus_GetContext();
 
     if (dbus) {
-        char *addr_file = IBus_GetDBusAddressFilename();
+        char *addr_file;
         char *addr;
         char *addr_file_dir;
 
+        // Use this environment variable if it exists.
+        const char *addr_env = SDL_getenv("IBUS_ADDRESS");
+        if (addr_env && *addr_env) {
+            return IBus_SetupConnection(dbus, addr_env);
+        }
+
+        addr_file = IBus_GetDBusAddressFilename();
         if (!addr_file) {
             return false;
         }

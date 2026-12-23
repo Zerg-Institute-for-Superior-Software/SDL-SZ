@@ -1,0 +1,138 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The input method IBus, which is a service of the test here */
+#include "testbus.h"
+
+#include "core/linux/SDL_ibus.c"
+
+#include "regression.h"
+
+#include "dbustest.h"
+
+#include <sys/stat.h>
+
+#define IC_PATH "/org/freedesktop/IBus/InputContext_7"
+
+/* The arguments of the last ProcessKeyEvent. SDL waits for the reply. */
+static struct
+{
+    int count;
+    dbus_uint32_t keysym;
+    dbus_uint32_t keycode;
+    dbus_uint32_t state;
+} key_event;
+
+static bool HandleCall(DBusConnection *service, DBusMessage *call)
+{
+    DBusMessage *reply;
+
+    if (HandleSendSignal(service, call)) {
+        return true;
+    }
+
+    reply = dbus_message_new_method_return(call);
+    if (dbus_message_has_member(call, "CreateInputContext")) {
+        const char *path = IC_PATH;
+        dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID);
+    } else if (dbus_message_is_method_call(call, IBUS_INPUT_INTERFACE, "ProcessKeyEvent")) {
+        const dbus_bool_t handled = TRUE;
+        REQUIRE(dbus_message_has_path(call, IC_PATH));
+        REQUIRE(dbus_message_get_args(call, NULL, DBUS_TYPE_UINT32, &key_event.keysym, DBUS_TYPE_UINT32, &key_event.keycode, DBUS_TYPE_UINT32, &key_event.state, DBUS_TYPE_INVALID));
+        ++key_event.count;
+        dbus_message_append_args(reply, DBUS_TYPE_BOOLEAN, &handled, DBUS_TYPE_INVALID);
+    }
+    if (!dbus_message_get_no_reply(call)) {
+        dbus_connection_send(service, reply, NULL);
+    }
+    dbus_message_unref(reply);
+    return true;
+}
+
+/* Connects to the service and sends a key */
+static void CheckConnection(void)
+{
+    HookDBus();
+    if (!SDL_IBus_Init()) {
+        CHECK(!"there is no connection to IBus");
+        return;
+    }
+    CHECK(!ibus_is_portal_interface);
+    CHECK(SDL_IBus_ProcessKeyEvent('a', 38, true));
+    CHECK_INT(key_event.count, 1);
+    CHECK_INT(key_event.keysym, 'a');
+    CHECK_INT(key_event.keycode, 30); /* KEY_A */
+    CHECK_INT(key_event.state, 0);
+    SDL_IBus_Quit();
+}
+
+static void address_from_environment(void)
+{
+    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+    SDL_setenv_unsafe("IBUS_ADDRESS", getenv("DBUS_SESSION_BUS_ADDRESS"), 1);
+    CheckConnection();
+    SDL_Quit();
+    StopTestService();
+}
+
+/* Without the variable, the address is in a file with the ID of the machine and the number of the display */
+static void address_from_file(void)
+{
+    char paths[4][256] = { "/tmp/sdl-ibus-XXXXXX" };
+    char *id;
+    FILE *file;
+    int i;
+
+    id = SDL_DBus_GetContext() ? SDL_DBus_GetLocalMachineId() : NULL;
+    if (!id) {
+        SKIP("the machine has no ID");
+    }
+    REQUIRE(mkdtemp(paths[0]) != NULL);
+    SDL_snprintf(paths[1], sizeof(paths[1]), "%s/ibus", paths[0]);
+    SDL_snprintf(paths[2], sizeof(paths[2]), "%s/ibus/bus", paths[0]);
+    SDL_snprintf(paths[3], sizeof(paths[3]), "%s/ibus/bus/%s-unix-7", paths[0], id);
+    dbus_free(id);
+    REQUIRE(mkdir(paths[1], 0700) == 0);
+    REQUIRE(mkdir(paths[2], 0700) == 0);
+    file = fopen(paths[3], "w");
+    REQUIRE(file != NULL);
+    fprintf(file, "# a comment\nIBUS_ADDRESS=%s\nIBUS_DAEMON_PID=1\n", getenv("DBUS_SESSION_BUS_ADDRESS"));
+    fclose(file);
+
+    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+    SDL_unsetenv_unsafe("IBUS_ADDRESS");
+    SDL_setenv_unsafe("XDG_CONFIG_HOME", paths[0], 1);
+    SDL_setenv_unsafe("XDG_SESSION_TYPE", "x11", 1);
+    SDL_setenv_unsafe("DISPLAY", ":7.0", 1);
+    CheckConnection();
+    SDL_Quit();
+    StopTestService();
+
+    remove(paths[3]);
+    for (i = 2; i >= 0; --i) {
+        rmdir(paths[i]);
+    }
+}
+
+static const RegressionCase cases[] = {
+    { "address_from_environment", address_from_environment },
+    { "address_from_file", address_from_file },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    if (!StartTestBus()) {
+        SKIP("dbus-daemon isn't available");
+    }
+    return RunRegressionCases(argc, argv, cases);
+}
