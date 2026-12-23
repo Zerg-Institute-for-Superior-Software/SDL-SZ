@@ -1082,7 +1082,7 @@ static void HIDAPI_DriverSteam_SetPairingState(SDL_DriverSteam_Context *ctx, boo
         return;
     }
 
-    if (ctx->connected) {
+    if (enabled && ctx->connected) {
         return;
     }
 

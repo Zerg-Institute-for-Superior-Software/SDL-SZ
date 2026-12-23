@@ -16,4 +16,5 @@ add_sdl_regression_test(hid_valve
         triton_rumble_after_reconnect
         triton_held_while_opening
         deck_held_while_opening
+        steam_dongle_pairing
 )

@@ -513,6 +513,73 @@ static void deck_held_while_opening(void)
     CheckHeldWhileOpening(SendDeckState, 0x00000180);
 }
 
+/* What SDL has told the dongle about pairing: -1 for nothing, or whether it's enabled */
+static int dongle_pairing;
+
+static int WriteDongleFeature(const Uint8 *data, int size)
+{
+    if (data[1] == ID_ENABLE_PAIRING) {
+        /* The report number, the type, the length, whether to enable it and for how many seconds */
+        CHECK_INT(data[2], 2);
+        CHECK_INT(data[4] != 0, data[3]);
+        dongle_pairing = data[3];
+    }
+    return size;
+}
+
+static void CheckDonglePairing(int expected)
+{
+    CHECK_INT(dongle_pairing, expected);
+    dongle_pairing = -1;
+}
+
+static void steam_dongle_pairing(void)
+{
+    static const char *hint = "SDL_JOYSTICK_HIDAPI_STEAM_PAIRING_ENABLED";
+    static const Uint8 paired[64] = { 1, 0, ID_CONTROLLER_WIRELESS, 1, 3 };
+    int i;
+
+    FakeHid_Plug(USB_VENDOR_VALVE, USB_PRODUCT_VALVE_STEAM_CONTROLLER_DONGLE, 0, 0, 0);
+    FakeHid_GetInfo()->interface_number = 1;
+    FakeHid_SetFeatureWriter(WriteDongleFeature);
+    dongle_pairing = -1;
+
+    /* First without a controller, then a controller connects while pairing is enabled */
+    for (i = 0; i < 2; ++i) {
+        InitJoysticks();
+        CheckDonglePairing(-1);
+
+        SDL_SetHint(hint, "1");
+        CheckDonglePairing(1);
+        if (i > 0) {
+            SendReport(paired, sizeof(paired));
+            CHECK(FindJoystick() != 0);
+        }
+        SDL_SetHint(hint, "0");
+        CheckDonglePairing(0);
+        if (i > 0) {
+            /* There is no need for pairing while a controller is connected */
+            SDL_SetHint(hint, "1");
+            CheckDonglePairing(-1);
+            SDL_SetHint(hint, "0");
+        }
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        CheckDonglePairing(-1);
+    }
+
+    /* The same, but the application quits without disabling it */
+    for (i = 0; i < 2; ++i) {
+        InitJoysticks();
+        SDL_SetHint(hint, "1");
+        CheckDonglePairing(1);
+        SendReport(paired, sizeof(paired));
+        CHECK(FindJoystick() != 0);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        CheckDonglePairing(0);
+        SDL_ResetHint(hint);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -523,6 +590,7 @@ static const RegressionCase cases[] = {
     { "triton_rumble_after_reconnect", triton_rumble_after_reconnect },
     { "triton_held_while_opening", triton_held_while_opening },
     { "deck_held_while_opening", deck_held_while_opening },
+    { "steam_dongle_pairing", steam_dongle_pairing },
     { NULL, NULL }
 };
 
