@@ -224,12 +224,26 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdBindDescriptorSets(VkCommandBuffer c
     fake_vkCmdBindDescriptorSets(command_buffer, bind_point, layout, first, count, sets, num_offsets, offsets);
 }
 
+static Uint32 num_begun_queries;
+static Uint32 num_ended_queries;
+
+static void CheckQueries(uint32_t first, uint32_t count)
+{
+    if (first + count > 128) { /* the driver makes room for this many occlusion queries */
+        FakeError("a query is not in its pool");
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginQuery(VkCommandBuffer command_buffer, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags)
 {
+    CheckQueries(query, 1);
+    ++num_begun_queries;
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdEndQuery(VkCommandBuffer command_buffer, VkQueryPool pool, uint32_t query)
 {
+    CheckQueries(query, 1);
+    ++num_ended_queries;
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdWriteTimestamp(VkCommandBuffer command_buffer, VkPipelineStageFlagBits stage, VkQueryPool pool, uint32_t query)
@@ -246,6 +260,7 @@ static int num_query_results;
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyQueryPoolResults(VkCommandBuffer command_buffer, VkQueryPool pool, uint32_t first, uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags)
 {
+    CheckQueries(first, count);
     REQUIRE(num_query_results < SDL_arraysize(query_results));
     query_results[num_query_results].buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(destination));
     query_results[num_query_results].offset = offset;
@@ -1587,6 +1602,57 @@ static void query_buffers(void)
     }
 }
 
+/* The buffer can be larger than the number of queries that the driver supports in a pass */
+static void occlusion_query_offsets(void)
+{
+    static const Uint32 offsets[] = { 0, 1016, 1024, 65528 };
+    SDL_GPUDevice *device;
+    SDL_GPUTexture *target_texture;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUCommandBuffer *command_buffer;
+    SDL_GPURenderPassInfo info;
+    SDL_GPUColorTargetInfo target;
+    SDL_GPURenderPass *render_pass;
+    int i;
+
+    FakeVulkan_Init();
+    fake.get_function = GetFunction;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan"); /* the debug mode has its own check */
+    REQUIRE(device != NULL);
+    target_texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_QUERY, 65536);
+
+    command_buffer = AcquireCommandBuffer(device);
+    SDL_zero(target);
+    target.texture = target_texture;
+    SDL_zero(info);
+    info.color_target_infos = &target;
+    info.num_color_targets = 1;
+    info.occlusion_buffer = buffer;
+    render_pass = SDL_BeginGPURenderPass2(command_buffer, &info);
+    REQUIRE(render_pass != NULL);
+    for (i = 0; i < SDL_arraysize(offsets); ++i) {
+        const bool valid = (offsets[i] < 1024);
+
+        SDL_ClearError();
+        SDL_BeginGPUOcclusionQuery(render_pass, SDL_GPU_OCCLUSION_QUERY_PRECISE, offsets[i]);
+        CHECK((*SDL_GetError() == '\0') == valid);
+        SDL_EndGPUOcclusionQuery(render_pass, offsets[i]);
+        CHECK_INT(num_begun_queries, valid ? i + 1 : 2);
+        CHECK_INT(num_ended_queries, valid ? i + 1 : 2);
+    }
+    SDL_EndGPURenderPass(render_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+
+    CHECK_INT(num_query_results, 2);
+    CHECK_INT(query_results[0].offset, 0);
+    CHECK_INT(query_results[1].offset, 1016);
+
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, target_texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1604,6 +1670,7 @@ static const RegressionCase cases[] = {
     { "failed_fence_reset", failed_fence_reset },
     { "failed_submission", failed_submission },
     { "query_buffers", query_buffers },
+    { "occlusion_query_offsets", occlusion_query_offsets },
     { NULL, NULL }
 };
 

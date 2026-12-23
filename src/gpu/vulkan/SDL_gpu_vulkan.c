@@ -9019,6 +9019,11 @@ static void VULKAN_BeginOcclusionQuery(
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
 
     if (vulkanCommandBuffer->occlusionBuffer != NULL) {
+        if (offset / 8 >= MAX_OCCLUSION_QUERIES_PER_PASS) {
+            SDL_SetError("Occlusion query offset exceeds the limit!");
+            return;
+        }
+
         if (vulkanCommandBuffer->occlusionQueryCount >= SDL_arraysize(vulkanCommandBuffer->occlusionQueryOffsets)) {
             // FIXME: Need to make this dynamic
             SDL_assert_release(!"Too many occlusion queries in this render pass");
@@ -9042,7 +9047,7 @@ static void VULKAN_EndOcclusionQuery(
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
 
-    if (vulkanCommandBuffer->occlusionBuffer != NULL) {
+    if (vulkanCommandBuffer->occlusionBuffer != NULL && offset / 8 < MAX_OCCLUSION_QUERIES_PER_PASS) {
         renderer->vkCmdEndQuery(
             vulkanCommandBuffer->commandBuffer,
             vulkanCommandBuffer->occlusionQueryPool,
