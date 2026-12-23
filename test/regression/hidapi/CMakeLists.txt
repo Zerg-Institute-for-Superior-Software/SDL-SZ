@@ -32,5 +32,6 @@ if(HAVE_LIBUSB)
             missing_serial_number
             open_out_of_memory
             full_object_table
+            read_out_of_memory
     )
 endif()

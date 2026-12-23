@@ -576,9 +576,71 @@ static void CheckOpenWithoutMemory(size_t size)
     CHECK_INT(usb.num_open, 0);
 }
 
+static SDL_malloc_func original_malloc;
+static size_t failing_malloc_size;
+static SDL_AtomicInt num_failed_mallocs;
+
+static void *SDLCALL FailingMalloc(size_t size)
+{
+    if (size == failing_malloc_size) {
+        SDL_AddAtomicInt(&num_failed_mallocs, 1);
+        return NULL;
+    }
+    return original_malloc(size);
+}
+
+/* The device sends a report, and then waits for the next transfer */
+static void SendReport(void)
+{
+    bool waiting = false;
+    int i;
+
+    REQUIRE(CompleteTransfer(LIBUSB_TRANSFER_COMPLETED));
+    for (i = 0; i < 5000 && !waiting; ++i) {
+        SDL_Delay(1);
+        SDL_LockMutex(usb.lock);
+        waiting = (usb.transfer && !usb.completed);
+        SDL_UnlockMutex(usb.lock);
+    }
+    CHECK(waiting);
+}
+
+static void read_out_of_memory(void)
+{
+    size_t sizes[2];
+    SDL_realloc_func original_realloc;
+    SDL_free_func original_free;
+    SDL_hid_device *dev = OpenDevice();
+    Uint8 data[16];
+    int i;
+
+    usb.data_size = 13;
+    sizes[0] = sizeof(struct LIBUSB_input_report);
+    sizes[1] = usb.data_size;
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    SDL_SetMemoryFunctions(FailingMalloc, original_calloc, original_realloc, original_free);
+
+    for (i = 0; i < 2; ++i) {
+        /* This report is lost, but not the next one */
+        failing_malloc_size = sizes[i];
+        SDL_SetAtomicInt(&num_failed_mallocs, 0);
+        usb.data[0] = 1;
+        SendReport();
+        CHECK_INT(SDL_GetAtomicInt(&num_failed_mallocs), 1);
+        failing_malloc_size = 0;
+        usb.data[0] = 2;
+        SendReport();
+        CHECK_INT(SDL_hid_read_timeout(dev, data, sizeof(data), 0), 13);
+        CHECK_INT(data[0], 2);
+        CHECK_INT(SDL_hid_read_timeout(dev, data, sizeof(data), 0), 0);
+    }
+
+    SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, original_free);
+    CloseDevice(dev);
+}
+
 static void open_out_of_memory(void)
 {
-    SDL_malloc_func original_malloc;
     SDL_realloc_func original_realloc;
     SDL_free_func original_free;
 
@@ -618,6 +680,7 @@ static const RegressionCase cases[] = {
     { "missing_serial_number", missing_serial_number },
     { "open_out_of_memory", open_out_of_memory },
     { "full_object_table", full_object_table },
+    { "read_out_of_memory", read_out_of_memory },
     { NULL, NULL }
 };
 
