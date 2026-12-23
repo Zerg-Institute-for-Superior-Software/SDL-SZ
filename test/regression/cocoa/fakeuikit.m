@@ -92,7 +92,14 @@ NSString *const UIWindowSceneSessionRoleApplication = @"UIWindowSceneSessionRole
 
 @end
 
+static UIViewController *fake_presented_controller;
+
 @implementation UIViewController
+
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion
+{
+    fake_presented_controller = controller;
+}
 
 @end
 
@@ -113,6 +120,63 @@ NSString *const UIWindowSceneSessionRoleApplication = @"UIWindowSceneSessionRole
 - (UIScreen *)screen
 {
     return self.windowScene ? self.windowScene.screen : [UIScreen mainScreen];
+}
+
+- (void)makeKeyAndVisible
+{
+    self.hidden = NO;
+}
+
+@end
+
+@implementation UIAlertAction
+
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(UIAlertAction *action))handler
+{
+    UIAlertAction *action = [[UIAlertAction alloc] init];
+
+    action.title = title;
+    action.style = style;
+    action->handler = handler;
+    return action;
+}
+
+- (void)performFakeAction
+{
+    handler(self);
+}
+
+@end
+
+@implementation UIAlertController
+
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style
+{
+    UIAlertController *alert = [[UIAlertController alloc] init];
+
+    alert->actions = [NSMutableArray new];
+    return alert;
+}
+
+- (void)addAction:(UIAlertAction *)action
+{
+    [actions addObject:action];
+}
+
++ (BOOL)performFakeAction:(NSString *)title
+{
+    if ([fake_presented_controller isKindOfClass:[UIAlertController class]]) {
+        UIAlertController *alert = (UIAlertController *)fake_presented_controller;
+
+        for (UIAlertAction *action in alert->actions) {
+            if ([action.title isEqualToString:title]) {
+                fake_presented_controller = nil;
+                [action performFakeAction];
+                return YES;
+            }
+        }
+    }
+    return NO;
 }
 
 @end

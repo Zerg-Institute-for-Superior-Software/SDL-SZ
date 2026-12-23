@@ -47,7 +47,7 @@ extern NSString *const UIScreenDidDisconnectNotification;
 @property NSInteger maximumFramesPerSecond;
 @end
 
-/* Scenes, there are none */
+/* Scenes */
 
 extern NSString *const UIWindowSceneSessionRoleApplication;
 
@@ -96,9 +96,17 @@ typedef NSUInteger UIRectEdge;
 @end
 
 @interface UIViewController : NSObject
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion;
 @end
 
+typedef CGFloat UIWindowLevel;
+#define UIWindowLevelAlert ((UIWindowLevel)2000.0)
+
 @interface UIWindow : UIView
+@property(strong) UIViewController *rootViewController;
+@property UIWindowLevel windowLevel;
+@property BOOL hidden;
+- (void)makeKeyAndVisible;
 - (instancetype)initWithFrame:(CGRect)frame;
 - (instancetype)initWithWindowScene:(UIWindowScene *)scene;
 @property(strong) UIWindowScene *windowScene;
@@ -107,6 +115,39 @@ typedef NSUInteger UIRectEdge;
 
 @interface UIWindow (NotFaked)
 - (void)setScreen:(UIScreen *)screen;
+@end
+
+/* Alerts */
+
+typedef enum
+{
+    UIAlertActionStyleDefault = 0,
+    UIAlertActionStyleCancel = 1
+} UIAlertActionStyle;
+
+typedef enum
+{
+    UIAlertControllerStyleAlert = 1
+} UIAlertControllerStyle;
+
+@interface UIAlertAction : NSObject
+{
+    void (^handler)(UIAlertAction *action);
+}
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(UIAlertAction *action))handler;
+@property(copy) NSString *title;
+@property UIAlertActionStyle style;
+@end
+
+@interface UIAlertController : UIViewController
+{
+    NSMutableArray<UIAlertAction *> *actions;
+}
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)message preferredStyle:(UIAlertControllerStyle)style;
+- (void)addAction:(UIAlertAction *)action;
+@property(strong) UIAlertAction *preferredAction;
+/* Closes the alert on the screen with one of its actions, returns NO if it doesn't have the action */
++ (BOOL)performFakeAction:(NSString *)title;
 @end
 
 #endif /* fakeuikit_h_ */

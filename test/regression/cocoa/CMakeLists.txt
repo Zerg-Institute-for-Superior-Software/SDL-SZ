@@ -123,3 +123,8 @@ if(SDL_VULKAN)
             unusable_library
     )
 endif()
+
+add_cocoa_regression_test(uikit_messagebox
+    CASES
+        no_buttons
+)

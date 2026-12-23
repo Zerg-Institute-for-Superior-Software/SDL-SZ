@@ -92,6 +92,15 @@ static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messag
         }
     }
 
+    if (messageboxdata->numbuttons == 0) {
+        // An alert without actions can't be closed
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *alertAction) {
+                                                  clickedindex = -1;
+                                                }]];
+    }
+
     if (messageboxdata->window) {
         SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)messageboxdata->window->internal;
         window = data.uiwindow;
@@ -128,7 +137,7 @@ static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messag
 
     UIKit_ForceUpdateHomeIndicator();
 
-    *buttonID = messageboxdata->buttons[clickedindex].buttonID;
+    *buttonID = (clickedindex >= 0) ? messageboxdata->buttons[clickedindex].buttonID : -1;
     return YES;
 }
 

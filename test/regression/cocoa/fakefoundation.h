@@ -278,6 +278,19 @@ typedef NSUInteger NSStringEncoding;
 - (void)postNotificationName:(NSString *)name object:(id)object;
 @end
 
+@interface NSDate : NSObject
++ (NSDate *)distantFuture;
+@end
+
+extern NSString *const NSDefaultRunLoopMode;
+
+/* The only events are the calls of a block, which can be set here */
+@interface NSRunLoop : NSObject
++ (void)setFakeEvent:(void (^)(void))event;
++ (NSRunLoop *)currentRunLoop;
+- (BOOL)runMode:(NSString *)mode beforeDate:(NSDate *)date;
+@end
+
 @interface NSProcessInfo : NSObject
 @end
 

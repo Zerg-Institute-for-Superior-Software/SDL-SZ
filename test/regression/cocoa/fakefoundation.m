@@ -512,6 +512,42 @@ struct ConstantString
 
 @end
 
+@implementation NSDate
+
++ (NSDate *)distantFuture
+{
+    return [[NSDate alloc] init];
+}
+
+@end
+
+NSString *const NSDefaultRunLoopMode = @"kCFRunLoopDefaultMode";
+
+@implementation NSRunLoop
+
+static void (^fake_event)(void);
+
++ (void)setFakeEvent:(void (^)(void))event
+{
+    fake_event = event;
+}
+
++ (NSRunLoop *)currentRunLoop
+{
+    return [[NSRunLoop alloc] init];
+}
+
+- (BOOL)runMode:(NSString *)mode beforeDate:(NSDate *)date
+{
+    if (!fake_event) {
+        FakeFoundation_Raise("NotFaked", "there are no events to wait for");
+    }
+    fake_event();
+    return YES;
+}
+
+@end
+
 @implementation NSProcessInfo
 
 @end
