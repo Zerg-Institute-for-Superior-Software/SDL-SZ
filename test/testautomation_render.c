@@ -7731,6 +7731,66 @@ static int SDLCALL render_testHugeClippedRects(void *arg)
 }
 
 /**
+ * Tests that the safe area is the part of the viewport that is inside of the safe area of the window
+ *
+ * \sa SDL_GetRenderSafeArea
+ */
+static int SDLCALL render_testSafeAreaViewport(void *arg)
+{
+    const float scales[] = { 1.0f, 2.0f };
+    SDL_Window *other_window;
+    SDL_Renderer *window_renderer = createWindowRenderer(64, 48, &other_window);
+    int i, j;
+
+    if (!window_renderer) {
+        return TEST_ABORTED;
+    }
+
+    for (i = 0; i < SDL_arraysize(scales); ++i) {
+        SDL_Rect whole = { 0, 0, 0, 0 };
+
+        CHECK_FUNC(SDL_SetRenderScale, (window_renderer, scales[i], scales[i]))
+        CHECK_FUNC(SDL_SetRenderViewport, (window_renderer, NULL))
+        CHECK_FUNC(SDL_GetRenderSafeArea, (window_renderer, &whole))
+        SDLTest_AssertCheck(whole.w >= 16 && whole.h >= 12, "Verify the size of the safe area without a viewport, got: %dx%d", whole.w, whole.h);
+
+        /* The top left corner, the bottom right corner, the center, a part of the output, and more than the output */
+        for (j = 0; j < 5; ++j) {
+            const SDL_Rect viewports[] = {
+                { whole.x, whole.y, 8, 6 },
+                { whole.x + whole.w - 8, whole.y + whole.h - 6, 8, 6 },
+                { whole.x + whole.w / 4, whole.y + whole.h / 4, whole.w / 2, whole.h / 2 },
+                { whole.x + 10, whole.y + 7, whole.w, whole.h },
+                { whole.x - 10, whole.y - 7, whole.w + 100, whole.h + 100 }
+            };
+            const SDL_Rect *viewport = &viewports[j];
+            SDL_Rect expected = { 0, 0, 0, 0 };
+            SDL_Rect safe = { 0, 0, 0, 0 };
+
+            SDL_GetRectIntersection(viewport, &whole, &expected);
+            CHECK_FUNC(SDL_SetRenderViewport, (window_renderer, viewport))
+            CHECK_FUNC(SDL_GetRenderSafeArea, (window_renderer, &safe))
+            SDLTest_AssertCheck(SDL_RectsEqual(&safe, &expected), "Validate the safe area with the viewport %d,%d %dx%d and scale %g, expected: %d,%d %dx%d, got: %d,%d %dx%d",
+                                viewport->x, viewport->y, viewport->w, viewport->h, scales[i], expected.x, expected.y, expected.w, expected.h, safe.x, safe.y, safe.w, safe.h);
+        }
+
+        /* A viewport outside of the output has no safe area */
+        {
+            const SDL_Rect outside = { whole.x + whole.w, whole.y, 8, 6 };
+            SDL_Rect safe;
+            CHECK_FUNC(SDL_SetRenderViewport, (window_renderer, &outside))
+            SDL_ClearError();
+            SDLTest_AssertCheck(!SDL_GetRenderSafeArea(window_renderer, &safe) && *SDL_GetError(), "Verify that SDL_GetRenderSafeArea() fails with a viewport outside of the output");
+        }
+    }
+
+    SDL_DestroyRenderer(window_renderer);
+    SDL_DestroyWindow(other_window);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that the area of a letterbox or overscan has the exact size, without a missing pixel from rounding the scale
  *
  * \sa SDL_SetRenderLogicalPresentation
@@ -8580,6 +8640,10 @@ static const SDLTest_TestCaseReference renderTestLogicalSizeRounding = {
     render_testLogicalSizeRounding, "render_testLogicalSizeRounding", "Tests the rounding of viewports and clip rectangles with a logical size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSafeAreaViewport = {
+    render_testSafeAreaViewport, "render_testSafeAreaViewport", "Tests the safe area of a viewport that is a part of the output", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestLogicalPresentationSize = {
     render_testLogicalPresentationSize, "render_testLogicalPresentationSize", "Tests the size of the output area with a logical size", TEST_ENABLED
 };
@@ -8693,6 +8757,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestHugeClipRect,
     &renderTestSoftwareHugeRects,
     &renderTestHugeClippedRects,
+    &renderTestSafeAreaViewport,
     &renderTestLogicalSizeRounding,
     &renderTestLogicalPresentationSize,
     &renderTestSoftwareScaledEdges,

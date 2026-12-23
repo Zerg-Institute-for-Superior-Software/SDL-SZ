@@ -3594,6 +3594,13 @@ bool SDL_GetRenderSafeArea(SDL_Renderer *renderer, SDL_Rect *rect)
             return false;
         }
 
+        // These are relative to the viewport, but the position of the viewport and the result aren't
+        const SDL_RenderViewState *view = renderer->view;
+        minx += view->viewport.x;
+        miny += view->viewport.y;
+        maxx += view->viewport.x;
+        maxy += view->viewport.y;
+
         rect->x = (int)SDL_ceilf(minx);
         rect->y = (int)SDL_ceilf(miny);
         rect->w = (int)SDL_ceilf(maxx - minx);
