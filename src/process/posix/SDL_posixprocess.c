@@ -50,6 +50,13 @@ struct SDL_ProcessData {
     pid_t pid;
 };
 
+// What the child that launches a background process reports back
+typedef struct BackgroundLaunch
+{
+    pid_t pid;
+    int error;
+} BackgroundLaunch;
+
 static void CleanupStream(void *userdata, void *value)
 {
     SDL_Process *process = (SDL_Process *)value;
@@ -338,9 +345,8 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     }
 
     // Spawn the new process
-    int result = 0;
     if (process->background) {
-        int status = -1;
+        BackgroundLaunch launch;
         int pid_pipe[2];
         if (!CreatePipe(pid_pipe)) {
             goto posix_spawn_fail_all;
@@ -354,13 +360,11 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         case 0:
             // Detach from the terminal and launch the process
             setsid();
-            result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
-            if (result != 0) {
-                _exit(result);
-            }
+            SDL_zero(launch);
+            launch.error = posix_spawnp(&launch.pid, args[0], &fa, &attr, args, envp);
             // Write the PID back to the parent so it can be waited on
             close(pid_pipe[READ_END]);
-            if (write(pid_pipe[WRITE_END], &data->pid, sizeof(data->pid)) != sizeof(data->pid)) {
+            if (write(pid_pipe[WRITE_END], &launch, sizeof(launch)) != sizeof(launch)) {
                 _exit(errno);
             }
             close(pid_pipe[WRITE_END]);
@@ -369,24 +373,23 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         default:
             // Wait for the child to launch and report the PID back
             close(pid_pipe[WRITE_END]);
-            ssize_t bytes_read = read(pid_pipe[READ_END], &data->pid, sizeof(data->pid));
+            ssize_t bytes_read = read(pid_pipe[READ_END], &launch, sizeof(launch));
             close(pid_pipe[READ_END]);
-            if ((size_t)bytes_read != sizeof(data->pid)) {
-                SDL_SetError("Failed to read child PID from pipe: %s", strerror(errno));
+            // The child exits after its report, don't leave it as a zombie
+            waitpid(pid, NULL, 0);
+            if ((size_t)bytes_read != sizeof(launch)) {
+                SDL_SetError("Failed to read child PID from pipe");
                 goto posix_spawn_fail_all;
             }
-            if (waitpid(pid, &status, 0) < 0) {
-                SDL_SetError("waitpid() failed: %s", strerror(errno));
+            if (launch.error != 0) {
+                SDL_SetError("posix_spawn() failed: %s", strerror(launch.error));
                 goto posix_spawn_fail_all;
             }
-            if (status != 0) {
-                SDL_SetError("posix_spawn() failed: %d", status);
-                goto posix_spawn_fail_all;
-            }
+            data->pid = launch.pid;
             break;
         }
     } else {
-        result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
+        int result = posix_spawnp(&data->pid, args[0], &fa, &attr, args, envp);
         if (result != 0) {
             SDL_SetError("posix_spawn() failed: %s", strerror(result));
             goto posix_spawn_fail_all;

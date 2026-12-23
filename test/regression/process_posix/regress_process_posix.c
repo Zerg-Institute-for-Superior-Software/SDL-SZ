@@ -94,8 +94,51 @@ static void read_out_of_memory(void)
     CHECK(SDL_strcmp(call.error, "Out of memory") == 0);
 }
 
+static SDL_Process *CreateBackgroundProcess(const char * const *args)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    return process;
+}
+
+/* A child that has exited, but that nobody waited for, counts as well. */
+static bool HasChildren(void)
+{
+    siginfo_t info;
+
+    return waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0;
+}
+
+static void background_launch_failure(void)
+{
+    const char *args[] = { "true", NULL };
+    const char *bad_args[] = { "/nonexistent/program", NULL };
+    SDL_Process *process;
+
+    CHECK(!HasChildren());
+
+    process = CreateBackgroundProcess(args);
+    CHECK(process != NULL);
+    CHECK(!HasChildren()); /* it's a child of a process that is gone */
+    SDL_DestroyProcess(process);
+
+    SDL_ClearError();
+    process = CreateBackgroundProcess(bad_args);
+    CHECK(process == NULL);
+    CHECK(!HasChildren());
+    printf("error: %s\n", SDL_GetError());
+    CHECK(SDL_strstr(SDL_GetError(), strerror(ENOENT)) != NULL);
+}
+
 static const RegressionCase cases[] = {
     { "read_out_of_memory", read_out_of_memory },
+    { "background_launch_failure", background_launch_failure },
     { NULL, NULL }
 };
 

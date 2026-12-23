@@ -6,4 +6,5 @@ add_sdl_regression_test(process_posix
     SOURCES regress_process_posix.c
     CASES
         read_out_of_memory
+        background_launch_failure
 )
