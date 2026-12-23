@@ -9,4 +9,5 @@ add_sdl_regression_test(event_memory
         polled_event_while_watch_pumps
         event_loop_in_watch
         thread_cleanup_in_event_filter
+        pump_in_clipboard_cleanup
 )

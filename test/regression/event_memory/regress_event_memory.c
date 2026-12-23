@@ -14,12 +14,15 @@
    The events are sent with the internal functions that the drivers use. */
 
 #include "SDL_internal.h"
+#include "events/SDL_clipboardevents_c.h"
 #include "events/SDL_events_c.h"
 #include "events/SDL_keyboard_c.h"
 #include "events/SDL_notificationevents_c.h"
+#include "video/SDL_clipboard_c.h"
 
 #include "regression.h"
 #include "checkedmemory.h"
+#include "../../testautomation_memory.h"
 
 static SDL_Window *window;
 
@@ -492,6 +495,86 @@ static void thread_cleanup_in_event_filter(void)
     QuitVideo();
 }
 
+/* Another program takes the clipboard, and the function that frees the data of the application pumps events */
+static void SDLCALL PumpingCleanup(void *userdata)
+{
+    ++*(int *)userdata;
+    pump_in_callback();
+}
+
+/* Returns whether the allocation failed that was chosen, -1 is none */
+static bool SendUpdateOfOtherProgram(int failing_allocation)
+{
+    static const char *const own_types[] = { "text/own" };
+    char **list;
+    int num_cleanups = 0;
+    bool failed = false;
+
+    CHECK(SDL_SetClipboardData(GetClipboardData, PumpingCleanup, &num_cleanups, own_types, SDL_arraysize(own_types)));
+    CHECK(SDL_HasClipboardData("text/own"));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_PumpEvents();
+
+    list = SDL_CopyClipboardMimeTypes(mime_types, SDL_arraysize(mime_types), true);
+    REQUIRE(list != NULL);
+    REQUIRE(SDL_AddEventWatch(CheckingWatch, NULL));
+    num_seen = 0;
+    if (failing_allocation >= 0) {
+        FailAllocation(failing_allocation);
+    }
+    SDL_SendClipboardUpdate(false, list, SDL_arraysize(mime_types));
+    if (failing_allocation >= 0) {
+        failed = RestoreAllocations();
+    }
+    SDL_RemoveEventWatch(CheckingWatch, NULL);
+    CHECK_INT(num_cleanups, 1);
+    CHECK(!SDL_HasClipboardData("text/own"));
+
+    PollAllEvents();
+    SDL_PumpEvents();
+    CHECK(!IsInUse(list));
+    return failed;
+}
+
+static void pump_in_clipboard_cleanup(void)
+{
+    int num_blocks = 0;
+    int round, i, j;
+
+    InitVideo();
+
+    /* The first round allocates memory that is used again */
+    for (round = 0; round < 2; ++round) {
+        for (i = 0; i < SDL_arraysize(pumps); ++i) {
+            pump_in_callback = pumps[i].pump;
+
+            SendUpdateOfOtherProgram(-1);
+            CHECK_INT(num_seen, 1);
+            for (j = 0; j < SDL_arraysize(mime_types); ++j) {
+                CHECK(SDL_HasClipboardData(mime_types[j]));
+            }
+
+            SDL_SetEventEnabled(SDL_EVENT_CLIPBOARD_UPDATE, false);
+            SendUpdateOfOtherProgram(-1);
+            CHECK_INT(num_seen, 0);
+            for (j = 0; j < SDL_arraysize(mime_types); ++j) {
+                CHECK(SDL_HasClipboardData(mime_types[j]));
+            }
+            SDL_SetEventEnabled(SDL_EVENT_CLIPBOARD_UPDATE, true);
+        }
+        for (i = 0; SendUpdateOfOtherProgram(i); ++i) {
+        }
+        CHECK(i >= 1 + SDL_arraysize(mime_types)); /* The list and a copy of each type */
+
+        if (round == 0) {
+            num_blocks = GetNumCheckedBlocks();
+        } else {
+            CHECK_INT(GetNumCheckedBlocks(), num_blocks);
+        }
+    }
+    QuitVideo();
+}
+
 static const RegressionCase cases[] = {
     { "pump_in_event_watch", pump_in_event_watch },
     { "pump_in_event_filter", pump_in_event_filter },
@@ -501,6 +584,7 @@ static const RegressionCase cases[] = {
     { "polled_event_while_watch_pumps", polled_event_while_watch_pumps },
     { "event_loop_in_watch", event_loop_in_watch },
     { "thread_cleanup_in_event_filter", thread_cleanup_in_event_filter },
+    { "pump_in_clipboard_cleanup", pump_in_clipboard_cleanup },
     { NULL, NULL }
 };
 

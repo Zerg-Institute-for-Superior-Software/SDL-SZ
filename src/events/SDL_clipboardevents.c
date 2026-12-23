@@ -28,7 +28,23 @@
 
 void SDL_SendClipboardUpdate(bool owner, char **mime_types, size_t num_mime_types)
 {
+    SDL_ClipboardCleanupCallback cleanup = NULL;
+    void *userdata = NULL;
+    char **old_mime_types = NULL;
+    size_t num_old_mime_types = 0;
+
     if (!owner) {
+        SDL_VideoDevice *_this = SDL_GetVideoDevice();
+        if (_this) {
+            cleanup = _this->clipboard_cleanup;
+            userdata = _this->clipboard_userdata;
+            old_mime_types = _this->clipboard_mime_types;
+            num_old_mime_types = _this->num_clipboard_mime_types;
+            _this->clipboard_cleanup = NULL;
+            _this->clipboard_mime_types = NULL;
+            _this->num_clipboard_mime_types = 0;
+        }
+
         SDL_CancelClipboardData(0);
         SDL_SaveClipboardMimeTypes((const char **)mime_types, num_mime_types);
     }
@@ -44,4 +60,15 @@ void SDL_SendClipboardUpdate(bool owner, char **mime_types, size_t num_mime_type
         cevent->num_mime_types = (Uint32)num_mime_types;
         SDL_PushEvent(&event);
     }
+
+    // The application may pump events here, which frees the mime types if they're temporary memory, or set the clipboard again
+    if (cleanup) {
+        cleanup(userdata);
+    }
+
+    // The driver may use the old list while the application pumps events
+    for (size_t i = 0; i < num_old_mime_types; ++i) {
+        SDL_free(old_mime_types[i]);
+    }
+    SDL_free(old_mime_types);
 }

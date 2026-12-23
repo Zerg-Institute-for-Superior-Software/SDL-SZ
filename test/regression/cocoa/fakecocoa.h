@@ -96,10 +96,10 @@ extern CFStringRef UTTypeCreatePreferredIdentifierForTag(CFStringRef tag_class, 
 extern CFStringRef UTTypeCopyPreferredTagWithClass(CFStringRef identifier, CFStringRef tag_class);
 
 @interface UTType : NSObject
++ (UTType *)typeWithIdentifier:(NSString *)identifier; /* Always nil, the type is unknown */
 @end
 
 @interface UTType (NotFaked)
-+ (UTType *)typeWithIdentifier:(NSString *)identifier;
 @property(readonly) NSString *preferredMIMEType;
 @end
 
@@ -142,11 +142,11 @@ extern NSString *const NSPasteboardURLReadingFileURLsOnlyKey;
 - (NSArray *)pasteboardItems;
 - (NSString *)availableTypeFromArray:(NSArray *)types;
 - (NSArray *)readObjectsForClasses:(NSArray *)classes options:(NSDictionary *)options;
+- (BOOL)canReadObjectForClasses:(NSArray *)classes options:(NSDictionary *)options;
 @end
 
 @interface NSPasteboard (NotFaked)
 - (BOOL)canReadItemWithDataConformingToTypes:(NSArray *)types;
-- (BOOL)canReadObjectForClasses:(NSArray *)classes options:(NSDictionary *)options;
 @end
 
 /* Applications and events */

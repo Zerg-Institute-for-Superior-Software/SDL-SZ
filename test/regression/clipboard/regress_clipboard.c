@@ -10,9 +10,11 @@
   freely.
 */
 
-/* The common code of the clipboard with the dummy driver, while memory runs out */
+/* The common code of the clipboard with the dummy driver, while memory runs out or in callbacks of the application */
 
 #include "SDL_internal.h"
+#include "events/SDL_clipboardevents_c.h"
+#include "video/SDL_clipboard_c.h"
 #include "video/SDL_sysvideo.h"
 
 #include "regression.h"
@@ -138,10 +140,129 @@ static void set_text_out_of_memory(void)
     SDL_Quit();
 }
 
+/* A driver that uses the list of types until it gets another one, like the one for X11. It answers other programs
+ * when events are pumped, so the list has to exist while the data is cleaned up. */
+static char **driver_types;
+static size_t num_driver_types;
+
+static bool SetDriverData(SDL_VideoDevice *_this)
+{
+    driver_types = _this->clipboard_mime_types;
+    num_driver_types = _this->num_clipboard_mime_types;
+    return true;
+}
+
+static bool IsInUse(const void *mem)
+{
+    return ((const CheckedBlock *)((const Uint8 *)mem - CHECKED_BLOCK_HEADER_SIZE))->in_use;
+}
+
+static void CheckDriverTypes(void)
+{
+    size_t i;
+
+    REQUIRE(num_driver_types > 0 && IsInUse(driver_types));
+    for (i = 0; i < num_driver_types; ++i) {
+        CHECK(IsInUse(driver_types[i]));
+    }
+}
+
+/* Data of the application. When it's cleaned up, the application may put other data in the clipboard. */
+typedef struct OwnData
+{
+    const char *text;
+    struct OwnData *next;
+    int num_cleanups;
+} OwnData;
+
+static void CheckText(const char *expected)
+{
+    char *text = SDL_GetClipboardText();
+
+    REQUIRE(text != NULL);
+    if (SDL_strcmp(text, expected) != 0) {
+        printf("The clipboard has \"%s\", expected \"%s\"\n", text, expected);
+        CHECK(!"wrong text");
+    }
+    SDL_free(text);
+}
+
+static const void *SDLCALL GetOwnData(void *userdata, const char *mime_type, size_t *size)
+{
+    const OwnData *data = (const OwnData *)userdata;
+
+    CHECK_INT(data->num_cleanups, 0);
+    *size = SDL_strlen(data->text);
+    return data->text;
+}
+
+static bool SetOwnData(OwnData *data);
+
+static void SDLCALL CleanUpOwnData(void *userdata)
+{
+    OwnData *data = (OwnData *)userdata;
+
+    CheckDriverTypes();
+    if (++data->num_cleanups == 1 && data->next) {
+        CHECK(SetOwnData(data->next));
+        CheckText(data->next->text);
+    }
+}
+
+static bool SetOwnData(OwnData *data)
+{
+    static const char *const text_types[] = { "text/plain;charset=utf-8", "text/own" };
+
+    return SDL_SetClipboardData(GetOwnData, CleanUpOwnData, data, text_types, SDL_arraysize(text_types));
+}
+
+/* Another program takes the clipboard, and the application sets it again when its data is cleaned up */
+static void set_in_cleanup_after_update(void)
+{
+    OwnData second = { "second" };
+    OwnData first = { "first", &second };
+    SDL_Event event;
+
+    InitVideo();
+    SDL_GetVideoDevice()->SetClipboardData = SetDriverData;
+    CHECK(SetOwnData(&first));
+    CheckText("first");
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SDL_SendClipboardUpdate(false, SDL_CopyClipboardMimeTypes(mime_types, SDL_arraysize(mime_types), true), SDL_arraysize(mime_types));
+    CHECK_INT(first.num_cleanups, 1);
+    CHECK_INT(second.num_cleanups, 0);
+    CheckText("second");
+    CHECK(SDL_HasClipboardData("text/own"));
+    CHECK(!SDL_HasClipboardData("image/png"));
+
+    /* The events are in the same order */
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_CLIPBOARD_UPDATE, SDL_EVENT_CLIPBOARD_UPDATE) == 1);
+    CHECK(!event.clipboard.owner);
+    CHECK_INT(event.clipboard.num_mime_types, SDL_arraysize(mime_types));
+    CHECK(SDL_strcmp(event.clipboard.mime_types[2], "image/png") == 0);
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_CLIPBOARD_UPDATE, SDL_EVENT_CLIPBOARD_UPDATE) == 1);
+    CHECK(event.clipboard.owner);
+    CHECK_INT(event.clipboard.num_mime_types, 2);
+    CHECK(SDL_strcmp(event.clipboard.mime_types[1], "text/own") == 0);
+    CHECK(!SDL_HasEvent(SDL_EVENT_CLIPBOARD_UPDATE));
+
+    /* The other program takes it once more */
+    SDL_SendClipboardUpdate(false, SDL_CopyClipboardMimeTypes(mime_types, SDL_arraysize(mime_types), true), SDL_arraysize(mime_types));
+    CHECK_INT(first.num_cleanups, 1);
+    CHECK_INT(second.num_cleanups, 1);
+    CHECK(!SDL_HasClipboardData("text/own"));
+    CHECK(SDL_HasClipboardData("image/png"));
+    CHECK(!IsInUse(driver_types));
+    SDL_Quit();
+    CHECK_INT(second.num_cleanups, 1);
+}
+
 static const RegressionCase cases[] = {
     { "mime_types_out_of_memory", mime_types_out_of_memory },
     { "driver_text_out_of_memory", driver_text_out_of_memory },
     { "set_text_out_of_memory", set_text_out_of_memory },
+    { "set_in_cleanup_after_update", set_in_cleanup_after_update },
     { NULL, NULL }
 };
 

@@ -80,11 +80,16 @@ add_cocoa_regression_test(filesystem
         failed_directory
 )
 
+set(clipboard_cases)
+if(SDL_DUMMYVIDEO)
+    set(clipboard_cases pump_in_cleanup)
+endif()
 add_cocoa_regression_test(clipboard
     CASES
         text_userdata
         uri_list_size
         file_urls
+        ${clipboard_cases}
 )
 
 add_cocoa_regression_test(keyboard

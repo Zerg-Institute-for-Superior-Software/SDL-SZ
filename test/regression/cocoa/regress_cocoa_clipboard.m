@@ -182,10 +182,57 @@ static void test_file_urls(void)
     check_uri_list("file:///tmp/a.txt\r\nfile:///tmp/b.txt");
 }
 
+#ifdef SDL_VIDEO_DRIVER_DUMMY
+
+static int num_cleanups;
+
+static void SDLCALL pump_events(void *userdata)
+{
+    ++num_cleanups;
+    SDL_PumpEvents();
+}
+
+/* Another program copies a text, and the cleanup callback for the data of the application pumps events. */
+static void test_pump_in_cleanup(void)
+{
+    static const char *const mime_types[] = { "text/own", "text/other" };
+    SDL_CocoaVideoData *data = [[SDL_CocoaVideoData alloc] init];
+    Document document = { "Own data", "text", 4, NULL };
+    SDL_Event event;
+
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CHECK(SDL_SetClipboardData(get_document, pump_events, &document, mime_types, SDL_arraysize(mime_types)));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    [[NSPasteboard generalPasteboard] declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+    [[NSPasteboard generalPasteboard] setString:@"text" forType:NSPasteboardTypeString];
+    Cocoa_CheckClipboardUpdate(data);
+    CHECK_INT(num_cleanups, 1);
+    REQUIRE(SDL_PollEvent(&event));
+    CHECK_INT(event.type, SDL_EVENT_CLIPBOARD_UPDATE);
+    CHECK(!event.clipboard.owner);
+    REQUIRE(event.clipboard.num_mime_types >= 1);
+    CHECK(SDL_strcmp(event.clipboard.mime_types[event.clipboard.num_mime_types - 1], "public.utf8-plain-text") == 0);
+    CHECK(SDL_HasClipboardData("public.utf8-plain-text"));
+    CHECK(!SDL_HasClipboardData("text/own"));
+
+    /* Nothing has changed since then */
+    Cocoa_CheckClipboardUpdate(data);
+    CHECK(!SDL_PollEvent(&event));
+    SDL_Quit();
+    CHECK_INT(num_cleanups, 1);
+}
+
+#endif /* SDL_VIDEO_DRIVER_DUMMY */
+
 static const RegressionCase cases[] = {
     { "text_userdata", test_text_userdata },
     { "uri_list_size", test_uri_list_size },
     { "file_urls", test_file_urls },
+#ifdef SDL_VIDEO_DRIVER_DUMMY
+    { "pump_in_cleanup", test_pump_in_cleanup },
+#endif
     { NULL, NULL }
 };
 

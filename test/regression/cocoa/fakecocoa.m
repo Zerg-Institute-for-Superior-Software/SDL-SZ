@@ -31,6 +31,11 @@ CFStringRef UTTypeCopyPreferredTagWithClass(CFStringRef identifier, CFStringRef 
 
 @implementation UTType
 
++ (UTType *)typeWithIdentifier:(NSString *)identifier
+{
+    return nil;
+}
+
 @end
 
 NSPasteboardType const NSPasteboardTypeString = @"public.utf8-plain-text";
@@ -161,6 +166,11 @@ NSString *const NSPasteboardURLReadingFileURLsOnlyKey = @"NSPasteboardURLReading
         }
     }
     return found;
+}
+
+- (BOOL)canReadObjectForClasses:(NSArray *)classes options:(NSDictionary *)options
+{
+    return [[self readObjectsForClasses:classes options:options] count] > 0;
 }
 
 @end
