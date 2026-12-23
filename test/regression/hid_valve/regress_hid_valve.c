@@ -810,6 +810,52 @@ static void hori_first_report(void)
     }
 }
 
+/* The SDL_calloc() that fails, 1 is the next one and 0 is none */
+static int failing_calloc;
+
+static void *SDLCALL FailingCalloc(size_t nmemb, size_t size)
+{
+    return (failing_calloc > 0 && --failing_calloc == 0) ? NULL : real_calloc(nmemb, size);
+}
+
+/* Each SDL_calloc() fails once while the driver sets up a dongle */
+static void steam_dongle_no_memory(void)
+{
+    static const Uint8 connected[64] = { 1, 0, ID_CONTROLLER_WIRELESS, 1, 2 };
+    int i;
+    bool failed;
+
+    SDL_GetMemoryFunctions(&real_malloc, &real_calloc, &real_realloc, &real_free);
+    REQUIRE(SDL_SetMemoryFunctions(real_malloc, FailingCalloc, real_realloc, real_free));
+
+    FakeHid_Plug(USB_VENDOR_VALVE, USB_PRODUCT_VALVE_STEAM_CONTROLLER_DONGLE, 0, 0, 0);
+    FakeHid_GetInfo()->interface_number = 1;
+    FakeHid_SetFeatureWriter(AcceptFeatureReport);
+    InitJoysticks();
+
+    for (i = 1; ; ++i) {
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+        SDL_UpdateJoysticks();
+        CHECK(!IsHandledByHIDAPI());
+
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+        failing_calloc = i;
+        SDL_UpdateJoysticks();
+        failed = (failing_calloc == 0);
+        failing_calloc = 0;
+        if (!failed) {
+            break;
+        }
+    }
+
+    /* At least the one for the driver has failed */
+    CHECK(i > 1);
+
+    /* The dongle works when there is memory again */
+    SendReport(connected, sizeof(connected));
+    CHECK(FindJoystick() != 0);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -827,6 +873,7 @@ static const RegressionCase cases[] = {
     { "hori_battery_range", hori_battery_range },
     { "triton_battery_range", triton_battery_range },
     { "hori_first_report", hori_first_report },
+    { "steam_dongle_no_memory", steam_dongle_no_memory },
     { NULL, NULL }
 };
 

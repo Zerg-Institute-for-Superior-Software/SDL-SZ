@@ -1557,7 +1557,8 @@ static void HIDAPI_DriverSteam_FreeDevice(SDL_HIDAPI_Device *device)
 {
     SDL_DriverSteam_Context *ctx = (SDL_DriverSteam_Context *)device->context;
 
-    if (IsDongle(device->product_id)) {
+    // There is no context if InitDevice() ran out of memory
+    if (ctx && IsDongle(device->product_id)) {
         SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_STEAM_PAIRING_ENABLED,
                                SDL_PairingEnabledHintChanged, ctx);
 

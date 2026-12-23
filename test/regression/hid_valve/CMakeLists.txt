@@ -23,4 +23,5 @@ add_sdl_regression_test(hid_valve
         hori_battery_range
         triton_battery_range
         hori_first_report
+        steam_dongle_no_memory
 )
