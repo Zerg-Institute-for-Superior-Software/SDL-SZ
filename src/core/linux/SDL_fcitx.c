@@ -57,7 +57,7 @@ static FcitxClient fcitx_client;
 // !!! FIXME: should this just be dumped for src/core/unix's SDL_GetAppID()?
 static const char *GetAppName(void)
 {
-    const char *exe_name = SDL_GetExeName();
+    const char *exe_name = SDL_GetExeNameUTF8();
     if (exe_name) {
         return exe_name;
     }

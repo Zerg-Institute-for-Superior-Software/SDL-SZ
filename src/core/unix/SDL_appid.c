@@ -36,7 +36,7 @@ const char *SDL_GetAppID(void)
 
     if (!id_str) {
         // If the hint isn't set, try to use the application's executable name
-        id_str = SDL_GetExeName();
+        id_str = SDL_GetExeNameUTF8();
     }
 
     if (!id_str) {

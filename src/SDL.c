@@ -118,6 +118,37 @@ SDL_NORETURN void SDL_ExitProcess(int exitcode)
 #endif
 }
 
+const char *SDL_GetExeNameUTF8(void)
+{
+    const char *name = SDL_GetExeName();
+    if (!name) {
+        return NULL;
+    }
+
+    char *copy = SDL_strdup(name);
+    if (!copy) {
+        return NULL;
+    }
+
+    bool valid = true;
+    const char *next = name;
+    size_t length = SDL_strlen(name);
+    while (length > 0) {
+        const char *start = next;
+        const Uint32 ch = SDL_StepUTF8(&next, &length);
+
+        // An invalid byte is returned as this character too, but that has 3 bytes in UTF-8
+        if (ch == SDL_INVALID_UNICODE_CODEPOINT && next - start == 1) {
+            copy[start - name] = '?';
+            valid = false;
+        }
+    }
+
+    const char *result = valid ? name : SDL_GetPersistentString(copy);
+    SDL_free(copy);
+    return result;
+}
+
 // App metadata
 
 bool SDL_SetAppMetadata(const char *appname, const char *appversion, const char *appidentifier)
@@ -183,7 +214,7 @@ const char *SDL_GetAppMetadataProperty(const char *name)
 #endif
 
         if (SDL_strcmp(name, SDL_PROP_APP_METADATA_NAME_STRING) == 0) {
-            value = SDL_GetExeName();
+            value = SDL_GetExeNameUTF8();
             if (!value) {
                 value = "SDL Application";
             }

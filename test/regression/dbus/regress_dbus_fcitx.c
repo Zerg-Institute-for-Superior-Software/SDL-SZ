@@ -15,11 +15,19 @@
 
 #include "core/linux/SDL_dbus.h"
 #include "core/linux/SDL_fcitx.h"
+#include "core/unix/SDL_appid.h"
 #include "events/SDL_keyboard_c.h"
 
 #include "regression.h"
 
 #include "dbustest.h"
+
+#include <sys/mman.h>
+#include <sys/sendfile.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #define SERVICE_NAME "org.freedesktop.portal.Fcitx"
 #define IM_INTERFACE "org.fcitx.Fcitx.InputMethod1"
@@ -28,6 +36,8 @@
 
 /* The calls for the input context. SDL doesn't wait for them, so they are only complete after SendSignalToSDL(). */
 static char ic_calls[256];
+
+static char app_name[64];
 
 static bool HandleCall(DBusConnection *service, DBusMessage *call)
 {
@@ -48,6 +58,18 @@ static bool HandleCall(DBusConnection *service, DBusMessage *call)
         const char *path = IC_PATH;
         unsigned char uuid[16] = { 0 };
         const unsigned char *uuid_ptr = uuid;
+        const char *name = "";
+        DBusMessageIter iter, array, fields;
+
+        /* The argument is [("program", name)] */
+        REQUIRE(dbus_message_has_signature(call, "a(ss)"));
+        dbus_message_iter_init(call, &iter);
+        dbus_message_iter_recurse(&iter, &array);
+        dbus_message_iter_recurse(&array, &fields);
+        dbus_message_iter_next(&fields);
+        dbus_message_iter_get_basic(&fields, &name);
+        SDL_strlcpy(app_name, name, sizeof(app_name));
+
         dbus_message_append_args(reply, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &uuid_ptr, (int)sizeof(uuid), DBUS_TYPE_INVALID);
     }
     if (!dbus_message_get_no_reply(call)) {
@@ -166,8 +188,68 @@ static void input_context_path(void)
     StopTestService();
 }
 
+/* Runs this test case in a copy of the program with another name. The copy is only in memory, so no file is left. */
+static int RunCaseAs(const char *name, const char *test_case)
+{
+#ifdef MFD_CLOEXEC
+    int status = -1;
+    pid_t pid;
+
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        char *args[] = { (char *)"renamed", (char *)test_case, NULL };
+        const int exe = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+        const int copy = memfd_create(name, MFD_CLOEXEC);
+        struct stat st;
+
+        if (exe >= 0 && copy >= 0 && fstat(exe, &st) == 0) {
+            while (st.st_size > 0) {
+                const ssize_t bytes = sendfile(copy, exe, NULL, (size_t)st.st_size);
+                if (bytes <= 0) {
+                    _exit(REGRESSION_SKIPPED);
+                }
+                st.st_size -= bytes;
+            }
+            setenv("SDL_REGRESSION_RENAMED", "1", 1);
+            fexecve(copy, args, environ);
+        }
+        _exit(REGRESSION_SKIPPED);
+    }
+    REQUIRE(pid > 0);
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#else
+    return REGRESSION_SKIPPED;
+#endif
+}
+
+/* The name of a file can have any bytes, but D-Bus only accepts UTF-8. The last character here is above U+10FFFF. U+FFFD is valid,
+ * although SDL also uses it for invalid bytes. */
+static void exe_name_without_utf8(void)
+{
+    const char *expected = "memfd:caf\xC3\xA9 \xEF\xBF\xBD ? ???? (deleted)";
+
+    if (!getenv("SDL_REGRESSION_RENAMED")) {
+        const int result = RunCaseAs("caf\xC3\xA9 \xEF\xBF\xBD \xE9 \xF4\x90\x80\x80", "exe_name_without_utf8");
+        if (result == REGRESSION_SKIPPED) {
+            SKIP("a program can't be started from memory");
+        }
+        CHECK_INT(result, 0);
+        return;
+    }
+
+    REQUIRE(SDL_strcmp(SDL_GetExeName(), "memfd:caf\xC3\xA9 \xEF\xBF\xBD \xE9 \xF4\x90\x80\x80 (deleted)") == 0);
+    CHECK(SDL_strcmp(SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING), expected) == 0);
+    CHECK(SDL_strcmp(SDL_GetAppID(), expected) == 0);
+    Start();
+    CHECK(SDL_strcmp(app_name, expected) == 0);
+    Stop();
+}
+
 static const RegressionCase cases[] = {
     { "commit_string_with_wrong_types", commit_string_with_wrong_types },
+    { "exe_name_without_utf8", exe_name_without_utf8 },
     { "input_context_path", input_context_path },
     { NULL, NULL }
 };
