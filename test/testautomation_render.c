@@ -7530,6 +7530,150 @@ static int SDLCALL render_testDrawColorConversion(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Helper: Check that a new texture has the expected format and size, and can be used in the way that was requested
+ */
+static bool isTextureAsRequested(SDL_Renderer *target, SDL_Texture *texture, SDL_PixelFormat format, SDL_TextureAccess access)
+{
+    static const Uint16 pixels[8 * 4];
+
+    if (texture->format != format || texture->w != 8 || texture->h != 4) {
+        return false;
+    }
+    if (access == SDL_TEXTUREACCESS_TARGET) {
+        return SDL_SetRenderTarget(target, texture) && SDL_SetRenderTarget(target, NULL);
+    } else if (access == SDL_TEXTUREACCESS_STREAMING) {
+        return SDL_UpdateTexture(texture, NULL, pixels, 8 * sizeof(*pixels));
+    }
+    return true;
+}
+
+/**
+ * Helper: Count the allocations that are needed for the properties of SDL_CreateRenderer()
+ */
+static int countPropertyAllocations(SDL_Window *target)
+{
+    bool failed = true;
+    int count = -1;
+
+    while (failed && count < 1000) {
+        SDL_PropertiesID props;
+
+        FailAllocation(++count);
+        props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, target);
+        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_SOFTWARE_RENDERER);
+        failed = RestoreAllocations();
+        SDL_DestroyProperties(props);
+    }
+    return count;
+}
+
+/**
+ * Tests that a renderer or texture is what was requested, or isn't created, if there is not enough memory
+ *
+ * \sa SDL_CreateRenderer
+ * \sa SDL_CreateSoftwareRenderer
+ * \sa SDL_CreateTexture
+ * \sa SDL_CreateTextureFromSurface
+ */
+static int SDLCALL render_testCreateWithoutMemory(void *arg)
+{
+    const char *names[] = { "SDL_CreateRenderer", "SDL_CreateSoftwareRenderer", "SDL_CreateTexture for a target", "SDL_CreateTexture for streaming", "SDL_CreateTextureFromSurface" };
+    SDL_Window *software_window = SDL_CreateWindow("software renderer", 32, 32, SDL_WINDOW_HIDDEN);
+    SDL_Surface *image = SDL_CreateSurface(8, 4, SDL_PIXELFORMAT_XRGB8888);
+    SDL_Surface *surface, *other_surface;
+    SDL_Renderer *software = createSurfaceRenderer(8, 8, &surface);
+    SDL_Texture *textures[64];
+    int i, num_property_allocations;
+
+    other_surface = SDL_CreateSurface(8, 8, RENDER_COMPARE_FORMAT);
+    SDLTest_AssertCheck(software_window != NULL && image != NULL && other_surface != NULL, "Verify the results of SDL_CreateWindow() and SDL_CreateSurface()");
+    if (!software || !software_window || !image || !other_surface) {
+        SDL_DestroyRenderer(software);
+        SDL_DestroySurface(surface);
+        SDL_DestroySurface(other_surface);
+        SDL_DestroySurface(image);
+        SDL_DestroyWindow(software_window);
+        return TEST_ABORTED;
+    }
+
+    /* The internal table of objects is large enough after this, so it doesn't need memory when something is created below */
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        textures[i] = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 1, 1);
+    }
+    for (i = 0; i < SDL_arraysize(textures); ++i) {
+        SDL_DestroyTexture(textures[i]);
+    }
+    num_property_allocations = countPropertyAllocations(software_window);
+    SDLTest_AssertCheck(num_property_allocations > 0, "Validate the number of allocations for properties, expected: > 0, got: %d", num_property_allocations);
+
+    for (i = 0; i < SDL_arraysize(names); ++i) {
+        bool failed = true;
+        int index, created = 0, wrong = 0;
+
+        /* Every allocation fails once. There is enough memory in the last pass */
+        for (index = 0; failed && index < 10000; ++index) {
+            SDL_Renderer *other = NULL;
+            SDL_Texture *texture = NULL;
+            bool correct = true;
+
+            /* The other allocations of SDL_CreateRenderer() depend on the video driver */
+            FailAllocation((i == 0 && index >= num_property_allocations) ? 1000000 : index);
+            if (i == 0) {
+                other = SDL_CreateRenderer(software_window, SDL_SOFTWARE_RENDERER);
+            } else if (i == 1) {
+                other = SDL_CreateSoftwareRenderer(other_surface);
+            } else if (i == 2) {
+                texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 8, 4);
+            } else if (i == 3) {
+                /* The renderer doesn't support this format, so there is another texture for it */
+                texture = SDL_CreateTexture(software, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, 8, 4);
+            } else {
+                texture = SDL_CreateTextureFromSurface(software, image);
+            }
+            failed = RestoreAllocations();
+
+            if (!other && !texture) {
+                continue;
+            }
+            ++created;
+            if (i == 0) {
+                correct = SDL_GetRenderWindow(other) == software_window && SDL_strcmp(SDL_GetRendererName(other), SDL_SOFTWARE_RENDERER) == 0;
+            } else if (i == 1) {
+                int w = 0, h = 0;
+                correct = SDL_GetRenderOutputSize(other, &w, &h) && w == 8 && h == 8;
+            } else if (i == 2) {
+                correct = isTextureAsRequested(software, texture, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET);
+            } else if (i == 3) {
+                correct = isTextureAsRequested(software, texture, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING);
+            } else {
+                correct = isTextureAsRequested(software, texture, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC);
+            }
+            if (!correct) {
+                SDLTest_Log("%s returned something else after allocation %d failed", names[i], index);
+                ++wrong;
+            }
+            if (texture) {
+                SDL_DestroyTexture(texture);
+            }
+            if (other) {
+                SDL_DestroyRenderer(other);
+            }
+        }
+        SDLTest_AssertCheck(!failed && created > 0, "Verify that %s succeeds with enough memory, after %d allocations", names[i], index);
+        SDLTest_AssertCheck(wrong == 0, "Validate the results of %s without memory, expected: 0 wrong ones, got: %d", names[i], wrong);
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+    SDL_DestroySurface(other_surface);
+    SDL_DestroySurface(image);
+    SDL_DestroyWindow(software_window);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Render test cases */
@@ -7849,6 +7993,10 @@ static const SDLTest_TestCaseReference renderTestDrawColorConversion = {
     render_testDrawColorConversion, "render_testDrawColorConversion", "Tests getting a draw color that doesn't fit in 8 bits", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestCreateWithoutMemory = {
+    render_testCreateWithoutMemory, "render_testCreateWithoutMemory", "Tests creating renderers and textures without enough memory", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestSoftware = {
     render_testSoftware, "render_testSoftware", "Tests software renderer support", TEST_ENABLED
 };
@@ -7942,6 +8090,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestHugeClipRect,
     &renderTestLogicalSizeRounding,
     &renderTestDrawColorConversion,
+    &renderTestCreateWithoutMemory,
     &renderTestSoftware,
     &renderTestGetRendererWithoutMemory,
     &renderTestSoftware10BitColors,
