@@ -607,13 +607,6 @@ static SDL_AudioDevice *ObtainPhysicalAudioDeviceDefaultAllowed(SDL_AudioDeviceI
 //  It also will not unref the physical device, since we might be shutting down; SDL_CloseAudioDevice handles the unref.
 static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
 {
-    // Remove ourselves from the device_hash hashtable.
-    if (current_audio.device_hash_logical) {  // will be NULL while shutting down.
-        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
-        SDL_RemoveFromHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id);
-        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
-    }
-
     // remove ourselves from the physical device's list of logical devices.
     if (logdev->next) {
         logdev->next->prev = logdev->prev;
@@ -635,6 +628,14 @@ static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
         stream->prev_binding = NULL;
         stream->bound_device = NULL;
         SDL_UnlockMutex(stream->lock);
+    }
+
+    // Remove ourselves from the device_hash hashtable. Do this after unbinding the streams: if another thread destroys a stream that has its own device,
+    //  it closes the device by its ID, and only waits for us if it can still find that.
+    if (current_audio.device_hash_logical) {  // will be NULL while shutting down.
+        SDL_LockRWLockForWriting(current_audio.subsystem_rwlock);
+        SDL_RemoveFromHashTable(current_audio.device_hash_logical, (const void *) (uintptr_t) logdev->instance_id);
+        SDL_UnlockRWLock(current_audio.subsystem_rwlock);
     }
 
     UpdateAudioStreamFormatsPhysical(logdev->physical_device);

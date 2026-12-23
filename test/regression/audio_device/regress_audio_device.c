@@ -2573,6 +2573,74 @@ static void complete_data_during_quit(void)
     }
 }
 
+static void SDLCALL DestroyEffectInPostmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen)
+{
+    DestroyEffect();
+}
+
+static bool effect_destroyed_by_callback;
+
+/* SDL is about to lock the stream to unbind it. Another thread destroys it now, and has to wait until SDL doesn't use it anymore. */
+static void DestroyEffectInHelper(void)
+{
+    if (!callback_device) {
+        StartHelperAndWait(&second_helper, DestroyEffect, other_device->lock);
+    } else if (callback_device->logical_devices) {  /* SDL_Quit() can also close this one first */
+        StartHelperAndWait(&second_helper, IterateCallbackDevice, other_device->lock);
+        effect_destroyed_by_callback = true;
+    }
+}
+
+/* The app closes a device, or quits, while another thread destroys the stream that this device was opened for. */
+static void destroy_stream_during_close(void)
+{
+    int num_destroyed_by_callback = 0;
+    int expected;
+    int i;
+
+    StartAudio();
+    SDL_Quit();
+    expected = SDL_GetAtomicInt(&num_allocations);
+    for (i = 0; i < 18; ++i) {
+        const bool quit = (i >= 2);
+        SDL_AudioDeviceID id;
+
+        StartAudio();
+        hardware.num_destroyed = 0;
+        effect_destroyed_by_callback = false;
+        callback_device = !quit ? NULL : ((i % 2) ? headphones : speakers);
+        other_device = (i % 2) ? speakers : headphones;
+        effect = SDL_OpenAudioDeviceStream(other_device->instance_id, NULL, NULL, NULL);
+        REQUIRE(effect != NULL);
+        id = SDL_GetAudioStreamDevice(effect);
+        REQUIRE(id != 0);
+        if (quit) {
+            const SDL_AudioDeviceID callback_id = SDL_OpenAudioDevice(callback_device->instance_id, NULL);
+            REQUIRE(callback_id && SDL_SetAudioPostmixCallback(callback_id, DestroyEffectInPostmix, NULL));
+        }
+
+        hooked_mutex = effect->lock;
+        on_next_lock = DestroyEffectInHelper;
+        if (quit) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        } else {
+            SDL_CloseAudioDevice(id);
+        }
+        CHECK(on_next_lock == NULL);
+        hooked_mutex = NULL;
+        if (!quit || effect_destroyed_by_callback) {
+            FinishWaitingHelper(&second_helper);
+            CHECK(effect == NULL);
+        }
+        num_destroyed_by_callback += effect_destroyed_by_callback;
+        CHECK_INT(hardware.num_open, 0);
+        SDL_Quit();
+        CHECK_INT(hardware.num_destroyed, 3);
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), expected);
+    }
+    CHECK(num_destroyed_by_callback > 0);
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2607,6 +2675,7 @@ static const RegressionCase cases[] = {
     { "use_other_device_during_quit", use_other_device_during_quit },
     { "use_streams_during_quit", use_streams_during_quit },
     { "complete_data_during_quit", complete_data_during_quit },
+    { "destroy_stream_during_close", destroy_stream_during_close },
     { NULL, NULL }
 };
 

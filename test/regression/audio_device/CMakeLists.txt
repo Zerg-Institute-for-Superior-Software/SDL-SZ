@@ -35,4 +35,5 @@ add_sdl_regression_test(audio_device
         use_other_device_during_quit
         use_streams_during_quit
         complete_data_during_quit
+        destroy_stream_during_close
 )
