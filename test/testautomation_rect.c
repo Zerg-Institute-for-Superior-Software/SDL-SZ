@@ -25,7 +25,7 @@ static bool IsFRectEqual(const SDL_FRect *r1, const SDL_FRect *r2) {
     return -MAX_DELTA <= delta.x && delta.x <= MAX_DELTA
         && -MAX_DELTA <= delta.y && delta.y <= MAX_DELTA
         && -MAX_DELTA <= delta.w && delta.w <= MAX_DELTA
-        && -MAX_DELTA <= delta.w && delta.h <= MAX_DELTA;
+        && -MAX_DELTA <= delta.h && delta.h <= MAX_DELTA;
 }
 
 /* !
@@ -2392,6 +2392,42 @@ static int SDLCALL rect_testGetRectAndLineIntersectionFloat(void *arg)
     return TEST_COMPLETED;
 }
 
+/* !
+ * \brief Tests the private helper that checks SDL_FRect results in the tests above
+ */
+static int SDLCALL rect_testIsFRectEqual(void *arg)
+{
+    static const SDL_FRect rect = { 10.0f, 20.0f, 30.0f, 40.0f };
+    static const SDL_FRect differences[] = {
+        { 5.0f, 0.0f, 0.0f, 0.0f },
+        { 0.0f, 5.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 5.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 5.0f }
+    };
+    bool result;
+    size_t i;
+
+    result = IsFRectEqual(&rect, &rect);
+    SDLTest_AssertCheck(result == true, "Check that a rect is equal to itself");
+
+    for (i = 0; i < SDL_arraysize(differences); ++i) {
+        SDL_FRect other;
+        other.x = rect.x + differences[i].x;
+        other.y = rect.y + differences[i].y;
+        other.w = rect.w + differences[i].w;
+        other.h = rect.h + differences[i].h;
+
+        result = IsFRectEqual(&rect, &other);
+        SDLTest_AssertCheck(result == false, "Check that (%.0f,%.0f,%.0f,%.0f) is not equal to (%.0f,%.0f,%.0f,%.0f)",
+                            rect.x, rect.y, rect.w, rect.h, other.x, other.y, other.w, other.h);
+        result = IsFRectEqual(&other, &rect);
+        SDLTest_AssertCheck(result == false, "Check that (%.0f,%.0f,%.0f,%.0f) is not equal to (%.0f,%.0f,%.0f,%.0f)",
+                            other.x, other.y, other.w, other.h, rect.x, rect.y, rect.w, rect.h);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Rect test cases */
@@ -2584,6 +2620,10 @@ static const SDLTest_TestCaseReference rectTestGetRectAndLineIntersectionFloat =
     rect_testGetRectAndLineIntersectionFloat, "rect_testGetRectAndLineIntersectionFloat", "Tests SDL_GetRectAndLineIntersectionFloat", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference rectTestIsFRectEqual = {
+    rect_testIsFRectEqual, "rect_testIsFRectEqual", "Tests the helper that checks SDL_FRect results", TEST_ENABLED
+};
+
 /**
  * Sequence of Rect test cases; functions that handle simple rectangles including overlaps and merges.
  */
@@ -2632,6 +2672,7 @@ static const SDLTest_TestCaseReference *rectTests[] = {
     &rectTestGetRectUntionFloat,
     &rectTestGetRectEnclosingPointsFloat,
     &rectTestGetRectAndLineIntersectionFloat,
+    &rectTestIsFRectEqual,
     NULL
 };
 
