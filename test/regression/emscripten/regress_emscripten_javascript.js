@@ -674,6 +674,61 @@ async function dialogWasm64() {
     }
 }
 
+//
+// The start of the app, before SDL_Init()
+//
+
+class StartPage extends Page {
+    environment = {};
+    calls = [];
+
+    constructor(platform, search) {
+        super(platform, { FS: new FakeFS() });
+        const setenv = this.compiled('ppi', (name, value, overwrite) => {
+            check('overwrite', overwrite, 1);
+            this.environment[this.heap.readString(name)] = this.heap.readString(value);
+        });
+        Object.assign(this.globals, {
+            Module: {},
+            IDBFS: {},
+            window: { location: { search } },
+            dynCall: (types, callback, args) => {
+                check('function pointer', callback, 500);
+                // The first letter is for the result. Emscripten only converts the pointers.
+                setenv(...args.map((arg, i) => (types[i + 1] === 'p' ? this.pointer(arg) : arg)));
+            },
+            _CallSDLEmscriptenMainFunction: this.compiled('ipp', (...args) => this.calls.push(args)),
+        });
+        Object.assign(this.globals.FS, {
+            mkdirTree: (path) => this.globals.FS.entries.set(path, 0o040777),
+            mount: (type, options, path) => this.globals.FS.lstat(path),
+            syncfs: (populate, callback) => { this.finishSync = callback; },
+        });
+        const path = this.heap.newString('/saves');
+        this.argv = this.heap.malloc(16);
+        this.run('SDL_RunApp', {
+            '"/saves"': path,
+            'argc': 1,
+            'argv': this.argv,
+            'mainFunction': 600,
+            'SDL_setenv_unsafe': 500,
+            '(int)sizeof (void *)': this.heap.pointerSize,
+        });
+        this.heap.free(path);
+    }
+}
+
+async function startWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const page = new StartPage(platform, '?SDL_APP_NAME=My%20app&level=3&SDL_RENDER_DRIVER=software');
+        check(`${platform}: environment`, page.environment, { SDL_APP_NAME: 'My app', SDL_RENDER_DRIVER: 'software' });
+        check(`${platform}: number of allocations`, page.heap.allocations.size, 1);
+        check(`${platform}: calls before the files are there`, page.calls, []);
+        page.finishSync(null);
+        check(`${platform}: calls after the files are there`, page.calls, [[1, page.argv, 600]]);
+    }
+}
+
 const CASES = {
     close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
@@ -683,6 +738,7 @@ const CASES = {
     drop_complete_after_files: dropCompleteAfterFiles,
     drop_wasm64: dropWasm64,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
+    start_wasm64: startWasm64,
 };
 
 async function runCase(name) {

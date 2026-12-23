@@ -42,6 +42,7 @@ add_sdl_regression_script(emscripten/javascript
         drop_complete_after_files
         drop_wasm64
         microphone_allowed_after_close
+        start_wasm64
 )
 # There is nothing to compile, but it can be built by name like the other tests
 add_custom_target(regress_emscripten_javascript)
