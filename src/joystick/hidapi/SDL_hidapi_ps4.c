@@ -159,10 +159,12 @@ typedef struct
     bool guitar_tilt_supported;
     bool guitar_effects_selector_supported;
     HIDAPI_PS4_EnhancedReportHint enhanced_report_hint;
+    SDL_AtomicInt pending_enhanced_report_hint; // -1 if there is no new value
     bool enhanced_reports;
     bool enhanced_mode;
     bool enhanced_mode_available;
     Uint8 report_interval;
+    SDL_AtomicInt report_interval_hint;
     bool report_sensors;
     bool report_touchpad;
     bool report_battery;
@@ -797,17 +799,30 @@ static void HIDAPI_DriverPS4_UpdateEnhancedModeOnApplicationUsage(SDL_DriverPS4_
 static void SDLCALL SDL_PS4EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS4_Context *ctx = (SDL_DriverPS4_Context *)userdata;
+    HIDAPI_PS4_EnhancedReportHint enhanced_report_hint;
 
     if (ctx->device->is_bluetooth) {
         if (hint && SDL_strcasecmp(hint, "auto") == 0) {
-            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_AUTO);
+            enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_AUTO;
         } else if (SDL_GetStringBoolean(hint, true)) {
-            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+            enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_ON;
         } else {
-            HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_OFF);
+            enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_OFF;
         }
     } else {
-        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, PS4_ENHANCED_REPORT_HINT_ON);
+        enhanced_report_hint = PS4_ENHANCED_REPORT_HINT_ON;
+    }
+
+    // This can be called on any thread with the hints locked, so it can't wait for the joystick lock
+    SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, enhanced_report_hint);
+}
+
+static void HIDAPI_DriverPS4_ApplyEnhancedReportHint(SDL_DriverPS4_Context *ctx)
+{
+    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+
+    if (enhanced_report_hint >= 0) {
+        HIDAPI_DriverPS4_SetEnhancedReportHint(ctx, (HIDAPI_PS4_EnhancedReportHint)enhanced_report_hint);
     }
 }
 
@@ -831,14 +846,20 @@ static void SDLCALL SDL_PS4ReportIntervalHintChanged(void *userdata, const char 
         }
     }
 
+    // This can be called on any thread with the hints locked, so it can't wait for the joystick lock
+    SDL_SetAtomicInt(&ctx->report_interval_hint, new_report_interval);
+}
+
+static void HIDAPI_DriverPS4_ApplyReportIntervalHint(SDL_DriverPS4_Context *ctx)
+{
+    const int new_report_interval = SDL_GetAtomicInt(&ctx->report_interval_hint);
+
     if (new_report_interval != ctx->report_interval) {
         ctx->report_interval = (Uint8)new_report_interval;
 
         HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false);
-        SDL_LockJoysticks();
         SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
         SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
-        SDL_UnlockJoysticks();
     }
 }
 
@@ -902,8 +923,10 @@ static bool HIDAPI_DriverPS4_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
 
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL,
                         SDL_PS4ReportIntervalHintChanged, ctx);
+    HIDAPI_DriverPS4_ApplyReportIntervalHint(ctx);
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,
                         SDL_PS4EnhancedReportsChanged, ctx);
+    HIDAPI_DriverPS4_ApplyEnhancedReportHint(ctx);
 
     return true;
 }
@@ -1382,6 +1405,11 @@ static bool HIDAPI_DriverPS4_UpdateDevice(SDL_HIDAPI_Device *device)
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
+    }
+
+    if (joystick) {
+        HIDAPI_DriverPS4_ApplyReportIntervalHint(ctx);
+        HIDAPI_DriverPS4_ApplyEnhancedReportHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

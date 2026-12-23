@@ -237,6 +237,7 @@ typedef struct
     bool guitar_tilt_supported;
     bool guitar_effects_selector_supported;
     HIDAPI_PS5_EnhancedReportHint enhanced_report_hint;
+    SDL_AtomicInt pending_enhanced_report_hint; // -1 if there is no new value
     bool enhanced_reports;
     bool enhanced_mode;
     bool enhanced_mode_available;
@@ -919,17 +920,30 @@ static void HIDAPI_DriverPS5_UpdateEnhancedModeOnApplicationUsage(SDL_DriverPS5_
 static void SDLCALL SDL_PS5EnhancedReportsChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     SDL_DriverPS5_Context *ctx = (SDL_DriverPS5_Context *)userdata;
+    HIDAPI_PS5_EnhancedReportHint enhanced_report_hint;
 
     if (ctx->device->is_bluetooth) {
         if (hint && SDL_strcasecmp(hint, "auto") == 0) {
-            HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_AUTO);
+            enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_AUTO;
         } else if (SDL_GetStringBoolean(hint, true)) {
-            HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_ON);
+            enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_ON;
         } else {
-            HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_OFF);
+            enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_OFF;
         }
     } else {
-        HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, PS5_ENHANCED_REPORT_HINT_ON);
+        enhanced_report_hint = PS5_ENHANCED_REPORT_HINT_ON;
+    }
+
+    // This can be called on any thread with the hints locked, so it can't wait for the joystick lock
+    SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, enhanced_report_hint);
+}
+
+static void HIDAPI_DriverPS5_ApplyEnhancedReportHint(SDL_DriverPS5_Context *ctx)
+{
+    const int enhanced_report_hint = SDL_SetAtomicInt(&ctx->pending_enhanced_report_hint, -1);
+
+    if (enhanced_report_hint >= 0) {
+        HIDAPI_DriverPS5_SetEnhancedReportHint(ctx, (HIDAPI_PS5_EnhancedReportHint)enhanced_report_hint);
     }
 }
 
@@ -998,6 +1012,7 @@ static bool HIDAPI_DriverPS5_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
 
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_ENHANCED_REPORTS,
                         SDL_PS5EnhancedReportsChanged, ctx);
+    HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_PS5_PLAYER_LED,
                         SDL_PS5PlayerLEDHintChanged, ctx);
 
@@ -1593,6 +1608,10 @@ static bool HIDAPI_DriverPS5_UpdateDevice(SDL_HIDAPI_Device *device)
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
+    }
+
+    if (joystick) {
+        HIDAPI_DriverPS5_ApplyEnhancedReportHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

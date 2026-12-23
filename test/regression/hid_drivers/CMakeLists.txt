@@ -23,4 +23,7 @@ add_sdl_regression_test(hid_drivers
         ps5_short_reports
         8bitdo_battery_level
         flydigi_battery_level
+        ps4_report_interval_hint
+        ps4_enhanced_reports_hint
+        ps5_enhanced_reports_hint
 )

@@ -809,6 +809,135 @@ static void flydigi_battery_level(void)
     }
 }
 
+typedef struct HintChange
+{
+    const char *name;
+    const char *value;
+    SDL_Semaphore *done;
+} HintChange;
+
+static int SDLCALL ChangeHint(void *userdata)
+{
+    HintChange *change = (HintChange *)userdata;
+
+    SDL_SetHint(change->name, change->value);
+    SDL_SignalSemaphore(change->done);
+    return 0;
+}
+
+/* Sets a hint on another thread while this one has locked the joysticks, like SDL_OpenJoystick() does.
+ * That would wait for the hints then, so changing a hint must not wait for the joysticks. */
+static void SetHintWhileJoysticksAreLocked(const char *name, const char *value)
+{
+    HintChange change;
+    SDL_Thread *thread;
+
+    change.name = name;
+    change.value = value;
+    change.done = SDL_CreateSemaphore(0);
+
+    SDL_LockJoysticks();
+    thread = SDL_CreateThread(ChangeHint, "ChangeHint", &change);
+    REQUIRE(thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(change.done, 2000));
+    SDL_UnlockJoysticks();
+
+    SDL_WaitThread(thread, NULL);
+    SDL_DestroySemaphore(change.done);
+}
+
+/* The sticks in the middle and the D-pad released, like Sony's Bluetooth controllers report it at first */
+static const Uint8 sony_simple_report[10] = { 0x01, 0x80, 0x80, 0x80, 0x80, 0x08 };
+
+static SDL_Gamepad *OpenSonyBluetoothGamepad(Uint16 product_id)
+{
+    SDL_Gamepad *gamepad;
+
+    FakeHid_Plug(0x054c, product_id, 0, 0, 0);
+    FakeHid_GetInfo()->bus_type = SDL_HID_API_BUS_BLUETOOTH;
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(FindJoystick());
+    REQUIRE(gamepad != NULL);
+    return gamepad;
+}
+
+static void ps4_report_interval_hint(void)
+{
+    static const char *hints[3] = { "1", "2", NULL };
+    static const int intervals[3] = { 1, 2, 4 };
+    SDL_Gamepad *gamepad = OpenSonyBluetoothGamepad(0x09cc);
+    int i;
+
+    CHECK_INT(SDL_GetGamepadSensorDataRate(gamepad, SDL_SENSOR_GYRO), 250);
+
+    for (i = 0; i < (int)SDL_arraysize(hints); ++i) {
+        FakeHidWrite write;
+        int written = 0, tries;
+
+        SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_PS4_REPORT_INTERVAL, hints[i]);
+        SendReport(sony_simple_report, sizeof(sony_simple_report));
+        CHECK_INT(SDL_GetGamepadSensorDataRate(gamepad, SDL_SENSOR_GYRO), 1000 / intervals[i]);
+        CHECK_INT(SDL_GetGamepadSensorDataRate(gamepad, SDL_SENSOR_ACCEL), 1000 / intervals[i]);
+
+        /* The controller gets it too */
+        for (tries = 0; tries < 2000 && written != intervals[i]; ++tries) {
+            while (FakeHid_NextWrite(&write)) {
+                CHECK_INT(write.data[0], 0x11);
+                written = write.data[1] & 0x3f;
+            }
+            SDL_Delay(1);
+        }
+        CHECK_INT(written, intervals[i]);
+    }
+
+    SDL_CloseGamepad(gamepad);
+}
+
+static void CheckEnhancedReportsHint(Uint16 product_id)
+{
+    SDL_Gamepad *gamepad;
+    FakeHidWrite write;
+    int i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");
+    gamepad = OpenSonyBluetoothGamepad(product_id);
+    CHECK(!SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+    CHECK(!SDL_GetBooleanProperty(SDL_GetGamepadProperties(gamepad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false));
+
+    /* No other thread may change the joystick while this one has locked it */
+    SDL_LockJoysticks();
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto");
+    CHECK(!SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+    SDL_UnlockJoysticks();
+
+    SendReport(sony_simple_report, sizeof(sony_simple_report));
+    CHECK(SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO));
+    CHECK(SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL));
+    CHECK_INT(SDL_GetNumGamepadTouchpads(gamepad), 1);
+    CHECK(SDL_GetBooleanProperty(SDL_GetGamepadProperties(gamepad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false));
+    CHECK(!FakeHid_NextWrite(&write));
+
+    /* This changes the mode of the controller */
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+    SendReport(sony_simple_report, sizeof(sony_simple_report));
+    for (i = 0; i < 2000 && !FakeHid_NextWrite(&write); ++i) {
+        SDL_Delay(1);
+    }
+    CHECK(i < 2000);
+
+    SDL_CloseGamepad(gamepad);
+}
+
+static void ps4_enhanced_reports_hint(void)
+{
+    CheckEnhancedReportsHint(0x09cc);
+}
+
+static void ps5_enhanced_reports_hint(void)
+{
+    CheckEnhancedReportsHint(0x0ce6);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -826,6 +955,9 @@ static const RegressionCase cases[] = {
     { "ps5_short_reports", short_reports_ps5 },
     { "8bitdo_battery_level", battery_level_8bitdo },
     { "flydigi_battery_level", flydigi_battery_level },
+    { "ps4_report_interval_hint", ps4_report_interval_hint },
+    { "ps4_enhanced_reports_hint", ps4_enhanced_reports_hint },
+    { "ps5_enhanced_reports_hint", ps5_enhanced_reports_hint },
     { NULL, NULL }
 };
 
