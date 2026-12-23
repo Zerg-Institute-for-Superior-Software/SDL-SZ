@@ -164,28 +164,6 @@ static void send_text(const SceWChar16 *text, int length)
     ime.handler(ime.arg, &event);
 }
 
-/* OpenGL ES, which these tests don't use */
-
-bool VITA_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
-{
-    return SDL_Unsupported();
-}
-
-SDL_GLContext VITA_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
-{
-    return NULL;
-}
-
-bool VITA_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
-{
-    return SDL_Unsupported();
-}
-
-bool VITA_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
-{
-    return SDL_Unsupported();
-}
-
 #else
 
 /* The dialog to enter text */
@@ -236,6 +214,60 @@ static void send_text(const SceWChar16 *text, int length)
 }
 
 #endif /* SDL_VIDEO_VITA_PVR */
+
+#if defined(SDL_VIDEO_VITA_PVR) || defined(SDL_VIDEO_VITA_PIB)
+
+/* OpenGL ES, which these tests don't use */
+
+bool VITA_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
+{
+    return SDL_Unsupported();
+}
+
+SDL_GLContext VITA_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    return NULL;
+}
+
+bool VITA_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+{
+    return SDL_Unsupported();
+}
+
+bool VITA_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    return SDL_Unsupported();
+}
+
+#ifdef SDL_VIDEO_VITA_PIB
+
+SDL_FunctionPointer VITA_GLES_GetProcAddress(SDL_VideoDevice *_this, const char *proc)
+{
+    return NULL;
+}
+
+void VITA_GLES_UnloadLibrary(SDL_VideoDevice *_this)
+{
+}
+
+bool VITA_GLES_SetSwapInterval(SDL_VideoDevice *_this, int interval)
+{
+    return SDL_Unsupported();
+}
+
+bool VITA_GLES_GetSwapInterval(SDL_VideoDevice *_this, int *interval)
+{
+    return SDL_Unsupported();
+}
+
+bool VITA_GLES_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
+{
+    return SDL_Unsupported();
+}
+
+#endif /* SDL_VIDEO_VITA_PIB */
+
+#endif /* SDL_VIDEO_VITA_PVR || SDL_VIDEO_VITA_PIB */
 
 static void init_video(void)
 {
@@ -433,6 +465,55 @@ static void held_keys(void)
     SDL_Quit();
 }
 
+/* The memory in use */
+
+static int num_blocks;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *memory = malloc(size);
+    num_blocks += (memory != NULL);
+    return memory;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *memory = calloc(count, size);
+    num_blocks += (memory != NULL);
+    return memory;
+}
+
+static void *SDLCALL counting_realloc(void *memory, size_t size)
+{
+    void *result = realloc(memory, size);
+    num_blocks += (!memory && result);
+    return result;
+}
+
+static void SDLCALL counting_free(void *memory)
+{
+    num_blocks -= (memory != NULL);
+    free(memory);
+}
+
+static void leaks(void)
+{
+    int blocks_after_quit = 0;
+    int i;
+
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+
+    for (i = 0; i < 3; ++i) {
+        init_video();
+        SDL_DestroyWindow(create_window());
+        SDL_Quit();
+        if (i == 0) {
+            blocks_after_quit = num_blocks;
+        }
+        CHECK_INT(num_blocks, blocks_after_quit);
+    }
+}
+
 #ifdef SDL_VIDEO_VITA_PVR
 static void resolution_hint(void)
 {
@@ -467,6 +548,7 @@ static void resolution_hint(void)
 
 static const RegressionCase cases[] = {
     { "held_keys", held_keys },
+    { "leaks", leaks },
     { "long_text", long_text },
     { "second_window", second_window },
     { "surrogate_pairs", surrogate_pairs },

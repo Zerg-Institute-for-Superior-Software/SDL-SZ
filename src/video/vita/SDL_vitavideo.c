@@ -49,6 +49,9 @@ SDL_Window *Vita_Window;
 
 static void VITA_Destroy(SDL_VideoDevice *device)
 {
+#ifdef SDL_VIDEO_VITA_PIB
+    SDL_free(device->gl_data);
+#endif
     SDL_free(device->internal);
     SDL_free(device);
 }

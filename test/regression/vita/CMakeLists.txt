@@ -188,12 +188,27 @@ if(SDL_DUMMYVIDEO)
             VITA_bootstrap=DUMMY_bootstrap # Take the place of the dummy driver
         CASES
             held_keys
+            leaks
             long_text
             second_window
             surrogate_pairs
     )
     # The driver has u"" strings, and SDL_egl_c.h repeats typedefs of the EGL headers
     set_target_properties(regress_vita_video PROPERTIES C_STANDARD 11)
+
+    # The driver for Pigs in a Blanket, another OpenGL ES
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vitasdk/pib.h" CONTENT "")
+    add_vita_regression_test(video_pib
+        SOURCES ${video_sources}
+        DEFINITIONS
+            SDL_VIDEO_DRIVER_VITA=1
+            SDL_VIDEO_VITA_PIB=1
+            VITA_bootstrap=DUMMY_bootstrap
+            EGL_NO_PLATFORM_SPECIFIC_TYPES=1 # Not those of X11
+        CASES
+            leaks
+    )
+    set_target_properties(regress_vita_video_pib PROPERTIES C_STANDARD 11)
 
     # The driver for PowerVR, which has OpenGL ES
     if(HAVE_OPENGL_EGL)
@@ -206,6 +221,7 @@ if(SDL_DUMMYVIDEO)
                 EGL_NO_PLATFORM_SPECIFIC_TYPES=1 # Not those of X11
             CASES
                 held_keys
+                leaks
                 long_text
                 second_window
                 surrogate_pairs
