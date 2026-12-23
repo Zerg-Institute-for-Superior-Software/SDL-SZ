@@ -469,6 +469,10 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
         SDL_free(tray);
         return NULL;
     }
+    if (!SDL_RegisterTray(tray)) {
+        SDL_free(tray);
+        return NULL;
+    }
     tray->hwnd = CreateWindowEx(0, TEXT("SDL_TRAY"), NULL, WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, 0, CW_USEDEFAULT, 0, NULL, NULL, NULL, NULL);
 
@@ -505,8 +509,6 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
     Shell_NotifyIconW(NIM_SETVERSION, &tray->nid);
 
     SetWindowLongPtr(tray->hwnd, GWLP_USERDATA, (LONG_PTR) tray);
-
-    SDL_RegisterTray(tray);
 
     return tray;
 }

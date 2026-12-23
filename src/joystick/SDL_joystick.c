@@ -2352,11 +2352,11 @@ SDL_Joystick *SDL_OpenJoystick(SDL_JoystickID instance_id)
 
     // Create and initialize the joystick
     joystick = (SDL_Joystick *)SDL_calloc(1, sizeof(*joystick));
-    if (!joystick) {
+    if (!joystick || !SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true)) {
+        SDL_free(joystick);
         SDL_UnlockJoysticks();
         return NULL;
     }
-    SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true);
     joystick->driver = driver;
     joystick->instance_id = instance_id;
     joystick->attached = true;

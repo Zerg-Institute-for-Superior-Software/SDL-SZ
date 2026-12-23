@@ -42,6 +42,7 @@ static BOOL WINAPI FakeInsertMenuW(HMENU menu, UINT position, UINT flags, UINT_P
 
 #include "../../../src/tray/windows/SDL_tray.c"
 
+#include "objecttable.h"
 #include "regression.h"
 
 /* An allocator that can fail, and that can keep freed blocks around with all bytes set to 0 */
@@ -487,6 +488,42 @@ static void insert_into_full_menu(void)
     destroy_tray(tray);
 }
 
+static void *create_test_tray(void)
+{
+    return SDL_CreateTray(NULL, "Test");
+}
+
+static BOOL CALLBACK count_tray_window(HWND hwnd, LPARAM lParam)
+{
+    TCHAR name[32];
+
+    if (GetClassName(hwnd, name, SDL_arraysize(name)) && lstrcmp(name, TEXT("SDL_TRAY")) == 0) {
+        ++*(int *)lParam;
+    }
+    return TRUE;
+}
+
+/* See ../objects */
+static void create_with_full_object_table(void)
+{
+    SDL_Event event;
+    int num_windows = 0;
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    FillObjectTable(0);
+    CheckCreateFails(create_test_tray);
+    CHECK_INT(SDL_GetActiveTrayCount(), 0);
+    EnumThreadWindows(GetCurrentThreadId(), count_tray_window, (LPARAM)&num_windows);
+    CHECK_INT(num_windows, 0);
+    EmptyObjectTable();
+
+    /* The app has to quit when its last tray is gone, but these never existed */
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_PEEKEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT), 0);
+
+    destroy_tray(create_tray());
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
@@ -497,6 +534,7 @@ static const RegressionCase cases[] = {
     { "insert_out_of_memory", insert_out_of_memory },
     { "insert_into_full_menu", insert_into_full_menu },
     { "tooltip_out_of_memory", tooltip_out_of_memory },
+    { "create_with_full_object_table", create_with_full_object_table },
     { NULL, NULL }
 };
 

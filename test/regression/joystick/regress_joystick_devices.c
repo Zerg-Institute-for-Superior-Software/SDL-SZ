@@ -19,6 +19,7 @@
 
 #include "count_allocations.h"
 #include "fakehid.h"
+#include "objecttable.h"
 #include "run_with_timeout.h"
 
 /* This replaces the driver for the devices of the machine, see fakehid.h */
@@ -185,9 +186,43 @@ static void failed_open(void)
     SDL_Quit();
 }
 
+/* See ../objects */
+static void add_device_with_full_object_table(void)
+{
+    int allocations = 0;
+    int i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LUNA, "1");
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+    REQUIRE(!HasDevice(FAKEHID_PATH));
+
+    FillObjectTable(0);
+    FakeHid_Plug(0x0171, 0x0419, 3, 0, 0);
+    for (i = 0; i < 4; ++i) {
+        object_table.num_failures = 0;
+        SDL_RequestJoystickDeviceUpdate(true);
+        SDL_UpdateJoysticks();
+        REQUIRE(!HasDevice(FAKEHID_PATH));
+        CHECK_INT(object_table.num_failures, 1);
+        if (i == 1) {
+            allocations = object_table.num_allocations;
+        }
+    }
+    CHECK_INT(object_table.num_allocations, allocations);
+    EmptyObjectTable();
+
+    /* It's found the next time that SDL looks for devices */
+    SDL_RequestJoystickDeviceUpdate(true);
+    SDL_UpdateJoysticks();
+    CHECK(HasDevice(FAKEHID_PATH));
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "change_ignored_devices", change_ignored_devices },
     { "failed_open", failed_open },
+    { "add_device_with_full_object_table", add_device_with_full_object_table },
     { NULL, NULL }
 };
 

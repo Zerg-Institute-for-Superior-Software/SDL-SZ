@@ -299,6 +299,7 @@ static bool FakeGetProductInfo(const char *path, struct input_id *id, int *devic
 #undef inotify_init
 #undef inotify_init1
 
+#include "objecttable.h"
 #include "regression.h"
 #include "../../testautomation_memory.h"
 
@@ -497,6 +498,34 @@ static void mapping_check_out_of_memory(void)
     CHECK(i > 3);
     CHECK(result);
     CHECK_INT(mapping.a.kind, EMappingKind_Button);
+    QuitJoysticks();
+}
+
+static void *CheckMapping(void)
+{
+    static SDL_GamepadMapping mapping;
+
+    SDL_free(SDL_joylist->mapping);
+    SDL_joylist->mapping = NULL;
+    SDL_joylist->checked_mapping = false;
+    return SDL_PrivateJoystickGetAutoGamepadMapping(joystick_id, &mapping) ? &mapping : NULL;
+}
+
+/* This opens the device with a temporary joystick, see ../objects */
+static void mapping_check_with_full_object_table(void)
+{
+    FakeDevice *device = PlugGamepad();
+
+    InitJoysticks();
+
+    FillObjectTable(0);
+    CheckCreateFails(CheckMapping);
+    CHECK_INT(device->num_open, 0);
+    CHECK(!SDL_joylist->checked_mapping);
+    EmptyObjectTable();
+
+    CHECK(CheckMapping() != NULL);
+    CHECK(SDL_joylist->checked_mapping);
     QuitJoysticks();
 }
 
@@ -1009,6 +1038,7 @@ static void add_device_out_of_memory(void)
 static const RegressionCase cases[] = {
     { "mapping_check_without_device", mapping_check_without_device },
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
+    { "mapping_check_with_full_object_table", mapping_check_with_full_object_table },
     { "last_button_and_axis", last_button_and_axis },
     { "last_button_and_axis_classic", last_button_and_axis_classic },
     { "sensor_timestamp_wrap", sensor_timestamp_wrap },

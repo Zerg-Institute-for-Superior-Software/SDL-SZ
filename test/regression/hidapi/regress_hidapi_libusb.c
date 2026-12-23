@@ -313,6 +313,7 @@ static const char *LIBUSB_CALL FakeErrorName(int error)
 
 #include "hidapi/SDL_hidapi.c"
 
+#include "objecttable.h"
 #include "regression.h"
 
 bool FakeInitLibUSB(SDL_LibUSBContext **context)
@@ -590,6 +591,24 @@ static void open_out_of_memory(void)
     QuitHIDAPI();
 }
 
+static void *OpenPath(void)
+{
+    return SDL_hid_open_path(device_path);
+}
+
+/* See ../objects */
+static void full_object_table(void)
+{
+    InitHIDAPI();
+
+    FillObjectTable(0);
+    CheckCreateFails(OpenPath);
+    CHECK_INT(usb.num_open, 0);
+    EmptyObjectTable();
+
+    CloseDevice(OpenPath());
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
@@ -598,6 +617,7 @@ static const RegressionCase cases[] = {
     { "indexed_string_without_buffer", indexed_string_without_buffer },
     { "missing_serial_number", missing_serial_number },
     { "open_out_of_memory", open_out_of_memory },
+    { "full_object_table", full_object_table },
     { NULL, NULL }
 };
 

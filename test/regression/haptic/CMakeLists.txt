@@ -14,6 +14,7 @@ if(SDL_HAPTIC_LINUX)
             find_mouse_with_lost_device
             spherical_direction
             use_destroyed_effect
+            full_object_table
     )
 endif()
 
@@ -37,5 +38,6 @@ if(SDL_HIDAPI_JOYSTICK)
             quit_while_playing
             leftover_effects
             update_after_start
+            full_object_table
     )
 endif()

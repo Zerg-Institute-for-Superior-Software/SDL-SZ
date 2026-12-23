@@ -175,6 +175,7 @@ static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
 #undef fstat
 #undef ioctl
 
+#include "objecttable.h"
 #include "regression.h"
 
 static SDL_HapticID haptics[MAX_DEVICES + 1];
@@ -531,6 +532,33 @@ static void use_destroyed_effect(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+static void *OpenFirstHaptic(void)
+{
+    return SDL_OpenHaptic(haptics[0]);
+}
+
+/* See ../objects */
+static void full_object_table(void)
+{
+    SDL_Haptic *haptic;
+
+    PlugWheel(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+
+    FillObjectTable(0);
+    CheckCreateFails(OpenFirstHaptic);
+    CHECK_INT(devices[0].num_open, 0);
+    CHECK(SDL_GetHapticFromID(haptics[0]) == NULL);
+    EmptyObjectTable();
+
+    haptic = OpenFirstHaptic();
+    CHECK(haptic != NULL);
+    CHECK_INT(SDL_GetHapticID(haptic), haptics[0]);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+    CHECK_INT(devices[0].num_open, 0);
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
@@ -539,6 +567,7 @@ static const RegressionCase cases[] = {
     { "find_mouse_with_lost_device", find_mouse_with_lost_device },
     { "spherical_direction", spherical_direction },
     { "use_destroyed_effect", use_destroyed_effect },
+    { "full_object_table", full_object_table },
     { NULL, NULL }
 };
 

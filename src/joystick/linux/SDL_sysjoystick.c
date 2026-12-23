@@ -2293,7 +2293,11 @@ static bool LINUX_JoystickGetGamepadMapping(SDL_JoystickDevice *device, SDL_Game
         SDL_free(joystick);
         return false;
     }
-    SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true);
+    if (!SDL_SetObjectValid(joystick, SDL_OBJECT_TYPE_JOYSTICK, true)) {
+        SDL_free(joystick->hwdata);
+        SDL_free(joystick);
+        return false;
+    }
 
     item->checked_mapping = true;
 

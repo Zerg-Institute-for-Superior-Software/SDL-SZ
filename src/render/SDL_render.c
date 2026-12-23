@@ -1291,11 +1291,13 @@ SDL_Renderer *SDL_CreateRendererWithProperties(SDL_PropertiesID props)
 #endif
 
     SDL_Renderer *renderer = (SDL_Renderer *)SDL_calloc(1, sizeof(*renderer));
+    if (renderer && !SDL_SetObjectValid(renderer, SDL_OBJECT_TYPE_RENDERER, true)) {
+        SDL_free(renderer);
+        renderer = NULL;
+    }
     if (!renderer) {
         goto error;
     }
-
-    SDL_SetObjectValid(renderer, SDL_OBJECT_TYPE_RENDERER, true);
 
     hint = SDL_GetHint(SDL_HINT_RENDER_VSYNC);
     if (hint && *hint) {
@@ -1756,11 +1758,11 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
     default_colorspace = SDL_GetDefaultColorspaceForFormat(format);
 
     texture = (SDL_Texture *)SDL_calloc(1, sizeof(*texture));
-    if (!texture) {
+    if (!texture || !SDL_SetObjectValid(texture, SDL_OBJECT_TYPE_TEXTURE, true)) {
+        SDL_free(texture);
         return NULL;
     }
     texture->refcount = 1;
-    SDL_SetObjectValid(texture, SDL_OBJECT_TYPE_TEXTURE, true);
     texture->colorspace = (SDL_Colorspace)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, default_colorspace);
     texture->format = format;
     texture->access = access;

@@ -225,7 +225,7 @@ static bool SDL_KeyMatchObject(void *unused, const void *a, const void *b)
     return (a == b);
 }
 
-void SDL_SetObjectValid(void *object, SDL_ObjectType type, bool valid)
+bool SDL_SetObjectValid(void *object, SDL_ObjectType type, bool valid)
 {
     SDL_assert(object != NULL);
 
@@ -234,16 +234,16 @@ void SDL_SetObjectValid(void *object, SDL_ObjectType type, bool valid)
         const bool initialized = (SDL_objects != NULL);
         SDL_SetInitialized(&SDL_objects_init, initialized);
         if (!initialized) {
-            return;
+            return !valid;
         }
         SDL_AddHintCallback(SDL_HINT_INVALID_PARAM_CHECKS, SDL_InvalidParamChecksChanged, NULL);
     }
 
     if (valid) {
-        SDL_InsertIntoHashTable(SDL_objects, object, (void *)(uintptr_t)type, true);
-    } else {
-        SDL_RemoveFromHashTable(SDL_objects, object);
+        return SDL_InsertIntoHashTable(SDL_objects, object, (void *)(uintptr_t)type, true);
     }
+    SDL_RemoveFromHashTable(SDL_objects, object);
+    return true;
 }
 
 bool SDL_FindObject(void *object, SDL_ObjectType type)

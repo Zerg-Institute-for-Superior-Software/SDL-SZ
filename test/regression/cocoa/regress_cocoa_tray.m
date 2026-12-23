@@ -19,6 +19,7 @@
 /* This has all functions of the tray, so the library's file for this system isn't linked */
 #include "../../../src/tray/cocoa/SDL_tray.m"
 
+#include "../objecttable.h"
 #include "../regression.h"
 
 NSImage *MAC_CreateImage(SDL_Surface *surface)
@@ -203,12 +204,38 @@ static void test_menu_objects(void)
     CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 0);
 }
 
+static void *create_test_tray(void)
+{
+    return SDL_CreateTray(NULL, "Test");
+}
+
+/* See ../objects */
+static void test_create_with_full_object_table(void)
+{
+    SDL_Tray *tray;
+
+    @autoreleasepool {
+        FillObjectTable(0);
+        CheckCreateFails(create_test_tray);
+        EmptyObjectTable();
+    }
+    CHECK_INT(SDL_GetActiveTrayCount(), 0);
+    CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 0);
+    CHECK_INT(FakeObjC_CountObjects("SDLTrayCallbackHandler"), 0);
+
+    tray = SDL_CreateTray(NULL, "Test");
+    REQUIRE(tray != NULL);
+    CHECK_INT(SDL_GetActiveTrayCount(), 1);
+    SDL_DestroyTray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", test_entry_enabled },
     { "entry_checked", test_entry_checked },
     { "null_label", test_null_label },
     { "separator_label", test_separator_label },
     { "menu_objects", test_menu_objects },
+    { "create_with_full_object_table", test_create_with_full_object_table },
     { NULL, NULL }
 };
 

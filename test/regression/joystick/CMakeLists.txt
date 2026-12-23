@@ -30,5 +30,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL_JOYSTICK_LINUX AND SDL_HIDAPI_JOYS
         CASES
             change_ignored_devices
             failed_open
+            add_device_with_full_object_table
     )
 endif()

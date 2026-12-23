@@ -37,6 +37,7 @@ static Uint64 GetFakeTicks(void)
 #include "haptic/hidapi/SDL_hidapihaptic_lg4ff.c"
 
 #include "fakehid.h"
+#include "objecttable.h"
 #include "regression.h"
 
 static SDL_Joystick *joystick;
@@ -809,6 +810,31 @@ static void update_after_start(void)
     CloseWheel();
 }
 
+static void *OpenHapticOnly(void)
+{
+    return SDL_OpenHapticFromJoystick(joystick);
+}
+
+/* See ../objects */
+static void full_object_table(void)
+{
+    SDL_HapticEffect effect;
+
+    OpenWheel();
+    SDL_CloseHaptic(haptic);
+
+    FillObjectTable(0);
+    CheckCreateFails(OpenHapticOnly);
+    EmptyObjectTable();
+
+    haptic = OpenHapticOnly();
+    REQUIRE(haptic != NULL);
+    InitConstant(&effect, 0x4000, SDL_HAPTIC_INFINITY);
+    StartEffect(&effect, 1);
+    CHECK_FORCE_AT(10, 0x4000);
+    CloseWheel();
+}
+
 static const RegressionCase cases[] = {
     { "close_while_playing", close_while_playing },
     { "use_with_locked_joysticks", use_with_locked_joysticks },
@@ -825,6 +851,7 @@ static const RegressionCase cases[] = {
     { "quit_while_playing", quit_while_playing },
     { "leftover_effects", leftover_effects },
     { "update_after_start", update_after_start },
+    { "full_object_table", full_object_table },
     { NULL, NULL }
 };
 

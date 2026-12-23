@@ -91,6 +91,7 @@ add_cocoa_regression_test(tray
         null_label
         separator_label
         menu_objects
+        create_with_full_object_table
 )
 
 # The rest of this file needs almost everything that Cocoa has

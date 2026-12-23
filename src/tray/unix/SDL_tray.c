@@ -74,8 +74,9 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
     if (driver) {
         tray = driver->CreateTray(driver, props);
 
-        if (tray) {
-            SDL_RegisterTray(tray);
+        if (tray && !SDL_RegisterTray(tray)) {
+            driver->DestroyTray(tray);
+            tray = NULL;
         }
     } else {
         tray = NULL;

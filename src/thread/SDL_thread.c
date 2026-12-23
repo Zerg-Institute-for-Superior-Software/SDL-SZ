@@ -470,7 +470,11 @@ SDL_Thread *SDL_CreateThreadWithPropertiesRuntime(SDL_PropertiesID props,
     thread->userdata = userdata;
     thread->stacksize = stacksize;
 
-    SDL_SetObjectValid(thread, SDL_OBJECT_TYPE_THREAD, true);
+    if (!SDL_SetObjectValid(thread, SDL_OBJECT_TYPE_THREAD, true)) {
+        SDL_free(thread->name);
+        SDL_free(thread);
+        return NULL;
+    }
 
     // Create the thread and go!
     if (!SDL_SYS_CreateThread(thread, pfnBeginThread, pfnEndThread)) {

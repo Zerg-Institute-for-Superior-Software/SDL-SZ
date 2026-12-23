@@ -916,11 +916,11 @@ static SDL_HIDAPI_Device *HIDAPI_AddDevice(const struct SDL_hid_device_info *inf
     }
 
     device = (SDL_HIDAPI_Device *)SDL_calloc(1, sizeof(*device));
-    if (!device) {
+    if (!device || !SDL_SetObjectValid(device, SDL_OBJECT_TYPE_HIDAPI_JOYSTICK, true)) {
+        SDL_free(device);
         SDL_free(path);
         return NULL;
     }
-    SDL_SetObjectValid(device, SDL_OBJECT_TYPE_HIDAPI_JOYSTICK, true);
     device->path = path;
     device->seen = true;
     device->vendor_id = info->vendor_id;

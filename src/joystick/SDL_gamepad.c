@@ -3687,11 +3687,11 @@ SDL_Gamepad *SDL_OpenGamepad(SDL_JoystickID instance_id)
 
     // Create and initialize the gamepad
     gamepad = (SDL_Gamepad *)SDL_calloc(1, sizeof(*gamepad));
-    if (!gamepad) {
+    if (!gamepad || !SDL_SetObjectValid(gamepad, SDL_OBJECT_TYPE_GAMEPAD, true)) {
+        SDL_free(gamepad);
         SDL_UnlockJoysticks();
         return NULL;
     }
-    SDL_SetObjectValid(gamepad, SDL_OBJECT_TYPE_GAMEPAD, true);
 
     gamepad->joystick = SDL_OpenJoystick(instance_id);
     if (!gamepad->joystick) {

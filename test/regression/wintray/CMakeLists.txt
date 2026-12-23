@@ -11,5 +11,6 @@ if(WIN32)
             insert_out_of_memory
             insert_into_full_menu
             tooltip_out_of_memory
+            create_with_full_object_table
     )
 endif()

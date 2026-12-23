@@ -366,6 +366,7 @@ static int FakeIoctl(int fd, unsigned long request, ...)
 #undef read
 #undef ioctl
 
+#include "objecttable.h"
 #include "regression.h"
 
 /* A gamepad, a keyboard and a device with both of them */
@@ -689,6 +690,25 @@ static void open_out_of_memory(void)
     QuitHIDAPI();
 }
 
+static void *OpenFirstDevice(void)
+{
+    return SDL_hid_open_path(fake_devices[0].node);
+}
+
+/* See ../objects */
+static void full_object_table(void)
+{
+    PlugDevice(0, "HID_ID=0005:0000054C:000009CC\nHID_NAME=Pad\nHID_UNIQ=p1\n", gamepad_descriptor, sizeof(gamepad_descriptor));
+    InitHIDAPI();
+
+    FillObjectTable(0);
+    CheckCreateFails(OpenFirstDevice);
+    CHECK_INT(fake_devices[0].num_open, 0);
+    EmptyObjectTable();
+
+    CloseDevice(OpenFirstDevice());
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
@@ -699,6 +719,7 @@ static const RegressionCase cases[] = {
     { "manufacturer_from_database", manufacturer_from_database },
     { "manufacturer_for_all_usages", manufacturer_for_all_usages },
     { "open_out_of_memory", open_out_of_memory },
+    { "full_object_table", full_object_table },
     { NULL, NULL }
 };
 

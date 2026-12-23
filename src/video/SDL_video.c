@@ -2626,7 +2626,8 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props)
     }
 
     window = (SDL_Window *)SDL_calloc(1, sizeof(*window));
-    if (!window) {
+    if (!window || !SDL_SetObjectValid(window, SDL_OBJECT_TYPE_WINDOW, true)) {
+        SDL_free(window);
         if (flags & SDL_WINDOW_OPENGL) {
             SDL_GL_UnloadLibrary();
         }
@@ -2635,7 +2636,6 @@ SDL_Window *SDL_CreateWindowWithProperties(SDL_PropertiesID props)
         }
         return NULL;
     }
-    SDL_SetObjectValid(window, SDL_OBJECT_TYPE_WINDOW, true);
     window->id = SDL_GetNextObjectID();
     window->floating.x = window->windowed.x = window->x = x;
     window->floating.y = window->windowed.y = window->y = y;

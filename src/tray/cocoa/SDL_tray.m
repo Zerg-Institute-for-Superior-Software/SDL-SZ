@@ -298,7 +298,8 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
     const char *tooltip = SDL_GetStringProperty(props, SDL_PROP_TRAY_CREATE_TOOLTIP_STRING, NULL);
 
     SDL_Tray *tray = (SDL_Tray *)SDL_calloc(1, sizeof(*tray));
-    if (!tray) {
+    if (!tray || !SDL_RegisterTray(tray)) {
+        SDL_free(tray);
         return NULL;
     }
 
@@ -334,8 +335,6 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
 
     /* Start monitoring for middle clicks since status items don't receive them via the normal action mechanism */
     [tray->cbHandler startMonitoringEvents];
-
-    SDL_RegisterTray(tray);
 
     return tray;
 }

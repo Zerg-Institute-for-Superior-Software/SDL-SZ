@@ -1073,12 +1073,12 @@ struct SDL_hid_device
 static SDL_hid_device *CreateHIDDeviceWrapper(void *device, const struct hidapi_backend *backend)
 {
     SDL_hid_device *wrapper = (SDL_hid_device *)SDL_calloc(1, sizeof(*wrapper));
-    if (!wrapper) {
+    if (!wrapper || !SDL_SetObjectValid(wrapper, SDL_OBJECT_TYPE_HIDAPI_DEVICE, true)) {
+        SDL_free(wrapper);
         backend->hid_close((hid_device *)device);
         SDL_OutOfMemory(); // closing the device can clear the error
         return NULL;
     }
-    SDL_SetObjectValid(wrapper, SDL_OBJECT_TYPE_HIDAPI_DEVICE, true);
     wrapper->device = device;
     wrapper->backend = backend;
 #ifdef HAVE_PLATFORM_LIBUSB_HANDLE

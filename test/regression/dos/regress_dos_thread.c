@@ -24,13 +24,13 @@
 
 /* This locks the list of valid objects, so other threads can run if one of them has locked it */
 static bool wait_for_object_list = false;
-#define SDL_SetObjectValid(object, type, valid)  \
-    do {                                         \
-        SDL_SetObjectValid(object, type, valid); \
-        if (wait_for_object_list) {              \
-            DOS_Yield();                         \
-        }                                        \
-    } while (0)
+static void WaitForObjectList(void)
+{
+    if (wait_for_object_list) {
+        DOS_Yield();
+    }
+}
+#define SDL_SetObjectValid(object, type, valid) (WaitForObjectList(), SDL_SetObjectValid(object, type, valid))
 
 #include "../../../src/thread/SDL_thread.c"
 #include "../../../src/thread/dos/SDL_sysmutex.c"

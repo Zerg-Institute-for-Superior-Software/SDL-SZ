@@ -14,7 +14,9 @@
 #include "testbus.h"
 
 #include "core/linux/SDL_dbus.h"
+#include "tray/SDL_tray_utils.h"
 
+#include "objecttable.h"
 #include "regression.h"
 
 #include "../../testautomation_memory.h"
@@ -1345,6 +1347,29 @@ static void create_tray_out_of_memory(void)
     destroy_tray(other_tray);
 }
 
+static void *create_test_tray(void)
+{
+    return SDL_CreateTray(NULL, "Test");
+}
+
+/* See ../objects */
+static void create_tray_with_full_object_table(void)
+{
+    SDL_Event event;
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    FillObjectTable(0);
+    CheckCreateFails(create_test_tray);
+    CHECK_INT(SDL_GetActiveTrayCount(), 0);
+    EmptyObjectTable();
+
+    /* The app has to quit when its last tray is gone, but these never existed */
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_PEEKEVENT, SDL_EVENT_QUIT, SDL_EVENT_QUIT), 0);
+
+    destroy_tray(create_tray());
+}
+
 static const RegressionCase cases[] = {
     { "remove_first_submenu_entry", remove_first_submenu_entry },
     { "notification_outlives_tray", notification_outlives_tray },
@@ -1370,6 +1395,7 @@ static const RegressionCase cases[] = {
     { "label_from_old_label", label_from_old_label },
     { "insert_entry_out_of_memory", insert_entry_out_of_memory },
     { "create_tray_out_of_memory", create_tray_out_of_memory },
+    { "create_tray_with_full_object_table", create_tray_with_full_object_table },
     { NULL, NULL }
 };
 

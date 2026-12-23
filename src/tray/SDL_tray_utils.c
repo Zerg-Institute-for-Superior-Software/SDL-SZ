@@ -26,11 +26,14 @@
 
 static int active_trays = 0;
 
-void SDL_RegisterTray(SDL_Tray *tray)
+bool SDL_RegisterTray(SDL_Tray *tray)
 {
-    SDL_SetObjectValid(tray, SDL_OBJECT_TYPE_TRAY, true);
+    if (!SDL_SetObjectValid(tray, SDL_OBJECT_TYPE_TRAY, true)) {
+        return false;
+    }
 
     ++active_trays;
+    return true;
 }
 
 void SDL_UnregisterTray(SDL_Tray *tray)

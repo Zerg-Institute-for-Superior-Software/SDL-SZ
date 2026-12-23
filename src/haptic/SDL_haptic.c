@@ -228,7 +228,8 @@ static SDL_Haptic *OpenHaptic(SDL_HapticID instance_id)
 
     // Create the haptic device
     haptic = (SDL_Haptic *)SDL_calloc(1, sizeof(*haptic));
-    if (!haptic) {
+    if (!haptic || !SDL_SetObjectValid(haptic, SDL_OBJECT_TYPE_HAPTIC, true)) {
+        SDL_free(haptic);
         return NULL;
     }
 
@@ -253,8 +254,6 @@ static SDL_Haptic *OpenHaptic(SDL_HapticID instance_id)
     // Link the haptic in the list
     haptic->next = SDL_haptics;
     SDL_haptics = haptic;
-
-    SDL_SetObjectValid(haptic, SDL_OBJECT_TYPE_HAPTIC, true);
 
     // Disable autocenter and set gain to max.
     if (haptic->supported & SDL_HAPTIC_GAIN) {
@@ -390,7 +389,8 @@ SDL_Haptic *SDL_OpenHapticFromJoystick(SDL_Joystick *joystick)
 
         // Create the haptic device
         haptic = (SDL_Haptic *)SDL_calloc(1, sizeof(*haptic));
-        if (!haptic) {
+        if (!haptic || !SDL_SetObjectValid(haptic, SDL_OBJECT_TYPE_HAPTIC, true)) {
+            SDL_free(haptic);
             SDL_UnlockJoysticks();
             return NULL;
         }
@@ -398,7 +398,6 @@ SDL_Haptic *SDL_OpenHapticFromJoystick(SDL_Joystick *joystick)
         /* Initialize the haptic device
          * This function should fill in the instance ID and name.
          */
-        SDL_SetObjectValid(haptic, SDL_OBJECT_TYPE_HAPTIC, true);
         haptic->rumble_id = -1;
         #ifdef SDL_JOYSTICK_HIDAPI
         if (SDL_HIDAPI_JoystickIsHaptic(joystick)) {
@@ -439,8 +438,6 @@ SDL_Haptic *SDL_OpenHapticFromJoystick(SDL_Joystick *joystick)
     // Link the haptic in the list
     haptic->next = SDL_haptics;
     SDL_haptics = haptic;
-
-    SDL_SetObjectValid(haptic, SDL_OBJECT_TYPE_HAPTIC, true);
 
     // Disable autocenter and set gain to max.
     if (haptic->supported & SDL_HAPTIC_GAIN) {

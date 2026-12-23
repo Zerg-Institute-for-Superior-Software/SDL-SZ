@@ -16,6 +16,7 @@ if(HAVE_LIBUDEV_H)
             manufacturer_from_database
             manufacturer_for_all_usages
             open_out_of_memory
+            full_object_table
     )
 endif()
 
@@ -30,5 +31,6 @@ if(HAVE_LIBUSB)
             indexed_string_without_buffer
             missing_serial_number
             open_out_of_memory
+            full_object_table
     )
 endif()
