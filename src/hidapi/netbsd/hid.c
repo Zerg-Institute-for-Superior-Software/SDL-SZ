@@ -976,7 +976,7 @@ int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *st
 	}
 
 	hdi = hid_get_device_info(dev);
-	if (!dev)
+	if (!hdi)
 		return -1;
 
 	if (hdi->manufacturer_string) {
@@ -999,7 +999,7 @@ int HID_API_EXPORT_CALL hid_get_product_string(hid_device *dev, wchar_t *string,
 	}
 
 	hdi = hid_get_device_info(dev);
-	if (!dev)
+	if (!hdi)
 		return -1;
 
 	if (hdi->product_string) {
@@ -1022,7 +1022,7 @@ int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *s
 	}
 
 	hdi = hid_get_device_info(dev);
-	if (!dev)
+	if (!hdi)
 		return -1;
 
 	if (hdi->serial_number) {

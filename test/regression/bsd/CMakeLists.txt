@@ -53,3 +53,9 @@ if(SDL_DUMMYVIDEO)
             failed_setup
     )
 endif()
+
+add_bsd_regression_test(netbsd_hidapi
+    SOURCES regress_bsd_netbsd_hidapi.c
+    CASES
+        strings_of_unplugged_device
+)
