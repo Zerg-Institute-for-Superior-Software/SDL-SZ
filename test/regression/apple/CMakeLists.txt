@@ -52,6 +52,14 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             missing_uniform_buffers
             no_uniform_buffer_for_data
     )
+
+    if(SDL_HIDAPI)
+        add_apple_objc_regression_test(hidapi
+            SOURCES regress_apple_hidapi.m fake_bluetooth.m
+            CASES
+                read_into_small_buffer
+        )
+    endif()
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")
 endif()

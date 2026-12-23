@@ -177,7 +177,8 @@ static bool RingBuffer_write( RingBuffer *this, const uint8_t *src )
     return true;
 }
 
-static bool RingBuffer_read( RingBuffer *this, uint8_t *dst )
+// Removes the oldest element, and copies as much of it as fits into cbDst bytes
+static bool RingBuffer_read( RingBuffer *this, uint8_t *dst, size_t cbDst )
 {
     if ( !this )
     {
@@ -190,7 +191,7 @@ static bool RingBuffer_read( RingBuffer *this, uint8_t *dst )
         pthread_mutex_unlock( &this->accessLock );
         return false;
     }
-    memcpy( dst, &this->_data[ this->_first ], this->_cbElem );
+    memcpy( dst, &this->_data[ this->_first ], MIN( (size_t)this->_cbElem, cbDst ) );
     this->_first = ( this->_first + this->_cbElem ) % (RingBuffer_nElem * this->_cbElem);
     if ( this->_first == this->_last )
     {
@@ -586,12 +587,12 @@ static void process_pending_events(void)
 	}
 }
 
-- (size_t)read_input_report:(uint8_t *)dst
+- (size_t)read_input_report:(uint8_t *)dst length:(size_t)length
 {
-	if ( RingBuffer_read( _inputReports, dst+1 ) )
+	if ( length > 0 && RingBuffer_read( _inputReports, dst+1, length-1 ) )
 	{
 		*dst = self.report_id;
-		return _inputReports->_cbElem + 1;
+		return MIN( (size_t)_inputReports->_cbElem + 1, length );
 	}
 	return 0;
 }
@@ -1124,7 +1125,7 @@ int HID_API_EXPORT hid_read_timeout(hid_device *dev, unsigned char *data, size_t
 	{
 		NSLog( @"hid_read_timeout with non-zero wait" );
 	}
-	int result = (int)[device_handle read_input_report:data];
+	int result = (int)[device_handle read_input_report:data length:length];
 #if 0 //FEATURE_REPORT_LOGGING
 	NSLog( @"HIDBLE:hid_read_timeout (%d) [%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x]", result,
 		  data[1], data[2], data[3], data[4], data[5], data[6],
