@@ -1865,7 +1865,14 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
     SDL_DestroyMutex(renderer->fenceLock);
     SDL_DestroyMutex(renderer->disposeLock);
 #ifdef HAVE_GPU_OPENXR
-    SDL_free(renderer->xr);
+    if (renderer->xr) {
+        // The app doesn't get the instance if the device couldn't be created
+        if (!renderer->sdlGPUDevice) {
+            renderer->xr->xrDestroyInstance(renderer->xrInstance);
+            SDL_OpenXR_UnloadLibrary();
+        }
+        SDL_free(renderer->xr);
+    }
 #endif
     SDL_free(renderer->semantic);
     SDL_free(renderer);
@@ -10996,7 +11003,6 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         LUID xrAdapter;
 
         if (D3D12_INTERNAL_GetXrGraphicsRequirements(*xrInstance, *xrSystemId, &featureLevel, &xrAdapter) != XR_SUCCESS) {
-            SDL_OpenXR_UnloadLibrary();
             SET_ERROR("%s", "Failed to get XR graphics requirements");
             D3D12_INTERNAL_DestroyRenderer(renderer);
             return NULL;
@@ -11008,7 +11014,6 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
             &D3D_IID_IDXGIFactory1,
             (void **)&factory1ForXr);
         if (FAILED(res)) {
-            SDL_OpenXR_UnloadLibrary();
             D3D12_INTERNAL_SetError(renderer, "Could not create DXGIFactory for XR adapter lookup", res);
             D3D12_INTERNAL_DestroyRenderer(renderer);
             return NULL;
@@ -11016,7 +11021,6 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         if (!D3D12_INTERNAL_GetAdapterByLuid(xrAdapter, factory1ForXr, &renderer->adapter)) {
             IDXGIFactory1_Release(factory1ForXr);
-            SDL_OpenXR_UnloadLibrary();
             SET_ERROR("%s", "Failed to find adapter matching XR LUID");
             D3D12_INTERNAL_DestroyRenderer(renderer);
             return NULL;

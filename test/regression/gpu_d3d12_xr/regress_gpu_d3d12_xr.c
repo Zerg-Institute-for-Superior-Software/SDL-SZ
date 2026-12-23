@@ -478,6 +478,34 @@ static void device_memory(void)
     Quit();
 }
 
+/* The app doesn't get an OpenXR instance that it could destroy. */
+static void create_device_with_error(void)
+{
+    Init();
+    CHECK_INT(fake_xr.libraries_loaded, 0);
+
+    fake_xr.failing_function = "xrGetSystem";
+    CHECK(CreateDevice(true) == NULL);
+    CHECK_INT(fake_xr.instances, 0);
+    CHECK_INT(fake_xr.libraries_loaded, 0);
+
+    fake_xr.failing_function = "xrGetD3D12GraphicsRequirementsKHR";
+    CHECK(CreateDevice(true) == NULL);
+    CHECK_INT(fake_xr.instances, 0);
+    CHECK_INT(fake_xr.libraries_loaded, 0);
+
+    fake_xr.failing_function = NULL;
+    create_command_queue_error = E_OUTOFMEMORY;
+    CHECK(CreateDevice(true) == NULL);
+    CHECK_INT(fake_xr.instances, 0);
+    CHECK_INT(fake_xr.libraries_loaded, 0);
+
+    create_command_queue_error = S_OK;
+    SDL_DestroyGPUDevice(CreateXRDevice());
+    CHECK_INT(fake_xr.instances, 1);
+    Quit();
+}
+
 #else
 
 static void Skip(void)
@@ -488,6 +516,7 @@ static void Skip(void)
 #define swapchain_formats Skip
 #define swapchain_memory Skip
 #define device_memory Skip
+#define create_device_with_error Skip
 
 #endif /* HAVE_GPU_OPENXR */
 
@@ -495,6 +524,7 @@ static const RegressionCase cases[] = {
     { "swapchain_formats", swapchain_formats },
     { "swapchain_memory", swapchain_memory },
     { "device_memory", device_memory },
+    { "create_device_with_error", create_device_with_error },
     { NULL, NULL }
 };
 
