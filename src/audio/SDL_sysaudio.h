@@ -278,6 +278,9 @@ struct SDL_LogicalAudioDevice
     // double-linked list of all audio streams currently bound to this opened device.
     SDL_AudioStream *bound_streams;
 
+    // the first of the `bound_streams` that the audio thread hasn't used for the current buffer yet.
+    SDL_AudioStream *next_stream;
+
     // true if this was opened as a default device.
     bool opened_as_default;
 

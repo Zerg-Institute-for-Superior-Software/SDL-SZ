@@ -3,6 +3,7 @@ add_sdl_regression_test(audio_thread
     DEFINITIONS SDL_AUDIO_DRIVER_PRIVATE=1
     CASES
         playback_change_in_callback
+        playback_unbind_own_stream
         playback_postmix_change_in_callback
         playback_channel_map
         playback_channel_map_new_hardware
@@ -10,6 +11,8 @@ add_sdl_regression_test(audio_thread
         format_change_while_opening
         recording_gain
         recording_change_in_callback
+        recording_unbind_own_stream
+        stream_moves_to_older_device
         recording_shared_device
         recording_channel_map
 )

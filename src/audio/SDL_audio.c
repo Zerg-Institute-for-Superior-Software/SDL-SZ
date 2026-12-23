@@ -626,6 +626,7 @@ static void DestroyLogicalAudioDevice(SDL_LogicalAudioDevice *logdev)
     }
 
     // unbind any still-bound streams...
+    logdev->next_stream = NULL;
     SDL_AudioStream *next;
     for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = next) {
         SDL_LockMutex(stream->lock);
@@ -1314,6 +1315,24 @@ void SDL_AudioThreadFinalize(SDL_AudioDevice *device)
 {
 }
 
+// The callbacks of a stream can unbind it, or other streams, or bind them to another logical device. So these functions remember which streams still
+//  need the current buffer. This doesn't include any that a callback binds, as they are added to the start of the list. They start with the next buffer.
+static void StartUsingBoundAudioStreams(SDL_AudioDevice *device)
+{
+    for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
+        logdev->next_stream = logdev->bound_streams;
+    }
+}
+
+static SDL_AudioStream *NextBoundAudioStream(SDL_LogicalAudioDevice *logdev)
+{
+    SDL_AudioStream *stream = logdev->next_stream;
+    if (stream) {
+        logdev->next_stream = stream->next_binding;
+    }
+    return stream;
+}
+
 static void MixFloat32Audio(float *dst, const float *src, const int buffer_size)
 {
     if (!SDL_MixAudio((Uint8 *) dst, (const Uint8 *) src, SDL_AUDIO_F32, buffer_size, 1.0f)) {
@@ -1400,6 +1419,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
 
             SDL_memset(final_mix_buffer, '\0', work_buffer_size);  // start with silence.
 
+            StartUsingBoundAudioStreams(device);
             for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
                 if (SDL_GetAtomicInt(&logdev->paused)) {
                     continue;  // paused? Skip this logical device.
@@ -1412,7 +1432,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                     SDL_memset(mix_buffer, '\0', work_buffer_size);  // start with silence.
                 }
 
-                for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
+                for (SDL_AudioStream *stream = NextBoundAudioStream(logdev); stream; stream = NextBoundAudioStream(logdev)) {
                     // We should have updated this elsewhere if the format changed!
                     SDL_assert(SDL_AudioSpecsEqual(&stream->dst_spec, &outspec, NULL, NULL));
 
@@ -1555,6 +1575,7 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
         } else if (br > 0) {  // queue the new data to each bound stream.
             device->processing = true;
 
+            StartUsingBoundAudioStreams(device);
             for (SDL_LogicalAudioDevice *logdev = device->logical_devices; logdev; logdev = logdev->next) {
                 if (SDL_GetAtomicInt(&logdev->paused)) {
                     continue;  // paused? Skip this logical device.
@@ -1578,7 +1599,7 @@ bool SDL_RecordingAudioThreadIterate(SDL_AudioDevice *device)
                     }
                 }
 
-                for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
+                for (SDL_AudioStream *stream = NextBoundAudioStream(logdev); stream; stream = NextBoundAudioStream(logdev)) {
                     // We should have updated this elsewhere if the format changed!
                     SDL_assert(stream->src_spec.format == outspec.format);
                     SDL_assert(stream->src_spec.channels == device->spec.channels);
@@ -2700,6 +2721,9 @@ void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
                 }
                 if (stream->next_binding) {
                     stream->next_binding->prev_binding = stream->prev_binding;
+                }
+                if (logdev->next_stream == stream) {
+                    logdev->next_stream = stream->next_binding;
                 }
                 stream->prev_binding = stream->next_binding = NULL;
                 stream->bound_device = NULL;

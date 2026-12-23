@@ -317,6 +317,137 @@ static void playback_change_in_callback(void)
     SDL_Quit();
 }
 
+static Sound voice = { { 30, 50 }, NULL, NULL };
+
+static void RebindEffect(void)
+{
+    SDL_UnbindAudioStream(effect.stream);
+    CHECK(SDL_BindAudioStream(playback_id, effect.stream));
+}
+
+static void MoveEffect(void)
+{
+    SDL_UnbindAudioStream(effect.stream);
+    CHECK(SDL_BindAudioStream(second_id, effect.stream));
+}
+
+static void UnbindEverything(void)
+{
+    SDL_AudioStream *streams[3];
+
+    streams[0] = music.stream;
+    streams[1] = effect.stream;
+    streams[2] = voice.stream;
+    SDL_UnbindAudioStreams(streams, SDL_arraysize(streams));
+}
+
+static void DestroyVoice(void)
+{
+    SDL_DestroyAudioStream(voice.stream);
+    voice.stream = NULL;
+}
+
+static void ClosePlayback(void)
+{
+    SDL_CloseAudioDevice(playback_id);
+}
+
+static void PausePlayback(void)
+{
+    CHECK(SDL_PauseAudioDevice(playback_id));
+}
+
+/* A get callback may also unbind its own stream. The other streams that are bound to the device must still
+   be played, and only once. */
+static void playback_unbind_own_stream(void)
+{
+    static const struct
+    {
+        const char *name;
+        void (*action)(void);
+        int second_device;  /* 0 for none, 1 for the same hardware, 2 for other hardware */
+        int left_before, right_before;  /* what is played for the buffer with the callback */
+        int left_after, right_after;
+        int second_left, second_right;  /* what other hardware plays after that */
+    } tests[] = {
+        { "UnbindEffect", UnbindEffect, 0, 1230, 2650, 1030, 3050, 0, 0 },
+        { "RebindEffect", RebindEffect, 0, 1230, 2650, 1230, 2650, 0, 0 },
+        { "MoveEffect", MoveEffect, 1, 1230, 2650, 1230, 2650, 0, 0 },
+        { "MoveEffect", MoveEffect, 2, 1230, 2650, 1030, 3050, 200, -400 },
+        { "DestroyVoice", DestroyVoice, 0, 1200, 2600, 1200, 2600, 0, 0 },
+        { "PausePlayback", PausePlayback, 0, 1230, 2650, 0, 0, 0, 0 },
+        { "UnbindEverything", UnbindEverything, 0, 200, -400, 0, 0, 0, 0 },
+        { "ClosePlayback", ClosePlayback, 1, 200, -400, 0, 0, 0, 0 },
+        { "CloseSecondDevice", CloseSecondDevice, 1, 1230, 2650, 1230, 2650, 0, 0 }
+    };
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, 2, 48000 };
+    int i, position;
+
+    /* the stream with the callback is the first, the second or the last one of the device */
+    for (i = 0; i < SDL_arraysize(tests) * 3; i++) {
+        SDL_AudioDevice *device;
+        const bool stop_voice = (tests[i / 3].action == DestroyVoice);
+        const bool stop_all = (tests[i / 3].action == UnbindEverything || tests[i / 3].action == ClosePlayback);
+        int left = tests[i / 3].left_before;
+        int right = tests[i / 3].right_before;
+
+        position = i % 3;
+        printf("%s, hardware %d, position %d\n", tests[i / 3].name, tests[i / 3].second_device, position);
+        StartAudio();
+        device = playback_devices[0];
+        playback_id = SDL_OpenAudioDevice(device->instance_id, &spec);
+        REQUIRE(playback_id);
+        if (tests[i / 3].second_device) {
+            SDL_AudioStream *silence = SDL_CreateAudioStream(&spec, &spec);
+            second_id = SDL_OpenAudioDevice(playback_devices[tests[i / 3].second_device - 1]->instance_id, &spec);
+            REQUIRE(second_id && silence && SDL_BindAudioStream(second_id, silence));
+        }
+        CreateSound(&music);
+        CreateSound(&effect);
+        CreateSound(&voice);
+
+        /* the newest one is the first */
+        if (position == 2) {
+            REQUIRE(SDL_BindAudioStream(playback_id, effect.stream));
+        }
+        REQUIRE(SDL_BindAudioStream(playback_id, music.stream));
+        if (position == 1) {
+            REQUIRE(SDL_BindAudioStream(playback_id, effect.stream));
+        }
+        REQUIRE(SDL_BindAudioStream(playback_id, voice.stream));
+        if (position == 0) {
+            REQUIRE(SDL_BindAudioStream(playback_id, effect.stream));
+        }
+        SDL_PlaybackAudioThreadIterate(device);
+        CheckPlayback(device, 1230, 2650);
+
+        /* these are played before the callback, so they are in its buffer */
+        if (position >= 1 && (stop_voice || stop_all)) {
+            left += voice.frame[0];
+            right += voice.frame[1];
+        }
+        if (position == 2 && stop_all) {
+            left += music.frame[0];
+            right += music.frame[1];
+        }
+        effect.on_next_request = tests[i / 3].action;
+        SDL_PlaybackAudioThreadIterate(device);
+        CHECK(effect.on_next_request == NULL);
+        CheckPlayback(device, left, right);
+        SDL_PlaybackAudioThreadIterate(device);
+        CheckPlayback(device, tests[i / 3].left_after, tests[i / 3].right_after);
+        if (tests[i / 3].second_device == 2) {
+            SDL_PlaybackAudioThreadIterate(playback_devices[1]);
+            CheckPlayback(playback_devices[1], tests[i / 3].second_left, tests[i / 3].second_right);
+        }
+
+        SDL_DestroyAudioStream(music.stream);
+        SDL_DestroyAudioStream(effect.stream);
+        SDL_DestroyAudioStream(voice.stream);
+        SDL_Quit();
+    }
+}
+
 /* A postmix callback with its own userdata */
 typedef struct Postmix
 {
@@ -774,6 +905,141 @@ static void recording_change_in_callback(void)
     SDL_Quit();
 }
 
+static SDL_AudioStream *recording_streams[3];
+static SDL_AudioDeviceID second_recording_id;
+
+static void UnbindOwnRecording(void)
+{
+    SDL_UnbindAudioStream(recording_streams[1]);
+}
+
+static void RebindOwnRecording(void)
+{
+    SDL_UnbindAudioStream(recording_streams[1]);
+    CHECK(SDL_BindAudioStream(recording_id, recording_streams[1]));
+}
+
+static void MoveOwnRecording(void)
+{
+    SDL_UnbindAudioStream(recording_streams[1]);
+    CHECK(SDL_BindAudioStream(second_recording_id, recording_streams[1]));
+}
+
+static void UnbindNextRecording(void)
+{
+    SDL_UnbindAudioStream(recording_streams[0]);
+}
+
+static void UnbindAllRecordings(void)
+{
+    SDL_UnbindAudioStreams(recording_streams, SDL_arraysize(recording_streams));
+}
+
+static void PauseRecording(void)
+{
+    CHECK(SDL_PauseAudioDevice(recording_id));
+}
+
+/* If a put callback unbinds its own stream, the other streams must still get what the device recorded. */
+static void recording_unbind_own_stream(void)
+{
+    /* The thread handles streams[2] first. The callback belongs to streams[1]. */
+    static const struct
+    {
+        const char *name;
+        void (*action)(void);
+        int buffers[3];  /* how many each stream should get at once, and after the next buffer */
+        int next_buffers[3];
+    } tests[] = {
+        { "UnbindOwnRecording", UnbindOwnRecording, { 1, 1, 1 }, { 2, 1, 2 } },
+        { "RebindOwnRecording", RebindOwnRecording, { 1, 1, 1 }, { 2, 2, 2 } },
+        { "MoveOwnRecording", MoveOwnRecording, { 1, 1, 1 }, { 2, 1, 2 } },
+        { "UnbindNextRecording", UnbindNextRecording, { 0, 1, 1 }, { 0, 2, 2 } },
+        { "UnbindAllRecordings", UnbindAllRecordings, { 0, 1, 1 }, { 0, 1, 1 } },
+        { "PauseRecording", PauseRecording, { 1, 1, 1 }, { 1, 1, 1 } }
+    };
+    const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+    size_t t;
+    int i;
+
+    for (t = 0; t < SDL_arraysize(tests); t++) {
+        SDL_AudioDevice *device;
+        int buflen;
+
+        printf("%s\n", tests[t].name);
+        StartAudio();
+        device = recording_devices[0];
+        recording_id = SDL_OpenAudioDevice(device->instance_id, &spec);
+        second_recording_id = SDL_OpenAudioDevice(recording_devices[1]->instance_id, &spec);
+        REQUIRE(recording_id && second_recording_id);
+        buflen = device->sample_frames * SDL_AUDIO_FRAMESIZE(spec);
+        for (i = 0; i < 3; i++) {
+            recording_streams[i] = SDL_CreateAudioStream(&spec, &spec);
+            REQUIRE(recording_streams[i] && SDL_BindAudioStream(recording_id, recording_streams[i]));
+        }
+        REQUIRE(SDL_SetAudioStreamPutCallback(recording_streams[1], RecordingArrived, NULL));
+
+        on_next_recording = tests[t].action;
+        SDL_RecordingAudioThreadIterate(device);
+        CHECK(on_next_recording == NULL);
+        for (i = 0; i < 3; i++) {
+            CHECK_INT(SDL_GetAudioStreamAvailable(recording_streams[i]), tests[t].buffers[i] * buflen);
+        }
+        SDL_RecordingAudioThreadIterate(device);
+        for (i = 0; i < 3; i++) {
+            CHECK_INT(SDL_GetAudioStreamAvailable(recording_streams[i]), tests[t].next_buffers[i] * buflen);
+        }
+
+        for (i = 0; i < 3; i++) {
+            SDL_DestroyAudioStream(recording_streams[i]);
+        }
+        SDL_Quit();
+    }
+}
+
+/* The audio thread handles the newest logical device first. If a callback moves a stream from there to an older
+   one of the same hardware, the stream must not be used twice for the same buffer. */
+static void stream_moves_to_older_device(void)
+{
+    const SDL_AudioSpec spec = { SDL_AUDIO_F32, 2, 48000 };
+    SDL_AudioStream *stream;
+    SDL_AudioDevice *device;
+    int buflen, i;
+
+    StartAudio();
+    device = playback_devices[0];
+    second_id = SDL_OpenAudioDevice(device->instance_id, &spec);
+    playback_id = SDL_OpenAudioDevice(device->instance_id, &spec);
+    REQUIRE(playback_id && second_id);
+    CreateSound(&effect);
+    CreateSound(&music);
+    REQUIRE(SDL_BindAudioStream(second_id, music.stream));
+    REQUIRE(SDL_BindAudioStream(playback_id, effect.stream));
+    effect.on_next_request = MoveEffect;
+    for (i = 0; i < 3; i++) {
+        SDL_PlaybackAudioThreadIterate(device);
+        CHECK(effect.on_next_request == NULL);
+        CheckPlayback(device, 1200, 2600);
+    }
+
+    device = recording_devices[0];
+    second_recording_id = SDL_OpenAudioDevice(device->instance_id, &spec);
+    recording_id = SDL_OpenAudioDevice(device->instance_id, &spec);
+    REQUIRE(recording_id && second_recording_id);
+    stream = SDL_CreateAudioStream(&spec, &spec);
+    recording_streams[1] = stream;
+    REQUIRE(stream && SDL_BindAudioStream(recording_id, stream));
+    REQUIRE(SDL_SetAudioStreamPutCallback(stream, RecordingArrived, NULL));
+    on_next_recording = MoveOwnRecording;
+    buflen = device->sample_frames * SDL_AUDIO_FRAMESIZE(spec);
+    for (i = 1; i <= 3; i++) {
+        SDL_RecordingAudioThreadIterate(device);
+        CHECK(on_next_recording == NULL);
+        CHECK_INT(SDL_GetAudioStreamAvailable(stream), i * buflen);
+    }
+    SDL_Quit();
+}
+
 static void recording_shared_device(void)
 {
     const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
@@ -872,6 +1138,7 @@ static void recording_channel_map(void)
 
 static const RegressionCase cases[] = {
     { "playback_change_in_callback", playback_change_in_callback },
+    { "playback_unbind_own_stream", playback_unbind_own_stream },
     { "playback_postmix_change_in_callback", playback_postmix_change_in_callback },
     { "playback_channel_map", playback_channel_map },
     { "playback_channel_map_new_hardware", playback_channel_map_new_hardware },
@@ -879,6 +1146,8 @@ static const RegressionCase cases[] = {
     { "format_change_while_opening", format_change_while_opening },
     { "recording_gain", recording_gain },
     { "recording_change_in_callback", recording_change_in_callback },
+    { "recording_unbind_own_stream", recording_unbind_own_stream },
+    { "stream_moves_to_older_device", stream_moves_to_older_device },
     { "recording_shared_device", recording_shared_device },
     { "recording_channel_map", recording_channel_map },
     { NULL, NULL }
