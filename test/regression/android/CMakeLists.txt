@@ -66,6 +66,7 @@ add_sdl_regression_script(android/java
     SCRIPT regress_android_java.py
     TIMEOUT 120
     CASES
+        ble_early_disconnect
         ble_report_length
         ble_slow_answer
         broadcast_without_device

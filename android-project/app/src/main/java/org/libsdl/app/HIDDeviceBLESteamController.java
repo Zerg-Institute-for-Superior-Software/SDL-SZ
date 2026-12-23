@@ -500,6 +500,10 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         mHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                if (finalThis.mManager == null) {
+                    // We've been shut down
+                    return;
+                }
                 if (!finalThis.mHasEnabledNotifications) {
 
                     if (finalThis.mHasSeenInputUpdate) {

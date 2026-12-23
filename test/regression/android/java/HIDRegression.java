@@ -75,9 +75,12 @@ public class HIDRegression {
     /* The first device gets the ID 0 */
     private static final int DEVICE = 0;
 
+    private static Context context;
+
     private static final String TRITON = "Steam Ctrl 1234";
     private static final String STEAM_CONTROLLER = "SteamController";
 
+    private static BluetoothDevice bluetoothDevice;
     private static BluetoothGatt gatt;
     private static BluetoothGattCharacteristic input;
 
@@ -99,9 +102,10 @@ public class HIDRegression {
         }
         input = gatt.service.characteristics.get(0);
 
+        bluetoothDevice = new BluetoothDevice(name, gatt);
         BluetoothManager bluetooth = new BluetoothManager();
-        bluetooth.adapter.devices.add(new BluetoothDevice(name, gatt));
-        Context context = new Context();
+        bluetooth.adapter.devices.add(bluetoothDevice);
+        context = new Context();
         context.services.put(Context.BLUETOOTH_SERVICE, bluetooth);
 
         HIDDeviceManager manager = HIDDeviceManager.acquire(context);
@@ -110,7 +114,6 @@ public class HIDRegression {
         return manager;
     }
 
-    private static Context context;
     private static UsbManager usb;
     private static UsbDevice usbDevice;
 
@@ -230,6 +233,28 @@ public class HIDRegression {
         HIDDeviceManager.release(manager);
     }
 
+    /* The controller can be gone before SDL is done with the start */
+    private static void bleEarlyDisconnect() {
+        for (int i = 0; i < 2; i++) {
+            nativeCalls.clear();
+
+            HIDDeviceManager manager = startBluetooth(TRITON);
+            gatt.lose = 1;
+            Handler.advance(600);
+            checkEqual(gatt.descriptorWrites, 1, "number of descriptor writes");
+            if (i == 1) {
+                gatt.sendInput(input, makeReport(1, 45));
+                checkEqual(countNativeCalls("HIDDeviceInputReport"), 1, "number of input reports");
+            }
+
+            context.sendBroadcast(new Intent(BluetoothDevice.ACTION_ACL_DISCONNECTED).putExtra(BluetoothDevice.EXTRA_DEVICE, bluetoothDevice));
+            checkEqual(countNativeCalls("HIDDeviceDisconnected"), 1, "number of disconnected devices");
+            Handler.advance(10000);
+            checkEqual(countNativeCalls("HIDDeviceConnected"), 0, "number of connected devices");
+            HIDDeviceManager.release(manager);
+        }
+    }
+
     /* If the answer for the input notifications takes long, SDL enables them again */
     private static void bleSlowAnswer() {
         HIDDeviceManager manager = startBluetooth(TRITON);
@@ -247,6 +272,9 @@ public class HIDRegression {
 
     public static void main(String[] args) {
         switch (args[0]) {
+            case "ble_early_disconnect":
+                bleEarlyDisconnect();
+                break;
             case "ble_report_length":
                 bleReportLength();
                 break;
