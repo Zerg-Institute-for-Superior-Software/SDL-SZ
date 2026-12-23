@@ -1158,6 +1158,54 @@ static void second_window_without_memory(void)
     SDL_Quit();
 }
 
+/* A pass without timestamps is better than a crash */
+static void timestamps_without_memory(void)
+{
+    SDL_GPUDevice *device;
+    const MetalRenderer *renderer;
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUTimestampInfo timestamp_info;
+    SDL_GPUCopyPassInfo copy_pass_info;
+    SDL_GPUCommandBuffer *cmd;
+    Uint32 num_available;
+    int i;
+
+    fake_metal.has_timestamps = YES;
+    device = CreateDevice();
+    renderer = (const MetalRenderer *)device->driverData;
+    num_available = renderer->availableCounterSampleIndicesCount;
+    CHECK(num_available > 1);
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_QUERY;
+    info.size = 16;
+    SDL_zero(timestamp_info);
+    timestamp_info.timestamp_buffer = SDL_CreateGPUBuffer(device, &info);
+    timestamp_info.pass_end_timestamp_offset = 8;
+    REQUIRE(timestamp_info.timestamp_buffer != NULL);
+    SDL_zero(copy_pass_info);
+    copy_pass_info.timestamp_info = &timestamp_info;
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    for (i = 0; i < 2; ++i) {
+        const bool fail = (i == 0);
+        SDL_GPUCopyPass *pass;
+
+        FailReallocations(fail);
+        pass = SDL_BeginGPUCopyPass2(cmd, &copy_pass_info);
+        FailReallocations(false);
+        CHECK(pass != NULL);
+        CHECK((((const MetalCommandBuffer *)cmd)->timestampBuffer == NULL) == fail);
+        CHECK_INT(renderer->availableCounterSampleIndicesCount, fail ? num_available : num_available - 1);
+        SDL_EndGPUCopyPass(pass);
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(renderer->availableCounterSampleIndicesCount, num_available);
+
+    SDL_ReleaseGPUBuffer(device, timestamp_info.timestamp_buffer);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1177,6 +1225,7 @@ static const RegressionCase cases[] = {
     { "cycled_resources_without_memory", cycled_resources_without_memory },
     { "uniform_buffer_without_memory", uniform_buffer_without_memory },
     { "second_window_without_memory", second_window_without_memory },
+    { "timestamps_without_memory", timestamps_without_memory },
     { NULL, NULL }
 };
 

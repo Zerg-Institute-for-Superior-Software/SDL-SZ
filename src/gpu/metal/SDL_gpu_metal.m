@@ -1905,6 +1905,17 @@ static bool METAL_INTERNAL_AcquireCounterSampleBufferIndex(MetalCommandBuffer *c
 {
     MetalRenderer *renderer = commandBuffer->renderer;
 
+    if (commandBuffer->usedCounterSampleBufferIndicesCount == commandBuffer->usedCounterSampleBufferIndicesCapacity) {
+        Uint32 *usedCounterSampleBufferIndices = SDL_realloc(
+            commandBuffer->usedCounterSampleBufferIndices,
+            (commandBuffer->usedCounterSampleBufferIndicesCapacity + 1) * sizeof(Uint32));
+        if (!usedCounterSampleBufferIndices) {
+            return false;
+        }
+        commandBuffer->usedCounterSampleBufferIndices = usedCounterSampleBufferIndices;
+        commandBuffer->usedCounterSampleBufferIndicesCapacity += 1;
+    }
+
     SDL_LockMutex(renderer->acquireCounterSampleIndexLock);
 
     if (renderer->availableCounterSampleIndicesCount == 0) {
@@ -1915,13 +1926,6 @@ static bool METAL_INTERNAL_AcquireCounterSampleBufferIndex(MetalCommandBuffer *c
     commandBuffer->counterSampleBufferIndex = renderer->availableCounterSampleIndices[renderer->availableCounterSampleIndicesCount - 1];
     renderer->availableCounterSampleIndicesCount -= 1;
     SDL_UnlockMutex(renderer->acquireCounterSampleIndexLock);
-
-    if (commandBuffer->usedCounterSampleBufferIndicesCount == commandBuffer->usedCounterSampleBufferIndicesCapacity) {
-        commandBuffer->usedCounterSampleBufferIndicesCapacity += 1;
-        commandBuffer->usedCounterSampleBufferIndices = SDL_realloc(
-            commandBuffer->usedCounterSampleBufferIndices,
-            commandBuffer->usedCounterSampleBufferIndicesCapacity * sizeof(Uint32));
-    }
 
     commandBuffer->usedCounterSampleBufferIndices[commandBuffer->usedCounterSampleBufferIndicesCount] = commandBuffer->counterSampleBufferIndex;
     commandBuffer->usedCounterSampleBufferIndicesCount += 1;
