@@ -580,6 +580,61 @@ static void steam_dongle_pairing(void)
     }
 }
 
+/* Whether the HIDAPI drivers have a device, perhaps one that isn't ready yet. Then it's hidden from the other drivers. */
+static bool IsHandledByHIDAPI(void)
+{
+    SDL_JoystickDevice *device;
+    bool result = false;
+
+    SDL_LockJoysticks();
+    device = SDL_HIDAPI_JoystickDriver.QueryDevices();
+    while (device) {
+        SDL_JoystickDevice *next = device->next;
+
+        if (device->path && SDL_strcmp(device->path, FAKEHID_PATH) == 0) {
+            result = true;
+        }
+        SDL_DestroyJoystickDevice(device);
+        device = next;
+    }
+    SDL_UnlockJoysticks();
+    return result;
+}
+
+static void triton_other_vendor(void)
+{
+    static const Uint16 vendors[] = { USB_VENDOR_VALVE, 0x1234 };
+    static const Uint16 products[] = { USB_PRODUCT_VALVE_STEAM_PROTEUS_DONGLE, USB_PRODUCT_VALVE_STEAM_NEREID_DONGLE };
+    int vendor, product;
+
+    for (vendor = 0; vendor < 2; ++vendor) {
+        for (product = 0; product < 2; ++product) {
+            const bool valve = (vendors[vendor] == USB_VENDOR_VALVE);
+
+            FakeHid_Plug(vendors[vendor], products[product], 0, 0, 0);
+            FakeHid_GetInfo()->interface_number = 2;
+            FakeHid_GetInfo()->usage_page = USB_USAGEPAGE_GENERIC_DESKTOP;
+            FakeHid_GetInfo()->usage = USB_USAGE_GENERIC_GAMEPAD;
+            FakeHid_SetFeatureWriter(AcceptFeatureReport);
+            InitJoysticks();
+            CHECK_INT(IsHandledByHIDAPI(), valve);
+
+            if (valve) {
+                CHECK(!FindJoystick());
+                SendTritonWirelessStatus(k_ETritonWirelessStateConnect);
+                CHECK(FindJoystick() != 0);
+            }
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        }
+    }
+
+    /* There are no controllers at the other interfaces of a dongle */
+    FakeHid_Plug(USB_VENDOR_VALVE, USB_PRODUCT_VALVE_STEAM_PROTEUS_DONGLE, 0, 0, 0);
+    FakeHid_GetInfo()->interface_number = 1;
+    InitJoysticks();
+    CHECK(!IsHandledByHIDAPI());
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -591,6 +646,7 @@ static const RegressionCase cases[] = {
     { "triton_held_while_opening", triton_held_while_opening },
     { "deck_held_while_opening", deck_held_while_opening },
     { "steam_dongle_pairing", steam_dongle_pairing },
+    { "triton_other_vendor", triton_other_vendor },
     { NULL, NULL }
 };
 

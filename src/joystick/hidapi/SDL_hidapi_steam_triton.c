@@ -454,7 +454,7 @@ static bool HIDAPI_DriverSteamTriton_IsSupportedDevice(
     int interface_protocol)
 {
 
-    if (IsProteusDongle(product_id)) {
+    if (vendor_id == USB_VENDOR_VALVE && IsProteusDongle(product_id)) {
         if (interface_number >= 2 && interface_number <= 5) {
             // The set of controller interfaces for Proteus & Nereid...currently
             return true;
