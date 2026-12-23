@@ -19,6 +19,7 @@
 
 #include "../../../src/camera/emscripten/SDL_camera_emscripten.c"
 
+#include "../checkedmemory.h"
 #include "../regression.h"
 
 #define CAMERA_W 16
@@ -90,6 +91,8 @@ static void close_and_reopen(void)
     int allocations = 0;
     int i;
 
+    REQUIRE(InstallCheckedMemory());
+
     for (i = 0; i < 3; ++i) {
         SDL_CameraID *ids;
         SDL_Camera *camera;
@@ -121,9 +124,9 @@ static void close_and_reopen(void)
         CHECK(!recording);
 
         if (i == 0) {
-            allocations = SDL_GetNumAllocations();
+            allocations = GetNumCheckedBlocks();
         }
-        CHECK_INT(SDL_GetNumAllocations(), allocations);
+        CHECK_INT(GetNumCheckedBlocks(), allocations);
     }
 }
 
