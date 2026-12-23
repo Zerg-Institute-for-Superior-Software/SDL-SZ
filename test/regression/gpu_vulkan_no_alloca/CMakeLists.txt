@@ -11,4 +11,5 @@ add_sdl_regression_test(gpu_vulkan_no_alloca
         xr_swapchain_memory
         xr_swapchain_names
         xr_swapchain_failure
+        xr_swapchain_commands
 )

@@ -358,6 +358,45 @@ static void xr_swapchain_failure(void)
     SDL_Quit();
 }
 
+/* The first layout transition of an image can fail too, and nothing is left of the swapchain then */
+static void xr_swapchain_commands(void)
+{
+    static const char *const functions[] = { "vkAllocateCommandBuffers", "vkQueueSubmit" };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(functions); ++i) {
+        for (j = 0; j < SDL_arraysize(fake_xr.swapchain_images); ++j) {
+            SDL_GPUDevice *device;
+            XrSwapchain swapchain;
+            SDL_GPUTexture **textures = NULL;
+            int num_images, num_views;
+
+            printf("%s fails after %d calls\n", functions[i], j);
+            fflush(stdout);
+            FakeVulkan_Init();
+            device = CreateXRDevice();
+            REQUIRE(device != NULL);
+            num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+            num_views = CountObjects(VK_OBJECT_TYPE_IMAGE_VIEW);
+
+            fake.busy = true; /* so every image needs another command buffer */
+            fake.failing_function = functions[i];
+            fake.failing_after = j;
+            CHECK(CreateSwapchain(device, &swapchain, &textures) == XR_ERROR_RUNTIME_FAILURE);
+            CHECK(textures == NULL);
+            CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), num_images);
+            CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE_VIEW), num_views);
+            fake.failing_function = NULL;
+            CreateAndDestroySwapchain(device, NULL);
+
+            SDL_DestroyGPUDevice(device);
+            CHECK(fake.objects == NULL);
+            CHECK_INT(fake.num_errors, 0);
+            SDL_Quit();
+        }
+    }
+}
+
 /* Returns the number of blocks that are left after a device was created and destroyed */
 static int CreateAndDestroyDevice(bool xr, bool should_work)
 {
@@ -413,6 +452,11 @@ static void xr_swapchain_failure(void)
     SKIP("SDL was built without OpenXR");
 }
 
+static void xr_swapchain_commands(void)
+{
+    SKIP("SDL was built without OpenXR");
+}
+
 static void xr_device_memory(void)
 {
     SKIP("SDL was built without OpenXR");
@@ -427,6 +471,7 @@ static const RegressionCase cases[] = {
     { "xr_swapchain_memory", xr_swapchain_memory },
     { "xr_swapchain_names", xr_swapchain_names },
     { "xr_swapchain_failure", xr_swapchain_failure },
+    { "xr_swapchain_commands", xr_swapchain_commands },
     { NULL, NULL }
 };
 

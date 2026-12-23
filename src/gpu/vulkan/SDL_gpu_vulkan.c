@@ -14780,13 +14780,22 @@ static XrResult VULKAN_CreateXRSwapchain(
 
         // Transition to the default barrier state
         VulkanCommandBuffer *barrierCommandBuffer = (VulkanCommandBuffer *)VULKAN_AcquireCommandBuffer((SDL_GPURenderer *)renderer);
+        if (barrierCommandBuffer == NULL) {
+            VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+            result = XR_ERROR_RUNTIME_FAILURE;
+            goto fail;
+        }
         VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
             renderer,
             barrierCommandBuffer,
             VULKAN_TEXTURE_USAGE_MODE_UNINITIALIZED,
             texture);
         VULKAN_INTERNAL_TrackTexture(barrierCommandBuffer, texture);
-        VULKAN_Submit((SDL_GPUCommandBuffer *)barrierCommandBuffer);
+        if (!VULKAN_Submit((SDL_GPUCommandBuffer *)barrierCommandBuffer)) {
+            VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+            result = XR_ERROR_RUNTIME_FAILURE;
+            goto fail;
+        }
 
         textureContainers[idx] = SDL_malloc(sizeof(VulkanTextureContainer));
         VulkanTextureContainer *container = textureContainers[idx];

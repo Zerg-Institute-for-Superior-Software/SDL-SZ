@@ -579,7 +579,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdSetStencilReference(VkCommandBuffer 
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence)
 {
-    return VK_SUCCESS;
+    return FakeFails("vkQueueSubmit") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkDeviceWaitIdle(VkDevice device)
