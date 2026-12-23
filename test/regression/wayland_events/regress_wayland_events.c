@@ -26,6 +26,7 @@ extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface xdg_activation_v1_interface;
 extern const struct wl_interface zwp_pointer_constraints_v1_interface;
 extern const struct wl_interface zwp_primary_selection_device_manager_v1_interface;
+extern const struct wl_interface zwp_relative_pointer_manager_v1_interface;
 extern const struct wl_interface zwp_text_input_manager_v3_interface;
 extern const struct wl_interface zwp_pointer_gestures_v1_interface;
 extern const struct wl_interface zwp_tablet_manager_v2_interface;
@@ -1303,7 +1304,8 @@ static void watch_pointer_constraints(struct wl_resource *resource, const char *
 
 static void check_confine_region(int x, int y, int w, int h)
 {
-    CHECK_INT(confine_requests, 1);
+    /* If the pointer had to move there first, SDL requests it again at the new position. */
+    CHECK_INT(confine_requests, 1 + warp_requests);
     CHECK_INT(confine_region.x, x);
     CHECK_INT(confine_region.y, y);
     CHECK_INT(confine_region.w, w);
@@ -1475,6 +1477,82 @@ static void mouse_rect_with_one_row_or_column(void)
     set_mouse_rect(window, 20.0, 30.0, &pixel);
     CHECK_INT(confine_requests, 0);
     CHECK_INT(lock_requests, 1);
+
+    stop_video();
+}
+
+static void count_confine_requests(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(request, "confine_pointer") == 0) {
+        ++confine_requests;
+    }
+}
+
+static void ignore_constraints(void)
+{
+    LockCompositor();
+    confine_requests = 0;
+    SetRequestHook(count_confine_requests);
+    SetPointerConstraints(false);
+    UnlockCompositor();
+}
+
+static void check_confinement_is_tried_again(const SDL_Rect *rect)
+{
+    const double x = rect->x + rect->w / 2;
+    const double y = rect->y + rect->h / 2;
+
+    settle();
+    CHECK_INT(confine_requests, 1);
+
+    /* The user moves the pointer into the rectangle. */
+    LockCompositor();
+    SetPointerConstraints(true);
+    SendEvent(FindObject("wl_pointer", 0), "motion", CompositorTime(), x, y);
+    SendEvent(FindObject("wl_pointer", 0), "frame");
+    UnlockCompositor();
+    settle();
+    CHECK_INT(confine_requests, 2);
+
+    /* That was enough. */
+    LockCompositor();
+    SendEvent(FindObject("wl_pointer", 0), "motion", CompositorTime(), x + 1.0, y);
+    SendEvent(FindObject("wl_pointer", 0), "frame");
+    UnlockCompositor();
+    settle();
+    CHECK_INT(confine_requests, 2);
+}
+
+/* Some compositors confine the pointer only if it's already in the region. They don't have to move it there, so SDL tries
+ * it again when the pointer moves. An earlier constraint doesn't change that. */
+static void mouse_rect_after_other_constraint(void)
+{
+    static const SDL_Rect rects[] = { { 20, 20, 50, 50 }, { 200, 100, 50, 50 }, { 100, 180, 50, 50 } };
+    SDL_Window *window;
+
+    AddGlobal(&zwp_relative_pointer_manager_v1_interface, 1);
+    window = start_with_pointer_constraints();
+    ignore_constraints();
+    CHECK(SDL_SetWindowMouseRect(window, &rects[0]));
+    check_confinement_is_tried_again(&rects[0]);
+
+    ignore_constraints();
+    CHECK(SDL_SetWindowMouseRect(window, &rects[1]));
+    check_confinement_is_tried_again(&rects[1]);
+
+    /* This needs a lock, and the pointer is confined again afterwards. */
+    ignore_constraints();
+    SDL_WarpMouseInWindow(window, 210.0f, 110.0f);
+    check_confinement_is_tried_again(&rects[1]);
+
+    CHECK(SDL_SetWindowMouseRect(window, NULL));
+    CHECK(SDL_SetWindowRelativeMouseMode(window, true));
+    settle();
+    CHECK(SDL_SetWindowRelativeMouseMode(window, false));
+    settle();
+    ignore_constraints();
+    CHECK(SDL_SetWindowMouseRect(window, &rects[2]));
+    check_confinement_is_tried_again(&rects[2]);
 
     stop_video();
 }
@@ -1735,6 +1813,7 @@ static const RegressionCase cases[] = {
     { "mouse_rect_in_fractional_window", mouse_rect_in_fractional_window },
     { "mouse_rect_with_one_row_or_column", mouse_rect_with_one_row_or_column },
     { "output_mode_change_in_exclusive_fullscreen", output_mode_change_in_exclusive_fullscreen },
+    { "mouse_rect_after_other_constraint", mouse_rect_after_other_constraint },
     { "touch_coordinates", touch_coordinates },
     { "cancel_touch_on_border", cancel_touch_on_border },
     { "destroy_window_during_border_touch", destroy_window_during_border_touch },

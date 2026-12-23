@@ -71,6 +71,7 @@ static CompositorGlobal *globals;
 static CompositorGlobal *first_output;
 static Object *objects;
 static RequestHook request_hook;
+static bool no_constraints;
 static uint32_t last_serial;
 static int icc_fd = -1;
 static uint32_t icc_size;
@@ -118,6 +119,11 @@ void SetICCProfile(int fd, uint32_t size)
 {
     icc_fd = fd;
     icc_size = size;
+}
+
+void SetPointerConstraints(bool enabled)
+{
+    no_constraints = !enabled;
 }
 
 static Object *LookUp(const char *interface, int index)
@@ -381,6 +387,8 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
         }
         SendEvent(created->resource, "done");
         wl_resource_destroy(created->resource);
+    } else if (no_constraints) {
+        /* The rest of the requests is about constraints */
     } else if (strcmp(request, "lock_pointer") == 0) {
         SendEvent(created->resource, "locked");
     } else if (strcmp(request, "confine_pointer") == 0) {

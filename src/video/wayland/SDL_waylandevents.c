@@ -3624,6 +3624,9 @@ void Wayland_UpdatePointerGrab(Wayland_Seat *seat)
                 seat->pointer.confined_pointer = NULL;
             }
 
+            // There is no constraint now, and a new one isn't active before the compositor confirms it.
+            seat->pointer.is_confined = false;
+
             SDL_WindowData *w = seat->pointer.focus;
             if (!w) {
                 return;

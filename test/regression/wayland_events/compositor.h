@@ -89,6 +89,9 @@ void HoldFrames(bool hold);
 typedef void (*RequestHook)(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args);
 void SetRequestHook(RequestHook hook);
 
+/* The compositor confines or locks the pointer as soon as the client requests it, unless this is turned off. */
+void SetPointerConstraints(bool enabled);
+
 uint32_t NextSerial(void);
 
 /* The time for events, in milliseconds */
