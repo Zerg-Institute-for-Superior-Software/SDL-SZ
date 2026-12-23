@@ -10754,6 +10754,56 @@ static int SDLCALL surface_testRLEUnalignedPitch(void *arg)
 }
 
 /**
+ * Tests filling surfaces with a pitch that isn't a multiple of the pixel size
+ */
+static int SDLCALL surface_testFillUnalignedPitch(void *arg)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_ARGB4444, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_XBGR2101010
+    };
+    const int widths[] = { 5, 90 };
+    int i, j, layout, part;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        for (j = 0; j < SDL_arraysize(widths); ++j) {
+            SDL_Surface *background = CreatePatternSurface(widths[j], 4, formats[i]);
+            const SDL_Rect rect = { 1, 1, widths[j] - 2, 2 };
+
+            if (!background) {
+                continue;
+            }
+            for (layout = 0; layout < SDL_arraysize(unalignedLayouts); ++layout) {
+                for (part = 0; part < 3; ++part) {
+                    SDL_Surface *surfaces[2];
+                    int k;
+
+                    surfaces[0] = SDL_DuplicateSurface(background);
+                    surfaces[1] = CreateUnalignedSurface(background, layout);
+                    if (surfaces[0] && surfaces[1]) {
+                        for (k = 0; k < 2; ++k) {
+                            if (part == 2) {
+                                CHECK_FUNC(SDL_ClearSurface, (surfaces[k], 0.2f, 0.4f, 0.6f, 0.8f));
+                            } else {
+                                CHECK_FUNC(SDL_FillSurfaceRect, (surfaces[k], part ? &rect : NULL, SDL_MapSurfaceRGBA(surfaces[k], 0x12, 0x57, 0x9C, 0xD1)));
+                            }
+                        }
+                        SDLTest_AssertCheck(IsUnalignedSurfaceEqual(surfaces[1], layout, surfaces[0]),
+                                            "%s %s of an unaligned %s surface with a width of %d, layout %d, expected: the same pixels as in an aligned surface",
+                                            part == 2 ? "Clear" : "Fill", part == 1 ? "a part" : "all", SDL_GetPixelFormatName(formats[i]), widths[j], layout);
+                    }
+                    SDL_DestroySurface(surfaces[0]);
+                    DestroyUnalignedSurface(surfaces[1], layout);
+                }
+            }
+            SDL_DestroySurface(background);
+        }
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests saving a surface with more than 2 GB between the first and the last row as PNG
  */
 static int SDLCALL surface_testSavePNGLargePitch(void *arg)
@@ -14545,6 +14595,10 @@ static const SDLTest_TestCaseReference surfaceTestRLEUnalignedPitch = {
     surface_testRLEUnalignedPitch, "surface_testRLEUnalignedPitch", "Test RLE blits of surfaces with a pitch that isn't a multiple of the pixel size.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestFillUnalignedPitch = {
+    surface_testFillUnalignedPitch, "surface_testFillUnalignedPitch", "Test filling surfaces with a pitch that isn't a multiple of the pixel size.", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference surfaceTestPalette = {
     surface_testPalette, "surface_testPalette", "Test surface palette operations.", TEST_ENABLED
 };
@@ -14857,6 +14911,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestBlitLargePitch,
     &surfaceTestBlitUnalignedPitch,
     &surfaceTestRLEUnalignedPitch,
+    &surfaceTestFillUnalignedPitch,
     &surfaceTestSavePNGLargePitch,
     &surfaceTestPalette,
     &surfaceTestPalettization,

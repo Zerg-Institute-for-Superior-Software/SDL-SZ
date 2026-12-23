@@ -298,6 +298,31 @@ static void SDL_FillSurfaceRect4(Uint8 *pixels, int pitch, Uint32 color, int w, 
     }
 }
 
+// The other functions need pixels that are aligned to their size
+static bool SDL_FillSurfaceRectsUnaligned(SDL_Surface *dst, const SDL_Rect *rects, int count, Uint32 color)
+{
+    const int bpp = SDL_BYTESPERPIXEL(dst->format);
+
+    for (int i = 0; i < count; ++i) {
+        SDL_Rect rect;
+
+        if (!SDL_ClipRect(&rects[i], &dst->clip_rect, &rect)) {
+            continue;
+        }
+
+        const size_t length = (size_t)rect.w * bpp;
+        Uint8 *row = (Uint8 *)dst->pixels + (size_t)rect.y * dst->pitch + rect.x * bpp;
+
+        for (size_t n = 0; n < length; n += bpp) {
+            SDL_memcpy(row + n, &color, bpp);
+        }
+        for (int y = 1; y < rect.h; ++y) {
+            SDL_memcpy(row + (size_t)y * dst->pitch, row, length);
+        }
+    }
+    return true;
+}
+
 /*
  * This function performs a fast fill of the given rectangle with 'color'
  */
@@ -399,6 +424,9 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         case 2:
         {
             color |= (color << 16);
+            if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 1) != 0) {
+                return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
+            }
 #ifdef SDL_SSE_INTRINSICS
             if (SDL_HasSSE()) {
                 fill_function = SDL_FillSurfaceRect2SSE;
@@ -418,6 +446,9 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
 
         case 4:
         {
+            if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) != 0) {
+                return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
+            }
 #ifdef SDL_SSE_INTRINSICS
             if (SDL_HasSSE()) {
                 fill_function = SDL_FillSurfaceRect4SSE;
