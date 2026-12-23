@@ -16,7 +16,6 @@ import zipfile
 # Update both variables when updating the GDK
 GIT_REF = "April-2026-Update-3-v2604.3.7874"
 GDK_EDITION = "260403"  # YYMMUU
-ARCHIVE_NAME = "GDK_2604.3.7874"
 
 logger = logging.getLogger(__name__)
 
@@ -26,15 +25,28 @@ class GdDesktopConfigurator:
         self.gdk_edition = gdk_edition or GDK_EDITION
         self.gdk_path = gdk_path
         self.temp_folder = temp_folder or Path(tempfile.gettempdir())
-        self.dl_archive_path = Path(self.temp_folder) / f"{ ARCHIVE_NAME }.zip"
-        self.gdk_extract_path = Path(self.temp_folder) / f"{ ARCHIVE_NAME }"
         self.arch = arch
         self.vs_folder = vs_folder
         self._vs_version = vs_version
         self._vs_toolset = vs_toolset
 
+    @property
+    def archive_name(self) -> str:
+        # The release "April-2026-Update-3-v2604.3.7874" contains GDK_2604.3.7874.zip
+        if m := re.search(r"-v([0-9.]+)$", self.git_ref):
+            return f"GDK_{m.group(1)}"
+        raise RuntimeError(f"GDK git ref \"{self.git_ref}\" does not end with \"-v<version>\"")
+
+    @property
+    def dl_archive_path(self) -> Path:
+        return Path(self.temp_folder) / f"{ self.archive_name }.zip"
+
+    @property
+    def gdk_extract_path(self) -> Path:
+        return Path(self.temp_folder) / self.archive_name
+
     def download_archive(self) -> None:
-        gdk_url = f"https://github.com/microsoft/GDK/releases/download/{ GIT_REF }/{ ARCHIVE_NAME }.zip"
+        gdk_url = f"https://github.com/microsoft/GDK/releases/download/{ self.git_ref }/{ self.archive_name }.zip"
         logger.info("Downloading %s to %s", gdk_url, self.dl_archive_path)
         urllib.request.urlretrieve(gdk_url, self.dl_archive_path)
         assert self.dl_archive_path.is_file()

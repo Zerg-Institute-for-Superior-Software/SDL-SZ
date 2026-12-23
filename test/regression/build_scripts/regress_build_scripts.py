@@ -12,10 +12,13 @@
 
 """Tests the Python scripts in build-scripts/."""
 
+import importlib.util
 import pathlib
 import subprocess
 import sys
 import tempfile
+import unittest.mock
+import zipfile
 
 BUILD_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[3] / "build-scripts"
 
@@ -27,6 +30,15 @@ def check_equal(what: str, actual, expected) -> None:
     if actual != expected:
         failures += 1
         print(f"check failed: {what} is {actual!r}, expected {expected!r}")
+
+
+def load_build_script(name: str):
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_")[:-3], BUILD_SCRIPTS_DIR / name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def stdlib_usage_in_any_path(tmp: pathlib.Path) -> None:
@@ -53,7 +65,45 @@ def stdlib_usage_in_any_path(tmp: pathlib.Path) -> None:
         check_equal(f"result for a bad and a good {kind}", run(bad, good), (1, True, "NOT OK"))
 
 
+def gdk_requested_ref(tmp: pathlib.Path) -> None:
+    """setup-gdk-desktop.py must download and extract the release that --ref-edition asks for."""
+    gdk = load_build_script("setup-gdk-desktop.py")
+    urls = []
+    extracted = []
+
+    def fake_urlretrieve(url: str, filename) -> None:
+        urls.append(url)
+        with zipfile.ZipFile(filename, "w") as zf:
+            zf.writestr("SetupScripts/ExtractXboxOneDKs.ps1", url)
+
+    def fake_check_call(command: list[str]) -> None:
+        extracted.append(pathlib.Path(command[1]).read_text())
+
+    def run(*args: str) -> None:
+        sys.argv = ["setup-gdk-desktop.py", "--no-user-props", f"--temp-folder={tmp}", f"--gdk-path={tmp / 'gdk'}", f"--vs-folder={tmp / 'vs'}", *args]
+        gdk.main()
+
+    def url_of(name: str, version: str) -> str:
+        return f"https://github.com/microsoft/GDK/releases/download/{name}-v{version}/GDK_{version}.zip"
+
+    default_url = url_of(*gdk.GIT_REF.rsplit("-v", 1))
+    other_url = url_of("October-2025", "2510.0.6194")
+    other_release = "--ref-edition=October-2025-v2510.0.6194,251000"
+
+    with unittest.mock.patch("urllib.request.urlretrieve", fake_urlretrieve), unittest.mock.patch("subprocess.check_call", fake_check_call):
+        run("--download")
+        run("--download", f"--ref-edition={gdk.GIT_REF},{gdk.GDK_EDITION}")
+        run("--download", other_release)
+        check_equal("list of downloads", urls, [default_url, default_url, other_url])
+
+        # The action extracts in a second run
+        run("--extract", other_release)
+        run("--extract")
+        check_equal("list of extracted archives", extracted, [other_url, default_url])
+
+
 CASES = {
+    "gdk_requested_ref": gdk_requested_ref,
     "stdlib_usage_in_any_path": stdlib_usage_in_any_path,
 }
 
