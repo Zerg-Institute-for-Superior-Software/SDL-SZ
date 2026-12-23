@@ -1141,12 +1141,16 @@ static void drop_dispatch_handler(void *data)
 static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_device)
 {
     Wayland_DataDevice *data_device = data;
+    Wayland_DataOffer *offer = data_device->drag_offer;
 
-    if (data_device->drag_offer && data_device->dnd_window &&
+    // Clear drag_offer before sending any events, as an event watch may pump events and dispatch wl_data_device.leave.
+    data_device->drag_offer = NULL;
+
+    if (offer && data_device->dnd_window &&
         (data_device->has_mime_file || data_device->text_mime_type)) {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x in window %d serial %d",
-                     WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
+                     WAYLAND_wl_proxy_get_id((struct wl_proxy *)offer->offer),
                      SDL_GetWindowID(data_device->dnd_window), data_device->drag_serial);
 
         Wayland_JobThreadContext *ctx = data_device->seat->display->job_thread_context;
@@ -1156,7 +1160,7 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
          */
         Wayland_DropData *drop = SDL_calloc(1, sizeof(Wayland_DropData));
         if (drop) {
-            drop->offer = data_device->drag_offer;
+            drop->offer = offer;
             drop->dnd_window = data_device->dnd_window;
             drop->text_mime_type = data_device->text_mime_type;
             drop->x = data_device->drag_x;
@@ -1168,18 +1172,16 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
                 FinishDrop(data_device->seat->display, drop);
             }
         } else {
+            DestroyDataOffer(offer);
             SDL_SendDropComplete(data_device->dnd_window);
-            DestroyDataOffer(data_device->drag_offer);
         }
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x serial %d",
                      -1, -1);
 
-        DestroyDataOffer(data_device->drag_offer);
+        DestroyDataOffer(offer);
     }
-
-    data_device->drag_offer = NULL;
 }
 
 static void data_device_handle_selection(void *data, struct wl_data_device *wl_data_device, struct wl_data_offer *id)

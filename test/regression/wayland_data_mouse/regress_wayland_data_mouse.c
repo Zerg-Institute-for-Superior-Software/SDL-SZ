@@ -662,6 +662,44 @@ static void drop_out_of_memory(void)
     stop_video();
 }
 
+/* An event watch pumps events at DROP_COMPLETE when a drop fails to allocate. */
+static void drop_out_of_memory_with_event_watch(void)
+{
+    struct wl_event_queue *queue;
+    SDL_Window *window;
+    int i;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SetRequestHook(keep_receive_fds);
+    queue = wl_display_create_queue(get_display());
+    CHECK(SDL_AddEventWatch(pump_events_when_complete, NULL));
+
+    for (i = 0; i < 2; ++i) {
+        drag_enter(window, "text/uri-list");
+        LockCompositor();
+        SendEvent(FindObject("wl_data_device", 0), "drop");
+        SendEvent(FindObject("wl_data_device", 0), "leave");
+        UnlockCompositor();
+        REQUIRE(wl_display_roundtrip_queue(get_display(), queue) >= 0);
+        FailAllocation(i);
+        SDL_PumpEvents();
+        CHECK(RestoreAllocations());
+        EXPECT_DROP_EVENTS({ SDL_EVENT_DROP_BEGIN, window }, { SDL_EVENT_DROP_POSITION, window, 10, 20 }, { SDL_EVENT_DROP_COMPLETE, window, 10, 20 });
+        LockCompositor();
+        CHECK_INT(num_receive_fds, 0);
+        CHECK_INT(CountObjects("wl_data_offer"), 0);
+        UnlockCompositor();
+    }
+
+    SDL_RemoveEventWatch(pump_events_when_complete, NULL);
+    wl_event_queue_destroy(queue);
+    stop_video();
+}
+
 /* The clipboard and the primary selection of another client don't fit into the memory. */
 static void selection_out_of_memory(void)
 {
@@ -1719,6 +1757,7 @@ static const RegressionCase cases[] = {
     { "seat_removed_after_drop", seat_removed_after_drop },
     { "seat_removed_during_drag", seat_removed_during_drag },
     { "drop_out_of_memory", drop_out_of_memory },
+    { "drop_out_of_memory_with_event_watch", drop_out_of_memory_with_event_watch },
     { "selection_out_of_memory", selection_out_of_memory },
     { "clear_primary_selection_without_clipboard", clear_primary_selection_without_clipboard },
     { "set_selection_out_of_memory", set_selection_out_of_memory },
