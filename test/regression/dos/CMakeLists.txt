@@ -49,6 +49,7 @@ if(SDL_DUMMYVIDEO)
             surface_leak
             surface_without_memory
             cursor_colors
+            default_palette
             window_size
             leave_fullscreen
             failed_init

@@ -84,6 +84,8 @@ static struct
     int mode;
     int w, h, bpp;
     unsigned int bank;
+    unsigned int dac_index;
+    Uint8 dac[256 * 3]; /* The palette, 6 bits per channel */
 } card;
 
 unsigned char inportb(unsigned short port)
@@ -96,6 +98,13 @@ unsigned char inportb(unsigned short port)
 
 void outportb(unsigned short port, unsigned char data)
 {
+    if (port == VGA_DAC_WRITE_INDEX) {
+        card.dac_index = data * 3;
+    } else if (port == VGA_DAC_DATA) {
+        CHECK(data <= 0x3F);
+        card.dac[card.dac_index] = data;
+        card.dac_index = (card.dac_index + 1) % SDL_arraysize(card.dac);
+    }
 }
 
 void dosmemput(const void *buffer, size_t length, unsigned long offset)
@@ -176,6 +185,7 @@ static void set_mode(int mode, int w, int h, int bpp)
     card.h = h;
     card.bpp = bpp;
     card.bank = 0;
+    memset(card.dac, 0x3F, sizeof(card.dac));
 }
 
 int __dpmi_int(int vector, __dpmi_regs *regs)
@@ -602,12 +612,15 @@ static void surface_without_memory(void)
     static const struct
     {
         const char *name;
+        int w, h;
         bool has_lfb;
         const char *direct;
     } tests[] = {
-        { "linear framebuffer", true, "0" },
-        { "banks", false, "0" },
-        { "without a copy", true, "1" },
+        { "linear framebuffer", 640, 480, true, "0" },
+        { "banks", 640, 480, false, "0" },
+        { "without a copy", 640, 480, true, "1" },
+        { "256 colors", 1024, 768, true, "0" },
+        { "256 colors without a copy", 1024, 768, true, "1" },
     };
     int i, j;
 
@@ -619,7 +632,7 @@ static void surface_without_memory(void)
         printf("%s\n", tests[i].name);
         SDL_SetHint(SDL_HINT_DOS_ALLOW_DIRECT_FRAMEBUFFER, tests[i].direct);
         init_video(true, tests[i].has_lfb);
-        window = SDL_CreateWindow("", 640, 480, 0);
+        window = SDL_CreateWindow("", tests[i].w, tests[i].h, 0);
         REQUIRE(window != NULL);
 
         for (j = 0; failed && j < 100; ++j) {
@@ -718,6 +731,105 @@ static void cursor_colors(void)
 
             colors[black_index] = blue;
             colors[white_index] = blue;
+        }
+        SDL_Quit();
+    }
+}
+
+/* Checks a color on the screen of a mode with 256 colors */
+static void check_screen_color(int x, int y, const SDL_Color *color)
+{
+    const Uint8 *dac = &card.dac[fake_memory[LFB_ADDRESS + y * card.w + x] * 3];
+
+    if (dac[0] != color->r >> 2 || dac[1] != color->g >> 2 || dac[2] != color->b >> 2) {
+        printf("%d,%d is %02x,%02x,%02x instead of %02x,%02x,%02x\n", x, y, dac[0], dac[1], dac[2], color->r >> 2, color->g >> 2, color->b >> 2);
+        CHECK(!"wrong color on the screen");
+    }
+}
+
+/* A program can get 256 colors without asking for them, so it has to see something if it doesn't set a palette */
+static void default_palette(void)
+{
+    static const struct
+    {
+        const char *name;
+        bool has_vbe;
+        bool has_lfb;
+        const char *direct;
+    } tests[] = {
+        { "only VGA", false, false, "0" },
+        { "linear framebuffer", true, true, "0" },
+        { "banks", true, false, "0" },
+        { "banks without a copy", true, false, "1" },
+    };
+    static const SDL_Color colors[] = {
+        { 0x00, 0x00, 0x00, 0xFF },
+        { 0xFF, 0xFF, 0xFF, 0xFF },
+        { 0xFF, 0x00, 0x00, 0xFF },
+        { 0x00, 0xFF, 0x00, 0xFF },
+        { 0x00, 0x00, 0xFF, 0xFF },
+        { 0x92, 0x49, 0xAA, 0xFF },
+    };
+    const SDL_Color own_color = { 0x40, 0x81, 0xC3, 0xFF };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window;
+        SDL_Renderer *renderer;
+        SDL_Surface *surface, *image;
+        SDL_Palette *palette;
+
+        printf("%s\n", tests[i].name);
+        SDL_SetHint(SDL_HINT_DOS_ALLOW_DIRECT_FRAMEBUFFER, tests[i].direct);
+        init_video(tests[i].has_vbe, tests[i].has_lfb);
+        window = SDL_CreateWindow("", 1024, 768, 0);
+        REQUIRE(window != NULL);
+        CHECK_INT(SDL_GetWindowPixelFormat(window), SDL_PIXELFORMAT_INDEX8);
+
+        printf("surface\n");
+        surface = SDL_GetWindowSurface(window);
+        REQUIRE(surface != NULL);
+        check_screen_color(0, 0, &colors[0]);
+        image = SDL_CreateSurface(10, 10, SDL_PIXELFORMAT_XRGB8888);
+        REQUIRE(image != NULL);
+        for (j = 0; j < SDL_arraysize(colors); ++j) {
+            SDL_Rect rect = { 10 * j, 0, 10, 10 };
+
+            CHECK(SDL_FillSurfaceRect(surface, &rect, SDL_MapSurfaceRGB(surface, colors[j].r, colors[j].g, colors[j].b)));
+            CHECK(SDL_FillSurfaceRect(image, NULL, SDL_MapSurfaceRGB(image, colors[j].r, colors[j].g, colors[j].b)));
+            rect.y = 10;
+            CHECK(SDL_BlitSurface(image, NULL, surface, &rect));
+        }
+        SDL_DestroySurface(image);
+        CHECK(SDL_UpdateWindowSurface(window));
+        for (j = 0; j < SDL_arraysize(colors); ++j) {
+            check_screen_color(10 * j, 0, &colors[j]);
+            check_screen_color(10 * j, 10, &colors[j]);
+        }
+        check_screen_color(card.w - 1, card.h - 1, &colors[0]);
+        CHECK(SDL_DestroyWindowSurface(window));
+
+        printf("renderer\n");
+        renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
+        REQUIRE(renderer != NULL);
+        for (j = 0; j < SDL_arraysize(colors); ++j) {
+            CHECK(SDL_SetRenderDrawColor(renderer, colors[j].r, colors[j].g, colors[j].b, 0xFF));
+            CHECK(SDL_RenderClear(renderer));
+            CHECK(SDL_RenderPresent(renderer));
+            check_screen_color(0, 0, &colors[j]);
+        }
+        SDL_DestroyRenderer(renderer);
+
+        printf("palette of the program\n");
+        surface = SDL_GetWindowSurface(window);
+        REQUIRE(surface != NULL);
+        for (j = 0; j < 2; ++j) {
+            palette = (j == 0) ? SDL_GetSurfacePalette(surface) : SDL_CreateSurfacePalette(surface);
+            REQUIRE(palette != NULL);
+            CHECK(SDL_SetPaletteColors(palette, &own_color, 5 + j, 1));
+            SDL_memset(surface->pixels, 5 + j, (size_t)surface->pitch * surface->h);
+            CHECK(SDL_UpdateWindowSurface(window));
+            check_screen_color(0, 0, &own_color);
         }
         SDL_Quit();
     }
@@ -855,6 +967,7 @@ static const RegressionCase cases[] = {
     { "surface_leak", surface_leak },
     { "surface_without_memory", surface_without_memory },
     { "cursor_colors", cursor_colors },
+    { "default_palette", default_palette },
     { "window_size", window_size },
     { "leave_fullscreen", leave_fullscreen },
     { "failed_init", failed_init },

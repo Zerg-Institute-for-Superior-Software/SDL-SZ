@@ -37,7 +37,7 @@
 #include "SDL_dosvideo.h"
 
 // Get the largest mode. INDEX8 modes are only used if there is nothing else,
-// because the screen stays black if the app doesn't set a palette.
+// because the colors are poor if the app doesn't set a palette.
 static SDL_DisplayMode *DOSVESA_GetLargestMode(SDL_VideoDisplay *display)
 {
     SDL_DisplayMode *largest = NULL;
