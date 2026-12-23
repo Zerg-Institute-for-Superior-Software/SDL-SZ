@@ -40,6 +40,7 @@ add_sdl_regression_test(wayland_window
         client_side_decorations
         icon_with_equal_sizes
         surface_of_huge_window
+        surface_without_fallocate
         output_without_size
         buffer_scale_after_fullscreen
         tearing_hint_of_second_window

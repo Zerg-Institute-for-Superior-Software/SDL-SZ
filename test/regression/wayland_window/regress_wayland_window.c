@@ -14,6 +14,8 @@
 
 #include "SDL_internal.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -779,6 +781,60 @@ static void surface_of_huge_window(void)
     stop_video();
 }
 
+static int fallocate_error;
+static int leftover_errno;
+
+/* This takes the place of the function in the C library, which returns the error. It isn't in errno, where some
+ * older one can be. EOPNOTSUPP means that the file system can't do this, and some C libraries leave it to the caller. */
+int posix_fallocate(int fd, off_t offset, off_t size)
+{
+    if (fallocate_error) {
+        errno = leftover_errno;
+        return fallocate_error;
+    }
+    return fallocate(fd, 0, offset, size) == 0 ? 0 : errno;
+}
+
+/* The memory for the frames can also be there if the file system can't reserve it, but not if it's full. */
+static void surface_without_fallocate(void)
+{
+    static const struct
+    {
+        int error;
+        int leftover_errno;
+        bool has_surface;
+    } tests[] = {
+        { 0, 0, true },
+        { EINVAL, 0, true },
+        { EOPNOTSUPP, 0, true },
+        { EOPNOTSUPP, ENOENT, true },
+        { EOPNOTSUPP, EOPNOTSUPP, true },
+        { ENOSPC, 0, false },
+        { ENOSPC, EOPNOTSUPP, false },
+        { ENOSPC, EINVAL, false }
+    };
+
+    start_video();
+    for (int i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window = SDL_CreateWindow("test", 320, 240, 0);
+        SDL_Surface *framebuffer;
+
+        printf("posix_fallocate() returns %d, errno is %d\n", tests[i].error, tests[i].leftover_errno);
+        REQUIRE(window != NULL);
+        fallocate_error = tests[i].error;
+        leftover_errno = tests[i].leftover_errno;
+        framebuffer = SDL_GetWindowSurface(window);
+        fallocate_error = 0;
+        CHECK((framebuffer != NULL) == tests[i].has_surface);
+        if (framebuffer) {
+            CHECK(SDL_FillSurfaceRect(framebuffer, NULL, 0xFFFFFFFF));
+            CHECK(SDL_UpdateWindowSurface(window));
+        }
+        SDL_DestroyWindow(window);
+    }
+    stop_video();
+}
+
 /* An output can have no mode, for example when it's disabled. */
 static void output_without_size(void)
 {
@@ -1068,6 +1124,7 @@ static const RegressionCase cases[] = {
     { "client_side_decorations", client_side_decorations },
     { "icon_with_equal_sizes", icon_with_equal_sizes },
     { "surface_of_huge_window", surface_of_huge_window },
+    { "surface_without_fallocate", surface_without_fallocate },
     { "output_without_size", output_without_size },
     { "buffer_scale_after_fullscreen", buffer_scale_after_fullscreen },
     { "tearing_hint_of_second_window", tearing_hint_of_second_window },
