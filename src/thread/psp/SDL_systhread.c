@@ -36,7 +36,17 @@
 
 static int ThreadEntry(SceSize args, void *argp)
 {
-    SDL_RunThread(*(SDL_Thread **)argp);
+    SDL_Thread *thread = *(SDL_Thread **)argp;
+    SDL_AtomicInt *done = (SDL_AtomicInt *)thread->data;
+
+    SDL_RunThread(thread);
+
+    // The SDL_Thread may be gone now
+    if (!SDL_CompareAndSwapAtomicInt(done, 0, 1)) {
+        // Nobody waits for a detached thread, so it has to delete itself
+        SDL_free(done);
+        sceKernelExitDeleteThread(0);
+    }
     return 0;
 }
 
@@ -59,10 +69,17 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
         SDL_strlcpy(thread_name, thread->name, PSP_THREAD_NAME_MAX);
     }
 
+    // Whichever comes first sets this, the end of the thread or SDL_SYS_DetachThread()
+    thread->data = SDL_calloc(1, sizeof(SDL_AtomicInt));
+    if (!thread->data) {
+        return false;
+    }
+
     thread->handle = sceKernelCreateThread(thread_name, ThreadEntry,
                                            priority, thread->stacksize ? ((int)thread->stacksize) : 0x8000,
                                            PSP_THREAD_ATTR_VFPU, NULL);
     if (thread->handle < 0) {
+        SDL_free(thread->data);
         return SDL_SetError("sceKernelCreateThread() failed");
     }
 
@@ -86,12 +103,15 @@ void SDL_SYS_WaitThread(SDL_Thread *thread)
 {
     sceKernelWaitThreadEnd(thread->handle, NULL);
     sceKernelDeleteThread(thread->handle);
+    SDL_free(thread->data);
 }
 
 void SDL_SYS_DetachThread(SDL_Thread *thread)
 {
-    // !!! FIXME: is this correct?
-    sceKernelDeleteThread(thread->handle);
+    if (!SDL_CompareAndSwapAtomicInt((SDL_AtomicInt *)thread->data, 0, 1)) {
+        // The thread has already ended, or is about to
+        SDL_SYS_WaitThread(thread);
+    }
 }
 
 void SDL_SYS_KillThread(SDL_Thread *thread)

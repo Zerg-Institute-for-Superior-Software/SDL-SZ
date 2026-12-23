@@ -414,12 +414,26 @@ extern int sceKernelPowerTick(int type);
 
 /* Threads */
 
+typedef unsigned int SceSize;
+typedef int (*SceKernelThreadEntry)(SceSize size, void *arguments);
+
 typedef struct
 {
     unsigned int size;
+    char name[32];
     int currentPriority;
 } SceKernelThreadInfo;
 
+typedef struct
+{
+    int unused;
+} SceKernelThreadOptParam;
+
+extern SceUID sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int priority, SceSize stack_size, SceUInt attributes, int cpu_mask, const SceKernelThreadOptParam *option);
+extern int sceKernelStartThread(SceUID thread, SceSize size, void *arguments);
+extern int sceKernelExitDeleteThread(int status);
+extern int sceKernelDeleteThread(SceUID thread);
+extern int sceKernelWaitThreadEnd(SceUID thread, int *status, SceUInt *timeout);
 extern SceUID sceKernelGetThreadId(void);
 extern int sceKernelGetThreadInfo(SceUID thread, SceKernelThreadInfo *info);
 extern int sceKernelChangeThreadPriority(SceUID thread, int priority);

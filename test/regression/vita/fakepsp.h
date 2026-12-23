@@ -53,6 +53,35 @@ extern int sceRtcGetCurrentTick(u64 *tick);
 extern int sceRtcSetTick(ScePspDateTime *time, const u64 *tick);
 extern int sceRtcConvertUtcToLocalTime(const u64 *utc, u64 *local_time);
 
+/* Threads */
+
+#define PSP_THREAD_ATTR_VFPU 0x00004000
+
+typedef unsigned int SceSize;
+typedef int (*SceKernelThreadEntry)(SceSize size, void *arguments);
+
+typedef struct
+{
+    SceSize size;
+    char name[32];
+    int currentPriority;
+} SceKernelThreadInfo;
+
+typedef struct
+{
+    int unused;
+} SceKernelThreadOptParam;
+
+extern SceUID sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int priority, int stack_size, SceUInt attributes, SceKernelThreadOptParam *option);
+extern int sceKernelStartThread(SceUID thread, SceSize size, void *arguments);
+extern int sceKernelExitDeleteThread(int status);
+extern int sceKernelDeleteThread(SceUID thread);
+extern int sceKernelTerminateDeleteThread(SceUID thread);
+extern int sceKernelWaitThreadEnd(SceUID thread, SceUInt *timeout);
+extern SceUID sceKernelGetThreadId(void);
+extern int sceKernelReferThreadStatus(SceUID thread, SceKernelThreadInfo *info);
+extern int sceKernelChangeThreadPriority(SceUID thread, int priority);
+
 /* Semaphores */
 
 typedef enum

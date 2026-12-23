@@ -44,6 +44,7 @@ foreach(header
 endforeach()
 
 foreach(header
+    pspkerneltypes.h
     pspkerror.h
     psprtc.h
     pspthreadman.h
@@ -161,6 +162,24 @@ if(SDL_SENSOR)
             SDL_VITA_SensorDriver=SDL_DUMMY_SensorDriver
         CASES
             leaks
+    )
+endif()
+
+# The threads of the kernel are those of the host
+if(SDL_THREAD_PTHREAD)
+    set(thread_cases
+        detached_threads
+        joined_threads
+    )
+    add_vita_regression_test(thread
+        SOURCES regress_vita_thread.c
+        DEFINITIONS SDL_THREAD_VITA=1
+        CASES ${thread_cases}
+    )
+    add_psp_regression_test(thread
+        SOURCES regress_vita_thread.c
+        DEFINITIONS SDL_THREAD_PSP=1
+        CASES ${thread_cases}
     )
 endif()
 
