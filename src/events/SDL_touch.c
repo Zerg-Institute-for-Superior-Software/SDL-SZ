@@ -413,10 +413,11 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
         }
 
         // SDL_HINT_MOUSE_TOUCH_EVENTS: if not set, discard synthetic touch events coming from platform layer
-        if (!mouse->mouse_touch_events && (id == SDL_MOUSE_TOUCHID)) {
+        // Fingers that are already down are still released, this happens when their device is removed.
+        if (down && !mouse->mouse_touch_events && (id == SDL_MOUSE_TOUCHID)) {
             SDL_UnlockTouch();
             return;
-        } else if (!mouse->pen_touch_events && (id == SDL_PEN_TOUCHID)) {
+        } else if (down && !mouse->pen_touch_events && (id == SDL_PEN_TOUCHID)) {
             SDL_UnlockTouch();
             return;
         }
@@ -576,6 +577,22 @@ void SDL_SendTouchMotion(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid
     SDL_UnlockTouch();
 }
 
+// The driver doesn't send the release of fingers that are still down on a device when it is removed
+static void SDL_CancelFingers(SDL_Touch *touch)
+{
+    SDL_AssertTouchLocked();
+
+    for (int i = touch->num_fingers - 1; i >= 0; --i) {
+        const SDL_Finger *finger = touch->fingers[i];
+        SDL_SendTouch(0, touch->id, finger->id, NULL, SDL_EVENT_FINGER_CANCELED, finger->x, finger->y, 0.0f);
+    }
+
+    if (finger_touching && track_touchid == touch->id) {
+        // The synthetic mouse follows a finger that isn't in the list, because it is on a mouse passthrough window
+        SDL_SendTouch(0, touch->id, track_fingerid, NULL, SDL_EVENT_FINGER_CANCELED, 0.0f, 0.0f, 0.0f);
+    }
+}
+
 void SDL_DelTouch(SDL_TouchID id)
 {
     int i, index;
@@ -589,12 +606,16 @@ void SDL_DelTouch(SDL_TouchID id)
             return;
         }
 
-        index = SDL_GetTouchIndex(id);
         touch = SDL_GetTouch(id);
         if (!touch) {
             SDL_UnlockTouch();
             return;
         }
+
+        SDL_CancelFingers(touch);
+
+        // Event watchers can change the list of devices when they get the events, so this comes after that
+        index = SDL_GetTouchIndex(id);
 
         for (i = 0; i < touch->max_fingers; ++i) {
             SDL_free(touch->fingers[i]);
@@ -611,10 +632,20 @@ void SDL_DelTouch(SDL_TouchID id)
 
 void SDL_QuitTouch(void)
 {
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
     int i;
 
     SDL_LockTouch();
     {
+        if (!_this || _this->is_quitting) {
+            // Forget the fingers that are down, we don't send events when we are quitting
+            for (i = 0; i < SDL_num_touch; ++i) {
+                SDL_touchDevices[i]->num_fingers = 0;
+            }
+            finger_touching = false;
+            finger_pressed_mouse = false;
+        }
+
         for (i = SDL_num_touch; i--;) {
             SDL_DelTouch(SDL_touchDevices[i]->id);
         }

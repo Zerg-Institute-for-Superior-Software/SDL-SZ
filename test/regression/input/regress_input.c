@@ -407,6 +407,120 @@ static void finger_up_without_window(void)
     SDL_Quit();
 }
 
+static void CheckTap(SDL_TouchID touch, SDL_Window *window)
+{
+    SendTouch(touch, 1, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK);
+    SendTouch(touch, 1, window, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+}
+
+static bool SDLCALL DisableTouchEmulation(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_FINGER_CANCELED) {
+        SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    }
+    return true;
+}
+
+static void remove_touch_device_with_finger(void)
+{
+    SDL_Window *window;
+    SDL_Event event;
+    SDL_TouchID *devices;
+    int count = 0;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+
+    /* Without fingers nothing happens */
+    SDL_DelTouch(TOUCHPAD);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 0);
+
+    /* The device is unplugged with two fingers on it */
+    SDL_zero(event);
+    SendTouch(TOUCHSCREEN, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    SendTouch(TOUCHSCREEN, 6, window, SDL_EVENT_FINGER_DOWN, 0.25f, 0.75f);
+    CHECK_TOUCH_EVENTS(2, 0, 0, 1, 0);
+    SDL_DelTouch(TOUCHSCREEN);
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_PEEKEVENT, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED), 1);
+    CHECK_INT(event.type, SDL_EVENT_FINGER_CANCELED);
+    CHECK_INT(event.tfinger.touchID, TOUCHSCREEN);
+    CHECK_INT(event.tfinger.fingerID, 6);
+    CHECK_INT(event.tfinger.x * 100.0f, 25);
+    CHECK_INT(event.tfinger.y * 100.0f, 75);
+    CHECK_TOUCH_EVENTS(0, 0, 2, 0, 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+
+    /* Touches of another device move the mouse */
+    AddTouchDevices();
+    CheckTap(TOUCHPAD, window);
+    CheckTap(TOUCHSCREEN, window);
+
+    /* The X11 driver removes and adds all devices if it gets an event of an unknown one */
+    SendTouch(TOUCHPAD, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    SDL_QuitTouch();
+    AddTouchDevices();
+    CHECK_TOUCH_EVENTS(0, 0, 1, 0, 1);
+    CheckTap(TOUCHPAD, window);
+
+    /* This finger is on a window that lets input through, but the mouse isn't left waiting for it */
+    window->flags |= SDL_WINDOW_MOUSE_PASSTHROUGH;
+    SendTouch(TOUCHPAD, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    window->flags &= ~SDL_WINDOW_MOUSE_PASSTHROUGH;
+    SDL_DelTouch(TOUCHPAD);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 0);
+    CheckTap(TOUCHSCREEN, window);
+
+    /* The finger of the emulated touch device is lifted too if an app turns that off while the button is pressed */
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"));
+    PressMouse(window, true);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK_INT(CountFingers(SDL_MOUSE_TOUCHID), 1);
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0"));
+    CHECK_TOUCH_EVENTS(0, 0, 1, 0, 0);
+    PressMouse(window, false);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 1);
+
+    /* The app can remove the emulated device, which comes first in the list, when it gets the event for another one */
+    SDL_DelTouch(TOUCHSCREEN);
+    CHECK(SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"));
+    AddTouchDevices();
+    SendTouch(TOUCHPAD, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK(SDL_AddEventWatch(DisableTouchEmulation, NULL));
+    SDL_DelTouch(TOUCHPAD);
+    SDL_RemoveEventWatch(DisableTouchEmulation, NULL);
+    devices = SDL_GetTouchDevices(&count);
+    REQUIRE(devices != NULL);
+    CHECK_INT(count, 1);
+    CHECK_INT(devices[0], TOUCHSCREEN);
+    SDL_free(devices);
+
+    SDL_Quit();
+}
+
+static void quit_with_finger_down(void)
+{
+    SDL_Window *window;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+    SendTouch(TOUCHSCREEN, 5, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    SDL_Quit();
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+    CheckTap(TOUCHSCREEN, window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -415,6 +529,8 @@ static const RegressionCase cases[] = {
     { "button_released_on_destroyed_window", button_released_on_destroyed_window },
     { "finger_down_twice", finger_down_twice },
     { "finger_up_without_window", finger_up_without_window },
+    { "remove_touch_device_with_finger", remove_touch_device_with_finger },
+    { "quit_with_finger_down", quit_with_finger_down },
     { NULL, NULL }
 };
 

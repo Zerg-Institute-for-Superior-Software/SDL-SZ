@@ -8,4 +8,6 @@ add_sdl_regression_test(input
         button_released_on_destroyed_window
         finger_down_twice
         finger_up_without_window
+        remove_touch_device_with_finger
+        quit_with_finger_down
 )
