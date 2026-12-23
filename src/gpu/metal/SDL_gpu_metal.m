@@ -5575,6 +5575,12 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
         result->shader_formats = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
         renderer->sdlGPUDevice = result;
 
+        // Nothing could be drawn without these
+        if (renderer->availableCommandBufferCount == 0 || !renderer->submittedCommandBuffers) { // OOM
+            METAL_DestroyDevice(result);
+            return NULL;
+        }
+
         return result;
     }
 }

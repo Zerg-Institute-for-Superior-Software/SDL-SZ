@@ -1366,6 +1366,14 @@ static void *SDLCALL FailingCalloc(size_t nmemb, size_t size)
     return --num_good_callocs < 0 ? NULL : original_calloc(nmemb, size);
 }
 
+static int calloc_index;
+static int failing_calloc;
+
+static void *SDLCALL OneFailingCalloc(size_t nmemb, size_t size)
+{
+    return calloc_index++ == failing_calloc ? NULL : original_calloc(nmemb, size);
+}
+
 /* SDL_AcquireGPUCommandBuffer() returns NULL on failure, and only then */
 static void command_buffers_without_memory(void)
 {
@@ -1405,6 +1413,59 @@ static void command_buffers_without_memory(void)
         }
         DestroyDevice(device);
     }
+}
+
+/* A device has to work if there was a failure while it was created. Otherwise there is no device. */
+static void device_without_memory(void)
+{
+    SDL_malloc_func malloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_free_func free_func;
+    int num_callocs, num_missing = 0;
+    int fail_at; /* the allocation that fails, or -1 for the reallocations */
+
+    DestroyDevice(CreateDevice()); /* some things are only allocated once */
+
+    SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &free_func);
+    failing_calloc = -1;
+    calloc_index = 0;
+    SDL_SetMemoryFunctions(malloc_func, OneFailingCalloc, realloc_func, free_func);
+    DestroyDevice(CreateDevice());
+    num_callocs = calloc_index;
+    SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func);
+    REQUIRE(num_callocs > 10);
+
+    /* The last allocation is the SDL_GPUDevice. The command buffers and the list for them come right before it. */
+    for (fail_at = -1; fail_at < num_callocs - 1; fail_at = (fail_at < 0) ? num_callocs - 10 : fail_at + 1) {
+        SDL_GPUDevice *device;
+
+        printf("failure %d of %d\n", fail_at, num_callocs);
+        SDL_ClearError();
+        if (fail_at < 0) {
+            FailReallocations(true);
+        } else {
+            failing_calloc = fail_at;
+            calloc_index = 0;
+            SDL_SetMemoryFunctions(malloc_func, OneFailingCalloc, realloc_func, free_func);
+        }
+        device = MetalDriver.CreateDevice(false, false, 0);
+        SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func);
+        CHECK(*SDL_GetError() != '\0');
+
+        if (device) {
+            SDL_GPUCommandBuffer *cmd;
+
+            device->backend = MetalDriver.name;
+            cmd = SDL_AcquireGPUCommandBuffer(device);
+            REQUIRE(cmd != NULL);
+            CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+            DestroyDevice(device);
+        } else {
+            ++num_missing;
+            CHECK_INT(FakeMetal_CountObjects(), 0);
+        }
+    }
+    CHECK(num_missing > 0);
 }
 
 /* What a finished command buffer gives back may not fit into the lists of the device */
@@ -1537,6 +1598,7 @@ static const RegressionCase cases[] = {
     { "command_buffers_without_memory", command_buffers_without_memory },
     { "finished_commands_without_memory", finished_commands_without_memory },
     { "submission_without_memory", submission_without_memory },
+    { "device_without_memory", device_without_memory },
     { NULL, NULL }
 };
 
