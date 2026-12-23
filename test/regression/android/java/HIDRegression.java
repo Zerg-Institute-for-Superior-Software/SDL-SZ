@@ -19,6 +19,8 @@ import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
 import android.os.Handler;
 
 import java.util.ArrayList;
@@ -107,6 +109,23 @@ public class HIDRegression {
         return manager;
     }
 
+    private static Context context;
+    private static UsbManager usb;
+    private static UsbDevice usbDevice;
+
+    /* Starts SDL's USB support when there is a controller */
+    private static HIDDeviceManager startUSB() {
+        usbDevice = new UsbDevice("/dev/bus/usb/001/002");
+        usb = new UsbManager();
+        usb.devices.put(usbDevice.getDeviceName(), usbDevice);
+        context = new Context();
+        context.services.put(Context.USB_SERVICE, usb);
+
+        HIDDeviceManager manager = HIDDeviceManager.acquire(context);
+        manager.initialize(true, false);
+        return manager;
+    }
+
     private static void checkWrites(byte[]... expected) {
         checkEqual(gatt.writes.size(), expected.length, "number of writes");
         for (int i = 0; i < Math.min(gatt.writes.size(), expected.length); i++) {
@@ -149,10 +168,40 @@ public class HIDRegression {
         HIDDeviceManager.release(manager);
     }
 
+    /* The value of the request has the report type in the high byte and the report ID in the low byte */
+    private static void usbReportID() {
+        final int GET_REPORT = 0x01;
+        final int SET_REPORT = 0x09;
+        final int FEATURE_REPORT = 3;
+
+        HIDDeviceManager manager = startUSB();
+        check(manager.openDevice(DEVICE), "openDevice() works");
+
+        for (int id : new int[] { 0x00, 0x01, 0x7f, 0x80, 0xf2, 0xff }) {
+            /* Without report IDs, the 0 isn't sent */
+            int length = (id == 0) ? 15 : 16;
+
+            usb.connection.controlTransfers.clear();
+            check(manager.readReport(DEVICE, makeReport(id, 16), true), "readReport() works");
+            checkEqual(manager.writeReport(DEVICE, makeReport(id, 16), true), 16, "result for a feature report");
+
+            int[][] expected = {
+                { 0xa1, GET_REPORT, (FEATURE_REPORT << 8) | id, 0, length },
+                { 0x21, SET_REPORT, (FEATURE_REPORT << 8) | id, 0, length }
+            };
+            checkEqual(Arrays.deepToString(usb.connection.controlTransfers.toArray()), Arrays.deepToString(expected), "requests for report " + id);
+        }
+        manager.closeDevice(DEVICE);
+        HIDDeviceManager.release(manager);
+    }
+
     public static void main(String[] args) {
         switch (args[0]) {
             case "ble_report_length":
                 bleReportLength();
+                break;
+            case "usb_report_id":
+                usbReportID();
                 break;
             default:
                 throw new IllegalArgumentException(args[0]);

@@ -67,6 +67,7 @@ add_sdl_regression_script(android/java
     TIMEOUT 120
     CASES
         ble_report_length
+        usb_report_id
 )
 
 if(SDL_SENSOR_DUMMY)
