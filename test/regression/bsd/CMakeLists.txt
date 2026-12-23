@@ -49,5 +49,7 @@ if(SDL_DUMMYVIDEO)
         SOURCES regress_bsd_wscons.c
         CASES
             all_keys_up
+            leaks
+            failed_setup
     )
 endif()

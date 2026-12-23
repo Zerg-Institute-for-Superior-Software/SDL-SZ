@@ -41,11 +41,13 @@
 #define KS_Cmd_ScrollFwd  KS_Cmd_ScrollFastDown
 #endif
 
-#define RETIFIOCTLERR(x) \
-    if ((x) == -1) {     \
-        SDL_free(input); \
-        input = NULL;    \
-        return NULL;     \
+#define RETIFIOCTLERR(x)             \
+    if ((x) == -1) {                 \
+        close(input->fd);            \
+        SDL_free(input->keymap.map); \
+        SDL_free(input);             \
+        input = NULL;                \
+        return NULL;                 \
     }
 
 typedef struct SDL_WSCONS_mouse_input_data SDL_WSCONS_mouse_input_data;
@@ -432,11 +434,9 @@ static SDL_WSCONS_input_data *SDL_WSCONS_Init_Keyboard(const char *dev)
         return NULL;
     }
 
-    input->keyboardID = SDL_GetNextObjectID();
-    SDL_AddKeyboard(input->keyboardID, NULL);
-
     input->keymap.map = SDL_calloc(KS_NUMKEYCODES, sizeof(struct wscons_keymap));
     if (!input->keymap.map) {
+        close(input->fd);
         SDL_free(input);
         return NULL;
     }
@@ -449,6 +449,9 @@ static SDL_WSCONS_input_data *SDL_WSCONS_Init_Keyboard(const char *dev)
 #ifdef WSKBDIO_SETVERSION
     RETIFIOCTLERR(ioctl(input->fd, WSKBDIO_SETVERSION, &version));
 #endif
+
+    input->keyboardID = SDL_GetNextObjectID();
+    SDL_AddKeyboard(input->keyboardID, NULL);
     return input;
 }
 
@@ -478,6 +481,7 @@ void SDL_WSCONS_Quit(void)
                 close(input->fd);
                 input->fd = -1;
             }
+            SDL_free(input->keymap.map);
             SDL_free(input);
             input = NULL;
         }

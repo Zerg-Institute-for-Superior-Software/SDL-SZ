@@ -21,7 +21,9 @@
 
 #include <dev/wscons/wsconsio.h>
 
+#include "../../testautomation_memory.h"
 #include "../regression.h"
+#include "allocations.h"
 
 #define KEYCODE_A         30
 #define KEYCODE_B         48
@@ -33,6 +35,8 @@ static struct
     int events[2]; /* A pipe with the events that weren't read yet */
     int num_open;
     int leds;
+    int num_ioctls;
+    int failing_ioctl; /* 1 for the first one, and so on */
 } keyboard;
 
 static int FakeOpen(const char *path)
@@ -60,6 +64,10 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
     struct wscons_keymap *map;
 
     CHECK_INT(fd, keyboard.events[0]);
+    if (++keyboard.num_ioctls == keyboard.failing_ioctl) {
+        errno = EIO;
+        return -1;
+    }
     switch (request) {
     case WSKBDIO_GETMAP:
         map = ((struct wskbd_map_data *)arg)->map;
@@ -200,8 +208,82 @@ static void all_keys_up(void)
     stop();
 }
 
+static int count_keyboards(void)
+{
+    int count = -1;
+
+    SDL_free(SDL_GetKeyboards(&count));
+    return count;
+}
+
+static void leaks(void)
+{
+    int allocations = 0;
+    int i;
+
+    CountAllocations();
+    for (i = 0; i < 3; ++i) {
+        start();
+        CHECK_INT(count_keyboards(), 1);
+        stop();
+        if (i == 0) {
+            allocations = SDL_GetAtomicInt(&num_allocations); /* SDL_Quit() keeps some memory */
+        }
+    }
+    CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+}
+
+/* If the keyboard can't be used, nothing is left of it */
+static void failed_setup(void)
+{
+    int num_ioctls;
+    int num_failed;
+    int allocations;
+    bool failed;
+
+    CountAllocations();
+    start();
+    num_ioctls = keyboard.num_ioctls;
+    CHECK(num_ioctls > 0);
+    SDL_WSCONS_Quit();
+    CHECK_INT(keyboard.num_open, 0);
+    SDL_Quit();
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CHECK_INT(count_keyboards(), 0);
+    allocations = SDL_GetAtomicInt(&num_allocations);
+    for (keyboard.failing_ioctl = 1; keyboard.failing_ioctl <= num_ioctls; ++keyboard.failing_ioctl) {
+        printf("ioctl %d fails\n", keyboard.failing_ioctl);
+        keyboard.num_ioctls = 0;
+        SDL_WSCONS_Init();
+        CHECK_INT(keyboard.num_ioctls, keyboard.failing_ioctl);
+        CHECK_INT(keyboard.num_open, 0);
+        CHECK_INT(count_keyboards(), 0);
+        SDL_WSCONS_Quit();
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+    }
+
+    for (num_failed = 0; num_failed < 2; ++num_failed) {
+        printf("allocation %d fails\n", num_failed);
+        keyboard.num_ioctls = 0;
+        FailAllocation(num_failed);
+        SDL_WSCONS_Init();
+        failed = RestoreAllocations();
+        SDL_ClearError();
+        CHECK(failed);
+        CHECK_INT(keyboard.num_ioctls, 0);
+        CHECK_INT(keyboard.num_open, 0);
+        CHECK_INT(count_keyboards(), 0);
+        SDL_WSCONS_Quit();
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "all_keys_up", all_keys_up },
+    { "leaks", leaks },
+    { "failed_setup", failed_setup },
     { NULL, NULL }
 };
 
