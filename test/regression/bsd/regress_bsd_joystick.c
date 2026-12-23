@@ -253,6 +253,41 @@ static void axis_ranges(void)
     }
 }
 
+/* The axis stays at the end if the device goes past it, and doesn't jump to the other end */
+static void axis_past_range(void)
+{
+    static const struct
+    {
+        Sint32 minimum;
+        Sint32 maximum;
+        Sint32 below;
+        Sint32 above;
+    } tests[] = {
+        { -127, 127, -128, 128 },
+        { 1, 255, 0, 256 },
+        { 16, 1000, 0, 1023 },
+        { 0, 1, SDL_MIN_SINT32, SDL_MAX_SINT32 }
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Joystick *joystick;
+
+        printf("range %d to %d\n", (int)tests[i].minimum, (int)tests[i].maximum);
+        add_item(HUP_GENERIC_DESKTOP, HUG_X, tests[i].minimum, tests[i].maximum);
+        joystick = open_joystick();
+        send_report(&tests[i].maximum);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, 0), 32767);
+        send_report(&tests[i].below);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, 0), -32768);
+        send_report(&tests[i].above);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, 0), 32767);
+        send_report(&tests[i].minimum);
+        CHECK_INT(SDL_GetJoystickAxis(joystick, 0), -32768);
+        close_joystick(joystick);
+    }
+}
+
 /* The lowest value is up, and the next ones go around clockwise. All values outside of the range are the center. */
 static void hat_switch(void)
 {
@@ -334,6 +369,7 @@ static void dpad(void)
 static const RegressionCase cases[] = {
     { "axis_without_range", axis_without_range },
     { "axis_ranges", axis_ranges },
+    { "axis_past_range", axis_past_range },
     { "hat_switch", hat_switch },
 #ifdef TEST_OPENBSD
     { "dpad", dpad },

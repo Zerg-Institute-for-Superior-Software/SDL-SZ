@@ -657,6 +657,8 @@ static void BSD_JoystickUpdate(SDL_Joystick *joy)
                         v = (Sint32)hid_get_data(REP_BUF_DATA(rep), &hitem);
                         // The range comes from the device, so it may be empty
                         if (hitem.logical_minimum < hitem.logical_maximum) {
+                            // Some devices go past their range, and the axis would wrap around
+                            v = SDL_clamp(v, hitem.logical_minimum, hitem.logical_maximum);
                             v = (Sint32)(((SDL_JOYSTICK_AXIS_MAX - SDL_JOYSTICK_AXIS_MIN) * ((Sint64)v - hitem.logical_minimum)) / ((Sint64)hitem.logical_maximum - hitem.logical_minimum) + SDL_JOYSTICK_AXIS_MIN);
                             SDL_SendJoystickAxis(timestamp, joy, naxe, v);
                         }
