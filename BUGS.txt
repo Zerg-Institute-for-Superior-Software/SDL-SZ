@@ -1,19 +1,8 @@
+Bugs and feature requests for SDL-SZ (Super Zerged Edition) are tracked here:
 
-Bugs are now managed in the SDL issue tracker, here:
+    https://github.com/themuffinator/SDL-SZ/issues
 
-    https://github.com/libsdl-org/SDL/issues
+Please search existing issues first to see if a problem has already been reported or fixed,
+and include reproduction steps, platform details, and sanitizer/backtrace output when reporting bugs.
 
-You may report bugs there, and search to see if a given issue has already
- been reported, discussed, and maybe even fixed.
-
-
-You may also find help at the SDL forums/mailing list:
-
-    https://discourse.libsdl.org/
-
-or on Discord:
-
-    https://discord.com/invite/BwpFGBWsv8
-
-Bug reports are welcome here, but we really appreciate if you use the issue tracker, as bugs discussed on the mailing list or Discord may be forgotten or missed.
-
+Note: SDL-SZ is an independent fork of SDL3. Please do not report SDL-SZ-specific issues to upstream libsdl-org/SDL.

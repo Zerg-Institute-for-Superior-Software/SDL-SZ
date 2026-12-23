@@ -181,3 +181,6 @@ test/torturethread
 docs/output
 SDL.tag
 doxygen_warn.txt
+
+# Agentic temporary work files
+.agents/temp/

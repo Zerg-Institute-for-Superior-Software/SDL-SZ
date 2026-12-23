@@ -1,3 +1,12 @@
+# SDL-SZ (Super Zerged Edition) CREDITS
+
+## SDL-SZ Acknowledgements
+
+- **Vittorio Romeo** (`vittorioromeo`) — For the monumental 1,653-bugfix SDL3 security and correctness audit and comprehensive regression test suite (`vittorioromeo/SDL@audit/bugfixes`, [audit gist](https://gist.github.com/vittorioromeo/a4eb67f05dfab4ae24a9774fe738032a)), merged into SDL-SZ with full commit history and authorship preserved.
+- **Sam Lantinga and all upstream SDL contributors** — For creating and building Simple DirectMedia Layer over the decades under the zlib license.
+
+---
+
 # Simple DirectMedia Layer CREDITS
 
 Thanks to everyone who made this possible, including:
