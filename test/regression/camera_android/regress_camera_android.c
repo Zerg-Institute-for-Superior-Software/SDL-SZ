@@ -127,7 +127,14 @@ static void ACameraMetadata_free(ACameraMetadata *metadata)
 
 static camera_status_t ACameraMetadata_getConstEntry(const ACameraMetadata *metadata, uint32_t tag, ACameraMetadata_const_entry *entry)
 {
-    static const int32_t configurations[] = { AIMAGE_FORMAT_RGBA_8888, CAMERA_W, CAMERA_H, ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT };
+    /* The metadata of a camera is one block of memory, so other values follow */
+    static const int32_t configurations[64] = {
+        AIMAGE_FORMAT_RGBA_8888, CAMERA_W, CAMERA_H, ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT,
+        AIMAGE_FORMAT_RGBA_8888, 32, 24, ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_INPUT,
+        AIMAGE_FORMAT_RGB_565, 8, 4, ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT,
+        3, 7, 5, 0
+    };
+    static const int num_configurations = 3;
     static const int64_t durations[] = { AIMAGE_FORMAT_RGBA_8888, CAMERA_W, CAMERA_H, 33333333 };
     static const int32_t orientation = 90;
     static const uint8_t facing = ACAMERA_LENS_FACING_BACK;
@@ -136,7 +143,7 @@ static camera_status_t ACameraMetadata_getConstEntry(const ACameraMetadata *meta
     entry->tag = tag;
     switch (tag) {
     case ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS:
-        entry->count = SDL_arraysize(configurations);
+        entry->count = 4 * num_configurations; /* the number of integers */
         entry->data.i32 = configurations;
         break;
     case ACAMERA_SCALER_AVAILABLE_MIN_FRAME_DURATIONS:
@@ -521,8 +528,31 @@ static void available_while_open(void)
     SDL_Quit();
 }
 
+/* These are the ones in the camera's metadata, and nothing that comes after them in the memory */
+static void supported_formats(void)
+{
+    SDL_CameraSpec **specs;
+    int count = 0;
+
+    SDL_SetHintWithPriority(SDL_HINT_CAMERA_DRIVER, "android", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_CAMERA));
+    specs = SDL_GetCameraSupportedFormats(GetOtherCamera(0), &count);
+    REQUIRE(specs != NULL);
+    CHECK_INT(count, 2);
+    REQUIRE(count >= 2);
+    CHECK_INT(specs[0]->format, SDL_PIXELFORMAT_RGBA32);
+    CHECK_INT(specs[0]->width, CAMERA_W);
+    CHECK_INT(specs[0]->height, CAMERA_H);
+    CHECK_INT(specs[1]->format, SDL_PIXELFORMAT_RGB565);
+    CHECK_INT(specs[1]->width, 8);
+    CHECK_INT(specs[1]->height, 4);
+    SDL_free(specs);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "available_while_open", available_while_open },
+    { "supported_formats", supported_formats },
     { NULL, NULL }
 };
 
