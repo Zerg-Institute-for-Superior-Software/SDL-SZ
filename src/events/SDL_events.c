@@ -1186,16 +1186,17 @@ static int SDL_AddEvent(SDL_Event *event)
         SDL_EventQ.free = entry->next;
     }
 
-    if (SDL_EventLoggingVerbosity > 0) {
-        SDL_LogEvent(event);
-    }
-
     SDL_copyp(&entry->event, event);
     if (event->type == SDL_EVENT_POLL_SENTINEL) {
         SDL_AddAtomicInt(&SDL_sentinel_pending, 1);
     }
     entry->memory = NULL;
     SDL_TransferTemporaryMemoryToEvent(entry);
+
+    // The log output function may pump events, which frees the temporary memory of this thread
+    if (SDL_EventLoggingVerbosity > 0) {
+        SDL_LogEvent(event);
+    }
 
     if (SDL_EventQ.tail) {
         SDL_EventQ.tail->next = entry;

@@ -232,6 +232,15 @@ static bool SDLCALL CheckingWatch(void *userdata, SDL_Event *event)
     return true;
 }
 
+static void SDLCALL PumpingLogFunction(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    if (pump_at_type) {
+        pump_at_type = 0;
+        pump_in_callback();
+        ++num_pumped;
+    }
+}
+
 /* Sends each event in turn. The application gets it after a callback has pumped events, and then the memory is freed. */
 static void CheckAllEvents(void)
 {
@@ -303,6 +312,15 @@ static void pump_in_event_filter_and_reject(void)
     InitVideo();
     SDL_SetEventFilter(PumpingCallback, NULL);
     reject_event = true;
+    CheckAllEvents();
+    QuitVideo();
+}
+
+static void pump_in_log_function(void)
+{
+    InitVideo();
+    SDL_SetLogOutputFunction(PumpingLogFunction, NULL);
+    REQUIRE(SDL_SetHint(SDL_HINT_EVENT_LOGGING, "1"));
     CheckAllEvents();
     QuitVideo();
 }
@@ -478,6 +496,7 @@ static const RegressionCase cases[] = {
     { "pump_in_event_watch", pump_in_event_watch },
     { "pump_in_event_filter", pump_in_event_filter },
     { "pump_in_event_filter_and_reject", pump_in_event_filter_and_reject },
+    { "pump_in_log_function", pump_in_log_function },
     { "nested_event_watches", nested_event_watches },
     { "polled_event_while_watch_pumps", polled_event_while_watch_pumps },
     { "event_loop_in_watch", event_loop_in_watch },
