@@ -656,6 +656,41 @@ static void selection_out_of_memory(void)
     stop_video();
 }
 
+/* The application clears the primary selection of another client. A compositor may support it without the clipboard. */
+static void clear_primary_selection_without_clipboard(void)
+{
+    struct wl_resource *offer;
+    char *text;
+
+    AddGlobal(&zwp_primary_selection_device_manager_v1_interface, 1);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+
+    LockCompositor();
+    offered_type = "text/plain;charset=utf-8";
+    offered_data = "other client";
+    offered_size = strlen(offered_data);
+    SetRequestHook(send_offered_data);
+    offer = CreateServerObject(&zwp_primary_selection_offer_v1_interface, 1);
+    SendEvent(FindObject("zwp_primary_selection_device_v1", 0), "data_offer", offer);
+    SendEvent(offer, "offer", offered_type);
+    SendEvent(FindObject("zwp_primary_selection_device_v1", 0), "selection", offer);
+    UnlockCompositor();
+    settle();
+
+    CHECK(SDL_HasPrimarySelectionText());
+    text = SDL_GetPrimarySelectionText();
+    CHECK(text && SDL_strcmp(text, "other client") == 0);
+    SDL_free(text);
+
+    CHECK(SDL_SetPrimarySelectionText(""));
+    CHECK(!SDL_HasPrimarySelectionText());
+    text = SDL_GetPrimarySelectionText();
+    CHECK(text && text[0] == '\0');
+    SDL_free(text);
+    stop_video();
+}
+
 /* The application sets the primary selection when there isn't enough memory. */
 static void set_selection_out_of_memory(void)
 {
@@ -1598,6 +1633,7 @@ static const RegressionCase cases[] = {
     { "drag_during_slow_drop", drag_during_slow_drop },
     { "seat_removed_after_drop", seat_removed_after_drop },
     { "selection_out_of_memory", selection_out_of_memory },
+    { "clear_primary_selection_without_clipboard", clear_primary_selection_without_clipboard },
     { "set_selection_out_of_memory", set_selection_out_of_memory },
     { "system_cursor_after_scale_change", system_cursor_after_scale_change },
     { "animated_cursor_after_scale_change", animated_cursor_after_scale_change },
