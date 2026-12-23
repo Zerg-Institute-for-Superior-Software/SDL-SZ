@@ -10,7 +10,7 @@
   freely.
 */
 
-/* A variable of an application that is linked to the static library, for regress_cocoa_uikit_vulkan.m.
+/* A variable of an application that is linked to the static library, for the tests of the Vulkan loaders.
  *
  * A second definition would be an error for the linker. This one is weak, so the other one replaces
  * it, and the test can report that. */

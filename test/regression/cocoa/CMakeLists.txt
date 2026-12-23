@@ -35,6 +35,9 @@ foreach(header
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fakeuikit.h\"\n")
 endforeach()
 
+# _NSGetExecutablePath() is in the test that needs it
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/mach-o/dyld.h" CONTENT "#include <stdint.h>\n")
+
 # Makes a header with some functions of a source file. The tests that include it have to list it in their sources.
 function(extract_functions HEADER SOURCE FUNCTIONS)
     add_custom_command(
@@ -178,6 +181,14 @@ if(SDL_DUMMYVIDEO)
 endif()
 
 if(SDL_VULKAN)
+    add_cocoa_regression_test(vulkan
+        SOURCES
+            uikit_vulkan_application.c
+        CASES
+            library_paths
+            application_symbol
+    )
+
     add_cocoa_regression_test(uikit_vulkan
         SOURCES
             uikit_vulkan_application.c

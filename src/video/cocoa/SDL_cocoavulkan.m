@@ -37,7 +37,7 @@
 // for _NSGetExecutablePath
 #include <mach-o/dyld.h>
 
-const char *defaultPaths[] = {
+static const char *defaultPaths[] = {
     "@executable_path/../Frameworks/libMoltenVK.dylib",
     "vulkan.framework/vulkan",
     "libvulkan.1.dylib",
