@@ -123,9 +123,50 @@ static void address_from_file(void)
     }
 }
 
+static void modifiers(void)
+{
+    static const struct
+    {
+        SDL_Keymod sdl;
+        dbus_uint32_t ibus;
+    } mods[] = {
+        { SDL_KMOD_NONE, 0 },
+        { SDL_KMOD_LSHIFT, IBUS_SHIFT_MASK },
+        { SDL_KMOD_RSHIFT, IBUS_SHIFT_MASK },
+        { SDL_KMOD_LCTRL, IBUS_CONTROL_MASK },
+        { SDL_KMOD_RCTRL, IBUS_CONTROL_MASK },
+        { SDL_KMOD_LALT, IBUS_MOD1_MASK },
+        { SDL_KMOD_RALT, IBUS_MOD1_MASK },
+        { SDL_KMOD_LGUI, IBUS_SUPER_MASK },
+        { SDL_KMOD_RGUI, IBUS_META_MASK },
+        { SDL_KMOD_CAPS, IBUS_LOCK_MASK },
+        { SDL_KMOD_NUM, IBUS_MOD2_MASK },
+        { SDL_KMOD_MODE, IBUS_MOD5_MASK },
+        { SDL_KMOD_RSHIFT | SDL_KMOD_LCTRL | SDL_KMOD_RALT, IBUS_SHIFT_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK }
+    };
+    int i;
+
+    REQUIRE(StartTestService(IBUS_SERVICE, HandleCall));
+    SDL_setenv_unsafe("IBUS_ADDRESS", getenv("DBUS_SESSION_BUS_ADDRESS"), 1);
+    HookDBus();
+    REQUIRE(SDL_IBus_Init());
+    for (i = 0; i < (int)SDL_arraysize(mods); ++i) {
+        SDL_SetModState(mods[i].sdl);
+        CHECK(SDL_IBus_ProcessKeyEvent('a', 38, true));
+        CHECK_INT(key_event.state, mods[i].ibus);
+        CHECK(SDL_IBus_ProcessKeyEvent('a', 38, false));
+        CHECK_INT(key_event.state, mods[i].ibus | (1 << 30)); /* IBUS_RELEASE_MASK */
+    }
+    CHECK_INT(key_event.count, 2 * SDL_arraysize(mods));
+    SDL_IBus_Quit();
+    SDL_Quit();
+    StopTestService();
+}
+
 static const RegressionCase cases[] = {
     { "address_from_environment", address_from_environment },
     { "address_from_file", address_from_file },
+    { "modifiers", modifiers },
     { NULL, NULL }
 };
 

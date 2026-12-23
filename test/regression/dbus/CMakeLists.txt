@@ -67,4 +67,5 @@ add_sdl_regression_test(dbus/ibus
     CASES
         address_from_environment
         address_from_file
+        modifiers
 )
