@@ -18,6 +18,7 @@ add_sdl_regression_test(joystick_linux
         axis_value_out_of_range
         axis_range_with_deadzone
         axis_with_only_deadzone
+        classic_initial_state
         unplug_after_mapping_check
         close_after_mapping_check
 )

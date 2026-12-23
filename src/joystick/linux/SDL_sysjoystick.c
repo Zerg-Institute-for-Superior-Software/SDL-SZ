@@ -2096,7 +2096,8 @@ static void HandleClassicEvents(SDL_Joystick *joystick)
     while ((len = read(joystick->hwdata->fd, events, sizeof(events))) > 0) {
         len /= sizeof(events[0]);
         for (i = 0; i < len; ++i) {
-            switch (events[i].type) {
+            // The state at the time of opening comes as events with JS_EVENT_INIT
+            switch (events[i].type & ~JS_EVENT_INIT) {
             case JS_EVENT_BUTTON:
                 code = joystick->hwdata->key_pam[events[i].number];
                 SDL_SendJoystickButton(timestamp, joystick,

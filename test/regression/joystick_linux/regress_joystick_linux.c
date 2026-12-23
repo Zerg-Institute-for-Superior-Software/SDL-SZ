@@ -781,6 +781,37 @@ static void axis_with_only_deadzone(void)
     CloseJoystick(joystick);
 }
 
+static void classic_initial_state(void)
+{
+    FakeDevice *device = PlugClassicJoystick();
+    SDL_Joystick *joystick;
+
+    /* joydev starts with events that tell the current state */
+    QueueClassicEvent(device, JS_EVENT_BUTTON | JS_EVENT_INIT, 0, 0);
+    QueueClassicEvent(device, JS_EVENT_BUTTON | JS_EVENT_INIT, 1, 1);
+    QueueClassicEvent(device, JS_EVENT_AXIS | JS_EVENT_INIT, 0, -1000);
+    QueueClassicEvent(device, JS_EVENT_AXIS | JS_EVENT_INIT, 1, 32767);
+    QueueClassicEvent(device, JS_EVENT_AXIS | JS_EVENT_INIT, 2, -32767);
+    QueueClassicEvent(device, JS_EVENT_AXIS | JS_EVENT_INIT, 3, 0);
+    joystick = OpenJoystick();
+    CHECK(!SDL_GetJoystickButton(joystick, 0));
+    CHECK(SDL_GetJoystickButton(joystick, 1));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 0), -1000);
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 1), 32767);
+    CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_LEFT);
+
+    QueueClassicEvent(device, JS_EVENT_BUTTON, 0, 1);
+    QueueClassicEvent(device, JS_EVENT_BUTTON, 1, 0);
+    QueueClassicEvent(device, JS_EVENT_AXIS, 0, 20000);
+    QueueClassicEvent(device, JS_EVENT_AXIS, 2, 0);
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetJoystickButton(joystick, 0));
+    CHECK(!SDL_GetJoystickButton(joystick, 1));
+    CHECK_INT(SDL_GetJoystickAxis(joystick, 0), 20000);
+    CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+    CloseJoystick(joystick);
+}
+
 /* Makes SDL check whether the device is a gamepad while the joystick is open */
 static SDL_Joystick *OpenAndCheckMapping(void)
 {
@@ -845,6 +876,7 @@ static const RegressionCase cases[] = {
     { "axis_value_out_of_range", axis_value_out_of_range },
     { "axis_range_with_deadzone", axis_range_with_deadzone },
     { "axis_with_only_deadzone", axis_with_only_deadzone },
+    { "classic_initial_state", classic_initial_state },
     { "unplug_after_mapping_check", unplug_after_mapping_check },
     { "close_after_mapping_check", close_after_mapping_check },
     { NULL, NULL }
