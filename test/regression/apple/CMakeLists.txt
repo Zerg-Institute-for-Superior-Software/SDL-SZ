@@ -3,6 +3,16 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     return()
 endif()
 
+if(SDL_HAPTIC)
+    add_sdl_regression_test(apple/haptic
+        SOURCES regress_apple_haptic.c fake_iokit.c
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        CASES
+            product_name
+            missing_product_name
+    )
+endif()
+
 # The Objective-C code runs on the small runtime in objc_runtime.c. Only clang can compile it, because GCC has neither
 # automatic reference counting nor blocks. It's compiled as C with additional options, so that the build doesn't need
 # to enable the language.

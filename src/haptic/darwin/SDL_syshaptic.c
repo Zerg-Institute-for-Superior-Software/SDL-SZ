@@ -357,8 +357,10 @@ static bool HIDGetDeviceProduct(io_service_t dev, char *name)
     CFMutableDictionaryRef hidProperties, usbProperties;
     io_registry_entry_t parent1, parent2;
     kern_return_t ret;
+    bool result = false;
 
     hidProperties = usbProperties = 0;
+    parent1 = parent2 = IO_OBJECT_NULL;
 
     ret = IORegistryEntryCreateCFProperties(dev, &hidProperties,
                                             kCFAllocatorDefault, kNilOptions);
@@ -389,30 +391,31 @@ static bool HIDGetDeviceProduct(io_service_t dev, char *name)
                 refCF = CFDictionaryGetValue(usbProperties,
                                              CFSTR("USB Product Name"));
             }
-            if (refCF) {
-                if (!CFStringGetCString(refCF, name, 256,
-                                        CFStringGetSystemEncoding())) {
-                    return SDL_SetError("Haptic: CFStringGetCString error retrieving pDevice->product.");
-                }
+            if (refCF && !CFStringGetCString(refCF, name, 256,
+                                             CFStringGetSystemEncoding())) {
+                SDL_SetError("Haptic: CFStringGetCString error retrieving pDevice->product.");
+            } else {
+                result = true;
             }
 
             CFRelease(usbProperties);
         } else {
-            return SDL_SetError("Haptic: IORegistryEntryCreateCFProperties failed to create usbProperties.");
-        }
-
-        // Release stuff.
-        if (kIOReturnSuccess != IOObjectRelease(parent2)) {
-            SDL_SetError("Haptic: IOObjectRelease error with parent2.");
-        }
-        if (kIOReturnSuccess != IOObjectRelease(parent1)) {
-            SDL_SetError("Haptic: IOObjectRelease error with parent1.");
+            SDL_SetError("Haptic: IORegistryEntryCreateCFProperties failed to create usbProperties.");
         }
     } else {
-        return SDL_SetError("Haptic: Error getting registry entries.");
+        SDL_SetError("Haptic: Error getting registry entries.");
     }
 
-    return true;
+    // Release stuff.
+    if (parent2 != IO_OBJECT_NULL && kIOReturnSuccess != IOObjectRelease(parent2)) {
+        SDL_SetError("Haptic: IOObjectRelease error with parent2.");
+    }
+    if (parent1 != IO_OBJECT_NULL && kIOReturnSuccess != IOObjectRelease(parent1)) {
+        SDL_SetError("Haptic: IOObjectRelease error with parent1.");
+    }
+    CFRelease(hidProperties);
+
+    return result;
 }
 
 #define FF_TEST(ff, s)                    \
