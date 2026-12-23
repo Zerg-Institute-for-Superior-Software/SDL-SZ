@@ -119,6 +119,10 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
     props = SDL_calloc(len + 1, sizeof(FriBidiArabicProp));
     levels = SDL_calloc(len + 1, sizeof(FriBidiLevel));
     types = SDL_calloc(len + 1, sizeof(FriBidiCharType));
+    result = NULL;
+    if (!props || !levels || !types) {
+        goto done;
+    }
 
     /* Shape */
     fribidi->get_bidi_types(str, len, types);
@@ -151,18 +155,22 @@ char *SDL_FriBidi_Process(SDL_FriBidi *fribidi, char *utf8, ssize_t utf8_len, bo
 
     /* Convert back to UTF8 */
     result = SDL_malloc(len * 4 + 1);
+    if (!result) {
+        goto done;
+    }
     fribidi->unicode_to_charset(FRIBIDI_CHAR_SET_UTF8, str, len, result);
 
+    if (out_par_type) {
+        *out_par_type = str_direction;
+    }
+
+done:
     /* Cleanup */
     SDL_free(levels);
     SDL_free(props);
     SDL_free(types);
     SDL_free(str);
 
-    /* Return */
-    if (out_par_type) {
-        *out_par_type = str_direction;
-    }
     return result;
 }
 

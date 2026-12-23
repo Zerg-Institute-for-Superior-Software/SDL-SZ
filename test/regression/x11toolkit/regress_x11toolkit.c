@@ -100,6 +100,7 @@ static char *TestIconvString(const char *tocode, const char *fromcode, const cha
 
 #include "video/x11/SDL_x11toolkit.c"
 
+#include "../../testautomation_memory.h"
 #include "regression.h"
 
 /* "file" in Thai: three characters and a mark above the last one, 3 bytes each */
@@ -1080,16 +1081,17 @@ static void InitOfflineWindow(SDL_ToolkitWindowX11 *window)
 
 static SDL_ListNode *MakeText(SDL_ToolkitWindowX11 *window, const char *text)
 {
-    char *copy = SDL_strdup(text);
+    char *copy = strdup(text);
     SDL_ListNode *list;
 
+    REQUIRE(copy != NULL);
 #ifdef HAVE_FRIBIDI_H
     list = X11Toolkit_MakeTextElements(window, copy, strlen(copy), NULL);
 #else
     list = X11Toolkit_MakeTextElements(window, copy, strlen(copy));
 #endif
     X11Toolkit_ShapeTextElements(window, list);
-    SDL_free(copy);
+    free(copy);
     return list;
 }
 
@@ -1175,6 +1177,68 @@ static void thai_between_latin(void)
     window.fribidi = SDL_FriBidi_Create();
     CheckMixedText(&window);
     SDL_FriBidi_Destroy(window.fribidi);
+#endif
+}
+
+/* Lets every allocation fail once. There is either no text or all of it, and nothing leaks. */
+static void CheckTextWithoutMemory(SDL_ToolkitWindowX11 *window)
+{
+    int blocks, i;
+    bool failed;
+
+    SDL_OutOfMemory(); /* SDL keeps the memory for errors */
+    blocks = SDL_GetAtomicInt(&live_blocks);
+    i = 0;
+    do {
+        SDL_ListNode *list;
+        SDL_Rect rect;
+
+        FailAllocation(i++);
+        list = MakeText(window, "Open " THAI_WORD);
+        failed = RestoreAllocations();
+
+        CHECK(list || failed);
+        if (list) {
+            CHECK_INT(FindText(list, "Open ")->rect.w, 6 * strlen("Open "));
+            X11Toolkit_GetTextElementsRect(list, &rect);
+            if (rect.w == 6 * strlen("Open " THAI_WORD)) {
+#ifdef HAVE_LIBTHAI_H
+                CHECK(!FindText(list, THAI_WORD)->thai_overlays);
+#endif
+            } else {
+                /* libthai takes the mark out of the word, and it is drawn separately */
+                CHECK_INT(rect.w, 6 * (strlen("Open " THAI_WORD) - 3));
+#ifdef HAVE_LIBTHAI_H
+                CHECK(((const SDL_ToolkitTextElementX11 *)list->next->entry)->thai_overlays != NULL);
+#endif
+            }
+        }
+        X11Toolkit_FreeTextElements(list);
+        CHECK_INT(SDL_GetAtomicInt(&live_blocks), blocks);
+    } while (failed);
+    CHECK(i > 10);
+}
+
+static void text_out_of_memory(void)
+{
+    SDL_ToolkitWindowX11 window;
+
+    UseCountingAllocator();
+    InitOfflineWindow(&window);
+    CheckTextWithoutMemory(&window);
+
+#ifdef HAVE_FRIBIDI_H
+    window.fribidi = SDL_FriBidi_Create();
+    window.do_shaping = true;
+    CheckTextWithoutMemory(&window);
+    SDL_FriBidi_Destroy(window.fribidi);
+    window.fribidi = NULL;
+#endif
+
+#ifdef HAVE_LIBTHAI_H
+    window.th = SDL_LibThai_Create();
+    CheckTextWithoutMemory(&window);
+    SDL_LibThai_Destroy(window.th);
 #endif
 }
 
@@ -1309,6 +1373,91 @@ static void box_out_of_memory(void)
             CHECK_INT(button_id, 1);
         }
     }
+}
+
+/* A step that checks that the box has its message and its button, with all of their text */
+static void CheckTexts(SDL_ToolkitWindowX11 *window)
+{
+    int num_texts = 0;
+    size_t i, j;
+    SDL_Rect rect;
+
+    for (i = 0; i < window->controls_sz; ++i) {
+        const SDL_ToolkitControlX11 *control = window->controls[i];
+
+        if (control->func_draw == X11Toolkit_DrawLabelControl) {
+            const SDL_ToolkitLabelControlX11 *label = (const SDL_ToolkitLabelControlX11 *)control;
+            for (j = 0; j < label->sz; ++j) {
+                X11Toolkit_GetTextElementsRect(label->lines[j].text, &rect);
+                CHECK(rect.w > 0);
+                ++num_texts;
+            }
+        } else if (control->func_draw == X11Toolkit_DrawButtonControl) {
+            X11Toolkit_GetTextElementsRect(((const SDL_ToolkitButtonControlX11 *)control)->text, &rect);
+            CHECK(rect.w > 0);
+            ++num_texts;
+        }
+    }
+    CHECK_INT(num_texts, 3);
+}
+
+#ifdef X_HAVE_UTF8_STRING
+/* A server that has all fonts. XCreateFontSet() itself leaks a string if there is no font. */
+static XFontSet CreateFixedFontSet(Display *display, _Xconst char *names, char ***missing, int *num_missing, char **def_string)
+{
+    return real_XCreateFontSet(display, names ? "fixed" : NULL, missing, num_missing, def_string);
+}
+#endif
+
+/* Lets every allocation fail once. The box either can't be shown, or it works and nothing important is missing. */
+static void box_text_out_of_memory(void)
+{
+    static const UserStep steps[] = { CheckTexts, ChangeScaleTo200, CheckTexts, PressReturn, NULL };
+    static const SDL_MessageBoxButtonData button = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK" };
+    SDL_MessageBoxData data;
+    int num_boxes = 0;
+    int i = 0;
+    bool failed;
+
+    NeedXServer();
+#ifdef X_HAVE_UTF8_STRING
+    real_XCreateFontSet = X11_XCreateFontSet;
+    X11_XCreateFontSet = CreateFixedFontSet;
+#endif
+
+    SDL_zero(data);
+    data.flags = SDL_MESSAGEBOX_ERROR;
+    data.title = "Test";
+    data.message = "The " THAI_WORD " is damaged\nTry again";
+    data.numbuttons = 1;
+    data.buttons = &button;
+
+    /* SDL keeps some memory, like the strings of the hints */
+    SetScale("1");
+    CHECK(ShowBox(&data, NULL, steps));
+
+    do {
+        int button_id = 777;
+        bool result;
+
+        SetScale("1");
+        user_steps = steps;
+        user_closed_box = false;
+        FailAllocation(i++);
+        result = SDL_ShowMessageBox(&data, &button_id);
+        failed = RestoreAllocations();
+        box = NULL;
+
+        CHECK(result || failed);
+        CHECK(!user_closed_box);
+        CHECK_INT(button_id, result ? 1 : -1);
+        if (result) {
+            CHECK(!*user_steps);
+            ++num_boxes;
+        }
+    } while (failed);
+    CHECK(num_boxes > 1);
+    CHECK(num_boxes < i);
 }
 
 static bool IsRightToLeft(const char *locale)
@@ -1585,9 +1734,11 @@ static const RegressionCase cases[] = {
     { "thai_without_libthai", thai_without_libthai },
     { "thai_without_converter", thai_without_converter },
     { "thai_between_latin", thai_between_latin },
+    { "text_out_of_memory", text_out_of_memory },
     { "closed_without_button", closed_without_button },
     { "locale_after_failure", locale_after_failure },
     { "box_out_of_memory", box_out_of_memory },
+    { "box_text_out_of_memory", box_text_out_of_memory },
     { "persian_is_right_to_left", persian_is_right_to_left },
     { "frees_preferred_locales", frees_preferred_locales },
     { "centered_on_parent", centered_on_parent },

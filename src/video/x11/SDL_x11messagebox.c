@@ -265,6 +265,9 @@ static bool X11_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int
     }
     controls.icon = X11Toolkit_CreateIconControl(controls.window, messageboxdata->flags);
     controls.message = X11Toolkit_CreateLabelControl(controls.window, (char *)messageboxdata->message);
+    if (!controls.message && *messageboxdata->message) {
+        goto done;
+    }
     for (i = 0; i < messageboxdata->numbuttons; i++) {
         controls.buttons[i] = X11Toolkit_CreateButtonControl(controls.window, &messageboxdata->buttons[i]);
         if (!controls.buttons[i]) {
