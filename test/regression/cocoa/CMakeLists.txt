@@ -54,6 +54,14 @@ function(add_cocoa_regression_test NAME)
     )
 endfunction()
 
+# This one is C, but the EGL headers of SDL define some types twice, which C99 doesn't allow
+set_source_files_properties(regress_cocoa_fullscreen_space.c PROPERTIES COMPILE_OPTIONS "-std=gnu11")
+add_sdl_regression_test(cocoa/fullscreen_space
+    SOURCES regress_cocoa_fullscreen_space.c
+    CASES
+        desktop_change
+)
+
 add_cocoa_regression_test(filesystem
     CASES
         cache_path
