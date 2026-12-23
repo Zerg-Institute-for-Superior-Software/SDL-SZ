@@ -12,4 +12,5 @@ add_sdl_regression_test(video_core
         recreate_window_keeps_relative_mouse_mode
         set_fullscreen_mode_reports_failure
         desktop_mode_data_while_fullscreen
+        desktop_change_with_emulated_mode
 )

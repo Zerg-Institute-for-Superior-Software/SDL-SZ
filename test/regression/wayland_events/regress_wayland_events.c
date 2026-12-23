@@ -1500,6 +1500,45 @@ static void key_repeat_due_before_wait(void)
     stop_video();
 }
 
+/* SDL doesn't change the mode of the output for exclusive fullscreen, so this is the user's choice. */
+static void output_mode_change_in_exclusive_fullscreen(void)
+{
+    const SDL_DisplayID display = 1;
+    const SDL_DisplayMode *desktop;
+    SDL_DisplayMode mode;
+    SDL_Window *window;
+    SDL_Rect bounds;
+
+    AddGlobal(&wp_viewporter_interface, 1);
+    start_video();
+    window = create_window(320, 240);
+    REQUIRE(SDL_GetPrimaryDisplay() == display);
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(display, 1280, 720, 0.0f, false, &mode));
+    REQUIRE(mode.w == 1280 && mode.h == 720);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK(SDL_SyncWindow(window));
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+
+    LockCompositor();
+    SendEvent(FindObject("wl_output", 0), "mode", 3u, 2560, 1440, 60000);
+    SendEvent(FindObject("wl_output", 0), "done");
+    UnlockCompositor();
+    settle();
+
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK(SDL_SyncWindow(window));
+    desktop = SDL_GetDesktopDisplayMode(display);
+    REQUIRE(desktop != NULL);
+    CHECK_INT(desktop->w, 2560);
+    CHECK_INT(desktop->h, 1440);
+    CHECK(SDL_GetDisplayBounds(display, &bounds));
+    CHECK_INT(bounds.w, 2560);
+    CHECK_INT(bounds.h, 1440);
+
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "axis_stop_without_focus", axis_stop_without_focus },
     { "destroy_window_during_gesture", destroy_window_during_gesture },
@@ -1523,6 +1562,7 @@ static const RegressionCase cases[] = {
     { "mouse_rect_in_high_dpi_window", mouse_rect_in_high_dpi_window },
     { "mouse_rect_in_fractional_window", mouse_rect_in_fractional_window },
     { "mouse_rect_with_one_row_or_column", mouse_rect_with_one_row_or_column },
+    { "output_mode_change_in_exclusive_fullscreen", output_mode_change_in_exclusive_fullscreen },
     { "touch_coordinates", touch_coordinates },
     { "cancel_touch_on_border", cancel_touch_on_border },
     { "destroy_window_during_border_touch", destroy_window_during_border_touch },

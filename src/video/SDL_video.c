@@ -1502,7 +1502,11 @@ void SDL_SetDesktopDisplayMode(SDL_VideoDisplay *display, const SDL_DisplayMode 
 {
     SDL_DisplayMode last_mode;
 
-    if (display->fullscreen_active) {
+    /* If mode switching is emulated, the driver always reports the real desktop mode,
+     * except for XWayland, which changes the mode that X11 clients see.
+     */
+    if (display->fullscreen_active &&
+        (!SDL_ModeSwitchingEmulated(_this) || SDL_strcmp(_this->name, "x11") == 0)) {
         // This is a temporary mode change, don't save the desktop mode
         SDL_free(mode->internal);
         return;

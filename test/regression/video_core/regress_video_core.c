@@ -665,6 +665,40 @@ static void desktop_mode_data_while_fullscreen(void)
     SDL_Quit();
 }
 
+/* On Wayland, SDL only scales the window for other modes, so any change of the monitor is a new desktop mode. */
+static void desktop_change_with_emulated_mode(void)
+{
+    SDL_VideoDevice *device;
+    SDL_Window *window;
+
+    StartVideo();
+    device = SDL_GetVideoDevice();
+    device->device_caps |= VIDEO_DEVICE_CAPS_MODE_SWITCHING_EMULATED;
+    window = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(window, 0, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, DESKTOP_W);
+
+    ReportDesktopSize(0, 800, 600);
+    CHECK_INT(GetDesktopWidth(0), 800);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->w, 800);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(GetDesktopWidth(0), 800);
+
+    /* XWayland changes the mode that X11 clients see, so this one is temporary */
+    device->name = "x11";
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(IsFullscreen(window));
+    CHECK_INT(monitors[0].w, 640);
+    ReportDesktopSize(0, 640, 480);
+    CHECK_INT(GetDesktopWidth(0), 800);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(monitors[0].w, 800);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -677,6 +711,7 @@ static const RegressionCase cases[] = {
     { "recreate_window_keeps_relative_mouse_mode", recreate_window_keeps_relative_mouse_mode },
     { "set_fullscreen_mode_reports_failure", set_fullscreen_mode_reports_failure },
     { "desktop_mode_data_while_fullscreen", desktop_mode_data_while_fullscreen },
+    { "desktop_change_with_emulated_mode", desktop_change_with_emulated_mode },
     { NULL, NULL }
 };
 
