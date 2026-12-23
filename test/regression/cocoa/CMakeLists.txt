@@ -171,9 +171,12 @@ endif()
 
 if(SDL_VULKAN)
     add_cocoa_regression_test(uikit_vulkan
+        SOURCES
+            uikit_vulkan_application.c
         CASES
             bundled_library
             unusable_library
+            application_symbol
     )
 endif()
 

@@ -36,7 +36,7 @@
 
 #include <dlfcn.h>
 
-const char *defaultPaths[] = {
+static const char *defaultPaths[] = {
     "libvulkan.dylib",
 };
 

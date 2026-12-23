@@ -203,9 +203,18 @@ static void test_unusable_library(void)
     CHECK_INT(num_unloads, 0);
 }
 
+extern const char *GetApplicationPath(void);
+
+/* See uikit_vulkan_application.c */
+static void test_application_symbol(void)
+{
+    CHECK(SDL_strcmp(GetApplicationPath(), "application") == 0);
+}
+
 static const RegressionCase cases[] = {
     { "bundled_library", test_bundled_library },
     { "unusable_library", test_unusable_library },
+    { "application_symbol", test_application_symbol },
     { NULL, NULL }
 };
 
