@@ -75,6 +75,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             claimed_window_without_memory
             command_buffers_without_memory
             finished_commands_without_memory
+            submission_without_memory
     )
 
     # This only needs the syntax of Objective-C

@@ -1456,6 +1456,61 @@ static void finished_commands_without_memory(void)
     DestroyDevice(device);
 }
 
+/* If there is no memory for a fence, nothing is submitted, and the command buffer gives back what it used */
+static void submission_without_memory(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    const MetalRenderer *renderer = (const MetalRenderer *)device->driverData;
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_GPUFence *fence;
+    int num_resources;
+    int i;
+
+    PresentFrame(device, window);
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_AcquireGPUCommandBuffer(device));
+    REQUIRE(fence != NULL);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(renderer->availableFenceCount, 0);
+    num_resources = CountResources();
+
+    for (i = 0; i < 4; ++i) {
+        SDL_GPUBuffer *buffer = CreateBuffer(device, 16);
+        SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 16, 16);
+        SDL_GPUTexture *swapchain_texture = NULL;
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_malloc_func malloc_func;
+        SDL_realloc_func realloc_func;
+        SDL_free_func free_func;
+
+        UseBufferAndTexture(cmd, buffer, texture);
+        SDL_ReleaseGPUBuffer(device, buffer);
+        SDL_ReleaseGPUTexture(device, texture);
+        CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &swapchain_texture, NULL, NULL));
+
+        SDL_ClearError();
+        SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &free_func);
+        num_good_callocs = 0;
+        SDL_SetMemoryFunctions(malloc_func, FailingCalloc, realloc_func, free_func);
+        if (i % 2 == 0) {
+            CHECK(!SDL_SubmitGPUCommandBuffer(cmd));
+        } else {
+            CHECK(SDL_SubmitGPUCommandBufferAndAcquireFence(cmd) == NULL);
+        }
+        SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func);
+        CHECK(*SDL_GetError() != '\0');
+        CHECK_INT(renderer->availableCommandBufferCount, renderer->availableCommandBufferCapacity);
+    }
+
+    PresentFrame(device, window);
+    SubmitEmptyCommandBuffer(device);
+    CHECK_INT(CountResources(), num_resources);
+
+    SDL_ReleaseGPUFence(device, fence);
+    DestroyDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1481,6 +1536,7 @@ static const RegressionCase cases[] = {
     { "claimed_window_without_memory", claimed_window_without_memory },
     { "command_buffers_without_memory", command_buffers_without_memory },
     { "finished_commands_without_memory", finished_commands_without_memory },
+    { "submission_without_memory", submission_without_memory },
     { NULL, NULL }
 };
 

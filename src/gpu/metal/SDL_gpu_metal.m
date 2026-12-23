@@ -2418,6 +2418,9 @@ static Uint8 METAL_INTERNAL_CreateFence(
     MetalFence *fence;
 
     fence = SDL_calloc(1, sizeof(MetalFence));
+    if (!fence) {
+        return 0;
+    }
     SDL_SetAtomicInt(&fence->referenceCount, 0);
 
     // Add it to the available pool
@@ -4820,6 +4823,8 @@ static bool METAL_INTERNAL_Submit(
         SDL_LockMutex(renderer->submitLock);
 
         if (!METAL_INTERNAL_AcquireFence(renderer, metalCommandBuffer)) {
+            // The application can't use the command buffer anymore, so it can be reused
+            METAL_INTERNAL_CleanCommandBuffer(renderer, metalCommandBuffer, true);
             SDL_UnlockMutex(renderer->submitLock);
             return false;
         }
