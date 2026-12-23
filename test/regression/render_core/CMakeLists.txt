@@ -12,4 +12,5 @@ add_sdl_regression_test(render_core
         destroy_current_gpu_state
         failed_render_target
         failed_texture_update
+        window_shape_with_gpu_state
 )

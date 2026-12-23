@@ -500,6 +500,67 @@ static void failed_texture_update(void)
     DestroyRenderer(renderer);
 }
 
+static bool (*RealRunCommandQueue)(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize);
+static int num_shape_draws, num_other_draws;
+
+/* Checks that only the draw commands of the application use its GPU render state */
+static bool CheckGPUStateOfCommands(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
+{
+    const SDL_RenderCommand *command;
+
+    for (command = cmd; command; command = command->next) {
+        if (command->command == SDL_RENDERCMD_COPY || command->command == SDL_RENDERCMD_FILL_RECTS) {
+            if (command->data.draw.texture == renderer->shape_texture) {
+                CHECK(command->data.draw.gpu_render_state == NULL);
+                ++num_shape_draws;
+            } else {
+                CHECK(command->data.draw.gpu_render_state != NULL);
+                ++num_other_draws;
+            }
+        }
+    }
+    return RealRunCommandQueue(renderer, cmd, vertices, vertsize);
+}
+
+/* The window shape was drawn with the shader of the application */
+static void window_shape_with_gpu_state(void)
+{
+    SDL_GPURenderStateCreateInfo info;
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Window *window = SDL_GetRenderWindow(renderer);
+    SDL_Surface *shape = SDL_CreateSurface(OUTPUT_SIZE, OUTPUT_SIZE, SDL_PIXELFORMAT_ARGB32);
+    SDL_GPURenderState *state;
+    int i;
+
+    /* The dummy driver has no transparent windows */
+    REQUIRE(shape != NULL);
+    renderer->transparent_window = true;
+    REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_SHAPE_POINTER, shape));
+
+    /* The renderer only checks that there is a device, and doesn't use it or the shader for this */
+    REQUIRE(SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, renderer));
+    SDL_zero(info);
+    info.fragment_shader = (SDL_GPUShader *)renderer;
+    state = SDL_CreateGPURenderState(renderer, &info);
+    REQUIRE(state != NULL);
+    REQUIRE(SDL_SetGPURenderState(renderer, state));
+
+    RealRunCommandQueue = renderer->RunCommandQueue;
+    renderer->RunCommandQueue = CheckGPUStateOfCommands;
+    for (i = 1; i <= 2; ++i) {
+        REQUIRE(SDL_RenderFillRect(renderer, NULL));
+        REQUIRE(SDL_RenderPresent(renderer));
+        CHECK_INT(num_shape_draws, i);
+        CHECK_INT(num_other_draws, i);
+        CHECK(renderer->gpu_render_state == state);
+    }
+    renderer->RunCommandQueue = RealRunCommandQueue;
+
+    SDL_DestroyGPURenderState(state);
+    DestroyRenderer(renderer);
+    SDL_DestroySurface(shape);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -508,6 +569,7 @@ int main(int argc, char *argv[])
         { "destroy_current_gpu_state", destroy_current_gpu_state },
         { "failed_render_target", failed_render_target },
         { "failed_texture_update", failed_texture_update },
+        { "window_shape_with_gpu_state", window_shape_with_gpu_state },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

@@ -5945,6 +5945,7 @@ static void SDL_RenderApplyWindowShape(SDL_Renderer *renderer)
         // The shape is for the whole window, whatever part of it the application is drawing to
         SDL_RenderViewState *view = &renderer->main_view;
         const SDL_RenderViewState saved_view = *view;
+        SDL_GPURenderState *saved_gpu_render_state = renderer->gpu_render_state;
 
         view->viewport.x = view->viewport.y = 0.0f;
         view->viewport.w = view->viewport.h = -1.0f;
@@ -5952,9 +5953,11 @@ static void SDL_RenderApplyWindowShape(SDL_Renderer *renderer)
         view->scale.x = view->scale.y = 1.0f;
         view->logical_presentation_mode = SDL_LOGICAL_PRESENTATION_DISABLED;
         UpdateLogicalPresentation(renderer, view);
+        renderer->gpu_render_state = NULL;
 
         SDL_RenderTexture(renderer, renderer->shape_texture, NULL, NULL);
 
+        renderer->gpu_render_state = saved_gpu_render_state;
         *view = saved_view;
         QueueCmdSetViewport(renderer);
         QueueCmdSetClipRect(renderer);
