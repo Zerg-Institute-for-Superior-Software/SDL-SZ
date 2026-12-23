@@ -110,6 +110,21 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 {
 	wchar_t *ret = NULL;
 
+#ifdef HIDAPI_USING_SDL_RUNTIME
+	/* mbstowcs() only knows UTF-8 if the application has set a UTF-8 locale */
+	if (utf8) {
+		Uint32 codepoint;
+		size_t i = 0;
+
+		ret = (wchar_t*) calloc(strlen(utf8)+1, sizeof(wchar_t));
+		if (ret == NULL) {
+			return NULL;
+		}
+		while ((codepoint = SDL_StepUTF8(&utf8, NULL)) != 0) {
+			ret[i++] = (wchar_t)codepoint;
+		}
+	}
+#else
 	if (utf8) {
 		size_t wlen = mbstowcs(NULL, utf8, 0);
 		if ((size_t) -1 == wlen) {
@@ -123,6 +138,7 @@ static wchar_t *utf8_to_wchar_t(const char *utf8)
 		mbstowcs(ret, utf8, wlen+1);
 		ret[wlen] = 0x0000;
 	}
+#endif
 
 	return ret;
 }

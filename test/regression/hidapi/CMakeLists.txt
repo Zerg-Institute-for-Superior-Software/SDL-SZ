@@ -12,6 +12,7 @@ if(HAVE_LIBUDEV_H)
             info_of_filtered_device
             enumerate_filtered_usages
             device_info_strings
+            non_ascii_strings
     )
 endif()
 

@@ -18,6 +18,7 @@
 #include <libudev.h>
 #include <linux/hidraw.h>
 #include <linux/input.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -566,12 +567,48 @@ static void device_info_strings(void)
     CloseDevice(dev);
 }
 
+static void CheckProductString(const char *uevent, const wchar_t *expected)
+{
+    FakeDevice *device = PlugDevice(0, uevent, gamepad_descriptor, sizeof(gamepad_descriptor));
+    SDL_hid_device_info *devs;
+
+    devs = SDL_hid_enumerate(0, 0);
+    REQUIRE(devs != NULL);
+    CHECK(SDL_wcscmp(devs->product_string, expected) == 0);
+    SDL_hid_free_enumeration(devs);
+
+    device->usb_product = SDL_strstr(uevent, "HID_NAME=") + 9;
+    devs = SDL_hid_enumerate(0, 0);
+    REQUIRE(devs != NULL);
+    CHECK(SDL_wcscmp(devs->product_string, expected) == 0);
+    SDL_hid_free_enumeration(devs);
+}
+
+static void non_ascii_strings(void)
+{
+    static const char *locales[] = { "C", "C.UTF-8" };
+    int i;
+
+    InitHIDAPI();
+    for (i = 0; i < SDL_arraysize(locales); ++i) {
+        if (!setlocale(LC_ALL, locales[i])) {
+            continue;
+        }
+        CheckProductString("HID_ID=0003:0000054C:000009CC\nHID_UNIQ=\nHID_NAME=Pad", L"Pad");
+        CheckProductString("HID_ID=0003:0000054C:000009CC\nHID_UNIQ=\nHID_NAME=", L"");
+        CheckProductString("HID_ID=0003:0000054C:000009CC\nHID_UNIQ=\nHID_NAME=Man\xC3\xA8tte \xE7\x84\xA1\xE7\xB7\x9A \xF0\x9F\x8E\xAE!", L"Man\x00E8" L"tte \x7121\x7DDA \x1F3AE!");
+        CheckProductString("HID_ID=0003:0000054C:000009CC\nHID_UNIQ=\nHID_NAME=Bad \xFF name", L"Bad \xFFFD name");
+    }
+    QuitHIDAPI();
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
     { "info_of_filtered_device", info_of_filtered_device },
     { "enumerate_filtered_usages", enumerate_filtered_usages },
     { "device_info_strings", device_info_strings },
+    { "non_ascii_strings", non_ascii_strings },
     { NULL, NULL }
 };
 
