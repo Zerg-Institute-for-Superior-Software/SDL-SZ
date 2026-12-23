@@ -585,14 +585,15 @@ static HRESULT D3D12_IssueBatch(D3D12_RenderData *data)
 
     // Issue the command list
     result = ID3D12GraphicsCommandList2_Close(data->commandList);
-    if (FAILED(result)) {
+    if (SUCCEEDED(result)) {
+        ID3D12CommandQueue_ExecuteCommandLists(data->commandQueue, 1, (ID3D12CommandList *const *)&data->commandList);
+    } else {
         WIN_SetErrorFromHRESULT("D3D12_IssueBatch", result);
-        return result;
     }
-    ID3D12CommandQueue_ExecuteCommandLists(data->commandQueue, 1, (ID3D12CommandList *const *)&data->commandList);
 
     D3D12_WaitForGPU(data);
 
+    // Even if this failed, start a new list, the old one can't be used anymore and holds all upload buffers
     D3D12_ResetCommandList(data);
 
     return result;

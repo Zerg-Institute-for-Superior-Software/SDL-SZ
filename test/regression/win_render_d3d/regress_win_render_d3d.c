@@ -1307,6 +1307,112 @@ static void d3d12_lock_after_failed_map(void)
     CloseRenderer();
 }
 
+typedef HRESULT (STDMETHODCALLTYPE *D3D12CloseFunc)(ID3D12GraphicsCommandList *list);
+typedef HRESULT (STDMETHODCALLTYPE *PresentFunc)(IDXGISwapChain4 *swapchain, UINT interval, UINT flags);
+
+static D3D12CloseFunc RealD3D12Close;
+static PresentFunc RealPresent;
+static int d3d12_close_failures;
+static HRESULT present_error = S_OK;
+
+static HRESULT STDMETHODCALLTYPE FakeD3D12Close(ID3D12GraphicsCommandList *list)
+{
+    HRESULT result = RealD3D12Close(list);
+
+    if (d3d12_close_failures > 0) {
+        --d3d12_close_failures;
+        return E_OUTOFMEMORY;
+    }
+    return result;
+}
+
+static HRESULT STDMETHODCALLTYPE FakePresent(IDXGISwapChain4 *swapchain, UINT interval, UINT flags)
+{
+    HRESULT result = present_error;
+
+    present_error = S_OK;
+    return FAILED(result) ? result : RealPresent(swapchain, interval, flags);
+}
+
+/* Updates the texture more often than the renderer has upload buffers, and checks that the last update is shown */
+static void CheckManyUpdates(SDL_Texture *texture)
+{
+    Uint32 pixels[4 * 4];
+    SDL_Surface *surface;
+    int i;
+
+    for (i = 1; i <= 100; ++i) {
+        SDL_memset4(pixels, i, SDL_arraysize(pixels));
+        SDL_UpdateTexture(texture, NULL, pixels, 4 * sizeof(*pixels));
+    }
+    Clear(0, 0, 0);
+    DrawTextureAt(texture, 0, 0, 8, 8);
+    surface = ReadPixels();
+    CHECK_INT(GetSurfacePixel(surface, 4, 4), 100);
+    SDL_DestroySurface(surface);
+}
+
+static void d3d12_update_after_failed_batch(void)
+{
+    static const GUID allocator_iid = { 0x6102dee4, 0xaf59, 0x4b09, { 0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24 } };
+    static const GUID list_iid = { 0x5b160d0f, 0xac1b, 0x4185, { 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55 } };
+    ID3D12Device *device;
+    ID3D12CommandAllocator *allocator = NULL;
+    ID3D12GraphicsCommandList *list = NULL;
+    SDL_Texture *texture;
+
+    OpenRenderer("direct3d12");
+    device = (ID3D12Device *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D12_DEVICE_POINTER, NULL);
+    REQUIRE(device != NULL);
+    texture = CreateSolidTexture(0xFF0000);
+
+    /* All command lists share the methods of this one */
+    REQUIRE(SUCCEEDED(ID3D12Device_CreateCommandAllocator(device, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator_iid, (void **)&allocator)));
+    REQUIRE(SUCCEEDED(ID3D12Device_CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, NULL, &list_iid, (void **)&list)));
+    RealD3D12Close = (D3D12CloseFunc)ReplaceMethod((void *)&list->lpVtbl->Close, (void *)FakeD3D12Close);
+
+    d3d12_close_failures = 1;
+    CheckManyUpdates(texture);
+    CHECK_INT(d3d12_close_failures, 0);
+
+    ReplaceMethod((void *)&list->lpVtbl->Close, (void *)RealD3D12Close);
+    ID3D12GraphicsCommandList_Release(list);
+    ID3D12CommandAllocator_Release(allocator);
+    CloseRenderer();
+}
+
+static void d3d12_update_after_failed_present(void)
+{
+    IDXGISwapChain4 *swapchain;
+    SDL_Texture *texture;
+
+    OpenRenderer("direct3d12");
+    swapchain = (IDXGISwapChain4 *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D12_SWAPCHAIN_POINTER, NULL);
+    REQUIRE(swapchain != NULL);
+    texture = CreateSolidTexture(0xFF0000);
+    Clear(0, 0, 0);
+    REQUIRE(SDL_RenderPresent(renderer));
+    RealPresent = (PresentFunc)ReplaceMethod((void *)&swapchain->lpVtbl->Present, (void *)FakePresent);
+
+    Clear(0, 0, 0);
+    present_error = E_OUTOFMEMORY;
+    SDL_RenderPresent(renderer);
+    CHECK_INT(present_error, S_OK);
+    CheckManyUpdates(texture);
+    CHECK(SDL_RenderPresent(renderer));
+
+    /* The size of the buffers has to change */
+    Clear(0, 0, 0);
+    present_error = DXGI_ERROR_INVALID_CALL;
+    SDL_RenderPresent(renderer);
+    CHECK_INT(present_error, S_OK);
+    CheckManyUpdates(texture);
+    CHECK(SDL_RenderPresent(renderer));
+
+    ReplaceMethod((void *)&swapchain->lpVtbl->Present, (void *)RealPresent);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1334,6 +1440,8 @@ int main(int argc, char *argv[])
         { "d3d9_read_from_lost_device", d3d9_read_from_lost_device },
         { "d3d12_fence_event_leak", d3d12_fence_event_leak },
         { "d3d12_lock_after_failed_map", d3d12_lock_after_failed_map },
+        { "d3d12_update_after_failed_batch", d3d12_update_after_failed_batch },
+        { "d3d12_update_after_failed_present", d3d12_update_after_failed_present },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
