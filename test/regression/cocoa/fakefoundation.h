@@ -122,11 +122,17 @@ __attribute__((objc_root_class))
 - (void)performSelector:(SEL)selector withObject:(id)argument afterDelay:(NSTimeInterval)delay;
 @end
 
+typedef NSUInteger NSStringEncoding;
+#define NSUTF8StringEncoding 4
+
 @interface NSString : NSObject <NSCopying>
 {
     char *text;
 }
 + (instancetype)stringWithUTF8String:(const char *)string; /* Raises an exception for NULL */
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length encoding:(NSStringEncoding)encoding; /* Returns nil if this isn't valid */
+- (NSUInteger)length;
+- (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding;
 - (const char *)UTF8String;
 - (const char *)fileSystemRepresentation;
 - (BOOL)isEqualToString:(NSString *)string;
@@ -140,16 +146,24 @@ __attribute__((objc_root_class))
 @interface NSConstantString : NSString
 @end
 
-@interface NSArray : NSObject
+@interface NSMutableString : NSString
++ (instancetype)string;
+- (void)appendFormat:(NSString *)format, ...; /* This only knows %@ */
+@end
+
+@interface NSArray<ObjectType> : NSObject
 {
-@protected
     __strong id *items;
     NSUInteger num_items;
 }
 + (instancetype)arrayWithObjects:(const id *)objects count:(NSUInteger)count;
 - (NSUInteger)count;
-- (id)objectAtIndex:(NSUInteger)index;
+- (ObjectType)objectAtIndex:(NSUInteger)index;
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained *)buffer count:(NSUInteger)count;
+@end
+
+@interface NSMutableArray<ObjectType> : NSArray<ObjectType>
+- (void)addObject:(ObjectType)object;
 @end
 
 @interface NSDictionary : NSObject
@@ -167,6 +181,33 @@ __attribute__((objc_root_class))
 }
 + (NSValue *)valueWithPointer:(const void *)pointer;
 - (void *)pointerValue;
+@end
+
+@interface NSNumber : NSValue
+{
+    BOOL number;
+}
++ (NSNumber *)numberWithBool:(BOOL)value;
+@end
+
+@interface NSData : NSObject
+{
+    void *bytes;
+    NSUInteger num_bytes;
+}
++ (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)length;
+- (NSUInteger)length;
+- (void)getBytes:(void *)buffer length:(NSUInteger)length;
+@end
+
+@interface NSURL : NSObject
+{
+    NSString *string;
+}
++ (instancetype)URLWithString:(NSString *)string;
+- (NSString *)absoluteString;
+- (NSURL *)filePathURL;
+- (BOOL)isFileURL;
 @end
 
 @interface NSBundle : NSObject
@@ -207,6 +248,25 @@ typedef enum
 
 /* A test that needs it defines it */
 extern NSArray *NSSearchPathForDirectoriesInDomains(NSSearchPathDirectory directory, NSSearchPathDomainMask domainMask, BOOL expandTilde);
+
+/* Core Foundation, its strings are NSString objects */
+
+typedef const void *CFTypeRef;
+typedef const struct __CFString *CFStringRef;
+typedef struct __CFArray *CFMutableArrayRef;
+typedef uint32_t CFStringEncoding;
+typedef enum
+{
+    kCFCompareEqualTo = 0
+} CFComparisonResult;
+
+#define kCFStringEncodingUTF8 0x08000100
+#define CFSTR(string) ((__bridge CFStringRef)@"" string)
+
+extern CFTypeRef CFRetain(CFTypeRef object);
+extern void CFRelease(CFTypeRef object);
+extern CFStringRef CFStringCreateWithCString(void *allocator, const char *string, CFStringEncoding encoding);
+extern CFComparisonResult CFStringCompare(CFStringRef a, CFStringRef b, int options);
 
 /* The number of objects of a class that were created and not deallocated */
 extern int FakeObjC_CountObjects(const char *class_name);

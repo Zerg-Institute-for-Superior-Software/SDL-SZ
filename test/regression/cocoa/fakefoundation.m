@@ -12,6 +12,7 @@
 
 #include "fakefoundation.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,6 +78,67 @@ void FakeFoundation_Raise(const char *exception, const char *reason)
 
 @implementation NSString
 
+/* This doesn't look for overlong sequences */
+static bool is_utf8(const unsigned char *bytes, NSUInteger length)
+{
+    NSUInteger i = 0;
+
+    while (i < length) {
+        const unsigned char c = bytes[i++];
+        int more;
+
+        if (c < 0x80) {
+            more = 0;
+        } else if (c >= 0xc2 && c < 0xe0) {
+            more = 1;
+        } else if (c >= 0xe0 && c < 0xf0) {
+            more = 2;
+        } else if (c >= 0xf0 && c < 0xf5) {
+            more = 3;
+        } else {
+            return false;
+        }
+        for (; more > 0; --more, ++i) {
+            if (i == length || (bytes[i] & 0xc0) != 0x80) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length encoding:(NSStringEncoding)encoding
+{
+    self = [super init];
+    if (encoding != NSUTF8StringEncoding || !is_utf8((const unsigned char *)bytes, length)) {
+        return nil;
+    }
+    text = strndup((const char *)bytes, length);
+    return self;
+}
+
+/* In UTF-16 */
+- (NSUInteger)length
+{
+    const char *c;
+    NSUInteger length = 0;
+
+    for (c = [self UTF8String]; *c; ++c) {
+        if ((*c & 0xc0) != 0x80) {
+            length += ((unsigned char)*c >= 0xf0) ? 2 : 1;
+        }
+    }
+    return length;
+}
+
+- (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding
+{
+    if (encoding != NSUTF8StringEncoding) {
+        FakeFoundation_Raise("NotFaked", "only UTF-8 is supported");
+    }
+    return strlen([self UTF8String]);
+}
+
 + (instancetype)stringWithUTF8String:(const char *)string
 {
     NSString *result;
@@ -117,6 +179,41 @@ void FakeFoundation_Raise(const char *exception, const char *reason)
 - (id)copy
 {
     return self;
+}
+
+@end
+
+@implementation NSMutableString
+
++ (instancetype)string
+{
+    return [self stringWithUTF8String:""];
+}
+
+- (void)appendFormat:(NSString *)format, ...
+{
+    const char *c;
+    va_list ap;
+
+    va_start(ap, format);
+    for (c = [format UTF8String]; *c; ++c) {
+        char character[2] = { *c, '\0' };
+        const char *add = character;
+        char *joined;
+
+        if (*c == '%') {
+            if (*++c != '@') {
+                FakeFoundation_Raise("NotFaked", "only %@ is supported");
+            }
+            add = [va_arg(ap, id) UTF8String];
+        }
+        if (asprintf(&joined, "%s%s", text, add) < 0) {
+            abort();
+        }
+        free(text);
+        text = joined;
+    }
+    va_end(ap);
 }
 
 @end
@@ -195,6 +292,25 @@ struct ConstantString
 
 @end
 
+@implementation NSMutableArray
+
+- (void)addObject:(id)object
+{
+    void *memory = realloc((void *)items, (num_items + 1) * sizeof(*items));
+
+    if (!memory) {
+        abort();
+    }
+    if (!object) {
+        FakeFoundation_Raise("NSInvalidArgumentException", "*** -[NSMutableArray addObject:]: object cannot be nil");
+    }
+    items = (__strong id *)memory;
+    memset((void *)&items[num_items], 0, sizeof(*items));
+    items[num_items++] = object;
+}
+
+@end
+
 @implementation NSDictionary
 
 + (instancetype)dictionaryWithObjects:(const id *)objects forKeys:(const id<NSCopying> *)keys count:(NSUInteger)count
@@ -237,6 +353,77 @@ struct ConstantString
 
 @end
 
+@implementation NSNumber
+
++ (NSNumber *)numberWithBool:(BOOL)value
+{
+    NSNumber *number = [[self alloc] init];
+
+    number->number = value;
+    return number;
+}
+
+@end
+
+@implementation NSData
+
++ (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)length
+{
+    NSData *data = [[self alloc] init];
+
+    data->bytes = malloc(length + 1);
+    if (!data->bytes) {
+        abort();
+    }
+    memcpy(data->bytes, bytes, length);
+    data->num_bytes = length;
+    return data;
+}
+
+- (void)dealloc
+{
+    free(bytes);
+}
+
+- (NSUInteger)length
+{
+    return num_bytes;
+}
+
+- (void)getBytes:(void *)buffer length:(NSUInteger)length
+{
+    memcpy(buffer, bytes, length < num_bytes ? length : num_bytes);
+}
+
+@end
+
+@implementation NSURL
+
++ (instancetype)URLWithString:(NSString *)string
+{
+    NSURL *url = [[self alloc] init];
+
+    url->string = string;
+    return url;
+}
+
+- (NSString *)absoluteString
+{
+    return string;
+}
+
+- (NSURL *)filePathURL
+{
+    return self;
+}
+
+- (BOOL)isFileURL
+{
+    return strncmp([string UTF8String], "file:", 5) == 0;
+}
+
+@end
+
 @implementation NSBundle
 
 + (NSBundle *)mainBundle
@@ -254,3 +441,23 @@ struct ConstantString
 @implementation NSProcessInfo
 
 @end
+
+CFTypeRef CFRetain(CFTypeRef object)
+{
+    return (__bridge_retained CFTypeRef)(__bridge id)object;
+}
+
+void CFRelease(CFTypeRef object)
+{
+    (void)(__bridge_transfer id)object;
+}
+
+CFStringRef CFStringCreateWithCString(void *allocator, const char *string, CFStringEncoding encoding)
+{
+    return (__bridge_retained CFStringRef)[NSString stringWithUTF8String:string];
+}
+
+CFComparisonResult CFStringCompare(CFStringRef a, CFStringRef b, int options)
+{
+    return (CFComparisonResult)strcmp([(__bridge NSString *)a UTF8String], [(__bridge NSString *)b UTF8String]);
+}

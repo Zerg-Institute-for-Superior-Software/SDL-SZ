@@ -28,11 +28,73 @@ typedef uint32_t CGDirectDisplayID;
 extern CGRect CGDisplayBounds(CGDirectDisplayID display);
 extern CGDirectDisplayID CGMainDisplayID(void);
 
+typedef uint32_t IOPMAssertionID;
+
 @interface NSImage : NSObject
 @end
 
 @interface NSImage (NotFaked)
 - (void)setSize:(NSSize)size;
+@end
+
+/* The names of types, the one for "text/plain" is "fake.text/plain" */
+
+extern CFStringRef kUTTagClassMIMEType;
+extern CFStringRef UTTypeCreatePreferredIdentifierForTag(CFStringRef tag_class, CFStringRef tag, CFStringRef conforming);
+extern CFStringRef UTTypeCopyPreferredTagWithClass(CFStringRef identifier, CFStringRef tag_class);
+
+@interface UTType : NSObject
+@end
+
+@interface UTType (NotFaked)
++ (UTType *)typeWithIdentifier:(NSString *)identifier;
+@property(readonly) NSString *preferredMIMEType;
+@end
+
+/* The clipboard */
+
+typedef NSString *NSPasteboardType;
+extern NSPasteboardType const NSPasteboardTypeString;
+extern NSString *const NSPasteboardURLReadingFileURLsOnlyKey;
+
+@class NSPasteboard, NSPasteboardItem;
+
+@protocol NSPasteboardItemDataProvider <NSObject>
+- (void)pasteboard:(NSPasteboard *)pasteboard item:(NSPasteboardItem *)item provideDataForType:(NSPasteboardType)type;
+@end
+
+@interface NSPasteboardItem : NSObject
+{
+    NSMutableArray *types;
+    NSMutableArray *data;
+    NSArray *provided_types;
+    id<NSPasteboardItemDataProvider> provider;
+}
+- (NSArray *)types;
+- (BOOL)setData:(NSData *)data forType:(NSPasteboardType)type;
+- (BOOL)setDataProvider:(id<NSPasteboardItemDataProvider>)provider forTypes:(NSArray *)types;
+- (NSData *)dataForType:(NSPasteboardType)type;
+@end
+
+@interface NSPasteboard : NSObject
+{
+    NSMutableArray *objects;
+    NSInteger changes;
+}
++ (NSPasteboard *)generalPasteboard;
+- (NSInteger)changeCount;
+- (NSInteger)clearContents;
+- (NSInteger)declareTypes:(NSArray *)types owner:(id)owner;
+- (BOOL)setString:(NSString *)string forType:(NSPasteboardType)type; /* Raises an exception for nil */
+- (BOOL)writeObjects:(NSArray *)objects;
+- (NSArray *)pasteboardItems;
+- (NSString *)availableTypeFromArray:(NSArray *)types;
+- (NSArray *)readObjectsForClasses:(NSArray *)classes options:(NSDictionary *)options;
+@end
+
+@interface NSPasteboard (NotFaked)
+- (BOOL)canReadItemWithDataConformingToTypes:(NSArray *)types;
+- (BOOL)canReadObjectForClasses:(NSArray *)classes options:(NSDictionary *)options;
 @end
 
 /* Applications and events */
@@ -67,7 +129,23 @@ typedef enum
 + (NSPoint)mouseLocation;
 @end
 
-@interface NSApplication : NSObject
+@interface NSNotification : NSObject
+@end
+
+@interface NSTimer : NSObject
+@end
+
+@interface NSCursor : NSObject
+@end
+
+typedef NSUInteger NSTouchPhase;
+typedef NSUInteger NSApplicationPresentationOptions;
+typedef void *NSModalSession;
+
+@interface NSResponder : NSObject
+@end
+
+@interface NSApplication : NSResponder
 + (NSApplication *)sharedApplication;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
 @end
@@ -80,7 +158,7 @@ extern NSApplication *NSApp;
 
 /* Views and windows */
 
-@interface NSView : NSObject
+@interface NSView : NSResponder
 @end
 
 @interface NSView (NotFaked)
@@ -98,7 +176,10 @@ extern NSApplication *NSApp;
 - (NSInteger)sendActionOn:(NSEventMask)mask;
 @end
 
-@interface NSWindow : NSObject
+@protocol NSWindowDelegate <NSObject>
+@end
+
+@interface NSWindow : NSResponder
 @end
 
 @interface NSWindow (NotFaked)

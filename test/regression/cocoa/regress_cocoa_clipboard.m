@@ -1,0 +1,131 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The clipboard on macOS */
+
+#include "SDL_internal.h"
+
+#define SDL_PLATFORM_MACOS      1
+#define SDL_VIDEO_DRIVER_COCOA  1
+
+#include "../../../src/video/cocoa/SDL_cocoaclipboard.m"
+
+#include "../regression.h"
+
+@implementation SDL_CocoaVideoData
+
+@end
+
+/* An application's data */
+typedef struct Document
+{
+    char title[16];
+    const char *text;
+    size_t size;
+    const char *requested;
+} Document;
+
+static const void *SDLCALL get_document(void *userdata, const char *mime_type, size_t *size)
+{
+    Document *document = (Document *)userdata;
+
+    document->requested = mime_type;
+    *size = document->size;
+    return document->text;
+}
+
+static const void *SDLCALL get_static_text(void *userdata, const char *mime_type, size_t *size)
+{
+    CHECK(userdata == NULL);
+    *size = 4;
+    return "Text";
+}
+
+/* What SDL_SetClipboardData() does with the video driver */
+static void set_clipboard(SDL_ClipboardDataCallback callback, void *userdata, const char *mime_type)
+{
+    static SDL_VideoDevice device;
+    static SDL_CocoaVideoData *data;
+    char *mime_types[1];
+
+    if (!data) {
+        data = [[SDL_CocoaVideoData alloc] init];
+    }
+    mime_types[0] = (char *)mime_type;
+    device.internal = (__bridge SDL_VideoData *)data;
+    device.clipboard_callback = callback;
+    device.clipboard_userdata = userdata;
+    device.clipboard_mime_types = mime_types;
+    device.num_clipboard_mime_types = 1;
+    CHECK(Cocoa_SetClipboardData(&device));
+    CHECK_INT(data.clipboard_count, [[NSPasteboard generalPasteboard] changeCount]);
+}
+
+static void check_pasteboard_text(const char *expected)
+{
+    NSArray *items = [[NSPasteboard generalPasteboard] pasteboardItems];
+    NSData *data;
+    char text[64];
+
+    REQUIRE([items count] == 1);
+    data = [[items objectAtIndex:0] dataForType:NSPasteboardTypeString];
+    REQUIRE(data != nil);
+    REQUIRE([data length] < sizeof(text));
+    [data getBytes:text length:[data length]];
+    text[[data length]] = '\0';
+    if (SDL_strcmp(text, expected) != 0) {
+        printf("the text is \"%s\", expected \"%s\"\n", text, expected);
+    }
+    CHECK(SDL_strcmp(text, expected) == 0);
+}
+
+/* The callback provides the text, the userdata is only for the callback. */
+static void test_text_userdata(void)
+{
+    static const char mime_type[] = "text/plain;charset=utf-8";
+    static const char text[] = "Caf\xc3\xa9 au lait";
+    Document document = { "A menu", text, 5, NULL };
+
+    set_clipboard(get_document, &document, mime_type);
+    check_pasteboard_text("Caf\xc3\xa9");
+    REQUIRE(document.requested != NULL);
+    CHECK(SDL_strcmp(document.requested, mime_type) == 0);
+
+    document.size = SDL_strlen(text);
+    set_clipboard(get_document, &document, mime_type);
+    check_pasteboard_text(text);
+
+    set_clipboard(get_static_text, NULL, mime_type);
+    check_pasteboard_text("Text");
+
+    /* The callback may have no data after all, or not what the type says */
+    document.text = NULL;
+    document.size = 0;
+    set_clipboard(get_document, &document, mime_type);
+    CHECK_INT([[[NSPasteboard generalPasteboard] pasteboardItems] count], 1);
+    document.text = "Caf\xe9";
+    document.size = 4;
+    set_clipboard(get_document, &document, mime_type);
+    CHECK_INT([[[NSPasteboard generalPasteboard] pasteboardItems] count], 1);
+}
+
+static const RegressionCase cases[] = {
+    { "text_userdata", test_text_userdata },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    @autoreleasepool {
+        return RunRegressionCases(argc, argv, cases);
+    }
+}

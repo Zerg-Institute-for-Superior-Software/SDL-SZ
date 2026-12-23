@@ -234,10 +234,15 @@ bool Cocoa_SetClipboardData(SDL_VideoDevice *_this)
         // SetClipboardText specialization so text is available after the app quits
         if (_this->clipboard_callback && _this->num_clipboard_mime_types == 1) {
             if (SDL_strncmp(_this->clipboard_mime_types[0], "text/plain;charset=utf-8", 24) == 0) {
-                [pasteboard declareTypes:@[ NSPasteboardTypeString ] owner:nil];
-                [pasteboard setString:@((char *)_this->clipboard_userdata) forType:NSPasteboardTypeString];
-                data.clipboard_count = [pasteboard changeCount];
-                return true;
+                size_t size = 0;
+                const void *text = _this->clipboard_callback(_this->clipboard_userdata, _this->clipboard_mime_types[0], &size);
+                NSString *string = text ? [[NSString alloc] initWithBytes:text length:size encoding:NSUTF8StringEncoding] : nil;
+                if (string) {
+                    [pasteboard declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+                    [pasteboard setString:string forType:NSPasteboardTypeString];
+                    data.clipboard_count = [pasteboard changeCount];
+                    return true;
+                }
             }
         }
 

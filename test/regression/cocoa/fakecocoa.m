@@ -12,6 +12,159 @@
 
 #include "fakecocoa.h"
 
+#include <string.h>
+
+CFStringRef kUTTagClassMIMEType = CFSTR("public.mime-type");
+
+CFStringRef UTTypeCreatePreferredIdentifierForTag(CFStringRef tag_class, CFStringRef tag, CFStringRef conforming)
+{
+    NSMutableString *identifier = [NSMutableString string];
+
+    [identifier appendFormat:@"fake.%@", (__bridge NSString *)tag];
+    return (__bridge_retained CFStringRef)identifier;
+}
+
+CFStringRef UTTypeCopyPreferredTagWithClass(CFStringRef identifier, CFStringRef tag_class)
+{
+    return CFStringCreateWithCString(NULL, [(__bridge NSString *)identifier UTF8String] + 5, kCFStringEncodingUTF8);
+}
+
+@implementation UTType
+
+@end
+
+NSPasteboardType const NSPasteboardTypeString = @"public.utf8-plain-text";
+NSString *const NSPasteboardURLReadingFileURLsOnlyKey = @"NSPasteboardURLReadingFileURLsOnlyKey";
+
+@implementation NSPasteboardItem
+
+- (instancetype)init
+{
+    self = [super init];
+    types = [NSMutableArray new];
+    data = [NSMutableArray new];
+    return self;
+}
+
+- (NSArray *)types
+{
+    return provided_types ? provided_types : types;
+}
+
+- (BOOL)setData:(NSData *)value forType:(NSPasteboardType)type
+{
+    [types addObject:type];
+    [data addObject:value];
+    return YES;
+}
+
+- (BOOL)setDataProvider:(id<NSPasteboardItemDataProvider>)value forTypes:(NSArray *)value_types
+{
+    provider = value;
+    provided_types = value_types;
+    return YES;
+}
+
+- (NSData *)dataForType:(NSPasteboardType)type
+{
+    NSData *result = nil;
+    NSUInteger i;
+
+    if (type && provider) {
+        [provider pasteboard:nil item:self provideDataForType:type];
+    }
+    for (i = 0; i < [types count]; ++i) {
+        if ([[types objectAtIndex:i] isEqual:type]) {
+            result = [data objectAtIndex:i];
+        }
+    }
+    return result;
+}
+
+@end
+
+@implementation NSPasteboard
+
++ (NSPasteboard *)generalPasteboard
+{
+    static NSPasteboard *pasteboard;
+
+    if (!pasteboard) {
+        pasteboard = [[NSPasteboard alloc] init];
+        [pasteboard clearContents];
+    }
+    return pasteboard;
+}
+
+- (NSInteger)changeCount
+{
+    return changes;
+}
+
+- (NSInteger)clearContents
+{
+    objects = [NSMutableArray new];
+    return ++changes;
+}
+
+- (NSInteger)declareTypes:(NSArray *)types owner:(id)owner
+{
+    [self clearContents];
+    [objects addObject:[[NSPasteboardItem alloc] init]];
+    return changes;
+}
+
+- (BOOL)setString:(NSString *)string forType:(NSPasteboardType)type
+{
+    if (!string) {
+        FakeFoundation_Raise("NSInvalidArgumentException", "-[NSPasteboard setString:forType:]: nil string");
+    }
+    return [[objects objectAtIndex:0] setData:[NSData dataWithBytes:[string UTF8String] length:strlen([string UTF8String])] forType:type];
+}
+
+- (BOOL)writeObjects:(NSArray *)added
+{
+    for (id object in added) {
+        [objects addObject:object];
+    }
+    return YES;
+}
+
+- (NSArray *)pasteboardItems
+{
+    return [self readObjectsForClasses:@[ [NSPasteboardItem class] ] options:nil];
+}
+
+- (NSString *)availableTypeFromArray:(NSArray *)types
+{
+    for (NSString *type in types) {
+        for (NSPasteboardItem *item in [self pasteboardItems]) {
+            for (NSString *available in [item types]) {
+                if ([available isEqualToString:type]) {
+                    return type;
+                }
+            }
+        }
+    }
+    return nil;
+}
+
+- (NSArray *)readObjectsForClasses:(NSArray *)classes options:(NSDictionary *)options
+{
+    NSMutableArray *found = [NSMutableArray new];
+
+    for (id object in objects) {
+        for (Class cls in classes) {
+            if ([object isKindOfClass:cls]) {
+                [found addObject:object];
+            }
+        }
+    }
+    return found;
+}
+
+@end
+
 @implementation NSImage
 
 @end
@@ -26,6 +179,10 @@
 + (void)removeMonitor:(id)monitor
 {
 }
+
+@end
+
+@implementation NSResponder
 
 @end
 
