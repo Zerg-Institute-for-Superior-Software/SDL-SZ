@@ -25,6 +25,7 @@ cbuffer Constants : register(b0)
     float4 Rcoeff;
     float4 Gcoeff;
     float4 Bcoeff;
+    float4 UVpadding; // the part of the U and V planes that is outside of the texture
 };
 
 
@@ -32,10 +33,12 @@ float4 main(PixelShaderInput input) : SV_TARGET
 {
     float4 Output;
 
+    float2 chroma_tex = input.tex - frac(input.tex) * UVpadding.xy;
+
     float3 yuv;
     yuv.x = theTextureY.Sample(theSampler, input.tex).r;
-    yuv.y = theTextureU.Sample(theSampler, input.tex).r;
-    yuv.z = theTextureV.Sample(theSampler, input.tex).r;
+    yuv.y = theTextureU.Sample(theSampler, chroma_tex).r;
+    yuv.z = theTextureV.Sample(theSampler, chroma_tex).r;
 
     yuv += Yoffset.xyz;
     Output.r = dot(yuv, Rcoeff.xyz);

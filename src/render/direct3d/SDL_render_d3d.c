@@ -98,6 +98,7 @@ typedef struct
     UINT shader_params_length;
     const float *shader_params;
     float palette_shader_params[4];
+    float yuv_shader_params[20];
 
     // YV12 texture support
     bool yuv;
@@ -677,11 +678,9 @@ static bool D3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
             return false;
         }
 
-        texturedata->shader_params_length = 4; // The YUV shader takes 4 float4 parameters
-        texturedata->shader_params = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
-        if (texturedata->shader_params == NULL) {
-            return SDL_SetError("Unsupported YUV colorspace");
-        }
+        // The size of the U and V planes is rounded up, so they extend past the edge of the Y plane
+        texturedata->yuv_shader_params[16] = (texture->w & 1) ? 1.0f / (texture->w + 1) : 0.0f;
+        texturedata->yuv_shader_params[17] = (texture->h & 1) ? 1.0f / (texture->h + 1) : 0.0f;
     }
     if (texture->format == SDL_PIXELFORMAT_I444) {
         texturedata->yuv = true;
@@ -693,12 +692,15 @@ static bool D3D_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
         if (!D3D_CreateTextureRep(data->device, &texturedata->vtexture, usage, texture->format, PixelFormatToD3DFMT(texture->format), texture->w, texture->h)) {
             return false;
         }
-
-        texturedata->shader_params_length = 4; // The YUV shader takes 4 float4 parameters
-        texturedata->shader_params = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
-        if (texturedata->shader_params == NULL) {
+    }
+    if (texturedata->yuv) {
+        const float *YCbCr_matrix = SDL_GetYCbCRtoRGBConversionMatrix(texture->colorspace, texture->w, texture->h, 8);
+        if (!YCbCr_matrix) {
             return SDL_SetError("Unsupported YUV colorspace");
         }
+        SDL_memcpy(texturedata->yuv_shader_params, YCbCr_matrix, 16 * sizeof(float));
+        texturedata->shader_params_length = 5; // The YUV shader takes 5 float4 parameters
+        texturedata->shader_params = texturedata->yuv_shader_params;
     }
     return true;
 }
@@ -1142,8 +1144,7 @@ static bool SetDrawState(D3D_RenderData *data, const SDL_RenderCommand *cmd)
 
         if (shader_params != data->drawstate.shader_params || data->drawstate.texture_state_dirty) {
             if (shader_params) {
-                const UINT shader_params_length = 4; // The YUV shader takes 4 float4 parameters
-                const HRESULT result = IDirect3DDevice9_SetPixelShaderConstantF(data->device, 0, shader_params, shader_params_length);
+                const HRESULT result = IDirect3DDevice9_SetPixelShaderConstantF(data->device, 0, shader_params, newtexturedata->shader_params_length);
                 if (FAILED(result)) {
                     return D3D_SetError("IDirect3DDevice9_SetPixelShaderConstantF()", result);
                 }

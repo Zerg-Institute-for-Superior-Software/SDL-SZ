@@ -10,4 +10,7 @@ add_sdl_regression_test(render_yuv
         software
         opengl
         opengles2
+        direct3d
+        direct3d11
+        direct3d12
 )

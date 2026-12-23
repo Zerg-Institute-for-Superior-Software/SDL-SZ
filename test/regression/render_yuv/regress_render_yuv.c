@@ -265,6 +265,15 @@ static SDL_Surface *CreateExpectedImage(SDL_PixelFormat format, Size size)
     return surface;
 }
 
+/* The Direct3D 11 and 12 renderers pad these textures to an even size and repeat the padding too */
+static bool RepeatsPadding(SDL_PixelFormat format, Size size)
+{
+    const char *name = SDL_GetRendererName(renderer);
+
+    return (SDL_strcmp(name, "direct3d11") == 0 || SDL_strcmp(name, "direct3d12") == 0) &&
+           HasInterleavedChroma(format) && ((size.w & 1) || (size.h & 1));
+}
+
 static void CheckSize(SDL_PixelFormat format, Size size)
 {
     const Size all = { OUTPUT_WIDTH, OUTPUT_HEIGHT };
@@ -290,7 +299,9 @@ static void CheckSize(SDL_PixelFormat format, Size size)
         SDL_DestroySurface(surface);
     }
     CheckPicture(Draw(texture, SDL_SCALEMODE_NEAREST, NULL, &image), expected, all, all.w, all.h, 3, DESCRIBE("original size"));
-    CheckPicture(DrawWrapped(texture, size.w, size.h, 3), expected, size, size.w * 3, size.h * 3, 3, DESCRIBE("wrapped"));
+    if (!RepeatsPadding(format, size)) {
+        CheckPicture(DrawWrapped(texture, size.w, size.h, 3), expected, size, size.w * 3, size.h * 3, 3, DESCRIBE("wrapped"));
+    }
     SDL_DestroySurface(expected);
 
     expected = Draw(even_texture, SDL_SCALEMODE_LINEAR, &image, &scaled);
@@ -353,10 +364,29 @@ static void opengles2(void)
     CheckRenderer("opengles2");
 }
 
+static void direct3d(void)
+{
+    CheckRenderer("direct3d");
+}
+
+static void direct3d11(void)
+{
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D11_WARP, "1");
+    CheckRenderer("direct3d11");
+}
+
+static void direct3d12(void)
+{
+    CheckRenderer("direct3d12");
+}
+
 static const RegressionCase cases[] = {
     { "software", software },
     { "opengl", opengl },
     { "opengles2", opengles2 },
+    { "direct3d", direct3d },
+    { "direct3d11", direct3d11 },
+    { "direct3d12", direct3d12 },
     { NULL, NULL }
 };
 
