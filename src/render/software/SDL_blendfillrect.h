@@ -24,7 +24,17 @@
 
 #include "SDL_internal.h"
 
+/* The results of blending a color with pixels that have 8 bits. They depend only on the old value of the pixel,
+ * and finding a color in a palette is slow.
+ */
+typedef struct SDL_BlendCache
+{
+    bool known[256];
+    Uint8 values[256];
+} SDL_BlendCache;
+
 extern bool SDL_BlendFillRect(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode blendMode, Uint8 r, Uint8 g, Uint8 b, Uint8 a);
+extern bool SDL_BlendFillRect_RGB13(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode blendMode, Uint8 r, Uint8 g, Uint8 b, Uint8 a, SDL_BlendCache *cache);
 extern bool SDL_BlendFillRects(SDL_Surface *dst, const SDL_Rect *rects, int count, SDL_BlendMode blendMode, Uint8 r, Uint8 g, Uint8 b, Uint8 a);
 
 #endif // SDL_blendfillrect_h_

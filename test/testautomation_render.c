@@ -4237,6 +4237,35 @@ static int SDLCALL render_testDrawSmallFormats(void *arg)
 }
 
 /**
+ * Tests blended rectangles, points and lines on surfaces with less than 32 bits per pixel
+ */
+static int SDLCALL render_testBlendSmallFormats(void *arg)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_INDEX8 };
+    static const SDL_BlendMode modes[] = {
+        SDL_BLENDMODE_BLEND, SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_ADD, SDL_BLENDMODE_ADD_PREMULTIPLIED, SDL_BLENDMODE_MOD, SDL_BLENDMODE_MUL
+    };
+    SmallFormatTargets targets;
+    int i, j, k;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        if (!createSmallFormatTargets(formats[i], &targets)) {
+            return TEST_ABORTED;
+        }
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            SDLTest_AssertPass("Drawing with blend mode 0x%" SDL_PRIx32, modes[j]);
+            for (k = 0; k < SDL_arraysize(smallFormatShapes); ++k) {
+                const SmallFormatShape shape = { k, modes[j] };
+                checkSmallFormatDrawing(&targets, drawSmallFormatShape, &shape, smallFormatShapes[k]);
+            }
+        }
+        destroySmallFormatTargets(&targets);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Tests that scaled textures look the same if they are partly outside of the target, with palettes and transparent texels
  */
 static int SDLCALL render_testScaledPaletteTextureAtEdge(void *arg)
@@ -8662,6 +8691,10 @@ static const SDLTest_TestCaseReference renderTestDrawSmallFormats = {
     render_testDrawSmallFormats, "render_testDrawSmallFormats", "Tests drawing on surfaces with less than 32 bits per pixel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestBlendSmallFormats = {
+    render_testBlendSmallFormats, "render_testBlendSmallFormats", "Tests blending on surfaces with less than 32 bits per pixel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestScaledPaletteTextureAtEdge = {
     render_testScaledPaletteTextureAtEdge, "render_testScaledPaletteTextureAtEdge", "Tests scaled textures with palettes at the edges of the target", TEST_ENABLED
 };
@@ -8904,6 +8937,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestLockTextureColorspace,
     &renderTestBlend10BitFormats,
     &renderTestDrawSmallFormats,
+    &renderTestBlendSmallFormats,
     &renderTestScaledPaletteTextureAtEdge,
     &renderTestGeometryLargeTriangles,
     &renderTestGeometryHugeTriangles,

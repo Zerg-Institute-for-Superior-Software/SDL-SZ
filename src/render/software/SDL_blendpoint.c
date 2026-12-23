@@ -23,6 +23,7 @@
 #ifdef SDL_VIDEO_RENDER_SW
 
 #include "SDL_draw.h"
+#include "SDL_blendfillrect.h"
 #include "SDL_blendpoint.h"
 
 static bool SDL_BlendPoint_RGB555(SDL_Surface *dst, int x, int y, SDL_BlendMode blendMode, Uint8 r,
@@ -195,7 +196,12 @@ static bool SDL_BlendPoint_RGB(SDL_Surface *dst, int x, int y, SDL_BlendMode ble
         }
         return true;
     default:
-        return SDL_Unsupported();
+    {
+        const SDL_Rect rect = { x, y, 1, 1 };
+        SDL_BlendCache cache;
+        SDL_zeroa(cache.known);
+        return SDL_BlendFillRect_RGB13(dst, &rect, blendMode, r, g, b, a, &cache);
+    }
     }
 }
 

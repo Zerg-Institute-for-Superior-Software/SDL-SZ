@@ -23,6 +23,7 @@
 #ifdef SDL_VIDEO_RENDER_SW
 
 #include "SDL_draw.h"
+#include "SDL_blendfillrect.h"
 #include "SDL_blendline.h"
 #include "SDL_blendpoint.h"
 
@@ -1006,6 +1007,31 @@ static void SDL_BlendLine_ARGB8888(SDL_Surface *dst, int x1, int y1, int x2, int
     }
 }
 
+#define BLEND_PIXELXY_RGB13(x, y)                                            \
+    do {                                                                     \
+        const SDL_Rect rect = { x, y, 1, 1 };                                \
+        SDL_BlendFillRect_RGB13(dst, &rect, blendMode, r, g, b, _a, &cache); \
+    } while (0)
+
+static void SDL_BlendLine_RGB13(SDL_Surface *dst, int x1, int y1, int x2, int y2,
+                                SDL_BlendMode blendMode, Uint8 _r, Uint8 _g, Uint8 _b, Uint8 _a,
+                                bool draw_end)
+{
+    Uint8 r = _r, g = _g, b = _b;
+    SDL_BlendCache cache;
+
+    if (blendMode == SDL_BLENDMODE_BLEND || blendMode == SDL_BLENDMODE_ADD) {
+        r = DRAW_MUL(_r, _a);
+        g = DRAW_MUL(_g, _a);
+        b = DRAW_MUL(_b, _a);
+    }
+
+    SDL_zeroa(cache.known);
+
+    // This draws the same pixels as the other macros for horizontal, vertical and diagonal lines
+    BLINE(x1, y1, x2, y2, BLEND_PIXELXY_RGB13, draw_end);
+}
+
 typedef void (*BlendLineFunc)(SDL_Surface *dst,
                               int x1, int y1, int x2, int y2,
                               SDL_BlendMode blendMode,
@@ -1015,6 +1041,13 @@ typedef void (*BlendLineFunc)(SDL_Surface *dst,
 static BlendLineFunc SDL_CalculateBlendLineFunc(const SDL_PixelFormatDetails *fmt)
 {
     switch (fmt->bytes_per_pixel) {
+    case 1:
+        if (fmt->bits_per_pixel < 8) {
+            break;
+        }
+        return SDL_BlendLine_RGB13;
+    case 3:
+        return SDL_BlendLine_RGB13;
     case 2:
         if (fmt->Amask) {
             return SDL_BlendLine_RGBA2;
