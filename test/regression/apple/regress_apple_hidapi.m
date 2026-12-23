@@ -158,8 +158,51 @@ static void read_into_small_buffer(void)
     hid_close(dev);
 }
 
+typedef int (*GetString)(hid_device *dev, wchar_t *string, size_t maxlen);
+
+/* Gets the string with all sizes of the buffer. It is cut off if it doesn't fit, but always has an end. */
+static void CheckString(hid_device *dev, GetString get_string, const wchar_t *expected)
+{
+    const size_t length = SDL_wcslen(expected);
+    size_t maxlen;
+
+    for (maxlen = 0; maxlen <= length + 5; ++maxlen) {
+        const wchar_t guard = 0xA5;
+        wchar_t string[64];
+        size_t i;
+
+        for (i = 0; i < SDL_arraysize(string); ++i) {
+            string[i] = guard;
+        }
+        CHECK_INT(get_string(dev, string, maxlen), (maxlen > 0) ? 0 : -1);
+        if (maxlen > 0) {
+            const size_t copied = SDL_min(maxlen - 1, length);
+            CHECK(SDL_wcsncmp(string, expected, copied) == 0);
+            CHECK_INT(string[copied], 0);
+        }
+        for (i = maxlen; i < SDL_arraysize(string); ++i) {
+            if (string[i] != guard) {
+                printf("'%ls', maxlen %u: character %u was overwritten\n", expected, (unsigned int)maxlen, (unsigned int)i);
+                CHECK(!"write behind the buffer");
+                break;
+            }
+        }
+    }
+}
+
+static void small_string_buffers(void)
+{
+    hid_device *dev = OpenController(TRITON_BLE_PID);
+
+    CheckString(dev, hid_get_manufacturer_string, L"Valve Corporation");
+    CheckString(dev, hid_get_product_string, L"Steam Controller");
+    CheckString(dev, hid_get_serial_number_string, L"12345");
+    hid_close(dev);
+}
+
 static const RegressionCase cases[] = {
     { "read_into_small_buffer", read_into_small_buffer },
+    { "small_string_buffers", small_string_buffers },
     { NULL, NULL }
 };
 

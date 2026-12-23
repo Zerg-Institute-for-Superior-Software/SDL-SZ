@@ -58,6 +58,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             SOURCES regress_apple_hidapi.m fake_bluetooth.m
             CASES
                 read_into_small_buffer
+                small_string_buffers
         )
     endif()
 else()
