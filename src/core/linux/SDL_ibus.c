@@ -149,7 +149,7 @@ static bool IBus_GetDecorationPosition(DBusConnection *conn, DBusMessageIter *it
     while (dbus->message_iter_get_arg_type(&array) == DBUS_TYPE_VARIANT) {
         DBusMessageIter sub;
         if (IBus_EnterVariant(conn, &array, dbus, &sub, "IBusAttribute", sizeof("IBusAttribute"))) {
-            Uint32 type;
+            Uint32 type = 0;
 
             dbus->message_iter_next(&sub);
             dbus->message_iter_next(&sub);
@@ -162,7 +162,9 @@ static bool IBus_GetDecorationPosition(DBusConnection *conn, DBusMessageIter *it
             // Uint32 start_index: starting position for the style (utf8-char)
             // Uint32 end_index: end position for the style (utf8-char)
 
-            dbus->message_iter_get_basic(&sub, &type);
+            if (dbus->message_iter_get_arg_type(&sub) == DBUS_TYPE_UINT32) {
+                dbus->message_iter_get_basic(&sub, &type);
+            }
             // We only use the background type to determine the selection
             if (type == 3) {
                 Uint32 start = -1;

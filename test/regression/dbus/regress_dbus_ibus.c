@@ -181,8 +181,56 @@ static void CloseObject(DBusMessageIter *parent, DBusMessageIter *variant, DBusM
     dbus_message_iter_close_container(parent, variant);
 }
 
-/* Adds the text "hello" without attributes */
-static void AppendText(DBusMessageIter *iter, const char *text_name, const char *list_name)
+/* The type of the first field of an attribute, and the number of fields */
+typedef enum AttributeType
+{
+    ATTRIBUTE_NONE,
+    ATTRIBUTE_UINT32,
+    ATTRIBUTE_UINT64,
+    ATTRIBUTE_STRING,
+    ATTRIBUTE_EMPTY
+} AttributeType;
+
+/* Adds the attribute that is used for the selection, from 1 to 4 */
+static void AppendAttribute(DBusMessageIter *list, AttributeType type)
+{
+    /* The first one is the type of the attribute, which is 3 for the background, and the second one is the color */
+    const dbus_uint32_t values[] = { 3, 0, 1, 4 };
+    /* The first half is 3 for any byte order */
+    const dbus_uint64_t value64 = SDL_UINT64_C(0x0000000300000003);
+    const char *text = "background";
+    DBusMessageIter variant, fields;
+    int i;
+
+    switch (type) {
+    case ATTRIBUTE_NONE:
+        return;
+    case ATTRIBUTE_UINT32:
+        OpenObject(list, "(sa{sv}uuuu)", "IBusAttribute", &variant, &fields);
+        dbus_message_iter_append_basic(&fields, DBUS_TYPE_UINT32, &values[0]);
+        break;
+    case ATTRIBUTE_UINT64:
+        OpenObject(list, "(sa{sv}tuuu)", "IBusAttribute", &variant, &fields);
+        dbus_message_iter_append_basic(&fields, DBUS_TYPE_UINT64, &value64);
+        break;
+    case ATTRIBUTE_STRING:
+        OpenObject(list, "(sa{sv}suuu)", "IBusAttribute", &variant, &fields);
+        dbus_message_iter_append_basic(&fields, DBUS_TYPE_STRING, &text);
+        break;
+    case ATTRIBUTE_EMPTY:
+        OpenObject(list, "(sa{sv})", "IBusAttribute", &variant, &fields);
+        break;
+    }
+    if (type != ATTRIBUTE_EMPTY) {
+        for (i = 1; i < (int)SDL_arraysize(values); ++i) {
+            dbus_message_iter_append_basic(&fields, DBUS_TYPE_UINT32, &values[i]);
+        }
+    }
+    CloseObject(list, &variant, &fields);
+}
+
+/* Adds the text "hello" */
+static void AppendText(DBusMessageIter *iter, const char *text_name, const char *list_name, AttributeType attribute)
 {
     DBusMessageIter text_variant, text_fields, list_variant, list_fields, list;
     const char *text = "hello";
@@ -191,6 +239,7 @@ static void AppendText(DBusMessageIter *iter, const char *text_name, const char 
     dbus_message_iter_append_basic(&text_fields, DBUS_TYPE_STRING, &text);
     OpenObject(&text_fields, "(sa{sv}av)", list_name, &list_variant, &list_fields);
     dbus_message_iter_open_container(&list_fields, DBUS_TYPE_ARRAY, "v", &list);
+    AppendAttribute(&list, attribute);
     dbus_message_iter_close_container(&list_fields, &list);
     CloseObject(&text_fields, &list_variant, &list_fields);
     CloseObject(iter, &text_variant, &text_fields);
@@ -230,7 +279,7 @@ static const char *CommitText(const char *struct_name)
     SDL_Event event;
 
     dbus_message_iter_init_append(signal, &iter);
-    AppendText(&iter, struct_name, "IBusAttrList");
+    AppendText(&iter, struct_name, "IBusAttrList", ATTRIBUTE_NONE);
     SendSignalToSDL(IBUS_PORTAL_SERVICE, signal);
     SDL_IBus_PumpEvents();
 
@@ -239,6 +288,40 @@ static const char *CommitText(const char *struct_name)
         SDL_strlcpy(text, event.text.text, sizeof(text));
     }
     return text;
+}
+
+/* Sends the text with the cursor at 2 and checks the position in the SDL_EVENT_TEXT_EDITING */
+static void CheckPreedit(AttributeType attribute, int start, int length)
+{
+    DBusMessage *signal = dbus_message_new_signal(IC_PATH, IBUS_INPUT_INTERFACE, "UpdatePreeditText");
+    const dbus_uint32_t cursor = 2;
+    const dbus_bool_t visible = TRUE;
+    DBusMessageIter iter;
+    SDL_Event event;
+
+    dbus_message_iter_init_append(signal, &iter);
+    AppendText(&iter, "IBusText", "IBusAttrList", attribute);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_UINT32, &cursor);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_BOOLEAN, &visible);
+    SendSignalToSDL(IBUS_PORTAL_SERVICE, signal);
+    SDL_IBus_PumpEvents();
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_EDITING, SDL_EVENT_TEXT_EDITING) == 1);
+    CHECK(SDL_strcmp(event.edit.text, "hello") == 0);
+    CHECK_INT(event.edit.start, start);
+    CHECK_INT(event.edit.length, length);
+}
+
+static void preedit_attribute_with_wrong_types(void)
+{
+    StartWithTextInput();
+    CheckPreedit(ATTRIBUTE_NONE, 2, -1);
+    CheckPreedit(ATTRIBUTE_UINT32, 1, 3);
+    CheckPreedit(ATTRIBUTE_UINT64, 2, -1);
+    CheckPreedit(ATTRIBUTE_STRING, 2, -1);
+    CheckPreedit(ATTRIBUTE_EMPTY, 2, -1);
+    CheckPreedit(ATTRIBUTE_UINT32, 1, 3);
+    Stop();
 }
 
 static void text_with_wrong_struct_name(void)
@@ -257,6 +340,7 @@ static const RegressionCase cases[] = {
     { "address_from_environment", address_from_environment },
     { "address_from_file", address_from_file },
     { "modifiers", modifiers },
+    { "preedit_attribute_with_wrong_types", preedit_attribute_with_wrong_types },
     { "text_with_wrong_struct_name", text_with_wrong_struct_name },
     { NULL, NULL }
 };
