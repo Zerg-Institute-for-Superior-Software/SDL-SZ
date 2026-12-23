@@ -198,9 +198,80 @@ static void steam_attributes_length(void)
     CheckAttributesLength(65, false);
 }
 
+static SDL_Joystick *OpenJoystick(void)
+{
+    SDL_Joystick *joystick = SDL_OpenJoystick(FindJoystick());
+
+    REQUIRE(joystick != NULL);
+    return joystick;
+}
+
+static void SendReport(const Uint8 *report, int size)
+{
+    FakeHid_QueuePacket(report, size);
+    SDL_UpdateJoysticks();
+}
+
+/* A USB report of the HORIPAD with the sticks in the middle, everything released and the battery at 50 percent */
+static const Uint8 hori_report[64] = {
+    [0] = 0x07, [1] = 0x80, [2] = 0x80, [3] = 0x80, [4] = 0x80, [5] = 0x0f, [24] = 5,
+    [38] = 0x01, [39] = 0x23, [40] = 0x45, [41] = 0x67, [42] = 0x89, [43] = 0xab
+};
+#define HORI_SERIAL "01-23-45-67-89-ab"
+
+static void hori_short_reports(void)
+{
+    SDL_Joystick *joystick;
+    Uint8 pressed[64];
+    const char *serial;
+    int size, percent;
+
+    FakeHid_Plug(USB_VENDOR_HORI, USB_PRODUCT_HORI_STEAM_CONTROLLER, 0, 0, 0);
+    FakeHid_SetFiller(0xff);
+    InitJoysticks();
+    joystick = OpenJoystick();
+
+    /* A report without the serial number isn't the place to get it from */
+    SendReport(hori_report, 25);
+    SendReport(hori_report, 43);
+    CHECK(SDL_GetJoystickSerial(joystick) == NULL);
+    SendReport(hori_report, 44);
+    serial = SDL_GetJoystickSerial(joystick);
+    CHECK(serial && SDL_strcmp(serial, HORI_SERIAL) == 0);
+
+    for (size = 1; size < 25; ++size) {
+        int i;
+
+        SendReport(hori_report, size);
+        for (i = 0; i < SDL_GetNumJoystickAxes(joystick); ++i) {
+            const bool trigger = (i == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+            CHECK_INT(SDL_GetJoystickAxis(joystick, i), trigger ? SDL_JOYSTICK_AXIS_MIN : 0);
+        }
+        for (i = 0; i < SDL_GetNumJoystickButtons(joystick); ++i) {
+            CHECK(!SDL_GetJoystickButton(joystick, i));
+        }
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+        SDL_GetJoystickPowerInfo(joystick, &percent);
+        CHECK_INT(percent, 50);
+    }
+
+    SDL_memcpy(pressed, hori_report, sizeof(pressed));
+    pressed[5] = 0x1f;
+    pressed[24] = 6;
+    SendReport(pressed, 24);
+    CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SendReport(pressed, 25);
+    CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+    SDL_GetJoystickPowerInfo(joystick, &percent);
+    CHECK_INT(percent, 60);
+
+    SDL_CloseJoystick(joystick);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
+    { "hori_short_reports", hori_short_reports },
     { NULL, NULL }
 };
 
