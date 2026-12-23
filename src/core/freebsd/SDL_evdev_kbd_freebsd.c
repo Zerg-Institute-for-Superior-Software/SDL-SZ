@@ -415,6 +415,13 @@ void SDL_EVDEV_kbd_quit(SDL_EVDEV_keyboard_state *kbd)
         kbd->console_fd = kbd->keyboard_fd = -1;
     }
 
+    if (kbd->accents != &accentmap_default_us_acc) {
+        SDL_free(kbd->accents);
+    }
+    if (kbd->key_map != &keymap_default_us_acc) {
+        SDL_free(kbd->key_map);
+    }
+    SDL_free(kbd->kbInfo);
     SDL_free(kbd);
 }
 

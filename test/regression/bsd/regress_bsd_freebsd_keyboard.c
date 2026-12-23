@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "../regression.h"
+#include "allocations.h"
 
 /* The key codes of <dev/evdev/input-event-codes.h> are the same as on Linux */
 #include <linux/input-event-codes.h>
@@ -35,7 +36,8 @@ static struct
     int num_open;
     int lock_state;
     int mode;
-    keymap_t *key_map; /* NULL if there is none */
+    keymap_t *key_map;    /* NULL if there is none */
+    accentmap_t *accents; /* The same */
 } console;
 
 static int FakeOpen(const char *path)
@@ -89,6 +91,12 @@ static int FakeIoctl(int fd, unsigned long request, uintptr_t arg, size_t object
     case GIO_KEYMAP:
         if (console.key_map) {
             *(keymap_t *)arg = *console.key_map;
+            return 0;
+        }
+        break;
+    case GIO_DEADKEYMAP:
+        if (console.accents) {
+            *(accentmap_t *)arg = *console.accents;
             return 0;
         }
         break;
@@ -254,10 +262,39 @@ static void high_keys(void)
     stop(keyboard);
 }
 
+/* The maps come from the console, or are the ones that SDL has if the console doesn't have any */
+static void leaks(void)
+{
+    static keymap_t key_map;
+    static accentmap_t accents;
+    int i;
+
+    CountAllocations();
+    REQUIRE(SDL_Init(0));
+    for (i = 0; i < 4; ++i) {
+        SDL_EVDEV_keyboard_state *keyboard;
+        int allocations;
+
+        console.key_map = (i & 1) ? &key_map : NULL;
+        console.accents = (i & 2) ? &accents : NULL;
+        printf("%s key map, %s accents\n", console.key_map ? "its own" : "no", console.accents ? "its own" : "no");
+
+        allocations = SDL_GetAtomicInt(&num_allocations);
+        keyboard = SDL_EVDEV_kbd_init();
+        REQUIRE(keyboard != NULL);
+        CHECK(SDL_GetAtomicInt(&num_allocations) > allocations);
+        SDL_EVDEV_kbd_quit(keyboard);
+        CHECK_INT(SDL_GetAtomicInt(&num_allocations), allocations);
+        CHECK_INT(console.num_open, 0);
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "lock_state", lock_state },
     { "altgr_keys", altgr_keys },
     { "high_keys", high_keys },
+    { "leaks", leaks },
     { NULL, NULL }
 };
 

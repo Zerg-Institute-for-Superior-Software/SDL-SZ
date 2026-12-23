@@ -41,5 +41,6 @@ if(SDL_DUMMYVIDEO)
             lock_state
             altgr_keys
             high_keys
+            leaks
     )
 endif()
