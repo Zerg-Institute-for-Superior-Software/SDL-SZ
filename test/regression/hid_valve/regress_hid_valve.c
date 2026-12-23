@@ -480,6 +480,39 @@ static void triton_rumble_after_reconnect(void)
     SDL_CloseJoystick(joystick);
 }
 
+/* The A button and up on the D-pad are held while the joystick is closed and opened again */
+static void CheckHeldWhileOpening(StateSender send_state, Uint32 buttons)
+{
+    int i;
+
+    InitJoysticks();
+    for (i = 0; i < 2; ++i) {
+        SDL_Joystick *joystick = OpenJoystick();
+
+        CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        send_state(buttons, 0);
+        CHECK(SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_UP);
+        send_state(0, 0);
+        CHECK(!SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH));
+        CHECK_INT(SDL_GetJoystickHat(joystick, 0), SDL_HAT_CENTERED);
+        send_state(buttons, 0);
+        SDL_CloseJoystick(joystick);
+    }
+}
+
+static void triton_held_while_opening(void)
+{
+    PlugTriton();
+    CheckHeldWhileOpening(SendTritonState, 0x00002001);
+}
+
+static void deck_held_while_opening(void)
+{
+    PlugDeck();
+    CheckHeldWhileOpening(SendDeckState, 0x00000180);
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -488,6 +521,8 @@ static const RegressionCase cases[] = {
     { "deck_stick_range", deck_stick_range },
     { "triton_sensor_timestamps", triton_sensor_timestamps },
     { "triton_rumble_after_reconnect", triton_rumble_after_reconnect },
+    { "triton_held_while_opening", triton_held_while_opening },
+    { "deck_held_while_opening", deck_held_while_opening },
     { NULL, NULL }
 };
 

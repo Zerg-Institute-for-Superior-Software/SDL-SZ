@@ -400,6 +400,8 @@ static bool HIDAPI_DriverSteamDeck_OpenJoystick(SDL_HIDAPI_Device *device, SDL_J
 
     SDL_AssertJoysticksLocked();
 
+    ctx->last_button_state = 0;
+
     // Initialize the joystick capabilities
     joystick->nbuttons = SDL_GAMEPAD_NUM_STEAM_DECK_BUTTONS;
     joystick->naxes = SDL_GAMEPAD_AXIS_COUNT;

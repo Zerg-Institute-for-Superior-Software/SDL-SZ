@@ -14,4 +14,6 @@ add_sdl_regression_test(hid_valve
         deck_stick_range
         triton_sensor_timestamps
         triton_rumble_after_reconnect
+        triton_held_while_opening
+        deck_held_while_opening
 )

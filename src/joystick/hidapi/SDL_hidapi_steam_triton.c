@@ -580,6 +580,8 @@ static bool HIDAPI_DriverSteamTriton_OpenJoystick(SDL_HIDAPI_Device *device, SDL
 
     SDL_AssertJoysticksLocked();
 
+    ctx->last_button_state = 0;
+
     // The rumble of a controller that has disconnected from the dongle is still set
     ctx->low_frequency_rumble = 0;
     ctx->high_frequency_rumble = 0;
