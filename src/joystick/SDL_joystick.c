@@ -3708,6 +3708,10 @@ void SDL_PrivateJoystickForceRecentering(SDL_Joystick *joystick)
             SDL_SendJoystickTouchpad(timestamp, joystick, i, j, false, 0.0f, 0.0f, 0.0f);
         }
     }
+
+    for (i = 0; i < joystick->ncapsenses; i++) {
+        SDL_SendJoystickCapSense(timestamp, joystick, joystick->capsenses[i].type, false);
+    }
 }
 
 void SDL_PrivateJoystickRemoved(SDL_JoystickID instance_id)

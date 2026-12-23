@@ -288,12 +288,68 @@ static void async_update_during_video_quit(void)
     original_free_device(freed_device);
 }
 
+static int CountCapSenseEvents(Uint32 type, SDL_GamepadCapSenseType capsense)
+{
+    SDL_Event event;
+    int count = 0;
+
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, type, type) > 0) {
+        CHECK_INT(event.gcapsense.capsense, capsense);
+        CHECK_INT(event.gcapsense.down, type == SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH);
+        ++count;
+    }
+    return count;
+}
+
+static void release_capsense_on_removal(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_JoystickID instance_id;
+    SDL_Gamepad *gamepad;
+    SDL_Joystick *joystick;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    instance_id = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE(instance_id != 0);
+    gamepad = SDL_OpenGamepad(instance_id);
+    REQUIRE(gamepad != NULL);
+    joystick = SDL_GetGamepadJoystick(gamepad);
+
+    SDL_LockJoysticks();
+    SDL_PrivateJoystickAddCapSense(joystick, SDL_GAMEPAD_CAPSENSE_LEFT_GRIP);
+    SDL_PrivateJoystickAddCapSense(joystick, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP);
+    SDL_SendJoystickCapSense(SDL_GetTicksNS(), joystick, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP, true);
+    SDL_UnlockJoysticks();
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_LEFT_GRIP));
+    CHECK(SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP));
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP), 1);
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_RELEASE, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP), 0);
+
+    REQUIRE(SDL_DetachVirtualJoystick(instance_id));
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_LEFT_GRIP));
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP));
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP), 0);
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_RELEASE, SDL_GAMEPAD_CAPSENSE_RIGHT_GRIP), 1);
+
+    SDL_CloseGamepad(gamepad);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
     { "ignore_hints_while_locked", ignore_hints_while_locked },
     { "malformed_device_lists", malformed_device_lists },
     { "guid_driver_signature", guid_driver_signature },
     { "async_update_during_video_quit", async_update_during_video_quit },
+    { "release_capsense_on_removal", release_capsense_on_removal },
     { NULL, NULL }
 };
 
