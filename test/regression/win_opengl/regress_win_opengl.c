@@ -102,6 +102,11 @@ static HDC current_dc;
 static bool can_create_context = true;
 static bool can_create_context_attribs = true;
 static int failing_make_current; /* counts down to 1 */
+static const char *fake_wgl_extensions;
+static bool saw_srgb_attrib;
+static int saw_srgb_value;
+static bool saw_colorspace_attrib;
+static int saw_colorspace_value;
 
 static bool IsContext(HGLRC context)
 {
@@ -165,7 +170,13 @@ static BOOL WINAPI fake_wglShareLists(HGLRC context1, HGLRC context2)
 
 static const GLubyte *APIENTRY fake_glGetString(GLenum name)
 {
-    return (const GLubyte *)(name == GL_VERSION ? "2.1" : "");
+    if (name == GL_VERSION) {
+        return (const GLubyte *)"2.1";
+    }
+    if (name == GL_EXTENSIONS && fake_wgl_extensions) {
+        return (const GLubyte *)"GL_ARB_ES2_compatibility GL_ARB_ES3_compatibility";
+    }
+    return (const GLubyte *)"";
 }
 
 static HGLRC WINAPI fake_wglCreateContextAttribsARB(HDC hdc, HGLRC share_context, const int *attribs)
@@ -179,10 +190,73 @@ static HGLRC WINAPI fake_wglCreateContextAttribsARB(HDC hdc, HGLRC share_context
     return fake_wglCreateContext(hdc);
 }
 
+static const char *WINAPI fake_wglGetExtensionsStringARB(HDC hdc)
+{
+    (void)hdc;
+    return fake_wgl_extensions;
+}
+
+static BOOL WINAPI fake_wglChoosePixelFormatARB(HDC hdc, const int *piAttribIList, const FLOAT *pfAttribFList, UINT nMaxFormats, int *piFormats, UINT *nNumFormats)
+{
+    const int *p = piAttribIList;
+    (void)hdc;
+    (void)pfAttribFList;
+    saw_srgb_attrib = false;
+    saw_srgb_value = -1;
+    saw_colorspace_attrib = false;
+    saw_colorspace_value = -1;
+    if (p) {
+        while (*p != 0) {
+            if (p[0] == WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB) {
+                saw_srgb_attrib = true;
+                saw_srgb_value = p[1];
+            } else if (p[0] == WGL_COLORSPACE_EXT) {
+                saw_colorspace_attrib = true;
+                saw_colorspace_value = p[1];
+            }
+            p += 2;
+        }
+    }
+    if (nMaxFormats > 0 && piFormats) {
+        piFormats[0] = 1;
+    }
+    if (nNumFormats) {
+        *nNumFormats = 1;
+    }
+    return TRUE;
+}
+
+static BOOL WINAPI fake_wglGetPixelFormatAttribivARB(HDC hdc, int iPixelFormat, int iLayerPlane, UINT nAttributes, const int *piAttributes, int *piValues)
+{
+    UINT i;
+    (void)hdc;
+    (void)iPixelFormat;
+    (void)iLayerPlane;
+    for (i = 0; i < nAttributes; ++i) {
+        if (piAttributes[i] == WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB) {
+            piValues[i] = (saw_srgb_attrib && saw_srgb_value == GL_TRUE) ? 1 : 0;
+        } else if (piAttributes[i] == WGL_COLORSPACE_EXT) {
+            piValues[i] = (saw_colorspace_attrib && saw_colorspace_value == WGL_COLORSPACE_SRGB_EXT) ? WGL_COLORSPACE_SRGB_EXT : WGL_COLORSPACE_LINEAR_EXT;
+        } else {
+            piValues[i] = 0;
+        }
+    }
+    return TRUE;
+}
+
 static PROC WINAPI fake_wglGetProcAddress(LPCSTR name)
 {
     if (SDL_strcmp(name, "wglCreateContextAttribsARB") == 0) {
         return (PROC)(void *)fake_wglCreateContextAttribsARB;
+    }
+    if (SDL_strcmp(name, "wglGetExtensionsStringARB") == 0 && fake_wgl_extensions) {
+        return (PROC)(void *)fake_wglGetExtensionsStringARB;
+    }
+    if (SDL_strcmp(name, "wglChoosePixelFormatARB") == 0 && fake_wgl_extensions) {
+        return (PROC)(void *)fake_wglChoosePixelFormatARB;
+    }
+    if (SDL_strcmp(name, "wglGetPixelFormatAttribivARB") == 0 && fake_wgl_extensions) {
+        return (PROC)(void *)fake_wglGetPixelFormatAttribivARB;
     }
     if (SDL_strcmp(name, "glGetString") == 0) {
         return (PROC)(void *)fake_glGetString;
@@ -361,6 +435,63 @@ static void failed_context_keeps_current(void)
     SDL_Quit();
 }
 
+static void srgb_pixel_format_attributes(void)
+{
+    static const struct
+    {
+        const char *name;
+        int profile_mask;
+        int srgb_attr;
+        const char *hint;
+        bool expect_srgb_attrib;
+        int expect_srgb_value;
+        bool expect_colorspace_attrib;
+        int expect_colorspace_value;
+    } tests[] = {
+        { "desktop default (0)", 0, 0, NULL, false, -1, false, -1 },
+        { "desktop don't-care (-1)", 0, -1, NULL, false, -1, false, -1 },
+        { "desktop request sRGB (1)", 0, 1, NULL, true, GL_TRUE, false, -1 },
+        { "desktop hint 0 overrides 1", 0, 1, "0", true, GL_FALSE, false, -1 },
+        { "desktop hint 1 overrides -1", 0, -1, "1", true, GL_TRUE, false, -1 },
+        { "desktop hint skip overrides 1", 0, 1, "skip", false, -1, false, -1 },
+        { "GLES default (0)", SDL_GL_CONTEXT_PROFILE_ES, 0, NULL, false, -1, false, -1 },
+        { "GLES don't-care (-1)", SDL_GL_CONTEXT_PROFILE_ES, -1, NULL, false, -1, false, -1 },
+        { "GLES request sRGB (1)", SDL_GL_CONTEXT_PROFILE_ES, 1, NULL, true, GL_TRUE, true, WGL_COLORSPACE_SRGB_EXT },
+        { "GLES hint 0 forces linear", SDL_GL_CONTEXT_PROFILE_ES, 1, "0", true, GL_FALSE, true, WGL_COLORSPACE_LINEAR_EXT },
+        { "GLES hint 1 forces sRGB", SDL_GL_CONTEXT_PROFILE_ES, -1, "1", true, GL_TRUE, true, WGL_COLORSPACE_SRGB_EXT },
+        { "GLES hint skip omits both", SDL_GL_CONTEXT_PROFILE_ES, 1, "skip", false, -1, false, -1 }
+    };
+    int i;
+
+    fake_wgl_extensions = "WGL_ARB_pixel_format WGL_ARB_framebuffer_sRGB WGL_EXT_colorspace WGL_EXT_create_context_es2_profile";
+    InitVideo();
+
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        SDL_Window *window;
+        printf("%s\n", tests[i].name);
+        SDL_GL_ResetAttributes();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, tests[i].profile_mask);
+        if (tests[i].profile_mask == SDL_GL_CONTEXT_PROFILE_ES) {
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        }
+        SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, tests[i].srgb_attr);
+        SDL_SetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER, tests[i].hint);
+
+        window = SDL_CreateWindow("win_opengl_srgb", 160, 120, SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
+        REQUIRE(window != NULL);
+        CHECK_INT(saw_srgb_attrib, tests[i].expect_srgb_attrib);
+        CHECK_INT(saw_srgb_value, tests[i].expect_srgb_value);
+        CHECK_INT(saw_colorspace_attrib, tests[i].expect_colorspace_attrib);
+        CHECK_INT(saw_colorspace_value, tests[i].expect_colorspace_value);
+        SDL_DestroyWindow(window);
+    }
+
+    SDL_SetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER, NULL);
+    SDL_Quit();
+    fake_wgl_extensions = NULL;
+}
+
 #else
 
 static void load_without_context(void)
@@ -373,11 +504,17 @@ static void failed_context_keeps_current(void)
     SKIP("SDL was built without WGL");
 }
 
+static void srgb_pixel_format_attributes(void)
+{
+    SKIP("SDL was built without WGL");
+}
+
 #endif /* SDL_VIDEO_OPENGL_WGL */
 
 static const RegressionCase cases[] = {
     { "load_without_context", load_without_context },
     { "failed_context_keeps_current", failed_context_keeps_current },
+    { "srgb_pixel_format_attributes", srgb_pixel_format_attributes },
     { NULL, NULL }
 };
 

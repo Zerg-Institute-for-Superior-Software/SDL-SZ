@@ -614,7 +614,7 @@ static int X11_GL_GetAttributes(SDL_VideoDevice *_this, Display *display, int sc
                 attribs[i++] = GLX_FRAMEBUFFER_SRGB_CAPABLE_ARB;
                 attribs[i++] = SDL_GetStringBoolean(srgbhint, false) ? True : False;  // always needed, for_FBConfig or not!
             }
-        } else if (_this->gl_config.framebuffer_srgb_capable) {  // default behavior without the hint.
+        } else if (_this->gl_config.framebuffer_srgb_capable > 0) {  // default behavior without the hint.
             attribs[i++] = GLX_FRAMEBUFFER_SRGB_CAPABLE_ARB;
             attribs[i++] = True; // always needed, for_FBConfig or not!
         }

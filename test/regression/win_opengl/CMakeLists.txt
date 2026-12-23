@@ -4,6 +4,7 @@ if(WIN32)
         CASES
             load_without_context
             failed_context_keeps_current
+            srgb_pixel_format_attributes
     )
     # Like in the library, or some compilers warn about its typedefs
     target_include_directories(regress_win_opengl SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")

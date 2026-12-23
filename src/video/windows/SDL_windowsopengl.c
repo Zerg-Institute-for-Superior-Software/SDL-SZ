@@ -709,23 +709,25 @@ static bool WIN_GL_SetupWindowInternal(SDL_VideoDevice *_this, SDL_Window *windo
 
     if (_this->gl_data->HAS_WGL_ARB_framebuffer_sRGB || _this->gl_data->HAS_WGL_EXT_colorspace) {
         const char *srgbhint = SDL_GetHint(SDL_HINT_OPENGL_FORCE_SRGB_FRAMEBUFFER);
-        int want_srgb = _this->gl_config.framebuffer_srgb_capable;
-        bool skip = false;
+        bool want_srgb = false;
+        bool set_srgb = false;
 
         if (srgbhint && *srgbhint) {
-            if (SDL_strcmp(srgbhint, "skip") == 0) {
-                skip = true; // don't set an attribute at all.
-            } else {
+            if (SDL_strcmp(srgbhint, "skip") != 0) {
                 want_srgb = SDL_GetStringBoolean(srgbhint, false);
+                set_srgb = true;
             }
+        } else if (_this->gl_config.framebuffer_srgb_capable > 0) { // default behavior without the hint.
+            want_srgb = true;
+            set_srgb = true;
         }
 
-        if(!skip) {
-            if(_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES && _this->gl_data->HAS_WGL_EXT_colorspace) {
+        if (set_srgb) {
+            if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES && _this->gl_data->HAS_WGL_EXT_colorspace) {
                 *iAttr++ = WGL_COLORSPACE_EXT;
                 *iAttr++ = want_srgb ? WGL_COLORSPACE_SRGB_EXT : WGL_COLORSPACE_LINEAR_EXT;
             }
-            if(_this->gl_data->HAS_WGL_ARB_framebuffer_sRGB) {
+            if (_this->gl_data->HAS_WGL_ARB_framebuffer_sRGB) {
                 *iAttr++ = WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB;
                 *iAttr++ = want_srgb ? GL_TRUE : GL_FALSE;
             }
