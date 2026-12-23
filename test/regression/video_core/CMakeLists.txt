@@ -16,4 +16,5 @@ add_sdl_regression_test(video_core
         closest_display_of_far_position
         icc_profile_of_invalid_window
         rejected_popup_window
+        leave_fullscreen_to_other_display
 )

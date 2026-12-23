@@ -1888,7 +1888,8 @@ static void SDL_CheckWindowDisplayChanged(SDL_Window *window)
             SDL_VideoDisplay *display = _this->displays[i];
 
             if (display->fullscreen_window == window) {
-                if (display_index != i) {
+                // A window that is leaving fullscreen doesn't need the new display for itself
+                if (display_index != i && (window->flags & SDL_WINDOW_FULLSCREEN)) {
                     if (display_index < 0) {
                         display_index = i;
                     } else {

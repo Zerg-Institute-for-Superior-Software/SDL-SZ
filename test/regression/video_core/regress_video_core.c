@@ -812,6 +812,58 @@ static void rejected_popup_window(void)
     SDL_Quit();
 }
 
+static void TEST_MinimizeWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MINIMIZED, 0, 0);
+}
+
+static bool IsMinimized(SDL_Window *window)
+{
+    return (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0;
+}
+
+/* A window is fullscreen on the second monitor, and its place on the desktop is on the first one. */
+static void leave_fullscreen_to_other_display(void)
+{
+    SDL_Window *game;
+    SDL_Window *other;
+
+    StartVideo();
+    SDL_GetVideoDevice()->MinimizeWindow = TEST_MinimizeWindow;
+    other = CreateTestWindow();
+    game = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(game, 1, 640, 480));
+    REQUIRE(SDL_SetWindowFullscreen(game, true));
+    REQUIRE(SDL_GetDisplayForWindow(game) == monitors[1].id);
+    REQUIRE(SDL_SetWindowFullscreen(other, true));
+    REQUIRE(SDL_GetDisplayForWindow(other) == monitors[0].id);
+
+    /* The windows can overlap, because only one of them is fullscreen now */
+    CHECK(SDL_SetWindowFullscreen(game, false));
+    CHECK(!IsFullscreen(game));
+    CHECK_INT(SDL_GetDisplayForWindow(game), monitors[0].id);
+    CHECK_INT(monitors[1].w, DESKTOP_W);
+    CHECK(IsFullscreen(other));
+    CHECK(!IsMinimized(other));
+
+    CHECK(SDL_SetWindowFullscreen(other, false));
+    CHECK(SDL_SetWindowFullscreen(other, true));
+    CHECK(IsFullscreen(other));
+    CHECK(!IsMinimized(other));
+    CHECK(!IsMinimized(game));
+
+    /* Two fullscreen windows can't be on the same monitor */
+    CHECK(SDL_SetWindowFullscreen(game, true));
+    CHECK(!IsMinimized(other));
+    SDL_SendWindowEvent(game, SDL_EVENT_WINDOW_MOVED, 0, 0);
+    CHECK_INT(SDL_GetDisplayForWindow(game), monitors[0].id);
+    CHECK(IsFullscreen(game));
+    CHECK(!IsMinimized(game));
+    CHECK(IsMinimized(other));
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -828,6 +880,7 @@ static const RegressionCase cases[] = {
     { "closest_display_of_far_position", closest_display_of_far_position },
     { "icc_profile_of_invalid_window", icc_profile_of_invalid_window },
     { "rejected_popup_window", rejected_popup_window },
+    { "leave_fullscreen_to_other_display", leave_fullscreen_to_other_display },
     { NULL, NULL }
 };
 
