@@ -12,6 +12,7 @@ add_sdl_regression_test(gpu_vulkan_mem
         copy_buffer_to_texture
         mipmaps
         cycled_blit
+        cancelled_cycled_texture
         blit_during_defragmentation
         failed_memory_allocation
         failed_memory_mapping

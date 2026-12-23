@@ -108,12 +108,14 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
 
     if (num_image_barriers == 1 && image_barriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
         StopLoader("vkCmdPipelineBarrier");
+    } else if (loader.object) {
+        StopLoader("first use");
     }
     for (i = 0; i < num_buffer_barriers; ++i) {
-        TrackBufferBarrier(&buffer_barriers[i], src_stages, dst_stages);
+        TrackBufferBarrier(command_buffer, &buffer_barriers[i], src_stages, dst_stages);
     }
     for (i = 0; i < num_image_barriers; ++i) {
-        TrackImageBarrier(&image_barriers[i], src_stages, dst_stages);
+        TrackImageBarrier(command_buffer, &image_barriers[i], src_stages, dst_stages);
     }
 }
 
@@ -126,8 +128,8 @@ static const FakeObject *copied_buffer;
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBuffer(VkCommandBuffer command_buffer, VkBuffer source, VkBuffer destination, uint32_t count, const VkBufferCopy *regions)
 {
     copied_buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(source));
-    TrackBufferUse(source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBuffer");
-    TrackBufferUse(destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyBuffer");
+    TrackBufferUse(command_buffer, source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBuffer");
+    TrackBufferUse(command_buffer, destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyBuffer");
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_buffer, VkImage source, VkImageLayout source_layout, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkImageCopy *regions)
@@ -135,8 +137,8 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImage(VkCommandBuffer command_bu
     Uint32 i;
 
     for (i = 0; i < count; ++i) {
-        TrackImageCopy(source, &regions[i].srcSubresource, source_layout, false, "vkCmdCopyImage");
-        TrackImageCopy(destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdCopyImage");
+        TrackImageCopy(command_buffer, source, &regions[i].srcSubresource, source_layout, false, "vkCmdCopyImage");
+        TrackImageCopy(command_buffer, destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdCopyImage");
     }
 }
 
@@ -145,9 +147,9 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImageToBuffer(VkCommandBuffer co
     Uint32 i;
 
     for (i = 0; i < count; ++i) {
-        TrackImageCopy(source, &regions[i].imageSubresource, source_layout, false, "vkCmdCopyImageToBuffer");
+        TrackImageCopy(command_buffer, source, &regions[i].imageSubresource, source_layout, false, "vkCmdCopyImageToBuffer");
     }
-    TrackBufferUse(destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyImageToBuffer");
+    TrackBufferUse(command_buffer, destination, VK_PIPELINE_STAGE_TRANSFER_BIT, true, "vkCmdCopyImageToBuffer");
     ++num_copies;
 }
 
@@ -155,9 +157,9 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBufferToImage(VkCommandBuffer co
 {
     Uint32 i;
 
-    TrackBufferUse(source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBufferToImage");
+    TrackBufferUse(command_buffer, source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBufferToImage");
     for (i = 0; i < count; ++i) {
-        TrackImageCopy(destination, &regions[i].imageSubresource, destination_layout, true, "vkCmdCopyBufferToImage");
+        TrackImageCopy(command_buffer, destination, &regions[i].imageSubresource, destination_layout, true, "vkCmdCopyBufferToImage");
     }
     ++num_copies;
 }
@@ -178,8 +180,8 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdBlitImage(VkCommandBuffer command_bu
     Uint32 i;
 
     for (i = 0; i < count; ++i) {
-        TrackImageCopy(source, &regions[i].srcSubresource, source_layout, false, "vkCmdBlitImage");
-        TrackImageCopy(destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdBlitImage");
+        TrackImageCopy(command_buffer, source, &regions[i].srcSubresource, source_layout, false, "vkCmdBlitImage");
+        TrackImageCopy(command_buffer, destination, &regions[i].dstSubresource, destination_layout, true, "vkCmdBlitImage");
         REQUIRE(num_blits < SDL_arraysize(blits));
         blits[num_blits].source = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(source));
         blits[num_blits].destination = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
@@ -195,23 +197,23 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdBeginRenderPass(VkCommandBuffer comm
 
     fake_vkCmdBeginRenderPass(command_buffer, info, contents);
     for (i = 0; fake.framebuffer && i < fake.framebuffer->num_attachments; ++i) {
-        TrackImageViewUse(fake.framebuffer->attachments[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, true, "vkCmdBeginRenderPass");
+        TrackImageViewUse(command_buffer, fake.framebuffer->attachments[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, true, "vkCmdBeginRenderPass");
     }
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdDraw(VkCommandBuffer command_buffer, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance)
 {
     fake_vkCmdDraw(command_buffer, num_vertices, num_instances, first_vertex, first_instance);
-    TrackDescriptorSet(fake.bound_sets[0], VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, false, "vkCmdDraw");
-    TrackDescriptorSet(fake.bound_sets[2], VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, false, "vkCmdDraw");
+    TrackDescriptorSet(command_buffer, fake.bound_sets[0], VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, false, "vkCmdDraw");
+    TrackDescriptorSet(command_buffer, fake.bound_sets[2], VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, false, "vkCmdDraw");
 }
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdDispatch(VkCommandBuffer command_buffer, uint32_t x, uint32_t y, uint32_t z)
 {
     fake_vkCmdDispatch(command_buffer, x, y, z);
-    TrackDescriptorSet(fake.bound_sets[0], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
-    TrackDescriptorSet(fake.bound_sets[1], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true, "vkCmdDispatch");
-    TrackDescriptorSet(fake.bound_sets[2], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
+    TrackDescriptorSet(command_buffer, fake.bound_sets[0], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
+    TrackDescriptorSet(command_buffer, fake.bound_sets[1], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true, "vkCmdDispatch");
+    TrackDescriptorSet(command_buffer, fake.bound_sets[2], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, false, "vkCmdDispatch");
 }
 
 /* The offsets of the uniform buffers that are bound */
@@ -280,9 +282,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkEndCommandBuffer(VkCommandBuffer co
     return FakeFails("vkEndCommandBuffer") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL test_vkResetCommandBuffer(VkCommandBuffer command_buffer, VkCommandBufferResetFlags flags)
+{
+    TrackEndOfCommandBuffer(command_buffer, false);
+    return fake_vkResetCommandBuffer(command_buffer, flags);
+}
+
+static int num_submits;
+
 static VKAPI_ATTR VkResult VKAPI_CALL test_vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence)
 {
-    return FakeFails("vkQueueSubmit") ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+    if (FakeFails("vkQueueSubmit")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    REQUIRE(count == 1 && submits[0].commandBufferCount == 1);
+    TrackEndOfCommandBuffer(submits[0].pCommandBuffers[0], true);
+    ++num_submits;
+    return VK_SUCCESS;
 }
 
 static PFN_vkVoidFunction GetFunction(const char *name)
@@ -314,6 +330,7 @@ static PFN_vkVoidFunction GetFunction(const char *name)
         TEST_FUNCTION(vkCreateImageView),
         TEST_FUNCTION(vkEndCommandBuffer),
         TEST_FUNCTION(vkQueueSubmit),
+        TEST_FUNCTION(vkResetCommandBuffer),
         TEST_FUNCTION(vkResetFences),
 #undef TEST_FUNCTION
     };
@@ -719,6 +736,7 @@ static void textures_created_during_defragmentation(void)
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkBindImageMemory", 0);
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCreateImageView", 0);
     CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "vkCmdPipelineBarrier", 0);
+    CreateDuringDefragmentation(VK_OBJECT_TYPE_IMAGE, true, "first use", 0);
 }
 
 /* What a shader reads from a uniform buffer of the last dispatch */
@@ -1293,6 +1311,239 @@ static void cycled_blit(void)
     DestroyDevice(device);
 }
 
+/* The commands that write to a texture and can cycle it */
+typedef enum TextureWrite
+{
+    WRITE_BY_UPLOAD,
+    WRITE_BY_COPY,
+    WRITE_BY_COMPUTE_PASS,
+    WRITE_BY_RENDER_PASS,
+    WRITE_BY_BLIT,
+    NUM_TEXTURE_WRITES
+} TextureWrite;
+
+static void WriteTexture(SDL_GPUCommandBuffer *command_buffer, TextureWrite write, SDL_GPUTexture *texture, SDL_GPUTexture *other, SDL_GPUTransferBuffer *data, bool cycle)
+{
+    if (write == WRITE_BY_UPLOAD || write == WRITE_BY_COPY) {
+        SDL_GPUCopyPass *copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+        SDL_GPUTextureTransferInfo info;
+        SDL_GPUTextureRegion region;
+        SDL_GPUTextureLocation from, to;
+
+        if (write == WRITE_BY_UPLOAD) {
+            SDL_zero(info);
+            info.transfer_buffer = data;
+            SDL_zero(region);
+            region.texture = texture;
+            region.w = 4;
+            region.h = 4;
+            region.d = 1;
+            SDL_UploadToGPUTexture(copy_pass, &info, &region, cycle);
+        } else {
+            SDL_zero(from);
+            from.texture = other;
+            SDL_zero(to);
+            to.texture = texture;
+            SDL_CopyGPUTextureToTexture(copy_pass, &from, &to, 4, 4, 1, cycle);
+        }
+        SDL_EndGPUCopyPass(copy_pass);
+    } else if (write == WRITE_BY_COMPUTE_PASS) {
+        Resource resource;
+        SDL_zero(resource);
+        resource.texture = texture;
+        WriteResource(command_buffer, &resource, cycle);
+    } else if (write == WRITE_BY_RENDER_PASS) {
+        SDL_GPUColorTargetInfo target;
+        SDL_zero(target);
+        target.texture = texture;
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        target.cycle = cycle;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(command_buffer, &target, 1, NULL));
+    } else {
+        num_blits = 0;
+        BlitTexture(command_buffer, other, texture, SDL_GPU_LOADOP_DONT_CARE, cycle);
+    }
+}
+
+/* Reads both mip levels of both layers */
+static void ReadTexture(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture, SDL_GPUTexture *other)
+{
+    SDL_GPUCopyPass *copy_pass = SDL_BeginGPUCopyPass(command_buffer);
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        SDL_GPUTextureLocation from, to;
+        SDL_zero(from);
+        from.texture = texture;
+        from.layer = i / 2;
+        from.mip_level = i % 2;
+        SDL_zero(to);
+        to.texture = other;
+        SDL_CopyGPUTextureToTexture(copy_pass, &from, &to, 2, 2, 1, false);
+    }
+    SDL_EndGPUCopyPass(copy_pass);
+}
+
+typedef enum CycleEvent
+{
+    CYCLE_CANCELLED,              /* the command buffer with the write is cancelled */
+    CYCLE_SUBMITTED_LATER,        /* another command buffer that uses the texture is submitted first */
+    CYCLE_BEFORE_DEFRAGMENTATION, /* the next submit moves the resources in a block of memory */
+    CYCLE_FAILS_TO_END,           /* nothing can be submitted while the texture is cycled */
+    CYCLE_FAILS_TO_SUBMIT,
+    NUM_CYCLE_EVENTS
+} CycleEvent;
+
+static void CycleTexture(TextureWrite write, SDL_GPUTextureUsageFlags usage, CycleEvent event)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTransferBufferCreateInfo data_info;
+    SDL_GPUTransferBuffer *data;
+    SDL_GPUTexture *texture, *other;
+    SDL_GPUCommandBuffer *command_buffers[3];
+    SmallBuffers small_buffers;
+    const FakeObject *movable_buffer = NULL;
+    const bool works = (event != CYCLE_FAILS_TO_END && event != CYCLE_FAILS_TO_SUBMIT);
+    int num_images, expected_submits;
+
+    SDL_zero(small_buffers);
+    SDL_zero(data_info);
+    data_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    data_info.size = 64;
+    data = SDL_CreateGPUTransferBuffer(device, &data_info);
+    REQUIRE(data != NULL);
+    texture = CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_2D_ARRAY, usage, 4, 4, 2, 2);
+    other = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    if (event == CYCLE_BEFORE_DEFRAGMENTATION) {
+        AddBlock(device, &small_buffers, MEBIBYTE);
+        LeaveGapsInBlock(device, &small_buffers);
+        movable_buffer = fake.objects;
+        while (movable_buffer->type != VK_OBJECT_TYPE_BUFFER || movable_buffer->size != MEBIBYTE || movable_buffer->bound_memory != small_buffers.block) {
+            movable_buffer = movable_buffer->next;
+            REQUIRE(movable_buffer != NULL);
+        }
+    }
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    command_buffers[0] = AcquireCommandBuffer(device);
+    WriteTexture(command_buffers[0], write, texture, other, data, false);
+    command_buffers[1] = AcquireCommandBuffer(device);
+    if (event == CYCLE_BEFORE_DEFRAGMENTATION) {
+        AddBlock(device, &small_buffers, 2 * MEBIBYTE);
+    }
+    num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+    if (!works) {
+        fake.failing_function = (event == CYCLE_FAILS_TO_END) ? "vkEndCommandBuffer" : "vkQueueSubmit";
+    }
+    WriteTexture(command_buffers[1], write, texture, other, data, true);
+    fake.failing_function = NULL;
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), num_images + (works ? 1 : 0));
+
+    if (event == CYCLE_BEFORE_DEFRAGMENTATION) {
+        CHECK(ObjectExists(VK_OBJECT_TYPE_BUFFER, movable_buffer));
+    }
+    if (event != CYCLE_SUBMITTED_LATER) {
+        CHECK(SDL_CancelGPUCommandBuffer(command_buffers[1]));
+    }
+    command_buffers[2] = AcquireCommandBuffer(device);
+    ReadTexture(command_buffers[2], texture, other);
+    WriteTexture(command_buffers[2], write, texture, other, data, false);
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[2]));
+    if (event == CYCLE_SUBMITTED_LATER) {
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[1]));
+    }
+    if (event == CYCLE_BEFORE_DEFRAGMENTATION) {
+        CHECK(!ObjectExists(VK_OBJECT_TYPE_BUFFER, movable_buffer));
+    }
+    CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[0]));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    /* There are two images now, and one of them can always be used */
+    if (works) {
+        command_buffers[0] = AcquireCommandBuffer(device);
+        WriteTexture(command_buffers[0], write, texture, other, data, true);
+        command_buffers[1] = AcquireCommandBuffer(device);
+        expected_submits = num_submits;
+        WriteTexture(command_buffers[1], write, texture, other, data, true);
+        CHECK_INT(num_submits, expected_submits);
+        CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), num_images + 1);
+        ReadTexture(command_buffers[1], texture, other);
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[1]));
+        CHECK(SDL_SubmitGPUCommandBuffer(command_buffers[0]));
+    }
+
+    ReleaseSmallBuffers(device, &small_buffers);
+    SDL_ReleaseGPUTexture(device, texture);
+    SDL_ReleaseGPUTexture(device, other);
+    SDL_ReleaseGPUTransferBuffer(device, data);
+    DestroyDevice(device);
+}
+
+/* The new image isn't destroyed as long as the GPU can still use it */
+static void ReleaseCycledTexture(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+    const FakeObject *image;
+    const int num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+
+    fake.busy = true;
+    WriteTexture(command_buffer, WRITE_BY_RENDER_PASS, texture, NULL, NULL, false);
+    WriteTexture(command_buffer, WRITE_BY_RENDER_PASS, texture, NULL, NULL, true);
+    CHECK_INT(CountObjects(VK_OBJECT_TYPE_IMAGE), num_images + 1);
+    image = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+    SDL_ReleaseGPUTexture(device, texture);
+    SubmitEmptyCommandBuffer(device);
+    CHECK(ObjectExists(VK_OBJECT_TYPE_IMAGE, image));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(!ObjectExists(VK_OBJECT_TYPE_IMAGE, image));
+    fake.busy = false;
+    DestroyDevice(device);
+}
+
+/* A program that cancels all of its command buffers for a while doesn't need more and more images */
+static void CancelManyCycles(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    const int num_images = CountObjects(VK_OBJECT_TYPE_IMAGE);
+    int i;
+
+    for (i = 0; i < 20; ++i) {
+        SDL_GPUCommandBuffer *command_buffer = AcquireCommandBuffer(device);
+        WriteTexture(command_buffer, WRITE_BY_RENDER_PASS, texture, NULL, NULL, true);
+        CHECK(SDL_CancelGPUCommandBuffer(command_buffer));
+    }
+    CHECK(CountObjects(VK_OBJECT_TYPE_IMAGE) <= num_images + 2);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+/* An image that was made by cycling a texture has the right layout, whatever happens to the command buffer that did it */
+static void cancelled_cycled_texture(void)
+{
+    static const SDL_GPUTextureUsageFlags usages[] = {
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET
+    };
+    int write, i, event;
+
+    for (event = 0; event < NUM_CYCLE_EVENTS; ++event) {
+        for (write = 0; write < NUM_TEXTURE_WRITES; ++write) {
+            for (i = 0; i < SDL_arraysize(usages); ++i) {
+                printf("event %d, write %d, usage %d\n", event, write, i);
+                fflush(stdout);
+                CycleTexture((TextureWrite)write, usages[i], (CycleEvent)event);
+            }
+        }
+    }
+    ReleaseCycledTexture();
+    CancelManyCycles();
+}
+
 /* A blit doesn't get lost if its textures would be moved before the command buffer with the blit is submitted */
 static void blit_during_defragmentation(void)
 {
@@ -1664,6 +1915,7 @@ static const RegressionCase cases[] = {
     { "copy_buffer_to_texture", copy_buffer_to_texture },
     { "mipmaps", mipmaps },
     { "cycled_blit", cycled_blit },
+    { "cancelled_cycled_texture", cancelled_cycled_texture },
     { "blit_during_defragmentation", blit_during_defragmentation },
     { "failed_memory_allocation", failed_memory_allocation },
     { "failed_memory_mapping", failed_memory_mapping },

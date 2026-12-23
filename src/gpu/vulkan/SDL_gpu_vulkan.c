@@ -1294,6 +1294,7 @@ static void VULKAN_ReleaseTexture(SDL_GPURenderer *driverData, SDL_GPUTexture *t
 static void VULKAN_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window);
 static bool VULKAN_Wait(SDL_GPURenderer *driverData);
 static bool VULKAN_WaitForFences(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences);
+static bool VULKAN_INTERNAL_Submit(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUFence **fence, bool insideCommand);
 static bool VULKAN_Submit(SDL_GPUCommandBuffer *commandBuffer);
 static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(SDL_GPURenderer *driverData);
 
@@ -6518,6 +6519,7 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
     VulkanTextureContainer *container)
 {
     VulkanTexture *texture;
+    VulkanCommandBuffer *barrierCommandBuffer;
 
     // If a previously-cycled texture is available, we can use that.
     for (Uint32 i = 0; i < container->textureCount; i += 1) {
@@ -6551,6 +6553,27 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
         container->textureCapacity *= 2;
     }
 
+    // The image needs its default layout even if the current command buffer is cancelled, or is submitted after
+    // another one that uses the texture, so the first transition doesn't go into the current command buffer.
+    barrierCommandBuffer = (VulkanCommandBuffer *)VULKAN_AcquireCommandBuffer((SDL_GPURenderer *)renderer);
+    if (barrierCommandBuffer == NULL) {
+        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+        return;
+    }
+
+    VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
+        renderer,
+        barrierCommandBuffer,
+        VULKAN_TEXTURE_USAGE_MODE_UNINITIALIZED,
+        texture);
+
+    VULKAN_INTERNAL_TrackTexture(barrierCommandBuffer, texture);
+
+    if (!VULKAN_INTERNAL_Submit((SDL_GPUCommandBuffer *)barrierCommandBuffer, NULL, true)) {
+        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+        return;
+    }
+
     container->textures[container->textureCount] = texture;
     texture->container = container;
     texture->containerIndex = container->textureCount;
@@ -6558,14 +6581,7 @@ static void VULKAN_INTERNAL_CycleActiveTexture(
 
     container->activeTexture = texture;
 
-    // Transition texture after storing it as the memory barrier might need to read the texture's container info
-    VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
-        renderer,
-        commandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_UNINITIALIZED,
-        texture);
-
-    // The image doesn't have its default layout until this command buffer has run
+    // The caller is about to write to the image, so a defrag on another thread can't move it now
     VULKAN_INTERNAL_TrackTextureMemory(commandBuffer, texture);
     VULKAN_INTERNAL_MakeMovable(renderer, texture->usedRegion);
 }
@@ -12304,7 +12320,8 @@ static void VULKAN_INTERNAL_AbandonCommandBuffer(
 
 static bool VULKAN_INTERNAL_Submit(
     SDL_GPUCommandBuffer *commandBuffer,
-    SDL_GPUFence **fence)
+    SDL_GPUFence **fence,
+    bool insideCommand)
 {
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
@@ -12315,9 +12332,11 @@ static bool VULKAN_INTERNAL_Submit(
     Uint32 swapchainImageIndex;
     VulkanTextureSubresource *swapchainTextureSubresource;
     VulkanMemorySubAllocator *allocator;
+    // A command may hold resources that it hasn't tracked yet, so nothing can be moved or destroyed inside of it
     bool performCleanups =
-        (renderer->claimedWindowCount > 0 && vulkanCommandBuffer->swapchainRequested) ||
-        renderer->claimedWindowCount == 0;
+        !insideCommand &&
+        ((renderer->claimedWindowCount > 0 && vulkanCommandBuffer->swapchainRequested) ||
+         renderer->claimedWindowCount == 0);
 
     SDL_LockMutex(renderer->submitLock);
 
@@ -12432,7 +12451,8 @@ static bool VULKAN_INTERNAL_Submit(
             (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
     }
 
-    if (performCleanups) {
+    // Cycling does this too, or no image would become free again while an application cancels all of its command buffers
+    if (performCleanups || insideCommand) {
         for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
             vulkanResult = renderer->vkGetFenceStatus(
                 renderer->logicalDevice,
@@ -12445,7 +12465,9 @@ static bool VULKAN_INTERNAL_Submit(
                     false);
             }
         }
+    }
 
+    if (performCleanups) {
         if (renderer->checkEmptyAllocations) {
             SDL_LockMutex(renderer->allocatorLock);
 
@@ -12488,14 +12510,14 @@ static bool VULKAN_INTERNAL_Submit(
 static bool VULKAN_Submit(
     SDL_GPUCommandBuffer *commandBuffer)
 {
-    return VULKAN_INTERNAL_Submit(commandBuffer, NULL);
+    return VULKAN_INTERNAL_Submit(commandBuffer, NULL, false);
 }
 
 static SDL_GPUFence *VULKAN_SubmitAndAcquireFence(
     SDL_GPUCommandBuffer *commandBuffer)
 {
     SDL_GPUFence *fence = NULL;
-    if (!VULKAN_INTERNAL_Submit(commandBuffer, &fence)) {
+    if (!VULKAN_INTERNAL_Submit(commandBuffer, &fence, false)) {
         return NULL;
     }
     return fence;
