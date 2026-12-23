@@ -255,6 +255,7 @@ static void ReportError(const char *message)
 @end
 
 @interface FakeMetalTexture : NSObject <MTLTexture>
+@property(nonatomic) MTLPixelFormat pixelFormat;
 @end
 
 @implementation FakeMetalTexture
@@ -263,10 +264,34 @@ static void ReportError(const char *message)
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)format textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices
 {
-    return [FakeMetalTexture new];
+    FakeMetalTexture *view = [FakeMetalTexture new];
+    view.pixelFormat = format;
+    return view;
 }
 
 @end
+
+uint8_t FakeMetal_GetTexel(NSUInteger x, NSUInteger y, NSUInteger z)
+{
+    return (uint8_t)(1 + x + 16 * y + 64 * z);
+}
+
+static void GetBlockSize(MTLPixelFormat format, NSUInteger *texels, NSUInteger *bytes)
+{
+    switch (format) {
+    case MTLPixelFormatRGBA8Unorm:
+        *texels = 1;
+        *bytes = 4;
+        break;
+    case MTLPixelFormatBC1_RGBA:
+        *texels = 4;
+        *bytes = 8;
+        break;
+    default:
+        fprintf(stderr, "fake_metal: unknown size of the pixel format %d\n", (int)format);
+        abort();
+    }
+}
 
 /* Command encoders */
 
@@ -319,6 +344,27 @@ static void ReportError(const char *message)
 
 - (void)copyFromTexture:(id<MTLTexture>)src sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)origin sourceSize:(MTLSize)size toBuffer:(id<MTLBuffer>)dst destinationOffset:(NSUInteger)offset destinationBytesPerRow:(NSUInteger)row destinationBytesPerImage:(NSUInteger)image
 {
+    uint8_t *memory = (uint8_t *)[dst contents] + offset;
+    NSUInteger texels, bytes, width, height, x, y, z;
+
+    GetBlockSize(((FakeMetalTexture *)src).pixelFormat, &texels, &bytes);
+    width = (size.width + texels - 1) / texels;
+    height = (size.height + texels - 1) / texels;
+    if (row < width * bytes || (size.depth > 1 && image < height * row)) {
+        ReportError("the rows or the images of a copy from a texture overlap");
+        return;
+    }
+    if (offset + (size.depth - 1) * image + (height - 1) * row + width * bytes > dst.length) {
+        ReportError("copy from a texture is out of bounds");
+        return;
+    }
+    for (z = 0; z < size.depth; ++z) {
+        for (y = 0; y < height; ++y) {
+            for (x = 0; x < width; ++x) {
+                memset(memory + z * image + y * row + x * bytes, FakeMetal_GetTexel(x, y, z), bytes);
+            }
+        }
+    }
 }
 
 - (void)copyFromTexture:(id<MTLTexture>)src sourceSlice:(NSUInteger)src_slice sourceLevel:(NSUInteger)src_level sourceOrigin:(MTLOrigin)src_origin sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)dst destinationSlice:(NSUInteger)dst_slice destinationLevel:(NSUInteger)dst_level destinationOrigin:(MTLOrigin)dst_origin
@@ -656,7 +702,13 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
-    return fake_metal.fail_textures ? nil : [FakeMetalTexture new];
+    FakeMetalTexture *texture = nil;
+
+    if (!fake_metal.fail_textures) {
+        texture = [FakeMetalTexture new];
+        texture.pixelFormat = descriptor.pixelFormat;
+    }
+    return texture;
 }
 
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor

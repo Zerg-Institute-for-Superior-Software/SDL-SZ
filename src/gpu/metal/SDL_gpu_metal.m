@@ -1994,13 +1994,16 @@ static void METAL_INTERNAL_CopyTextureToBuffer(
             bufferContainer,
             cycle);
 
-        if (bufferStride == 0 || bufferImageHeight == 0) {
+        if (bufferStride == 0) {
             bufferStride = regionSize.width;
+        }
+
+        if (bufferImageHeight == 0) {
             bufferImageHeight = regionSize.height;
         }
 
         bytesPerRow = BytesPerRow(bufferStride, textureContainer->header.info.format);
-        bytesPerDepthSlice = bytesPerRow * bufferImageHeight;
+        bytesPerDepthSlice = SDL_CalculateGPUTextureFormatSize(textureContainer->header.info.format, bufferStride, bufferImageHeight, 1);
 
         [metalCommandBuffer->blitEncoder
                      copyFromTexture:metalTexture->handle

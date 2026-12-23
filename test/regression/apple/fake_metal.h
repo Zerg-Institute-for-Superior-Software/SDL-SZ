@@ -37,6 +37,9 @@ extern FakeMetal fake_metal;
 /* The descriptor of the last render pass */
 extern MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void);
 
+/* A copy from a texture fills the block of texels (x, y, z) with this byte */
+extern uint8_t FakeMetal_GetTexel(NSUInteger x, NSUInteger y, NSUInteger z);
+
 /* The number of objects of the driver that are still alive */
 extern int FakeMetal_CountObjects(void);
 

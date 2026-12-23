@@ -410,6 +410,94 @@ static void stencil_level_and_layer(void)
     DestroyDevice(device);
 }
 
+/* Downloads a 3D texture of 16x8x2 texels, and checks where the texels are */
+static void CheckDownload(SDL_GPUTextureFormat format, Uint32 pixels_per_row, Uint32 rows_per_layer, Uint32 pitch, Uint32 slice_pitch)
+{
+    const Uint32 size = 8192;
+    const Uint32 block_size = SDL_GPUTextureFormatTexelBlockSize(format);
+    const Uint32 blocks_per_row = SDL_CalculateGPUTextureFormatSize(format, 16, 1, 1) / block_size;
+    const Uint32 rows = SDL_CalculateGPUTextureFormatSize(format, 16, 8, 1) / (blocks_per_row * block_size);
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTransferBuffer *buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, size);
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *texture;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion region;
+    SDL_GPUTextureTransferInfo transfer;
+    const Uint8 *data;
+    Uint32 i, x, y, z, num_wrong = 0;
+
+    REQUIRE(buffer != NULL);
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_3D;
+    info.format = format;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = 16;
+    info.height = 8;
+    info.layer_count_or_depth = 2;
+    info.num_levels = 1;
+    texture = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(texture != NULL);
+
+    SDL_zero(region);
+    region.texture = texture;
+    region.w = 16;
+    region.h = 8;
+    region.d = 2;
+    SDL_zero(transfer);
+    transfer.transfer_buffer = buffer;
+    transfer.pixels_per_row = pixels_per_row;
+    transfer.rows_per_layer = rows_per_layer;
+    SDL_DownloadFromGPUTexture(pass, &region, &transfer);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    data = (const Uint8 *)SDL_MapGPUTransferBuffer(device, buffer, false);
+    REQUIRE(data != NULL);
+    for (i = 0; i < size; ++i) {
+        Uint8 expected = 0;
+
+        z = i / slice_pitch;
+        y = (i % slice_pitch) / pitch;
+        x = (i % slice_pitch) % pitch / block_size;
+        if (z < 2 && y < rows && x < blocks_per_row) {
+            expected = FakeMetal_GetTexel(x, y, z);
+        }
+        if (data[i] != expected) {
+            ++num_wrong;
+        }
+    }
+    printf("format %d, %u pixels per row, %u rows per layer\n", (int)format, (unsigned int)pixels_per_row, (unsigned int)rows_per_layer);
+    CHECK_INT(num_wrong, 0);
+    SDL_UnmapGPUTransferBuffer(device, buffer);
+
+    SDL_ReleaseGPUTransferBuffer(device, buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
+/* The row and the layer pitch of a download are independent, and 0 means that there is no padding */
+static void download_pitch(void)
+{
+    const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+
+    CheckDownload(format, 0, 0, 64, 64 * 8);
+    CheckDownload(format, 32, 16, 128, 128 * 16);
+    CheckDownload(format, 32, 0, 128, 128 * 8);
+    CheckDownload(format, 0, 16, 64, 64 * 16);
+}
+
+/* A row of blocks has several rows of texels */
+static void download_compressed_slices(void)
+{
+    const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM;
+
+    CheckDownload(format, 0, 0, 32, 32 * 2);
+    CheckDownload(format, 32, 16, 64, 64 * 4);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -417,6 +505,8 @@ static const RegressionCase cases[] = {
     { "large_uniform_data", large_uniform_data },
     { "submission_during_idle_wait", submission_during_idle_wait },
     { "stencil_level_and_layer", stencil_level_and_layer },
+    { "download_pitch", download_pitch },
+    { "download_compressed_slices", download_compressed_slices },
     { NULL, NULL }
 };
 
