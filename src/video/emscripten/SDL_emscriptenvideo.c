@@ -663,6 +663,12 @@ static void Emscripten_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
             return;  // canvas size is being dictated by the browser window size, refuse request.
         }
 
+        if (window->flags & SDL_WINDOW_FULLSCREEN) {
+            // Can't resize the window
+            window->last_size_pending = false;
+            return;
+        }
+
         // update pixel ratio
         if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) {
             data->pixel_ratio = emscripten_get_device_pixel_ratio();

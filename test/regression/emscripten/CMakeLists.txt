@@ -76,5 +76,6 @@ if(SDL_DUMMYVIDEO)
             Emscripten_bootstrap=DUMMY_bootstrap
         CASES
             messagebox_button_id
+            resize_while_fullscreen
     )
 endif()

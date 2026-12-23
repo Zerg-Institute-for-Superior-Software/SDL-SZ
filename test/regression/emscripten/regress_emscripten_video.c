@@ -45,13 +45,61 @@ bool Emscripten_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window) { re
 bool Emscripten_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context) { return false; }
 void emscripten_set_window_title(const char *title) { }
 double emscripten_get_device_pixel_ratio(void) { return 1.0; }
-EMSCRIPTEN_RESULT emscripten_get_screen_size(int *width, int *height) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
-EMSCRIPTEN_RESULT emscripten_set_canvas_element_size(const char *target, int width, int height) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
-EMSCRIPTEN_RESULT emscripten_get_element_css_size(const char *target, double *width, double *height) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
 EMSCRIPTEN_RESULT emscripten_set_element_css_size(const char *target, double width, double height) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
-EMSCRIPTEN_RESULT emscripten_get_fullscreen_status(EmscriptenFullscreenChangeEvent *fullscreenStatus) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
-EMSCRIPTEN_RESULT emscripten_request_fullscreen_strategy(const char *target, bool deferUntilInEventHandler, const EmscriptenFullscreenStrategy *fullscreenStrategy) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
-EMSCRIPTEN_RESULT emscripten_exit_fullscreen(void) { return EMSCRIPTEN_RESULT_NOT_SUPPORTED; }
+
+/* The canvas gets the size of the screen in fullscreen mode, and its old size afterwards */
+
+#define SCREEN_W 1920
+#define SCREEN_H 1080
+
+static int canvas_w, canvas_h;
+static int windowed_canvas_w, windowed_canvas_h;
+static bool canvas_is_fullscreen;
+
+EMSCRIPTEN_RESULT emscripten_get_screen_size(int *width, int *height)
+{
+    *width = SCREEN_W;
+    *height = SCREEN_H;
+    return EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+EMSCRIPTEN_RESULT emscripten_set_canvas_element_size(const char *target, int width, int height)
+{
+    canvas_w = width;
+    canvas_h = height;
+    return EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+EMSCRIPTEN_RESULT emscripten_get_element_css_size(const char *target, double *width, double *height)
+{
+    *width = canvas_w;
+    *height = canvas_h;
+    return EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+EMSCRIPTEN_RESULT emscripten_get_fullscreen_status(EmscriptenFullscreenChangeEvent *fullscreenStatus)
+{
+    fullscreenStatus->isFullscreen = canvas_is_fullscreen;
+    return EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+EMSCRIPTEN_RESULT emscripten_request_fullscreen_strategy(const char *target, bool deferUntilInEventHandler, const EmscriptenFullscreenStrategy *fullscreenStrategy)
+{
+    windowed_canvas_w = canvas_w;
+    windowed_canvas_h = canvas_h;
+    canvas_w = SCREEN_W;
+    canvas_h = SCREEN_H;
+    canvas_is_fullscreen = true;
+    return EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+EMSCRIPTEN_RESULT emscripten_exit_fullscreen(void)
+{
+    canvas_w = windowed_canvas_w;
+    canvas_h = windowed_canvas_h;
+    canvas_is_fullscreen = false;
+    return EMSCRIPTEN_RESULT_SUCCESS;
+}
 
 static int asyncify;
 static int pressed_button;
@@ -128,8 +176,70 @@ static void messagebox_button_id(void)
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
 }
 
+static void set_fullscreen(SDL_Window *window, bool fullscreen)
+{
+    CHECK(SDL_SetWindowFullscreen(window, fullscreen));
+    CHECK(((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0) == fullscreen);
+    /* The event handler for the end of the change does this */
+    window->internal->fullscreen_change_in_progress = false;
+}
+
+static void check_size(SDL_Window *window, int expected_w, int expected_h)
+{
+    int w = 0, h = 0;
+
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, expected_w);
+    CHECK_INT(h, expected_h);
+    CHECK_INT(canvas_w, expected_w);
+    CHECK_INT(canvas_h, expected_h);
+}
+
+static void resize_while_fullscreen(void)
+{
+    SDL_Window *window;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "emscripten", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    window = SDL_CreateWindow("Title", 320, 240, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    check_size(window, 320, 240);
+    CHECK(SDL_SetWindowSize(window, 500, 400));
+    check_size(window, 500, 400);
+
+    set_fullscreen(window, true);
+    check_size(window, SCREEN_W, SCREEN_H);
+    SDL_PumpEvents();
+    SDL_FlushEvent(SDL_EVENT_WINDOW_RESIZED);
+
+    printf("resize\n");
+    CHECK(SDL_SetWindowSize(window, 400, 300));
+    check_size(window, SCREEN_W, SCREEN_H);
+
+    /* This sets the size of the window again */
+    printf("minimum size\n");
+    CHECK(SDL_SetWindowMinimumSize(window, 100, 100));
+    check_size(window, SCREEN_W, SCREEN_H);
+    SDL_PumpEvents();
+    CHECK(!SDL_HasEvent(SDL_EVENT_WINDOW_RESIZED));
+
+    /* The size that had no effect must not be used later */
+    printf("windowed\n");
+    CHECK(SDL_SetWindowSize(window, 400, 300));
+    set_fullscreen(window, false);
+    CHECK(SDL_SetWindowMinimumSize(window, 200, 200));
+    check_size(window, 500, 400);
+    CHECK(SDL_SetWindowSize(window, 400, 300));
+    check_size(window, 400, 300);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_button_id", messagebox_button_id },
+    { "resize_while_fullscreen", resize_while_fullscreen },
     { NULL, NULL }
 };
 
