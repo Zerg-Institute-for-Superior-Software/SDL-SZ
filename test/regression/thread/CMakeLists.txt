@@ -8,6 +8,12 @@ add_sdl_regression_test(thread/condition
 )
 
 if(SDL_THREAD_PTHREAD)
+    add_sdl_regression_test(thread/attributes
+        SOURCES regress_thread_attributes.c
+        CASES
+            freed_after_use
+    )
+
     add_sdl_regression_test(thread/tls
         SOURCES regress_thread_tls.c
         CASES
