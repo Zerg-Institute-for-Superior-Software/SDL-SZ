@@ -66,6 +66,7 @@ extern NSString *const UIWindowSceneSessionRoleApplication;
 @interface UIApplication : NSObject
 + (UIApplication *)sharedApplication;
 @property(strong) NSArray<UIScene *> *connectedScenes; /* This is a set in UIKit */
+@property BOOL statusBarHidden;
 @end
 
 typedef enum
@@ -98,6 +99,14 @@ typedef NSUInteger UIRectEdge;
 @end
 
 @interface UIWindow : UIView
+- (instancetype)initWithFrame:(CGRect)frame;
+- (instancetype)initWithWindowScene:(UIWindowScene *)scene;
+@property(strong) UIWindowScene *windowScene;
+@property(nonatomic, readonly) UIScreen *screen;
+@end
+
+@interface UIWindow (NotFaked)
+- (void)setScreen:(UIScreen *)screen;
 @end
 
 #endif /* fakeuikit_h_ */

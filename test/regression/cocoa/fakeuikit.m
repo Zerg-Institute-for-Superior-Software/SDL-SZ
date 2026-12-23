@@ -98,4 +98,21 @@ NSString *const UIWindowSceneSessionRoleApplication = @"UIWindowSceneSessionRole
 
 @implementation UIWindow
 
+- (instancetype)initWithFrame:(CGRect)frame
+{
+    return [super init];
+}
+
+- (instancetype)initWithWindowScene:(UIWindowScene *)scene
+{
+    self = [super init];
+    self.windowScene = scene;
+    return self;
+}
+
+- (UIScreen *)screen
+{
+    return self.windowScene ? self.windowScene.screen : [UIScreen mainScreen];
+}
+
 @end

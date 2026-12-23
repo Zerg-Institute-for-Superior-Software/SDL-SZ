@@ -92,8 +92,14 @@ add_cocoa_regression_test(window
 )
 
 if(SDL_DUMMYVIDEO)
+    extract_functions(uikitwindow_functions.h src/video/uikit/SDL_uikitwindow.m
+        UIKit_CreateWindow,UIKit_GetDisplayForWindow
+    )
     add_cocoa_regression_test(uikit_video
+        SOURCES
+            uikitwindow_functions.h
         CASES
             remove_display
+            standby_display_mode
     )
 endif()

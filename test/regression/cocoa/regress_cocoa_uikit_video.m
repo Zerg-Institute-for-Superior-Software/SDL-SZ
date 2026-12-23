@@ -23,8 +23,25 @@ extern void SDL_OnApplicationDidChangeStatusBarOrientation(void);
 #define SDL_VIDEO_DRIVER_UIKIT  1
 
 #include "../../../src/video/uikit/SDL_uikitmodes.m"
+#include "../../../src/video/uikit/SDL_uikitwindow.h"
 
 #include "../regression.h"
+
+@implementation SDL_UIKitWindowData
+
+@end
+
+/* The real one also makes the views and the view controller of the window */
+static bool SetupWindowData(SDL_VideoDevice *_this, SDL_Window *window, UIWindow *uiwindow, SDL_PropertiesID create_props, bool created)
+{
+    SDL_UIKitWindowData *data = [[SDL_UIKitWindowData alloc] init];
+
+    data.uiwindow = uiwindow;
+    window->internal = (SDL_WindowData *)CFBridgingRetain(data);
+    return true;
+}
+
+#include "uikitwindow_functions.h"
 
 UIInterfaceOrientation UIKit_GetInterfaceOrientation(void)
 {
@@ -38,7 +55,10 @@ UIWindowScene *UIKit_GetActiveWindowScene(void)
 
 UIWindowScene *UIKit_GetWindowSceneForScreen(UIScreen *screen)
 {
-    return nil;
+    UIWindowScene *scene = [[UIWindowScene alloc] init];
+
+    scene.screen = screen;
+    return scene;
 }
 
 bool UIKit_HasExternalDisplayAccessory(void)
@@ -47,6 +67,14 @@ bool UIKit_HasExternalDisplayAccessory(void)
 }
 
 /* A video driver with the functions that are tested here. It has the place of the dummy driver. */
+
+static void Test_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    if (window->internal) {
+        CFRelease(window->internal);
+        window->internal = NULL;
+    }
+}
 
 static void Test_PumpEvents(SDL_VideoDevice *_this)
 {
@@ -67,6 +95,9 @@ static SDL_VideoDevice *Test_CreateDevice(void)
         device->GetDisplayModes = UIKit_GetDisplayModes;
         device->SetDisplayMode = UIKit_SetDisplayMode;
         device->GetDisplayUsableBounds = UIKit_GetDisplayUsableBounds;
+        device->CreateSDLWindow = UIKit_CreateWindow;
+        device->DestroyWindow = Test_DestroyWindow;
+        device->GetDisplayForWindow = UIKit_GetDisplayForWindow;
         device->PumpEvents = Test_PumpEvents;
         device->free = Test_DeleteDevice;
     }
@@ -159,8 +190,71 @@ static void test_remove_display(void)
     CHECK_INT(FakeObjC_CountObjects("SDL_UIKitDisplayModeData"), 0);
 }
 
+/* Returns the index of the current mode of a display in its list of modes, or -1 */
+static int get_current_mode_index(SDL_VideoDisplay *display)
+{
+    const SDL_DisplayMode *current = SDL_GetCurrentDisplayMode(display->id);
+    int i;
+
+    for (i = 0; i < display->num_fullscreen_modes; ++i) {
+        if (&display->fullscreen_modes[i] == current) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* A display in standby gets a mode for the window that is created on it. */
+static void test_standby_display_mode(void)
+{
+    UIScreen *screen = [[UIScreen alloc] initWithFakeModes:@[ create_mode(1920, 1080), create_mode(1280, 720), create_mode(640, 480) ]];
+    SDL_VideoDisplay *display;
+    SDL_PropertiesID props;
+    SDL_Window *window;
+    const SDL_DisplayMode *mode;
+    int index;
+
+    init_video();
+    screen.currentMode = create_mode(0, 0);
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIScreenDidConnectNotification object:screen];
+    display = UIKit_GetVideoDisplayForScreen(screen);
+    REQUIRE(display != NULL);
+
+    /* A display that is in use keeps its mode */
+    window = SDL_CreateWindow("main", 200, 200, 0);
+    REQUIRE(window != NULL);
+    CHECK(SDL_GetDisplayForWindow(window) == SDL_GetPrimaryDisplay());
+    CHECK(SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()) == SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()));
+    CHECK_INT([UIScreen mainScreen].currentMode.size.width, 400);
+
+    props = SDL_CreateProperties();
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display->id));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display->id));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 1000);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 600);
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(window != NULL);
+    CHECK(SDL_GetDisplayForWindow(window) == display->id);
+    CHECK_INT(screen.currentMode.size.width, 1280);
+    CHECK_INT(screen.currentMode.size.height, 720);
+
+    /* The current mode has to stay valid, so it's the one in the list of the display */
+    index = get_current_mode_index(display);
+    CHECK_INT(index, 1);
+    if (index >= 0) {
+        mode = SDL_GetCurrentDisplayMode(display->id);
+        CHECK(mode->displayID == display->id);
+        CHECK_INT(mode->w, 1280);
+        CHECK_INT(mode->h, 720);
+    }
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "remove_display", test_remove_display },
+    { "standby_display_mode", test_standby_display_mode },
     { NULL, NULL }
 };
 
