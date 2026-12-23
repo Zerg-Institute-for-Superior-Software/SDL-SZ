@@ -20,6 +20,8 @@ add_sdl_regression_test(video_core
         popup_on_second_display
         popup_moved_to_second_display
         leave_fullscreen_to_other_display
+        remove_display_while_minimizing
+        update_modes_while_minimizing
         no_memory_for_window
         no_memory_for_window_options
 )

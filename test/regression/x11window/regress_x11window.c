@@ -1893,6 +1893,33 @@ static void minimize_on_unplugged_monitor(void)
     QuitPeer();
 }
 
+/* The app makes a window fullscreen on a monitor that already has a fullscreen window, which is minimized then */
+static void fullscreen_instead_of_other_window(void)
+{
+    SDL_Window *other;
+
+    SDL_SetHint(SDL_HINT_VIDEO_SYNC_WINDOW_OPERATIONS, "1");
+    StartPeer();
+    StartWithTwoMonitors();
+    CreateWindow(300, 220, 0);
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(SDL_GetDisplayForWindow(window), GetMonitorDisplay(1));
+    other = window;
+
+    CreateWindow(300, 220, 0);
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    CHECK_INT(SDL_GetDisplayForWindow(window), GetMonitorDisplay(1));
+    UnplugMonitor(1);
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(freed_blocks, 2);
+    CHECK(IsFullscreen());
+    CHECK_INT(SDL_GetDisplayForWindow(window), GetMonitorDisplay(0));
+
+    SDL_DestroyWindow(other);
+    QuitPeer();
+}
+
 /* The mode of a monitor can't change after it was unplugged, but SDL tries it if it hasn't heard of that yet */
 static void mode_of_unplugged_monitor(void)
 {
@@ -1997,6 +2024,11 @@ static void fullscreen_on_unplugged_monitor_without_wm(void)
     SKIP("SDL was built without XRandR");
 }
 
+static void fullscreen_instead_of_other_window(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
 static void minimize_on_unplugged_monitor(void)
 {
     SKIP("SDL was built without XRandR");
@@ -2037,6 +2069,7 @@ static const RegressionCase cases[] = {
     { "fullscreen_on_unplugged_monitor", fullscreen_on_unplugged_monitor },
     { "fullscreen_on_unplugged_monitor_without_wm", fullscreen_on_unplugged_monitor_without_wm },
     { "minimize_on_unplugged_monitor", minimize_on_unplugged_monitor },
+    { "fullscreen_instead_of_other_window", fullscreen_instead_of_other_window },
     { "mode_of_unplugged_monitor", mode_of_unplugged_monitor },
     { "mode_switch_timeout", mode_switch_timeout },
     { NULL, NULL }

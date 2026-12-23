@@ -97,6 +97,7 @@ static bool TEST_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *displa
     Monitor *monitor = FindMonitor(display);
 
     REQUIRE(monitor != NULL);
+    REQUIRE(mode == &display->desktop_mode || (mode >= display->fullscreen_modes && mode < display->fullscreen_modes + display->num_fullscreen_modes));
     if (refuse_modes) {
         return SDL_SetError("refused");
     }
@@ -963,6 +964,124 @@ static void leave_fullscreen_to_other_display(void)
     SDL_Quit();
 }
 
+static void MinimizeWindowAndRemoveDisplay(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    TEST_MinimizeWindow(_this, window);
+    if (display_to_remove) {
+        SDL_DelVideoDisplay(display_to_remove, true);
+        display_to_remove = 0;
+    }
+}
+
+/* Two windows share a monitor that was unplugged, and the driver handles that event when it minimizes the first one. */
+static void remove_display_while_minimizing(void)
+{
+    SDL_DisplayMode mode;
+    SDL_Window *game;
+    SDL_Window *other;
+    int i;
+
+    StartVideo();
+    SDL_GetVideoDevice()->MinimizeWindow = MinimizeWindowAndRemoveDisplay;
+    mode = *SDL_GetDesktopDisplayMode(monitors[0].id);
+
+    for (i = 0; i < 2; ++i) {
+        other = CreateTestWindow();
+        REQUIRE(SDL_SetWindowPosition(other, monitors[1].x + 50, 60));
+        REQUIRE(SDL_SetWindowFullscreen(other, true));
+        REQUIRE(SDL_GetDisplayForWindow(other) == monitors[1].id);
+
+        game = CreateTestWindow();
+        if (i == 0) {
+            REQUIRE(SDL_SetWindowPosition(game, monitors[1].x + 50, 60));
+        } else {
+            REQUIRE(SetFullscreenMode(game, 1, 640, 480));
+        }
+        WatchDisplay(1);
+        display_to_remove = monitors[1].id;
+        CHECK(SDL_SetWindowFullscreen(game, true));
+        CHECK_INT(display_to_remove, 0);
+        CHECK(!FreedDisplayWasChanged());
+
+        /* The mode is gone with the monitor */
+        CHECK(IsFullscreen(game));
+        CHECK(IsMinimized(other));
+        CHECK(SDL_GetWindowFullscreenMode(game) == NULL);
+        CHECK_INT(SDL_GetDisplayForWindow(game), monitors[0].id);
+        CHECK(SDL_GetVideoDisplay(monitors[0].id)->fullscreen_window == game);
+        CHECK_INT(monitors[0].w, DESKTOP_W);
+        CHECK(SDL_SetWindowFullscreen(game, false));
+        CHECK(!IsFullscreen(game));
+        SDL_DestroyWindow(game);
+        SDL_DestroyWindow(other);
+
+        monitors[1].id = SDL_AddBasicVideoDisplay(&mode);
+    }
+
+    /* The user moves a fullscreen window to that monitor, and one of the two monitors is unplugged */
+    for (i = 1; i >= 0; --i) {
+        other = CreateTestWindow();
+        REQUIRE(SDL_SetWindowPosition(other, monitors[1].x + 50, 60));
+        REQUIRE(SDL_SetWindowFullscreen(other, true));
+        REQUIRE(SDL_GetDisplayForWindow(other) == monitors[1].id);
+        game = CreateTestWindow();
+        REQUIRE(SDL_SetWindowFullscreen(game, true));
+        REQUIRE(SDL_GetDisplayForWindow(game) == monitors[0].id);
+        WatchDisplay(i);
+        display_to_remove = monitors[i].id;
+        SDL_SendWindowEvent(game, SDL_EVENT_WINDOW_MOVED, monitors[1].x, 0);
+        CHECK_INT(display_to_remove, 0);
+        CHECK(!FreedDisplayWasChanged());
+        CHECK(IsFullscreen(game));
+        CHECK(IsMinimized(other));
+        CHECK_INT(SDL_GetDisplayForWindow(game), monitors[1 - i].id);
+        CHECK(SDL_GetVideoDisplay(monitors[1 - i].id)->fullscreen_window == game);
+        SDL_DestroyWindow(game);
+        SDL_DestroyWindow(other);
+
+        monitors[i].id = SDL_AddBasicVideoDisplay(&mode);
+    }
+
+    SDL_Quit();
+}
+
+static void *new_block;
+
+static void MinimizeWindowAndUpdateModes(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_VideoDisplay *display = SDL_GetVideoDisplay(monitors[1].id);
+    const size_t size = display->max_fullscreen_modes * sizeof(*display->fullscreen_modes);
+
+    TEST_MinimizeWindow(_this, window);
+    if (!new_block) {
+        SDL_ResetFullscreenDisplayModes(display);
+        new_block = SDL_malloc(size); /* The new array is likely to be somewhere else */
+    }
+}
+
+/* As before, but the monitor is still there and the driver gets a new list of its modes. */
+static void update_modes_while_minimizing(void)
+{
+    SDL_Window *game;
+    SDL_Window *other;
+
+    StartVideo();
+    SDL_GetVideoDevice()->MinimizeWindow = MinimizeWindowAndUpdateModes;
+    other = CreateTestWindow();
+    REQUIRE(SDL_SetWindowPosition(other, monitors[1].x + 50, 60));
+    REQUIRE(SDL_SetWindowFullscreen(other, true));
+    game = CreateTestWindow();
+    REQUIRE(SetFullscreenMode(game, 1, 640, 480));
+
+    CHECK(SDL_SetWindowFullscreen(game, true));
+    REQUIRE(new_block != NULL);
+    CHECK(IsFullscreen(game));
+    CHECK_INT(monitors[1].w, 640);
+
+    SDL_free(new_block);
+    SDL_Quit();
+}
+
 /* The number of times that the driver has loaded a library, minus the number of times that it unloaded one */
 static int loaded_libraries;
 
@@ -1265,6 +1384,8 @@ static const RegressionCase cases[] = {
     { "popup_on_second_display", popup_on_second_display },
     { "popup_moved_to_second_display", popup_moved_to_second_display },
     { "leave_fullscreen_to_other_display", leave_fullscreen_to_other_display },
+    { "remove_display_while_minimizing", remove_display_while_minimizing },
+    { "update_modes_while_minimizing", update_modes_while_minimizing },
     { "no_memory_for_window", no_memory_for_window },
     { "no_memory_for_window_options", no_memory_for_window_options },
     { NULL, NULL }

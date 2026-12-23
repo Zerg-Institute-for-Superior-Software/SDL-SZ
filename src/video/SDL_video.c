@@ -1898,7 +1898,14 @@ static void SDL_CheckWindowDisplayChanged(SDL_Window *window)
                         if (new_display->fullscreen_window &&
                             new_display->fullscreen_window != window) {
                             // Uh oh, there's already a fullscreen window here; minimize it
+                            const SDL_DisplayID old_displayID = display->id;
                             SDL_MinimizeWindow(new_display->fullscreen_window);
+
+                            // Drivers can handle events in this call, so the displays may be gone. Start again then.
+                            if (!DisplayExists(displayID) || !DisplayExists(old_displayID)) {
+                                SDL_CheckWindowDisplayChanged(window);
+                                return;
+                            }
                         }
                         new_display->fullscreen_window = window;
 
@@ -2064,7 +2071,13 @@ bool SDL_UpdateFullscreenMode(SDL_Window *window, SDL_FullscreenOp fullscreen, b
         // Hide any other fullscreen window on this display
         if (display->fullscreen_window &&
             display->fullscreen_window != window) {
+            const SDL_DisplayID displayID = display->id;
             SDL_MinimizeWindow(display->fullscreen_window);
+
+            // Drivers can handle events in this call, so the display or its mode may be gone. Start again then.
+            if (!DisplayExists(displayID) || SDL_GetWindowFullscreenMode(window) != mode) {
+                return SDL_UpdateFullscreenMode(window, fullscreen, commit);
+            }
         }
 
         display->fullscreen_active = window->fullscreen_exclusive;
