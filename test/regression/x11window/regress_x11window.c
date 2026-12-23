@@ -479,6 +479,18 @@ static bool HasBorderHint(void)
     return result;
 }
 
+/* The size limits, as the window manager reads them */
+static XSizeHints GetSizeHints(void)
+{
+    XSizeHints hints;
+    long supplied;
+
+    SDL_zero(hints);
+    X11_XSync(window->internal->videodata->display, False);
+    REQUIRE(X11_XGetWMNormalHints(peer, xwindow, &hints, &supplied));
+    return hints;
+}
+
 /* A window that the application has created itself, without SDL */
 static Window CreatePeerWindow(void)
 {
@@ -752,6 +764,40 @@ static void set_bordered_while_minimized(void)
     QuitPeer();
 }
 
+/* 0 means no limit for SDL_SetWindowMaximumSize(), but not for the window manager */
+static void maximum_size_in_one_direction(void)
+{
+    XSizeHints hints;
+
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, SDL_WINDOW_RESIZABLE);
+
+    CHECK(SDL_SetWindowMaximumSize(window, 800, 600));
+    hints = GetSizeHints();
+    CHECK(hints.flags & PMaxSize);
+    CHECK_INT(hints.max_width, 800);
+    CHECK_INT(hints.max_height, 600);
+
+    CHECK(SDL_SetWindowMaximumSize(window, 800, 0));
+    hints = GetSizeHints();
+    CHECK(hints.flags & PMaxSize);
+    CHECK_INT(hints.max_width, 800);
+    CHECK(hints.max_height >= 16384);
+
+    CHECK(SDL_SetWindowMaximumSize(window, 0, 600));
+    hints = GetSizeHints();
+    CHECK(hints.flags & PMaxSize);
+    CHECK(hints.max_width >= 16384);
+    CHECK_INT(hints.max_height, 600);
+
+    CHECK(SDL_SetWindowMaximumSize(window, 0, 0));
+    hints = GetSizeHints();
+    CHECK(!(hints.flags & PMaxSize));
+
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -761,6 +807,7 @@ static const RegressionCase cases[] = {
     { "destroy_confined_window", destroy_confined_window },
     { "mouse_rect_without_xfixes", mouse_rect_without_xfixes },
     { "set_bordered_while_minimized", set_bordered_while_minimized },
+    { "maximum_size_in_one_direction", maximum_size_in_one_direction },
     { NULL, NULL }
 };
 

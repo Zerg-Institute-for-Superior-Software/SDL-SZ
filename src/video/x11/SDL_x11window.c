@@ -1205,9 +1205,10 @@ void X11_SetWindowMinMax(SDL_Window *window, bool use_current)
             sizehints->min_height = data->window->min_h;
         }
         if (data->window->max_w || data->window->max_h) {
+            // The hint has no value for "no limit" in only one direction, so use a size that no window can have.
             sizehints->flags |= PMaxSize;
-            sizehints->max_width = data->window->max_w;
-            sizehints->max_height = data->window->max_h;
+            sizehints->max_width = data->window->max_w ? data->window->max_w : SDL_MAX_SINT16;
+            sizehints->max_height = data->window->max_h ? data->window->max_h : SDL_MAX_SINT16;
         }
         if (data->window->min_aspect > 0.0f || data->window->max_aspect > 0.0f) {
             sizehints->flags |= PAspect;
