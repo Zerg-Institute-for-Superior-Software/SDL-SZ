@@ -72,6 +72,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             timestamps_without_memory
             cycling_without_memory
             claimed_window_without_memory
+            command_buffers_without_memory
     )
 
     # This only needs the syntax of Objective-C

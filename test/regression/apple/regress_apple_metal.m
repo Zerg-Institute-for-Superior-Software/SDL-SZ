@@ -1307,6 +1307,55 @@ static void claimed_window_without_memory(void)
     SDL_Quit();
 }
 
+static SDL_calloc_func original_calloc;
+static int num_good_callocs;
+
+static void *SDLCALL FailingCalloc(size_t nmemb, size_t size)
+{
+    return --num_good_callocs < 0 ? NULL : original_calloc(nmemb, size);
+}
+
+/* SDL_AcquireGPUCommandBuffer() returns NULL on failure, and only then */
+static void command_buffers_without_memory(void)
+{
+    int fail_at; /* the allocation that fails, or -1 for the reallocation */
+
+    for (fail_at = -1; fail_at < 10; ++fail_at) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUCommandBuffer *cmds[16];
+        SDL_malloc_func malloc_func;
+        SDL_realloc_func realloc_func;
+        SDL_free_func free_func;
+        int num_cmds, i;
+
+        printf("failure %d\n", fail_at);
+        SDL_ClearError();
+        SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &free_func);
+        if (fail_at < 0) {
+            FailReallocations(true);
+        } else {
+            num_good_callocs = fail_at;
+            SDL_SetMemoryFunctions(malloc_func, FailingCalloc, realloc_func, free_func);
+        }
+        for (num_cmds = 0; num_cmds < SDL_arraysize(cmds) - 1; ++num_cmds) {
+            cmds[num_cmds] = SDL_AcquireGPUCommandBuffer(device);
+            if (!cmds[num_cmds]) {
+                break;
+            }
+        }
+        SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, free_func);
+        CHECK(num_cmds > 0 && num_cmds < SDL_arraysize(cmds) - 1);
+        CHECK(*SDL_GetError() != '\0');
+
+        cmds[num_cmds] = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmds[num_cmds] != NULL);
+        for (i = 0; i <= num_cmds; ++i) {
+            CHECK(SDL_SubmitGPUCommandBuffer(cmds[i]));
+        }
+        DestroyDevice(device);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1329,6 +1378,7 @@ static const RegressionCase cases[] = {
     { "timestamps_without_memory", timestamps_without_memory },
     { "cycling_without_memory", cycling_without_memory },
     { "claimed_window_without_memory", claimed_window_without_memory },
+    { "command_buffers_without_memory", command_buffers_without_memory },
     { NULL, NULL }
 };
 

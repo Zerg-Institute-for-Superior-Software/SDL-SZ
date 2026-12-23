@@ -2362,15 +2362,21 @@ static void METAL_INTERNAL_AllocateCommandBuffers(
     Uint32 allocateCount)
 {
     MetalCommandBuffer *commandBuffer;
-
-    renderer->availableCommandBufferCapacity += allocateCount;
-
-    renderer->availableCommandBuffers = SDL_realloc(
+    MetalCommandBuffer **availableCommandBuffers = SDL_realloc(
         renderer->availableCommandBuffers,
-        sizeof(MetalCommandBuffer *) * renderer->availableCommandBufferCapacity);
+        sizeof(MetalCommandBuffer *) * (renderer->availableCommandBufferCapacity + allocateCount));
+
+    if (!availableCommandBuffers) {
+        return;
+    }
+    renderer->availableCommandBuffers = availableCommandBuffers;
+    renderer->availableCommandBufferCapacity += allocateCount;
 
     for (Uint32 i = 0; i < allocateCount; i += 1) {
         commandBuffer = SDL_calloc(1, sizeof(MetalCommandBuffer));
+        if (!commandBuffer) {
+            return;
+        }
         commandBuffer->renderer = renderer;
 
         // The native Metal command buffer is created in METAL_AcquireCommandBuffer
@@ -2391,6 +2397,14 @@ static void METAL_INTERNAL_AllocateCommandBuffers(
         commandBuffer->usedTextures = SDL_calloc(
             commandBuffer->usedTextureCapacity, sizeof(MetalTexture *));
 
+        if (!commandBuffer->windowDatas || !commandBuffer->usedBuffers || !commandBuffer->usedTextures) {
+            SDL_free(commandBuffer->windowDatas);
+            SDL_free(commandBuffer->usedBuffers);
+            SDL_free(commandBuffer->usedTextures);
+            SDL_free(commandBuffer);
+            return;
+        }
+
         renderer->availableCommandBuffers[renderer->availableCommandBufferCount] = commandBuffer;
         renderer->availableCommandBufferCount += 1;
     }
@@ -2405,6 +2419,9 @@ static MetalCommandBuffer *METAL_INTERNAL_GetInactiveCommandBufferFromPool(
         METAL_INTERNAL_AllocateCommandBuffers(
             renderer,
             renderer->availableCommandBufferCapacity);
+    }
+    if (renderer->availableCommandBufferCount == 0) {
+        return NULL;
     }
 
     commandBuffer = renderer->availableCommandBuffers[renderer->availableCommandBufferCount - 1];
@@ -2477,6 +2494,10 @@ static SDL_GPUCommandBuffer *METAL_AcquireCommandBuffer(
         SDL_LockMutex(renderer->acquireCommandBufferLock);
 
         commandBuffer = METAL_INTERNAL_GetInactiveCommandBufferFromPool(renderer);
+        if (commandBuffer == NULL) {
+            SDL_UnlockMutex(renderer->acquireCommandBufferLock);
+            return NULL;
+        }
         commandBuffer->handle = [renderer->queue commandBuffer];
 
         commandBuffer->graphics_pipeline = NULL;
