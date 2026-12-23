@@ -4265,6 +4265,122 @@ static int SDLCALL render_testBlendSmallFormats(void *arg)
     return TEST_COMPLETED;
 }
 
+typedef struct
+{
+    const char *name;
+    SDL_PixelFormat format;
+    SDL_Palette *palette;
+    SDL_BlendMode mode;
+    bool modulated;
+    bool transparent;
+} SmallFormatGeometry;
+
+static void drawSmallFormatGeometry(SDL_Renderer *software, const void *userdata)
+{
+    const SmallFormatGeometry *geometry = (const SmallFormatGeometry *)userdata;
+    const SDL_Rect viewport = { 3, 2, 30, 25 }, clip = { 1, 4, 24, 17 };
+    SDL_Texture *texture;
+    SDL_Vertex vertices[4];
+    Uint32 random = 7;
+    Uint8 pixels[8 * 8 * 4];
+    int i;
+
+    for (i = 0; i < SDL_arraysize(pixels); ++i) {
+        random = random * 1103515245 + 12345;
+        pixels[i] = geometry->transparent ? 0 : (Uint8)((random >> 16) % (geometry->palette ? 64 : 256));
+    }
+    texture = SDL_CreateTexture(software, geometry->format, SDL_TEXTUREACCESS_STATIC, 8, 8);
+    SDLTest_AssertCheck(texture != NULL, "Verify SDL_CreateTexture(%s) result", SDL_GetPixelFormatName(geometry->format));
+    if (geometry->palette) {
+        CHECK_FUNC(SDL_SetTexturePalette, (texture, geometry->palette))
+    }
+    CHECK_FUNC(SDL_UpdateTexture, (texture, NULL, pixels, 8 * SDL_BYTESPERPIXEL(geometry->format)))
+    CHECK_FUNC(SDL_SetTextureBlendMode, (texture, geometry->mode))
+
+    /* The two triangles share an edge, and a part of them is outside of the clip rectangle. The texture is repeated. */
+    setRectangle(vertices, 2.0f, 1.0f, 26.0f, 18.0f, -0.25f, -0.5f, 1.25f, 1.5f);
+    vertices[1].position.y += 5.0f;
+    vertices[2].position.x += 3.0f;
+    if (geometry->modulated) {
+        vertices[0].color.r = 0.25f;
+        vertices[1].color.g = 0.5f;
+        vertices[2].color.b = 0.75f;
+        vertices[3].color.a = 0.125f;
+    }
+    CHECK_FUNC(SDL_SetRenderTextureAddressMode, (software, SDL_TEXTURE_ADDRESS_WRAP, SDL_TEXTURE_ADDRESS_WRAP))
+    CHECK_FUNC(SDL_SetRenderViewport, (software, &viewport))
+    CHECK_FUNC(SDL_SetRenderClipRect, (software, &clip))
+    CHECK_FUNC(SDL_RenderGeometry, (software, texture, vertices, 4, rectangleIndices, 6))
+    CHECK_FUNC(SDL_SetRenderClipRect, (software, NULL))
+    CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+    SDL_DestroyTexture(texture);
+}
+
+/**
+ * Tests triangles with textures on surfaces with less than 32 bits per pixel
+ */
+static int SDLCALL render_testGeometrySmallFormats(void *arg)
+{
+    static const SDL_PixelFormat formats[] = { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_BGR24, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB332, SDL_PIXELFORMAT_INDEX8 };
+    static const SDL_BlendMode modes[] = {
+        SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND, SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_ADD, SDL_BLENDMODE_ADD_PREMULTIPLIED, SDL_BLENDMODE_MOD, SDL_BLENDMODE_MUL
+    };
+    SDL_Palette *palette = SDL_CreatePalette(64);
+    SmallFormatTargets targets;
+    SDL_Color color;
+    int i, j, k;
+
+    SDLTest_AssertCheck(palette != NULL, "Verify SDL_CreatePalette() result");
+    for (i = 0; i < 64; ++i) {
+        color.r = (Uint8)(255 - i * 3);
+        color.g = (Uint8)(i * 61);
+        color.b = (Uint8)(i * 4);
+        color.a = (i % 8) ? 255 : 0;
+        CHECK_FUNC(SDL_SetPaletteColors, (palette, &color, i, 1))
+    }
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        SmallFormatGeometry geometries[4];
+        int count = 0;
+
+        if (!createSmallFormatTargets(formats[i], &targets)) {
+            SDL_DestroyPalette(palette);
+            return TEST_ABORTED;
+        }
+        SDL_zeroa(geometries);
+        geometries[count].name = "a texture with an alpha channel";
+        geometries[count++].format = SDL_PIXELFORMAT_ARGB8888;
+        geometries[count].name = "a texture without an alpha channel";
+        geometries[count++].format = SDL_PIXELFORMAT_XRGB8888;
+        geometries[count].name = "a texture with a palette";
+        geometries[count].palette = palette;
+        geometries[count++].format = SDL_PIXELFORMAT_INDEX8;
+        if (SDL_ISPIXELFORMAT_INDEXED(formats[i])) {
+            geometries[count].name = "a texture with the palette of the target";
+            geometries[count].palette = SDL_GetSurfacePalette(targets.surface);
+            geometries[count++].format = SDL_PIXELFORMAT_INDEX8;
+        }
+        for (j = 0; j < SDL_arraysize(modes); ++j) {
+            SDLTest_AssertPass("Drawing with blend mode 0x%" SDL_PRIx32, modes[j]);
+            for (k = 0; k < count; ++k) {
+                geometries[k].mode = modes[j];
+                geometries[k].modulated = false;
+                checkSmallFormatDrawing(&targets, drawSmallFormatGeometry, &geometries[k], geometries[k].name);
+                geometries[k].modulated = true;
+                checkSmallFormatDrawing(&targets, drawSmallFormatGeometry, &geometries[k], geometries[k].name);
+            }
+        }
+        geometries[0].mode = SDL_BLENDMODE_NONE;
+        geometries[0].modulated = false;
+        geometries[0].transparent = true;
+        checkSmallFormatDrawing(&targets, drawSmallFormatGeometry, &geometries[0], "a transparent black texture");
+        destroySmallFormatTargets(&targets);
+    }
+    SDL_DestroyPalette(palette);
+
+    return TEST_COMPLETED;
+}
+
 /**
  * Tests that scaled textures look the same if they are partly outside of the target, with palettes and transparent texels
  */
@@ -8695,6 +8811,10 @@ static const SDLTest_TestCaseReference renderTestBlendSmallFormats = {
     render_testBlendSmallFormats, "render_testBlendSmallFormats", "Tests blending on surfaces with less than 32 bits per pixel", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestGeometrySmallFormats = {
+    render_testGeometrySmallFormats, "render_testGeometrySmallFormats", "Tests textured triangles on surfaces with less than 32 bits per pixel", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestScaledPaletteTextureAtEdge = {
     render_testScaledPaletteTextureAtEdge, "render_testScaledPaletteTextureAtEdge", "Tests scaled textures with palettes at the edges of the target", TEST_ENABLED
 };
@@ -8938,6 +9058,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestBlend10BitFormats,
     &renderTestDrawSmallFormats,
     &renderTestBlendSmallFormats,
+    &renderTestGeometrySmallFormats,
     &renderTestScaledPaletteTextureAtEdge,
     &renderTestGeometryLargeTriangles,
     &renderTestGeometryHugeTriangles,

@@ -24,6 +24,7 @@
 
 #include "SDL_triangle.h"
 
+#include "../../video/SDL_pixels_c.h"
 #include "../../video/SDL_surface_c.h"
 
 /* fixed points bits precision
@@ -657,7 +658,8 @@ bool SDL_SW_BlitTriangle(
     s2_x_area = s2->x * area;
     s2_y_area = s2->y * area;
 
-    if (blend != SDL_BLENDMODE_NONE || src->format != dst->format || has_modulation || !is_uniform) {
+    if (blend != SDL_BLENDMODE_NONE || src->format != dst->format || has_modulation || !is_uniform ||
+        (src->palette && dst->palette && !SDL_IsSamePalette(src->palette, dst->palette))) {
         // Use SDL_BlitTriangle_Slow
 
         SDL_BlitInfo *info = &src->map.info;
@@ -701,12 +703,17 @@ bool SDL_SW_BlitTriangle(
         // dst
         tmp_info.dst = dst_ptr;
         tmp_info.dst_pitch = dst_pitch;
+        tmp_info.dst_pal = dst->palette;
+        if (SDL_ISPIXELFORMAT_INDEXED(dst->format)) {
+            tmp_info.palette_map = SDL_CreateHashTable(0, false, SDL_HashID, SDL_KeyMatchID, NULL, NULL);
+        }
 
         SDL_BlitTriangle_Slow(&tmp_info, s2_x_area, s2_y_area, dstrect, area, weight_shift, bias_w0, bias_w1, bias_w2,
                               d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x,
                               s2s0_x, s2s1_x, s2s0_y, s2s1_y, w0_row, w1_row, w2_row,
                               c0, c1, c2, is_uniform, texture_address_mode_u, texture_address_mode_v);
 
+        SDL_DestroyHashTable(tmp_info.palette_map);
         goto end;
     }
 
@@ -780,16 +787,17 @@ static int detect_format(const SDL_PixelFormatDetails *pf)
     }
 }
 
-static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
-                                  Sint64 s2_x_area, Sint64 s2_y_area, SDL_Rect dstrect, Sint64 area, int weight_shift, int bias_w0, int bias_w1, int bias_w2,
-                                  Sint64 d2d1_y, Sint64 d1d2_x, Sint64 d0d2_y, Sint64 d2d0_x, Sint64 d1d0_y, Sint64 d0d1_x,
-                                  int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, Sint64 w0_row, Sint64 w1_row, Sint64 w2_row,
-                                  SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
-                                  SDL_TextureAddressMode texture_address_mode_u,
-                                  SDL_TextureAddressMode texture_address_mode_v)
+SDL_FORCE_INLINE void SDL_BlitTriangle_Body(SDL_BlitInfo *info, const bool dst_indexed,
+                                            Sint64 s2_x_area, Sint64 s2_y_area, SDL_Rect dstrect, Sint64 area, int weight_shift, int bias_w0, int bias_w1, int bias_w2,
+                                            Sint64 d2d1_y, Sint64 d1d2_x, Sint64 d0d2_y, Sint64 d2d0_x, Sint64 d1d0_y, Sint64 d0d1_x,
+                                            int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, Sint64 w0_row, Sint64 w1_row, Sint64 w2_row,
+                                            SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
+                                            SDL_TextureAddressMode texture_address_mode_u,
+                                            SDL_TextureAddressMode texture_address_mode_v)
 {
     SDL_Surface *src_surface = info->src_surface;
     SDL_Palette *palette = src_surface->palette;
+    const SDL_Palette *dst_palette = info->dst_pal;
     const int flags = info->flags;
     Uint32 modulateR = info->r;
     Uint32 modulateG = info->g;
@@ -805,6 +813,8 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
     int dstbpp = dst_fmt->bytes_per_pixel;
     int srcfmt_val;
     int dstfmt_val;
+    Uint32 last_pixel = 0;
+    Uint8 last_index = 0;
     Uint32 rgbmask = ~src_fmt->Amask;
     Uint32 ckey = info->colorkey & rgbmask;
 
@@ -813,6 +823,9 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
 
     srcfmt_val = detect_format(src_fmt);
     dstfmt_val = detect_format(dst_fmt);
+    if (dst_indexed) {
+        last_index = SDL_LookupRGBAColor(info->palette_map, last_pixel, dst_palette);
+    }
 
     TRIANGLE_BEGIN_LOOP
     {
@@ -855,7 +868,18 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
             }
         }
         if (flags & SDL_COPY_BLEND_MASK) {
-            if (FORMAT_HAS_ALPHA(dstfmt_val)) {
+            if (dst_indexed) {
+                dstpixel = *dst;
+                if (dst_palette && dstpixel < (Uint32)dst_palette->ncolors) {
+                    const SDL_Color *color = &dst_palette->colors[dstpixel];
+                    dstR = color->r;
+                    dstG = color->g;
+                    dstB = color->b;
+                    dstA = color->a;
+                } else {
+                    dstR = dstG = dstB = dstA = 0;
+                }
+            } else if (FORMAT_HAS_ALPHA(dstfmt_val)) {
                 DISEMBLE_RGBA(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB, dstA);
             } else if (FORMAT_HAS_NO_ALPHA(dstfmt_val)) {
                 DISEMBLE_RGB(dst, dstbpp, dst_fmt, dstpixel, dstR, dstG, dstB);
@@ -967,7 +991,14 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
             }
             break;
         }
-        if (FORMAT_HAS_ALPHA(dstfmt_val)) {
+        if (dst_indexed) {
+            dstpixel = ((dstR << 24) | (dstG << 16) | (dstB << 8) | dstA);
+            if (dstpixel != last_pixel) {
+                last_pixel = dstpixel;
+                last_index = SDL_LookupRGBAColor(info->palette_map, dstpixel, dst_palette);
+            }
+            *dst = last_index;
+        } else if (FORMAT_HAS_ALPHA(dstfmt_val)) {
             ASSEMBLE_RGBA(dst, dstbpp, dst_fmt, dstR, dstG, dstB, dstA);
         } else if (FORMAT_HAS_NO_ALPHA(dstfmt_val)) {
             ASSEMBLE_RGB(dst, dstbpp, dst_fmt, dstR, dstG, dstB);
@@ -983,6 +1014,30 @@ static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
         }
     }
     TRIANGLE_END_LOOP
+}
+
+static void SDL_BlitTriangle_Slow(SDL_BlitInfo *info,
+                                  Sint64 s2_x_area, Sint64 s2_y_area, SDL_Rect dstrect, Sint64 area, int weight_shift, int bias_w0, int bias_w1, int bias_w2,
+                                  Sint64 d2d1_y, Sint64 d1d2_x, Sint64 d0d2_y, Sint64 d2d0_x, Sint64 d1d0_y, Sint64 d0d1_x,
+                                  int s2s0_x, int s2s1_x, int s2s0_y, int s2s1_y, Sint64 w0_row, Sint64 w1_row, Sint64 w2_row,
+                                  SDL_Color c0, SDL_Color c1, SDL_Color c2, bool is_uniform,
+                                  SDL_TextureAddressMode texture_address_mode_u,
+                                  SDL_TextureAddressMode texture_address_mode_v)
+{
+    // Finding colors in the palette of the destination would slow down the loop for the other formats
+    if (SDL_ISPIXELFORMAT_INDEXED(info->dst_fmt->format)) {
+        SDL_BlitTriangle_Body(info, true,
+                              s2_x_area, s2_y_area, dstrect, area, weight_shift, bias_w0, bias_w1, bias_w2,
+                              d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x,
+                              s2s0_x, s2s1_x, s2s0_y, s2s1_y, w0_row, w1_row, w2_row,
+                              c0, c1, c2, is_uniform, texture_address_mode_u, texture_address_mode_v);
+    } else {
+        SDL_BlitTriangle_Body(info, false,
+                              s2_x_area, s2_y_area, dstrect, area, weight_shift, bias_w0, bias_w1, bias_w2,
+                              d2d1_y, d1d2_x, d0d2_y, d2d0_x, d1d0_y, d0d1_x,
+                              s2s0_x, s2s1_x, s2s0_y, s2s1_y, w0_row, w1_row, w2_row,
+                              c0, c1, c2, is_uniform, texture_address_mode_u, texture_address_mode_v);
+    }
 }
 
 #endif // SDL_VIDEO_RENDER_SW
