@@ -1061,6 +1061,7 @@ struct SDL_hid_device
     void *device;
     const struct hidapi_backend *backend;
     SDL_hid_device_info info;
+    bool has_info;
     SDL_PropertiesID props;
 #ifdef HAVE_PLATFORM_LIBUSB_HANDLE
     libusb_device_handle *libusb_handle;
@@ -1721,7 +1722,11 @@ SDL_hid_device_info *SDL_hid_get_device_info(SDL_hid_device *device)
 
     info = device->backend->hid_get_device_info(device->device);
     if (info) {
-        CopyHIDDeviceInfo(info, &device->info);
+        // The application may still use the strings of an earlier call
+        if (!device->has_info) {
+            CopyHIDDeviceInfo(info, &device->info);
+            device->has_info = true;
+        }
         return &device->info;
     } else {
         return NULL;

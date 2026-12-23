@@ -11,6 +11,7 @@ if(HAVE_LIBUDEV_H)
             usb_feature_report
             info_of_filtered_device
             enumerate_filtered_usages
+            device_info_strings
     )
 endif()
 

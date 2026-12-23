@@ -537,11 +537,41 @@ static void enumerate_filtered_usages(void)
     QuitHIDAPI();
 }
 
+static void device_info_strings(void)
+{
+    FakeDevice *device = PlugDevice(0, "HID_ID=0005:0000054C:000009CC\nHID_NAME=Wireless Controller\nHID_UNIQ=1c:1c:1c:00:00:01\n", gamepad_descriptor, sizeof(gamepad_descriptor));
+    SDL_hid_device *dev = OpenDevice(device);
+    SDL_hid_device_info *info = SDL_hid_get_device_info(dev);
+    const char *path;
+    const wchar_t *manufacturer, *product, *serial;
+    int i;
+
+    REQUIRE(info != NULL);
+    path = info->path;
+    manufacturer = info->manufacturer_string;
+    product = info->product_string;
+    serial = info->serial_number;
+    CHECK(SDL_strcmp(path, device->node) == 0);
+    CHECK(SDL_wcscmp(product, L"Wireless Controller") == 0);
+    CHECK(SDL_wcscmp(serial, L"1c:1c:1c:00:00:01") == 0);
+
+    /* The strings are valid until the device is closed, so they can't be replaced by new ones */
+    for (i = 0; i < 3; ++i) {
+        CHECK(SDL_hid_get_device_info(dev) == info);
+        CHECK(info->path == path);
+        CHECK(info->manufacturer_string == manufacturer);
+        CHECK(info->product_string == product);
+        CHECK(info->serial_number == serial);
+    }
+    CloseDevice(dev);
+}
+
 static const RegressionCase cases[] = {
     { "ble_feature_report", ble_feature_report },
     { "usb_feature_report", usb_feature_report },
     { "info_of_filtered_device", info_of_filtered_device },
     { "enumerate_filtered_usages", enumerate_filtered_usages },
+    { "device_info_strings", device_info_strings },
     { NULL, NULL }
 };
 
