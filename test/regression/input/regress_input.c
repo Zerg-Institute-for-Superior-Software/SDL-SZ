@@ -690,6 +690,154 @@ static void quit_during_click_with_touch_emulation(void)
     SDL_Quit();
 }
 
+/* Finds the event of a type, and returns its place in the queue or -1. */
+static int FindEvent(Uint32 type, SDL_Event *event)
+{
+    static SDL_Event events[128];
+    const int count = SDL_PeepEvents(events, SDL_arraysize(events), SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    int i;
+
+    for (i = 0; i < count; ++i) {
+        if (events[i].type == type) {
+            *event = events[i];
+            return i;
+        }
+    }
+    SDL_zerop(event);
+    return -1;
+}
+
+static void PressPen(SDL_PenID pen, SDL_Window *window)
+{
+    SDL_SendPenMotion(0, pen, window, 100.0f, 200.0f);
+    SDL_SendPenTouch(0, pen, window, false, true);
+    SDL_SendPenButton(0, pen, window, 1, true);
+    CHECK_INT(SDL_GetPenStatus(pen, NULL, 0), SDL_PEN_INPUT_IN_PROXIMITY | SDL_PEN_INPUT_DOWN | SDL_PEN_INPUT_BUTTON_1);
+    CHECK_PEN_EVENTS(1, 0, 2, 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_DOWN, NULL), 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK | SDL_BUTTON_RMASK);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+/* The pen isn't there anymore, so everything that it held is released first. */
+static void CheckReleasedPen(SDL_PenID pen, SDL_WindowID window_id)
+{
+    SDL_Event event;
+    int up, button_up, out;
+
+    up = FindEvent(SDL_EVENT_PEN_UP, &event);
+    CHECK_INT(event.ptouch.which, pen);
+    CHECK_INT(event.ptouch.windowID, window_id);
+    CHECK(!event.ptouch.down);
+    CHECK(!event.ptouch.eraser);
+    CHECK_INT(event.ptouch.pen_state, SDL_PEN_INPUT_IN_PROXIMITY | SDL_PEN_INPUT_BUTTON_1);
+    CHECK_INT(event.ptouch.x, 100);
+    CHECK_INT(event.ptouch.y, 200);
+    button_up = FindEvent(SDL_EVENT_PEN_BUTTON_UP, &event);
+    CHECK_INT(event.pbutton.which, pen);
+    CHECK_INT(event.pbutton.pen_state, SDL_PEN_INPUT_IN_PROXIMITY);
+    out = FindEvent(SDL_EVENT_PEN_PROXIMITY_OUT, &event);
+    CHECK_INT(event.pproximity.which, pen);
+    CHECK_INT(event.pproximity.pen_state, 0);
+    CHECK(up >= 0 && up < button_up && button_up < out);
+
+    CHECK_PEN_EVENTS(0, 1, 0, 2);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_UP, NULL), 1);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_CANCELED, NULL), 0);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+}
+
+static SDL_PenID pen_on_window;
+
+static void RemovePenInDestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_RemovePenDevice(0, window, pen_on_window);
+}
+
+static void remove_touching_pen(void)
+{
+    SDL_Window *window;
+    SDL_PenID pen;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+
+    pen = AddPen(window, 0);
+    PressPen(pen, window);
+    SDL_RemovePenDevice(0, window, pen);
+    CheckReleasedPen(pen, SDL_GetWindowID(window));
+    CHECK_INT(SDL_GetPenStatus(pen, NULL, 0), 0);
+
+    /* Some drivers don't have a window for this, and another pen may still be there */
+    AddPen(window, 1);
+    pen = AddPen(window, 0);
+    PressPen(pen, window);
+    SDL_RemovePenDevice(0, NULL, pen);
+    CheckReleasedPen(pen, 0);
+
+    /* A new pen can press the mouse again. This one leaves with its window. */
+    pen_on_window = AddPen(window, 0);
+    PressPen(pen_on_window, window);
+    SDL_GetVideoDevice()->DestroyWindow = RemovePenInDestroyWindow;
+    SDL_DestroyWindow(window);
+    CHECK_PEN_EVENTS(0, 1, 0, 2);
+    CHECK_INT(TakeEvents(SDL_EVENT_FINGER_UP, NULL), 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+    CHECK(SDL_GetMouseFocus() == NULL);
+    SDL_GetVideoDevice()->DestroyWindow = NULL;
+
+    SDL_Quit();
+}
+
+static void touching_pen_leaves_proximity(void)
+{
+    SDL_Window *window;
+    SDL_Event event;
+    SDL_PenID pen;
+    int i;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    pen = AddPen(window, 0);
+
+    for (i = 0; i < 2; ++i) {
+        /* The pen is lifted when it leaves, so it's pressed again when it comes back */
+        PressPen(pen, window);
+        SDL_SendPenProximity(0, pen, window, false, true);
+        CheckReleasedPen(pen, SDL_GetWindowID(window));
+        CHECK_INT(SDL_GetPenStatus(pen, NULL, 0), 0);
+        SDL_SendPenProximity(0, pen, window, true, true);
+        CHECK_INT(TakeEvents(SDL_EVENT_PEN_PROXIMITY_IN, NULL), 1);
+        SDL_SendPenMotion(0, pen, window, 10.0f, 20.0f);
+    }
+
+    /* The eraser is lifted as an eraser */
+    SDL_SendPenTouch(0, pen, window, true, true);
+    SDL_SendPenProximity(0, pen, window, false, true);
+    CHECK(FindEvent(SDL_EVENT_PEN_UP, &event) >= 0);
+    CHECK(event.ptouch.eraser);
+    CHECK_PEN_EVENTS(1, 1, 1, 1);
+    SDL_SendPenProximity(0, pen, window, true, true);
+    SDL_SendPenTouch(0, pen, window, false, true);
+    SDL_SendPenTouch(0, pen, window, false, false);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    /* Nothing is released if the pen comes back before the next events are pumped */
+    PressPen(pen, window);
+    SDL_SendPenProximity(0, pen, window, false, false);
+    SDL_SendPenMotion(0, pen, window, 30.0f, 40.0f);
+    SDL_PumpEvents();
+    CHECK_PEN_EVENTS(0, 0, 0, 0);
+    CHECK_INT(TakeEvents(SDL_EVENT_PEN_PROXIMITY_OUT, NULL), 0);
+    SDL_SendPenMotion(0, pen, window, 100.0f, 200.0f);
+    SDL_SendPenProximity(0, pen, window, false, false);
+    SDL_PumpEvents();
+    CheckReleasedPen(pen, SDL_GetWindowID(window));
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -704,6 +852,8 @@ static const RegressionCase cases[] = {
     { "mouse_emulation_disabled_during_pen_stroke", mouse_emulation_disabled_during_pen_stroke },
     { "touch_emulation_disabled_during_click", touch_emulation_disabled_during_click },
     { "quit_during_click_with_touch_emulation", quit_during_click_with_touch_emulation },
+    { "remove_touching_pen", remove_touching_pen },
+    { "touching_pen_leaves_proximity", touching_pen_leaves_proximity },
     { NULL, NULL }
 };
 

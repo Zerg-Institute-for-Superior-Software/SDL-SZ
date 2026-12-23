@@ -14,4 +14,6 @@ add_sdl_regression_test(input
         mouse_emulation_disabled_during_pen_stroke
         touch_emulation_disabled_during_click
         quit_during_click_with_touch_emulation
+        remove_touching_pen
+        touching_pen_leaves_proximity
 )

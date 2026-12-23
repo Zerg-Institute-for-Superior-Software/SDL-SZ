@@ -451,7 +451,8 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
         }
 
         SDL_Mouse *mouse = SDL_GetMouse();
-        if (mouse && window) {
+        // There may be no window if the pen was removed while it was touching
+        if (mouse && (window || !down)) {
             if (down) {
                 if (!pen_touching) {
                     if (mouse->pen_mouse_events) {
@@ -467,8 +468,8 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
 
             if (mouse->pen_touch_events) {
                 const SDL_EventType touchtype = down ? SDL_EVENT_FINGER_DOWN : SDL_EVENT_FINGER_UP;
-                const float normalized_x = x / (float)window->w;
-                const float normalized_y = y / (float)window->h;
+                const float normalized_x = window ? (x / (float)window->w) : 0.0f;
+                const float normalized_y = window ? (y / (float)window->h) : 0.0f;
                 if (!pen_touching || (pen_touching == instance_id)) {
                     SDL_SendTouch(timestamp, SDL_PEN_TOUCHID, SDL_BUTTON_LEFT, window, touchtype, normalized_x, normalized_y, pen->axes[SDL_PEN_AXIS_PRESSURE]);
                 }
@@ -638,7 +639,7 @@ static void SendPenButtonEvents(Uint64 timestamp, SDL_PenID instance_id, SDL_Win
         event.pbutton.device_type = device_type;
         SDL_PushEvent(&event);
 
-        if (window && (!pen_touching || (pen_touching == instance_id))) {
+        if ((window || !down) && (!pen_touching || (pen_touching == instance_id))) {
             if (button < SDL_arraysize(default_mouse_buttons)) {
                 SendPenMouseButton(timestamp, window, mouse_buttons[button], down);
             }
@@ -705,6 +706,14 @@ void SDL_SendPenProximity(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *w
     // Pens leaving proximity after mouse passthrough was enabled still go through, so they don't get stuck
     if (in && SDL_IsMousePassthroughWindow(window)) {
         return;
+    }
+
+    if (!in && immediate) {
+        // Lift the pen first if it is removed while it is touching, nothing else will.
+        const SDL_PenInputFlags state = SDL_GetPenStatus(instance_id, NULL, 0);
+        if (state & SDL_PEN_INPUT_DOWN) {
+            SDL_SendPenTouch(timestamp, instance_id, window, (state & SDL_PEN_INPUT_ERASER_TIP) != 0, false);
+        }
     }
 
     // note that this locks for _reading_ because the lock protects the
