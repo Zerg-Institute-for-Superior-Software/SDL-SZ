@@ -39,6 +39,7 @@ if(SDL_DUMMYVIDEO)
             vga_only
             format_change
             surface_leak
+            surface_without_memory
             cursor_colors
             window_size
             leave_fullscreen

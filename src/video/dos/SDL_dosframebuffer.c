@@ -250,8 +250,10 @@ static bool CreateNormalFramebuffer(SDL_VideoDevice *device, SDL_Window *window,
     // (For banked mode, the framebuffer was already zeroed in DOSVESA_SetDisplayMode.)
 
     // Save the info and return!
+    if (!SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface)) {
+        return false; // This already destroyed the surface
+    }
     fb_state.surface = surface;
-    SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface);
 
     *format = surface_format;
     *pixels = surface->pixels;
@@ -295,7 +297,9 @@ bool DOSVESA_CreateWindowFramebuffer(SDL_VideoDevice *device, SDL_Window *window
                 return false;
             }
 
-            SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface);
+            if (!SDL_SetSurfaceProperty(SDL_GetWindowProperties(window), DOS_SURFACE, surface)) {
+                return false; // This already destroyed the surface
+            }
 
             fb_state.surface = surface;
             fb_state.direct_fb = true;

@@ -36,6 +36,7 @@ static void *DriverMalloc(size_t size)
 #include "../../../src/video/dos/SDL_dosmouse.c"
 
 #include "../regression.h"
+#include "../../testautomation_memory.h"
 
 #ifdef SDL_INPUT_LINUXEV
 /* This is in the same file as the dummy driver */
@@ -595,6 +596,54 @@ static void surface_leak(void)
     SDL_Quit();
 }
 
+/* Lets each of the allocations of SDL_GetWindowSurface() fail, one after the other */
+static void surface_without_memory(void)
+{
+    static const struct
+    {
+        const char *name;
+        bool has_lfb;
+        const char *direct;
+    } tests[] = {
+        { "linear framebuffer", true, "0" },
+        { "banks", false, "0" },
+        { "without a copy", true, "1" },
+    };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_Window *window;
+        SDL_Surface *surface;
+        bool failed = true;
+
+        printf("%s\n", tests[i].name);
+        SDL_SetHint(SDL_HINT_DOS_ALLOW_DIRECT_FRAMEBUFFER, tests[i].direct);
+        init_video(true, tests[i].has_lfb);
+        window = SDL_CreateWindow("", 640, 480, 0);
+        REQUIRE(window != NULL);
+
+        for (j = 0; failed && j < 100; ++j) {
+            FailAllocation(j);
+            surface = SDL_GetWindowSurface(window);
+            failed = RestoreAllocations();
+            if (surface) {
+                /* The pixels belong to this one */
+                const SDL_Surface *owner = (SDL_Surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), DOS_SURFACE, NULL);
+
+                printf("surface with allocation %d %s\n", j, failed ? "failing" : "working");
+                REQUIRE(owner != NULL);
+                CHECK(owner->pixels == surface->pixels);
+                check_drawing(window);
+            } else {
+                CHECK(failed);
+            }
+            CHECK(SDL_DestroyWindowSurface(window));
+        }
+        CHECK(!failed);
+        SDL_Quit();
+    }
+}
+
 static int count_pixels(int color)
 {
     const Uint8 *vram = fake_memory + LFB_ADDRESS;
@@ -804,6 +853,7 @@ static const RegressionCase cases[] = {
     { "vga_only", vga_only },
     { "format_change", format_change },
     { "surface_leak", surface_leak },
+    { "surface_without_memory", surface_without_memory },
     { "cursor_colors", cursor_colors },
     { "window_size", window_size },
     { "leave_fullscreen", leave_fullscreen },

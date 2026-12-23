@@ -32,6 +32,7 @@ static void *DriverMalloc(size_t size)
 #include "../../../src/video/n3ds/SDL_n3dsframebuffer.c"
 
 #include "../regression.h"
+#include "../../testautomation_memory.h"
 
 #ifdef SDL_INPUT_LINUXEV
 /* This is in the same file as the dummy driver */
@@ -150,6 +151,39 @@ static void format_change(void)
     SDL_Quit();
 }
 
+/* Lets each of the allocations of SDL_GetWindowSurface() fail, one after the other */
+static void surface_without_memory(void)
+{
+    SDL_Window *window;
+    SDL_Surface *surface;
+    bool failed = true;
+    int i;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "n3ds", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    window = create_window(SDL_GetPrimaryDisplay());
+
+    for (i = 0; failed && i < 100; ++i) {
+        FailAllocation(i);
+        surface = SDL_GetWindowSurface(window);
+        failed = RestoreAllocations();
+        if (surface) {
+            /* The pixels belong to this one */
+            const SDL_Surface *owner = (SDL_Surface *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), N3DS_SURFACE, NULL);
+
+            printf("surface with allocation %d %s\n", i, failed ? "failing" : "working");
+            REQUIRE(owner != NULL);
+            CHECK(owner->pixels == surface->pixels);
+            check_drawing(window, surface, GFX_TOP);
+        } else {
+            CHECK(failed);
+        }
+        CHECK(SDL_DestroyWindowSurface(window));
+    }
+    CHECK(!failed);
+    SDL_Quit();
+}
+
 static SDL_malloc_func real_malloc;
 static SDL_calloc_func real_calloc;
 static SDL_realloc_func real_realloc;
@@ -207,6 +241,7 @@ static void failed_init(void)
 
 static const RegressionCase cases[] = {
     { "format_change", format_change },
+    { "surface_without_memory", surface_without_memory },
     { "failed_init", failed_init },
     { NULL, NULL }
 };

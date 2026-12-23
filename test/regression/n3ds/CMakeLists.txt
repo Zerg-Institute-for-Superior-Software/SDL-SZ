@@ -47,6 +47,7 @@ if(SDL_DUMMYVIDEO)
         SOURCES regress_n3ds_video.c
         CASES
             format_change
+            surface_without_memory
             failed_init
     )
 endif()
