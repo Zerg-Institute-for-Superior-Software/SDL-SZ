@@ -29,7 +29,7 @@ static struct
     SDL_hid_device_info info;
     Uint8 filler;
 
-    Uint8 packets[MAX_PACKETS][64];
+    Uint8 packets[MAX_PACKETS][128];
     int packet_sizes[MAX_PACKETS];
     int first_packet;
     int num_packets;
@@ -38,6 +38,9 @@ static struct
     SDL_SpinLock write_lock;
     FakeHidWrite writes[MAX_WRITES];
     int num_writes;
+    FakeHidWriteHook write_hook;
+
+    FakeHidFeatureReader feature_reader;
 } fake;
 
 void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int interface_subclass, int interface_protocol)
@@ -55,6 +58,11 @@ void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int 
 void FakeHid_SetBusType(SDL_hid_bus_type bus_type)
 {
     fake.info.bus_type = bus_type;
+}
+
+SDL_hid_device_info *FakeHid_GetInfo(void)
+{
+    return &fake.info;
 }
 
 void FakeHid_QueuePacket(const void *data, int size)
@@ -88,6 +96,16 @@ bool FakeHid_NextWrite(FakeHidWrite *write)
     }
     SDL_UnlockSpinlock(&fake.write_lock);
     return result;
+}
+
+void FakeHid_SetWriteHook(FakeHidWriteHook hook)
+{
+    fake.write_hook = hook;
+}
+
+void FakeHid_SetFeatureReader(FakeHidFeatureReader reader)
+{
+    fake.feature_reader = reader;
 }
 
 #ifdef HAVE_LIBUSB
@@ -268,6 +286,10 @@ int SDL_hid_write(SDL_hid_device *device, const unsigned char *data, size_t leng
         write->size = (int)length;
     }
     SDL_UnlockSpinlock(&fake.write_lock);
+
+    if (fake.write_hook) {
+        fake.write_hook(data, (int)length);
+    }
     return (int)length;
 }
 
@@ -296,13 +318,26 @@ int SDL_hid_set_nonblocking(SDL_hid_device *device, int nonblock)
     return 0;
 }
 
+static FakeHidFeatureWriter feature_writer;
+
+void FakeHid_SetFeatureWriter(FakeHidFeatureWriter writer)
+{
+    feature_writer = writer;
+}
+
 int SDL_hid_send_feature_report(SDL_hid_device *device, const unsigned char *data, size_t length)
 {
+    if (feature_writer) {
+        return feature_writer(data, (int)length);
+    }
     return Unsupported();
 }
 
 int SDL_hid_get_feature_report(SDL_hid_device *device, unsigned char *data, size_t length)
 {
+    if (fake.feature_reader) {
+        return fake.feature_reader(data, (int)length);
+    }
     return Unsupported();
 }
 

@@ -348,6 +348,7 @@ static int GetFeatureReport(SDL_HIDAPI_Device *dev, unsigned char uBuffer[65])
 
     if (dev->is_bluetooth) {
         int nRetries = 0;
+        int nSegments = 0;
         uint8_t uSegmentBuffer[MAX_REPORT_SEGMENT_SIZE + 1];
         uint8_t ucBytesToRead = MAX_REPORT_SEGMENT_SIZE;
         uint8_t ucDataStartOffset = 0;
@@ -371,13 +372,6 @@ static int GetFeatureReport(SDL_HIDAPI_Device *dev, unsigned char uBuffer[65])
             DPRINTF("GetFeatureReport ble ret=%d\n", nRet);
             HEXDUMP(uSegmentBuffer, nRet);
 
-            // Zero retry counter if we got data
-            if (nRet > 2 && (uSegmentBuffer[ucDataStartOffset + 1] & REPORT_SEGMENT_DATA_FLAG)) {
-                nRetries = 0;
-            } else {
-                nRetries++;
-            }
-
             if (nRet > 0) {
                 int nPacketLength = WriteSegmentToSteamControllerPacketAssembler(&assembler,
                                                                                  uSegmentBuffer + ucDataStartOffset,
@@ -389,6 +383,14 @@ static int GetFeatureReport(SDL_HIDAPI_Device *dev, unsigned char uBuffer[65])
                     SDL_memcpy(uBuffer + 1, assembler.uBuffer, nPacketLength);
                     return nPacketLength;
                 }
+            }
+
+            // Zero retry counter if we have more of the packet than ever before
+            if (assembler.nExpectedSegmentNumber > nSegments) {
+                nSegments = assembler.nExpectedSegmentNumber;
+                nRetries = 0;
+            } else {
+                nRetries++;
             }
         }
         SDL_Log("Could not get a full ble packet after %d retries", nRetries);

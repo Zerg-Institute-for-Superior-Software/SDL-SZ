@@ -1,0 +1,11 @@
+# The fake HIDAPI also builds elsewhere, but there other drivers would look for controllers of the machine.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT SDL_JOYSTICK OR NOT SDL_HIDAPI_JOYSTICK)
+    return()
+endif()
+
+add_sdl_regression_test(hid_valve
+    SOURCES regress_hid_valve.c ../hid_xbox/fakehid.c
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/../hid_xbox"
+    CASES
+        steam_ble_endless_answer
+)
