@@ -282,6 +282,46 @@ static void render_target_formats(void)
     DestroyRenderer(renderer);
 }
 
+/* Textures with an alpha channel must not be drawn with the shader for those without one */
+static void texture_alpha(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_BGRA32, SDL_PIXELFORMAT_ARGB1555, SDL_PIXELFORMAT_ARGB4444,
+        SDL_PIXELFORMAT_ABGR2101010, SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_BGRX32, SDL_PIXELFORMAT_RGBX32
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    fake_render.num_draws = 0;
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_Texture *texture;
+
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, formats[i]);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 4);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 4);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+        texture = SDL_CreateTextureWithProperties(renderer, props);
+        SDL_DestroyProperties(props);
+        REQUIRE(texture != NULL);
+        CHECK(SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND));
+        DrawRect(renderer, texture, 1.0f, 2.0f);
+    }
+    CHECK(SDL_RenderPresent(renderer));
+
+    /* Only the shader can be different, so the same pipeline means the same shader */
+    REQUIRE(fake_render.num_draws == SDL_arraysize(formats));
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const bool uses_alpha = (fake_render.draws[i].pipeline == fake_render.draws[0].pipeline);
+        if (uses_alpha != SDL_ISPIXELFORMAT_ALPHA(formats[i])) {
+            printf("%s\n", SDL_GetPixelFormatName(formats[i]));
+        }
+        CHECK(uses_alpha == SDL_ISPIXELFORMAT_ALPHA(formats[i]));
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static void SetViewport(SDL_Renderer *renderer, int x, int y, int w, int h)
 {
     const SDL_Rect rect = { x, y, w, h };
@@ -377,6 +417,7 @@ static const RegressionCase cases[] = {
     { "planar_texture_properties", planar_texture_properties },
     { "lock_part_of_yuv_texture", lock_part_of_yuv_texture },
     { "render_target_formats", render_target_formats },
+    { "texture_alpha", texture_alpha },
     { "clip_rect_in_viewport", clip_rect_in_viewport },
     { NULL, NULL }
 };

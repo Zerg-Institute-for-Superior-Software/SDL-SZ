@@ -1142,8 +1142,7 @@ static void Draw(
                 advanced_constants.input_type == INPUTTYPE_UNSPECIFIED &&
                 advanced_constants.tonemap_method == TONEMAP_NONE &&
                 !HDR10_output) {
-                if (texture->format == SDL_PIXELFORMAT_RGBA32 ||
-                    texture->format == SDL_PIXELFORMAT_BGRA32) {
+                if (advanced_constants.texture_type == TEXTURETYPE_RGBA) {
                     f_shader = FRAG_SHADER_TEXTURE_RGBA;
                 } else {
                     f_shader = FRAG_SHADER_TEXTURE_RGB;
