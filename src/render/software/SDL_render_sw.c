@@ -299,6 +299,19 @@ static bool SW_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, c
     return true;
 }
 
+// Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to the viewport
+static void GetFillRange(float position, float size, int *pixel_position, int *pixel_size)
+{
+    const double limit = (double)(SDL_MAX_SINT32 / 2);
+    const double first = SDL_trunc(position);
+    const double last = first + SDL_trunc(size);
+    const double start = SDL_min(first, last);
+    const double end = SDL_max(first, last);
+
+    *pixel_position = (int)SDL_clamp(start, -limit, limit);
+    *pixel_size = (int)SDL_clamp(end, -limit, limit) - *pixel_position;
+}
+
 static bool SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FRect *rects, int count)
 {
     SDL_Rect *verts = (SDL_Rect *)SDL_AllocateRenderVertices(renderer, count * sizeof(SDL_Rect), 0, &cmd->data.draw.first);
@@ -311,18 +324,8 @@ static bool SW_QueueFillRects(SDL_Renderer *renderer, SDL_RenderCommand *cmd, co
     cmd->data.draw.count = count;
 
     for (i = 0; i < count; i++, verts++, rects++) {
-        verts->x = (int)rects->x;
-        verts->w = (int)rects->w;
-        if (verts->w < 0) {
-            verts->w = -verts->w;
-            verts->x -= verts->w;
-        }
-        verts->y = (int)rects->y;
-        verts->h = (int)rects->h;
-        if (verts->h < 0) {
-            verts->h = -verts->h;
-            verts->y -= verts->h;
-        }
+        GetFillRange(rects->x, rects->w, &verts->x, &verts->w);
+        GetFillRange(rects->y, rects->h, &verts->y, &verts->h);
     }
 
     return true;

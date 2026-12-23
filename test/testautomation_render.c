@@ -7339,6 +7339,99 @@ static int SDLCALL render_testHugeClipRect(void *arg)
 }
 
 /**
+ * Tests filling rectangles that are a lot larger than the output with the software renderer
+ *
+ * \sa SDL_RenderFillRect
+ */
+static int SDLCALL render_testSoftwareHugeRects(void *arg)
+{
+    const float half = 1073741824.0f;
+    /* A rectangle, and the area that it covers near the output */
+    const struct
+    {
+        SDL_FRect rect;
+        SDL_Rect area;
+    } rects[] = {
+        { { 3.0f, 5.0f, 10.0f, 8.0f }, { 3, 5, 10, 8 } },
+        { { 13.0f, 13.0f, -10.0f, -8.0f }, { 3, 5, 10, 8 } },
+        { { 0.0f, 0.0f, 1000.0f, 1000.0f }, { 0, 0, 1000, 1000 } },
+        { { 0.0f, 0.0f, half, half }, { 0, 0, 1000, 1000 } },
+        { { 0.0f, 0.0f, 3e9f, 3e9f }, { 0, 0, 1000, 1000 } },
+        { { 3.0f, 5.0f, 1e10f, 1e10f }, { 3, 5, 1000, 1000 } },
+        { { -half, -half, 2.0f * half, 2.0f * half }, { -100, -100, 1000, 1000 } },
+        { { -1e10f, -1e10f, 2e10f, 2e10f }, { -100, -100, 1000, 1000 } },
+        { { 20.0f, 10.0f, -1e10f, -1e10f }, { -80, -90, 100, 100 } },
+        { { 1e10f, 0.0f, 1e10f, 24.0f }, { 0, 0, 0, 0 } },
+        { { -2e10f, 0.0f, 1e10f, 24.0f }, { 0, 0, 0, 0 } }
+    };
+    const SDL_Rect viewports[] = { { 0, 0, 32, 24 }, { 4, 2, 20, 30 }, { -4, -2, 30, 30 } };
+    const SDL_Rect huge_viewports[] = { { 0, 0, 1 << 30, 1 << 30 }, { -(1 << 30), -(1 << 30), SDL_MAX_SINT32, SDL_MAX_SINT32 } };
+    const SDL_BlendMode modes[] = { SDL_BLENDMODE_NONE, SDL_BLENDMODE_BLEND };
+    SDL_Surface *surface;
+    SDL_Renderer *software = createSurfaceRenderer(32, 24, &surface);
+    int i, j, k, count;
+
+    if (!software) {
+        return TEST_ABORTED;
+    }
+
+    for (k = 0; k < SDL_arraysize(modes); ++k) {
+        CHECK_FUNC(SDL_SetRenderDrawBlendMode, (software, modes[k]))
+        for (j = 0; j < SDL_arraysize(viewports); ++j) {
+            const SDL_Rect *viewport = &viewports[j];
+            const SDL_Rect output = { 0, 0, surface->w, surface->h };
+
+            for (i = 0; i < SDL_arraysize(rects); ++i) {
+                const SDL_FRect *rect = &rects[i].rect;
+                SDL_Rect visible = rects[i].area;
+                int expected = 0, count_inside = 0;
+
+                visible.x += viewport->x;
+                visible.y += viewport->y;
+                if (SDL_GetRectIntersection(&visible, viewport, &visible) && SDL_GetRectIntersection(&visible, &output, &visible)) {
+                    expected = visible.w * visible.h;
+                }
+
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+                CHECK_FUNC(SDL_RenderClear, (software))
+                CHECK_FUNC(SDL_SetRenderViewport, (software, viewport))
+                CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+                CHECK_FUNC(SDL_RenderFillRect, (software, rect))
+                CHECK_FUNC(SDL_FlushRenderer, (software))
+                CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+
+                count = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+                if (expected > 0) {
+                    count_inside = countPixels(surface, visible.x, visible.y, visible.w, visible.h, 0xFF0000);
+                }
+                SDLTest_AssertCheck(count == expected && count_inside == expected,
+                                    "Validate the number of red pixels of %g,%g %gx%g with the viewport %d and blend mode %d, expected: %d, got: %d, at the right position: %d",
+                                    rect->x, rect->y, rect->w, rect->h, j, k, expected, count, count_inside);
+            }
+        }
+
+        /* This fills the whole viewport */
+        for (j = 0; j < SDL_arraysize(huge_viewports); ++j) {
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 0, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderClear, (software))
+            CHECK_FUNC(SDL_SetRenderViewport, (software, &huge_viewports[j]))
+            CHECK_FUNC(SDL_SetRenderDrawColor, (software, 255, 0, 0, 255))
+            CHECK_FUNC(SDL_RenderFillRect, (software, NULL))
+            CHECK_FUNC(SDL_FlushRenderer, (software))
+            CHECK_FUNC(SDL_SetRenderViewport, (software, NULL))
+            count = countPixels(surface, 0, 0, surface->w, surface->h, 0xFF0000);
+            SDLTest_AssertCheck(count == surface->w * surface->h, "Validate the number of red pixels with the large viewport %d and blend mode %d, expected: %d, got: %d",
+                                j, k, surface->w * surface->h, count);
+        }
+    }
+
+    SDL_DestroyRenderer(software);
+    SDL_DestroySurface(surface);
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Helper: Fill a clip rectangle or viewport of a square renderer and count the wrong pixels in the first row and column of it
  */
 static int countWrongScaledPixels(SDL_Renderer *software, SDL_Surface *surface, int logical, int position, int size, bool use_viewport)
@@ -7985,6 +8078,10 @@ static const SDLTest_TestCaseReference renderTestHugeClipRect = {
     render_testHugeClipRect, "render_testHugeClipRect", "Tests clip rectangles and viewports that are a lot larger than the output", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference renderTestSoftwareHugeRects = {
+    render_testSoftwareHugeRects, "render_testSoftwareHugeRects", "Tests filling rectangles that are a lot larger than the output", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference renderTestLogicalSizeRounding = {
     render_testLogicalSizeRounding, "render_testLogicalSizeRounding", "Tests the rounding of viewports and clip rectangles with a logical size", TEST_ENABLED
 };
@@ -8088,6 +8185,7 @@ static const SDLTest_TestCaseReference *renderTests[] = {
     &renderTestSoftwareSetOutputViewport,
     &renderTestSoftwareWithoutOutput,
     &renderTestHugeClipRect,
+    &renderTestSoftwareHugeRects,
     &renderTestLogicalSizeRounding,
     &renderTestDrawColorConversion,
     &renderTestCreateWithoutMemory,
