@@ -379,9 +379,14 @@ bool SDL_SetClipboardText(const char *text)
     }
 
     if (text && *text) {
+        char *text_copy = SDL_strdup(text);
+        if (!text_copy) {
+            return false;
+        }
+
         text_mime_types = SDL_GetTextMimeTypes(_this, &num_mime_types);
 
-        return SDL_SetClipboardData(SDL_ClipboardTextCallback, SDL_free, SDL_strdup(text), text_mime_types, num_mime_types);
+        return SDL_SetClipboardData(SDL_ClipboardTextCallback, SDL_free, text_copy, text_mime_types, num_mime_types);
     }
     return SDL_ClearClipboardData();
 }
@@ -451,8 +456,12 @@ bool SDL_SetPrimarySelectionText(const char *text)
             return false;
         }
     } else {
+        char *text_copy = SDL_strdup(text);
+        if (!text_copy) {
+            return false;
+        }
         SDL_free(_this->primary_selection_text);
-        _this->primary_selection_text = SDL_strdup(text);
+        _this->primary_selection_text = text_copy;
     }
 
     char **mime_types = SDL_CopyClipboardMimeTypes((const char **)_this->clipboard_mime_types, _this->num_clipboard_mime_types, true);

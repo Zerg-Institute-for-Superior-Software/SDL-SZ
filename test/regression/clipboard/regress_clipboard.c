@@ -109,9 +109,39 @@ static void driver_text_out_of_memory(void)
     SDL_Quit();
 }
 
+/* The functions must not say that they stored a text that they couldn't copy */
+static void CheckTextOutOfMemory(bool (SDLCALL *set_text)(const char *text), char *(SDLCALL *get_text)(void))
+{
+    char *text;
+
+    CHECK(set_text("previous"));
+    FailAllocation(0);
+    CHECK(!set_text("text"));
+    CHECK(RestoreAllocations());
+    text = get_text();
+    REQUIRE(text != NULL);
+    CHECK(SDL_strcmp(text, "previous") == 0);
+    SDL_free(text);
+
+    CHECK(set_text("text"));
+    text = get_text();
+    REQUIRE(text != NULL);
+    CHECK(SDL_strcmp(text, "text") == 0);
+    SDL_free(text);
+}
+
+static void set_text_out_of_memory(void)
+{
+    InitVideo();
+    CheckTextOutOfMemory(SDL_SetClipboardText, SDL_GetClipboardText);
+    CheckTextOutOfMemory(SDL_SetPrimarySelectionText, SDL_GetPrimarySelectionText);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "mime_types_out_of_memory", mime_types_out_of_memory },
     { "driver_text_out_of_memory", driver_text_out_of_memory },
+    { "set_text_out_of_memory", set_text_out_of_memory },
     { NULL, NULL }
 };
 
