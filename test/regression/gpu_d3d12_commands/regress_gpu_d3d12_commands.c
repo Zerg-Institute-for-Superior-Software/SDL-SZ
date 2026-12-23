@@ -154,11 +154,16 @@ typedef struct MemoryBlock
 static SDL_malloc_func original_malloc;
 static int used_blocks;
 static int double_frees;
+static int allocations_until_failure; /* if this is 1, then the next one fails */
 
 static void *SDLCALL CheckedMalloc(size_t size)
 {
-    MemoryBlock *block = (MemoryBlock *)original_malloc(sizeof(*block) + size);
+    MemoryBlock *block;
 
+    if (allocations_until_failure > 0 && --allocations_until_failure == 0) {
+        return NULL;
+    }
+    block = (MemoryBlock *)original_malloc(sizeof(*block) + size);
     if (!block) {
         return NULL;
     }
@@ -1833,6 +1838,55 @@ static void create_device_with_error(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Fails each of the allocations for a new command buffer. */
+static void command_buffer_out_of_memory(void)
+{
+    static const char vertex_source[] =
+        "float4 main(uint id : SV_VertexID) : SV_Position\n"
+        "{\n"
+        "    return float4((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0, 0.0, 1.0);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0\n"
+        "{\n"
+        "    return float4(1.0, 1.0, 1.0, 1.0);\n"
+        "}\n";
+    SDL_GPUDevice *device;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUColorTargetInfo target_info;
+    bool failed;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    pipeline = CreateGraphicsPipeline(device, vertex_source, fragment_source, NULL, 0);
+    SDL_zero(target_info);
+    target_info.texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1);
+    REQUIRE(test_renderer->availableCommandBufferCount == 0);
+    do {
+        SDL_GPUCommandBuffer *commands;
+
+        allocations_until_failure = ++i;
+        commands = SDL_AcquireGPUCommandBuffer(device);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        CHECK((commands == NULL) == failed);
+        if (commands) {
+            SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target_info, 1, NULL);
+            SDL_BindGPUGraphicsPipeline(pass, pipeline);
+            SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+            SDL_EndGPURenderPass(pass);
+            CHECK(SDL_SubmitGPUCommandBuffer(commands));
+        }
+    } while (failed);
+    CHECK(i > 10);
+
+    SDL_ReleaseGPUTexture(device, target_info.texture);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1863,6 +1917,7 @@ static const RegressionCase cases[] = {
     { "removed_device_uniform_data", removed_device_uniform_data },
     { "removed_device_error", removed_device_error },
     { "create_device_with_error", create_device_with_error },
+    { "command_buffer_out_of_memory", command_buffer_out_of_memory },
     { NULL, NULL }
 };
 
