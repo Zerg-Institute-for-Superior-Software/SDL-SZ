@@ -1060,11 +1060,11 @@ static bool VITA_GXM_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *
             if (data->drawstate.cliprect_enabled != cmd->data.cliprect.enabled) {
                 data->drawstate.cliprect_enabled = cmd->data.cliprect.enabled;
                 data->drawstate.cliprect_enabled_dirty = true;
+                data->drawstate.cliprect_dirty = true;
                 if (!data->drawstate.cliprect_enabled && data->drawstate.viewport_is_set) {
                     SDL_copyp(&data->drawstate.cliprect, viewport);
                     data->drawstate.cliprect.x = 0;
                     data->drawstate.cliprect.y = 0;
-                    data->drawstate.cliprect_dirty = true;
                 }
             }
 

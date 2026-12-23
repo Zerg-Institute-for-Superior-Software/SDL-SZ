@@ -570,6 +570,36 @@ static void no_clip_rect_in_viewport(void)
     quit();
 }
 
+static void empty_clip_rect(void)
+{
+    static const SDL_Rect viewports[] = { { 0, 0, SCREEN_W, SCREEN_H }, { 100, 50, 80, 60 } };
+    static const SDL_Rect clip_rect = { 0, 0, 0, 0 };
+    static const SDL_Color red = { 255, 0, 0, 255 };
+    static const SDL_Color green = { 0, 255, 0, 255 };
+    static const SDL_Color black = { 0, 0, 0, 255 };
+    SDL_Renderer *renderer = create_renderer();
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(viewports); ++i) {
+        const SDL_Rect *viewport = &viewports[i];
+
+        printf("in the viewport at %d,%d\n", viewport->x, viewport->y);
+        CHECK(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        CHECK(SDL_RenderClear(renderer));
+        CHECK(SDL_SetRenderViewport(renderer, viewport));
+        for (j = 0; j < 3; ++j) {
+            CHECK(SDL_SetRenderClipRect(renderer, NULL));
+            fill_everything(renderer, green);
+            CHECK(SDL_SetRenderClipRect(renderer, &clip_rect));
+            fill_everything(renderer, red);
+        }
+        CHECK(SDL_FlushRenderer(renderer));
+        check_rect(viewport->x, viewport->y, viewport->w, viewport->h, green, black);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    quit();
+}
+
 static void clip_rect_in_two_targets(void)
 {
     static const SDL_Rect clip_rect = { 10, 20, 30, 40 };
@@ -704,6 +734,7 @@ static const RegressionCase cases[] = {
     { "two_viewports", two_viewports },
     { "clip_rect_larger_than_viewport", clip_rect_larger_than_viewport },
     { "no_clip_rect_in_viewport", no_clip_rect_in_viewport },
+    { "empty_clip_rect", empty_clip_rect },
     { "clip_rect_in_two_targets", clip_rect_in_two_targets },
     { "clear_with_viewport", clear_with_viewport },
     { "scale_and_address_modes", scale_and_address_modes },
