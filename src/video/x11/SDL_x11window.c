@@ -2136,6 +2136,7 @@ void *X11_GetWindowICCProfile(SDL_VideoDevice *_this, SDL_Window *window, size_t
 
     ret_icc_profile_data = SDL_malloc(real_nitems);
     if (!ret_icc_profile_data) {
+        X11_XFree(icc_profile_data);
         return NULL;
     }
 

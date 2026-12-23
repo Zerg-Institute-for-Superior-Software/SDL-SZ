@@ -1245,6 +1245,76 @@ static void sync_destroyed_window(void)
     QuitPeer();
 }
 
+static Atom icc_atom;
+static int icc_reads;
+static unsigned char *icc_data; /* what Xlib has returned last and SDL hasn't freed */
+
+static int IccGetWindowProperty(Display *display, Window w, Atom property, long offset, long length, Bool del, Atom req_type,
+                                Atom *type, int *format, unsigned long *count, unsigned long *bytes_left, unsigned char **data)
+{
+    const int result = PaddedGetWindowProperty(display, w, property, offset, length, del, req_type, type, format, count, bytes_left, data);
+
+    if (property == icc_atom && result == Success && *data) {
+        CHECK(icc_data == NULL);
+        icc_data = *data;
+        ++icc_reads;
+    }
+    return result;
+}
+
+static int IccFree(void *data)
+{
+    if (data == icc_data) {
+        icc_data = NULL;
+    }
+    return real_XFree(data);
+}
+
+/* The screen has a color profile, but SDL has no memory for its copy of it */
+static void icc_profile_without_memory(void)
+{
+    static const Uint8 profile[] = { 1, 2, 3, 4, 5 };
+    char name[32];
+    void *data;
+    size_t size = 0;
+
+    StartPeer();
+    X11_XGetWindowProperty = IccGetWindowProperty;
+    real_XFree = X11_XFree;
+    X11_XFree = IccFree;
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, 0);
+
+    if (DefaultScreen(peer) > 0) {
+        SDL_snprintf(name, sizeof(name), "_ICC_PROFILE_%d", DefaultScreen(peer));
+    } else {
+        SDL_strlcpy(name, "_ICC_PROFILE", sizeof(name));
+    }
+    icc_atom = PeerAtom(name);
+    X11_XChangeProperty(peer, root, icc_atom, XA_CARDINAL, 8, PropModeReplace, profile, sizeof(profile));
+    X11_XSync(peer, False);
+
+    data = SDL_GetWindowICCProfile(window, &size);
+    REQUIRE(data != NULL);
+    CHECK_INT(size, sizeof(profile));
+    CHECK(SDL_memcmp(data, profile, sizeof(profile)) == 0);
+    CHECK(icc_reads > 0);
+    CHECK(icc_data == NULL);
+    SDL_free(data);
+
+    icc_reads = 0;
+    FailAllocation(0);
+    data = SDL_GetWindowICCProfile(window, &size);
+    CHECK(RestoreAllocations());
+    CHECK(data == NULL);
+    CHECK(icc_reads > 0);
+    CHECK(icc_data == NULL);
+    SDL_free(data);
+
+    X11_XDeleteProperty(peer, root, icc_atom);
+    QuitPeer();
+}
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -1262,6 +1332,7 @@ static const RegressionCase cases[] = {
     { "settings_manager_starts_late", settings_manager_starts_late },
     { "sync_window_with_child_windows", sync_window_with_child_windows },
     { "sync_destroyed_window", sync_destroyed_window },
+    { "icc_profile_without_memory", icc_profile_without_memory },
     { NULL, NULL }
 };
 
