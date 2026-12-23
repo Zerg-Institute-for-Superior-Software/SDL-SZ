@@ -44,6 +44,25 @@ static ssize_t DelayedWrite(int fd, const void *data, size_t size)
 /* This program can also be the process that a test starts: "--child <mode> ..." */
 static const char *program;
 
+static const struct
+{
+    int number;
+    const char *name;
+} signals[] = {
+    { SIGHUP, "SIGHUP" },
+    { SIGINT, "SIGINT" },
+    { SIGQUIT, "SIGQUIT" },
+    { SIGPIPE, "SIGPIPE" },
+    { SIGALRM, "SIGALRM" },
+    { SIGTERM, "SIGTERM" },
+    { SIGWINCH, "SIGWINCH" },
+    { SIGVTALRM, "SIGVTALRM" },
+    { SIGPROF, "SIGPROF" },
+    { SIGCHLD, "SIGCHLD" },
+    { SIGUSR1, "SIGUSR1" },
+    { SIGUSR2, "SIGUSR2" },
+};
+
 static int RunChild(char *argv[])
 {
     if (SDL_strcmp(argv[0], "sleep") == 0) { /* milliseconds, exit code */
@@ -62,6 +81,17 @@ static int RunChild(char *argv[])
             result |= (fcntl(fd, F_GETFL) & O_NONBLOCK) ? (1 << fd) : 0;
         }
         return result;
+    }
+    if (SDL_strcmp(argv[0], "blocked") == 0) { /* prints the blocked signals */
+        sigset_t mask;
+        int i;
+        sigprocmask(SIG_SETMASK, NULL, &mask);
+        for (i = 0; i < SDL_arraysize(signals); ++i) {
+            if (sigismember(&mask, signals[i].number)) {
+                printf("%s ", signals[i].name);
+            }
+        }
+        return 0;
     }
     return 99;
 }
@@ -327,12 +357,95 @@ static void redirect_process_streams(void)
     SDL_DestroyProcess(third);
 }
 
+/* Runs this program with the given mode, and checks what it prints. */
+static void CheckChildOutput(const char *mode, bool background, const char *expected)
+{
+    const char *args[] = { program, "--child", mode, NULL };
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Process *process;
+    char *text;
+
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, background);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+
+    text = (char *)SDL_ReadProcess(process, NULL, NULL);
+    REQUIRE(text != NULL);
+    if (SDL_strcmp(text, expected) != 0) {
+        printf("%s process, %s: \"%s\", expected \"%s\"\n", background ? "background" : "normal", mode, text, expected);
+        CHECK(!"the output is as expected");
+    }
+    SDL_free(text);
+    SDL_DestroyProcess(process);
+}
+
+/* Replaces the signal mask of this thread. */
+static void BlockSignals(int sig1, int sig2)
+{
+    sigset_t mask;
+
+    sigemptyset(&mask);
+    if (sig1) {
+        sigaddset(&mask, sig1);
+    }
+    if (sig2) {
+        sigaddset(&mask, sig2);
+    }
+    REQUIRE(pthread_sigmask(SIG_SETMASK, &mask, NULL) == 0);
+}
+
+static int SDLCALL CheckSignalMaskThread(void *userdata)
+{
+    const char *expected = (const char *)userdata;
+    const char *args[] = { program, "--child", "sleep", "3000", "0", NULL };
+    SDL_Process *process;
+    int exit_code = 0;
+
+    CheckChildOutput("blocked", false, expected);
+    CheckChildOutput("blocked", true, expected);
+
+    process = SDL_CreateProcess(args, false);
+    REQUIRE(process != NULL);
+    CHECK(SDL_KillProcess(process, false));
+    CHECK(SDL_WaitProcess(process, true, &exit_code));
+    CHECK_INT(exit_code, -SIGTERM);
+    SDL_DestroyProcess(process);
+    return 0;
+}
+
+static void child_signal_mask(void)
+{
+    SDL_Thread *thread;
+
+    BlockSignals(0, 0);
+    CheckSignalMaskThread("");
+    thread = SDL_CreateThread(CheckSignalMaskThread, "signals", "");
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+
+    /* If the application blocks a signal, new processes inherit that */
+    BlockSignals(SIGUSR1, 0);
+    CheckSignalMaskThread("SIGUSR1 ");
+    thread = SDL_CreateThread(CheckSignalMaskThread, "signals", "SIGUSR1 ");
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+
+    BlockSignals(SIGINT, SIGTERM);
+    CheckChildOutput("blocked", false, "SIGINT SIGTERM ");
+    BlockSignals(0, 0);
+}
+
 static const RegressionCase cases[] = {
     { "read_out_of_memory", read_out_of_memory },
     { "background_launch_failure", background_launch_failure },
     { "wait_interrupted", wait_interrupted },
     { "background_launch_interrupted", background_launch_interrupted },
     { "redirect_process_streams", redirect_process_streams },
+    { "child_signal_mask", child_signal_mask },
     { NULL, NULL }
 };
 

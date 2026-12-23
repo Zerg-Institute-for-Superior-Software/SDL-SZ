@@ -10,4 +10,5 @@ add_sdl_regression_test(process_posix
         wait_interrupted
         background_launch_interrupted
         redirect_process_streams
+        child_signal_mask
 )

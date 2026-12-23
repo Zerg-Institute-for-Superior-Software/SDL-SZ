@@ -111,6 +111,48 @@ static bool CreatePipe(int fds[2])
     return true;
 }
 
+// Threads created by SDL block these signals, see SDL_SYS_SetupThread(). A new process inherits the mask, but it should get
+// them. If only some of them are blocked, that's up to the application.
+static void UnblockThreadSignals(sigset_t *mask)
+{
+    static const int thread_signals[] = {
+        SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGTERM, SIGWINCH,
+        SIGVTALRM, SIGPROF
+    };
+
+    for (int i = 0; i < SDL_arraysize(thread_signals); ++i) {
+        if (!sigismember(mask, thread_signals[i])) {
+            return;
+        }
+    }
+    for (int i = 0; i < SDL_arraysize(thread_signals); ++i) {
+        sigdelset(mask, thread_signals[i]);
+    }
+}
+
+// A new process should start with the signal state of the application, without the changes that SDL made
+static bool SetSpawnSignals(posix_spawnattr_t *attr)
+{
+    sigset_t mask;
+    int result;
+
+#ifdef SDL_THREADS_DISABLED
+    sigprocmask(SIG_SETMASK, NULL, &mask);
+#else
+    pthread_sigmask(SIG_SETMASK, NULL, &mask);
+#endif
+    UnblockThreadSignals(&mask);
+
+    result = posix_spawnattr_setsigmask(attr, &mask);
+    if (result == 0) {
+        result = posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSIGMASK);
+    }
+    if (result != 0) {
+        return SDL_SetError("Couldn't set the signals of the process: %s", strerror(result));
+    }
+    return true;
+}
+
 static pid_t WaitForPID(pid_t pid, int *status, int options)
 {
     pid_t result;
@@ -221,6 +263,10 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     if (posix_spawn_file_actions_init(&fa) != 0) {
         SDL_SetError("posix_spawn_file_actions_init failed: %s", strerror(errno));
         goto posix_spawn_fail_attr;
+    }
+
+    if (!SetSpawnSignals(&attr)) {
+        goto posix_spawn_fail_all;
     }
 
     if (working_directory) {
