@@ -44,4 +44,5 @@ add_sdl_regression_test(wayland_window
         buffer_scale_after_fullscreen
         tearing_hint_of_second_window
         disconnect_before_swap
+        context_without_window
 )

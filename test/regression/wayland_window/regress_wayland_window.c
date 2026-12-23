@@ -938,6 +938,39 @@ static void disconnect_before_swap(void)
     quit_after_disconnect(window);
 }
 
+/* An application can use a context without a window, for example to load textures in another thread. */
+static void context_without_window(void)
+{
+    SDL_Window *window;
+    SDL_GLContext context;
+    void *(*get_current_context)(void);
+    void *(*get_current_surface)(int readdraw);
+
+    use_fake_egl();
+    start_video();
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_OPENGL);
+    context = SDL_GL_CreateContext(window);
+    REQUIRE(window && context);
+    get_current_context = (void *(*)(void))SDL_GL_GetProcAddress("eglGetCurrentContext");
+    get_current_surface = (void *(*)(int))SDL_GL_GetProcAddress("eglGetCurrentSurface");
+    REQUIRE(get_current_context && get_current_surface);
+
+    CHECK(SDL_GL_MakeCurrent(NULL, context));
+    CHECK(get_current_context() == context);
+    CHECK(get_current_surface(0) == NULL);
+
+    CHECK(SDL_GL_MakeCurrent(window, context));
+    CHECK(get_current_context() == context);
+    CHECK(get_current_surface(0) != NULL);
+
+    CHECK(SDL_GL_MakeCurrent(NULL, NULL));
+    CHECK(get_current_context() == NULL);
+    CHECK(get_current_surface(0) == NULL);
+
+    SDL_GL_DestroyContext(context);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -963,6 +996,7 @@ static const RegressionCase cases[] = {
     { "buffer_scale_after_fullscreen", buffer_scale_after_fullscreen },
     { "tearing_hint_of_second_window", tearing_hint_of_second_window },
     { "disconnect_before_swap", disconnect_before_swap },
+    { "context_without_window", context_without_window },
     { NULL, NULL }
 };
 

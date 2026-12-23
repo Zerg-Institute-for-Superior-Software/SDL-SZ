@@ -21,6 +21,7 @@
 #include <wayland-client.h>
 
 static int config, context, surface;
+static EGLContext current_context = EGL_NO_CONTEXT;
 static EGLSurface current_surface = EGL_NO_SURFACE;
 
 EGLint eglGetError(void)
@@ -104,8 +105,14 @@ EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surf)
 
 EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
+    current_context = ctx;
     current_surface = draw;
     return EGL_TRUE;
+}
+
+EGLContext eglGetCurrentContext(void)
+{
+    return current_context;
 }
 
 EGLSurface eglGetCurrentSurface(EGLint readdraw)
@@ -138,16 +145,24 @@ EGLBoolean eglWaitGL(void)
     return EGL_TRUE;
 }
 
-/* The only function of OpenGL that SDL needs */
+/* The only functions of OpenGL that SDL needs */
 static const unsigned char *glGetString(unsigned int name)
 {
     return (const unsigned char *)"";
+}
+
+/* SDL asks for the major version. Contexts don't need a surface from version 3 on. */
+static void glGetIntegerv(unsigned int pname, int *data)
+{
+    *data = 3;
 }
 
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *procname)
 {
     if (strcmp(procname, "glGetString") == 0) {
         return (__eglMustCastToProperFunctionPointerType)glGetString;
+    } else if (strcmp(procname, "glGetIntegerv") == 0) {
+        return (__eglMustCastToProperFunctionPointerType)glGetIntegerv;
     }
     return NULL;
 }
