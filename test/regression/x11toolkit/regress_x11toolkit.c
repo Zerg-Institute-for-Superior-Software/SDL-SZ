@@ -117,6 +117,7 @@ static bool user_closed_box;
 static SDL_ToolkitWindowX11 *box;
 
 static SDL_DYNX11FN_XPeekEvent real_XPeekEvent;
+static SDL_DYNX11FN_XIfEvent real_XIfEvent;
 
 static void SendToBox(XEvent *event)
 {
@@ -166,12 +167,36 @@ static void LetUserAct(void)
     X11_XSync(box->display, False);
 }
 
+/* A window manager needs some time until the box is on the screen and has the size that it asked for. All events that
+   were sent before that are in the queue when this returns true. */
+static bool IsBoxReady(void)
+{
+    static int patience = 5000;
+    XWindowAttributes attributes;
+
+    if (X11_XGetWindowAttributes(box->display, box->window, &attributes) && attributes.map_state == IsViewable &&
+        attributes.width == box->window_width && attributes.height == box->window_height) {
+        return true;
+    }
+    if (patience > 0) {
+        --patience;
+        SDL_Delay(1);
+        return false;
+    }
+    return true; /* it doesn't get ready, so let the test fail */
+}
+
 static int UserPeekEvent(Display *display, XEvent *event)
 {
     if (box) {
-        X11_XSync(display, False);
-        while (!X11_XPending(display)) {
-            LetUserAct();
+        for (;;) {
+            const bool ready = IsBoxReady();
+            if (X11_XPending(display)) {
+                break;
+            }
+            if (ready) {
+                LetUserAct();
+            }
         }
     }
     return real_XPeekEvent(display, event);
@@ -179,12 +204,20 @@ static int UserPeekEvent(Display *display, XEvent *event)
 
 static int UserIfEvent(Display *display, XEvent *event, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg)
 {
-    box = (SDL_ToolkitWindowX11 *)arg;
-    X11_XSync(display, False);
-    while (!X11_XCheckIfEvent(display, event, predicate, arg)) {
-        LetUserAct();
+    if (predicate != X11Toolkit_EventTest) {
+        return real_XIfEvent(display, event, predicate, arg); /* the video driver waits for one of its windows */
     }
-    return 0;
+
+    box = (SDL_ToolkitWindowX11 *)arg;
+    for (;;) {
+        const bool ready = IsBoxReady();
+        if (X11_XCheckIfEvent(display, event, predicate, arg)) {
+            return 0;
+        }
+        if (ready) {
+            LetUserAct();
+        }
+    }
 }
 
 static void UseX11MessageBox(void)
@@ -197,7 +230,8 @@ static void UseX11MessageBox(void)
 /* Must run first in every test that shows a box. Later calls can replace more of the X11_* functions. */
 static void NeedXServer(void)
 {
-    Display *display;
+    /* Stays open, as some servers reset themselves when the last client leaves, and refuse new ones meanwhile */
+    static Display *display;
 
     UseX11MessageBox();
 
@@ -208,10 +242,10 @@ static void NeedXServer(void)
     if (!display) {
         SKIP("there is no X server");
     }
-    X11_XCloseDisplay(display);
 
     real_XPeekEvent = X11_XPeekEvent;
     X11_XPeekEvent = UserPeekEvent;
+    real_XIfEvent = X11_XIfEvent;
     X11_XIfEvent = UserIfEvent;
 }
 
