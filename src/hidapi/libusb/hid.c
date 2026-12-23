@@ -1644,7 +1644,10 @@ HID_API_EXPORT hid_device *hid_open_path(const char *path)
 
 	dev = new_hid_device();
 
-	libusb_get_device_list(usb_context, &devs);
+	if (libusb_get_device_list(usb_context, &devs) < 0) {
+		free_hid_device(dev);
+		return NULL;
+	}
 	while ((usb_dev = devs[d++]) != NULL && !good_open) {
 		struct libusb_device_descriptor desc;
 		struct libusb_config_descriptor *conf_desc = NULL;

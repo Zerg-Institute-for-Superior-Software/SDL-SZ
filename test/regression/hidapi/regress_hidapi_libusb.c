@@ -491,10 +491,23 @@ static void read_data(void)
     }
 }
 
+static void open_without_device_list(void)
+{
+    InitHIDAPI();
+    usb.fail_device_list = true;
+    CHECK(SDL_hid_open_path(device_path) == NULL);
+    CHECK(SDL_hid_open(0x1209, 0x0001, NULL) == NULL);
+    CHECK_INT(usb.num_open, 0);
+
+    usb.fail_device_list = false;
+    CloseDevice(SDL_hid_open_path(device_path));
+}
+
 static const RegressionCase cases[] = {
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
     { "read_data", read_data },
+    { "open_without_device_list", open_without_device_list },
     { NULL, NULL }
 };
 
