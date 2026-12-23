@@ -5074,6 +5074,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_UploadToGPUTexture(
  * The upload occurs on the GPU timeline. You may assume that the upload has
  * finished in subsequent commands.
  *
+ * With the WebGPU backend, both offsets must be multiples of 4. If they aren't,
+ * the upload can fail, which means that nothing is copied and an error is set.
+ * The size doesn't have to be a multiple of 4.
+ *
  * \param copy_pass a copy pass handle.
  * \param source the source transfer buffer with offset.
  * \param destination the destination buffer with offset and size.
@@ -5143,6 +5147,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_CopyGPUTextureToBuffer(
  *
  * This copy occurs on the GPU timeline. You may assume the copy has finished
  * in subsequent commands.
+ *
+ * With the WebGPU backend, both offsets must be multiples of 4. If they aren't,
+ * nothing is copied and an error is set. The size doesn't have to be a multiple
+ * of 4.
  *
  * \param copy_pass a copy pass handle.
  * \param source the buffer and offset to copy from.
@@ -5219,6 +5227,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_DownloadFromGPUTexture(
  *
  * This data is not guaranteed to be copied until the command buffer fence is
  * signaled.
+ *
+ * With the WebGPU backend, both offsets must be multiples of 4. If they aren't,
+ * nothing is copied and an error is set. The size doesn't have to be a multiple
+ * of 4.
  *
  * \param copy_pass a copy pass handle.
  * \param source the source buffer with offset and size.

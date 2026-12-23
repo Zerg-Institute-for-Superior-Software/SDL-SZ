@@ -41,6 +41,8 @@
         ((elementType *)array)[arrayElementCount++] = element;                                                                               \
     } while (0)
 
+#define UNALIGNED_COPY_ERROR "WebGPU can't copy buffer data from or to an offset that isn't a multiple of 4!"
+
 // Convert a regular char* to a WGPUStringView
 #define WEBGPU_INTERNAL_CharPtrToWebGPUStringView(str) (str ? (WGPUStringView){ str, SDL_strlen(str) } : (WGPUStringView){ NULL, 0 })
 
@@ -4775,6 +4777,11 @@ static void WEBGPU_INTERNAL_CopyBufferToBuffer(WebGPUCommandBuffer *cmdBuf, WebG
 static void WEBGPU_CopyBufferToBuffer(SDL_GPUCommandBuffer *copyPass, const SDL_GPUBufferLocation *source, const SDL_GPUBufferLocation *destination, Uint32 size, bool cycle)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)copyPass;
+    WebGPURenderer *renderer = cmdBuf->renderer;
+
+    if (source->offset % 4 != 0 || destination->offset % 4 != 0) {
+        SET_STRING_ERROR_AND_RETURN(UNALIGNED_COPY_ERROR, );
+    }
 
     if (cycle) {
         WEBGPU_INTERNAL_CycleBufferContainer(((WebGPUCommandBuffer *)copyPass)->renderer, (WebGPUBufferContainer *)destination->buffer);
@@ -4836,7 +4843,13 @@ static void WEBGPU_INTERNAL_WriteTransferBuffer(WebGPUCommandBuffer *cmdBuf, Web
 static void WEBGPU_UploadToBuffer(SDL_GPUCommandBuffer *copyPass, const SDL_GPUTransferBufferLocation *source, const SDL_GPUBufferRegion *destination, bool cycle)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)copyPass;
+    WebGPURenderer *renderer = cmdBuf->renderer;
     WebGPUBufferContainer *transferBuffer = (WebGPUBufferContainer *)source->transfer_buffer;
+
+    // The offset in the transfer buffer doesn't matter if its data is still in SDL's memory, see below.
+    if (destination->offset % 4 != 0 || (source->offset % 4 != 0 && transferBuffer->pseudoMappedRange == NULL)) {
+        SET_STRING_ERROR_AND_RETURN(UNALIGNED_COPY_ERROR, );
+    }
 
     if (cycle) {
         WEBGPU_INTERNAL_CycleBufferContainer(((WebGPUCommandBuffer *)copyPass)->renderer, (WebGPUBufferContainer *)destination->buffer);
@@ -6193,6 +6206,11 @@ static bool WEBGPU_SupportsSampleCount(SDL_GPURenderer *driverData, SDL_GPUTextu
 static void WEBGPU_DownloadFromBuffer(SDL_GPUCommandBuffer *commandBuffer, const SDL_GPUBufferRegion *source, const SDL_GPUTransferBufferLocation *destination)
 {
     WebGPUCommandBuffer *cmdBuf = (WebGPUCommandBuffer *)commandBuffer;
+    WebGPURenderer *renderer = cmdBuf->renderer;
+
+    if (source->offset % 4 != 0 || destination->offset % 4 != 0) {
+        SET_STRING_ERROR_AND_RETURN(UNALIGNED_COPY_ERROR, );
+    }
 
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)source->buffer)->activeBuffer);
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)destination->transfer_buffer)->activeBuffer);

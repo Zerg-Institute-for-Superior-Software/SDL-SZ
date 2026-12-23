@@ -3714,6 +3714,109 @@ static void depth_download_padding(void)
     DestroyDevice(device);
 }
 
+typedef enum BufferCopy
+{
+    COPY_UPLOAD,
+    COPY_DOWNLOAD,
+    COPY_BUFFER
+} BufferCopy;
+
+/* A copy that WebGPU can't do is left out, and the rest of the command buffer still works */
+static void unaligned_copy(void)
+{
+    static const struct
+    {
+        BufferCopy type;
+        Uint32 pseudo_map_threshold;
+        Uint32 from;
+        Uint32 to;
+    } tests[] = {
+        { COPY_UPLOAD, 1024, 0, 6 },
+        { COPY_UPLOAD, 1024, 6, 6 },
+        { COPY_UPLOAD, 0, 0, 6 },
+        { COPY_UPLOAD, 0, 6, 8 },
+        { COPY_UPLOAD, 0, 5, 5 },
+        { COPY_DOWNLOAD, 1024, 0, 5 },
+        { COPY_DOWNLOAD, 1024, 6, 0 },
+        { COPY_DOWNLOAD, 1024, 6, 6 },
+        { COPY_BUFFER, 1024, 0, 7 },
+        { COPY_BUFFER, 1024, 6, 0 },
+        { COPY_BUFFER, 1024, 2, 2 },
+    };
+    int i;
+
+    for (i = 0; i < SDL_arraysize(tests); ++i) {
+        SDL_GPUDevice *device = CreateDevice();
+        SDL_GPUBuffer *buffers[2];
+        SDL_GPUTransferBuffer *upload_buffer, *download_buffer;
+        SDL_GPUBuffer *downloaded;
+        SDL_GPUBuffer *destination;
+        const WebGPUBuffer *active;
+        SDL_GPUCommandBuffer *cmd;
+        SDL_GPUCopyPass *pass;
+
+        printf("copy type %d from offset %u to offset %u, pseudo-map threshold %u\n", (int)tests[i].type, (unsigned int)tests[i].from, (unsigned int)tests[i].to, (unsigned int)tests[i].pseudo_map_threshold);
+        ((WebGPURenderer *)device->driverData)->pseudoMapBufferSizeThreshold = tests[i].pseudo_map_threshold;
+        buffers[0] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+        buffers[1] = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 16);
+        upload_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 32);
+        download_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, 16);
+        downloaded = (SDL_GPUBuffer *)download_buffer;
+        FillTransferBuffer(device, upload_buffer, 32, 1, false);
+
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        pass = SDL_BeginGPUCopyPass(cmd);
+        Upload(pass, upload_buffer, 0, buffers[0], 0, 16);
+        Upload(pass, upload_buffer, 16, buffers[1], 0, 16);
+        Download(pass, buffers[1], 0, download_buffer, 0, 16);
+        CHECK(SDL_strcmp(SDL_GetError(), "") == 0);
+
+        /* This would also cycle the buffer, because it's in use */
+        destination = (tests[i].type == COPY_DOWNLOAD) ? downloaded : buffers[1];
+        active = ((WebGPUBufferContainer *)destination)->activeBuffer;
+        if (tests[i].type == COPY_UPLOAD) {
+            SDL_GPUTransferBufferLocation source;
+            SDL_GPUBufferRegion region;
+
+            source.transfer_buffer = upload_buffer;
+            source.offset = tests[i].from;
+            region.buffer = buffers[1];
+            region.offset = tests[i].to;
+            region.size = 8;
+            SDL_UploadToGPUBuffer(pass, &source, &region, true);
+        } else if (tests[i].type == COPY_DOWNLOAD) {
+            Download(pass, buffers[0], tests[i].from, download_buffer, tests[i].to, 8);
+        } else {
+            SDL_GPUBufferLocation source, location;
+
+            source.buffer = buffers[0];
+            source.offset = tests[i].from;
+            location.buffer = buffers[1];
+            location.offset = tests[i].to;
+            SDL_CopyGPUBufferToBuffer(pass, &source, &location, 8, true);
+        }
+        CHECK(SDL_strcmp(SDL_GetError(), "") != 0);
+        SDL_ClearError();
+        CHECK(((WebGPUBufferContainer *)destination)->activeBuffer == active);
+        CHECK_INT(fake.num_errors, 0);
+
+        CopyBuffer(pass, buffers[1], 0, buffers[0], 0, 8);
+        SDL_EndGPUCopyPass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        CHECK(SDL_WaitForGPUIdle(device));
+        CheckBuffer(buffers[0], 0, 8, 17);
+        CheckBuffer(buffers[0], 8, 8, 9);
+        CheckBuffer(buffers[1], 0, 16, 17);
+        CheckBuffer(downloaded, 0, 16, 17);
+
+        SDL_ReleaseGPUTransferBuffer(device, upload_buffer);
+        SDL_ReleaseGPUTransferBuffer(device, download_buffer);
+        SDL_ReleaseGPUBuffer(device, buffers[0]);
+        SDL_ReleaseGPUBuffer(device, buffers[1]);
+        DestroyDevice(device);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3787,6 +3890,7 @@ static const RegressionCase cases[] = {
     { "small_uniform_data", small_uniform_data },
     { "copy_small_sizes", copy_small_sizes },
     { "depth_download_padding", depth_download_padding },
+    { "unaligned_copy", unaligned_copy },
     { NULL, NULL }
 };
 
