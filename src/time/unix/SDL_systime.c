@@ -208,8 +208,8 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
 #else
         if (localTime) {
             const Sint64 days = SDL_CivilToDays(dt->year, dt->month, dt->day, NULL, NULL);
-            const Sint64 seconds = days * SDL_SECONDS_PER_DAY + ((dt->hour * 60) + dt->minute) * 60 + dt->second;
-            dt->utc_offset = (int)(seconds - tval);
+            const Sint64 local_seconds = days * SDL_SECONDS_PER_DAY + ((dt->hour * 60) + dt->minute) * 60 + dt->second;
+            dt->utc_offset = (int)(local_seconds - tval);
         } else {
             dt->utc_offset = 0;
         }
