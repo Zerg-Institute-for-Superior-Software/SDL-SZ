@@ -199,15 +199,16 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
         /* tm_gmtoff wasn't formally standardized until POSIX.1-2024, but practically it has been available on desktop
          * *nix platforms such as Linux/glibc, FreeBSD, OpenBSD, NetBSD, OSX/macOS, and others since the 1990s.
          *
-         * The notable exception is Solaris, where the timezone offset must still be retrieved in the strictly POSIX.1-2008
-         * compliant way.
+         * The notable exception is Solaris, where the timezone offset is the difference between the local time and UTC.
+         * The 'timezone' variable of POSIX.1-2008 is not enough, as it doesn't include daylight saving time.
          */
 #if (_POSIX_VERSION >= 202405L) || (!defined(sun) && !defined(__sun))
         dt->utc_offset = (int)tm->tm_gmtoff;
 #else
         if (localTime) {
-            tzset();
-            dt->utc_offset = (int)timezone;
+            const Sint64 days = SDL_CivilToDays(dt->year, dt->month, dt->day, NULL, NULL);
+            const Sint64 seconds = days * SDL_SECONDS_PER_DAY + ((dt->hour * 60) + dt->minute) * 60 + dt->second;
+            dt->utc_offset = (int)(seconds - tval);
         } else {
             dt->utc_offset = 0;
         }
