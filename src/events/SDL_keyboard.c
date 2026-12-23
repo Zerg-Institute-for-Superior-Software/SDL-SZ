@@ -140,7 +140,13 @@ void SDL_AddKeyboard(SDL_KeyboardID keyboardID, const char *name)
     if (!name) {
         name = "Keyboard";
     }
-    SDL_InsertIntoHashTable(SDL_keyboard_names, (const void *)(uintptr_t)keyboardID, SDL_strdup(name), true);
+    // There is no table for the names if the video subsystem isn't initialized
+    if (SDL_keyboard_names) {
+        char *name_copy = SDL_strdup(name);
+        if (!SDL_InsertIntoHashTable(SDL_keyboard_names, (const void *)(uintptr_t)keyboardID, name_copy, true)) {
+            SDL_free(name_copy);
+        }
+    }
 
     SDL_Event event;
     SDL_zero(event);

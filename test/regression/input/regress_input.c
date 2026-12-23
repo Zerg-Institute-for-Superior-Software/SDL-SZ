@@ -82,6 +82,54 @@ static void PoisonFreedMemory(void)
 #endif
 }
 
+/* Counts the blocks of memory that are in use. */
+static SDL_malloc_func original_malloc;
+static SDL_calloc_func original_calloc;
+static SDL_realloc_func original_realloc;
+static SDL_free_func original_free;
+static SDL_AtomicInt num_allocations;
+
+static void *SDLCALL counting_malloc(size_t size)
+{
+    void *mem = original_malloc(size);
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL counting_calloc(size_t count, size_t size)
+{
+    void *mem = original_calloc(count, size);
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return mem;
+}
+
+static void *SDLCALL counting_realloc(void *mem, size_t size)
+{
+    void *result = original_realloc(mem, size);
+    if (!mem && result) {
+        SDL_AddAtomicInt(&num_allocations, 1);
+    }
+    return result;
+}
+
+static void SDLCALL counting_free(void *mem)
+{
+    if (mem) {
+        SDL_AddAtomicInt(&num_allocations, -1);
+    }
+    original_free(mem);
+}
+
+static void CountAllocations(void)
+{
+    SDL_GetMemoryFunctions(&original_malloc, &original_calloc, &original_realloc, &original_free);
+    REQUIRE(SDL_SetMemoryFunctions(counting_malloc, counting_calloc, counting_realloc, counting_free));
+}
+
 static void InitVideo(void)
 {
     REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
@@ -1254,6 +1302,34 @@ static void key_names_on_french_keyboard(void)
     SDL_Quit();
 }
 
+static int CountAllocationsForKeyboard(void)
+{
+    const int before = SDL_GetAtomicInt(&num_allocations);
+
+    SDL_AddKeyboard(5, "chatpad");
+    CHECK(SDL_HasKeyboard());
+    SDL_RemoveKeyboard(5);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    return SDL_GetAtomicInt(&num_allocations) - before;
+}
+
+static void add_keyboard_without_video(void)
+{
+    CountAllocations();
+
+    /* The HIDAPI driver for Xbox controllers adds a keyboard for a chatpad */
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    CountAllocationsForKeyboard(); /* This allocates the list of keyboards and memory for events, which are used again */
+    CHECK(SDL_GetAtomicInt(&num_allocations) > 0);
+    CHECK_INT(CountAllocationsForKeyboard(), 0);
+    CHECK_INT(CountAllocationsForKeyboard(), 0);
+
+    InitVideo();
+    SDL_AddKeyboard(6, "keyboard");
+    CHECK(SDL_strcmp(SDL_GetKeyboardNameForID(6), "keyboard") == 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -1278,6 +1354,7 @@ static const RegressionCase cases[] = {
     { "more_typed_characters_than_scancodes", more_typed_characters_than_scancodes },
     { "replace_keymap_entries", replace_keymap_entries },
     { "key_names_on_french_keyboard", key_names_on_french_keyboard },
+    { "add_keyboard_without_video", add_keyboard_without_video },
     { NULL, NULL }
 };
 
