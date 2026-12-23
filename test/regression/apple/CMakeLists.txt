@@ -14,6 +14,7 @@ if(SDL_HAPTIC)
             effect_duration
             effect_repeat_interval
             open_from_joystick_twice
+            more_than_three_axes
     )
 endif()
 

@@ -207,14 +207,43 @@ static void effect_repeat_interval(void)
     QuitHaptics();
 }
 
+/* Opens a virtual joystick, and makes the driver believe that it's the device with this index */
+static struct joystick_hwdata darwin_hwdata;
+static struct joystick_hwdata *virtual_hwdata;
+static SDL_JoystickDriver *virtual_driver;
+
+static SDL_Joystick *OpenDarwinJoystick(int device_index, Uint16 naxes)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_Joystick *joystick;
+
+    REQUIRE(SDL_Init(SDL_INIT_JOYSTICK));
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_WHEEL;
+    desc.naxes = naxes;
+    joystick = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
+    REQUIRE(joystick != NULL);
+    virtual_driver = joystick->driver;
+    virtual_hwdata = joystick->hwdata;
+    SDL_zero(darwin_hwdata);
+    darwin_hwdata.ffservice = FakeIOKit_GetService(device_index);
+    joystick->driver = &SDL_DARWIN_JoystickDriver;
+    joystick->hwdata = &darwin_hwdata;
+    return joystick;
+}
+
+static void CloseDarwinJoystick(SDL_Joystick *joystick)
+{
+    joystick->driver = virtual_driver;
+    joystick->hwdata = virtual_hwdata;
+    SDL_CloseJoystick(joystick);
+}
+
 /* The joystick and the haptic device of a wheel are the same device, which is opened only once */
 static void open_from_joystick_twice(void)
 {
     const FakeHIDDevice devices[] = { wheel, wheel };
-    SDL_VirtualJoystickDesc desc;
     SDL_Joystick *joystick;
-    SDL_JoystickDriver *driver;
-    struct joystick_hwdata *hwdata, darwin_hwdata;
     SDL_HapticID *haptics;
     SDL_Haptic *haptic, *other_haptic;
 
@@ -222,19 +251,7 @@ static void open_from_joystick_twice(void)
     haptics = SDL_GetHaptics(NULL);
     REQUIRE(haptics != NULL && haptics[0] != 0 && haptics[1] != 0);
 
-    /* Make the driver believe that a virtual joystick is the second wheel */
-    REQUIRE(SDL_Init(SDL_INIT_JOYSTICK));
-    SDL_INIT_INTERFACE(&desc);
-    desc.type = SDL_JOYSTICK_TYPE_WHEEL;
-    desc.naxes = 2;
-    joystick = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
-    REQUIRE(joystick != NULL);
-    driver = joystick->driver;
-    hwdata = joystick->hwdata;
-    SDL_zero(darwin_hwdata);
-    darwin_hwdata.ffservice = FakeIOKit_GetService(1);
-    joystick->driver = &SDL_DARWIN_JoystickDriver;
-    joystick->hwdata = &darwin_hwdata;
+    joystick = OpenDarwinJoystick(1, 2);
     CHECK(SDL_IsJoystickHaptic(joystick));
 
     other_haptic = SDL_OpenHaptic(haptics[0]);
@@ -261,10 +278,53 @@ static void open_from_joystick_twice(void)
     SDL_CloseHaptic(other_haptic);
     CHECK_INT(fake_iokit.num_ff_devices, 0);
 
-    joystick->driver = driver;
-    joystick->hwdata = hwdata;
-    SDL_CloseJoystick(joystick);
+    CloseDarwinJoystick(joystick);
     SDL_free(haptics);
+    QuitHaptics();
+}
+
+/* The hint can ask for more axes than an effect can have */
+static void more_than_three_axes(void)
+{
+    static const Uint16 types[] = { SDL_HAPTIC_CONSTANT, SDL_HAPTIC_SINE, SDL_HAPTIC_SPRING, SDL_HAPTIC_RAMP };
+    const FFEFFECT *created = &fake_iokit.last_effect;
+    SDL_Joystick *joystick;
+    SDL_Haptic *haptic;
+    size_t i;
+
+    REQUIRE(SDL_SetHint(SDL_HINT_JOYSTICK_HAPTIC_AXES, "0xffff/0xffff/5"));
+    InitHaptics(&wheel, 1);
+    joystick = OpenDarwinJoystick(0, 6);
+    haptic = SDL_OpenHapticFromJoystick(joystick);
+    REQUIRE(haptic != NULL);
+    CHECK_INT(SDL_GetNumHapticAxes(haptic), 5);
+
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        SDL_HapticEffect effect;
+        SDL_HapticEffectID id;
+
+        SDL_zero(effect);
+        effect.type = types[i];
+        effect.constant.direction.type = SDL_HAPTIC_CARTESIAN;
+        effect.constant.direction.dir[0] = 1;
+        effect.constant.direction.dir[1] = 2;
+        effect.constant.direction.dir[2] = 3;
+        id = SDL_CreateHapticEffect(haptic, &effect);
+        REQUIRE(id >= 0);
+        printf("effect type 0x%x\n", types[i]);
+        CHECK_INT(created->cAxes, 3);
+        CHECK_INT(created->rgdwAxes[0], 0);
+        CHECK_INT(created->rgdwAxes[1], 4);
+        CHECK_INT(created->rglDirection[0], 1);
+        CHECK_INT(created->rglDirection[2], 3);
+        if (types[i] == SDL_HAPTIC_SPRING) {
+            CHECK_INT(created->cbTypeSpecificParams, 3 * sizeof(FFCONDITION));
+        }
+        SDL_DestroyHapticEffect(haptic, id);
+    }
+
+    SDL_CloseHaptic(haptic);
+    CloseDarwinJoystick(joystick);
     QuitHaptics();
 }
 
@@ -275,6 +335,7 @@ static const RegressionCase cases[] = {
     { "effect_duration", effect_duration },
     { "effect_repeat_interval", effect_repeat_interval },
     { "open_from_joystick_twice", open_from_joystick_twice },
+    { "more_than_three_axes", more_than_three_axes },
     { NULL, NULL }
 };
 
