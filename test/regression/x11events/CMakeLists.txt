@@ -30,6 +30,8 @@ add_sdl_regression_test(x11events
         window_manager_check_with_format_8
         last_keycode_without_xkb
         last_keycode_with_xkb
+        text_input_in_popup_menu
+        dead_key_in_popup_menu
         keymap_out_of_memory
         move_window_with_child_windows
         content_scale_from_xsettings

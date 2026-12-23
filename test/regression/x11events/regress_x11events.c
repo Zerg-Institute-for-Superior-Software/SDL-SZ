@@ -1069,6 +1069,165 @@ static void last_keycode_with_xkb(void)
     SetKeySyms(max_keycode, NoSymbol, NoSymbol);
 }
 
+/* Creates a window with the focus of the X server. SDL sees a window manager, so it doesn't move the focus by itself. */
+static void CreateFocusedWindow(void)
+{
+    const Atom _NET_SUPPORTING_WM_CHECK = PeerAtom("_NET_SUPPORTING_WM_CHECK");
+
+    X11_XChangeProperty(peer, DefaultRootWindow(peer), _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 32, PropModeReplace, (const unsigned char *)&peer_window, 1);
+    X11_XChangeProperty(peer, peer_window, _NET_SUPPORTING_WM_CHECK, XA_WINDOW, 32, PropModeReplace, (const unsigned char *)&peer_window, 1);
+    X11_XSync(peer, False);
+    CreateWindow();
+    CHECK(SDL_GetVideoDevice()->internal->net_wm);
+    X11_XSetInputFocus(peer, xwindow, RevertToNone, CurrentTime);
+    X11_XSync(peer, False);
+    SDL_PumpEvents();
+    X11_XDeleteProperty(peer, DefaultRootWindow(peer), _NET_SUPPORTING_WM_CHECK);
+}
+
+/* The X server sends the events of a key to the toplevel window, because popup windows don't get its focus. */
+static void PressKey(int keycode)
+{
+    XEvent xevent;
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        SDL_zero(xevent);
+        xevent.xkey.type = i ? KeyRelease : KeyPress;
+        xevent.xkey.window = xwindow;
+        xevent.xkey.root = DefaultRootWindow(peer);
+        xevent.xkey.same_screen = True;
+        xevent.xkey.keycode = (unsigned int)keycode;
+        X11_XSendEvent(peer, InputFocus, True, i ? KeyReleaseMask : KeyPressMask, &xevent);
+    }
+    X11_XSync(peer, False);
+    SDL_PumpEvents();
+}
+
+/* Presses a key, and checks that the window with the keyboard focus gets the text, or no text if it is NULL. */
+static void CheckKey(int keycode, SDL_Window *focus, const char *text, int line)
+{
+    const int failures = regression_failures;
+    SDL_Event event;
+    int texts = 0;
+
+    CHECK(SDL_GetKeyboardFocus() == focus);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    PressKey(keycode);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            CHECK_INT(event.key.windowID, SDL_GetWindowID(focus));
+        } else if (event.type == SDL_EVENT_TEXT_INPUT) {
+            ++texts;
+            CHECK_INT(event.text.windowID, SDL_GetWindowID(focus));
+            CHECK(text && SDL_strcmp(event.text.text, text) == 0);
+        }
+    }
+    CHECK_INT(texts, text ? 1 : 0);
+    if (regression_failures != failures) {
+        printf("  with the key pressed in line %d\n", line);
+    }
+}
+
+/* The toplevel parent gets the keys for a popup menu that has the keyboard focus */
+static void text_input_in_popup_menu(void)
+{
+    SDL_Window *menu, *submenu;
+    int min_keycode, keycode;
+
+    StartPeer();
+    X11_XDisplayKeycodes(peer, &min_keycode, &keycode);
+    SetKeySyms(keycode, XK_a, NoSymbol);
+    CreateFocusedWindow();
+    CheckKey(keycode, window, NULL, __LINE__);
+
+    menu = SDL_CreatePopupWindow(window, 10, 10, 100, 100, SDL_WINDOW_POPUP_MENU);
+    REQUIRE(menu != NULL);
+    CheckKey(keycode, menu, NULL, __LINE__);
+    CHECK(SDL_StartTextInput(menu));
+    CheckKey(keycode, menu, "a", __LINE__);
+
+    submenu = SDL_CreatePopupWindow(menu, 10, 10, 50, 50, SDL_WINDOW_POPUP_MENU);
+    REQUIRE(submenu != NULL);
+    CheckKey(keycode, submenu, NULL, __LINE__);
+    CHECK(SDL_StartTextInput(submenu));
+    CheckKey(keycode, submenu, "a", __LINE__);
+    CHECK(SDL_StopTextInput(submenu));
+    CheckKey(keycode, submenu, NULL, __LINE__);
+
+    /* Its parents get the focus back, and only one of them wants text */
+    CHECK(SDL_HideWindow(submenu));
+    CheckKey(keycode, menu, "a", __LINE__);
+    CHECK(SDL_HideWindow(menu));
+    CheckKey(keycode, window, NULL, __LINE__);
+    CHECK(SDL_StartTextInput(window));
+    CheckKey(keycode, window, "a", __LINE__);
+
+    /* The menu wants no text, although its parent does */
+    CHECK(SDL_StopTextInput(menu));
+    CHECK(SDL_ShowWindow(menu));
+    CheckKey(keycode, menu, NULL, __LINE__);
+
+    SDL_Quit();
+    SetKeySyms(keycode, NoSymbol, NoSymbol);
+}
+
+/* An accent that was typed before the text input has stopped doesn't belong to the next text. */
+static void dead_key_in_popup_menu(void)
+{
+    static const char e_acute[] = "\xC3\xA9";
+    SDL_Window *menu;
+    SDL_Window *windows[2];
+    SDL_Event event;
+    int min_keycode, keycode;
+    int i;
+
+    SDL_setenv_unsafe("LC_ALL", "C.UTF-8", 1);
+    StartPeer();
+    X11_XDisplayKeycodes(peer, &min_keycode, &keycode);
+    SetKeySyms(keycode, XK_e, NoSymbol);
+    SetKeySyms(keycode - 1, XK_dead_acute, NoSymbol);
+    CreateFocusedWindow();
+
+    CHECK(SDL_StartTextInput(window));
+    PressKey(keycode - 1);
+    PressKey(keycode);
+    if (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_TEXT_INPUT, SDL_EVENT_TEXT_INPUT) != 1 || SDL_strcmp(event.text.text, e_acute) != 0) {
+        SKIP("the X11 libraries have no data for dead keys");
+    }
+    CHECK(SDL_StopTextInput(window));
+
+    menu = SDL_CreatePopupWindow(window, 10, 10, 100, 100, SDL_WINDOW_POPUP_MENU);
+    REQUIRE(menu != NULL);
+    CHECK(SDL_HideWindow(menu));
+    windows[0] = window;
+    windows[1] = menu;
+
+    for (i = 0; i < 2; ++i) {
+        CHECK(SDL_ShowWindow(windows[i]));
+        CHECK(SDL_StartTextInput(windows[i]));
+        CheckKey(keycode, windows[i], "e", __LINE__);
+        PressKey(keycode - 1);
+        CheckKey(keycode, windows[i], e_acute, __LINE__);
+        PressKey(keycode - 1);
+        CHECK(SDL_StopTextInput(windows[i]));
+        CHECK(SDL_StartTextInput(windows[i]));
+        CheckKey(keycode, windows[i], "e", __LINE__);
+        CHECK(SDL_StopTextInput(windows[i]));
+    }
+
+    /* It's a key like any other for a menu that wants no text, although its parent does */
+    CHECK(SDL_StartTextInput(window));
+    CHECK(SDL_GetKeyboardFocus() == menu);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    PressKey(keycode - 1);
+    CHECK(SDL_HasEvent(SDL_EVENT_KEY_DOWN));
+
+    SDL_Quit();
+    SetKeySyms(keycode, NoSymbol, NoSymbol);
+    SetKeySyms(keycode - 1, NoSymbol, NoSymbol);
+}
+
 static SDL_AtomicInt allocations;
 
 static void *SDLCALL CountingMalloc(size_t size)
@@ -1308,6 +1467,8 @@ static const RegressionCase cases[] = {
     { "window_manager_check_with_format_8", window_manager_check_with_format_8 },
     { "last_keycode_without_xkb", last_keycode_without_xkb },
     { "last_keycode_with_xkb", last_keycode_with_xkb },
+    { "text_input_in_popup_menu", text_input_in_popup_menu },
+    { "dead_key_in_popup_menu", dead_key_in_popup_menu },
     { "keymap_out_of_memory", keymap_out_of_memory },
     { "move_window_with_child_windows", move_window_with_child_windows },
     { "content_scale_from_xsettings", content_scale_from_xsettings },

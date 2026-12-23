@@ -1127,6 +1127,13 @@ Uint64 X11_GetEventTimestamp(unsigned long time)
     return SDL_GetTicksNS();
 }
 
+// The keyboard focus may be on a child popup, but the X server sends the key events to its toplevel parent.
+static bool X11_TextInputActive(SDL_WindowData *data)
+{
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+    return SDL_TextInputActive(focus ? focus : data->window);
+}
+
 void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_KeyboardID keyboardID, XEvent *xevent)
 {
     SDL_VideoData *videodata = _this->internal;
@@ -1164,7 +1171,7 @@ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_
         videodata->keyboard.locked_modifiers = xevent->xkey.state & (LockMask | videodata->keyboard.numlock_mask | videodata->keyboard.scrolllock_mask);
     }
 
-    if (SDL_TextInputActive(windowdata->window)) {
+    if (X11_TextInputActive(windowdata)) {
         // filter events catches XIM events and sends them to the correct handler
         if (X11_XFilterEvent(xevent, None)) {
 #ifdef DEBUG_XEVENTS

@@ -884,14 +884,22 @@ void X11_DestroyInputContext(SDL_WindowData *data)
 static void X11_ResetXIM(SDL_VideoDevice *_this, SDL_Window *window)
 {
 #ifdef X_HAVE_UTF8_STRING
-    SDL_WindowData *data = window->internal;
+    // The key events of a popup usually go through the input context of its toplevel parent.
+    for (;;) {
+        SDL_WindowData *data = window->internal;
 
-    if (data && data->ic) {
-        // Clear any partially entered dead keys
-        char *contents = X11_Xutf8ResetIC(data->ic);
-        if (contents) {
-            X11_XFree(contents);
+        if (data && data->ic) {
+            // Clear any partially entered dead keys
+            char *contents = X11_Xutf8ResetIC(data->ic);
+            if (contents) {
+                X11_XFree(contents);
+            }
         }
+
+        if (!SDL_WINDOW_IS_POPUP(window)) {
+            break;
+        }
+        window = window->parent;
     }
 #endif // X_HAVE_UTF8_STRING
 }
