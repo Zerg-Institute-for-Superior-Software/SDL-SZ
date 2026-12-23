@@ -1017,6 +1017,41 @@ static void filter_events_waits_for_callback_after_quit(void)
     SDL_DestroySemaphore(callbacks_canceled);
 }
 
+/* Pumps events while another thread waits for a callback that gets canceled */
+static void SDLCALL PumpCanceledCallback(void *userdata)
+{
+    SDL_strlcat(called, "(", sizeof(called));
+    late_thread = SDL_CreateThread(FilterLateEvents, "late_thread", NULL);
+    REQUIRE(late_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+    SDL_Delay(100);
+    SDL_PumpEvents();
+    SDL_strlcat(called, ")", sizeof(called));
+}
+
+static int SDLCALL QueuePumpCanceledCallback(void *userdata)
+{
+    CHECK(SDL_RunOnMainThread(PumpCanceledCallback, NULL, false));
+    return QueueNamedCallbacks("cd");
+}
+
+/* The callbacks that were queued before the pump in a callback still come after it. */
+static void callbacks_after_cancel(void)
+{
+    InitCanceledCallbacks();
+    PushUserEvent(NULL);
+    RunThread(QueuePumpCanceledCallback, NULL);
+    SDL_PumpEvents();
+    SDL_WaitThread(late_thread, NULL);
+    CHECK(SDL_strcmp(called, "(aqb)cd") == 0);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 0);
+
+    SDL_Quit();
+    SDL_DestroySemaphore(main_waiting);
+    SDL_DestroySemaphore(callback_waiting);
+    SDL_DestroySemaphore(callbacks_canceled);
+}
+
 static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
 {
     return event->type != *(const Uint32 *)userdata;
@@ -1156,6 +1191,7 @@ static const RegressionCase cases[] = {
     { "event_watch_waits_for_callback_after_quit", event_watch_waits_for_callback_after_quit },
     { "callback_queued_after_events_quit", callback_queued_after_events_quit },
     { "filter_events_waits_for_callback_after_quit", filter_events_waits_for_callback_after_quit },
+    { "callbacks_after_cancel", callbacks_after_cancel },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
     { NULL, NULL }

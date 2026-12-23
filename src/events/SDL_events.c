@@ -1449,6 +1449,7 @@ typedef struct SDL_MainThreadCallbackEntry
     void *userdata;
     SDL_AtomicInt state;
     SDL_Semaphore *semaphore;
+    Uint64 batch; // Set by SDL_RunMainThreadCallbacks(), higher for callbacks that were taken out of the queue later
     struct SDL_MainThreadCallbackEntry *next;
 } SDL_MainThreadCallbackEntry;
 
@@ -1477,6 +1478,7 @@ static SDL_MainThreadCallbackEntry *SDL_CreateMainThreadCallback(SDL_MainThreadC
     } else {
         entry->semaphore = NULL;
     }
+    entry->batch = 0;
     entry->next = NULL;
 
     return entry;
@@ -1560,15 +1562,17 @@ static void SDL_CancelRunningMainThreadCallbacks(void)
 
 static void SDL_RunMainThreadCallbacks(void)
 {
+    static Uint64 last_batch; // Protected by SDL_main_callbacks_lock
     SDL_MainThreadCallbackEntry *entry;
-    int count = 0;
+    Uint64 batch;
 
     SDL_LockMutex(SDL_main_callbacks_lock);
     {
+        batch = ++last_batch;
         for (entry = SDL_main_callbacks_head; entry; entry = entry->next) {
-            ++count;
+            entry->batch = batch;
         }
-        if (count > 0) {
+        if (SDL_main_callbacks_head) {
             // A callback may pump events, then the ones that come after it are still here
             SDL_main_callbacks_tail->next = SDL_main_callbacks_running;
             SDL_main_callbacks_running = SDL_main_callbacks_head;
@@ -1578,10 +1582,14 @@ static void SDL_RunMainThreadCallbacks(void)
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
-    while (count-- > 0) {
+    for (;;) {
         SDL_LockMutex(SDL_main_callbacks_lock);
         {
             entry = SDL_main_callbacks_running;
+            if (entry && entry->batch < batch) {
+                // This one comes after the callback that is pumping events
+                entry = NULL;
+            }
             if (entry) {
                 SDL_main_callbacks_running = entry->next;
             }
@@ -1589,7 +1597,6 @@ static void SDL_RunMainThreadCallbacks(void)
         SDL_UnlockMutex(SDL_main_callbacks_lock);
 
         if (!entry) {
-            // The rest was canceled
             break;
         }
 
