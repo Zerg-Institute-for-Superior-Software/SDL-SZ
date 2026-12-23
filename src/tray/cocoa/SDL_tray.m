@@ -148,6 +148,8 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
     }
 
     if (callback) {
+        KeepDuringEvent(self.tray->statusItem);
+
         // The callback may destroy the tray, so don't touch it after this
         callback(self.tray->userdata, self.tray, &position);
     } else {
@@ -158,6 +160,7 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
 - (void)showMenu
 {
     if (self.tray && self.tray->menu) {
+        KeepDuringEvent(self.tray->statusItem);
         KeepDuringEvent(self.tray->menu->nsmenu);
         [self.tray->statusItem popUpStatusItemMenu:self.tray->menu->nsmenu];
     }
@@ -214,6 +217,7 @@ static void ConvertScreenCoords(NSPoint p, SDL_FPoint *position)
                 SDL_FPoint position;
                 ConvertScreenCoords(screenCoords, &position);
 
+                KeepDuringEvent(strongSelf.tray->statusItem);
                 strongSelf.tray->secondary_activate_callback(strongSelf.tray->userdata, strongSelf.tray, &position);
             }
         }
@@ -813,6 +817,8 @@ void SDL_DestroyTray(SDL_Tray *tray)
         tray->cbHandler = nil;
     }
 
+    tray->statusItem = nil;
+    tray->statusBar = nil;
     SDL_free(tray);
 }
 

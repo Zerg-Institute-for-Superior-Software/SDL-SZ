@@ -179,6 +179,7 @@ typedef NSUInteger NSEventModifierFlags;
 + (NSEventModifierFlags)modifierFlags;
 + (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *event))handler;
 + (void)removeMonitor:(id)monitor;
++ (NSEvent *)sendFakeEventToMonitor:(NSEvent *)event; /* The last monitor that was added gets the event */
 @end
 
 @interface NSEvent (NotFaked)

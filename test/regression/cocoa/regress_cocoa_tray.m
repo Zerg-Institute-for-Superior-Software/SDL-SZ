@@ -42,6 +42,7 @@ CGDirectDisplayID CGMainDisplayID(void)
 extern void FakeObjC_SendMessage(id receiver, SEL selector, id argument);
 
 static NSEvent *current_event;
+static NSWindow *status_window; /* The one that the button of the status item is in */
 static id delayed_target;
 static SEL delayed_selector;
 static int num_popups;
@@ -79,7 +80,7 @@ static int num_popups;
 
 - (NSWindow *)window
 {
-    return nil;
+    return status_window;
 }
 
 @end
@@ -92,6 +93,40 @@ static int num_popups;
 + (NSPoint)mouseLocation
 {
     return NSMakePoint(5, 5);
+}
+
+@end
+
+@interface NSWindow (User)
+@end
+
+@implementation NSWindow (User)
+
+- (NSPoint)convertPointToScreen:(NSPoint)point
+{
+    return point;
+}
+
+@end
+
+@interface NSStatusBarButton (User)
+@end
+
+@implementation NSStatusBarButton (User)
+
+- (NSWindow *)window
+{
+    return status_window;
+}
+
+- (NSRect)bounds
+{
+    return NSMakeRect(0, 0, 22, 22);
+}
+
+- (NSPoint)convertPoint:(NSPoint)point fromView:(NSView *)view
+{
+    return point;
 }
 
 @end
@@ -127,39 +162,51 @@ static int num_popups;
 
 @implementation NSStatusItem (User)
 
-/* The user opens the menu, closes it, and has selected the first entry. The menu has to exist
- * until this returns. Cocoa isn't compiled with ARC, so nothing here retains it. */
+/* The user opens the menu, closes it, and has selected the first entry. The status item and the menu
+ * have to exist until this returns. Cocoa isn't compiled with ARC, so nothing here retains them. */
 - (void)popUpStatusItemMenu:(__unsafe_unretained NSMenu *)menu
 {
     ++num_popups;
     @autoreleasepool {
         [menu.delegate menuWillOpen:menu];
     }
+    REQUIRE(FakeObjC_CountObjects("NSStatusItem") == 1);
     REQUIRE(FakeObjC_CountObjects("NSMenu") == 1);
     @autoreleasepool {
         [menu.delegate menuDidClose:menu];
     }
+    REQUIRE(FakeObjC_CountObjects("NSStatusItem") == 1);
     REQUIRE(FakeObjC_CountObjects("NSMenu") == 1);
     @autoreleasepool {
         NSMenuItem *item = [menu itemAtIndex:0];
 
         FakeObjC_SendMessage(item.target, item.action, item);
     }
+    REQUIRE(FakeObjC_CountObjects("NSStatusItem") == 1);
     REQUIRE(FakeObjC_CountObjects("NSMenu") == 1);
 }
 
 @end
 
-/* What Cocoa does with a click on the status item */
+/* What Cocoa does with a click on the status item. The item has to exist until this is done. */
 static void send_click(SDL_Tray *tray, NSInteger button)
 {
+    status_window = [[NSWindow alloc] init];
     @autoreleasepool {
         NSStatusBarButton *status_button = tray->statusItem.button;
+        ClickEvent *event = [[ClickEvent alloc] initWithButton:button];
 
-        current_event = [[ClickEvent alloc] initWithButton:button];
-        FakeObjC_SendMessage(status_button.target, status_button.action, status_button);
-        current_event = nil;
+        if (button < 2) {
+            current_event = event;
+            FakeObjC_SendMessage(status_button.target, status_button.action, status_button);
+            current_event = nil;
+        } else {
+            /* The button doesn't have an action for this one */
+            CHECK([NSEvent sendFakeEventToMonitor:event] == event);
+        }
+        CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 1);
     }
+    status_window = nil;
 }
 
 /* What Cocoa does in the event loop after SDL_ShowTrayMenu() */
@@ -170,6 +217,7 @@ static void send_delayed_message(void)
 
         delayed_target = nil;
         FakeObjC_SendMessage(target, delayed_selector, nil);
+        CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 1);
     }
 }
 
@@ -425,12 +473,14 @@ static void use_menu(DestroyTime destroy_time, bool delayed)
     CHECK_INT(test.num_selected, destroy_time == DESTROY_NEVER || destroy_time == DESTROY_WHEN_SELECTED);
 
     if (destroy_time == DESTROY_NEVER) {
+        CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 1);
         CHECK_INT(FakeObjC_CountObjects("NSMenu"), 1);
         @autoreleasepool {
             SDL_DestroyTray(test.tray);
         }
     }
     CHECK_INT(SDL_GetActiveTrayCount(), 0);
+    CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 0);
     CHECK_INT(FakeObjC_CountObjects("NSMenu"), 0);
     CHECK_INT(FakeObjC_CountObjects("NSMenuItem"), 0);
     CHECK_INT(FakeObjC_CountObjects("SDLMenuDelegate"), 0);
@@ -446,6 +496,86 @@ static void test_destroy_with_open_menu(void)
         use_menu(DESTROY_WHEN_SELECTED, delayed != 0);
         use_menu(DESTROY_WHEN_CLOSED, delayed != 0);
         use_menu(DESTROY_WHEN_OPENED, delayed != 0);
+    }
+}
+
+/* The status item is gone after its tray was destroyed. */
+static void test_status_item(void)
+{
+    SDL_Tray *trays[2];
+
+    @autoreleasepool {
+        trays[0] = SDL_CreateTray(NULL, "First");
+        trays[1] = SDL_CreateTray(NULL, "Second");
+        REQUIRE(trays[0] != NULL && trays[1] != NULL);
+    }
+    CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 2);
+    CHECK_INT(FakeObjC_CountObjects("NSStatusBarButton"), 2);
+
+    @autoreleasepool {
+        SDL_DestroyTray(trays[0]);
+    }
+    CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 1);
+    CHECK_INT(FakeObjC_CountObjects("NSStatusBarButton"), 1);
+    CHECK(SDL_GetTrayVisible(trays[1]));
+
+    @autoreleasepool {
+        SDL_DestroyTray(trays[1]);
+    }
+    CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 0);
+    CHECK_INT(FakeObjC_CountObjects("NSStatusBarButton"), 0);
+    CHECK_INT(FakeObjC_CountObjects("SDLTrayCallbackHandler"), 0);
+}
+
+static int num_clicks;
+static bool destroy_when_clicked;
+
+static void SDLCALL tray_clicked(void *userdata, SDL_Tray *tray, const SDL_FPoint *position)
+{
+    ++num_clicks;
+    CHECK_INT(position->x, 5);
+    CHECK_INT(position->y, 895);
+    if (destroy_when_clicked) {
+        @autoreleasepool {
+            SDL_DestroyTray(tray);
+        }
+    }
+}
+
+/* The callbacks for clicks can destroy the tray. The status item exists until Cocoa is done with the click. */
+static void test_destroy_when_clicked(void)
+{
+    static const char *const callbacks[] = {
+        SDL_PROP_TRAY_CREATE_ACTIVATE_CALLBACK_POINTER,
+        SDL_PROP_TRAY_CREATE_CONTEXT_MENU_CALLBACK_POINTER,
+        SDL_PROP_TRAY_CREATE_SECONDARY_ACTIVATE_CALLBACK_POINTER
+    };
+    int button;
+
+    for (button = 0; button < (int)SDL_arraysize(callbacks); ++button) {
+        SDL_Tray *tray;
+
+        @autoreleasepool {
+            SDL_PropertiesID props = SDL_CreateProperties();
+
+            CHECK(SDL_SetPointerProperty(props, callbacks[button], (void *)tray_clicked));
+            tray = SDL_CreateTrayWithProperties(props);
+            REQUIRE(tray != NULL);
+            SDL_DestroyProperties(props);
+        }
+
+        num_clicks = 0;
+        destroy_when_clicked = false;
+        send_click(tray, button);
+        CHECK_INT(num_clicks, 1);
+        CHECK_INT(SDL_GetActiveTrayCount(), 1);
+        CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 1);
+
+        destroy_when_clicked = true;
+        send_click(tray, button);
+        CHECK_INT(num_clicks, 2);
+        CHECK_INT(SDL_GetActiveTrayCount(), 0);
+        CHECK_INT(FakeObjC_CountObjects("NSStatusItem"), 0);
     }
 }
 
@@ -481,6 +611,8 @@ static const RegressionCase cases[] = {
     { "separator_label", test_separator_label },
     { "menu_objects", test_menu_objects },
     { "destroy_with_open_menu", test_destroy_with_open_menu },
+    { "status_item", test_status_item },
+    { "destroy_when_clicked", test_destroy_when_clicked },
     { "create_with_full_object_table", test_create_with_full_object_table },
     { NULL, NULL }
 };

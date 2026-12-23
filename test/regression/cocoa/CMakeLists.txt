@@ -108,6 +108,8 @@ add_cocoa_regression_test(tray
         separator_label
         menu_objects
         destroy_with_open_menu
+        status_item
+        destroy_when_clicked
         create_with_full_object_table
 )
 

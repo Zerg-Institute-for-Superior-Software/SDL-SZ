@@ -169,6 +169,8 @@ NSString *const NSPasteboardURLReadingFileURLsOnlyKey = @"NSPasteboardURLReading
 
 @end
 
+static NSEvent *(^event_monitor)(NSEvent *event);
+
 @implementation NSEvent
 
 + (NSEventModifierFlags)modifierFlags
@@ -178,11 +180,21 @@ NSString *const NSPasteboardURLReadingFileURLsOnlyKey = @"NSPasteboardURLReading
 
 + (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *event))handler
 {
+    event_monitor = handler;
     return [[NSObject alloc] init];
 }
 
 + (void)removeMonitor:(id)monitor
 {
+    event_monitor = nil;
+}
+
++ (NSEvent *)sendFakeEventToMonitor:(NSEvent *)event
+{
+    /* The handler can remove its monitor */
+    __attribute__((objc_precise_lifetime)) NSEvent *(^handler)(NSEvent *event) = event_monitor;
+
+    return handler ? handler(event) : event;
 }
 
 @end
