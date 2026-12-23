@@ -155,9 +155,37 @@ static void test_uri_list_size(void)
     CHECK([[[urls objectAtIndex:0] absoluteString] isEqualToString:@"file:///tmp/a.txt"]);
 }
 
+static void check_uri_list(const char *expected)
+{
+    size_t size = 0;
+    char *list = (char *)Cocoa_GetClipboardData(NULL, "text/uri-list", &size);
+
+    REQUIRE(list != NULL);
+    CHECK(SDL_strcmp(list, expected) == 0);
+    CHECK_INT(size, SDL_strlen(expected));
+    SDL_free(list);
+}
+
+/* Files that another program copied, the size of the list doesn't include the terminator. */
+static void test_file_urls(void)
+{
+    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+    size_t size = 1;
+
+    [pasteboard clearContents];
+    CHECK(Cocoa_GetClipboardData(NULL, "text/uri-list", &size) == NULL);
+    CHECK_INT(size, 0);
+
+    [pasteboard writeObjects:@[ [NSURL URLWithString:@"file:///tmp/a.txt"] ]];
+    check_uri_list("file:///tmp/a.txt");
+    [pasteboard writeObjects:@[ [NSURL URLWithString:@"file:///tmp/b.txt"] ]];
+    check_uri_list("file:///tmp/a.txt\r\nfile:///tmp/b.txt");
+}
+
 static const RegressionCase cases[] = {
     { "text_userdata", test_text_userdata },
     { "uri_list_size", test_uri_list_size },
+    { "file_urls", test_file_urls },
     { NULL, NULL }
 };
 
