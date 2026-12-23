@@ -1,0 +1,88 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* The tray on macOS */
+
+#include "SDL_internal.h"
+
+#define SDL_PLATFORM_MACOS 1
+
+/* This has all functions of the tray, so the library's file for this system isn't linked */
+#include "../../../src/tray/cocoa/SDL_tray.m"
+
+#include "../regression.h"
+
+NSImage *MAC_CreateImage(SDL_Surface *surface)
+{
+    return nil;
+}
+
+CGRect CGDisplayBounds(CGDirectDisplayID display)
+{
+    return NSMakeRect(0, 0, 1440, 900);
+}
+
+CGDirectDisplayID CGMainDisplayID(void)
+{
+    return 1;
+}
+
+static void check_enabled(SDL_TrayMenu *menu, SDL_TrayEntryFlags flags)
+{
+    SDL_TrayEntry *enabled = SDL_InsertTrayEntryAt(menu, -1, "Enabled", flags);
+    SDL_TrayEntry *disabled = SDL_InsertTrayEntryAt(menu, -1, "Disabled", flags | SDL_TRAYENTRY_DISABLED);
+
+    REQUIRE(enabled != NULL);
+    REQUIRE(disabled != NULL);
+    CHECK_INT(SDL_GetTrayEntryEnabled(enabled), true);
+    CHECK_INT(SDL_GetTrayEntryEnabled(disabled), false);
+
+    SDL_SetTrayEntryEnabled(enabled, false);
+    SDL_SetTrayEntryEnabled(disabled, true);
+    CHECK_INT(SDL_GetTrayEntryEnabled(enabled), false);
+    CHECK_INT(SDL_GetTrayEntryEnabled(disabled), true);
+    CHECK_INT(enabled->nsitem.enabled, NO);
+    CHECK_INT(disabled->nsitem.enabled, YES);
+
+    SDL_SetTrayEntryEnabled(enabled, true);
+    CHECK_INT(SDL_GetTrayEntryEnabled(enabled), true);
+    CHECK_INT(enabled->nsitem.enabled, YES);
+}
+
+/* Every kind of entry can be disabled, not just checkboxes. */
+static void test_entry_enabled(void)
+{
+    SDL_Tray *tray = SDL_CreateTray(NULL, "Test");
+    SDL_TrayMenu *menu;
+
+    REQUIRE(tray != NULL);
+    menu = SDL_CreateTrayMenu(tray);
+    REQUIRE(menu != NULL);
+
+    check_enabled(menu, SDL_TRAYENTRY_CHECKBOX);
+    check_enabled(menu, SDL_TRAYENTRY_BUTTON);
+    check_enabled(menu, SDL_TRAYENTRY_SUBMENU);
+
+    SDL_DestroyTray(tray);
+}
+
+static const RegressionCase cases[] = {
+    { "entry_enabled", test_entry_enabled },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    @autoreleasepool {
+        return RunRegressionCases(argc, argv, cases);
+    }
+}

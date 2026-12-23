@@ -69,6 +69,10 @@ void FakeFoundation_Raise(const char *exception, const char *reason)
     return self == object;
 }
 
++ (void)cancelPreviousPerformRequestsWithTarget:(id)target selector:(SEL)selector object:(id)argument
+{
+}
+
 @end
 
 @implementation NSString
@@ -212,6 +216,23 @@ struct ConstantString
         }
     }
     return nil;
+}
+
+@end
+
+@implementation NSValue
+
++ (NSValue *)valueWithPointer:(const void *)pointer
+{
+    NSValue *value = [[self alloc] init];
+
+    value->pointer = pointer;
+    return value;
+}
+
+- (void *)pointerValue
+{
+    return (void *)pointer;
 }
 
 @end

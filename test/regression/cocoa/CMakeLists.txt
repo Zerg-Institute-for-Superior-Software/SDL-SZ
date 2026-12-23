@@ -6,10 +6,14 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_C_COMPILER_ID STREQUAL "C
     return()
 endif()
 
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/Foundation/Foundation.h" CONTENT "#include \"fakefoundation.h\"\n")
+foreach(header Cocoa/Cocoa.h Foundation/Foundation.h)
+    get_filename_component(framework "${header}" DIRECTORY)
+    string(TOLOWER "${framework}" framework)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fake${framework}.h\"\n")
+endforeach()
 
 function(add_cocoa_regression_test NAME)
-    set(sources regress_cocoa_${NAME}.m fakefoundation.m)
+    set(sources regress_cocoa_${NAME}.m fakecocoa.m fakefoundation.m)
     set_source_files_properties(${sources} PROPERTIES
         LANGUAGE C
         COMPILE_OPTIONS "-xobjective-c;-fobjc-runtime=objfw;-fobjc-arc;-fblocks"
@@ -24,4 +28,9 @@ endfunction()
 add_cocoa_regression_test(filesystem
     CASES
         cache_path
+)
+
+add_cocoa_regression_test(tray
+    CASES
+        entry_enabled
 )

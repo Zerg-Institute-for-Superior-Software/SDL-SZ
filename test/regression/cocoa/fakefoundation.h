@@ -21,13 +21,69 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define nil  ((id)0)
+#define nil  ((void *)0)
 #define YES  ((BOOL)1)
 #define NO   ((BOOL)0)
+
+#ifndef TRUE
+#define TRUE  1
+#define FALSE 0
+#endif
 
 typedef signed char BOOL;
 typedef long NSInteger;
 typedef unsigned long NSUInteger;
+typedef double NSTimeInterval;
+
+typedef double CGFloat;
+
+typedef struct CGPoint
+{
+    CGFloat x, y;
+} CGPoint;
+
+typedef struct CGSize
+{
+    CGFloat width, height;
+} CGSize;
+
+typedef struct CGRect
+{
+    CGPoint origin;
+    CGSize size;
+} CGRect;
+
+typedef CGPoint NSPoint;
+typedef CGSize NSSize;
+typedef CGRect NSRect;
+
+static inline NSPoint NSMakePoint(CGFloat x, CGFloat y)
+{
+    const NSPoint point = { x, y };
+    return point;
+}
+
+static inline NSSize NSMakeSize(CGFloat w, CGFloat h)
+{
+    const NSSize size = { w, h };
+    return size;
+}
+
+static inline NSRect NSMakeRect(CGFloat x, CGFloat y, CGFloat w, CGFloat h)
+{
+    const NSRect rect = { { x, y }, { w, h } };
+    return rect;
+}
+
+static inline CGFloat NSMinX(NSRect rect) { return rect.origin.x; }
+static inline CGFloat NSMinY(NSRect rect) { return rect.origin.y; }
+static inline CGFloat NSMaxX(NSRect rect) { return rect.origin.x + rect.size.width; }
+static inline CGFloat NSMaxY(NSRect rect) { return rect.origin.y + rect.size.height; }
+
+static inline BOOL NSPointInRect(NSPoint point, NSRect rect)
+{
+    return point.x >= NSMinX(rect) && point.x < NSMaxX(rect) && point.y >= NSMinY(rect) && point.y < NSMaxY(rect);
+}
 
 @class NSString;
 
@@ -59,6 +115,11 @@ __attribute__((objc_root_class))
 - (instancetype)init;
 - (void)dealloc;
 - (BOOL)isEqual:(id)object;
++ (void)cancelPreviousPerformRequestsWithTarget:(id)target selector:(SEL)selector object:(id)argument; /* Nothing is delayed here */
+@end
+
+@interface NSObject (NotFaked)
+- (void)performSelector:(SEL)selector withObject:(id)argument afterDelay:(NSTimeInterval)delay;
 @end
 
 @interface NSString : NSObject <NSCopying>
@@ -98,6 +159,14 @@ __attribute__((objc_root_class))
 }
 + (instancetype)dictionaryWithObjects:(const id *)objects forKeys:(const id<NSCopying> *)keys count:(NSUInteger)count;
 - (id)objectForKey:(id)key;
+@end
+
+@interface NSValue : NSObject
+{
+    const void *pointer;
+}
++ (NSValue *)valueWithPointer:(const void *)pointer;
+- (void *)pointerValue;
 @end
 
 @interface NSBundle : NSObject
