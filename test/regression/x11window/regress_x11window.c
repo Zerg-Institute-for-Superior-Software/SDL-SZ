@@ -683,31 +683,52 @@ static Status QueryXFixes4(Display *display, int *major, int *minor)
     return 1;
 }
 
-/* Overwrites the data of a window when it is freed, and keeps the memory, so using it later always has the same effect */
-static SDL_WindowData *watched_data;
-static SDL_WindowData *freed_data;
+#endif
+
+#if defined(SDL_VIDEO_DRIVER_X11_XFIXES) || defined(SDL_VIDEO_DRIVER_X11_XRANDR)
+/* Overwrites some blocks of memory when they are freed, and keeps them, so using one later always has the same effect */
+static struct
+{
+    void *mem;
+    size_t size;
+    bool freed;
+} watched_blocks[16];
+static int freed_blocks;
 static SDL_free_func watched_free;
 
 static void SDLCALL OverwritingFree(void *mem)
 {
-    if (mem && mem == watched_data) {
-        SDL_memset(mem, 0xDD, sizeof(*watched_data));
-        freed_data = watched_data;
-        watched_data = NULL;
-        return;
+    int i;
+
+    for (i = 0; mem && i < SDL_arraysize(watched_blocks); ++i) {
+        if (mem == watched_blocks[i].mem) {
+            CHECK(!watched_blocks[i].freed);
+            SDL_memset(mem, 0xDD, watched_blocks[i].size);
+            watched_blocks[i].freed = true;
+            ++freed_blocks;
+            return;
+        }
     }
     watched_free(mem);
 }
 
-static void WatchWindowData(SDL_Window *w)
+static void WatchMemory(void *mem, size_t size)
 {
-    SDL_malloc_func malloc_func;
-    SDL_calloc_func calloc_func;
-    SDL_realloc_func realloc_func;
+    int i;
 
-    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &watched_free);
-    SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, OverwritingFree);
-    watched_data = w->internal;
+    if (!watched_free) {
+        SDL_malloc_func malloc_func;
+        SDL_calloc_func calloc_func;
+        SDL_realloc_func realloc_func;
+
+        SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &watched_free);
+        SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, OverwritingFree);
+    }
+    for (i = 0; watched_blocks[i].mem; ++i) {
+        REQUIRE(i + 1 < SDL_arraysize(watched_blocks));
+    }
+    watched_blocks[i].mem = mem;
+    watched_blocks[i].size = size;
 }
 #endif
 
@@ -743,9 +764,9 @@ static void destroy_confined_window(void)
     SDL_DestroyWindow(other);
     CHECK_INT(barrier_count, 4);
 
-    WatchWindowData(confined);
+    WatchMemory(confined->internal, sizeof(*confined->internal));
     SDL_DestroyWindow(confined);
-    CHECK(freed_data != NULL);
+    CHECK_INT(freed_blocks, 1);
     CHECK_INT(barrier_count, 0);
     CHECK_INT(unknown_barriers, 0);
 
@@ -1315,6 +1336,519 @@ static void icc_profile_without_memory(void)
     QuitPeer();
 }
 
+#ifdef SDL_VIDEO_DRIVER_X11_XRANDR
+
+/* Two monitors side by side, because the X server of a test usually has only one, and nobody can unplug it */
+#define MONITOR_W 640
+#define MONITOR_H 480
+
+static const SDL_Point monitor_modes[] = { { MONITOR_W, MONITOR_H }, { 320, 200 } };
+
+static struct
+{
+    bool connected;
+    int mode;       /* index in monitor_modes, 0 is the one of the desktop */
+    bool changed;   /* the X server has sent an event about it */
+} monitors[2];
+static bool unplug_after_mode_change;
+
+static void UnplugMonitor(int monitor);
+
+/* These are only names, any number will do */
+#define OUTPUT_ID(i) ((RROutput)(0x300 + (i)))
+#define CRTC_ID(i)   ((RRCrtc)(0x400 + (i)))
+#define MODE_ID(i)   ((RRMode)(0x500 + (i)))
+
+static SDL_DYNX11FN_XCheckIfEvent real_XCheckIfEvent;
+
+static Status MonitorQueryVersion(Display *display, int *major, int *minor)
+{
+    *major = 1;
+    *minor = 3;
+    return 1;
+}
+
+static XRRScreenResources *MonitorGetScreenResources(Display *display, Window w)
+{
+    static RROutput outputs[SDL_arraysize(monitors)];
+    static RRCrtc crtcs[SDL_arraysize(monitors)];
+    static XRRModeInfo modes[SDL_arraysize(monitor_modes)];
+    XRRScreenResources *resources = (XRRScreenResources *)calloc(1, sizeof(*resources));
+    int i;
+
+    REQUIRE(resources != NULL);
+    for (i = 0; i < SDL_arraysize(monitors); ++i) {
+        outputs[i] = OUTPUT_ID(i);
+        crtcs[i] = CRTC_ID(i);
+    }
+    for (i = 0; i < SDL_arraysize(monitor_modes); ++i) {
+        modes[i].id = MODE_ID(i);
+        modes[i].width = monitor_modes[i].x;
+        modes[i].height = monitor_modes[i].y;
+        modes[i].hTotal = 1000;
+        modes[i].vTotal = 1000;
+        modes[i].dotClock = 60 * 1000 * 1000;
+    }
+    resources->outputs = outputs;
+    resources->noutput = SDL_arraysize(outputs);
+    resources->crtcs = crtcs;
+    resources->ncrtc = SDL_arraysize(crtcs);
+    resources->modes = modes;
+    resources->nmode = SDL_arraysize(modes);
+    return resources;
+}
+
+static void MonitorFreeScreenResources(XRRScreenResources *resources)
+{
+    free(resources);
+}
+
+static XRROutputInfo *MonitorGetOutputInfo(Display *display, XRRScreenResources *resources, RROutput output)
+{
+    static char name[] = "TEST";
+    static RRMode modes[SDL_arraysize(monitor_modes)];
+    const int monitor = (int)(output - OUTPUT_ID(0));
+    XRROutputInfo *info = (XRROutputInfo *)calloc(1, sizeof(*info));
+    int i;
+
+    REQUIRE(info != NULL && monitor >= 0 && monitor < SDL_arraysize(monitors));
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        modes[i] = MODE_ID(i);
+    }
+    info->name = name;
+    info->nameLen = (int)strlen(name);
+    info->connection = monitors[monitor].connected ? RR_Connected : RR_Disconnected;
+    info->crtc = monitors[monitor].connected ? CRTC_ID(monitor) : None;
+    info->modes = modes;
+    info->nmode = SDL_arraysize(modes);
+    return info;
+}
+
+static void MonitorFreeOutputInfo(XRROutputInfo *info)
+{
+    free(info);
+}
+
+static XRRCrtcInfo *MonitorGetCrtcInfo(Display *display, XRRScreenResources *resources, RRCrtc crtc)
+{
+    const int monitor = (int)(crtc - CRTC_ID(0));
+    XRRCrtcInfo *info;
+
+    if (crtc == None) {
+        return NULL;
+    }
+    info = (XRRCrtcInfo *)calloc(1, sizeof(*info));
+    REQUIRE(info != NULL && monitor >= 0 && monitor < SDL_arraysize(monitors));
+    info->x = monitor * MONITOR_W;
+    info->width = monitor_modes[monitors[monitor].mode].x;
+    info->height = monitor_modes[monitors[monitor].mode].y;
+    info->mode = MODE_ID(monitors[monitor].mode);
+    info->rotation = RR_Rotate_0;
+    return info;
+}
+
+static void MonitorFreeCrtcInfo(XRRCrtcInfo *info)
+{
+    free(info);
+}
+
+static Status MonitorSetCrtcConfig(Display *display, XRRScreenResources *resources, RRCrtc crtc, Time timestamp, int x, int y,
+                                   RRMode mode, Rotation rotation, RROutput *outputs, int noutputs)
+{
+    /* SDL turns the monitor off for a moment, and then uses the new mode */
+    if (mode != None) {
+        monitors[crtc - CRTC_ID(0)].mode = (int)(mode - MODE_ID(0));
+        if (unplug_after_mode_change) {
+            unplug_after_mode_change = false;
+            UnplugMonitor((int)(crtc - CRTC_ID(0)));
+        }
+    }
+    return RRSetConfigSuccess;
+}
+
+static void MonitorSetScreenSize(Display *display, Window w, int width, int height, int mm_width, int mm_height)
+{
+}
+
+static Atom *MonitorListOutputProperties(Display *display, RROutput output, int *count)
+{
+    *count = 0;
+    return NULL;
+}
+
+static RROutput MonitorGetOutputPrimary(Display *display, Window w)
+{
+    return OUTPUT_ID(0);
+}
+
+static void MonitorSelectInput(Display *display, Window w, int mask)
+{
+}
+
+static Status MonitorGetCrtcTransform(Display *display, RRCrtc crtc, XRRCrtcTransformAttributes **attributes)
+{
+    *attributes = NULL;
+    return 0;
+}
+
+/* Returns the events about the monitors before those of the X server */
+static Bool MonitorCheckIfEvent(Display *display, XEvent *event, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg)
+{
+    int i;
+
+    for (i = 0; display != peer && i < SDL_arraysize(monitors); ++i) {
+        if (monitors[i].changed) {
+            XRROutputChangeNotifyEvent change;
+            XEvent any;
+
+            SDL_zero(change);
+            change.type = SDL_GetVideoDevice()->internal->xrandr_event_base + RRNotify;
+            change.display = display;
+            change.window = root;
+            change.subtype = RRNotify_OutputChange;
+            change.output = OUTPUT_ID(i);
+            change.connection = monitors[i].connected ? RR_Connected : RR_Disconnected;
+            SDL_zero(any);
+            SDL_memcpy(&any, &change, sizeof(change));
+            if (predicate(display, &any, arg)) {
+                *event = any;
+                monitors[i].changed = false;
+                return True;
+            }
+        }
+    }
+    return real_XCheckIfEvent(display, event, predicate, arg);
+}
+
+/* Must run after StartPeer(), and starts the video subsystem */
+static void StartWithTwoMonitors(void)
+{
+    int i;
+
+    if (!SDL_X11_HAVE_XRANDR) {
+        SKIP("libXrandr is missing");
+    }
+    real_XCheckIfEvent = X11_XCheckIfEvent;
+    X11_XCheckIfEvent = MonitorCheckIfEvent;
+    X11_XRRQueryVersion = MonitorQueryVersion;
+    X11_XRRGetScreenResources = MonitorGetScreenResources;
+    X11_XRRGetScreenResourcesCurrent = MonitorGetScreenResources;
+    X11_XRRFreeScreenResources = MonitorFreeScreenResources;
+    X11_XRRGetOutputInfo = MonitorGetOutputInfo;
+    X11_XRRFreeOutputInfo = MonitorFreeOutputInfo;
+    X11_XRRGetCrtcInfo = MonitorGetCrtcInfo;
+    X11_XRRFreeCrtcInfo = MonitorFreeCrtcInfo;
+    X11_XRRSetCrtcConfig = MonitorSetCrtcConfig;
+    X11_XRRSetScreenSize = MonitorSetScreenSize;
+    X11_XRRListOutputProperties = MonitorListOutputProperties;
+    X11_XRRGetOutputPrimary = MonitorGetOutputPrimary;
+    X11_XRRSelectInput = MonitorSelectInput;
+    X11_XRRGetCrtcTransform = MonitorGetCrtcTransform;
+
+    for (i = 0; i < SDL_arraysize(monitors); ++i) {
+        monitors[i].connected = true;
+    }
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    if (!SDL_GetVideoDevice()->internal->xrandr_event_base) {
+        SKIP("the X server doesn't support XRandR");
+    }
+}
+
+/* The display of a monitor, or 0 if SDL has none for it */
+static SDL_DisplayID GetMonitorDisplay(int monitor)
+{
+    const SDL_VideoDevice *device = SDL_GetVideoDevice();
+    int i;
+
+    for (i = 0; i < device->num_displays; ++i) {
+        if (device->displays[i]->internal->xrandr_output == OUTPUT_ID(monitor)) {
+            return device->displays[i]->id;
+        }
+    }
+    return 0;
+}
+
+static void PlugInMonitor(int monitor)
+{
+    monitors[monitor].connected = true;
+    monitors[monitor].changed = true;
+    SDL_PumpEvents();
+    REQUIRE(GetMonitorDisplay(monitor) != 0);
+}
+
+/* SDL doesn't know it before it handles the next events. What it knows about the display becomes useless then. */
+static void UnplugMonitor(int monitor)
+{
+    SDL_VideoDisplay *display = SDL_GetVideoDisplay(GetMonitorDisplay(monitor));
+
+    REQUIRE(display != NULL);
+    WatchMemory(display, sizeof(*display));
+    WatchMemory(display->internal, sizeof(*display->internal));
+    freed_blocks = 0;
+    monitors[monitor].connected = false;
+    monitors[monitor].mode = 0;
+    monitors[monitor].changed = true;
+}
+
+/* A mode that isn't the one of the desktop */
+static SDL_DisplayMode GetSmallMode(int monitor)
+{
+    SDL_DisplayMode mode;
+
+    REQUIRE(SDL_GetClosestFullscreenDisplayMode(GetMonitorDisplay(monitor), monitor_modes[1].x, monitor_modes[1].y, 0.0f, false, &mode));
+    return mode;
+}
+
+static Bool AnyEvent(Display *display, XEvent *event, XPointer arg)
+{
+    return True;
+}
+
+static bool wm_fullscreen;
+static bool wm_minimized;
+static XRectangle wm_windowed;
+
+static void SetNetWMState(void)
+{
+    Atom atoms[2];
+    int count = 0;
+
+    if (wm_fullscreen) {
+        atoms[count++] = PeerAtom("_NET_WM_STATE_FULLSCREEN");
+    }
+    if (wm_minimized) {
+        atoms[count++] = PeerAtom("_NET_WM_STATE_HIDDEN");
+    }
+    X11_XChangeProperty(peer, xwindow, PeerAtom("_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace, (const unsigned char *)atoms, count);
+}
+
+/* A window manager that only knows what is needed here. It does its work whenever SDL waits for the X server. */
+static void RunWindowManager(void)
+{
+    XEvent event;
+
+    while (real_XCheckIfEvent(peer, &event, AnyEvent, NULL)) {
+        if (event.type != ClientMessage || event.xclient.window != xwindow) {
+            continue;
+        }
+        if (event.xclient.message_type == PeerAtom("WM_CHANGE_STATE")) {
+            wm_minimized = true;
+            SetNetWMState();
+        } else if (event.xclient.message_type == PeerAtom("_NET_WM_STATE") &&
+                   (Atom)event.xclient.data.l[1] == PeerAtom("_NET_WM_STATE_FULLSCREEN") &&
+                   wm_fullscreen != (event.xclient.data.l[0] == 1)) {
+            wm_fullscreen = !wm_fullscreen;
+            if (wm_fullscreen) {
+                XWindowAttributes attr;
+                int monitor;
+
+                REQUIRE(X11_XGetWindowAttributes(peer, xwindow, &attr));
+                wm_windowed.x = (short)attr.x;
+                wm_windowed.y = (short)attr.y;
+                wm_windowed.width = (unsigned short)attr.width;
+                wm_windowed.height = (unsigned short)attr.height;
+                monitor = (attr.x >= MONITOR_W && monitors[1].connected) ? 1 : 0;
+                X11_XMoveWindow(peer, xwindow, monitor * MONITOR_W, 0);
+                X11_XResizeWindow(peer, xwindow, monitor_modes[monitors[monitor].mode].x, monitor_modes[monitors[monitor].mode].y);
+            } else {
+                X11_XMoveWindow(peer, xwindow, wm_windowed.x, wm_windowed.y);
+                X11_XResizeWindow(peer, xwindow, wm_windowed.width, wm_windowed.height);
+            }
+            SetNetWMState();
+        }
+    }
+    real_XSync(peer, False);
+}
+
+static SDL_DYNX11FN_XGrabServer real_XGrabServer;
+static SDL_DYNX11FN_XUngrabServer real_XUngrabServer;
+static bool server_grabbed; /* the X server ignores all other clients */
+
+static int RecordingGrabServer(Display *display)
+{
+    server_grabbed = true;
+    return real_XGrabServer(display);
+}
+
+static int RecordingUngrabServer(Display *display)
+{
+    server_grabbed = false;
+    return real_XUngrabServer(display);
+}
+
+static int FullscreenManagerSync(Display *display, Bool discard)
+{
+    const int result = real_XSync(display, discard);
+
+    if (display != peer && !server_grabbed) {
+        real_XSync(peer, False);
+        RunWindowManager();
+    }
+    return result;
+}
+
+/* Must run after StartPeer() and before SDL_Init() */
+static void StartWindowManager(void)
+{
+    const Window manager = X11_XCreateWindow(peer, root, 0, 0, 1, 1, 0, CopyFromParent, InputOnly, CopyFromParent, 0, NULL);
+
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_SUPPORTING_WM_CHECK"), XA_WINDOW, 32, PropModeReplace, (const unsigned char *)&manager, 1);
+    X11_XChangeProperty(peer, manager, PeerAtom("_NET_SUPPORTING_WM_CHECK"), XA_WINDOW, 32, PropModeReplace, (const unsigned char *)&manager, 1);
+    X11_XSelectInput(peer, root, SubstructureNotifyMask);
+    X11_XSync(peer, False);
+    real_XSync = X11_XSync;
+    X11_XSync = FullscreenManagerSync;
+    real_XGrabServer = X11_XGrabServer;
+    X11_XGrabServer = RecordingGrabServer;
+    real_XUngrabServer = X11_XUngrabServer;
+    X11_XUngrabServer = RecordingUngrabServer;
+}
+
+static bool IsFullscreen(void)
+{
+    return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+/* The app moves its window to the second monitor to make it fullscreen there. SDL handles all events in between, and
+ * hears that the monitor was unplugged. */
+static void CheckFullscreenOnUnpluggedMonitor(void)
+{
+    SDL_DisplayMode mode;
+    int x, y, w, h;
+
+    CreateWindow(300, 220, SDL_WINDOW_RESIZABLE);
+
+    /* This works without the monitor */
+    UnplugMonitor(1);
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(freed_blocks, 2);
+    SDL_SyncWindow(window);
+    CHECK(IsFullscreen());
+    CHECK_INT(SDL_GetDisplayForWindow(window), GetMonitorDisplay(0));
+    if (!SDL_GetVideoDevice()->internal->net_wm) {
+        /* Otherwise the window manager decides it */
+        CHECK(SDL_GetWindowPosition(window, &x, &y));
+        CHECK_INT(x, 0);
+        CHECK_INT(y, 0);
+    }
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, MONITOR_W);
+    CHECK_INT(h, MONITOR_H);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    SDL_SyncWindow(window);
+    CHECK(!IsFullscreen());
+
+    /* This doesn't, because the mode belongs to the monitor. The other one isn't changed. */
+    PlugInMonitor(1);
+    mode = GetSmallMode(1);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    unplug_after_mode_change = true;
+    SDL_ClearError();
+    CHECK(!SDL_SetWindowFullscreen(window, true));
+    CHECK(*SDL_GetError() != 0);
+    CHECK(!unplug_after_mode_change);
+    CHECK_INT(freed_blocks, 2);
+    SDL_SyncWindow(window);
+    CHECK(!IsFullscreen());
+    CHECK_INT(monitors[0].mode, 0);
+
+    /* The window leaves fullscreen before SDL has noticed that it was fullscreen */
+    PlugInMonitor(1);
+    CHECK(SDL_SetWindowFullscreenMode(window, NULL));
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    UnplugMonitor(1);
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(freed_blocks, 2);
+    SDL_SyncWindow(window);
+    CHECK(!IsFullscreen());
+    CHECK(!wm_fullscreen);
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, 300);
+    CHECK_INT(h, 220);
+
+    /* It all works on a monitor that is there */
+    PlugInMonitor(1);
+    mode = GetSmallMode(1);
+    CHECK(SDL_SetWindowFullscreenMode(window, &mode));
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    CHECK(SDL_SetWindowFullscreen(window, true));
+    CHECK_INT(monitors[1].mode, 1);
+    SDL_SyncWindow(window);
+    CHECK(IsFullscreen());
+    CHECK_INT(SDL_GetDisplayForWindow(window), GetMonitorDisplay(1));
+    CHECK(SDL_SetWindowFullscreen(window, false));
+    CHECK_INT(monitors[1].mode, 0);
+}
+
+static void fullscreen_on_unplugged_monitor(void)
+{
+    StartPeer();
+    StartWindowManager();
+    StartWithTwoMonitors();
+    REQUIRE(SDL_GetVideoDevice()->internal->net_wm);
+
+    CheckFullscreenOnUnpluggedMonitor();
+
+    QuitPeer();
+}
+
+static void fullscreen_on_unplugged_monitor_without_wm(void)
+{
+    StartPeer();
+    StartWithTwoMonitors();
+    REQUIRE(!SDL_GetVideoDevice()->internal->net_wm);
+
+    CheckFullscreenOnUnpluggedMonitor();
+
+    QuitPeer();
+}
+
+/* The same when the window is restored and minimized again */
+static void minimize_on_unplugged_monitor(void)
+{
+    StartPeer();
+    StartWindowManager();
+    StartWithTwoMonitors();
+    CreateWindow(300, 220, SDL_WINDOW_RESIZABLE);
+
+    CHECK(SDL_SetWindowPosition(window, MONITOR_W + 20, 30));
+    CHECK(SDL_MinimizeWindow(window));
+    SDL_SyncWindow(window);
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+    CHECK_INT(SDL_GetDisplayForWindow(window), GetMonitorDisplay(1));
+
+    CHECK(SDL_RestoreWindow(window));
+    UnplugMonitor(1);
+    CHECK(SDL_MinimizeWindow(window));
+    CHECK_INT(freed_blocks, 2);
+    SDL_SyncWindow(window);
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
+
+    QuitPeer();
+}
+
+#else
+
+static void fullscreen_on_unplugged_monitor(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
+static void fullscreen_on_unplugged_monitor_without_wm(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
+static void minimize_on_unplugged_monitor(void)
+{
+    SKIP("SDL was built without XRandR");
+}
+
+#endif /* SDL_VIDEO_DRIVER_X11_XRANDR */
+
 static const RegressionCase cases[] = {
     { "framebuffer_rects", framebuffer_rects },
     { "framebuffer_rects_shm", framebuffer_rects_shm },
@@ -1333,6 +1867,9 @@ static const RegressionCase cases[] = {
     { "sync_window_with_child_windows", sync_window_with_child_windows },
     { "sync_destroyed_window", sync_destroyed_window },
     { "icc_profile_without_memory", icc_profile_without_memory },
+    { "fullscreen_on_unplugged_monitor", fullscreen_on_unplugged_monitor },
+    { "fullscreen_on_unplugged_monitor_without_wm", fullscreen_on_unplugged_monitor_without_wm },
+    { "minimize_on_unplugged_monitor", minimize_on_unplugged_monitor },
     { NULL, NULL }
 };
 

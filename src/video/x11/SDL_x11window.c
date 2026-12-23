@@ -1821,6 +1821,7 @@ void X11_MinimizeWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *data = window->internal;
     SDL_DisplayData *displaydata = SDL_GetDisplayDriverDataForWindow(window);
+    const int screen = (displaydata ? displaydata->screen : 0);
     Display *display = data->videodata->display;
 
     if (data->pending_operation & SDL_WINDOW_FULLSCREEN) {
@@ -1831,7 +1832,7 @@ void X11_MinimizeWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if (!(window->flags & SDL_WINDOW_FULLSCREEN)) {
         data->window_was_maximized = !!(window->flags & SDL_WINDOW_MAXIMIZED);
     }
-    X11_XIconifyWindow(display, data->xwindow, displaydata->screen);
+    X11_XIconifyWindow(display, data->xwindow, screen);
     X11_XFlush(display);
 }
 
@@ -1864,12 +1865,30 @@ void X11_RestoreWindow(SDL_VideoDevice *_this, SDL_Window *window)
     X11_SetWindowActive(_this, window);
 }
 
+/* Waits until the earlier requests for a window are done, before its fullscreen state changes. This handles events, and
+ * one of them can remove the display. Returns the display to use from then on, or NULL if there is none.
+ */
+static SDL_VideoDisplay *X11_SyncWindowOnDisplay(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *_display)
+{
+    const SDL_DisplayID displayID = _display->id;
+    const bool exclusive = window->fullscreen_exclusive;
+
+    X11_SyncWindow(_this, window);
+
+    _display = SDL_GetVideoDisplay(displayID);
+    if (!_display && !exclusive) {
+        // Only a mode for exclusive fullscreen belongs to one display.
+        _display = SDL_GetVideoDisplayForFullscreenWindow(window);
+    }
+    return _display;
+}
+
 // This asks the Window Manager to handle fullscreen for us. This is the modern way.
 static SDL_FullscreenResult X11_SetWindowFullscreenViaWM(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *_display, SDL_FullscreenOp fullscreen)
 {
     SDL_WindowData *data = window->internal;
-    SDL_DisplayData *displaydata = _display->internal;
     Display *display = data->videodata->display;
+    const int screen = _display->internal->screen;
     Atom _NET_WM_STATE = data->videodata->atoms._NET_WM_STATE;
     Atom _NET_WM_STATE_FULLSCREEN = data->videodata->atoms._NET_WM_STATE_FULLSCREEN;
 
@@ -1882,7 +1901,10 @@ static SDL_FullscreenResult X11_SetWindowFullscreenViaWM(SDL_VideoDevice *_this,
 
         // Flush any pending fullscreen events.
         if (data->pending_operation & (X11_PENDING_OP_FULLSCREEN | X11_PENDING_OP_MAXIMIZE | X11_PENDING_OP_MOVE)) {
-            X11_SyncWindow(_this, window);
+            _display = X11_SyncWindowOnDisplay(_this, window, _display);
+            if (!_display && fullscreen) {
+                return SDL_FULLSCREEN_FAILED;
+            }
         }
 
         if (!(window->flags & SDL_WINDOW_FULLSCREEN)) {
@@ -1917,7 +1939,7 @@ static SDL_FullscreenResult X11_SetWindowFullscreenViaWM(SDL_VideoDevice *_this,
         e.xclient.data.l[1] = _NET_WM_STATE_FULLSCREEN;
         e.xclient.data.l[3] = 0l;
 
-        X11_XSendEvent(display, RootWindow(display, displaydata->screen), 0,
+        X11_XSendEvent(display, RootWindow(display, screen), 0,
                        SubstructureNotifyMask | SubstructureRedirectMask, &e);
 
         // Only set the pending flag if the fullscreen state actually changed.
@@ -1927,6 +1949,7 @@ static SDL_FullscreenResult X11_SetWindowFullscreenViaWM(SDL_VideoDevice *_this,
 
         // Set the position so the window will be on the target display
         if (fullscreen) {
+            SDL_DisplayData *displaydata = _display->internal;
             SDL_DisplayID current = SDL_GetDisplayForWindowPosition(window);
             SDL_copyp(&data->requested_fullscreen_mode, &window->current_fullscreen_mode);
             if (fullscreen != !!(window->flags & SDL_WINDOW_FULLSCREEN)) {
@@ -1963,7 +1986,7 @@ static SDL_FullscreenResult X11_SetWindowFullscreenViaWM(SDL_VideoDevice *_this,
             e.xclient.data.l[1] = data->videodata->atoms._NET_WM_STATE_MAXIMIZED_VERT;
             e.xclient.data.l[2] = data->videodata->atoms._NET_WM_STATE_MAXIMIZED_HORZ;
             e.xclient.data.l[3] = 0l;
-            X11_XSendEvent(display, RootWindow(display, displaydata->screen), 0,
+            X11_XSendEvent(display, RootWindow(display, screen), 0,
                            SubstructureNotifyMask | SubstructureRedirectMask, &e);
         }
     } else {
@@ -2002,7 +2025,10 @@ static SDL_FullscreenResult X11_SetWindowFullscreenLegacy(SDL_VideoDevice *_this
 
     // Flush any pending fullscreen events.
     if (data->pending_operation & (X11_PENDING_OP_RESIZE | X11_PENDING_OP_MOVE)) {
-        X11_SyncWindow(_this, window);
+        _display = X11_SyncWindowOnDisplay(_this, window, _display);
+        if (!_display && fullscreen) {
+            return SDL_FULLSCREEN_FAILED;
+        }
     }
 
     // No window manager? Just make the window the size of the display.
