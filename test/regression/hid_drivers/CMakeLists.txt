@@ -27,4 +27,6 @@ add_sdl_regression_test(hid_drivers
         ps4_enhanced_reports_hint
         ps5_enhanced_reports_hint
         ps5_player_led_hint
+        xbox360_player_led_hint
+        xbox360w_player_led_hint
 )

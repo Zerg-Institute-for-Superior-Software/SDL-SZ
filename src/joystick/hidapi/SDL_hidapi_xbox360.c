@@ -44,6 +44,7 @@ typedef struct
     SDL_Joystick *joystick;
     int player_index;
     bool player_lights;
+    SDL_AtomicInt player_lights_hint;
     SDL_xinput_capabilities capabilities;
     Uint8 last_state[USB_PACKET_LENGTH];
 #ifdef SDL_PLATFORM_MACOS
@@ -228,16 +229,29 @@ static void UpdateSlotLED(SDL_DriverXbox360_Context *ctx)
     }
 }
 
-static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+static void ApplyPlayerLEDHint(SDL_DriverXbox360_Context *ctx)
 {
-    SDL_DriverXbox360_Context *ctx = (SDL_DriverXbox360_Context *)userdata;
-    bool player_lights = SDL_GetStringBoolean(hint, true);
+    bool player_lights = (SDL_GetAtomicInt(&ctx->player_lights_hint) != 0);
 
     if (player_lights != ctx->player_lights) {
         ctx->player_lights = player_lights;
 
         UpdateSlotLED(ctx);
         HIDAPI_UpdateDeviceProperties(ctx->device);
+    }
+}
+
+static void SDLCALL SDL_PlayerLEDHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverXbox360_Context *ctx = (SDL_DriverXbox360_Context *)userdata;
+
+    SDL_SetAtomicInt(&ctx->player_lights_hint, SDL_GetStringBoolean(hint, true));
+
+    // Another thread may have locked the joysticks and wait for the hints, so don't wait for it here.
+    // The next update applies the new value then.
+    if (SDL_TryLockJoysticks()) {
+        ApplyPlayerLEDHint(ctx);
+        SDL_UnlockJoysticks();
     }
 }
 
@@ -434,6 +448,10 @@ static bool HIDAPI_DriverXbox360_UpdateDevice(SDL_HIDAPI_Device *device)
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
     } else {
         return false;
+    }
+
+    if (joystick) {
+        ApplyPlayerLEDHint(ctx);
     }
 
     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {

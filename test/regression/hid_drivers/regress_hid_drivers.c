@@ -994,6 +994,74 @@ static void ps5_player_led_hint(void)
     SDL_CloseJoystick(joystick);
 }
 
+static SDL_AtomicInt xbox360_led;
+
+/* Remembers the state of the ring of light, which is 0 if it's off and 6 to 9 for a player */
+static void ReadXbox360LED(const Uint8 *data, int size)
+{
+    if (size == 3 && data[0] == 0x01 && data[1] == 0x03) {
+        SDL_SetAtomicInt(&xbox360_led, data[2]);
+    } else if (size == 12 && data[0] == 0x00 && data[2] == 0x08) { /* The wireless receiver */
+        SDL_SetAtomicInt(&xbox360_led, data[3] - 0x40);
+    }
+}
+
+static bool HasPlayerLED(SDL_Joystick *joystick)
+{
+    return SDL_GetBooleanProperty(SDL_GetJoystickProperties(joystick), SDL_PROP_JOYSTICK_CAP_PLAYER_LED_BOOLEAN, false);
+}
+
+static void CheckXbox360PlayerLEDHint(void)
+{
+    SDL_Joystick *joystick = OpenJoystick();
+
+    CHECK(SDL_SetJoystickPlayerIndex(joystick, 1));
+    CHECK_INT(SDL_GetAtomicInt(&xbox360_led), 7);
+    CHECK(HasPlayerLED(joystick));
+
+    /* Only the thread that has locked the joysticks may use the controller */
+    SDL_LockJoysticks();
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_XBOX_360_PLAYER_LED, "0");
+    CHECK_INT(SDL_GetAtomicInt(&xbox360_led), 7);
+    CHECK(HasPlayerLED(joystick));
+    SDL_UnlockJoysticks();
+
+    SDL_UpdateJoysticks();
+    CHECK_INT(SDL_GetAtomicInt(&xbox360_led), 0);
+    CHECK(!HasPlayerLED(joystick));
+
+    SetHintWhileJoysticksAreLocked(SDL_HINT_JOYSTICK_HIDAPI_XBOX_360_PLAYER_LED, "1");
+    SDL_UpdateJoysticks();
+    CHECK_INT(SDL_GetAtomicInt(&xbox360_led), 7);
+    CHECK(HasPlayerLED(joystick));
+
+    /* Without another thread in the way, this doesn't need an update */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX_360_PLAYER_LED, "0");
+    CHECK_INT(SDL_GetAtomicInt(&xbox360_led), 0);
+    CHECK(!HasPlayerLED(joystick));
+
+    SDL_CloseJoystick(joystick);
+}
+
+static void xbox360_player_led_hint(void)
+{
+    FakeHid_Plug(0x045e, 0x028e, 0xff, 93, 1);
+    FakeHid_SetWriteHook(ReadXbox360LED);
+    InitJoysticks();
+    CheckXbox360PlayerLEDHint();
+}
+
+static void xbox360w_player_led_hint(void)
+{
+    static const Uint8 connected[2] = { 0x08, 0x80 };
+
+    FakeHid_Plug(0x045e, 0x0719, 0xff, 93, 129);
+    FakeHid_SetWriteHook(ReadXbox360LED);
+    InitJoysticks();
+    SendReport(connected, sizeof(connected));
+    CheckXbox360PlayerLEDHint();
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -1015,6 +1083,8 @@ static const RegressionCase cases[] = {
     { "ps4_enhanced_reports_hint", ps4_enhanced_reports_hint },
     { "ps5_enhanced_reports_hint", ps5_enhanced_reports_hint },
     { "ps5_player_led_hint", ps5_player_led_hint },
+    { "xbox360_player_led_hint", xbox360_player_led_hint },
+    { "xbox360w_player_led_hint", xbox360w_player_led_hint },
     { NULL, NULL }
 };
 
