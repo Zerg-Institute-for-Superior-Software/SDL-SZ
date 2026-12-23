@@ -564,11 +564,18 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                  * First, the area where the rotated pixels will be blitted to get set to zero.
                  * This is accomplished by simply blitting a mask with the NONE blend mode.
                  * The colorkey set by the rotate function will discard the correct pixels.
+                 *
+                 * If the destination doesn't have alpha, the mask keeps the MOD blend mode and the second step isn't
+                 * needed. Then the pixels at the edges, where a filter mixes the mask with the white colorkey, fade out
+                 * the destination in the same way as the last step fades in the texture.
                  */
-                SDL_SetSurfaceBlendMode(mask_rotated, SDL_BLENDMODE_NONE);
-                // Renderer scaling, if needed
-                result = Blit_to_Screen(mask_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
-                if (result) {
+                const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(surface->format);
+                if (has_alpha) {
+                    SDL_SetSurfaceBlendMode(mask_rotated, SDL_BLENDMODE_NONE);
+                }
+                // Renderer scaling, if needed. With the NONE blend mode the mixed pixels would be copied.
+                result = Blit_to_Screen(mask_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, has_alpha ? SDL_SCALEMODE_NEAREST : scaleMode);
+                if (result && has_alpha) {
                     /* The next step copies the alpha value. This is done with the BLEND blend mode and
                      * by modulating the source colors with 0. Since the destination is all zeros, this
                      * will effectively set the destination alpha to the source alpha.
@@ -576,23 +583,23 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                     SDL_SetSurfaceColorMod(src_rotated, 0, 0, 0);
                     // Renderer scaling, if needed
                     result = Blit_to_Screen(src_rotated, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
-                    if (result) {
-                        /* The last step gets the color values in place. The ADD blend mode simply adds them to
-                         * the destination (where the color values are all zero). However, because the ADD blend
-                         * mode modulates the colors with the alpha channel, a surface without an alpha mask needs
-                         * to be created. This makes all source pixels opaque and the colors get copied correctly.
-                         */
-                        const SDL_PixelFormatDetails *fmt = src_rotated->fmt;
-                        const SDL_PixelFormat format = SDL_GetPixelFormatForMasks(fmt->bits_per_pixel, fmt->Rmask, fmt->Gmask, fmt->Bmask, 0);
-                        SDL_Surface *src_rotated_rgb = SDL_CreateSurfaceFrom(src_rotated->w, src_rotated->h, format, src_rotated->pixels, src_rotated->pitch);
-                        if (!src_rotated_rgb) {
-                            result = false;
-                        } else {
-                            SDL_SetSurfaceBlendMode(src_rotated_rgb, SDL_BLENDMODE_ADD);
-                            // Renderer scaling, if needed
-                            result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
-                            SDL_DestroySurface(src_rotated_rgb);
-                        }
+                }
+                if (result) {
+                    /* The last step gets the color values in place. The ADD blend mode simply adds them to
+                     * the destination (where the color values are all zero). However, because the ADD blend
+                     * mode modulates the colors with the alpha channel, a surface without an alpha mask needs
+                     * to be created. This makes all source pixels opaque and the colors get copied correctly.
+                     */
+                    const SDL_PixelFormatDetails *fmt = src_rotated->fmt;
+                    const SDL_PixelFormat format = SDL_GetPixelFormatForMasks(fmt->bits_per_pixel, fmt->Rmask, fmt->Gmask, fmt->Bmask, 0);
+                    SDL_Surface *src_rotated_rgb = SDL_CreateSurfaceFrom(src_rotated->w, src_rotated->h, format, src_rotated->pixels, src_rotated->pitch);
+                    if (!src_rotated_rgb) {
+                        result = false;
+                    } else {
+                        SDL_SetSurfaceBlendMode(src_rotated_rgb, SDL_BLENDMODE_ADD);
+                        // Renderer scaling, if needed
+                        result = Blit_to_Screen(src_rotated_rgb, NULL, surface, &tmp_rect, offset, scale_x, scale_y, scaleMode);
+                        SDL_DestroySurface(src_rotated_rgb);
                     }
                 }
                 SDL_DestroySurface(mask_rotated);
