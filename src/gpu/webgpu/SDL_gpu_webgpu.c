@@ -699,6 +699,9 @@ typedef struct WebGPURenderer
     WGPUQuerySet timestampQuerySet;
     WGPUQuerySet occlusionQuerySet;
 
+    // A few texels of one byte, see WEBGPU_INTERNAL_CopyBufferToBuffer().
+    WGPUTexture byteTexture;
+
     struct blitResources
     {
         SDL_GPUShader *blitVertexShader;
@@ -4734,11 +4737,39 @@ static void WEBGPU_UnmapTransferBuffer(SDL_GPURenderer *device, SDL_GPUTransferB
     ((WebGPUBufferContainer *)transferBuffer)->mapState = MAP_STATE_UNMAPPED;
 }
 
-static void WEBGPU_INTERNAL_CopyBufferToBuffer(WGPUCommandEncoder encoder, WebGPUBufferContainer *sourceBuf,
-                                               Uint32 sourceBufOffset, WebGPUBufferContainer *destBuf,
-                                               Uint32 destBufOffset, uint32_t size)
+// The offsets have to be multiples of 4, but the size can be anything.
+static void WEBGPU_INTERNAL_CopyBufferToBuffer(WebGPUCommandBuffer *cmdBuf, WebGPUBufferContainer *sourceBuf,
+                                               Uint64 sourceBufOffset, WebGPUBufferContainer *destBuf,
+                                               Uint64 destBufOffset, Uint32 size)
 {
-    wgpuCommandEncoderCopyBufferToBuffer(encoder, sourceBuf->activeBuffer->buffer, sourceBufOffset, destBuf->activeBuffer->buffer, destBufOffset, size);
+    Uint32 alignedSize = size / 4 * 4;
+
+    if (alignedSize > 0) {
+        wgpuCommandEncoderCopyBufferToBuffer(cmdBuf->encoder, sourceBuf->activeBuffer->buffer, sourceBufOffset, destBuf->activeBuffer->buffer, destBufOffset, alignedSize);
+    }
+
+    if (size > alignedSize) {
+        // Only multiples of 4 bytes can be copied between buffers, and rounding up would overwrite what is behind the data.
+        // Texels can be smaller than that, so the last bytes are copied to a texture and from there to the other buffer.
+        WGPUTexelCopyTextureInfo textureInfo = {
+            .aspect = WGPUTextureAspect_All,
+            .texture = cmdBuf->renderer->byteTexture,
+        };
+        WGPUTexelCopyBufferInfo bufferInfo = {
+            .buffer = sourceBuf->activeBuffer->buffer,
+            .layout = (WGPUTexelCopyBufferLayout){
+                .offset = sourceBufOffset + alignedSize,
+                .bytesPerRow = WGPU_COPY_STRIDE_UNDEFINED,
+                .rowsPerImage = WGPU_COPY_STRIDE_UNDEFINED,
+            },
+        };
+        WGPUExtent3D extent = { size - alignedSize, 1, 1 };
+
+        wgpuCommandEncoderCopyBufferToTexture(cmdBuf->encoder, &bufferInfo, &textureInfo, &extent);
+        bufferInfo.buffer = destBuf->activeBuffer->buffer;
+        bufferInfo.layout.offset = destBufOffset + alignedSize;
+        wgpuCommandEncoderCopyTextureToBuffer(cmdBuf->encoder, &textureInfo, &bufferInfo, &extent);
+    }
 }
 
 static void WEBGPU_CopyBufferToBuffer(SDL_GPUCommandBuffer *copyPass, const SDL_GPUBufferLocation *source, const SDL_GPUBufferLocation *destination, Uint32 size, bool cycle)
@@ -4752,7 +4783,7 @@ static void WEBGPU_CopyBufferToBuffer(SDL_GPUCommandBuffer *copyPass, const SDL_
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)source->buffer)->activeBuffer);
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)destination->buffer)->activeBuffer);
 
-    WEBGPU_INTERNAL_CopyBufferToBuffer(((WebGPUCommandBuffer *)copyPass)->encoder, (WebGPUBufferContainer *)source->buffer, source->offset, (WebGPUBufferContainer *)destination->buffer, destination->offset, size);
+    WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf, (WebGPUBufferContainer *)source->buffer, source->offset, (WebGPUBufferContainer *)destination->buffer, destination->offset, size);
 }
 
 static void WEBGPU_CopyTextureToTexture(SDL_GPUCommandBuffer *copyPass, const SDL_GPUTextureLocation *source, const SDL_GPUTextureLocation *destination, Uint32 w, Uint32 h, Uint32 d, bool cycle)
@@ -4821,15 +4852,15 @@ static void WEBGPU_UploadToBuffer(SDL_GPUCommandBuffer *copyPass, const SDL_GPUT
 
         wgpuQueueWriteBuffer(cmdBuf->queue, interimBuffer->activeBuffer->buffer, 0,
                              (Uint8 *)transferBuffer->pseudoMappedRange + source->offset, ALIGN_VALUE(destination->size, 4));
-        WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf->encoder, interimBuffer, 0,
-                                           (WebGPUBufferContainer *)destination->buffer, destination->offset, ALIGN_VALUE(destination->size, 4));
+        WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf, interimBuffer, 0,
+                                           (WebGPUBufferContainer *)destination->buffer, destination->offset, destination->size);
 
         WEBGPU_INTERNAL_TrackBuffer(cmdBuf, interimBuffer->activeBuffer);
         WEBGPU_INTERNAL_QueueBufferContainerForRelease(cmdBuf->renderer, interimBuffer);
     } else {
         WEBGPU_INTERNAL_WriteTransferBuffer(cmdBuf, transferBuffer, source->offset, destination->size);
-        WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf->encoder, transferBuffer, source->offset,
-                                           (WebGPUBufferContainer *)destination->buffer, destination->offset, ALIGN_VALUE(destination->size, 4));
+        WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf, transferBuffer, source->offset,
+                                           (WebGPUBufferContainer *)destination->buffer, destination->offset, destination->size);
     }
 }
 
@@ -4917,7 +4948,7 @@ static void WEBGPU_INTERNAL_CopyTexels(WebGPUCommandBuffer *cmdBuf, const SDL_GP
                 if (toTexture) {
                     wgpuCommandEncoderCopyBufferToBuffer(cmdBuf->encoder, buffer->buffer, offset, bufferInfo.buffer, paddedOffset, ALIGN_VALUE(rowSize, 4));
                 } else {
-                    wgpuCommandEncoderCopyBufferToBuffer(cmdBuf->encoder, bufferInfo.buffer, paddedOffset, buffer->buffer, offset, ALIGN_VALUE(rowSize, 4));
+                    WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf, interimBuffer, paddedOffset, container, offset, rowSize);
                 }
             }
         }
@@ -5967,6 +5998,7 @@ static void WEBGPU_DestroyDevice(SDL_GPUDevice *device)
     WEBGPU_INTERNAL_ReleaseUniformResources(renderer);
     WEBGPU_INTERNAL_ReleaseBlitResources(renderer);
     WEBGPU_INTERNAL_ReleaseQuerySets(renderer);
+    wgpuTextureRelease(renderer->byteTexture);
 
     while (renderer->queuedDestroyCount > 0 || renderer->submittedCommandBufferCount > 0) {
         WEBGPU_INTERNAL_HandlePendingDestroys(renderer);
@@ -6165,9 +6197,8 @@ static void WEBGPU_DownloadFromBuffer(SDL_GPUCommandBuffer *commandBuffer, const
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)source->buffer)->activeBuffer);
     WEBGPU_INTERNAL_TrackBuffer(cmdBuf, ((WebGPUBufferContainer *)destination->transfer_buffer)->activeBuffer);
 
-    WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf->encoder, (WebGPUBufferContainer *)source->buffer, source->offset,
-                                       (WebGPUBufferContainer *)destination->transfer_buffer, destination->offset,
-                                       ALIGN_VALUE(source->size, 4));
+    WEBGPU_INTERNAL_CopyBufferToBuffer(cmdBuf, (WebGPUBufferContainer *)source->buffer, source->offset,
+                                       (WebGPUBufferContainer *)destination->transfer_buffer, destination->offset, source->size);
 }
 
 static bool WEBGPU_SetAllowedFramesInFlight(SDL_GPURenderer *driverData, Uint32 allowedFramesInFlight)
@@ -6239,6 +6270,18 @@ static void WEBGPU_INTERNAL_InitQuerySets(WebGPURenderer *renderer)
     }
 
     renderer->occlusionQuerySet = wgpuDeviceCreateQuerySet(renderer->device, &(WGPUQuerySetDescriptor){ .count = MAX_OCCLUSION_QUERIES_PER_PASS, .type = WGPUQueryType_Occlusion });
+}
+
+static void WEBGPU_INTERNAL_InitByteTexture(WebGPURenderer *renderer)
+{
+    renderer->byteTexture = wgpuDeviceCreateTexture(renderer->device, &(WGPUTextureDescriptor){
+                                                                          .usage = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst,
+                                                                          .dimension = WGPUTextureDimension_2D,
+                                                                          .size = (WGPUExtent3D){ 4, 1, 1 },
+                                                                          .format = WGPUTextureFormat_R8Uint,
+                                                                          .mipLevelCount = 1,
+                                                                          .sampleCount = 1,
+                                                                      });
 }
 
 static bool WEBGPU_Cancel(SDL_GPUCommandBuffer *commandBuffer)
@@ -6613,6 +6656,7 @@ static SDL_GPUDevice *WEBGPU_CreateDevice(bool debugMode, bool preferLowPower, S
     WEBGPU_INTERNAL_InitUniformResources(renderer);
     WEBGPU_INTERNAL_InitBlitResources(renderer);
     WEBGPU_INTERNAL_InitQuerySets(renderer);
+    WEBGPU_INTERNAL_InitByteTexture(renderer);
 
     result = SDL_calloc(1, sizeof(SDL_GPUDevice));
 

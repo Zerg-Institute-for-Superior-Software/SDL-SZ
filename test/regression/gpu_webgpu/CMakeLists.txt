@@ -71,4 +71,6 @@ add_sdl_regression_test(gpu_webgpu
         many_uniform_pushes
         large_uniform_data
         small_uniform_data
+        copy_small_sizes
+        depth_download_padding
 )

@@ -3583,6 +3583,137 @@ static void small_uniform_data(void)
     DestroyDevice(device);
 }
 
+static void Download(SDL_GPUCopyPass *pass, SDL_GPUBuffer *buffer, Uint32 offset, SDL_GPUTransferBuffer *transfer_buffer, Uint32 transfer_offset, Uint32 size)
+{
+    SDL_GPUBufferRegion source;
+    SDL_GPUTransferBufferLocation destination;
+
+    source.buffer = buffer;
+    source.offset = offset;
+    source.size = size;
+    destination.transfer_buffer = transfer_buffer;
+    destination.offset = transfer_offset;
+    SDL_DownloadFromGPUBuffer(pass, &source, &destination);
+}
+
+static void CopyBuffer(SDL_GPUCopyPass *pass, SDL_GPUBuffer *from, Uint32 from_offset, SDL_GPUBuffer *to, Uint32 to_offset, Uint32 size)
+{
+    SDL_GPUBufferLocation source, destination;
+
+    source.buffer = from;
+    source.offset = from_offset;
+    destination.buffer = to;
+    destination.offset = to_offset;
+    SDL_CopyGPUBufferToBuffer(pass, &source, &destination, size, false);
+}
+
+/* WebGPU copies only multiples of 4 bytes between buffers, but the bytes behind the data have to stay the same */
+static void copy_small_sizes(void)
+{
+    static const struct
+    {
+        Uint32 pseudo_map_threshold;
+        Uint32 upload_offset;
+    } uploads[] = { { 1024, 4 }, { 1024, 5 }, { 1024, 6 }, { 0, 4 } };
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, 24);
+    SDL_GPUBuffer *copy = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_INDEX, 24);
+    SDL_GPUTransferBuffer *download_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, 24);
+    Uint32 size;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(uploads); ++i) {
+        SDL_GPUTransferBuffer *upload_buffer;
+
+        ((WebGPURenderer *)device->driverData)->pseudoMapBufferSizeThreshold = uploads[i].pseudo_map_threshold;
+        upload_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 32);
+        FillTransferBuffer(device, upload_buffer, 32, 1, false);
+
+        for (size = 1; size <= 9; ++size) {
+            const Uint8 first = (Uint8)(1 + uploads[i].upload_offset);
+            SDL_GPUBuffer *downloaded = (SDL_GPUBuffer *)download_buffer;
+            SDL_GPUCommandBuffer *cmd;
+            SDL_GPUCopyPass *pass;
+
+            printf("%u bytes from offset %u, pseudo-map threshold %u\n", (unsigned int)size, (unsigned int)uploads[i].upload_offset, (unsigned int)uploads[i].pseudo_map_threshold);
+            UploadNumbers(device, buffer, 24, 100, false);
+            UploadNumbers(device, copy, 24, 150, false);
+            cmd = SDL_AcquireGPUCommandBuffer(device);
+            pass = SDL_BeginGPUCopyPass(cmd);
+            Download(pass, copy, 0, download_buffer, 0, 24);
+            Upload(pass, upload_buffer, uploads[i].upload_offset, buffer, 8, size);
+            CopyBuffer(pass, buffer, 8, copy, 4, size);
+            Download(pass, copy, 4, download_buffer, 12, size);
+            SDL_EndGPUCopyPass(pass);
+            CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+            CHECK(SDL_WaitForGPUIdle(device));
+
+            CheckBuffer(buffer, 0, 8, 100);
+            CheckBuffer(buffer, 8, size, first);
+            CheckBuffer(buffer, 8 + size, 16 - size, (Uint8)(108 + size));
+            CheckBuffer(copy, 0, 4, 150);
+            CheckBuffer(copy, 4, size, first);
+            CheckBuffer(copy, 4 + size, 20 - size, (Uint8)(154 + size));
+            CheckBuffer(downloaded, 0, 12, 150);
+            CheckBuffer(downloaded, 12, size, first);
+            CheckBuffer(downloaded, 12 + size, 12 - size, (Uint8)(162 + size));
+        }
+        SDL_ReleaseGPUTransferBuffer(device, upload_buffer);
+    }
+
+    SDL_ReleaseGPUTransferBuffer(device, download_buffer);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseGPUBuffer(device, copy);
+    DestroyDevice(device);
+}
+
+/* The rows of a depth texture go through another buffer, and what is between and behind them has to stay the same */
+static void depth_download_padding(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 3, 3);
+    SDL_GPUTransferBuffer *transfer_buffer = CreateTransferBuffer(device, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, 32);
+    Uint8 *texels = GetTexture(texture)->data[0];
+    const Uint8 *data = GetBufferData((SDL_GPUBuffer *)transfer_buffer);
+    SDL_GPUTextureTransferInfo info;
+    SDL_GPUTextureRegion region;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+    SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(cmd);
+    int i;
+
+    for (i = 0; i < 18; ++i) {
+        texels[i] = (Uint8)(1 + i);
+    }
+    SDL_memset(GetBufferData((SDL_GPUBuffer *)transfer_buffer), 0xEE, 32);
+
+    SDL_zero(region);
+    region.texture = texture;
+    region.w = 3;
+    region.h = 3;
+    region.d = 1;
+    SDL_zero(info);
+    info.transfer_buffer = transfer_buffer;
+    info.offset = 4;
+    info.pixels_per_row = 4;
+    SDL_DownloadFromGPUTexture(pass, &region, &info);
+    SDL_EndGPUCopyPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    for (i = 0; i < 32; ++i) {
+        const int row = (i - 4) / 8;
+        const int x = (i - 4) % 8;
+        const Uint8 expected = (i >= 4 && row < 3 && x < 6) ? (Uint8)(1 + row * 6 + x) : 0xEE;
+        if (data[i] != expected) {
+            printf("byte %d\n", i);
+            CHECK_INT(data[i], expected);
+        }
+    }
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUTexture(device, texture);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3654,6 +3785,8 @@ static const RegressionCase cases[] = {
     { "many_uniform_pushes", many_uniform_pushes },
     { "large_uniform_data", large_uniform_data },
     { "small_uniform_data", small_uniform_data },
+    { "copy_small_sizes", copy_small_sizes },
+    { "depth_download_padding", depth_download_padding },
     { NULL, NULL }
 };
 
