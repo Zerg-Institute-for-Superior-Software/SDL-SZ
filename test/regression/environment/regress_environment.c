@@ -11,7 +11,8 @@
 */
 
 /* Two threads that are the first ones to use the environment of the process. One of them is
-   interrupted while it creates the environment. */
+   interrupted while it creates the environment. Also an environment that is created while
+   memory runs out. */
 
 #include "SDL_internal.h"
 
@@ -26,6 +27,8 @@ static void DestroyCountedHashTable(SDL_HashTable *table);
 #undef SDL_DestroyHashTable
 
 #include "../regression.h"
+#include "../checkedmemory.h"
+#include "../../testautomation_memory.h"
 
 #define TIMEOUT_MS 10000
 
@@ -104,8 +107,40 @@ static void created_by_two_threads(void)
     CHECK_INT(SDL_GetAtomicInt(&num_tables), 0);
 }
 
+static void create_out_of_memory(void)
+{
+    bool failed = true;
+    int num_blocks;
+    int i;
+
+    REQUIRE(InstallCheckedMemory());
+    /* Enough variables for a table that has to grow, even if the test runs in an empty environment */
+    for (i = 0; i < 20; ++i) {
+        char name[32];
+
+        SDL_snprintf(name, sizeof(name), "SDL_TEST_VARIABLE_%d", i);
+        REQUIRE(SDL_setenv_unsafe(name, "1", 1) == 0);
+    }
+    SDL_OutOfMemory(); /* The memory for errors is kept */
+    num_blocks = GetNumCheckedBlocks();
+
+    for (i = 0; failed; ++i) {
+        SDL_Environment *env;
+
+        FailAllocation(i);
+        env = SDL_CreateEnvironment(true);
+        failed = RestoreAllocations();
+        CHECK(env || failed);
+        SDL_DestroyEnvironment(env);
+        CHECK_INT(GetNumCheckedBlocks(), num_blocks);
+        num_blocks = GetNumCheckedBlocks();
+    }
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "created_by_two_threads", created_by_two_threads },
+    { "create_out_of_memory", create_out_of_memory },
     { NULL, NULL }
 };
 

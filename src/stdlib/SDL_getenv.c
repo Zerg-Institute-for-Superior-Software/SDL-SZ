@@ -135,7 +135,9 @@ SDL_Environment *SDL_CreateEnvironment(bool populated)
                     *ptr = (char) SDL_toupper((int) *ptr);  // the only UTF-8 bytes that don't have the high-bit set are single-byte ASCII chars, so SDL_toupper will leave multichar stuff alone.
                 }
 
-                SDL_InsertIntoHashTable(env->strings, variable, value, true);
+                if (!SDL_InsertIntoHashTable(env->strings, variable, value, true)) {
+                    SDL_free(variable);
+                }
             }
             FreeEnvironmentStringsW(strings);
         }
@@ -166,7 +168,9 @@ SDL_Environment *SDL_CreateEnvironment(bool populated)
                 }
 #endif
 
-                SDL_InsertIntoHashTable(env->strings, variable, value, true);
+                if (!SDL_InsertIntoHashTable(env->strings, variable, value, true)) {
+                    SDL_free(variable);
+                }
             }
         }
 #endif // SDL_PLATFORM_WINDOWS && !SDL_PLATFORM_CYGWIN
