@@ -1121,9 +1121,8 @@ static void acquire_with_unfinished_frame(void)
                 } else {
                     acquired = SDL_WaitAndAcquireGPUSwapchainTexture(other_command_buffer, window, &other_texture, NULL, NULL);
                 }
-                /* When the surface gets lost, there is no texture, but that isn't an error */
-                CHECK_INT(acquired, results[i] == VK_ERROR_SURFACE_LOST_KHR && attempt == 0);
-                CHECK((*SDL_GetError() != '\0') == !acquired);
+                CHECK(!acquired);
+                CHECK(*SDL_GetError() != '\0');
                 CHECK(other_texture == NULL);
             }
             CHECK_INT(fake_queue.num_new_swapchains, 0);
@@ -1138,7 +1137,10 @@ static void acquire_with_unfinished_frame(void)
             CHECK_INT(fake_queue.num_presents, 1);
             CHECK_INT(fake.num_errors, 0);
 
-            /* The next frame gets what the window needs */
+            /* The next frame gets what the window needs. When the surface gets lost, there is no texture, but that isn't an error. */
+            if (results[i] == VK_ERROR_SURFACE_LOST_KHR) {
+                CHECK_INT(PresentFrame(device, window), FRAME_SKIPPED);
+            }
             command_buffer = SDL_AcquireGPUCommandBuffer(device);
             REQUIRE(command_buffer != NULL);
             texture = NULL;
@@ -1165,6 +1167,75 @@ static void acquire_with_unfinished_frame(void)
     SDL_Quit();
 }
 
+/* A window has only one texture at a time, and it has to be submitted before the next one can be acquired */
+static void acquire_second_texture(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_Window *other_window = CreateClaimedWindow(device);
+    SDL_GPUCommandBuffer *command_buffer, *second_command_buffer;
+    SDL_GPUTexture *texture, *second_texture;
+    Uint32 width, height;
+    bool acquired;
+    int frames_in_flight, i, attempt;
+
+    for (frames_in_flight = 1; frames_in_flight <= 3; ++frames_in_flight) {
+        CHECK(SDL_SetGPUAllowedFramesInFlight(device, frames_in_flight));
+        for (i = 0; i < 8; ++i) {
+            fake_queue.busy = (i >= 4);
+            fake_queue.num_presents = 0;
+            command_buffer = StartFrame(device, window, &texture);
+            second_command_buffer = (i & 1) ? SDL_AcquireGPUCommandBuffer(device) : command_buffer;
+            REQUIRE(second_command_buffer != NULL);
+            for (attempt = 0; attempt < 2; ++attempt) {
+                second_texture = texture;
+                width = height = 1;
+                SDL_ClearError();
+                if (i & 2) {
+                    acquired = SDL_AcquireGPUSwapchainTexture(second_command_buffer, window, &second_texture, &width, &height);
+                } else {
+                    acquired = SDL_WaitAndAcquireGPUSwapchainTexture(second_command_buffer, window, &second_texture, &width, &height);
+                }
+                CHECK(!acquired);
+                CHECK(*SDL_GetError() != '\0');
+                CHECK(second_texture == NULL);
+                CHECK_INT(width, 0);
+                CHECK_INT(height, 0);
+            }
+
+            /* Other windows don't have to wait */
+            CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(second_command_buffer, other_window, &second_texture, NULL, NULL));
+            REQUIRE(second_texture != NULL);
+            ClearTexture(second_command_buffer, second_texture);
+            ClearTexture(command_buffer, texture);
+            CHECK(SDL_SubmitGPUCommandBuffer(command_buffer));
+
+            /* The command buffer that had to wait can go on now */
+            if (second_command_buffer != command_buffer) {
+                CHECK_INT(fake_queue.num_presents, 1);
+                CHECK(SDL_WaitAndAcquireGPUSwapchainTexture(second_command_buffer, window, &second_texture, NULL, NULL));
+                REQUIRE(second_texture != NULL);
+                ClearTexture(second_command_buffer, second_texture);
+                CHECK(SDL_SubmitGPUCommandBuffer(second_command_buffer));
+                CHECK_INT(fake_queue.num_presents, 3);
+            } else {
+                CHECK_INT(fake_queue.num_presents, 2);
+            }
+
+            /* The driver would say here that a submission waits for a semaphore that nothing signals */
+            CHECK_INT(fake.num_errors, 0);
+        }
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    }
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_DestroyWindow(other_window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1185,6 +1256,7 @@ static const RegressionCase cases[] = {
     { "change_swapchain_after_frame", change_swapchain_after_frame },
     { "change_swapchain_after_lost_device", change_swapchain_after_lost_device },
     { "acquire_with_unfinished_frame", acquire_with_unfinished_frame },
+    { "acquire_second_texture", acquire_second_texture },
     { NULL, NULL }
 };
 

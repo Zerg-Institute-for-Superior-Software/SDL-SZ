@@ -11519,11 +11519,6 @@ static Uint32 VULKAN_INTERNAL_RecreateSwapchain(
 {
     Uint32 i;
 
-    if (windowData->acquiredTextureCount > 0) {
-        windowData->needsSwapchainRecreate = true;
-        SET_STRING_ERROR_AND_RETURN("Cannot recreate the swapchain before the acquired swapchain texture is submitted!", false);
-    }
-
     if (!VULKAN_Wait((SDL_GPURenderer *)renderer)) {
         return false;
     }
@@ -11661,8 +11656,12 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
         return true;
     }
 
-    // While textures are acquired the surface is still in use, and recreating the swapchain below fails
-    if (windowData->needsSurfaceRecreate && windowData->acquiredTextureCount == 0) {
+    // Until the acquired texture is submitted, its semaphore can't be used again, and there may be no other image to wait for
+    if (windowData->acquiredTextureCount > 0) {
+        SET_STRING_ERROR_AND_RETURN("Cannot acquire another swapchain texture before the acquired swapchain texture is submitted!", false);
+    }
+
+    if (windowData->needsSurfaceRecreate) {
         SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
         SDL_assert(videoDevice);
         SDL_assert(videoDevice->Vulkan_CreateSurface);
