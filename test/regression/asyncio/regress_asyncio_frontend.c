@@ -15,6 +15,8 @@
  * kept until the end, so the tests can see if a destroyed queue is used.
  */
 #include "SDL_internal.h"
+#include "io/SDL_sysasyncio.h"
+#include "io/SDL_asyncio_c.h"
 
 static void *freed_memory[256];
 static int num_freed_memory;
@@ -25,9 +27,27 @@ static void FreeMemory(void *mem)
     SDL_free(mem);
 }
 
+/* There is never enough memory for a large file */
+static void *AllocateMemory(size_t size)
+{
+    if (size > 0x1000000) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+    return SDL_malloc(size);
+}
+
 #undef SDL_free
 #define SDL_free KeepFreedMemory
+#undef SDL_malloc
+#define SDL_malloc AllocateMemory
+
+/* The sizes in SDL_asyncio.c are those of a 32-bit system */
+#undef SDL_SIZE_MAX
+#define SDL_SIZE_MAX SDL_MAX_UINT32
+#define size_t Uint32
 #include "io/SDL_asyncio.c"
+#undef size_t
 
 #include "regression.h"
 
@@ -49,6 +69,7 @@ static FakeQueue queues[8];
 static int num_queues;
 static FakeFile files[16];
 static int num_files;
+static Sint64 file_size = 100;
 
 static void KeepFreedMemory(void *mem)
 {
@@ -115,7 +136,7 @@ bool SDL_SYS_CreateAsyncIOQueue(SDL_AsyncIOQueue *queue)
 static Sint64 FakeFileSize(void *userdata)
 {
     (void)userdata;
-    return 100;
+    return file_size;
 }
 
 static bool FakeFileTask(void *userdata, SDL_AsyncIOTask *task)
@@ -269,8 +290,32 @@ static void results_after_load(void)
     ResetFakes();
 }
 
+/* The size of a file doesn't always fit into a size_t of 32 bits */
+static void load_large_file(void)
+{
+    static const Sint64 sizes[] = {
+        SDL_SINT64_C(0x100000000), SDL_SINT64_C(0x100000064), SDL_SINT64_C(0xFFFFFFFF), SDL_SINT64_C(0xFFFFFFFE)
+    };
+    SDL_AsyncIOQueue *queue = SDL_CreateAsyncIOQueue();
+    int i;
+
+    REQUIRE(queue != NULL);
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        file_size = sizes[i];
+        SDL_ClearError();
+        REQUIRE(!SDL_LoadFileAsync("file", queue, NULL));
+        CHECK(*SDL_GetError() != '\0');
+        CheckNoResult(queue);
+        CHECK(files[i].destroyed);
+    }
+    file_size = 100;
+    SDL_DestroyAsyncIOQueue(queue);
+    ResetFakes();
+}
+
 static const RegressionCase cases[] = {
     { "destroy_queue_of_later_close", destroy_queue_of_later_close },
+    { "load_large_file", load_large_file },
     { "results_after_load", results_after_load },
     { NULL, NULL }
 };
