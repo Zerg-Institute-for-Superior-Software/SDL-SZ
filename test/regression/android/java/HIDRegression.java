@@ -230,10 +230,28 @@ public class HIDRegression {
         HIDDeviceManager.release(manager);
     }
 
+    /* If the answer for the input notifications takes long, SDL enables them again */
+    private static void bleSlowAnswer() {
+        HIDDeviceManager manager = startBluetooth(TRITON);
+        gatt.answerDelay = 700;
+        Handler.advance(10000);
+        checkEqual(gatt.descriptorWrites, 2, "number of descriptor writes");
+        checkEqual(countNativeCalls("HIDDeviceConnected"), 1, "number of connected devices");
+
+        byte[] report = makeReport(0x80, 10);
+        checkEqual(manager.writeReport(DEVICE, report, false), 10, "result for an output report");
+        Handler.advance(1000);
+        checkWrites(withoutID(report));
+        HIDDeviceManager.release(manager);
+    }
+
     public static void main(String[] args) {
         switch (args[0]) {
             case "ble_report_length":
                 bleReportLength();
+                break;
+            case "ble_slow_answer":
+                bleSlowAnswer();
                 break;
             case "broadcast_without_device":
                 broadcastWithoutDevice();

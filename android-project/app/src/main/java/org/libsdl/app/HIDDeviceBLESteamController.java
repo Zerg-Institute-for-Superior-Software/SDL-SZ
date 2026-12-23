@@ -639,9 +639,11 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         if (reportChr != null) {
             if (getProductId() == TRITON_BLE_PID) {
                 // For Triton we just mark things registered.
-                Log.v(TAG, "Registering Triton Steam Controller with ID: " + getId());
-                mManager.HIDDeviceConnected(getId(), getIdentifier(), getVendorId(), getProductId(), getSerialNumber(), getVersion(), getManufacturerName(), getProductName(), 0, 0, 0, 0, true, mReportId);
-                setRegistered();
+                if (!isRegistered()) {
+                    Log.v(TAG, "Registering Triton Steam Controller with ID: " + getId());
+                    mManager.HIDDeviceConnected(getId(), getIdentifier(), getVendorId(), getProductId(), getSerialNumber(), getVersion(), getManufacturerName(), getProductName(), 0, 0, 0, 0, true, mReportId);
+                    setRegistered();
+                }
             } else {
                 // For the original controller, we need to manually enter Valve mode.
                 Log.v(TAG, "Writing report characteristic to enter valve mode");

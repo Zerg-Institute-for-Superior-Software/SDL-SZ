@@ -67,6 +67,7 @@ add_sdl_regression_script(android/java
     TIMEOUT 120
     CASES
         ble_report_length
+        ble_slow_answer
         broadcast_without_device
         usb_report_id
 )
