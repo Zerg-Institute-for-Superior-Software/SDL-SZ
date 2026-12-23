@@ -817,10 +817,16 @@ static void updateKeyboard(SDL_WSCONS_input_data *input)
                 }
             } break;
             case WSCONS_EVENT_ALL_KEYS_UP:
-                for (i = 0; i < SDL_SCANCODE_COUNT; i++) {
-                    SDL_SendKeyboardKey(timestamp, input->keyboardID, 0, (SDL_Scancode)i, false);
+            {
+                int scancode;
+                for (scancode = 0; scancode < SDL_SCANCODE_COUNT; scancode++) {
+                    SDL_SendKeyboardKey(timestamp, input->keyboardID, 0, (SDL_Scancode)scancode, false);
                 }
-                break;
+                SDL_zeroa(input->shiftstate);
+                SDL_zeroa(input->shiftheldstate);
+                SDL_zeroa(input->lockheldstate);
+                continue;
+            }
             default:
                 break;
             }

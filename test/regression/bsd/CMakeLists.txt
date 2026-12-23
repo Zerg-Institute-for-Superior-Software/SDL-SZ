@@ -44,4 +44,10 @@ if(SDL_DUMMYVIDEO)
             leaks
             out_of_memory
     )
+
+    add_bsd_regression_test(wscons
+        SOURCES regress_bsd_wscons.c
+        CASES
+            all_keys_up
+    )
 endif()
