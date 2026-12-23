@@ -1270,6 +1270,73 @@ static void change_theme_after_video_restart(void)
     stop_video();
 }
 
+static int num_portal_files;
+
+static bool handle_documents_call(DBusConnection *service, DBusMessage *call)
+{
+    static const char *const files[] = { "/tmp/first.txt", "/tmp/second.txt" };
+    const char *const *list = files;
+    DBusMessage *reply;
+
+    if (!dbus_message_is_method_call(call, "org.freedesktop.portal.FileTransfer", "RetrieveFiles")) {
+        return false;
+    }
+    reply = dbus_message_new_method_return(call);
+    dbus_message_append_args(reply, DBUS_TYPE_ARRAY, DBUS_TYPE_STRING, &list, num_portal_files, DBUS_TYPE_INVALID);
+    dbus_connection_send(service, reply, NULL);
+    dbus_message_unref(reply);
+    return true;
+}
+
+static void (*free_file_list)(char **list);
+static int freed_file_lists;
+
+static void count_freed_file_list(char **list)
+{
+    ++freed_file_lists;
+    free_file_list(list);
+}
+
+/* Files from another client, which the desktop portal provides. The list is empty if there is a directory among them. */
+static void drop_with_file_portal(void)
+{
+    static const char portal_type[] = "application/vnd.portal.filetransfer";
+    static const int counts[] = { 2, 0, 1 };
+    SDL_DBusContext *dbus;
+    SDL_Window *window;
+    int i;
+
+    if (!StartTestBus()) {
+        SKIP("dbus-daemon isn't available");
+    }
+    REQUIRE(StartTestService("org.freedesktop.portal.Documents", handle_documents_call));
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+    window = create_window(320, 240, 0);
+    dbus = SDL_DBus_GetContext();
+    REQUIRE(dbus != NULL);
+    free_file_list = dbus->free_string_array;
+    dbus->free_string_array = count_freed_file_list;
+
+    LockCompositor();
+    offered_type = portal_type;
+    offered_data = "key";
+    offered_size = 4;
+    SetRequestHook(send_offered_data);
+    UnlockCompositor();
+    for (i = 0; i < (int)SDL_arraysize(counts); ++i) {
+        num_portal_files = counts[i];
+        drag_enter(window, portal_type);
+        drag_drop();
+        CHECK_INT(finish_drop(window), counts[i]);
+        CHECK_INT(freed_file_lists, i + 1);
+    }
+
+    StopTestService();
+    stop_video();
+}
+
 #endif /* HAVE_TEST_BUS */
 
 static const RegressionCase cases[] = {
@@ -1291,6 +1358,7 @@ static const RegressionCase cases[] = {
     { "change_animated_cursor_theme", change_animated_cursor_theme },
     { "change_cursor_size", change_cursor_size },
     { "change_theme_after_video_restart", change_theme_after_video_restart },
+    { "drop_with_file_portal", drop_with_file_portal },
 #endif
     { NULL, NULL }
 };

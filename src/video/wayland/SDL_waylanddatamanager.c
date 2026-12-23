@@ -984,12 +984,12 @@ static void drop_dispatch_handler(void *data)
                     int path_count = 0;
                     char **paths = SDL_DBus_DocumentsPortalRetrieveFiles(buffer, &path_count);
                     // If dropped files contain a directory the list is empty
-                    if (paths && path_count > 0) {
+                    if (paths) {
                         for (int i = 0; i < path_count; i++) {
                             SDL_SendDropFile(drop->dnd_window, NULL, paths[i]);
+                            drop_handled = true;
                         }
                         dbus->free_string_array(paths);
-                        drop_handled = true;
                     }
                 }
                 SDL_free(buffer);

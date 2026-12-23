@@ -25,6 +25,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HAVE_DBUS)
             change_animated_cursor_theme
             change_cursor_size
             change_theme_after_video_restart
+            drop_with_file_portal
         )
     endif()
 endif()
