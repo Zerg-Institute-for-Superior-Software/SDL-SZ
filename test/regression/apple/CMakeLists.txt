@@ -35,6 +35,8 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             cube_array_formats
             buffer_name_after_cycle
             released_device
+            missing_uniform_buffers
+            no_uniform_buffer_for_data
     )
 else()
     message(STATUS "The compiler is not clang, skipping the regression tests of the Objective-C code")

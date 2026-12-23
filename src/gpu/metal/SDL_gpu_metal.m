@@ -1764,8 +1764,7 @@ static MetalUniformBuffer *METAL_INTERNAL_CreateUniformBuffer(
 
     bufferHandle = [renderer->device newBufferWithLength:size options:MTLResourceCPUCacheModeWriteCombined];
     if (bufferHandle == nil) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Could not create uniform buffer");
-        return NULL;
+        SET_STRING_ERROR_AND_RETURN("Could not create uniform buffer", NULL);
     }
 
     uniformBuffer = SDL_calloc(1, sizeof(MetalUniformBuffer));
@@ -2468,6 +2467,10 @@ static MetalUniformBuffer *METAL_INTERNAL_AcquireUniformBufferFromPool(
 
     SDL_UnlockMutex(renderer->acquireUniformBufferLock);
 
+    if (uniformBuffer == NULL) {
+        return NULL;
+    }
+
     METAL_INTERNAL_TrackUniformBuffer(commandBuffer, uniformBuffer);
 
     return uniformBuffer;
@@ -3104,11 +3107,24 @@ static void METAL_BindFragmentStorageBuffers(
 }
 
 // This function assumes that it's called from within an autorelease pool
-static void METAL_INTERNAL_BindGraphicsResources(
+// Returns false if a uniform buffer is missing because it couldn't be created
+static bool METAL_INTERNAL_BindGraphicsResources(
     MetalCommandBuffer *commandBuffer)
 {
     MetalGraphicsPipeline *graphicsPipeline = commandBuffer->graphics_pipeline;
     NSUInteger offsets[MAX_STORAGE_BUFFERS_PER_STAGE] = { 0 };
+
+    for (Uint32 i = 0; i < graphicsPipeline->header.num_vertex_uniform_buffers; i += 1) {
+        if (commandBuffer->vertexUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
+
+    for (Uint32 i = 0; i < graphicsPipeline->header.num_fragment_uniform_buffers; i += 1) {
+        if (commandBuffer->fragmentUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
 
     // Vertex Buffers
     if (commandBuffer->needVertexBufferBind) {
@@ -3220,14 +3236,23 @@ static void METAL_INTERNAL_BindGraphicsResources(
             commandBuffer->needFragmentUniformBufferBind[i] = false;
         }
     }
+
+    return true;
 }
 
 // This function assumes that it's called from within an autorelease pool
-static void METAL_INTERNAL_BindComputeResources(
+// Returns false if a uniform buffer is missing because it couldn't be created
+static bool METAL_INTERNAL_BindComputeResources(
     MetalCommandBuffer *commandBuffer)
 {
     MetalComputePipeline *computePipeline = commandBuffer->compute_pipeline;
     NSUInteger offsets[MAX_STORAGE_BUFFERS_PER_STAGE] = { 0 };
+
+    for (Uint32 i = 0; i < computePipeline->header.numUniformBuffers; i += 1) {
+        if (commandBuffer->computeUniformBuffers[i] == NULL) {
+            return false;
+        }
+    }
 
     if (commandBuffer->needComputeSamplerBind) {
         if (computePipeline->header.numSamplers > 0) {
@@ -3270,6 +3295,8 @@ static void METAL_INTERNAL_BindComputeResources(
         }
         commandBuffer->needComputeUniformBufferBind[i] = false;
     }
+
+    return true;
 }
 
 static void METAL_DrawIndexedPrimitives(
@@ -3285,7 +3312,9 @@ static void METAL_DrawIndexedPrimitives(
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
         Uint32 indexSize = IndexSize(metalCommandBuffer->index_element_size);
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->renderEncoder
             drawIndexedPrimitives:SDLToMetal_PrimitiveType[primitiveType]
@@ -3310,7 +3339,9 @@ static void METAL_DrawPrimitives(
         MetalCommandBuffer *metalCommandBuffer = (MetalCommandBuffer *)commandBuffer;
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->renderEncoder
             drawPrimitives:SDLToMetal_PrimitiveType[primitiveType]
@@ -3332,7 +3363,9 @@ static void METAL_DrawPrimitivesIndirect(
         MetalBuffer *metalBuffer = ((MetalBufferContainer *)buffer)->activeBuffer;
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         /* Metal: "We have multi-draw at home!"
          * Multi-draw at home:
@@ -3359,7 +3392,9 @@ static void METAL_DrawIndexedPrimitivesIndirect(
         MetalBuffer *metalBuffer = ((MetalBufferContainer *)buffer)->activeBuffer;
         SDL_GPUPrimitiveType primitiveType = metalCommandBuffer->graphics_pipeline->primitiveType;
 
-        METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindGraphicsResources(metalCommandBuffer)) {
+            return;
+        }
 
         for (Uint32 i = 0; i < drawCount; i += 1) {
             [metalCommandBuffer->renderEncoder
@@ -3501,6 +3536,10 @@ static void METAL_INTERNAL_PushUniformData(
         return;
     }
 
+    if (metalUniformBuffer == NULL) {
+        return;
+    }
+
     alignedDataLength = METAL_INTERNAL_NextHighestAlignment(
         length,
         256);
@@ -3508,9 +3547,6 @@ static void METAL_INTERNAL_PushUniformData(
     if (metalUniformBuffer->writeOffset + alignedDataLength >= UNIFORM_BUFFER_SIZE) {
         metalUniformBuffer = METAL_INTERNAL_AcquireUniformBufferFromPool(
             metalCommandBuffer);
-
-        metalUniformBuffer->writeOffset = 0;
-        metalUniformBuffer->drawOffset = 0;
 
         if (shaderStage == SDL_GPU_SHADERSTAGE_VERTEX) {
             metalCommandBuffer->vertexUniformBuffers[slotIndex] = metalUniformBuffer;
@@ -3522,6 +3558,14 @@ static void METAL_INTERNAL_PushUniformData(
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "Unrecognized shader stage!");
             return;
         }
+
+        // Without a buffer, nothing is drawn until there is one for new data
+        if (metalUniformBuffer == NULL) {
+            return;
+        }
+
+        metalUniformBuffer->writeOffset = 0;
+        metalUniformBuffer->drawOffset = 0;
     }
 
     metalUniformBuffer->drawOffset = metalUniformBuffer->writeOffset;
@@ -3855,7 +3899,9 @@ static void METAL_DispatchCompute(
             metalCommandBuffer->compute_pipeline->threadcountY,
             metalCommandBuffer->compute_pipeline->threadcountZ);
 
-        METAL_INTERNAL_BindComputeResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindComputeResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->computeEncoder
              dispatchThreadgroups:threadgroups
@@ -3876,7 +3922,9 @@ static void METAL_DispatchComputeIndirect(
             metalCommandBuffer->compute_pipeline->threadcountY,
             metalCommandBuffer->compute_pipeline->threadcountZ);
 
-        METAL_INTERNAL_BindComputeResources(metalCommandBuffer);
+        if (!METAL_INTERNAL_BindComputeResources(metalCommandBuffer)) {
+            return;
+        }
 
         [metalCommandBuffer->computeEncoder
             dispatchThreadgroupsWithIndirectBuffer:metalBuffer->handle
@@ -5306,14 +5354,22 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         // Create uniform buffer pool
         renderer->uniformBufferPoolCapacity = 32;
-        renderer->uniformBufferPoolCount = 32;
+        renderer->uniformBufferPoolCount = 0;
         renderer->uniformBufferPool = SDL_calloc(
             renderer->uniformBufferPoolCapacity, sizeof(MetalUniformBuffer *));
 
-        for (Uint32 i = 0; i < renderer->uniformBufferPoolCount; i += 1) {
-            renderer->uniformBufferPool[i] = METAL_INTERNAL_CreateUniformBuffer(
+        for (Uint32 i = 0; i < renderer->uniformBufferPoolCapacity; i += 1) {
+            MetalUniformBuffer *uniformBuffer = METAL_INTERNAL_CreateUniformBuffer(
                 renderer,
                 UNIFORM_BUFFER_SIZE);
+
+            // The missing ones are created when they are needed
+            if (uniformBuffer == NULL) {
+                break;
+            }
+
+            renderer->uniformBufferPool[i] = uniformBuffer;
+            renderer->uniformBufferPoolCount += 1;
         }
 
         // Create deferred destroy arrays

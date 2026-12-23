@@ -499,18 +499,22 @@ static void GetBlockSize(MTLPixelFormat format, NSUInteger *texels, NSUInteger *
 
 - (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)base
 {
+    ++fake_metal.num_draws;
 }
 
 - (void)drawPrimitives:(MTLPrimitiveType)type indirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset
 {
+    ++fake_metal.num_draws;
 }
 
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)index_type indexBuffer:(id<MTLBuffer>)buffer indexBufferOffset:(NSUInteger)offset instanceCount:(NSUInteger)instances baseVertex:(NSInteger)vertex baseInstance:(NSUInteger)instance
 {
+    ++fake_metal.num_draws;
 }
 
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexType:(MTLIndexType)index_type indexBuffer:(id<MTLBuffer>)buffer indexBufferOffset:(NSUInteger)offset indirectBuffer:(id<MTLBuffer>)indirect indirectBufferOffset:(NSUInteger)indirect_offset
 {
+    ++fake_metal.num_draws;
 }
 
 @end
@@ -551,6 +555,7 @@ static void GetBlockSize(MTLPixelFormat format, NSUInteger *texels, NSUInteger *
 
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)buffer indirectBufferOffset:(NSUInteger)offset threadsPerThreadgroup:(MTLSize)threads
 {
+    ++fake_metal.num_dispatches;
 }
 
 @end
