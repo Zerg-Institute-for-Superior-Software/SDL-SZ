@@ -13,6 +13,14 @@ add_sdl_regression_test(joystick
         release_capsense_on_removal
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_sdl_regression_test(joystick/steam_info
+        SOURCES regress_joystick_steam_info.c
+        CASES
+            two_changes_in_a_second
+    )
+endif()
+
 # The fake devices also build elsewhere, but there other drivers would look for controllers of the machine.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL_JOYSTICK_LINUX AND SDL_HIDAPI_JOYSTICK)
     add_sdl_regression_test(joystick/devices
