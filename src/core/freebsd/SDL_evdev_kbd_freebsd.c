@@ -669,6 +669,10 @@ void SDL_EVDEV_kbd_keycode(SDL_EVDEV_keyboard_state *kbd, unsigned int keycode, 
         if (keycode > 95) {
             keycode -= 7;
         }
+        if (keycode >= ALTGR_OFFSET) {
+            // The rest of the map is for the same keys together with AltGr
+            return;
+        }
         if (vc_kbd_led(kbd, ALKED) || (kbd->shift_state & 0x8)) {
             keycode += ALTGR_OFFSET;
         }

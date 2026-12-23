@@ -187,8 +187,77 @@ static void lock_state(void)
     stop(keyboard);
 }
 
+/* The key codes from 96 on are 7 higher than the index in the key map */
+#define LAST_KEY_IN_MAP (ALTGR_OFFSET - 1 + 7)
+
+static void set_key(int index, u_int value)
+{
+    static keymap_t key_map;
+    int state;
+
+    for (state = 0; state < NUM_STATES; ++state) {
+        key_map.key[index].map[state] = value;
+    }
+    console.key_map = &key_map;
+}
+
+/* Makes a key map with some keys of a German keyboard, which needs AltGr for @ and other characters */
+static void use_german_keys(void)
+{
+    int i;
+
+    set_key(KEY_Q, 'q');
+    set_key(KEY_Q + ALTGR_OFFSET, '@');
+    set_key(KEY_RIGHTALT - 7, SPCLKEY | ASH);
+    set_key(KEY_RIGHTALT - 7 + ALTGR_OFFSET, SPCLKEY | ASH);
+    set_key(ALTGR_OFFSET - 1, '<');
+    set_key(NUM_KEYS - 1, '|');
+    for (i = 0; i < ALTGR_OFFSET; ++i) {
+        console.key_map->behind_the_end[i].map[0] = '!';
+    }
+}
+
+/* Keys that are not in the map, like the ones for media, don't do anything while AltGr is held */
+static void altgr_keys(void)
+{
+    SDL_EVDEV_keyboard_state *keyboard;
+    int i;
+
+    use_german_keys();
+    keyboard = start();
+    check_key(keyboard, KEY_Q, "q");
+    check_key(keyboard, LAST_KEY_IN_MAP, "<");
+    SDL_EVDEV_kbd_keycode(keyboard, KEY_RIGHTALT, 1);
+    check_key(keyboard, KEY_Q, "@");
+    check_key(keyboard, LAST_KEY_IN_MAP, "|");
+    for (i = LAST_KEY_IN_MAP + 1; i < NUM_KEYS; ++i) {
+        check_key(keyboard, i, "");
+    }
+    check_key(keyboard, KEY_Q, "@");
+    SDL_EVDEV_kbd_keycode(keyboard, KEY_RIGHTALT, 0);
+    check_key(keyboard, KEY_Q, "q");
+    stop(keyboard);
+}
+
+/* Without AltGr, they don't do what other keys do with AltGr either */
+static void high_keys(void)
+{
+    SDL_EVDEV_keyboard_state *keyboard;
+    int i;
+
+    use_german_keys();
+    keyboard = start();
+    for (i = LAST_KEY_IN_MAP + 1; i < NUM_KEYS; ++i) {
+        check_key(keyboard, i, "");
+    }
+    check_key(keyboard, KEY_Q, "q");
+    stop(keyboard);
+}
+
 static const RegressionCase cases[] = {
     { "lock_state", lock_state },
+    { "altgr_keys", altgr_keys },
+    { "high_keys", high_keys },
     { NULL, NULL }
 };
 

@@ -39,5 +39,7 @@ if(SDL_DUMMYVIDEO)
         SOURCES regress_bsd_freebsd_keyboard.c
         CASES
             lock_state
+            altgr_keys
+            high_keys
     )
 endif()
