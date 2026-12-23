@@ -89,7 +89,7 @@ static bool HandleSendSignal(DBusConnection *service, DBusMessage *call)
 }
 
 /* Looks for an entry of a dictionary with the type a{sv} and enters its value. */
-static bool FindDictValue(DBusMessageIter *dict, const char *key, DBusMessageIter *value)
+static inline bool FindDictValue(DBusMessageIter *dict, const char *key, DBusMessageIter *value)
 {
     DBusMessageIter entries, entry;
     const char *name;

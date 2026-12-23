@@ -47,3 +47,11 @@ add_sdl_regression_test(dbus/portal
         camera_access
         camera_malformed_response
 )
+
+add_sdl_regression_test(dbus/fcitx
+    SOURCES regress_dbus_fcitx.c testbus.c
+    LIBRARIES PkgConfig::PkgDBus
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    CASES
+        commit_string_with_wrong_types
+)

@@ -173,9 +173,10 @@ static DBusHandlerResult DBus_MessageFilter(DBusConnection *conn, DBusMessage *m
         const char *text = NULL;
 
         dbus->message_iter_init(msg, &iter);
-        dbus->message_iter_get_basic(&iter, &text);
-
-        SDL_SendKeyboardText(text);
+        if (dbus->message_iter_get_arg_type(&iter) == DBUS_TYPE_STRING) {
+            dbus->message_iter_get_basic(&iter, &text);
+            SDL_SendKeyboardText(text);
+        }
 
         return DBUS_HANDLER_RESULT_HANDLED;
     }
