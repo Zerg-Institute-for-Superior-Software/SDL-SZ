@@ -28,6 +28,17 @@
 static Display *peer;
 static Window root;
 
+/* OpenGL drivers don't free everything, and LeakSanitizer can't tell whose memory it is when they have been unloaded. */
+static bool driver_leaks;
+
+/* LeakSanitizer calls this, if the test is built with it. */
+extern int __lsan_is_turned_off(void);
+
+int __lsan_is_turned_off(void)
+{
+    return driver_leaks;
+}
+
 static Atom PeerAtom(const char *name)
 {
     return X11_XInternAtom(peer, name, False);
@@ -1119,6 +1130,27 @@ static void colormap_is_freed(void)
     QuitPeer();
 }
 
+/* SDL needs a window to ask GLX what it supports */
+static void colormap_for_glx_is_freed(void)
+{
+    driver_leaks = true;
+    StartPeer();
+    SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "0");
+    real_XCreateColormap = X11_XCreateColormap;
+    X11_XCreateColormap = RecordingCreateColormap;
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    colormap_count = 0;
+    if (!SDL_GL_LoadLibrary(NULL) || colormap_count == 0) {
+        SKIP("GLX doesn't work");
+    }
+    CHECK_INT(colormap_count, 1);
+    CHECK(!ColormapExists(last_colormap));
+    SDL_GL_UnloadLibrary();
+
+    QuitPeer();
+}
+
 /* The program that manages the desktop settings can start, or start again, while there is a window */
 static void settings_manager_starts_late(void)
 {
@@ -1970,6 +2002,7 @@ static const RegressionCase cases[] = {
     { "parent_of_former_modal_window", parent_of_former_modal_window },
     { "parent_of_recreated_window", parent_of_recreated_window },
     { "colormap_is_freed", colormap_is_freed },
+    { "colormap_for_glx_is_freed", colormap_for_glx_is_freed },
     { "settings_manager_starts_late", settings_manager_starts_late },
     { "sync_window_with_child_windows", sync_window_with_child_windows },
     { "sync_destroyed_window", sync_destroyed_window },

@@ -354,6 +354,7 @@ static void X11_GL_InitExtensions(SDL_VideoDevice *_this)
     const int screen = DefaultScreen(display);
     XVisualInfo *vinfo = NULL;
     Window w = 0;
+    Colormap colormap = None;
     GLXContext prev_ctx = NULL;
     GLXDrawable prev_drawable = 0;
     Display *prev_display = NULL;
@@ -383,9 +384,9 @@ static void X11_GL_InitExtensions(SDL_VideoDevice *_this)
 
             xattr.background_pixel = 0;
             xattr.border_pixel = 0;
-            xattr.colormap =
-                X11_XCreateColormap(display, RootWindow(display, screen),
-                                    vinfo->visual, AllocNone);
+            colormap = X11_XCreateColormap(display, RootWindow(display, screen),
+                                           vinfo->visual, AllocNone);
+            xattr.colormap = colormap;
             w = X11_XCreateWindow(display, RootWindow(display, screen), 0, 0,
                                   32, 32, 0, vinfo->depth, InputOutput, vinfo->visual,
                                   (CWBackPixel | CWBorderPixel | CWColormap), &xattr);
@@ -501,6 +502,9 @@ static void X11_GL_InitExtensions(SDL_VideoDevice *_this)
 
     if (w) {
         X11_XDestroyWindow(display, w);
+    }
+    if (colormap) {
+        X11_XFreeColormap(display, colormap);
     }
     X11_PumpEvents(_this);
 }
