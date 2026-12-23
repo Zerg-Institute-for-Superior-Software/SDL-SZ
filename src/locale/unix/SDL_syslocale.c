@@ -42,6 +42,10 @@ static void normalize_locale_str(char *dst, char *str, size_t buflen)
     }
 
     if (*str) {
+        const size_t len = SDL_strlen(dst) + (*dst ? 1 : 0) + SDL_strlen(str);
+        if (len >= buflen) {
+            return; // leave it out, a part of the name could be a different locale.
+        }
         if (*dst) {
             SDL_strlcat(dst, ",", buflen); // SDL has these split by commas
         }
@@ -66,30 +70,28 @@ bool SDL_SYS_GetPreferredLocales(char *buf, size_t buflen)
 {
     // !!! FIXME: should we be using setlocale()? Or some D-Bus thing?
     bool isstack;
-    const char *envr;
+    const char *lang = SDL_getenv("LANG"); // LANG is the primary locale (maybe)
+    const char *language = SDL_getenv("LANGUAGE"); // fallback languages
+    const size_t tmplen = (lang ? SDL_strlen(lang) : 0) + 1 + (language ? SDL_strlen(language) : 0) + 1;
     char *tmp;
 
     SDL_assert(buflen > 0);
-    tmp = SDL_small_alloc(char, buflen, &isstack);
+    tmp = SDL_small_alloc(char, tmplen, &isstack);
     if (!tmp) {
         return false;
     }
 
     *tmp = '\0';
 
-    // LANG is the primary locale (maybe)
-    envr = SDL_getenv("LANG");
-    if (envr) {
-        SDL_strlcpy(tmp, envr, buflen);
+    if (lang) {
+        SDL_strlcpy(tmp, lang, tmplen);
     }
 
-    // fallback languages
-    envr = SDL_getenv("LANGUAGE");
-    if (envr) {
+    if (language) {
         if (*tmp) {
-            SDL_strlcat(tmp, ":", buflen);
+            SDL_strlcat(tmp, ":", tmplen);
         }
-        SDL_strlcat(tmp, envr, buflen);
+        SDL_strlcat(tmp, language, tmplen);
     }
 
     if (*tmp == '\0') {
