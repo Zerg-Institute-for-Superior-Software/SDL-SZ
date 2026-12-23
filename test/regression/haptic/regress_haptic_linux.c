@@ -179,6 +179,7 @@ static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
 
 #include "objecttable.h"
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 static SDL_HapticID haptics[MAX_DEVICES + 1];
 
@@ -534,6 +535,58 @@ static void use_destroyed_effect(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+/* Without memory for one of its parts, a device is either not opened or can be used like any other */
+static void open_out_of_memory(void)
+{
+#ifdef SDL_JOYSTICK_LINUX
+    static struct joystick_hwdata hwdata;
+    static SDL_Joystick joystick;
+    int from_joystick, i;
+
+    PlugWheel(0);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    REQUIRE(UpdateHaptics() == 1);
+
+    /* The joystick of the same device */
+    hwdata.fd = FIRST_FD;
+    hwdata.fname = (char *)devices[0].path;
+    joystick.driver = &SDL_LINUX_JoystickDriver;
+    joystick.hwdata = &hwdata;
+    joystick.instance_id = SDL_GetNextObjectID();
+    REQUIRE(SDL_SetObjectValid(&joystick, SDL_OBJECT_TYPE_JOYSTICK, true));
+
+    for (from_joystick = 0; from_joystick < 2; ++from_joystick) {
+        bool failed = true;
+
+        for (i = 0; failed; ++i) {
+            SDL_Haptic *haptic;
+
+            FailAllocation(i);
+            haptic = from_joystick ? SDL_OpenHapticFromJoystick(&joystick) : SDL_OpenHaptic(haptics[0]);
+            failed = RestoreAllocations();
+            printf("allocation %d: %s\n", i, haptic ? "opened" : "not opened");
+            fflush(stdout);
+            CHECK(haptic || failed);
+            if (haptic) {
+                CHECK(SDL_OpenHapticFromJoystick(&joystick) == haptic);
+                CHECK(SDL_OpenHaptic(haptics[0]) == haptic);
+                CHECK_INT(devices[0].num_open, 1);
+                SDL_CloseHaptic(haptic);
+                SDL_CloseHaptic(haptic);
+                SDL_CloseHaptic(haptic);
+            }
+            CHECK_INT(devices[0].num_open, 0);
+        }
+        CHECK(i > 3); /* there were allocations that could fail */
+    }
+
+    SDL_SetObjectValid(&joystick, SDL_OBJECT_TYPE_JOYSTICK, false);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+#else
+    SKIP("without the Linux joystick driver");
+#endif
+}
+
 static void *OpenFirstHaptic(void)
 {
     return SDL_OpenHaptic(haptics[0]);
@@ -603,6 +656,7 @@ static const RegressionCase cases[] = {
     { "find_mouse_with_lost_device", find_mouse_with_lost_device },
     { "spherical_direction", spherical_direction },
     { "use_destroyed_effect", use_destroyed_effect },
+    { "open_out_of_memory", open_out_of_memory },
     { "full_object_table", full_object_table },
     { "long_name", long_name },
     { NULL, NULL }

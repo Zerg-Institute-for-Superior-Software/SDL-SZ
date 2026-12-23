@@ -14,6 +14,7 @@ if(SDL_HAPTIC_LINUX)
             find_mouse_with_lost_device
             spherical_direction
             use_destroyed_effect
+            open_out_of_memory
             full_object_table
             long_name
     )

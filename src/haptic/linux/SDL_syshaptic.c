@@ -473,6 +473,10 @@ bool SDL_SYS_HapticOpen(SDL_Haptic *haptic)
 
     // Set the fname.
     haptic->hwdata->fname = SDL_strdup(item->fname);
+    if (!haptic->hwdata->fname) {
+        SDL_SYS_HapticClose(haptic);
+        return false;
+    }
     return true;
 }
 
@@ -580,6 +584,10 @@ bool SDL_SYS_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystick)
     }
 
     haptic->hwdata->fname = SDL_strdup(joystick->hwdata->fname);
+    if (!haptic->hwdata->fname) {
+        SDL_SYS_HapticClose(haptic);
+        return false;
+    }
 
     name = SDL_SYS_HapticNameFromFD(fd);
     if (name) {
