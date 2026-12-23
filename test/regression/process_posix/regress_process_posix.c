@@ -123,6 +123,7 @@ static int CloseWithCheck(int fd)
 #include "regression.h"
 
 #include "../../testautomation_memory.h"
+#include "checkedmemory.h"
 
 /* This program can also be the process that a test starts: "--child <mode> ..." */
 static const char *program;
@@ -848,10 +849,19 @@ static void destroy_running_process(void)
     pid_t pids[5];
     pid_t running;
     SDL_Process *process;
-    const int allocations = SDL_GetNumAllocations();
+    int allocations;
     int i;
 
+    REQUIRE(InstallCheckedMemory());
     REQUIRE(!HasChildren());
+
+    /* This allocates memory that is kept, like the environment */
+    process = SDL_CreateProcess(sleep_args, false);
+    REQUIRE(process != NULL);
+    CHECK(SDL_KillProcess(process, true));
+    CHECK(SDL_WaitProcess(process, true, NULL));
+    SDL_DestroyProcess(process);
+    allocations = GetNumCheckedBlocks();
 
     /* These are running until SDL_DestroyProcess() closes their input */
     for (i = 0; i < SDL_arraysize(pids); ++i) {
@@ -893,7 +903,7 @@ static void destroy_running_process(void)
     CHECK(SDL_WaitProcess(process, true, NULL));
     SDL_DestroyProcess(process);
     CHECK(!HasChildren());
-    CHECK_INT(SDL_GetNumAllocations(), allocations);
+    CHECK_INT(GetNumCheckedBlocks(), allocations);
 }
 
 static const RegressionCase cases[] = {

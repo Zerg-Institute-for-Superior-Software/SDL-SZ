@@ -21,6 +21,7 @@
 
 #include "regression.h"
 #include "../../testautomation_memory.h"
+#include "../checkedmemory.h"
 
 #ifdef SDL_VIDEO_VULKAN
 
@@ -186,6 +187,7 @@ static void failed_attribute_callbacks(void)
     SDL_GLContext context;
     int i;
 
+    REQUIRE(InstallCheckedMemory());
     Init();
     window = CreateOpenGLWindow(64, 64, 0);
     context = CreateContext(window);
@@ -197,7 +199,7 @@ static void failed_attribute_callbacks(void)
 
         printf("%s\n", tests[i].error);
         SDL_EGL_SetAttributeCallbacks(NULL, tests[i].surface_callback, tests[i].context_callback, NULL);
-        allocations = SDL_GetNumAllocations();
+        allocations = GetNumCheckedBlocks();
         if (tests[i].context_callback) {
             CHECK(SDL_GL_CreateContext(window) == NULL);
         } else {
@@ -205,7 +207,7 @@ static void failed_attribute_callbacks(void)
             CHECK(SDL_EGL_CreateSurface(SDL_GetVideoDevice(), window, (NativeWindowType)0) == EGL_NO_SURFACE);
         }
         CHECK_STRING(SDL_GetError(), tests[i].error);
-        CHECK_INT(SDL_GetNumAllocations(), allocations);
+        CHECK_INT(GetNumCheckedBlocks(), allocations);
         SDL_EGL_SetAttributeCallbacks(NULL, NULL, NULL, NULL);
 
         /* The library is still in use by the window */
