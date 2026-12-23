@@ -30,6 +30,7 @@ add_sdl_regression_test(x11toolkit
         centered_on_parent
         centered_on_primary_monitor
         no_primary_monitor_info
+        no_monitor_position
         repaint_without_shared_pixmaps
 )
 

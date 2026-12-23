@@ -1484,6 +1484,7 @@ bool X11Toolkit_CreateWindowRes(SDL_ToolkitWindowX11 *data, int w, int h, int cx
                     X11_XRRFreeScreenResources(screen_res);
                 } else {
                     X11_XRRFreeOutputInfo(out_info);
+                    X11_XRRFreeScreenResources(screen_res);
                     goto NOXRANDR;
                 }
             } else {

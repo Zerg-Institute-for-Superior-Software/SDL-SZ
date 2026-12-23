@@ -1644,7 +1644,67 @@ static void no_primary_monitor_info(void)
     CheckBoxOnMonitor();
 }
 
+static SDL_DYNX11FN_XRRGetScreenResourcesCurrent real_XRRGetScreenResourcesCurrent;
+static SDL_DYNX11FN_XRRFreeScreenResources real_XRRFreeScreenResources;
+static int resources_requested;
+static int resources_freed;
+
+static XRRScreenResources *CountedScreenResources(Display *display, Window window)
+{
+    XRRScreenResources *resources = real_XRRGetScreenResourcesCurrent(display, window);
+
+    if (resources) {
+        ++resources_requested;
+    }
+    return resources;
+}
+
+static void FreeCountedScreenResources(XRRScreenResources *resources)
+{
+    ++resources_freed;
+    real_XRRFreeScreenResources(resources);
+}
+
+static XRRCrtcInfo *NoCrtcInfo(Display *display, XRRScreenResources *resources, RRCrtc crtc)
+{
+    return NULL;
+}
+
+/* A monitor can be turned off while SDL asks where it is. The box still works, and nothing leaks. */
+static void no_monitor_position(void)
+{
+    static const UserStep steps[] = { RememberPosition, NULL };
+    SDL_MessageBoxData data;
+    int i;
+
+    NeedMonitor();
+    X11_XRRGetCrtcInfo = NoCrtcInfo;
+    real_XRRGetScreenResourcesCurrent = X11_XRRGetScreenResourcesCurrent;
+    X11_XRRGetScreenResourcesCurrent = CountedScreenResources;
+    real_XRRFreeScreenResources = X11_XRRFreeScreenResources;
+    X11_XRRFreeScreenResources = FreeCountedScreenResources;
+
+    SDL_zero(data);
+    data.title = "Test";
+    data.message = "Message";
+    for (i = 0; i < 2; ++i) {
+        have_primary_output = (i == 0);
+        resources_requested = 0;
+        resources_freed = 0;
+        CHECK(ShowBox(&data, NULL, steps));
+        if (!resources_requested) {
+            SKIP("the X server doesn't support XRandR");
+        }
+        CHECK_INT(resources_freed, resources_requested);
+    }
+}
+
 #else
+
+static void no_monitor_position(void)
+{
+    SKIP("SDL was built without XRandR");
+}
 
 static void no_primary_monitor_info(void)
 {
@@ -1744,6 +1804,7 @@ static const RegressionCase cases[] = {
     { "centered_on_parent", centered_on_parent },
     { "centered_on_primary_monitor", centered_on_primary_monitor },
     { "no_primary_monitor_info", no_primary_monitor_info },
+    { "no_monitor_position", no_monitor_position },
     { "repaint_without_shared_pixmaps", repaint_without_shared_pixmaps },
     { NULL, NULL }
 };
