@@ -46,7 +46,12 @@ class Heap {
         // and not into a signed integer on wasm32.
         this.base = platform === 'wasm64' ? 0x120000000 : 0x90000000;
         this.HEAP32 = new Proxy(new Int32Array(this.memory), {
-            get: (words, i) => words[i - this.base / 4],
+            get: (words, i) => {
+                if (i === 'subarray') {
+                    return (begin, end) => words.subarray(begin - this.base / 4, end - this.base / 4);
+                }
+                return words[i - this.base / 4];
+            },
             set: (words, i, value) => { words[i - this.base / 4] = value; return true; },
         });
     }
@@ -675,6 +680,48 @@ async function dialogWasm64() {
 }
 
 //
+// Custom cursors
+//
+
+async function cursorWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const image = [];
+        const address = (pointer) => (platform === 'wasm64' ? Number(pointer) : pointer >>> 0);
+        const page = new Page(platform, {
+            document: {
+                createElement: () => ({
+                    getContext: () => ({
+                        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+                        putImageData: ({ data }) => image.push(...data),
+                    }),
+                    toDataURL: () => 'data:image/png;base64,1234',
+                }),
+            },
+            stringToUTF8: (text, pointer, size) => {
+                if (typeof pointer !== 'number') {
+                    throw new TypeError(`The address is a ${typeof pointer}`);
+                }
+                const encoded = new TextEncoder().encode(`${text}\0`);
+                check(`${platform}: size of the URL`, size, encoded.length);
+                page.heap.bytes.set(encoded, address(pointer) - page.heap.base);
+            },
+        });
+        const pixels = page.heap.malloc(2 * 1 * 4);
+        page.heap.HEAP32[pixels / 4] = 0x04030201;
+        page.heap.HEAP32[pixels / 4 + 1] = 0x08070605;
+
+        for (const [x, y, position] of [[0, 0, ')'], [1, 0, ') 1 0']]) {
+            const [block] = page.blocks('Emscripten_CreateCursor');
+            const url = page.runBlock(block, { 'surface->w': 2, 'surface->h': 1, 'hot_x': x, 'hot_y': y, 'conv_surf->pixels': pixels });
+            check(`${platform}: cursor`, page.heap.readString(address(url)), `url(data:image/png;base64,1234${position}, auto`);
+            check(`${platform}: pixels`, image.splice(0), [1, 2, 3, 4, 5, 6, 7, 8]);
+            page.heap.free(address(url));
+        }
+        check(`${platform}: number of allocations`, page.heap.allocations.size, 1);
+    }
+}
+
+//
 // The start of the app, before SDL_Init()
 //
 
@@ -732,6 +779,7 @@ async function startWasm64() {
 const CASES = {
     close_audio_context: closeAudioContext,
     close_microphone: closeMicrophone,
+    cursor_wasm64: cursorWasm64,
     destroy_window_after_file_drop: destroyWindowAfterFileDrop,
     destroy_window_during_file_drop: destroyWindowDuringFileDrop,
     dialog_wasm64: dialogWasm64,
