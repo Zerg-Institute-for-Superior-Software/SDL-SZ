@@ -4163,6 +4163,10 @@ extern SDL_DECLSPEC SDL_GPUCommandBuffer * SDLCALL SDL_AcquireGPUCommandBuffer(
  * terms this means you must ensure that vec3 and vec4 fields are 16-byte
  * aligned.
  *
+ * You can't push more than 32 KiB (32768 bytes) at once. If the data is larger
+ * than that, it is ignored, an error is set, and the slot keeps the data that
+ * it had before.
+ *
  * For detailed information about accessing uniform data from a shader, please
  * refer to SDL_CreateGPUShader.
  *
@@ -4188,6 +4192,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_PushGPUVertexUniformData(
  * terms this means you must ensure that vec3 and vec4 fields are 16-byte
  * aligned.
  *
+ * You can't push more than 32 KiB (32768 bytes) at once. If the data is larger
+ * than that, it is ignored, an error is set, and the slot keeps the data that
+ * it had before.
+ *
  * \param command_buffer a command buffer.
  * \param slot_index the fragment uniform slot to push data to.
  * \param data client data to write.
@@ -4209,6 +4217,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_PushGPUFragmentUniformData(
  * The data being pushed must respect std140 layout conventions. In practical
  * terms this means you must ensure that vec3 and vec4 fields are 16-byte
  * aligned.
+ *
+ * You can't push more than 32 KiB (32768 bytes) at once. If the data is larger
+ * than that, it is ignored, an error is set, and the slot keeps the data that
+ * it had before.
  *
  * \param command_buffer a command buffer.
  * \param slot_index the uniform slot to push data to.

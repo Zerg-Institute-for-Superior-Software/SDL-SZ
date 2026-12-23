@@ -5071,12 +5071,12 @@ static void WEBGPU_INTERNAL_PushUniformData(WebGPUCommandBuffer *cmdBuf, Uint32 
 {
     WebGPURenderer *renderer = cmdBuf->renderer;
 
-    if (length > DEFAULT_UNIFORM_BUFFER_SIZE) {
+    if (length > UNIFORM_BUFFER_SIZE) {
         SET_STRING_ERROR_AND_RETURN("Uniform data is too large!", );
     }
 
     // A shader can access this much behind the offset, even if there's less data.
-    if (*writeOffset + SDL_max(length, UNIFORM_BUFFER_SIZE) > DEFAULT_UNIFORM_BUFFER_SIZE) {
+    if (*writeOffset + UNIFORM_BUFFER_SIZE > DEFAULT_UNIFORM_BUFFER_SIZE) {
         WEBGPU_INTERNAL_UseNextUniformBuffer(cmdBuf, bufferSlot);
         *writeOffset = 0;
     }

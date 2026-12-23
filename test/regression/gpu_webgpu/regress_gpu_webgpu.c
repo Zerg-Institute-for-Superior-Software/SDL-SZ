@@ -3496,6 +3496,59 @@ static void many_uniform_pushes(void)
     }
 }
 
+/* A shader can see 32 KiB of a uniform buffer. More data is refused, and the slot keeps what it had. */
+static void large_uniform_data(void)
+{
+    static Uint32 data[40000 / sizeof(Uint32)];
+    SDL_GPUDevice *device = CreateDevice();
+    UniformPipelines pipelines;
+    UniformStage stage;
+
+    CreateUniformPipelines(device, &pipelines);
+    data[32768 / sizeof(Uint32) - 1] = 5;
+    for (stage = UNIFORMS_VERTEX; stage < NUM_UNIFORM_STAGES; ++stage) {
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
+        SDL_GPURenderPass *render_pass;
+        SDL_GPUComputePass *compute_pass;
+        const Uint32 *buffer;
+
+        printf("stage %d\n", (int)stage);
+        fake.num_uniforms = 0;
+        BeginUniformPass(cmd, stage, &pipelines, &render_pass, &compute_pass);
+        SDL_ClearError();
+        data[0] = 1;
+        PushUniformData(cmd, stage, 1, data, 32768);
+        CHECK(SDL_strcmp(SDL_GetError(), "") == 0);
+        RunUniformShader(render_pass, compute_pass);
+        data[0] = 2;
+        PushUniformData(cmd, stage, 1, data, 32769);
+        CHECK(SDL_strcmp(SDL_GetError(), "Uniform data is too large!") == 0);
+        RunUniformShader(render_pass, compute_pass);
+        SDL_ClearError();
+        data[0] = 3;
+        PushUniformData(cmd, stage, 1, data, sizeof(data));
+        CHECK(SDL_strcmp(SDL_GetError(), "Uniform data is too large!") == 0);
+        RunUniformShader(render_pass, compute_pass);
+        data[0] = 4;
+        PushUniformData(cmd, stage, 1, data, 64);
+        RunUniformShader(render_pass, compute_pass);
+        EndUniformPass(render_pass, compute_pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+        CHECK_INT(GetUniform(stage, 0, 1), 1);
+        CHECK_INT(GetUniform(stage, 1, 1), 1);
+        CHECK_INT(GetUniform(stage, 2, 1), 1);
+        CHECK_INT(GetUniform(stage, 3, 1), 4);
+
+        /* The small data is behind all of the large data */
+        buffer = (const Uint32 *)GetBufferData((SDL_GPUBuffer *)((WebGPURenderer *)device->driverData)->uniformBuffers[stage * MAX_UNIFORM_BUFFERS_PER_STAGE + 1]);
+        CHECK_INT(buffer[32768 / sizeof(Uint32) - 1], 5);
+        CHECK_INT(buffer[32768 / sizeof(Uint32)], 4);
+    }
+    ReleaseUniformPipelines(device, &pipelines);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -3565,6 +3618,7 @@ static const RegressionCase cases[] = {
     { "failed_device", failed_device },
     { "low_power_adapter", low_power_adapter },
     { "many_uniform_pushes", many_uniform_pushes },
+    { "large_uniform_data", large_uniform_data },
     { NULL, NULL }
 };
 

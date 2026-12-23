@@ -69,4 +69,5 @@ add_sdl_regression_test(gpu_webgpu
         failed_device
         low_power_adapter
         many_uniform_pushes
+        large_uniform_data
 )
