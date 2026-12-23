@@ -161,7 +161,7 @@ static float RemapValClamped(float val, float A, float B, float C, float D)
 #define REPORT_HEADER_USB 0x07
 #define REPORT_HEADER_BT  0x00
 
-static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL_DriverSteamHori_Context *ctx, Uint8 *data, int size)
+static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, SDL_DriverSteamHori_Context *ctx, Uint8 *data, int size)
 {
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
@@ -258,9 +258,7 @@ static void HIDAPI_DriverSteamHori_HandleStatePacket(SDL_Joystick *joystick, SDL
         (void)SDL_snprintf(serial, sizeof(serial), "%.2x-%.2x-%.2x-%.2x-%.2x-%.2x",
                                 data[38], data[39], data[40], data[41], data[42], data[43]);
 
-        SDL_AssertJoysticksLocked();
-        SDL_free(joystick->serial);
-        joystick->serial = SDL_strdup(serial);
+        HIDAPI_SetDeviceSerial(device, serial);
         ctx->serial_needs_init = false;
     }
 
@@ -354,7 +352,7 @@ static bool HIDAPI_DriverSteamHori_UpdateDevice(SDL_HIDAPI_Device *device)
             continue;
         }
 
-        HIDAPI_DriverSteamHori_HandleStatePacket(joystick, ctx, data, size);
+        HIDAPI_DriverSteamHori_HandleStatePacket(device, joystick, ctx, data, size);
     }
 
     if (size < 0) {

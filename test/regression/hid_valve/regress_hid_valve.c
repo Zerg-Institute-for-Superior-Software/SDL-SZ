@@ -712,6 +712,30 @@ static void hori_serial_leak(void)
     }
 }
 
+static void hori_serial_after_reopening(void)
+{
+    /* The controller may also have another serial number in its USB descriptor */
+    static wchar_t *usb_serials[] = { NULL, L"device serial" };
+    int i, round;
+
+    for (i = 0; i < (int)SDL_arraysize(usb_serials); ++i) {
+        FakeHid_Plug(USB_VENDOR_HORI, USB_PRODUCT_HORI_STEAM_CONTROLLER, 0, 0, 0);
+        FakeHid_GetInfo()->serial_number = usb_serials[i];
+        InitJoysticks();
+
+        for (round = 0; round < 3; ++round) {
+            SDL_Joystick *joystick = OpenJoystick();
+            const char *serial;
+
+            SendReport(hori_report, sizeof(hori_report));
+            serial = SDL_GetJoystickSerial(joystick);
+            CHECK(serial && SDL_strcmp(serial, HORI_SERIAL) == 0);
+            SDL_CloseJoystick(joystick);
+        }
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "steam_ble_endless_answer", steam_ble_endless_answer },
     { "steam_attributes_length", steam_attributes_length },
@@ -725,6 +749,7 @@ static const RegressionCase cases[] = {
     { "steam_dongle_pairing", steam_dongle_pairing },
     { "triton_other_vendor", triton_other_vendor },
     { "hori_serial_leak", hori_serial_leak },
+    { "hori_serial_after_reopening", hori_serial_after_reopening },
     { NULL, NULL }
 };
 

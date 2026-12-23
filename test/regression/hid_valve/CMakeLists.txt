@@ -19,4 +19,5 @@ add_sdl_regression_test(hid_valve
         steam_dongle_pairing
         triton_other_vendor
         hori_serial_leak
+        hori_serial_after_reopening
 )
