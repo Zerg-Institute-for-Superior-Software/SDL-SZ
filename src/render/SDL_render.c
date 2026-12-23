@@ -2890,7 +2890,7 @@ static bool SDL_LockTextureNative(SDL_Texture *texture, const SDL_Rect *rect, vo
     return true;
 }
 
-// There is nothing to update if the rect has no pixels of the texture, but the application may still write the pixels that it has locked
+// Use a temporary buffer when the rect is empty or extends outside the texture, and copy the visible part on unlock
 static bool SDL_LockTextureOutside(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
 {
     size_t outside_size, outside_pitch;
@@ -2910,9 +2910,105 @@ static bool SDL_LockTextureOutside(SDL_Texture *texture, const SDL_Rect *rect, v
     if (!texture->locked_outside) {
         return false;
     }
+    texture->locked_rect = *rect;
     *pixels = texture->locked_outside;
     *pitch = (int)outside_pitch;
     return true;
+}
+
+static void SDL_UnlockTextureOutside(SDL_Texture *texture)
+{
+    Uint8 *pixels = (Uint8 *)texture->locked_outside;
+    const SDL_Rect rect = texture->locked_rect;
+    const SDL_Rect full_rect = { 0, 0, texture->w, texture->h };
+    SDL_Rect clipped;
+
+    texture->locked_outside = NULL;
+
+    if (SDL_ClipRect(&rect, &full_rect, &clipped)) {
+        size_t outside_pitch = 0;
+        if (SDL_CalculateSurfaceSize(texture->format, rect.w, rect.h, NULL, &outside_pitch, false)) {
+            const int dx = clipped.x - rect.x;
+            const int dy = clipped.y - rect.y;
+            const int pitch = (int)outside_pitch;
+
+            switch (texture->format) {
+            case SDL_PIXELFORMAT_YV12:
+            case SDL_PIXELFORMAT_IYUV:
+            case SDL_PIXELFORMAT_I0FL:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const int cpitch = ((rect.w + 1) / 2) * bpp;
+                const size_t ysize = (size_t)rect.h * pitch;
+                const size_t csize = (size_t)((rect.h + 1) / 2) * cpitch;
+                const size_t coff = (size_t)(dy / 2) * cpitch + (size_t)(dx / 2) * bpp;
+                const Uint8 *yplane = pixels + (size_t)dy * pitch + (size_t)dx * bpp;
+                const Uint8 *plane1 = pixels + ysize + coff;
+                const Uint8 *plane2 = pixels + ysize + csize + coff;
+                if (texture->format == SDL_PIXELFORMAT_YV12) {
+                    SDL_UpdateYUVTexture(texture, &clipped, yplane, pitch, plane2, cpitch, plane1, cpitch);
+                } else {
+                    SDL_UpdateYUVTexture(texture, &clipped, yplane, pitch, plane1, cpitch, plane2, cpitch);
+                }
+            } break;
+            case SDL_PIXELFORMAT_I444:
+            case SDL_PIXELFORMAT_I4FL:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const size_t psize = (size_t)rect.h * pitch;
+                const size_t off = (size_t)dy * pitch + (size_t)dx * bpp;
+                const Uint8 *yplane = pixels + off;
+                const Uint8 *uplane = pixels + psize + off;
+                const Uint8 *vplane = pixels + 2 * psize + off;
+                SDL_UpdateYUVTexture(texture, &clipped, yplane, pitch, uplane, pitch, vplane, pitch);
+            } break;
+            case SDL_PIXELFORMAT_NV12:
+            case SDL_PIXELFORMAT_NV21:
+            case SDL_PIXELFORMAT_P010:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const int uvpitch = 2 * ((rect.w + 1) / 2) * bpp;
+                const Uint8 *yplane = pixels + (size_t)dy * pitch + (size_t)dx * bpp;
+                const Uint8 *uvplane = pixels + (size_t)rect.h * pitch + (size_t)(dy / 2) * uvpitch + (size_t)(dx / 2) * 2 * bpp;
+                SDL_UpdateNVTexture(texture, &clipped, yplane, pitch, uvplane, uvpitch);
+            } break;
+            case SDL_PIXELFORMAT_YUY2:
+            case SDL_PIXELFORMAT_UYVY:
+            case SDL_PIXELFORMAT_YVYU:
+            {
+                if (dx & 1) {
+                    const int luma = (texture->format == SDL_PIXELFORMAT_UYVY) ? 1 : 0;
+                    const int chroma = 1 - luma;
+                    for (int y = 0; y < clipped.h; ++y) {
+                        Uint8 *row = pixels + (size_t)(dy + y) * pitch;
+                        for (int m = 0; m < (clipped.w + 1) / 2; ++m) {
+                            const int p = dx + 2 * m;
+                            const Uint8 c0 = row[(size_t)(p - 1) * 2 + chroma];
+                            const Uint8 c1 = row[(size_t)p * 2 + chroma];
+                            const Uint8 y0 = row[(size_t)p * 2 + luma];
+                            const Uint8 y1 = (2 * m + 1 < clipped.w) ? row[(size_t)(p + 1) * 2 + luma] : y0;
+                            row[(size_t)m * 4 + luma] = y0;
+                            row[(size_t)m * 4 + chroma] = c0;
+                            row[(size_t)m * 4 + 2 + luma] = y1;
+                            row[(size_t)m * 4 + 2 + chroma] = c1;
+                        }
+                    }
+                    SDL_UpdateTexture(texture, &clipped, pixels + (size_t)dy * pitch, pitch);
+                } else {
+                    SDL_UpdateTexture(texture, &clipped, pixels + (size_t)dy * pitch + (size_t)dx * 2, pitch);
+                }
+            } break;
+            default:
+            {
+                const int bpp = SDL_BYTESPERPIXEL(texture->format);
+                const size_t xoff = (bpp > 0) ? ((size_t)dx * bpp) : (((size_t)dx * SDL_BITSPERPIXEL(texture->format)) / 8);
+                SDL_UpdateTexture(texture, &clipped, pixels + (size_t)dy * pitch + xoff, pitch);
+            } break;
+            }
+        }
+    }
+
+    SDL_free(pixels);
 }
 
 bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
@@ -2935,7 +3031,10 @@ bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, 
 
     SDL_free(texture->locked_outside);
     texture->locked_outside = NULL;
-    if (SDL_RectEmpty(rect) || rect->x >= texture->w || rect->y >= texture->h || rect->x <= -rect->w || rect->y <= -rect->h) {
+    if (rect->w <= 0 || rect->h <= 0 ||
+        rect->x < 0 || rect->y < 0 ||
+        rect->w > texture->w || rect->h > texture->h ||
+        rect->x > texture->w - rect->w || rect->y > texture->h - rect->h) {
         return SDL_LockTextureOutside(texture, rect, pixels, pitch);
     }
 
@@ -3061,7 +3160,7 @@ void SDL_UnlockTexture(SDL_Texture *texture)
     }
 
     if (texture->locked_outside) {
-        // nothing to do.
+        SDL_UnlockTextureOutside(texture);
     } else
 #ifdef SDL_HAVE_YUV
     if (texture->yuv) {

@@ -613,6 +613,309 @@ static void empty_texture_locks(void)
     DestroyRenderer(renderer);
 }
 
+static bool (*RealUpdateTexture)(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch);
+static int bad_rect_calls;
+
+static bool CheckInsideLockTexture(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, void **pixels, int *pitch)
+{
+    ++num_locks;
+    if (rect->x < 0 || rect->y < 0 || rect->w <= 0 || rect->h <= 0 ||
+        rect->x > texture->w - rect->w || rect->y > texture->h - rect->h) {
+        ++bad_rect_calls;
+    }
+    return RealLockTexture(renderer, texture, rect, pixels, pitch);
+}
+
+static bool CheckInsideUpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_Rect *rect, const void *pixels, int pitch)
+{
+    if (rect->x < 0 || rect->y < 0 || rect->w <= 0 || rect->h <= 0 ||
+        rect->x > texture->w - rect->w || rect->y > texture->h - rect->h) {
+        ++bad_rect_calls;
+    }
+    return RealUpdateTexture(renderer, texture, rect, pixels, pitch);
+}
+
+static void FillLockedPixels(SDL_PixelFormat format, int w, int h, void *pixels, int pitch,
+                             int dx, int dy, int cw, int ch, bool bg)
+{
+    Uint8 *base = (Uint8 *)pixels;
+    int x, y;
+
+    switch (format) {
+    case SDL_PIXELFORMAT_XRGB8888:
+        for (y = 0; y < h; ++y) {
+            Uint32 *row = (Uint32 *)(base + (size_t)y * pitch);
+            for (x = 0; x < w; ++x) {
+                const bool inside = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                row[x] = bg ? 0xFF1428DCu : (inside ? 0xFFDC281Eu : 0xFF1EE01Eu);
+            }
+        }
+        break;
+    case SDL_PIXELFORMAT_RGB565:
+        for (y = 0; y < h; ++y) {
+            Uint16 *row = (Uint16 *)(base + (size_t)y * pitch);
+            for (x = 0; x < w; ++x) {
+                const bool inside = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                /* Blue: (0x14,0x28,0xDC)->0x115B, Red: (0xDC,0x28,0x1E)->0xD943, Green: (0x1E,0xE0,0x1E)->0x1F03 */
+                row[x] = bg ? 0x115Bu : (inside ? 0xD943u : 0x1F03u);
+            }
+        }
+        break;
+    case SDL_PIXELFORMAT_INDEX8:
+        for (y = 0; y < h; ++y) {
+            Uint8 *row = base + (size_t)y * pitch;
+            for (x = 0; x < w; ++x) {
+                const bool inside = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                row[x] = bg ? 0 : (inside ? 1 : 2);
+            }
+        }
+        break;
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    {
+        const int luma = (format == SDL_PIXELFORMAT_UYVY) ? 1 : 0;
+        const int chroma = 1 - luma;
+        const Uint8 u = bg ? 220 : 80;
+        const Uint8 v = bg ? 90 : 230;
+        for (y = 0; y < h; ++y) {
+            Uint8 *row = base + (size_t)y * pitch;
+            for (x = 0; x < ((w + 1) / 2) * 2; x += 2) {
+                const bool in0 = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                const bool in1 = !bg && (x + 1 >= dx && x + 1 < dx + cw && y >= dy && y < dy + ch);
+                row[x * 2 + luma] = bg ? 70 : (in0 ? 90 : 235);
+                row[x * 2 + chroma] = u;
+                row[(x + 1) * 2 + luma] = bg ? 70 : (in1 ? 90 : 235);
+                row[(x + 1) * 2 + chroma] = v;
+            }
+        }
+    } break;
+    case SDL_PIXELFORMAT_IYUV:
+    case SDL_PIXELFORMAT_YV12:
+    {
+        const int cpitch = (w + 1) / 2;
+        const int ch_rows = (h + 1) / 2;
+        Uint8 *plane1 = base + (size_t)h * pitch;
+        Uint8 *plane2 = plane1 + (size_t)ch_rows * cpitch;
+        const Uint8 u = bg ? 220 : 80;
+        const Uint8 v = bg ? 90 : 230;
+        for (y = 0; y < h; ++y) {
+            Uint8 *row = base + (size_t)y * pitch;
+            for (x = 0; x < w; ++x) {
+                const bool inside = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                row[x] = bg ? 70 : (inside ? 90 : 235);
+            }
+        }
+        SDL_memset(plane1, format == SDL_PIXELFORMAT_YV12 ? v : u, (size_t)ch_rows * cpitch);
+        SDL_memset(plane2, format == SDL_PIXELFORMAT_YV12 ? u : v, (size_t)ch_rows * cpitch);
+    } break;
+    case SDL_PIXELFORMAT_NV12:
+    {
+        const int uvpitch = 2 * ((w + 1) / 2);
+        const int ch_rows = (h + 1) / 2;
+        Uint8 *uv = base + (size_t)h * pitch;
+        const Uint8 u = bg ? 220 : 80;
+        const Uint8 v = bg ? 90 : 230;
+        for (y = 0; y < h; ++y) {
+            Uint8 *row = base + (size_t)y * pitch;
+            for (x = 0; x < w; ++x) {
+                const bool inside = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                row[x] = bg ? 70 : (inside ? 90 : 235);
+            }
+        }
+        for (y = 0; y < ch_rows; ++y) {
+            Uint8 *row = uv + (size_t)y * uvpitch;
+            for (x = 0; x < uvpitch; x += 2) {
+                row[x] = u;
+                row[x + 1] = v;
+            }
+        }
+    } break;
+    case SDL_PIXELFORMAT_I444:
+    {
+        Uint8 *uplane = base + (size_t)h * pitch;
+        Uint8 *vplane = uplane + (size_t)h * pitch;
+        for (y = 0; y < h; ++y) {
+            Uint8 *yrow = base + (size_t)y * pitch;
+            Uint8 *urow = uplane + (size_t)y * pitch;
+            Uint8 *vrow = vplane + (size_t)y * pitch;
+            for (x = 0; x < w; ++x) {
+                const bool inside = !bg && (x >= dx && x < dx + cw && y >= dy && y < dy + ch);
+                yrow[x] = bg ? 70 : (inside ? 90 : 235);
+                urow[x] = bg ? 220 : (inside ? 80 : 60);
+                vrow[x] = bg ? 90 : (inside ? 230 : 60);
+            }
+        }
+    } break;
+    default:
+        REQUIRE(false);
+        break;
+    }
+}
+
+/* Locking a rectangle that lies partly outside the texture wrote outside of its memory or failed. */
+static void partly_outside_texture_locks(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_INDEX8,
+        SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY,
+        SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_I444
+    };
+    static const SDL_Rect rects[] = {
+        { -5, 0, 10, 8 },
+        { 3, 0, 10, 8 },
+        { 0, -5, 8, 10 },
+        { 0, 3, 8, 10 },
+        { -4, -4, 16, 16 },
+        { -3, -3, 8, 8 },
+        { 4, 4, 6, 6 }
+    };
+    static const SDL_Color colors[3] = {
+        { 0x14, 0x28, 0xDC, 0xFF },
+        { 0xDC, 0x28, 0x1E, 0xFF },
+        { 0x1E, 0xE0, 0x1E, 0xFF }
+    };
+    const SDL_Rect full = { 0, 0, 8, 8 };
+    const SDL_FRect dst = { 0.0f, 0.0f, 8.0f, 8.0f };
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Palette *palette = SDL_CreatePalette(3);
+    int i, j;
+
+    REQUIRE(palette != NULL);
+    REQUIRE(SDL_SetPaletteColors(palette, colors, 0, 3));
+    REQUIRE(renderer->texture_formats[0] == formats[0]);
+    renderer->num_texture_formats = 1;
+
+    RealLockTexture = renderer->LockTexture;
+    RealUnlockTexture = renderer->UnlockTexture;
+    RealUpdateTexture = renderer->UpdateTexture;
+    renderer->LockTexture = CheckInsideLockTexture;
+    renderer->UnlockTexture = CountUnlockTexture;
+    renderer->UpdateTexture = CheckInsideUpdateTexture;
+
+    for (i = 0; i < (int)SDL_arraysize(formats); ++i) {
+        SDL_Texture *texture = SDL_CreateTexture(renderer, formats[i], SDL_TEXTUREACCESS_STREAMING, 8, 8);
+        const bool is_subsampled_yuv = (formats[i] == SDL_PIXELFORMAT_YUY2 || formats[i] == SDL_PIXELFORMAT_UYVY ||
+                                        formats[i] == SDL_PIXELFORMAT_IYUV || formats[i] == SDL_PIXELFORMAT_YV12 ||
+                                        formats[i] == SDL_PIXELFORMAT_NV12);
+        void *pixels;
+        int pitch;
+
+        if (!texture && SDL_ISPIXELFORMAT_FOURCC(formats[i])) {
+            continue; /* SDL was built without support for YUV */
+        }
+        REQUIRE(texture != NULL);
+        if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+            REQUIRE(SDL_SetTexturePalette(texture, palette));
+        }
+        REQUIRE(SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST));
+
+        bad_rect_calls = 0;
+        for (j = 0; j < (int)SDL_arraysize(rects); ++j) {
+            SDL_Rect clipped;
+            SDL_Surface *picture;
+            int x, y;
+
+            REQUIRE(SDL_ClipRect(&rects[j], &full, &clipped));
+
+            /* Reset texture to background blue */
+            REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+            FillLockedPixels(formats[i], 8, 8, pixels, pitch, 0, 0, 8, 8, true);
+            SDL_UnlockTexture(texture);
+
+            /* Lock partly outside and write the whole requested area */
+            pixels = NULL;
+            pitch = -1;
+            REQUIRE(SDL_LockTexture(texture, &rects[j], &pixels, &pitch));
+            REQUIRE(pixels != NULL);
+            CHECK(pitch >= rects[j].w * SDL_BYTESPERPIXEL(formats[i]));
+            FillLockedPixels(formats[i], rects[j].w, rects[j].h, pixels, pitch,
+                             clipped.x - rects[j].x, clipped.y - rects[j].y, clipped.w, clipped.h, false);
+            SDL_UnlockTexture(texture);
+            CHECK_INT(bad_rect_calls, 0);
+
+            /* Render and verify visible pixels were updated and untouched pixels kept background */
+            REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+            REQUIRE(SDL_RenderClear(renderer));
+            REQUIRE(SDL_RenderTexture(renderer, texture, NULL, &dst));
+            picture = SDL_RenderReadPixels(renderer, &full);
+            REQUIRE(picture != NULL);
+
+            for (y = 0; y < 8; ++y) {
+                for (x = 0; x < 8; ++x) {
+                    Uint8 r = 0, g = 0, b = 0, a = 0;
+                    const bool in_clipped = (x >= clipped.x && x < clipped.x + clipped.w &&
+                                             y >= clipped.y && y < clipped.y + clipped.h);
+                    REQUIRE(SDL_ReadSurfacePixel(picture, x, y, &r, &g, &b, &a));
+                    if (in_clipped) {
+                        if (!(r > 150 && g < 100 && b < 80)) {
+                            printf("%s rect %d,%d %dx%d at (%d,%d): got rgb(%u,%u,%u), expected red\n",
+                                   SDL_GetPixelFormatName(formats[i]), rects[j].x, rects[j].y, rects[j].w, rects[j].h,
+                                   x, y, r, g, b);
+                        }
+                        CHECK(r > 150 && g < 100 && b < 80);
+                    } else if (!is_subsampled_yuv || ((x & ~1) != (clipped.x & ~1) && (x & ~1) != ((clipped.x + clipped.w - 1) & ~1) &&
+                                                      (y & ~1) != (clipped.y & ~1) && (y & ~1) != ((clipped.y + clipped.h - 1) & ~1))) {
+                        if (!(b > 150 && r < 80 && g < 100)) {
+                            printf("%s rect %d,%d %dx%d at (%d,%d): got rgb(%u,%u,%u), expected blue\n",
+                                   SDL_GetPixelFormatName(formats[i]), rects[j].x, rects[j].y, rects[j].w, rects[j].h,
+                                   x, y, r, g, b);
+                        }
+                        CHECK(b > 150 && r < 80 && g < 100);
+                    }
+                }
+            }
+            SDL_DestroySurface(picture);
+        }
+
+        /* SDL_LockTextureToSurface() clips by itself and stays correct */
+        if (!SDL_ISPIXELFORMAT_FOURCC(formats[i])) {
+            SDL_Surface *surface = NULL;
+            SDL_Rect clipped;
+            SDL_Surface *picture;
+            Uint8 r = 0, g = 0, b = 0, a = 0;
+
+            REQUIRE(SDL_ClipRect(&rects[0], &full, &clipped));
+            REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+            FillLockedPixels(formats[i], 8, 8, pixels, pitch, 0, 0, 8, 8, true);
+            SDL_UnlockTexture(texture);
+
+            REQUIRE(SDL_LockTextureToSurface(texture, &rects[0], &surface));
+            REQUIRE(surface != NULL);
+            CHECK_INT(surface->w, clipped.w);
+            CHECK_INT(surface->h, clipped.h);
+            CHECK(texture->locked_outside == NULL);
+            FillLockedPixels(formats[i], surface->w, surface->h, surface->pixels, surface->pitch, 0, 0, surface->w, surface->h, false);
+            SDL_UnlockTexture(texture);
+            CHECK(texture->locked_surface == NULL);
+
+            REQUIRE(SDL_RenderTexture(renderer, texture, NULL, &dst));
+            picture = SDL_RenderReadPixels(renderer, &full);
+            REQUIRE(picture != NULL);
+            REQUIRE(SDL_ReadSurfacePixel(picture, 0, 0, &r, &g, &b, &a));
+            CHECK(r > 150 && g < 100 && b < 80);
+            REQUIRE(SDL_ReadSurfacePixel(picture, 7, 7, &r, &g, &b, &a));
+            CHECK(b > 150 && r < 80 && g < 100);
+            SDL_DestroySurface(picture);
+        }
+
+        /* An inside rect still takes the direct path without locked_outside */
+        if (!SDL_ISPIXELFORMAT_FOURCC(formats[i])) {
+            const SDL_Rect inside = { 2, 2, 4, 4 };
+            num_locks = num_unlocks = 0;
+            REQUIRE(SDL_LockTexture(texture, &inside, &pixels, &pitch));
+            CHECK(texture->locked_outside == NULL);
+            SDL_UnlockTexture(texture);
+            CHECK_INT(num_locks, i < 2 ? 1 : 0);
+            CHECK_INT(num_unlocks, num_locks);
+        }
+
+        SDL_DestroyTexture(texture);
+    }
+
+    SDL_DestroyPalette(palette);
+    DestroyRenderer(renderer);
+}
+
 static bool (*RealRunCommandQueue)(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize);
 static int num_shape_draws, num_other_draws;
 
@@ -773,6 +1076,7 @@ int main(int argc, char *argv[])
         { "failed_render_target", failed_render_target },
         { "failed_texture_update", failed_texture_update },
         { "empty_texture_locks", empty_texture_locks },
+        { "partly_outside_texture_locks", partly_outside_texture_locks },
         { "window_shape_with_gpu_state", window_shape_with_gpu_state },
         { "rotation_by_many_turns", rotation_by_many_turns },
         { NULL, NULL }
