@@ -160,7 +160,8 @@ static struct
     SDL_EventEntry *head;
     SDL_EventEntry *tail;
     SDL_EventEntry *free;
-} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL };
+    SDL_AtomicInt app_calls; // Not 0 while the thread that has the lock is calling the application
+} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL, { 0 } };
 
 
 SDL_Mutex *SDL_event_lock = NULL; // This needs to support recursive locks
@@ -1069,13 +1070,21 @@ static void SDL_LogEvent(const SDL_Event *event)
     }
 }
 
+static void SDL_CancelRunningMainThreadCallbacks(void);
+
 void SDL_StopEventLoop(void)
 {
     const char *report = SDL_GetHint("SDL_EVENT_QUEUE_STATISTICS");
     int i;
     SDL_EventEntry *entry;
 
-    SDL_LockMutex(SDL_EventQ.lock);
+    if (!SDL_TryLockMutex(SDL_EventQ.lock)) {
+        if (SDL_GetAtomicInt(&SDL_EventQ.app_calls) > 0) {
+            // An event filter may wait for a callback that comes after the one that is quitting the events
+            SDL_CancelRunningMainThreadCallbacks();
+        }
+        SDL_LockMutex(SDL_EventQ.lock);
+    }
 
     SDL_EventQ.active = false;
 
@@ -1113,8 +1122,6 @@ void SDL_StopEventLoop(void)
     // Other threads may be waiting for the lock, so it's only destroyed in SDL_DestroyEventLock()
     SDL_UnlockMutex(SDL_EventQ.lock);
 }
-
-static void SDL_CancelRunningMainThreadCallbacks(void);
 
 static void SDL_QuitEventWatches(void)
 {
@@ -1195,7 +1202,9 @@ static int SDL_AddEvent(SDL_Event *event)
 
     // The log output function may pump events, which frees the temporary memory of this thread
     if (SDL_EventLoggingVerbosity > 0) {
+        SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
         SDL_LogEvent(event);
+        SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
     }
 
     if (SDL_EventQ.tail) {
@@ -2094,6 +2103,7 @@ void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
         if (filter) {
             // Cut all events not accepted by the filter
             SDL_LockMutex(SDL_EventQ.lock);
+            SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
             {
                 for (event = SDL_EventQ.head; event; event = next) {
                     next = event->next;
@@ -2102,6 +2112,7 @@ void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
                     }
                 }
             }
+            SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
             SDL_UnlockMutex(SDL_EventQ.lock);
         }
     }
@@ -2140,6 +2151,7 @@ void SDL_RemoveEventWatch(SDL_EventFilter filter, void *userdata)
 void SDL_FilterEvents(SDL_EventFilter filter, void *userdata)
 {
     SDL_LockMutex(SDL_EventQ.lock);
+    SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
     {
         SDL_EventEntry *entry, *next;
         for (entry = SDL_EventQ.head; entry; entry = next) {
@@ -2149,6 +2161,7 @@ void SDL_FilterEvents(SDL_EventFilter filter, void *userdata)
             }
         }
     }
+    SDL_AddAtomicInt(&SDL_EventQ.app_calls, -1);
     SDL_UnlockMutex(SDL_EventQ.lock);
 }
 

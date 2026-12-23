@@ -914,6 +914,109 @@ static void callback_queued_after_events_quit(void)
     CheckNextCallbacks();
 }
 
+/* These call WaitAfterQuitCallback() while the event queue is locked. */
+static int SDLCALL FilterLateEvents(void *userdata)
+{
+    SDL_FilterEvents(WaitAfterQuitCallback, NULL);
+    return 0;
+}
+
+static int SDLCALL SetLateEventFilter(void *userdata)
+{
+    SDL_SetEventFilter(WaitAfterQuitCallback, NULL);
+    return 0;
+}
+
+static SDL_AtomicInt log_waits;
+
+static void SDLCALL WaitAfterQuitLog(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    if (SDL_CompareAndSwapAtomicInt(&log_waits, 1, 0)) {
+        SDL_Event event;
+        event.type = SDL_EVENT_USER;
+        WaitAfterQuitCallback(NULL, &event);
+    }
+}
+
+static void CheckCallbackAfterQuit(SDL_ThreadFunction function)
+{
+    late_thread = SDL_CreateThread(function, "late_thread", NULL);
+    REQUIRE(late_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+    SDL_Delay(100); /* Give the thread the time to queue the callback that it waits for */
+    *called = '\0';
+    SDL_PumpEvents();
+    CHECK(SDL_strcmp(called, "aqb") == 0);
+    SDL_WaitThread(late_thread, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 0);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+}
+
+/* Keeps the event queue locked for a while without waiting for the main thread. */
+static void *SDLCALL SlowEventMalloc(size_t size)
+{
+    if (slow_malloc_thread && SDL_GetCurrentThreadID() == slow_malloc_thread) {
+        slow_malloc_thread = 0;
+        SDL_SignalSemaphore(callback_waiting);
+        SDL_Delay(200);
+    }
+    return original_malloc(size);
+}
+
+static int SDLCALL PushSlowEvent(void *userdata)
+{
+    slow_malloc_thread = SDL_GetCurrentThreadID();
+    return PushUserEvent(NULL);
+}
+
+static void filter_events_waits_for_callback_after_quit(void)
+{
+    SDL_LogOutputFunction log_function;
+    void *log_userdata;
+    SDL_malloc_func malloc_func;
+    SDL_calloc_func calloc_func;
+    SDL_realloc_func realloc_func;
+    SDL_Thread *push_thread;
+
+    InitCanceledCallbacks();
+    PushUserEvent(NULL);
+    CheckCallbackAfterQuit(FilterLateEvents);
+    PushUserEvent(NULL);
+    CheckCallbackAfterQuit(SetLateEventFilter);
+
+    /* The event queue is also locked while an event is logged */
+    SDL_GetLogOutputFunction(&log_function, &log_userdata);
+    SDL_SetLogOutputFunction(WaitAfterQuitLog, NULL);
+    SDL_SetHint(SDL_HINT_EVENT_LOGGING, "1");
+    SDL_SetAtomicInt(&log_waits, 1);
+    CheckCallbackAfterQuit(PushUserEvent);
+    SDL_ResetHint(SDL_HINT_EVENT_LOGGING);
+    SDL_SetLogOutputFunction(log_function, log_userdata);
+
+    /* A callback isn't canceled if the thread that uses the queue will be done with it anyway */
+    SDL_SetAtomicInt(&late_thread_done, 0);
+    RunThread(QueueNamedCallbacks, "q");
+    late_thread = SDL_CreateThread(RunCallback, "run_callback", NULL);
+    REQUIRE(late_thread != NULL);
+    SDL_Delay(100);
+    SDL_GetMemoryFunctions(&malloc_func, &calloc_func, &realloc_func, &original_free);
+    original_malloc = malloc_func;
+    REQUIRE(SDL_SetMemoryFunctions(SlowEventMalloc, calloc_func, realloc_func, original_free));
+    push_thread = SDL_CreateThread(PushSlowEvent, "push_event", NULL);
+    REQUIRE(push_thread != NULL);
+    REQUIRE(SDL_WaitSemaphoreTimeout(callback_waiting, 10000));
+    SDL_PumpEvents();
+    SDL_WaitThread(push_thread, NULL);
+    SDL_WaitThread(late_thread, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&callbacks_run), 1);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, calloc_func, realloc_func, original_free));
+
+    SDL_Quit();
+    SDL_DestroySemaphore(main_waiting);
+    SDL_DestroySemaphore(callback_waiting);
+    SDL_DestroySemaphore(callbacks_canceled);
+}
+
 static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
 {
     return event->type != *(const Uint32 *)userdata;
@@ -1052,6 +1155,7 @@ static const RegressionCase cases[] = {
     { "filter_events_waits_for_callback", filter_events_waits_for_callback },
     { "event_watch_waits_for_callback_after_quit", event_watch_waits_for_callback_after_quit },
     { "callback_queued_after_events_quit", callback_queued_after_events_quit },
+    { "filter_events_waits_for_callback_after_quit", filter_events_waits_for_callback_after_quit },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
     { NULL, NULL }

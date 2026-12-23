@@ -19,6 +19,7 @@ add_sdl_regression_test(event_loop
         filter_events_waits_for_callback
         event_watch_waits_for_callback_after_quit
         callback_queued_after_events_quit
+        filter_events_waits_for_callback_after_quit
         drop_with_unwanted_events
         drop_begin_disabled
 )
