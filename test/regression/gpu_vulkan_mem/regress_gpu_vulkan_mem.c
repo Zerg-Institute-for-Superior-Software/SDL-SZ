@@ -1904,6 +1904,79 @@ static void occlusion_query_offsets(void)
     DestroyDevice(device);
 }
 
+/* A buffer and an image with optimal tiling alias each other if they have a part of the same page, even if they have no
+ * byte in common. The Vulkan specification has this in the chapter "Resource Memory Association". */
+static void CheckGranularity(void)
+{
+    const VkDeviceSize page = fake.buffer_image_granularity;
+    const FakeObject *buffer, *image;
+    int num_aliases = 0;
+
+    for (buffer = fake.objects; buffer; buffer = buffer->next) {
+        if (buffer->type != VK_OBJECT_TYPE_BUFFER || !buffer->bound_memory) {
+            continue;
+        }
+        for (image = fake.objects; image; image = image->next) {
+            if (image->type != VK_OBJECT_TYPE_IMAGE || image->bound_memory != buffer->bound_memory) {
+                continue;
+            }
+            if (buffer->memory_offset / page <= (image->memory_offset + image->size - 1) / page &&
+                image->memory_offset / page <= (buffer->memory_offset + buffer->size - 1) / page) {
+                ++num_aliases;
+            }
+        }
+    }
+    CHECK_INT(num_aliases, 0);
+}
+
+static void buffer_image_granularity(void)
+{
+    /* The last one is the highest that the specification allows */
+    static const VkDeviceSize granularities[] = { 1, 1024, 65536, 131072 };
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(granularities); ++i) {
+        SDL_GPUDevice *device;
+        SDL_GPUBuffer *buffers[12];
+        SDL_GPUTexture *textures[12];
+
+        printf("granularity %d\n", (int)granularities[i]);
+        fflush(stdout);
+        FakeVulkan_Init();
+        fake.get_function = GetFunction;
+        fake.buffer_image_granularity = granularities[i];
+        device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+        REQUIRE(device != NULL);
+
+        /* The larger ones are in other blocks of memory */
+        for (j = 0; j < SDL_arraysize(buffers); ++j) {
+            const Uint32 size = (j % 3 == 2) ? 300 : 20;
+
+            textures[j] = CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER, size, size, 1, 1);
+            buffers[j] = CreateBuffer(device, STORAGE_BUFFER_USAGE, size * size * 32);
+        }
+        CheckGranularity();
+
+        /* Buffers take the place of textures, and textures that of buffers */
+        for (j = 0; j < SDL_arraysize(buffers); j += 2) {
+            SDL_ReleaseGPUTexture(device, textures[j]);
+            SDL_ReleaseGPUBuffer(device, buffers[j + 1]);
+        }
+        SubmitEmptyCommandBuffer(device);
+        for (j = 0; j < SDL_arraysize(buffers); j += 2) {
+            buffers[j + 1] = CreateBuffer(device, STORAGE_BUFFER_USAGE, 256);
+            textures[j] = CreateTexture(device, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        }
+        CheckGranularity();
+
+        for (j = 0; j < SDL_arraysize(buffers); ++j) {
+            SDL_ReleaseGPUTexture(device, textures[j]);
+            SDL_ReleaseGPUBuffer(device, buffers[j]);
+        }
+        DestroyDevice(device);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
@@ -1923,6 +1996,7 @@ static const RegressionCase cases[] = {
     { "failed_submission", failed_submission },
     { "query_buffers", query_buffers },
     { "occlusion_query_offsets", occlusion_query_offsets },
+    { "buffer_image_granularity", buffer_image_granularity },
     { NULL, NULL }
 };
 

@@ -2325,6 +2325,7 @@ static Uint8 VULKAN_INTERNAL_BindMemoryForImage(
     Uint32 i;
     VkMemoryPropertyFlags preferredMemoryPropertyFlags;
     VkMemoryRequirements memoryRequirements;
+    const VkDeviceSize granularity = renderer->physicalDeviceProperties.properties.limits.bufferImageGranularity;
 
     /* Vulkan memory types have several memory properties.
      *
@@ -2342,6 +2343,14 @@ static Uint8 VULKAN_INTERNAL_BindMemoryForImage(
         preferredMemoryPropertyFlags,
         &memoryRequirements,
         &memoryTypeCount);
+
+    /* A buffer and an image alias if they share a page of this size,
+     * so the image gets whole pages.
+     */
+    if (granularity > 1) {
+        memoryRequirements.alignment = SDL_max(memoryRequirements.alignment, granularity);
+        memoryRequirements.size = VULKAN_INTERNAL_NextHighestAlignment(memoryRequirements.size, granularity);
+    }
 
     for (i = 0; i < memoryTypeCount; i += 1) {
         bindResult = VULKAN_INTERNAL_BindResourceMemory(

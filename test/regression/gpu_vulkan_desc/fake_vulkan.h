@@ -71,6 +71,7 @@ static struct
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
+    VkDeviceSize buffer_image_granularity;
     PFN_vkVoidFunction (*get_function)(const char *name); /* returns functions to use instead of those below, or NULL */
 
     /* What the driver has seen */
@@ -721,6 +722,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceProperties(VkPhysicalD
     SDL_zerop(properties);
     properties->apiVersion = VK_API_VERSION_1_0;
     properties->deviceType = fake.device_types[index];
+    properties->limits.bufferImageGranularity = fake.buffer_image_granularity;
     properties->limits.minUniformBufferOffsetAlignment = 256;
     properties->limits.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     SDL_snprintf(properties->deviceName, sizeof(properties->deviceName), "Fake GPU %d", index);
@@ -906,6 +908,7 @@ static void FakeVulkan_Init(void)
     fake.num_devices = 1;
     fake.device_types[0] = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     fake.device_memory[0] = (VkDeviceSize)4 << 30;
+    fake.buffer_image_granularity = 1;
 }
 
 #endif /* fake_vulkan_h_ */

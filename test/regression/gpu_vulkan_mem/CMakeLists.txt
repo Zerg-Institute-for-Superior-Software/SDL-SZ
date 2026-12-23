@@ -20,4 +20,5 @@ add_sdl_regression_test(gpu_vulkan_mem
         failed_submission
         query_buffers
         occlusion_query_offsets
+        buffer_image_granularity
 )
