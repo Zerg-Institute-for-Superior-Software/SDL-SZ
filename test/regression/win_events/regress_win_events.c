@@ -165,10 +165,37 @@ static void popup_menu_loses_focus(void)
     SDL_Quit();
 }
 
+static void borderless_maximize_minmaxinfo(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE, &window);
+    HMONITOR hMonitor;
+    MONITORINFO minfo;
+    MINMAXINFO mmi;
+
+    hMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    REQUIRE(hMonitor != NULL);
+    SDL_zero(minfo);
+    minfo.cbSize = sizeof(minfo);
+    REQUIRE(GetMonitorInfo(hMonitor, &minfo));
+
+    SDL_zero(mmi);
+    SendMessage(hwnd, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
+
+    CHECK_INT(mmi.ptMaxPosition.x, minfo.rcWork.left - minfo.rcMonitor.left);
+    CHECK_INT(mmi.ptMaxPosition.y, minfo.rcWork.top - minfo.rcMonitor.top);
+    CHECK_INT(mmi.ptMaxSize.x, minfo.rcWork.right - minfo.rcWork.left);
+    CHECK_INT(mmi.ptMaxSize.y, minfo.rcWork.bottom - minfo.rcWork.top);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
     { "popup_menu_loses_focus", popup_menu_loses_focus },
+    { "borderless_maximize_minmaxinfo", borderless_maximize_minmaxinfo },
     { NULL, NULL }
 };
 
