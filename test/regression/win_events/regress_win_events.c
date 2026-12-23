@@ -11,10 +11,10 @@
 */
 
 /* Sends messages to hidden windows of the "windows" video driver */
-#include <SDL3/SDL.h>
+#include "SDL_internal.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "core/windows/SDL_windows.h"
+#include "events/SDL_keyboard_c.h"
 
 #define SDL_MAIN_NOIMPL
 #include <SDL3/SDL_main.h>
@@ -22,19 +22,23 @@
 
 #include "regression.h"
 
+static HWND GetHWND(SDL_Window *window)
+{
+    HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+
+    REQUIRE(hwnd != NULL);
+    return hwnd;
+}
+
 static HWND CreateHiddenWindow(SDL_WindowFlags flags, SDL_Window **window)
 {
-    HWND hwnd;
-
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "windows", SDL_HINT_OVERRIDE);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SKIP("No video device");
     }
     *window = SDL_CreateWindow("win_events", 320, 240, SDL_WINDOW_HIDDEN | flags);
     REQUIRE(*window != NULL);
-    hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(*window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
-    REQUIRE(hwnd != NULL);
-    return hwnd;
+    return GetHWND(*window);
 }
 
 /* Like when the user drags the border of the window: the size is only limited by WM_GETMINMAXINFO */
@@ -119,9 +123,52 @@ static void erase_background_gdi_objects(void)
     SDL_UnregisterApp();
 }
 
+static void popup_menu_loses_focus(void)
+{
+    SDL_Window *windows[3]; /* a window, a popup menu of it, and a submenu */
+    SDL_Window *other_window;
+    HWND hwnd = CreateHiddenWindow(0, &windows[0]);
+    HWND other_hwnd;
+    int i;
+
+    windows[1] = SDL_CreatePopupWindow(windows[0], 10, 10, 100, 100, SDL_WINDOW_HIDDEN | SDL_WINDOW_POPUP_MENU);
+    REQUIRE(windows[1] != NULL);
+    windows[2] = SDL_CreatePopupWindow(windows[1], 10, 10, 50, 50, SDL_WINDOW_HIDDEN | SDL_WINDOW_POPUP_MENU);
+    REQUIRE(windows[2] != NULL);
+    other_window = SDL_CreateWindow("win_events 2", 320, 240, SDL_WINDOW_HIDDEN);
+    REQUIRE(other_window != NULL);
+    other_hwnd = GetHWND(other_window);
+
+    for (i = 0; i < (int)SDL_arraysize(windows); ++i) {
+        SDL_Event event;
+
+        printf("The focus is on window %d\n", i);
+        /* Only for SDL, a hidden window never gets the real focus */
+        SDL_SetKeyboardFocus(windows[i]);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+        SendMessage(other_hwnd, WM_NCACTIVATE, FALSE, 0);
+        CHECK(SDL_GetKeyboardFocus() == windows[i]);
+        CHECK(!SDL_HasEvent(SDL_EVENT_WINDOW_FOCUS_LOST));
+
+        /* If the user activates another program, only the toplevel window gets a message */
+        SendMessage(hwnd, WM_NCACTIVATE, FALSE, 0);
+        CHECK(SDL_GetKeyboardFocus() == NULL);
+        CHECK((SDL_GetWindowFlags(windows[i]) & SDL_WINDOW_INPUT_FOCUS) == 0);
+        CHECK_INT(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_FOCUS_LOST, SDL_EVENT_WINDOW_FOCUS_LOST), 1);
+        CHECK(event.window.windowID == SDL_GetWindowID(windows[i]));
+    }
+
+    SDL_SetKeyboardFocus(NULL);
+    SDL_DestroyWindow(other_window);
+    SDL_DestroyWindow(windows[0]);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
+    { "popup_menu_loses_focus", popup_menu_loses_focus },
     { NULL, NULL }
 };
 

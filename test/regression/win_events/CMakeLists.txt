@@ -4,6 +4,7 @@ if(WIN32)
         CASES
             maximum_size
             erase_background_gdi_objects
+            popup_menu_loses_focus
     )
 
     add_sdl_regression_test(win_events/wait

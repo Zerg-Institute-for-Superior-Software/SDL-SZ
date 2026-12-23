@@ -347,7 +347,14 @@ static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
 {
     SDL_WindowData *data = window->internal;
     HWND hwnd = data->hwnd;
-    bool had_focus = (SDL_GetKeyboardFocus() == window);
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+
+    // The keyboard focus may be on a child popup, but only its toplevel parent is activated and deactivated
+    while (focus && focus != window && SDL_WINDOW_IS_POPUP(focus)) {
+        focus = focus->parent;
+    }
+
+    bool had_focus = (focus == window);
     bool has_focus = (GetForegroundWindow() == hwnd);
 
     if (had_focus == has_focus || has_focus != expect_focus) {
