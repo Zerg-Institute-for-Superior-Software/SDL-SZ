@@ -109,10 +109,93 @@ static void mouse(void)
     CheckMouse(&haptic_mouse, 1, "Mouse");
 }
 
+static SDL_Haptic *OpenWheel(void)
+{
+    SDL_HapticID *haptics;
+    SDL_Haptic *haptic;
+
+    InitHaptics(&wheel, 1);
+    haptics = SDL_GetHaptics(NULL);
+    REQUIRE(haptics != NULL && haptics[0] != 0);
+    haptic = SDL_OpenHaptic(haptics[0]);
+    REQUIRE(haptic != NULL);
+    SDL_free(haptics);
+    return haptic;
+}
+
+/* Creates an effect of each type with these times in milliseconds, the framework gets the expected ones in microseconds */
+static void CheckTimes(SDL_Haptic *haptic, Uint32 length, Uint16 delay, Uint16 interval, Uint32 expected_duration, Uint32 expected_delay, Uint32 expected_interval)
+{
+    static Uint16 custom_data[2] = { 0x1000, 0x2000 };
+    static const Uint16 types[] = { SDL_HAPTIC_CONSTANT, SDL_HAPTIC_SINE, SDL_HAPTIC_SPRING, SDL_HAPTIC_RAMP, SDL_HAPTIC_CUSTOM };
+    size_t i;
+
+    printf("length %u, delay %u, interval %u\n", (unsigned int)length, delay, interval);
+    for (i = 0; i < SDL_arraysize(types); ++i) {
+        SDL_HapticEffect effect;
+        SDL_HapticEffectID id;
+
+        SDL_zero(effect);
+        effect.type = types[i];
+        effect.constant.direction.type = SDL_HAPTIC_CARTESIAN;
+        effect.constant.direction.dir[0] = 1;
+#define SET_TIMES(member)           \
+    effect.member.length = length;  \
+    effect.member.delay = delay;    \
+    effect.member.button = 1;       \
+    effect.member.interval = interval
+        switch (types[i]) {
+        case SDL_HAPTIC_CONSTANT:
+            SET_TIMES(constant);
+            break;
+        case SDL_HAPTIC_SINE:
+            SET_TIMES(periodic);
+            break;
+        case SDL_HAPTIC_SPRING:
+            SET_TIMES(condition);
+            break;
+        case SDL_HAPTIC_RAMP:
+            SET_TIMES(ramp);
+            break;
+        default:
+            SET_TIMES(custom);
+            effect.custom.channels = 1;
+            effect.custom.samples = SDL_arraysize(custom_data);
+            effect.custom.data = custom_data;
+            break;
+        }
+#undef SET_TIMES
+        id = SDL_CreateHapticEffect(haptic, &effect);
+        REQUIRE(id >= 0);
+        CHECK_INT(fake_iokit.last_effect.dwDuration, expected_duration);
+        CHECK_INT(fake_iokit.last_effect.dwStartDelay, expected_delay);
+        CHECK_INT(fake_iokit.last_effect.dwTriggerRepeatInterval, expected_interval);
+        SDL_DestroyHapticEffect(haptic, id);
+    }
+}
+
+static void effect_duration(void)
+{
+    SDL_Haptic *haptic = OpenWheel();
+
+    CheckTimes(haptic, 0, 0, 0, 0, 0, 0);
+    CheckTimes(haptic, 1000, 50, 0, 1000000, 50000, 0);
+    CheckTimes(haptic, 4294967, 0xFFFF, 0, 4294967000u, 65535000, 0);
+    CheckTimes(haptic, SDL_HAPTIC_INFINITY, 0, 0, FF_INFINITE, 0, 0);
+
+    /* These don't fit, and get the longest duration there is */
+    CheckTimes(haptic, 4294968, 0, 0, 4294967000u, 0, 0);
+    CheckTimes(haptic, SDL_HAPTIC_INFINITY - 1, 0, 0, 4294967000u, 0, 0);
+
+    SDL_CloseHaptic(haptic);
+    QuitHaptics();
+}
+
 static const RegressionCase cases[] = {
     { "product_name", product_name },
     { "missing_product_name", missing_product_name },
     { "mouse", mouse },
+    { "effect_duration", effect_duration },
     { NULL, NULL }
 };
 

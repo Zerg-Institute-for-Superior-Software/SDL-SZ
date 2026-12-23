@@ -11,6 +11,7 @@ if(SDL_HAPTIC)
             product_name
             missing_product_name
             mouse
+            effect_duration
     )
 endif()
 
