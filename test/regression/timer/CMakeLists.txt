@@ -8,12 +8,11 @@ add_sdl_regression_test(timer
         very_long_delays
 )
 
-if(NOT WIN32)
-    # The Windows code with fake system functions
-    add_sdl_regression_test(timer/windows
-        SOURCES regress_timer_windows.c
-        CASES
-            delays
-            timer_cannot_be_set
-    )
-endif()
+# The Windows code with fake system functions
+add_sdl_regression_test(timer/windows
+    SOURCES regress_timer_windows.c
+    CASES
+        delays
+        timer_cannot_be_set
+        delays_without_timer
+)
