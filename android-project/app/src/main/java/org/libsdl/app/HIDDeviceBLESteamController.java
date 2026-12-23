@@ -456,7 +456,7 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                 public void run() {
                     synchronized (mOperations) {
                         if (mCurrentOperation != op) {
-                            // We've been shut down
+                            // We've been shut down, or gave up on this operation
                             return;
                         }
 
@@ -495,10 +495,20 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         executeNextGattOperation();
     }
 
+    private void cancelGattOperation(GattOperation op) {
+        synchronized (mOperations) {
+            mOperations.remove(op);
+            if (mCurrentOperation == op) {
+                mCurrentOperation = null;
+            }
+        }
+        executeNextGattOperation();
+    }
+
     private void enableNotification(UUID chrUuid) {
         // Add a 500ms delay to notification write for Amazon Fire TV devices, as otherwise if we do this too quickly after connecting
         // it will return success and then silently drop the operation on the floor.
-        GattOperation op = HIDDeviceBLESteamController.GattOperation.enableNotification(mGatt, chrUuid, 500);
+        final GattOperation op = HIDDeviceBLESteamController.GattOperation.enableNotification(mGatt, chrUuid, 500);
         queueGattOperation(op);
 
         // Amazon Fire devices can also silently timeout on writeDescriptor, so
@@ -517,6 +527,8 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                     return;
                 }
                 if (!finalThis.mHasEnabledNotifications) {
+                    // Don't wait for the callback any longer, as it would hold up all other operations.
+                    finalThis.cancelGattOperation(op);
 
                     if (finalThis.mHasSeenInputUpdate) {
                         // Amazon Five devices may have enabled notifications on the input characteristic and not given us a callback. If we've seen

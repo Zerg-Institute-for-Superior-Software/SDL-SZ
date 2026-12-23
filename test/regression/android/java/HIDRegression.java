@@ -255,6 +255,34 @@ public class HIDRegression {
         }
     }
 
+    /* Amazon Fire TV devices may never answer the request for the input notifications */
+    private static void bleLostAnswer() {
+        for (int i = 0; i < 2; i++) {
+            nativeCalls.clear();
+
+            HIDDeviceManager manager = startBluetooth(TRITON);
+            gatt.lose = 1;
+            Handler.advance(600);
+            if (i == 1) {
+                /* The notifications are enabled anyway */
+                gatt.sendInput(input, makeReport(1, 45));
+            }
+            Handler.advance(10000);
+            checkEqual(gatt.descriptorWrites, (i == 1) ? 1 : 2, "number of descriptor writes");
+            checkEqual(countNativeCalls("HIDDeviceConnected"), 1, "number of connected devices");
+
+            byte[][] expected = new byte[3][];
+            for (int j = 0; j < expected.length; j++) {
+                byte[] report = makeReport(0x80, 3 + j);
+                expected[j] = withoutID(report);
+                checkEqual(manager.writeReport(DEVICE, report, false), report.length, "result for an output report");
+            }
+            Handler.advance(1000);
+            checkWrites(expected);
+            HIDDeviceManager.release(manager);
+        }
+    }
+
     /* The Bluetooth stack doesn't accept a request while it is busy, and doesn't call back for it */
     private static void bleRefusedRequest() {
         HIDDeviceManager manager = startBluetooth(TRITON);
@@ -314,6 +342,9 @@ public class HIDRegression {
         switch (args[0]) {
             case "ble_early_disconnect":
                 bleEarlyDisconnect();
+                break;
+            case "ble_lost_answer":
+                bleLostAnswer();
                 break;
             case "ble_refused_request":
                 bleRefusedRequest();
