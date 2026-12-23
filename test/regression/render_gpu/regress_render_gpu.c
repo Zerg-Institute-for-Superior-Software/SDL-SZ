@@ -574,6 +574,110 @@ static void fragment_uniform_validation(void)
     DestroyRenderer(renderer);
 }
 
+/* Streaming textures lock directly into mapped GPU transfer buffers (zero-copy)
+ * without keeping a CPU pixel shadow buffer, reuse their transfer buffer across
+ * frames, and clean up cleanly if destroyed while locked or if mapping fails. */
+static void streaming_texture_zero_copy(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *texture = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 32, 16);
+    void *pixels = NULL;
+    int pitch = 0;
+    int buffers_after_first = 0;
+    int i, y, x;
+
+    /* Full lock must return memory inside a mapped Vulkan transfer buffer */
+    REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+    CHECK(FakeFindMappedMemory(pixels) != NULL);
+    CHECK_INT(pitch, 32 * 4);
+    for (y = 0; y < 16; ++y) {
+        Uint8 *row = (Uint8 *)pixels + y * pitch;
+        for (x = 0; x < 32 * 4; ++x) {
+            row[x] = (Uint8)((y * 37 + x * 5) & 0xFF);
+        }
+    }
+    fake_render.num_uploads = 0;
+    SDL_UnlockTexture(texture);
+    CHECK_INT(fake_render.num_uploads, 1);
+    CHECK_INT(fake_render.uploads[0].offset.x, 0);
+    CHECK_INT(fake_render.uploads[0].offset.y, 0);
+    CHECK_INT((int)fake_render.uploads[0].extent.width, 32);
+    CHECK_INT((int)fake_render.uploads[0].extent.height, 16);
+    CHECK_INT((int)fake_render.uploads[0].size, 32 * 16 * 4);
+    for (y = 0; y < 16; ++y) {
+        for (x = 0; x < 32 * 4; ++x) {
+            CHECK_INT(fake_render.uploads[0].pixels[y * 32 * 4 + x], (Uint8)((y * 37 + x * 5) & 0xFF));
+        }
+    }
+    CHECK(SDL_RenderPresent(renderer));
+
+    /* Warm up the double-buffered ring, then verify repeated full-frame locks reuse buffers */
+    for (i = 0; i < 8; ++i) {
+        REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+        CHECK(FakeFindMappedMemory(pixels) != NULL);
+        SDL_memset(pixels, (i + 1) * 17, (size_t)pitch * 16);
+        SDL_UnlockTexture(texture);
+        CHECK(SDL_RenderPresent(renderer));
+        if (i == 1) {
+            buffers_after_first = FakeCountObjects(VK_OBJECT_TYPE_BUFFER);
+        }
+    }
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_BUFFER), buffers_after_first);
+
+    /* Partial sub-rect lock uploads exact bytes to the requested sub-region */
+    {
+        const SDL_Rect sub = { 5, 3, 7, 4 };
+        REQUIRE(SDL_LockTexture(texture, &sub, &pixels, &pitch));
+        CHECK(FakeFindMappedMemory(pixels) != NULL);
+        CHECK_INT(pitch, 7 * 4);
+        for (y = 0; y < 4; ++y) {
+            Uint8 *row = (Uint8 *)pixels + y * pitch;
+            for (x = 0; x < 7 * 4; ++x) {
+                row[x] = (Uint8)(0xA0 + y * 7 + x);
+            }
+        }
+        fake_render.num_uploads = 0;
+        SDL_UnlockTexture(texture);
+        CHECK_INT(fake_render.num_uploads, 1);
+        CHECK_INT(fake_render.uploads[0].offset.x, 5);
+        CHECK_INT(fake_render.uploads[0].offset.y, 3);
+        CHECK_INT((int)fake_render.uploads[0].extent.width, 7);
+        CHECK_INT((int)fake_render.uploads[0].extent.height, 4);
+        for (y = 0; y < 4; ++y) {
+            for (x = 0; x < 7 * 4; ++x) {
+                CHECK_INT(fake_render.uploads[0].pixels[y * 7 * 4 + x], (Uint8)(0xA0 + y * 7 + x));
+            }
+        }
+    }
+
+    /* Map failure during SDL_UpdateTexture must not leak the temporary transfer buffer */
+    {
+        static const Uint8 patch[4 * 4 * 4] = { 0 };
+        const SDL_Rect sub = { 0, 0, 4, 4 };
+        int before_buffers;
+
+        /* Drain pending deferred destroys from the sub-rect transfer buffer first */
+        CHECK(SDL_RenderPresent(renderer));
+        CHECK(SDL_RenderPresent(renderer));
+        before_buffers = FakeCountObjects(VK_OBJECT_TYPE_BUFFER);
+        fake.failing_function = "vkMapMemory";
+        fake.failing_after = 0;
+        CHECK(!SDL_UpdateTexture(texture, &sub, patch, 4 * 4));
+        fake.failing_function = NULL;
+        CHECK(SDL_RenderPresent(renderer));
+        CHECK(SDL_RenderPresent(renderer));
+        CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_BUFFER), before_buffers);
+    }
+
+    /* Destroying a texture while locked must unmap and release its transfer buffer cleanly */
+    REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
+    SDL_DestroyTexture(texture);
+    CHECK(SDL_RenderPresent(renderer));
+    CHECK_INT(fake.num_errors, 0);
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -585,6 +689,7 @@ static const RegressionCase cases[] = {
     { "clip_rect_in_viewport", clip_rect_in_viewport },
     { "viewport_after_clip_rect", viewport_after_clip_rect },
     { "fragment_uniform_validation", fragment_uniform_validation },
+    { "streaming_texture_zero_copy", streaming_texture_zero_copy },
     { NULL, NULL }
 };
 

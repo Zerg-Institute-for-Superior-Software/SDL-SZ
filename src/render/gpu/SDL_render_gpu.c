@@ -143,7 +143,9 @@ typedef struct GPU_TextureData
     bool external_texture;
     SDL_GPUTexture *texture;
     SDL_GPUTextureFormat format;
-    void *pixels;
+    SDL_GPUTransferBuffer *transfer_buffer;
+    Uint32 transfer_buffer_size;
+    SDL_GPUTransferBuffer *locked_transfer_buffer;
     int pitch;
     SDL_Rect locked_rect;
     const float *YCbCr_matrix;
@@ -287,6 +289,10 @@ static bool GPU_UpdatePalette(SDL_Renderer *renderer, SDL_TexturePalette *palett
     }
 
     Uint8 *output = SDL_MapGPUTransferBuffer(data->device, tbuf, false);
+    if (!output) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        return false;
+    }
     SDL_memcpy(output, colors, data_size);
     SDL_UnmapGPUTransferBuffer(data->device, tbuf);
 
@@ -383,17 +389,15 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
             if (!SDL_CalculateYUVSize(texture->format, texture->w, texture->h, &size, &pitch)) {
                 return false;
             }
-            data->pitch = (int)pitch;
         } else {
-            data->pitch = texture->w * SDL_BYTESPERPIXEL(texture->format);
-            size = (size_t)texture->h * data->pitch;
+            if (!SDL_size_mul_check_overflow(texture->w, SDL_BYTESPERPIXEL(texture->format), &pitch) ||
+                !SDL_size_mul_check_overflow(texture->h, pitch, &size)) {
+                return SDL_SetError("Texture size overflow");
+            }
         }
-        data->pixels = SDL_calloc(1, size);
-        if (!data->pixels) {
-            return false;
+        if (size > SDL_MAX_UINT32) {
+            return SDL_SetError("Texture size overflow");
         }
-
-        // TODO allocate a persistent transfer buffer
     }
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET) {
@@ -529,7 +533,8 @@ static bool GPU_UpdateTextureInternal(GPU_RenderData *renderdata, SDL_GPUCopyPas
 {
     size_t row_size, data_size;
     if (!SDL_size_mul_check_overflow(w, bpp, &row_size) ||
-        !SDL_size_mul_check_overflow(h, row_size, &data_size)) {
+        !SDL_size_mul_check_overflow(h, row_size, &data_size) ||
+        data_size > SDL_MAX_UINT32) {
         return SDL_SetError("update size overflow");
     }
 
@@ -545,6 +550,7 @@ static bool GPU_UpdateTextureInternal(GPU_RenderData *renderdata, SDL_GPUCopyPas
 
     Uint8 *output = SDL_MapGPUTransferBuffer(renderdata->device, tbuf, false);
     if (!output) {
+        SDL_ReleaseGPUTransferBuffer(renderdata->device, tbuf);
         return false;
     }
     if ((size_t)pitch == row_size) {
@@ -689,37 +695,246 @@ static bool GPU_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     return retval;
 }
 
-static void *GPU_GetLockedPixels(SDL_Texture *texture)
+typedef struct GPU_LockedPlaneLayout
 {
-    GPU_TextureData *data = (GPU_TextureData *)texture->internal;
+    SDL_GPUTexture *texture;
+    Uint32 offset;
+    Uint32 pixels_per_row;
+    Uint32 rows_per_layer;
+    Uint32 dst_x;
+    Uint32 dst_y;
+    Uint32 dst_w;
+    Uint32 dst_h;
+} GPU_LockedPlaneLayout;
 
-    if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
-        // The buffer holds only the locked rect, so its chroma planes fit behind the luma
-        return data->pixels;
+static bool GPU_CalculateLockedLayout(const SDL_Texture *texture, const GPU_TextureData *data,
+                                      const SDL_Rect *rect, int *out_pitch, Uint32 *out_size,
+                                      GPU_LockedPlaneLayout planes[3], int *out_num_planes)
+{
+    const size_t bpp = SDL_BYTESPERPIXEL(texture->format);
+    size_t y_pitch, y_size, total_size;
+    int num_planes = 1;
+
+    if (!SDL_size_mul_check_overflow((size_t)rect->w, bpp, &y_pitch)) {
+        return SDL_SetError("Texture lock size overflow");
     }
-    return (Uint8 *)data->pixels + data->locked_rect.y * data->pitch +
-           data->locked_rect.x * SDL_BYTESPERPIXEL(texture->format);
+
+    if (data->nv12) {
+        // Align Y pitch to the UV texel block size (2 bytes for NV12/NV21, 4 bytes for P010)
+        // so the UV plane offset satisfies Vulkan/GPU bufferOffset alignment requirements.
+        const size_t uv_align = (texture->format == SDL_PIXELFORMAT_P010) ? 4 : 2;
+        if (!SDL_size_add_check_overflow(y_pitch, uv_align - 1, &y_pitch)) {
+            return SDL_SetError("Texture lock size overflow");
+        }
+        y_pitch &= ~(uv_align - 1);
+    }
+
+    if (y_pitch > SDL_MAX_SINT32 || !SDL_size_mul_check_overflow((size_t)rect->h, y_pitch, &y_size)) {
+        return SDL_SetError("Texture lock size overflow");
+    }
+
+    planes[0].texture = data->texture;
+    planes[0].offset = 0;
+    planes[0].pixels_per_row = (Uint32)(y_pitch / bpp);
+    planes[0].rows_per_layer = (Uint32)rect->h;
+    planes[0].dst_x = (Uint32)rect->x;
+    planes[0].dst_y = (Uint32)rect->y;
+    planes[0].dst_w = (Uint32)rect->w;
+    planes[0].dst_h = (Uint32)rect->h;
+    total_size = y_size;
+
+    if (data->nv12) {
+        const size_t uv_w = ((size_t)rect->w + 1) / 2;
+        const size_t uv_h = ((size_t)rect->h + 1) / 2;
+        const size_t uv_bpp = bpp * 2;
+        const size_t uv_pitch = y_pitch;
+        size_t uv_size;
+
+        if (!SDL_size_mul_check_overflow(uv_h, uv_pitch, &uv_size) ||
+            !SDL_size_add_check_overflow(total_size, uv_size, &total_size)) {
+            return SDL_SetError("Texture lock size overflow");
+        }
+
+        planes[1].texture = data->textureNV;
+        planes[1].offset = (Uint32)y_size;
+        planes[1].pixels_per_row = (Uint32)(uv_pitch / uv_bpp);
+        planes[1].rows_per_layer = (Uint32)uv_h;
+        planes[1].dst_x = (Uint32)(rect->x / 2);
+        planes[1].dst_y = (Uint32)(rect->y / 2);
+        planes[1].dst_w = (Uint32)uv_w;
+        planes[1].dst_h = (Uint32)uv_h;
+        num_planes = 2;
+    } else if (data->yuv) {
+        if (texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_I4FL) {
+            size_t chroma_total;
+            if (!SDL_size_mul_check_overflow(y_size, 2, &chroma_total) ||
+                !SDL_size_add_check_overflow(total_size, chroma_total, &total_size)) {
+                return SDL_SetError("Texture lock size overflow");
+            }
+
+            planes[1].texture = data->textureU;
+            planes[1].offset = (Uint32)y_size;
+            planes[1].pixels_per_row = (Uint32)rect->w;
+            planes[1].rows_per_layer = (Uint32)rect->h;
+            planes[1].dst_x = (Uint32)rect->x;
+            planes[1].dst_y = (Uint32)rect->y;
+            planes[1].dst_w = (Uint32)rect->w;
+            planes[1].dst_h = (Uint32)rect->h;
+
+            planes[2] = planes[1];
+            planes[2].texture = data->textureV;
+            planes[2].offset = (Uint32)(y_size * 2);
+            num_planes = 3;
+        } else {
+            const size_t uv_w = ((size_t)rect->w + 1) / 2;
+            const size_t uv_h = ((size_t)rect->h + 1) / 2;
+            size_t uv_pitch, uv_size, chroma_total;
+
+            if (!SDL_size_mul_check_overflow(uv_w, bpp, &uv_pitch) ||
+                !SDL_size_mul_check_overflow(uv_h, uv_pitch, &uv_size) ||
+                !SDL_size_mul_check_overflow(uv_size, 2, &chroma_total) ||
+                !SDL_size_add_check_overflow(total_size, chroma_total, &total_size)) {
+                return SDL_SetError("Texture lock size overflow");
+            }
+
+            planes[1].texture = (texture->format == SDL_PIXELFORMAT_YV12) ? data->textureV : data->textureU;
+            planes[1].offset = (Uint32)y_size;
+            planes[1].pixels_per_row = (Uint32)uv_w;
+            planes[1].rows_per_layer = (Uint32)uv_h;
+            planes[1].dst_x = (Uint32)(rect->x / 2);
+            planes[1].dst_y = (Uint32)(rect->y / 2);
+            planes[1].dst_w = (Uint32)uv_w;
+            planes[1].dst_h = (Uint32)uv_h;
+
+            planes[2] = planes[1];
+            planes[2].texture = (texture->format == SDL_PIXELFORMAT_YV12) ? data->textureU : data->textureV;
+            planes[2].offset = (Uint32)(y_size + uv_size);
+            num_planes = 3;
+        }
+    }
+
+    if (total_size > SDL_MAX_UINT32) {
+        return SDL_SetError("Texture lock size overflow");
+    }
+
+    if (out_pitch) {
+        *out_pitch = (int)y_pitch;
+    }
+    if (out_size) {
+        *out_size = (Uint32)total_size;
+    }
+    if (out_num_planes) {
+        *out_num_planes = num_planes;
+    }
+    return true;
 }
 
 static bool GPU_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                             const SDL_Rect *rect, void **pixels, int *pitch)
 {
+    GPU_RenderData *renderdata = (GPU_RenderData *)renderer->internal;
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
+    GPU_LockedPlaneLayout planes[3];
+    Uint32 needed_size = 0;
+    int locked_pitch = 0;
+
+    if (!GPU_CalculateLockedLayout(texture, data, rect, &locked_pitch, &needed_size, planes, NULL)) {
+        return false;
+    }
+
+    if (data->locked_transfer_buffer) {
+        SDL_UnmapGPUTransferBuffer(renderdata->device, data->locked_transfer_buffer);
+        if (data->locked_transfer_buffer != data->transfer_buffer) {
+            SDL_ReleaseGPUTransferBuffer(renderdata->device, data->locked_transfer_buffer);
+        }
+        data->locked_transfer_buffer = NULL;
+    }
+
+    SDL_GPUTransferBuffer *tbuf = NULL;
+    bool cycle = false;
+    if (data->transfer_buffer &&
+        needed_size <= data->transfer_buffer_size &&
+        (data->transfer_buffer_size / 4) <= needed_size) {
+        tbuf = data->transfer_buffer;
+        cycle = true;
+    } else {
+        SDL_GPUTransferBufferCreateInfo tbci;
+        SDL_zero(tbci);
+        tbci.size = needed_size;
+        tbci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+
+        tbuf = SDL_CreateGPUTransferBuffer(renderdata->device, &tbci);
+        if (!tbuf) {
+            return false;
+        }
+        if (!data->transfer_buffer || needed_size > data->transfer_buffer_size) {
+            SDL_ReleaseGPUTransferBuffer(renderdata->device, data->transfer_buffer);
+            data->transfer_buffer = tbuf;
+            data->transfer_buffer_size = needed_size;
+        }
+    }
+
+    void *mapped = SDL_MapGPUTransferBuffer(renderdata->device, tbuf, cycle);
+    if (!mapped) {
+        if (tbuf != data->transfer_buffer) {
+            SDL_ReleaseGPUTransferBuffer(renderdata->device, tbuf);
+        }
+        return false;
+    }
 
     data->locked_rect = *rect;
-    if (SDL_ISPIXELFORMAT_FOURCC(texture->format)) {
-        data->pitch = rect->w * SDL_BYTESPERPIXEL(texture->format);
-    }
-    *pixels = GPU_GetLockedPixels(texture);
-    *pitch = data->pitch;
+    data->pitch = locked_pitch;
+    data->locked_transfer_buffer = tbuf;
+    *pixels = mapped;
+    *pitch = locked_pitch;
     return true;
 }
 
 static void GPU_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 {
+    GPU_RenderData *renderdata = (GPU_RenderData *)renderer->internal;
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
+    GPU_LockedPlaneLayout planes[3];
+    int num_planes = 0;
 
-    GPU_UpdateTexture(renderer, texture, &data->locked_rect, GPU_GetLockedPixels(texture), data->pitch);
+    if (!data->locked_transfer_buffer) {
+        return;
+    }
+
+    SDL_GPUTransferBuffer *tbuf = data->locked_transfer_buffer;
+    data->locked_transfer_buffer = NULL;
+
+    SDL_UnmapGPUTransferBuffer(renderdata->device, tbuf);
+
+    if (GPU_CalculateLockedLayout(texture, data, &data->locked_rect, NULL, NULL, planes, &num_planes)) {
+        SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(renderdata->state.command_buffer);
+        if (cpass) {
+            for (int i = 0; i < num_planes; ++i) {
+                SDL_GPUTextureTransferInfo tex_src;
+                SDL_zero(tex_src);
+                tex_src.transfer_buffer = tbuf;
+                tex_src.offset = planes[i].offset;
+                tex_src.pixels_per_row = planes[i].pixels_per_row;
+                tex_src.rows_per_layer = planes[i].rows_per_layer;
+
+                SDL_GPUTextureRegion tex_dst;
+                SDL_zero(tex_dst);
+                tex_dst.texture = planes[i].texture;
+                tex_dst.x = planes[i].dst_x;
+                tex_dst.y = planes[i].dst_y;
+                tex_dst.w = planes[i].dst_w;
+                tex_dst.h = planes[i].dst_h;
+                tex_dst.d = 1;
+
+                SDL_UploadToGPUTexture(cpass, &tex_src, &tex_dst, false);
+            }
+            SDL_EndGPUCopyPass(cpass);
+        }
+    }
+
+    if (tbuf != data->transfer_buffer) {
+        SDL_ReleaseGPUTransferBuffer(renderdata->device, tbuf);
+    }
 }
 
 static bool GPU_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
@@ -1330,6 +1545,9 @@ static bool UploadVertices(GPU_RenderData *data, void *vertices, size_t vertsize
     }
 
     void *staging_buf = SDL_MapGPUTransferBuffer(data->device, data->vertices.transfer_buf, true);
+    if (!staging_buf) {
+        return false;
+    }
     SDL_memcpy(staging_buf, vertices, vertsize);
     SDL_UnmapGPUTransferBuffer(data->device, data->vertices.transfer_buf);
 
@@ -1736,7 +1954,17 @@ static void GPU_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     if (!data->external_texture_nv) {
         SDL_ReleaseGPUTexture(renderdata->device, data->textureNV);
     }
-    SDL_free(data->pixels);
+    if (data->locked_transfer_buffer) {
+        SDL_UnmapGPUTransferBuffer(renderdata->device, data->locked_transfer_buffer);
+        if (data->locked_transfer_buffer != data->transfer_buffer) {
+            SDL_ReleaseGPUTransferBuffer(renderdata->device, data->locked_transfer_buffer);
+        }
+        data->locked_transfer_buffer = NULL;
+    }
+    if (data->transfer_buffer) {
+        SDL_ReleaseGPUTransferBuffer(renderdata->device, data->transfer_buffer);
+        data->transfer_buffer = NULL;
+    }
     SDL_free(data);
     texture->internal = NULL;
 }

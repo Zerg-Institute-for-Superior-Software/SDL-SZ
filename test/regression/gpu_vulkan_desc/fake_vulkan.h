@@ -34,6 +34,7 @@ typedef struct FakeObject
     VkObjectType type;
 
     VkDeviceSize size; /* buffers, images and memory */
+    VkFormat format;   /* images */
     void *memory;
 
     struct FakeObject *bound_memory; /* buffers and images */
@@ -276,7 +277,7 @@ FAKE_CREATE_FUNCTION(DescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, FakeRecordP
 FAKE_CREATE_FUNCTION(DescriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, FakeRecordSetLayout(object, info))
 FAKE_CREATE_FUNCTION(Fence, VK_OBJECT_TYPE_FENCE, (void)0)
 FAKE_CREATE_FUNCTION(Framebuffer, VK_OBJECT_TYPE_FRAMEBUFFER, FakeRecordAttachments(object, info->attachmentCount, info->pAttachments))
-FAKE_CREATE_FUNCTION(Image, VK_OBJECT_TYPE_IMAGE, object->size = (VkDeviceSize)info->extent.width * info->extent.height * info->extent.depth * info->arrayLayers * 32)
+FAKE_CREATE_FUNCTION(Image, VK_OBJECT_TYPE_IMAGE, (object->format = info->format, object->size = (VkDeviceSize)info->extent.width * info->extent.height * info->extent.depth * info->arrayLayers * 32))
 FAKE_CREATE_FUNCTION(ImageView, VK_OBJECT_TYPE_IMAGE_VIEW, FakeRecordImageView(object, info))
 FAKE_CREATE_FUNCTION(PipelineLayout, VK_OBJECT_TYPE_PIPELINE_LAYOUT, FakeRecordPipelineLayout(object, info))
 FAKE_CREATE_FUNCTION(QueryPool, VK_OBJECT_TYPE_QUERY_POOL, (void)0)

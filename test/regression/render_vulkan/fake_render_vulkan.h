@@ -255,10 +255,64 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBlitImage(VkCommandBuffer command_bu
     FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
 }
 
+static Uint32 FakeFormatBytesPerTexel(VkFormat format)
+{
+    switch (format) {
+    case VK_FORMAT_R8_UNORM:
+    case VK_FORMAT_R8_SNORM:
+    case VK_FORMAT_R8_UINT:
+    case VK_FORMAT_R8_SINT:
+        return 1;
+    case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16_SNORM:
+    case VK_FORMAT_R16_UINT:
+    case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R16_SFLOAT:
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R8G8_SNORM:
+    case VK_FORMAT_R5G6B5_UNORM_PACK16:
+    case VK_FORMAT_B5G6R5_UNORM_PACK16:
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+    case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+    case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
+        return 2;
+    case VK_FORMAT_R16G16B16A16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R32G32_SFLOAT:
+        return 8;
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+        return 16;
+    default:
+        return 4;
+    }
+}
+
+static const FakeObject *FakeFindMappedMemory(const void *ptr)
+{
+    const FakeObject *object;
+    const Uint8 *addr = (const Uint8 *)ptr;
+    for (object = fake.objects; object; object = object->next) {
+        if (object->type == VK_OBJECT_TYPE_DEVICE_MEMORY && object->memory) {
+            const Uint8 *base = (const Uint8 *)object->memory;
+            if (addr >= base && addr < base + object->size) {
+                return object;
+            }
+        }
+    }
+    return NULL;
+}
+
 static VKAPI_ATTR void VKAPI_CALL fake_vkCmdCopyBufferToImage(VkCommandBuffer command_buffer, VkBuffer source, VkImage destination, VkImageLayout layout, uint32_t count, const VkBufferImageCopy *regions)
 {
     const FakeObject *buffer = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(source));
     const FakeObject *image = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
+
+    if (image) {
+        const Uint32 bpp = FakeFormatBytesPerTexel(image->format);
+        if (regions[0].bufferOffset % bpp != 0) {
+            FakeError("vkCmdCopyBufferToImage bufferOffset is not aligned to texel block size");
+        }
+    }
 
     if (fake_render.num_uploads < SDL_arraysize(fake_render.uploads)) {
         FakeUpload *upload = &fake_render.uploads[fake_render.num_uploads];
@@ -267,9 +321,31 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdCopyBufferToImage(VkCommandBuffer co
         upload->offset = regions[0].imageOffset;
         upload->extent = regions[0].imageExtent;
         if (buffer && buffer->bound_memory && buffer->bound_memory->memory) {
+            const Uint32 bpp = image ? FakeFormatBytesPerTexel(image->format) : 1;
             const VkDeviceSize start = buffer->memory_offset + regions[0].bufferOffset;
-            upload->size = (size_t)SDL_min(buffer->size - regions[0].bufferOffset, sizeof(upload->pixels));
-            SDL_memcpy(upload->pixels, (const Uint8 *)buffer->bound_memory->memory + start, upload->size);
+            const Uint8 *src_bytes = (const Uint8 *)buffer->bound_memory->memory + start;
+            const VkDeviceSize avail = (buffer->size >= regions[0].bufferOffset) ? (buffer->size - regions[0].bufferOffset) : 0;
+            const Uint32 row_texels = regions[0].bufferRowLength ? regions[0].bufferRowLength : regions[0].imageExtent.width;
+            const size_t row_bytes = (size_t)regions[0].imageExtent.width * bpp;
+            const size_t row_stride = (size_t)row_texels * bpp;
+            if (row_stride > row_bytes && regions[0].imageExtent.height > 0 && regions[0].imageExtent.depth <= 1) {
+                Uint32 y;
+                size_t copied = 0;
+                for (y = 0; y < regions[0].imageExtent.height && copied < sizeof(upload->pixels); ++y) {
+                    const size_t src_off = (size_t)y * row_stride;
+                    const size_t n = SDL_min(row_bytes, sizeof(upload->pixels) - copied);
+                    if (src_off + n > (size_t)avail) {
+                        FakeError("vkCmdCopyBufferToImage reads past the end of the source buffer");
+                        break;
+                    }
+                    SDL_memcpy(upload->pixels + copied, src_bytes + src_off, n);
+                    copied += n;
+                }
+                upload->size = copied;
+            } else {
+                upload->size = (size_t)SDL_min(avail, sizeof(upload->pixels));
+                SDL_memcpy(upload->pixels, src_bytes, upload->size);
+            }
         }
     }
     ++fake_render.num_uploads;
@@ -666,10 +742,19 @@ static void CheckLockedPart(SDL_Texture *texture, const SDL_Rect *rect, const Ui
     for (i = 0; i < num_planes; ++i) {
         size += (planes[i].num_rows - 1) * planes[i].pitch + ((i < num_planes - 1) ? planes[i].pitch : planes[i].row_size);
     }
-    if (size > (int)(buffer + buffer_size - (const Uint8 *)pixels)) {
-        printf("%s: %d,%d %dx%d ends behind the buffer\n", SDL_GetPixelFormatName(texture->format), rect->x, rect->y, rect->w, rect->h);
+    if (FakeFindMappedMemory(pixels)) {
+        const FakeObject *mem = FakeFindMappedMemory(pixels);
+        const Uint8 *mem_base = (const Uint8 *)mem->memory;
+        if ((size_t)size > (size_t)(mem_base + mem->size - (const Uint8 *)pixels)) {
+            printf("%s: %d,%d %dx%d ends behind the mapped GPU buffer\n", SDL_GetPixelFormatName(texture->format), rect->x, rect->y, rect->w, rect->h);
+        }
+        REQUIRE((const Uint8 *)pixels >= mem_base && (size_t)size <= (size_t)(mem_base + mem->size - (const Uint8 *)pixels));
+    } else {
+        if (size > (int)(buffer + buffer_size - (const Uint8 *)pixels)) {
+            printf("%s: %d,%d %dx%d ends behind the buffer\n", SDL_GetPixelFormatName(texture->format), rect->x, rect->y, rect->w, rect->h);
+        }
+        REQUIRE((const Uint8 *)pixels >= buffer && size <= (int)(buffer + buffer_size - (const Uint8 *)pixels));
     }
-    REQUIRE((const Uint8 *)pixels >= buffer && size <= (int)(buffer + buffer_size - (const Uint8 *)pixels));
 
     row = (Uint8 *)pixels;
     for (i = 0; i < num_planes; ++i) {
