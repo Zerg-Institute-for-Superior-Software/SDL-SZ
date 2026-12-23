@@ -76,4 +76,5 @@ add_cocoa_regression_test(window
         cocoawindow_functions.h
     CASES
         popup_position
+        nearest_screen
 )

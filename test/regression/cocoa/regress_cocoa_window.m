@@ -143,8 +143,48 @@ static void test_popup_position(void)
     check_window_position(&parent, -150, -140, SDL_WINDOW_TOOLTIP, true, MAIN_WIDTH, 0);
 }
 
+/* If a point isn't on a screen, the nearest one is used. */
+static void test_nearest_screen(void)
+{
+    static const struct
+    {
+        NSPoint point; /* y goes up from the bottom of the main screen */
+        int screen;
+    } points[] = {
+        { { 1400, 450 }, 0 },
+        { { 1500, 450 }, 1 },
+        { { -100, 450 }, 0 },
+        { { 3400, 450 }, 1 },
+        { { 100, 1000 }, 0 },
+        { { 1500, 1000 }, 1 },
+        { { 100, -50 }, 0 },
+        { { 1500, -230 }, 1 }, /* 50 below the right screen */
+        { { 1400, -100 }, 1 },
+    };
+    SDL_Window parent;
+    int i;
+
+    init_video();
+    for (i = 0; i < SDL_arraysize(points); ++i) {
+        const NSScreen *screen = ScreenForPoint(&points[i].point);
+        if (screen != [[NSScreen screens] objectAtIndex:points[i].screen]) {
+            printf("the wrong screen for %g,%g\n", points[i].point.x, points[i].point.y);
+        }
+        CHECK(screen == [[NSScreen screens] objectAtIndex:points[i].screen]);
+    }
+
+    /* The tooltip of a window that is partly below the right screen */
+    SDL_zero(parent);
+    parent.x = 1500;
+    parent.y = 1000;
+    parent.w = 200;
+    parent.h = 200;
+    check_window_position(&parent, 50, 100, SDL_WINDOW_TOOLTIP, true, 1550, RIGHT_HEIGHT - 100);
+}
+
 static const RegressionCase cases[] = {
     { "popup_position", test_popup_position },
+    { "nearest_screen", test_nearest_screen },
     { NULL, NULL }
 };
 

@@ -351,7 +351,7 @@ static CGFloat SqDistanceToRect(const NSPoint *point, const NSRect *rect)
 {
     NSPoint edge = *point;
     CGFloat left = NSMinX(*rect), right = NSMaxX(*rect);
-    CGFloat bottom = NSMinX(*rect), top = NSMaxY(*rect);
+    CGFloat bottom = NSMinY(*rect), top = NSMaxY(*rect);
     NSPoint delta;
 
     if (point->x < left) {
