@@ -903,7 +903,6 @@ static void SetViewportAndScissor(GPU_RenderData *data)
         r.w = (int)data->state.viewport.w;
         r.h = (int)data->state.viewport.h;
         SetScissor(data, &r);
-        data->state.scissor_was_enabled = false;
     }
 }
 

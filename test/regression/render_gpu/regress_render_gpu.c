@@ -411,6 +411,37 @@ static void clip_rect_in_viewport(void)
     DestroyRenderer(renderer);
 }
 
+/* Without a clip rectangle, everything in the viewport must be drawn, also if there was one before */
+static void viewport_after_clip_rect(void)
+{
+    static const SDL_Rect viewports[] = {
+        { 32, 32, 32, 32 }, { 0, 0, 32, 32 }, { 0, 0, 64, 64 }
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i;
+
+    fake_render.num_draws = 0;
+    SetClipRect(renderer, 4, 5, 10, 11);
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_SetRenderClipRect(renderer, NULL));
+    for (i = 0; i < SDL_arraysize(viewports); ++i) {
+        SetViewport(renderer, viewports[i].x, viewports[i].y, viewports[i].w, viewports[i].h);
+        DrawRect(renderer, NULL, 1.0f, 2.0f);
+    }
+    CHECK(SDL_RenderPresent(renderer));
+
+    CHECK_INT(fake_render.num_draws, 1 + SDL_arraysize(viewports));
+    for (i = 0; i < SDL_arraysize(viewports); ++i) {
+        const VkRect2D *scissor = &fake_render.draws[1 + i].scissor;
+        const SDL_Rect rect = { scissor->offset.x, scissor->offset.y, (int)scissor->extent.width, (int)scissor->extent.height };
+        SDL_Rect visible;
+        SDL_GetRectIntersection(&rect, &viewports[i], &visible);
+        CHECK(SDL_RectsEqual(&visible, &viewports[i]));
+    }
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -419,6 +450,7 @@ static const RegressionCase cases[] = {
     { "render_target_formats", render_target_formats },
     { "texture_alpha", texture_alpha },
     { "clip_rect_in_viewport", clip_rect_in_viewport },
+    { "viewport_after_clip_rect", viewport_after_clip_rect },
     { NULL, NULL }
 };
 

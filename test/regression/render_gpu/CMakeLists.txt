@@ -8,4 +8,5 @@ add_sdl_regression_test(render_gpu
         render_target_formats
         texture_alpha
         clip_rect_in_viewport
+        viewport_after_clip_rect
 )
