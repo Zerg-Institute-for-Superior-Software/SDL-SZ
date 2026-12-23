@@ -227,8 +227,34 @@ extern NSApplication *NSApp;
 
 /* Views and windows */
 
+@interface NSColor : NSObject
++ (NSColor *)clearColor;
+@end
+
+@interface NSColorSpace : NSObject
++ (NSColorSpace *)sRGBColorSpace;
+@end
+
+/* The screens are at the same places as in SDL, except that y starts at the bottom of the first screen and goes up */
+@interface NSScreen : NSObject
+{
+    NSRect frame;
+}
+- (instancetype)initWithFakeFrame:(NSRect)frame;
++ (void)setFakeScreens:(NSArray<NSScreen *> *)screens;
++ (NSArray<NSScreen *> *)screens;
+- (NSRect)frame;
+@end
+
+@interface CALayer : NSObject
+@property CGFloat contentsScale;
+@end
+
 @interface NSView : NSResponder
 - (instancetype)initWithFrame:(NSRect)frame;
+@property BOOL wantsBestResolutionOpenGLSurface;
+@property BOOL wantsLayer;
+@property(strong) CALayer *layer;
 @end
 
 @interface NSView (NotFaked)
@@ -252,13 +278,39 @@ extern NSApplication *NSApp;
 @protocol NSWindowDelegate <NSObject>
 @end
 
+enum
+{
+    NSWindowStyleMaskBorderless = 0,
+    NSWindowStyleMaskTitled = 1 << 0,
+    NSWindowStyleMaskClosable = 1 << 1,
+    NSWindowStyleMaskMiniaturizable = 1 << 2,
+    NSWindowStyleMaskResizable = 1 << 3,
+    NSBackingStoreBuffered = 2,
+    NSFloatingWindowLevel = 3,
+    NSWindowTabbingModeDisallowed = 2,
+    NSWindowCollectionBehaviorFullScreenPrimary = 1 << 7,
+    NSWindowCollectionBehaviorFullScreenNone = 1 << 9
+};
+
+/* The windows have no title bar */
 @interface NSWindow : NSResponder
+/* The position is relative to the screen, or to the main screen if that is nil */
+- (instancetype)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)style backing:(NSUInteger)backing defer:(BOOL)defer screen:(NSScreen *)screen;
+- (NSRect)contentRectForFrameRect:(NSRect)frame;
+@property(readonly, nonatomic) NSRect frame;
+@property(readonly) NSUInteger styleMask;
+@property(readonly) CGFloat backingScaleFactor;
+@property(strong) NSView *contentView;
+@property(strong) NSColorSpace *colorSpace;
+@property(strong) NSColor *backgroundColor;
+@property NSInteger tabbingMode;
+@property NSUInteger collectionBehavior;
+@property NSInteger level;
+@property(getter=isOpaque) BOOL opaque;
+@property BOOL hasShadow;
 @end
 
 @interface NSWindow (NotFaked)
-@property(readonly) NSRect frame;
-@property(strong) NSView *contentView;
-- (NSRect)contentRectForFrameRect:(NSRect)frame;
 - (BOOL)makeFirstResponder:(NSResponder *)responder;
 - (NSPoint)convertPointToScreen:(NSPoint)point;
 - (NSRect)convertRectToScreen:(NSRect)rect;

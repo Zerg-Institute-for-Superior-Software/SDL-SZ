@@ -350,6 +350,10 @@ struct ConstantString
 
 @end
 
+@implementation NSException
+
+@end
+
 @implementation NSValue
 
 + (NSValue *)valueWithPointer:(const void *)pointer

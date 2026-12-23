@@ -2591,8 +2591,6 @@ bool Cocoa_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
             // Figure out which screen to place this window
             screen = ScreenForRect(&rect);
             screenRect = [screen frame];
-            rect.origin.x -= screenRect.origin.x;
-            rect.origin.y -= screenRect.origin.y;
 
             // Constrain the popup
             if (SDL_WINDOW_IS_POPUP(window) && window->constrain_popup && screen) {
@@ -2605,6 +2603,10 @@ bool Cocoa_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
                 rect.origin.x = SDL_max(rect.origin.x, screenRect.origin.x);
                 rect.origin.y = SDL_max(rect.origin.y, screenRect.origin.y);
             }
+
+            // The window is created at a position relative to the screen
+            rect.origin.x -= screenRect.origin.x;
+            rect.origin.y -= screenRect.origin.y;
 
             @try {
                 nswindow = [[SDL3Window alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO screen:screen];

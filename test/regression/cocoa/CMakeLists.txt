@@ -17,16 +17,27 @@ foreach(header
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/frameworks/${header}" CONTENT "#include \"fakecocoa.h\"\n")
 endforeach()
 
+# Makes a header with some functions of a source file. The tests that include it have to list it in their sources.
+function(extract_functions HEADER SOURCE FUNCTIONS)
+    add_custom_command(
+        OUTPUT "${HEADER}"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${SDL3_SOURCE_DIR}/${SOURCE}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${HEADER}" "-DFUNCTIONS=${FUNCTIONS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/extract_functions.cmake"
+        DEPENDS "${SDL3_SOURCE_DIR}/${SOURCE}" extract_functions.cmake
+        VERBATIM
+    )
+endfunction()
+
 function(add_cocoa_regression_test NAME)
+    cmake_parse_arguments(ACT "" "" "SOURCES;CASES" ${ARGN})
     set(sources regress_cocoa_${NAME}.m fakecocoa.m fakefoundation.m)
     set_source_files_properties(${sources} PROPERTIES
         LANGUAGE C
         COMPILE_OPTIONS "-xobjective-c;-std=gnu11;-Wno-nullability-completeness;-fobjc-runtime=objfw;-fobjc-arc;-fblocks"
     )
     add_sdl_regression_test(cocoa/${NAME}
-        SOURCES ${sources} fakeobjc.c
-        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/frameworks"
-        ${ARGN}
+        SOURCES ${sources} ${ACT_SOURCES} fakeobjc.c
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/frameworks"
+        CASES ${ACT_CASES}
     )
 endfunction()
 
@@ -54,4 +65,15 @@ add_cocoa_regression_test(tray
         null_label
         separator_label
         menu_objects
+)
+
+# The rest of this file needs almost everything that Cocoa has
+extract_functions(cocoawindow_functions.h src/video/cocoa/SDL_cocoawindow.m
+    SqDistanceToRect,ScreenForPoint,ScreenForRect,ConvertNSRect,GetWindowWindowedStyle,GetWindowStyle,Cocoa_CreateWindow
+)
+add_cocoa_regression_test(window
+    SOURCES
+        cocoawindow_functions.h
+    CASES
+        popup_position
 )

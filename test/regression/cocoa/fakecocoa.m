@@ -209,6 +209,56 @@ NSApplication *NSApp;
 
 @end
 
+@implementation NSColor
+
++ (NSColor *)clearColor
+{
+    return [[NSColor alloc] init];
+}
+
+@end
+
+@implementation NSColorSpace
+
++ (NSColorSpace *)sRGBColorSpace
+{
+    return [[NSColorSpace alloc] init];
+}
+
+@end
+
+static NSArray<NSScreen *> *fake_screens;
+
+@implementation NSScreen
+
+- (instancetype)initWithFakeFrame:(NSRect)rect
+{
+    self = [super init];
+    frame = rect;
+    return self;
+}
+
++ (void)setFakeScreens:(NSArray<NSScreen *> *)screens
+{
+    fake_screens = screens;
+}
+
++ (NSArray<NSScreen *> *)screens
+{
+    return fake_screens;
+}
+
+- (NSRect)frame
+{
+    return frame;
+}
+
+@end
+
+@implementation CALayer
+
+@end
+
 @implementation NSView
 
 - (instancetype)initWithFrame:(NSRect)frame
@@ -228,6 +278,24 @@ NSApplication *NSApp;
 @end
 
 @implementation NSWindow
+
+- (instancetype)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)style backing:(NSUInteger)backing defer:(BOOL)defer screen:(NSScreen *)screen
+{
+    const NSRect screen_frame = [(screen ? screen : [[NSScreen screens] objectAtIndex:0]) frame];
+
+    self = [super init];
+    _frame = NSMakeRect(screen_frame.origin.x + rect.origin.x, screen_frame.origin.y + rect.origin.y, rect.size.width, rect.size.height);
+    _styleMask = style;
+    _backingScaleFactor = 1;
+    self.opaque = YES;
+    self.hasShadow = YES;
+    return self;
+}
+
+- (NSRect)contentRectForFrameRect:(NSRect)frame
+{
+    return frame;
+}
 
 @end
 

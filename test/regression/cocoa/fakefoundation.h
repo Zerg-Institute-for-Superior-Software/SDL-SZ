@@ -77,6 +77,8 @@ static inline NSRect NSMakeRect(CGFloat x, CGFloat y, CGFloat w, CGFloat h)
 
 static inline CGFloat NSMinX(NSRect rect) { return rect.origin.x; }
 static inline CGFloat NSMinY(NSRect rect) { return rect.origin.y; }
+static inline CGFloat NSMidX(NSRect rect) { return rect.origin.x + rect.size.width / 2; }
+static inline CGFloat NSMidY(NSRect rect) { return rect.origin.y + rect.size.height / 2; }
 static inline CGFloat NSMaxX(NSRect rect) { return rect.origin.x + rect.size.width; }
 static inline CGFloat NSMaxY(NSRect rect) { return rect.origin.y + rect.size.height; }
 
@@ -199,6 +201,13 @@ typedef NSUInteger NSStringEncoding;
 }
 + (instancetype)dictionaryWithObjects:(const id *)objects forKeys:(const id<NSCopying> *)keys count:(NSUInteger)count;
 - (id)objectForKey:(id)key;
+@end
+
+@interface NSException : NSObject
+@end
+
+@interface NSException (NotFaked)
+- (NSString *)reason;
 @end
 
 @interface NSValue : NSObject
