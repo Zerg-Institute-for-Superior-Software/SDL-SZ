@@ -54,6 +54,14 @@ if(SDL_DUMMYVIDEO)
     )
 endif()
 
+if(SDL_DUMMYAUDIO)
+    add_bsd_regression_test(sndio
+        SOURCES regress_bsd_sndio.c
+        CASES
+            channels
+    )
+endif()
+
 add_bsd_regression_test(netbsd_hidapi
     SOURCES regress_bsd_netbsd_hidapi.c
     CASES

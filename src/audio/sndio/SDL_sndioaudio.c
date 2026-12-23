@@ -254,7 +254,11 @@ static bool SNDIO_OpenDevice(SDL_AudioDevice *device)
     SNDIO_sio_initpar(&par);
 
     par.rate = device->spec.freq;
-    par.pchan = device->spec.channels;
+    if (device->recording) {
+        par.rchan = device->spec.channels;
+    } else {
+        par.pchan = device->spec.channels;
+    }
     par.round = device->sample_frames;
     par.appbufsz = par.round * 2;
 
@@ -303,7 +307,7 @@ static bool SNDIO_OpenDevice(SDL_AudioDevice *device)
     }
 
     device->spec.freq = par.rate;
-    device->spec.channels = par.pchan;
+    device->spec.channels = device->recording ? par.rchan : par.pchan;
     device->sample_frames = par.round;
 
     // Calculate the final parameters for this audio specification
