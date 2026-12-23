@@ -153,6 +153,29 @@ static int SDLCALL keyboard_getKeyFromScancode(void *arg)
 }
 
 /**
+ * Check SDL_SCANCODE_TO_KEYCODE with a simple argument and with an expression
+ *
+ * \sa SDL_SCANCODE_TO_KEYCODE
+ */
+static int SDLCALL keyboard_scancodeToKeycode(void *arg)
+{
+    SDL_Keycode result;
+    int left;
+
+    result = SDL_SCANCODE_TO_KEYCODE(SDL_SCANCODE_F1);
+    SDLTest_AssertCheck(result == SDLK_F1, "Verify result for SDL_SCANCODE_F1, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32, SDLK_F1, result);
+
+    for (left = 0; left <= 1; ++left) {
+        const SDL_Keycode expected = left ? SDLK_LCTRL : SDLK_RCTRL;
+
+        result = SDL_SCANCODE_TO_KEYCODE(left ? SDL_SCANCODE_LCTRL : SDL_SCANCODE_RCTRL);
+        SDLTest_AssertCheck(result == expected, "Verify result for the %s control key, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32, left ? "left" : "right", expected, result);
+    }
+
+    return TEST_COMPLETED;
+}
+
+/**
  * Check call to SDL_GetKeyName
  *
  * \sa SDL_GetKeyName
@@ -627,6 +650,10 @@ static const SDLTest_TestCaseReference keyboardTestGetKeyFromScancode = {
     keyboard_getKeyFromScancode, "keyboard_getKeyFromScancode", "Check call to SDL_GetKeyFromScancode", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference keyboardTestScancodeToKeycode = {
+    keyboard_scancodeToKeycode, "keyboard_scancodeToKeycode", "Check SDL_SCANCODE_TO_KEYCODE with a simple argument and with an expression", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference keyboardTestGetKeyName = {
     keyboard_getKeyName, "keyboard_getKeyName", "Check call to SDL_GetKeyName", TEST_ENABLED
 };
@@ -669,6 +696,7 @@ static const SDLTest_TestCaseReference *keyboardTests[] = {
     &keyboardTestGetKeyboardFocus,
     &keyboardTestGetKeyFromName,
     &keyboardTestGetKeyFromScancode,
+    &keyboardTestScancodeToKeycode,
     &keyboardTestGetKeyName,
     &keyboardTestGetSetModState,
     &keyboardTestStartStopTextInput,

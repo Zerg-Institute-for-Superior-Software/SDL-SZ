@@ -60,7 +60,7 @@ typedef Uint32 SDL_Keycode;
 
 #define SDLK_EXTENDED_MASK          (1u << 29)
 #define SDLK_SCANCODE_MASK          (1u << 30)
-#define SDL_SCANCODE_TO_KEYCODE(X)  (X | SDLK_SCANCODE_MASK)
+#define SDL_SCANCODE_TO_KEYCODE(X)  ((X) | SDLK_SCANCODE_MASK)
 #define SDLK_UNKNOWN                0x00000000u /**< 0 */
 #define SDLK_RETURN                 0x0000000du /**< '\r' */
 #define SDLK_ESCAPE                 0x0000001bu /**< '\x1B' */
