@@ -68,6 +68,7 @@ struct SDL_TrayMenu {
 struct SDL_TrayEntry {
     NSMenuItem *nsitem;
 
+    bool separator;
     SDL_TrayEntryFlags flags;
     SDL_TrayCallback callback;
     void *userdata;
@@ -585,6 +586,7 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
     [menu->nsmenu insertItem:nsitem atIndex:pos];
 
     entry->nsitem = nsitem;
+    entry->separator = (label == NULL);
     entry->flags = flags;
     entry->callback = NULL;
     entry->userdata = NULL;
@@ -596,7 +598,8 @@ SDL_TrayEntry *SDL_InsertTrayEntryAt(SDL_TrayMenu *menu, int pos, const char *la
 
 void SDL_SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
 {
-    if (!entry) {
+    // An entry can't change between a separator and an ordinary entry
+    if (!entry || entry->separator || !label) {
         return;
     }
 
@@ -610,7 +613,7 @@ const char *SDL_GetTrayEntryLabel(SDL_TrayEntry *entry)
         return NULL;
     }
 
-    return [[entry->nsitem title] UTF8String];
+    return entry->separator ? NULL : [[entry->nsitem title] UTF8String];
 }
 
 void SDL_SetTrayEntryChecked(SDL_TrayEntry *entry, bool checked)

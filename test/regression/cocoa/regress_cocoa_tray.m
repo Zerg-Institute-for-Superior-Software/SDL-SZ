@@ -75,8 +75,58 @@ static void test_entry_enabled(void)
     SDL_DestroyTray(tray);
 }
 
+/* An entry can't lose its label, that would make it a separator. */
+static void test_null_label(void)
+{
+    SDL_Tray *tray = SDL_CreateTray(NULL, "Test");
+    SDL_TrayMenu *menu;
+    SDL_TrayEntry *entry;
+
+    REQUIRE(tray != NULL);
+    menu = SDL_CreateTrayMenu(tray);
+    REQUIRE(menu != NULL);
+    entry = SDL_InsertTrayEntryAt(menu, -1, "Play", SDL_TRAYENTRY_BUTTON);
+    REQUIRE(entry != NULL);
+
+    SDL_SetTrayEntryLabel(entry, "Pause");
+    CHECK(SDL_strcmp(SDL_GetTrayEntryLabel(entry), "Pause") == 0);
+    SDL_SetTrayEntryLabel(entry, NULL);
+    REQUIRE(SDL_GetTrayEntryLabel(entry) != NULL);
+    CHECK(SDL_strcmp(SDL_GetTrayEntryLabel(entry), "Pause") == 0);
+    SDL_SetTrayEntryLabel(entry, "");
+    REQUIRE(SDL_GetTrayEntryLabel(entry) != NULL);
+    CHECK(SDL_strcmp(SDL_GetTrayEntryLabel(entry), "") == 0);
+
+    SDL_DestroyTray(tray);
+}
+
+/* A separator has no label, that is how an application can recognize it, and it can't get one. */
+static void test_separator_label(void)
+{
+    SDL_Tray *tray = SDL_CreateTray(NULL, "Test");
+    SDL_TrayMenu *menu;
+    SDL_TrayEntry *separator;
+
+    REQUIRE(tray != NULL);
+    menu = SDL_CreateTrayMenu(tray);
+    REQUIRE(menu != NULL);
+    separator = SDL_InsertTrayEntryAt(menu, -1, NULL, 0);
+    REQUIRE(separator != NULL);
+
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    SDL_SetTrayEntryLabel(separator, "Label");
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+    CHECK([separator->nsitem.title isEqualToString:@""]);
+    SDL_SetTrayEntryLabel(separator, NULL);
+    CHECK(SDL_GetTrayEntryLabel(separator) == NULL);
+
+    SDL_DestroyTray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", test_entry_enabled },
+    { "null_label", test_null_label },
+    { "separator_label", test_separator_label },
     { NULL, NULL }
 };
 
