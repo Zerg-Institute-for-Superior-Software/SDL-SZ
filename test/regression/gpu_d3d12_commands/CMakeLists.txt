@@ -35,4 +35,5 @@ add_sdl_regression_test(gpu_d3d12_commands
         removed_device_error
         create_device_with_error
         command_buffer_out_of_memory
+        texture_out_of_memory
 )

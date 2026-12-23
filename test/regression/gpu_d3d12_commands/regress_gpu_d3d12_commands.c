@@ -1887,6 +1887,68 @@ static void command_buffer_out_of_memory(void)
     CHECK_INT(double_frees, 0);
 }
 
+/* Fails each of the allocations for a new texture. */
+static void texture_out_of_memory(void)
+{
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    bool failed;
+    int i = 0;
+
+    CheckFreedMemory();
+    device = CreateDevice();
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = 4;
+    info.height = 4;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 3;
+    SDL_ReleaseGPUTexture(device, SDL_CreateGPUTexture(device, &info));
+    do {
+        const Uint32 free_views = test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV]->freeDescriptorCount;
+        const Uint32 free_targets = test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV]->freeDescriptorCount;
+        const int expected_blocks = used_blocks;
+        SDL_GPUTexture *texture;
+
+        allocations_until_failure = ++i;
+        texture = SDL_CreateGPUTexture(device, &info);
+        failed = (allocations_until_failure == 0);
+        allocations_until_failure = 0;
+        if (texture) {
+            SDL_ReleaseGPUTexture(device, texture);
+        } else {
+            CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV]->freeDescriptorCount, free_views);
+            CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV]->freeDescriptorCount, free_targets);
+            CHECK_INT(used_blocks, expected_blocks);
+        }
+        CHECK(texture || failed);
+    } while (failed);
+    CHECK(i > 5);
+
+    /* The same for a window: one allocation for its data, and 4 for each of the 2 textures of its swapchain. */
+    window = CreateClaimedWindow(device, 64, 48);
+    REQUIRE(D3D12_INTERNAL_FetchWindowData(window)->swapchainTextureCount == 2);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    for (i = 1; i <= 1 + 2 * 4; ++i) {
+        const Uint32 free_targets = test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV]->freeDescriptorCount;
+        const int expected_blocks = used_blocks;
+
+        allocations_until_failure = i;
+        CHECK(!SDL_ClaimWindowForGPUDevice(device, window));
+        CHECK_INT(allocations_until_failure, 0);
+        allocations_until_failure = 0;
+        CHECK_INT(test_renderer->stagingDescriptorPools[D3D12_DESCRIPTOR_HEAP_TYPE_RTV]->freeDescriptorCount, free_targets);
+        CHECK_INT(used_blocks, expected_blocks);
+    }
+    CHECK(SDL_ClaimWindowForGPUDevice(device, window));
+    DestroyClaimedWindow(device, window);
+    DestroyDevice(device);
+    CHECK_INT(double_frees, 0);
+}
+
 static const RegressionCase cases[] = {
     { "compute_pass_with_extra_bindings", compute_pass_with_extra_bindings },
     { "other_thread_after_failed_submission", other_thread_after_failed_submission },
@@ -1918,6 +1980,7 @@ static const RegressionCase cases[] = {
     { "removed_device_error", removed_device_error },
     { "create_device_with_error", create_device_with_error },
     { "command_buffer_out_of_memory", command_buffer_out_of_memory },
+    { "texture_out_of_memory", texture_out_of_memory },
     { NULL, NULL }
 };
 

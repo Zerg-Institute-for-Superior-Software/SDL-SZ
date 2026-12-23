@@ -3745,13 +3745,13 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
     texture->levelCount = createinfo->num_levels;
     texture->layerCount = layerCount;
 
-    texture->subresourceCount = createinfo->num_levels * layerCount;
     texture->subresources = (D3D12TextureSubresource *)SDL_calloc(
-        texture->subresourceCount, sizeof(D3D12TextureSubresource));
+        createinfo->num_levels * layerCount, sizeof(D3D12TextureSubresource));
     if (!texture->subresources) {
         D3D12_INTERNAL_DestroyTexture(texture);
         return NULL;
     }
+    texture->subresourceCount = createinfo->num_levels * layerCount;
     for (Uint32 layerIndex = 0; layerIndex < layerCount; layerIndex += 1) {
         for (Uint32 levelIndex = 0; levelIndex < createinfo->num_levels; levelIndex += 1) {
             Uint32 subresourceIndex = D3D12_INTERNAL_CalcSubresource(
@@ -3773,6 +3773,10 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             // Create RTV if needed
             if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
                 texture->subresources[subresourceIndex].rtvHandles = (D3D12StagingDescriptor *)SDL_calloc(levelDepth, sizeof(D3D12StagingDescriptor));
+                if (!texture->subresources[subresourceIndex].rtvHandles) {
+                    D3D12_INTERNAL_DestroyTexture(texture);
+                    return NULL;
+                }
 
                 for (Uint32 depthIndex = 0; depthIndex < levelDepth; depthIndex += 1) {
                     D3D12_RENDER_TARGET_VIEW_DESC rtvDesc;
@@ -8072,6 +8076,12 @@ static bool D3D12_INTERNAL_InitializeSwapchainTexture(
         return false;
     }
     pTexture->subresources[0].rtvHandles = SDL_calloc(1, sizeof(D3D12StagingDescriptor));
+    if (!pTexture->subresources[0].rtvHandles) {
+        SDL_free(pTexture->subresources);
+        SDL_free(pTexture);
+        ID3D12Resource_Release(swapchainTexture);
+        return false;
+    }
     pTexture->subresources[0].uavHandle.heap = NULL;
     pTexture->subresources[0].dsvHandle.heap = NULL;
     pTexture->subresources[0].parent = pTexture;
@@ -8093,6 +8103,7 @@ static bool D3D12_INTERNAL_InitializeSwapchainTexture(
     pTextureContainer->debugName = NULL;
     pTextureContainer->textures = (D3D12Texture **)SDL_calloc(1, sizeof(D3D12Texture *));
     if (!pTextureContainer->textures) {
+        SDL_free(pTexture->subresources[0].rtvHandles);
         SDL_free(pTexture->subresources);
         SDL_free(pTexture);
         ID3D12Resource_Release(swapchainTexture);
