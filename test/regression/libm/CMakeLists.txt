@@ -4,4 +4,5 @@ add_sdl_regression_test(libm
         pow_result_below_one
         pow_huge_exponent
         pow_huge_exponent_base_near_one
+        scalbn_huge_exponent
 )

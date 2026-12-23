@@ -107,10 +107,47 @@ static void pow_huge_exponent_base_near_one(void)
     CHECK_POW(-(1.0 - 1.0 / 16777216.0), TWO_POW_32 + 1.0, -6.616210184477233e-112);
 }
 
+static void check_scalbn(int line, double x, int n, double expected)
+{
+    const double result = SDL_uclibc_scalbn(x, n);
+    const bool ok = (result == expected && IsNegative(result) == IsNegative(expected));
+
+    if (!ok) {
+        printf("line %d: scalbn(%.17g, %d) is %.17g, expected %.17g\n", line, x, n, result, expected);
+    }
+    CHECK(ok);
+}
+
+#define CHECK_SCALBN(x, n, expected) check_scalbn(__LINE__, x, n, expected)
+
+static void scalbn_huge_exponent(void)
+{
+    const double smallest = 4.9406564584124654e-324; /* 2 to the power of -1074 */
+
+    CHECK_SCALBN(3.0, 4, 48.0);
+    CHECK_SCALBN(-1.0, -1074, -smallest);
+    CHECK_SCALBN(smallest, 1074, 1.0);
+    CHECK_SCALBN(-smallest, 2097, -8.98846567431158e+307);
+    CHECK_SCALBN(smallest, 2098, INFINITY);
+    CHECK_SCALBN(smallest, -1, 0.0);
+    CHECK_SCALBN(1.0, 0, 1.0);
+
+    CHECK_SCALBN(1.0, SDL_MAX_SINT32, INFINITY);
+    CHECK_SCALBN(-1.0, SDL_MAX_SINT32, -INFINITY);
+    CHECK_SCALBN(smallest, SDL_MAX_SINT32, INFINITY);
+    CHECK_SCALBN(1.0, SDL_MIN_SINT32, 0.0);
+    CHECK_SCALBN(-1.0, SDL_MIN_SINT32, -0.0);
+    CHECK_SCALBN(smallest, SDL_MIN_SINT32, 0.0);
+    CHECK_SCALBN(-smallest, SDL_MIN_SINT32, -0.0);
+    CHECK_SCALBN(0.0, SDL_MAX_SINT32, 0.0);
+    CHECK_SCALBN(INFINITY, SDL_MIN_SINT32, INFINITY);
+}
+
 static const RegressionCase cases[] = {
     { "pow_result_below_one", pow_result_below_one },
     { "pow_huge_exponent", pow_huge_exponent },
     { "pow_huge_exponent_base_near_one", pow_huge_exponent_base_near_one },
+    { "scalbn_huge_exponent", scalbn_huge_exponent },
     { NULL, NULL }
 };
 
