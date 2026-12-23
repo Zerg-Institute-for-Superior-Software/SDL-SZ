@@ -838,6 +838,11 @@ HID_API_EXPORT hid_device * HID_API_CALL hid_open_path(const char *path)
 	len = 0;
 	walk_device_tree(drvctl, path, 0, arr, &len, is_uhid_device);
 
+	if (len == 0) {
+		register_global_error_format("no uhid device found for %s", path);
+		goto err_2;
+	}
+
 	dev->poll_handles_length = 0;
 	memset(dev->poll_handles, 0x00, sizeof(dev->poll_handles));
 	memset(dev->report_handles, 0xff, sizeof(dev->report_handles));

@@ -10,7 +10,7 @@
   freely.
 */
 
-/* HIDAPI for NetBSD, with a fake device uhidev0 that has the interfaces uhid0 and uhid1 */
+/* HIDAPI for NetBSD, with a fake device uhidev0 that has the interfaces uhid0 and uhid1, and a keyboard uhidev1 */
 
 #include "SDL_internal.h"
 
@@ -80,6 +80,12 @@ static int FakeIoctl(int fd, unsigned long request, void *arg)
             strcpy(list->l_childname[0], "uhid0");
             strcpy(list->l_childname[1], "uhid1");
             list->l_children = NUM_UHID;
+        } else if (strcmp(list->l_devname, "uhidev1") == 0) {
+            strcpy(list->l_childname[0], "ukbd0");
+            list->l_children = 1;
+        } else if (strncmp(list->l_devname, "uhidev", 6) == 0) {
+            errno = ENXIO;
+            return -1;
         } else {
             list->l_children = 0;
         }
@@ -282,11 +288,34 @@ static void indexed_strings(void)
     hid_exit();
 }
 
+/* The device can be gone when it is opened, and SDL_hid_enumerate() leaves out devices that have no uhid */
+static void open_missing_device(void)
+{
+    static const char *paths[] = { "uhidev1", "uhidev2" };
+    hid_device *device;
+    int i;
+
+    for (i = 0; i < SDL_arraysize(paths); ++i) {
+        printf("%s\n", paths[i]);
+        device = hid_open_path(paths[i]);
+        CHECK(device == NULL);
+        hid_close(device);
+        check_open_descriptors(0, 0);
+    }
+
+    device = hid_open_path("uhidev0");
+    CHECK(device != NULL);
+    hid_close(device);
+    check_open_descriptors(0, 0);
+    hid_exit();
+}
+
 static const RegressionCase cases[] = {
     { "strings_of_unplugged_device", strings_of_unplugged_device },
     { "descriptor_leak", descriptor_leak },
     { "non_ascii_strings", non_ascii_strings },
     { "indexed_strings", indexed_strings },
+    { "open_missing_device", open_missing_device },
     { NULL, NULL }
 };
 
