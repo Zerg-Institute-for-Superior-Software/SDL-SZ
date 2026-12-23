@@ -772,6 +772,60 @@ static void streams_out_of_memory(void)
     SDL_DestroyProperties(props);
 }
 
+/* CreateProcessW(NULL, cmdline, ...) must not concatenate args[1] onto an unquoted args[0] (CWE-428),
+   and must reject double quotes inside args[0] which could break out of argv[0] quoting. */
+static void unquoted_path_split(void)
+{
+    const char *dir = ".\\regress_split dir";
+    const char *copied_exe = ".\\regress_split dir\\child.exe";
+    const char *valid_args[] = { copied_exe, "print", "ok", NULL };
+    const char *split_args[] = { ".\\regress_split", "dir\\child.exe", "print", "injected", NULL };
+    const char *quoted_argv0[] = { ".\\regress_split\" dir\\child.exe", NULL };
+    SDL_Process *process;
+
+    REQUIRE(SDL_CreateDirectory(dir));
+    REQUIRE(SDL_CopyFile(GetChildPath(), copied_exe));
+
+    /* Direct path with space still works */
+    CheckProcessOutput(valid_args, "[ok]\r\n");
+
+    /* Splitting path across args[0] and args[1] must fail instead of executing child.exe */
+    process = SDL_CreateProcess(split_args, true);
+    CHECK(process == NULL);
+    if (process) {
+        SDL_DestroyProcess(process);
+    }
+
+    /* Double quote inside args[0] must be rejected before CreateProcessW */
+    create_process_hook = RejectProcess;
+    SDL_ClearError();
+    process = SDL_CreateProcess(quoted_argv0, true);
+    CHECK(process == NULL);
+    CHECK(SDL_strstr(SDL_GetError(), "double quotes") != NULL);
+    create_process_hook = NULL;
+
+    CHECK(SDL_RemovePath(copied_exe));
+    CHECK(SDL_RemovePath(dir));
+}
+
+/* Environment variables whose names end in '^' must not be expanded via ^%VAR^% tricks in batch files. */
+static void batch_caret_env_var(void)
+{
+    static const char script[] =
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "set \"batch_argument1=%~1\"\r\n"
+        "set batch_argument1\r\n";
+    const char *path = ".\\regress_caret_env.bat";
+    const char *args[] = { path, "%REGRESS_CARET%", NULL };
+
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "REGRESS_CARET^", "&echo.INJECTED", true);
+    REQUIRE(SDL_SaveFile(path, script, sizeof(script) - 1));
+    CheckProcessOutput(args, "batch_argument1=%REGRESS_CARET%\r\n");
+    CHECK(SDL_RemovePath(path));
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "REGRESS_CARET^");
+}
+
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
@@ -782,6 +836,8 @@ static const RegressionCase cases[] = {
     { "batch_unicode_spaces", batch_unicode_spaces },
     { "batch_trailing_dots", batch_trailing_dots },
     { "batch_line_breaks", batch_line_breaks },
+    { "unquoted_path_split", unquoted_path_split },
+    { "batch_caret_env_var", batch_caret_env_var },
     { "inherited_pipes", inherited_pipes },
     { "invalid_standard_handles", invalid_standard_handles },
     { "background_exit_code", background_exit_code },

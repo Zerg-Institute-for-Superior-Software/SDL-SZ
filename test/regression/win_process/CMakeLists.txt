@@ -18,6 +18,8 @@ add_sdl_regression_test(win_process
         batch_unicode_spaces
         batch_trailing_dots
         batch_line_breaks
+        unquoted_path_split
+        batch_caret_env_var
         inherited_pipes
         invalid_standard_handles
         background_exit_code

@@ -138,15 +138,16 @@ static bool has_unicode_space(const char *a)
     return false;
 }
 
-/* surround an argument with double quotes if it is empty or contains whitespaces */
+/* surround an argument with double quotes if it is the executable path, empty, or contains whitespaces */
 static bool needs_quotes(const char *a, bool batch_file, bool is_path)
 {
     const char *special = " \r\n\t\v";
-    if (batch_file && is_path) {
-        /* CreateProcess() looks for a batch file before it starts cmd.exe, so the path can't have carets.
-           It needs quotes for everything that is special for cmd.exe. */
-        special = " \r\n\t\v,;=()^&|<>";
-    } else if (batch_file) {
+    if (is_path) {
+        /* Always quote argv[0] so CreateProcessW(NULL, cmdline, ...) never searches across spaces
+           into args[1] (CWE-428 unquoted search path execution). */
+        return true;
+    }
+    if (batch_file) {
         if (*a == '"' && SDL_strpbrk(a, "&|<>")) {
             /* %~1 would remove the first quote of the argument, and a batch file that writes "%~1" would then take
                the operators out of its quotes. */
@@ -169,6 +170,12 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
     char *result;
     bool batch_file = is_batch_file_path(args[0]);
 
+    /* CreateProcessW() does not support backslash-escaped double quotes in argv[0], and '"' is illegal in Windows paths. */
+    if (SDL_strchr(args[0], '"') != NULL) {
+        *args_out = NULL;
+        return SDL_SetError("Executable path can't contain double quotes");
+    }
+
     len = 0;
     for (i = 0; args[i]; i++) {
         const char *a = args[i];
@@ -190,7 +197,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 len += 2;
                 break;
             case '\\':
-                len += escape_backslash(a, quotes) ? 2 : 1;
+                len += (i > 0 && escape_backslash(a, quotes)) ? 2 : 1;
                 break;
             case '%':
                 len += (batch_file && i > 0) ? sizeof(BATCH_PERCENT) - 1 : 1;
@@ -241,7 +248,7 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
                 break;
             case '\\':
                 result[i_out++] = *a;
-                if (escape_backslash(a, quotes)) {
+                if (i > 0 && escape_backslash(a, quotes)) {
                     result[i_out++] = *a;
                 }
                 break;
