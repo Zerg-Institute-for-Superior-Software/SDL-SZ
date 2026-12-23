@@ -598,6 +598,64 @@ static void sensor_timestamp_wrap(void)
     CloseJoystick(joystick);
 }
 
+/* The kernel cuts off a name that doesn't fit, without a terminator */
+static void CheckLongName(FakeDevice *device)
+{
+    char name[300];
+    SDL_Joystick *joystick;
+
+    SDL_memset(name, 'n', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    device->name = name;
+
+    joystick = OpenJoystick();
+    CHECK_INT(SDL_strlen(SDL_GetJoystickName(joystick)), 127);
+    CHECK(SDL_strncmp(SDL_GetJoystickName(joystick), name, 127) == 0);
+    CloseJoystick(joystick);
+
+    name[127] = '\0';
+    joystick = OpenJoystick();
+    CHECK(SDL_strcmp(SDL_GetJoystickName(joystick), name) == 0);
+    CloseJoystick(joystick);
+
+    device->name = "Short name";
+    joystick = OpenJoystick();
+    CHECK(SDL_strcmp(SDL_GetJoystickName(joystick), device->name) == 0);
+    CloseJoystick(joystick);
+}
+
+static void long_name(void)
+{
+    CheckLongName(PlugGamepad());
+}
+
+static void long_name_classic(void)
+{
+    CheckLongName(PlugClassicJoystick());
+}
+
+static void long_steam_name(void)
+{
+    FakeDevice *device = PlugGamepad();
+    char name[300];
+
+    /* The name is searched for the number of the virtual gamepad */
+    device->vendor = USB_VENDOR_VALVE;
+    device->product = USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD;
+    SDL_setenv_unsafe("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1", 1);
+    SDL_memset(name, 'n', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    device->name = name;
+    InitJoysticks();
+    CHECK_INT(SDL_joylist->steam_virtual_gamepad_slot, -1);
+    QuitJoysticks();
+
+    device->name = "Microsoft X-Box 360 pad 2";
+    InitJoysticks();
+    CHECK_INT(SDL_joylist->steam_virtual_gamepad_slot, 2);
+    QuitJoysticks();
+}
+
 /* The position that SDL reports for a value of the first axis */
 static int AxisPosition(SDL_Joystick *joystick, FakeDevice *device, int value)
 {
@@ -780,6 +838,9 @@ static const RegressionCase cases[] = {
     { "last_button_and_axis", last_button_and_axis },
     { "last_button_and_axis_classic", last_button_and_axis_classic },
     { "sensor_timestamp_wrap", sensor_timestamp_wrap },
+    { "long_name", long_name },
+    { "long_name_classic", long_name_classic },
+    { "long_steam_name", long_steam_name },
     { "axis_range", axis_range },
     { "axis_value_out_of_range", axis_value_out_of_range },
     { "axis_range_with_deadzone", axis_range_with_deadzone },

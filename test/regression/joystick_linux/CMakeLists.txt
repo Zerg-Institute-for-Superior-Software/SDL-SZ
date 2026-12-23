@@ -11,6 +11,9 @@ add_sdl_regression_test(joystick_linux
         last_button_and_axis
         last_button_and_axis_classic
         sensor_timestamp_wrap
+        long_name
+        long_name_classic
+        long_steam_name
         axis_range
         axis_value_out_of_range
         axis_range_with_deadzone

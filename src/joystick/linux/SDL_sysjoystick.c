@@ -242,7 +242,9 @@ static bool GetSteamVirtualGamepadSlot(int fd, int *slot)
 {
     char name[128];
 
-    if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) > 0) {
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(name);
+    if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) > 0) {
         const char *digits = SDL_strstr(name, "pad ");
         if (digits) {
             digits += 4;
@@ -295,7 +297,9 @@ static bool IsJoystick(const char *path, int *fd, char **name_return, Uint16 *ve
         goto error;
     }
 
-    if (ioctl(*fd, JSIOCGNAME(sizeof(product_string)), product_string) <= 0) {
+    // The kernel doesn't terminate a name that is too long
+    SDL_zeroa(product_string);
+    if (ioctl(*fd, JSIOCGNAME(sizeof(product_string) - 1), product_string) <= 0) {
         // When udev enumeration or classification, we only got joysticks here, so no need to test
         if (enumeration_method != ENUMERATION_LIBUDEV && !class && !GuessIsJoystick(*fd)) {
             goto error;
@@ -306,7 +310,7 @@ static bool IsJoystick(const char *path, int *fd, char **name_return, Uint16 *ve
             goto error;
         }
 
-        if (ioctl(*fd, EVIOCGNAME(sizeof(product_string)), product_string) < 0) {
+        if (ioctl(*fd, EVIOCGNAME(sizeof(product_string) - 1), product_string) < 0) {
             goto error;
         }
     }
