@@ -1035,7 +1035,10 @@ static void SDL_PrivateSendMouseButton(Uint64 timestamp, SDL_Window *window, SDL
     // SDL_HINT_TOUCH_MOUSE_EVENTS: if not set, discard synthetic mouse events coming from platform layer
     if (mouse->touch_mouse_events == 0) {
         if (mouseID == SDL_TOUCH_MOUSEID) {
-            return;
+            // Releases of buttons pressed before the hint was changed still go through
+            if (down || source->mouseID != SDL_TOUCH_MOUSEID || !(buttonstate & SDL_BUTTON_MASK(button))) {
+                return;
+            }
         }
     }
 

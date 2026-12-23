@@ -27,6 +27,7 @@
 #include "SDL_pen_c.h"
 
 static SDL_PenID pen_touching = 0;  // used for synthetic mouse/touch events.
+static SDL_MouseButtonFlags pen_mouse_buttons = 0;  // synthetic mouse buttons that are pressed.
 
 typedef struct SDL_Pen
 {
@@ -365,7 +366,25 @@ void SDL_RemoveAllPenDevices(void (*callback)(SDL_PenID instance_id, void *handl
     pen_devices = NULL;
     pen_device_count = 0;
     pen_touching = 0;
+    pen_mouse_buttons = 0;
     SDL_UnlockRWLock(pen_device_rwlock);
+}
+
+static void SendPenMouseButton(Uint64 timestamp, SDL_Window *window, Uint8 button, bool down)
+{
+    const SDL_MouseButtonFlags flag = SDL_BUTTON_MASK(button);
+
+    // SDL_HINT_PEN_MOUSE_EVENTS: if not set, buttons that were pressed before that are still released.
+    if (down ? !SDL_GetMouse()->pen_mouse_events : !(pen_mouse_buttons & flag)) {
+        return;
+    }
+
+    if (down) {
+        pen_mouse_buttons |= flag;
+    } else {
+        pen_mouse_buttons &= ~flag;
+    }
+    SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, button, down);
 }
 
 void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *window, bool eraser, bool down)
@@ -433,16 +452,16 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
 
         SDL_Mouse *mouse = SDL_GetMouse();
         if (mouse && window) {
-            if (mouse->pen_mouse_events) {
-                if (down) {
-                    if (!pen_touching) {
+            if (down) {
+                if (!pen_touching) {
+                    if (mouse->pen_mouse_events) {
                         SDL_SendMouseMotion(timestamp, window, SDL_PEN_MOUSEID, false, x, y);
-                        SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, SDL_BUTTON_LEFT, true);
                     }
-                } else {
-                    if (pen_touching == instance_id) {
-                        SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, SDL_BUTTON_LEFT, false);
-                    }
+                    SendPenMouseButton(timestamp, window, SDL_BUTTON_LEFT, true);
+                }
+            } else {
+                if (pen_touching == instance_id) {
+                    SendPenMouseButton(timestamp, window, SDL_BUTTON_LEFT, false);
                 }
             }
 
@@ -620,11 +639,8 @@ static void SendPenButtonEvents(Uint64 timestamp, SDL_PenID instance_id, SDL_Win
         SDL_PushEvent(&event);
 
         if (window && (!pen_touching || (pen_touching == instance_id))) {
-            SDL_Mouse *mouse = SDL_GetMouse();
-            if (mouse && mouse->pen_mouse_events) {
-                if (button < SDL_arraysize(default_mouse_buttons)) {
-                    SDL_SendMouseButton(timestamp, window, SDL_PEN_MOUSEID, mouse_buttons[button], down);
-                }
+            if (button < SDL_arraysize(default_mouse_buttons)) {
+                SendPenMouseButton(timestamp, window, mouse_buttons[button], down);
             }
         }
     }

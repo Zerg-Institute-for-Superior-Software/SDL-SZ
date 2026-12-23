@@ -521,6 +521,121 @@ static void quit_with_finger_down(void)
     SDL_Quit();
 }
 
+static void mouse_emulation_disabled_during_touch(void)
+{
+    SDL_Window *window;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    AddTouchDevices();
+
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK(SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"));
+
+    /* Another finger doesn't press or release the button */
+    SendTouch(TOUCHSCREEN, 2, window, SDL_EVENT_FINGER_DOWN, 0.1f, 0.1f);
+    SendTouch(TOUCHSCREEN, 2, window, SDL_EVENT_FINGER_UP, 0.1f, 0.1f);
+    CHECK_TOUCH_EVENTS(1, 1, 0, 0, 0);
+
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_UP, 0.5f, 0.5f);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+
+    /* New touches don't move or click the mouse, and don't release the button of a real one */
+    PressMouse(window, true);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 1, 0);
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_DOWN, 0.1f, 0.1f);
+    SendTouch(TOUCHSCREEN, 1, window, SDL_EVENT_FINGER_UP, 0.1f, 0.1f);
+    CHECK_TOUCH_EVENTS(1, 1, 0, 0, 0);
+    CHECK_MOUSE_POSITION(32000, 24000);
+    SDL_SendMouseButton(0, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, true);
+    SDL_SendMouseButton(0, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, false);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 0);
+    PressMouse(window, false);
+    CHECK_TOUCH_EVENTS(0, 0, 0, 0, 1);
+
+    /* The emulation works again after it is enabled, also with another finger */
+    CHECK(SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1"));
+    SendTouch(TOUCHSCREEN, 3, window, SDL_EVENT_FINGER_DOWN, 0.25f, 0.25f);
+    CHECK_TOUCH_EVENTS(1, 0, 0, 1, 0);
+    CHECK_MOUSE_POSITION(16000, 12000);
+    SendTouch(TOUCHSCREEN, 3, window, SDL_EVENT_FINGER_UP, 0.25f, 0.25f);
+    CHECK_TOUCH_EVENTS(0, 1, 0, 0, 1);
+
+    SDL_Quit();
+}
+
+static int pen_handles[2];
+
+static SDL_PenID AddPen(SDL_Window *window, int index)
+{
+    SDL_PenInfo info;
+    SDL_PenID pen;
+
+    SDL_zero(info);
+    info.capabilities = SDL_PEN_CAPABILITY_PRESSURE;
+    info.max_tilt = 90.0f;
+    info.num_buttons = 2;
+    info.subtype = SDL_PEN_TYPE_PEN;
+    pen = SDL_AddPenDevice(0, "pen", window, &info, &pen_handles[index], true);
+    REQUIRE(pen != 0);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    return pen;
+}
+
+/* Checks and removes the events for the tip of the pen and any button of the emulated mouse. */
+#define CHECK_PEN_EVENTS(pen_down, pen_up, button_down, button_up)             \
+    do {                                                                       \
+        CHECK_INT(TakeEvents(SDL_EVENT_PEN_DOWN, NULL), pen_down);             \
+        CHECK_INT(TakeEvents(SDL_EVENT_PEN_UP, NULL), pen_up);                 \
+        CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, NULL), button_down); \
+        CHECK_INT(TakeEvents(SDL_EVENT_MOUSE_BUTTON_UP, NULL), button_up);     \
+    } while (0)
+
+static void mouse_emulation_disabled_during_pen_stroke(void)
+{
+    SDL_Window *window;
+    SDL_PenID pen;
+
+    InitVideo();
+    window = CreateFocusedWindow(640, 480);
+    pen = AddPen(window, 0);
+
+    SDL_SendPenMotion(0, pen, window, 100.0f, 200.0f);
+    SDL_SendPenTouch(0, pen, window, false, true);
+    SDL_SendPenButton(0, pen, window, 1, true);
+    CHECK_PEN_EVENTS(1, 0, 2, 0);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), SDL_BUTTON_LMASK | SDL_BUTTON_RMASK);
+    CHECK(SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0"));
+    SDL_SendPenButton(0, pen, window, 1, false);
+    CHECK_PEN_EVENTS(0, 0, 0, 1);
+    SDL_SendPenTouch(0, pen, window, false, false);
+    CHECK_PEN_EVENTS(0, 1, 0, 1);
+    CHECK_INT(SDL_GetMouseState(NULL, NULL), 0);
+
+    /* New strokes don't move or click the mouse, and don't release the button of a real one */
+    PressMouse(window, true);
+    CHECK_PEN_EVENTS(0, 0, 1, 0);
+    SDL_SendPenMotion(0, pen, window, 300.0f, 300.0f);
+    SDL_SendPenTouch(0, pen, window, false, true);
+    SDL_SendPenTouch(0, pen, window, false, false);
+    CHECK_PEN_EVENTS(1, 1, 0, 0);
+    CHECK_MOUSE_POSITION(10000, 20000);
+    PressMouse(window, false);
+    CHECK_PEN_EVENTS(0, 0, 0, 1);
+
+    /* The emulation works again after it is enabled */
+    CHECK(SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "1"));
+    SDL_SendPenTouch(0, pen, window, false, true);
+    CHECK_PEN_EVENTS(1, 0, 1, 0);
+    CHECK_MOUSE_POSITION(30000, 30000);
+    SDL_SendPenTouch(0, pen, window, false, false);
+    CHECK_PEN_EVENTS(0, 1, 0, 1);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -531,6 +646,8 @@ static const RegressionCase cases[] = {
     { "finger_up_without_window", finger_up_without_window },
     { "remove_touch_device_with_finger", remove_touch_device_with_finger },
     { "quit_with_finger_down", quit_with_finger_down },
+    { "mouse_emulation_disabled_during_touch", mouse_emulation_disabled_during_touch },
+    { "mouse_emulation_disabled_during_pen_stroke", mouse_emulation_disabled_during_pen_stroke },
     { NULL, NULL }
 };
 

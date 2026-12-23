@@ -10,4 +10,6 @@ add_sdl_regression_test(input
         finger_up_without_window
         remove_touch_device_with_finger
         quit_with_finger_down
+        mouse_emulation_disabled_during_touch
+        mouse_emulation_disabled_during_pen_stroke
 )
