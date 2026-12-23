@@ -1288,7 +1288,7 @@ SDL_Keycode SDL_GetKeyFromName(const char *name)
             SDL_Keymod modstate;
             SDL_Scancode scancode = SDL_GetKeymapScancode(keymap, key, &modstate);
             if (scancode != SDL_SCANCODE_UNKNOWN && (modstate & (SDL_KMOD_SHIFT | SDL_KMOD_CAPS))) {
-                key = SDL_GetKeymapKeycode(keymap, scancode, SDL_KMOD_NONE);
+                key = SDL_GetKeymapKeycode(keymap, scancode, SDL_GetKeymapEventModifiers(keymap, scancode));
             }
         }
         return key;

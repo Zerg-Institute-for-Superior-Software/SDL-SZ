@@ -259,6 +259,21 @@ SDL_Keymap *SDL_GetCurrentKeymap(bool ignore_options)
     return keymap;
 }
 
+SDL_Keymod SDL_GetKeymapEventModifiers(SDL_Keymap *keymap, SDL_Scancode scancode)
+{
+    SDL_Keyboard *keyboard = &SDL_keyboard;
+
+    if ((keyboard->keycode_options & KEYCODE_OPTION_FRENCH_NUMBERS) &&
+        (SDL_GetKeymapFlags(keymap) & SDL_KEYMAP_FRENCH_NUMBERS) &&
+        (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_0)) {
+        // Add the shift state to generate a numeric keycode
+        return SDL_KMOD_SHIFT;
+    }
+
+    // We won't be applying any modifiers by default
+    return SDL_KMOD_NONE;
+}
+
 void SDL_SetKeymap(SDL_Keymap *keymap, bool send_event)
 {
     SDL_Keyboard *keyboard = &SDL_keyboard;
@@ -510,7 +525,6 @@ SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode, SDL_Keymod modstate, b
 
     if (key_event) {
         SDL_Keymap *keymap = SDL_GetCurrentKeymap(false);
-        const Uint32 keymap_flags = SDL_GetKeymapFlags(keymap);
         const bool numlock = (modstate & SDL_KMOD_NUM) != 0;
 
         if (keyboard->keymap && !(SDL_GetKeymapFlags(keyboard->keymap) & SDL_KEYMAP_LAYOUT_DETERMINED)) {
@@ -527,17 +541,7 @@ SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode, SDL_Keymod modstate, b
             }
         }
 
-        // We won't be applying any modifiers by default
-        modstate = SDL_KMOD_NONE;
-
-        if ((keyboard->keycode_options & KEYCODE_OPTION_FRENCH_NUMBERS) &&
-            (keymap_flags & SDL_KEYMAP_FRENCH_NUMBERS) &&
-            (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_0)) {
-            // Add the shift state to generate a numeric keycode
-            modstate |= SDL_KMOD_SHIFT;
-        }
-
-        SDL_Keycode keycode = SDL_GetKeymapKeycode(keymap, scancode, modstate);
+        SDL_Keycode keycode = SDL_GetKeymapKeycode(keymap, scancode, SDL_GetKeymapEventModifiers(keymap, scancode));
 
         if (keyboard->keycode_options & KEYCODE_OPTION_HIDE_NUMPAD) {
             keycode = SDL_ConvertNumpadKeycode(keycode, numlock);

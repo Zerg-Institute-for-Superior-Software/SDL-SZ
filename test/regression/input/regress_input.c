@@ -1183,6 +1183,77 @@ static void replace_keymap_entries(void)
     SDL_Quit();
 }
 
+static const SDL_Keycode french_number_row[] = { '&', 0xE9, '"', '\'', '(', '-', 0xE8, '_', 0xE7, 0xE0 };
+
+/* Parts of an AZERTY layout, for a driver that provides a complete keymap. */
+static SDL_Keymap *CreateFrenchKeymap(void)
+{
+    SDL_Keymap *keymap = SDL_CreateKeymap(false);
+    int i;
+
+    REQUIRE(keymap != NULL);
+    for (i = 0; i < SDL_arraysize(french_number_row); ++i) {
+        const SDL_Scancode scancode = (SDL_Scancode)(SDL_SCANCODE_1 + i);
+        SDL_SetKeymapEntry(keymap, scancode, SDL_KMOD_NONE, french_number_row[i]);
+        SDL_SetKeymapEntry(keymap, scancode, SDL_KMOD_SHIFT, '0' + (i + 1) % 10);
+    }
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_Q, SDL_KMOD_NONE, 'a');
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_Q, SDL_KMOD_SHIFT, 'A');
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_A, SDL_KMOD_NONE, 'q');
+    SDL_SetKeymapEntry(keymap, SDL_SCANCODE_A, SDL_KMOD_SHIFT, 'Q');
+    return keymap;
+}
+
+/* The app stores a key by its name and compares it with the key events. */
+static void CheckKeyOfName(SDL_Scancode scancode, SDL_Keycode expected)
+{
+    SDL_Event event;
+
+    SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, scancode, true);
+    SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, scancode, false);
+    CHECK_INT(TakeEvents(SDL_EVENT_KEY_DOWN, &event), 1);
+    CHECK_INT(event.key.key, expected);
+    CHECK_INT(SDL_GetKeyFromName(SDL_GetKeyName(event.key.key)), expected);
+}
+
+static void key_names_on_french_keyboard(void)
+{
+    char name[2] = { 0, 0 };
+    SDL_Keymap *keymap;
+    int i;
+
+    InitVideo();
+    CreateFocusedWindow(640, 480);
+
+    /* An English keyboard, where the name of a shifted symbol gives its key */
+    CHECK_INT(SDL_GetKeyFromName("!"), '1');
+    CHECK_INT(SDL_GetKeyFromName("1"), '1');
+    CHECK_INT(SDL_GetKeyFromName("A"), 'a');
+
+    keymap = CreateFrenchKeymap();
+    SDL_SetKeymap(keymap, false);
+
+    /* By default, the events contain the digits */
+    for (i = 0; i < 10; ++i) {
+        const char digit = (char)('0' + (i + 1) % 10);
+        name[0] = digit;
+        CHECK_INT(SDL_GetKeyFromName(name), digit);
+        CheckKeyOfName((SDL_Scancode)(SDL_SCANCODE_1 + i), digit);
+    }
+    CheckKeyOfName(SDL_SCANCODE_Q, 'a');
+    CheckKeyOfName(SDL_SCANCODE_A, 'q');
+
+    /* Otherwise they contain the other symbols */
+    CHECK(SDL_SetHint(SDL_HINT_KEYCODE_OPTIONS, "latin_letters"));
+    CHECK_INT(SDL_GetKeyFromName("1"), '&');
+    CheckKeyOfName(SDL_SCANCODE_1, '&');
+    CheckKeyOfName(SDL_SCANCODE_Q, 'a');
+    CHECK(SDL_ResetHint(SDL_HINT_KEYCODE_OPTIONS));
+
+    SDL_DestroyKeymap(keymap);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "keysym_without_unicode", keysym_without_unicode },
     { "quit_with_animated_cursor", quit_with_animated_cursor },
@@ -1206,6 +1277,7 @@ static const RegressionCase cases[] = {
     { "typed_characters", typed_characters },
     { "more_typed_characters_than_scancodes", more_typed_characters_than_scancodes },
     { "replace_keymap_entries", replace_keymap_entries },
+    { "key_names_on_french_keyboard", key_names_on_french_keyboard },
     { NULL, NULL }
 };
 
