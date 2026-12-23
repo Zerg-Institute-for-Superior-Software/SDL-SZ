@@ -1864,6 +1864,9 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
     SDL_DestroyMutex(renderer->windowLock);
     SDL_DestroyMutex(renderer->fenceLock);
     SDL_DestroyMutex(renderer->disposeLock);
+#ifdef HAVE_GPU_OPENXR
+    SDL_free(renderer->xr);
+#endif
     SDL_free(renderer->semantic);
     SDL_free(renderer);
 }
@@ -10981,6 +10984,7 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         if (!SDL_OPENXR_INTERNAL_GPUInitOpenXR(debugMode, gpuExtension, props, xrInstance, xrSystemId, &renderer->xr)) {
             SDL_LogDebug(SDL_LOG_CATEGORY_GPU, "Failed to init OpenXR");
             SDL_OpenXR_UnloadLibrary();
+            renderer->xr = NULL; // this was already freed
             SET_ERROR("%s", "Failed to initialize OpenXR");
             D3D12_INTERNAL_DestroyRenderer(renderer);
             return NULL;

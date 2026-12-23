@@ -461,6 +461,23 @@ static void swapchain_memory(void)
     Quit();
 }
 
+static void device_memory(void)
+{
+    int expected_blocks;
+
+    Init();
+    SDL_DestroyGPUDevice(CreateXRDevice()); /* some memory stays for the next device */
+    expected_blocks = used_blocks;
+    SDL_DestroyGPUDevice(CreateXRDevice());
+    CHECK_INT(used_blocks, expected_blocks);
+
+    /* There is no headset */
+    fake_xr.failing_function = "xrGetSystem";
+    CHECK(CreateDevice(true) == NULL);
+    CHECK_INT(used_blocks, expected_blocks);
+    Quit();
+}
+
 #else
 
 static void Skip(void)
@@ -470,12 +487,14 @@ static void Skip(void)
 
 #define swapchain_formats Skip
 #define swapchain_memory Skip
+#define device_memory Skip
 
 #endif /* HAVE_GPU_OPENXR */
 
 static const RegressionCase cases[] = {
     { "swapchain_formats", swapchain_formats },
     { "swapchain_memory", swapchain_memory },
+    { "device_memory", device_memory },
     { NULL, NULL }
 };
 
