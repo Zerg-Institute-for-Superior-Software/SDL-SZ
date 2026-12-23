@@ -139,6 +139,9 @@ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardClean
                 const void *data = _this->clipboard_callback(_this->clipboard_userdata, mime_type, &size);
                 if (data) {
                     text = (char *)SDL_malloc(size + 1);
+                    if (!text) {
+                        goto failed;
+                    }
                     SDL_memcpy(text, data, size);
                     text[size] = '\0';
                     if (!_this->SetClipboardText(_this, text)) {

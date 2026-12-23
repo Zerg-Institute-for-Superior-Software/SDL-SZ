@@ -77,8 +77,41 @@ static void mime_types_out_of_memory(void)
     SDL_Quit();
 }
 
+/* A driver that can only store text, like the ones for Android, iOS and Haiku */
+static char driver_text[32];
+
+static bool SetDriverText(SDL_VideoDevice *_this, const char *text)
+{
+    SDL_strlcpy(driver_text, text, sizeof(driver_text));
+    return true;
+}
+
+static void driver_text_out_of_memory(void)
+{
+    int i;
+
+    InitVideo();
+    SDL_GetVideoDevice()->SetClipboardText = SetDriverText;
+
+    /* The list and a copy of each name are allocated first, and then a copy of the text */
+    for (i = 0; i < 2 + SDL_arraysize(mime_types); ++i) {
+        SDL_strlcpy(driver_text, "previous", sizeof(driver_text));
+        FailAllocation(i);
+        CHECK(!SDL_SetClipboardData(GetData, NULL, NULL, mime_types, SDL_arraysize(mime_types)));
+        CHECK(RestoreAllocations());
+        CHECK(SDL_strcmp(driver_text, "") == 0);
+    }
+
+    CHECK(SDL_SetClipboardData(GetData, NULL, NULL, mime_types, SDL_arraysize(mime_types)));
+    CHECK(SDL_strcmp(driver_text, "data") == 0);
+    ClearClipboard();
+    CHECK(SDL_strcmp(driver_text, "") == 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "mime_types_out_of_memory", mime_types_out_of_memory },
+    { "driver_text_out_of_memory", driver_text_out_of_memory },
     { NULL, NULL }
 };
 
