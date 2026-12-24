@@ -2958,6 +2958,10 @@ static void VULKAN_INTERNAL_TextureMemoryBarrier(
         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_GRAPHICS_STORAGE_READ) {
         dstStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        if (sourceUsageMode == VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE &&
+            (texture->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ)) {
+            dstStages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        }
         memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_GRAPHICS_STORAGE_READ_WRITE) {
@@ -3144,11 +3148,24 @@ static void VULKAN_INTERNAL_BufferTransitionToDefaultUsage(
     VulkanBufferUsageModeFlags sourceUsageMode,
     VulkanBuffer *buffer)
 {
+    VulkanBufferUsageModeFlags destinationUsageMode = VULKAN_INTERNAL_DefaultBufferUsageMode(buffer);
+
+    if (sourceUsageMode & (VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION |
+                           VULKAN_BUFFER_USAGE_MODE_GRAPHICS_STORAGE_READ_WRITE |
+                           VULKAN_BUFFER_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE)) {
+        if (buffer->usage & SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE) {
+            destinationUsageMode |= VULKAN_BUFFER_USAGE_MODE_GRAPHICS_STORAGE_READ_WRITE;
+        }
+        if (buffer->usage & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) {
+            destinationUsageMode |= VULKAN_BUFFER_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE;
+        }
+    }
+
     VULKAN_INTERNAL_BufferMemoryBarrier(
         renderer,
         commandBuffer,
         sourceUsageMode,
-        VULKAN_INTERNAL_DefaultBufferUsageMode(buffer),
+        destinationUsageMode,
         buffer);
 }
 
@@ -9433,6 +9450,81 @@ static bool VULKAN_INTERNAL_IsComputeStorageTextureBound(
     return false;
 }
 
+static bool VULKAN_INTERNAL_IsRWComputeSubresourceBound(
+    VulkanCommandBuffer *commandBuffer,
+    VulkanTexture *texture,
+    Uint32 layer,
+    Uint32 level)
+{
+    for (Uint32 i = 0; i < commandBuffer->readWriteComputeStorageTextureSubresourceCount; i += 1) {
+        VulkanTextureSubresource *sub = commandBuffer->readWriteComputeStorageTextureSubresources[i];
+        if (sub && sub->parent == texture && sub->layer == layer && sub->level == level) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool VULKAN_INTERNAL_HasBoundRWComputeSubresource(
+    VulkanCommandBuffer *commandBuffer,
+    VulkanTexture *texture)
+{
+    for (Uint32 i = 0; i < commandBuffer->readWriteComputeStorageTextureSubresourceCount; i += 1) {
+        VulkanTextureSubresource *sub = commandBuffer->readWriteComputeStorageTextureSubresources[i];
+        if (sub && sub->parent == texture) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void VULKAN_INTERNAL_TransitionComputeROTexture(
+    VulkanRenderer *renderer,
+    VulkanCommandBuffer *commandBuffer,
+    VulkanTexture *texture,
+    bool fromDefault)
+{
+    if (!VULKAN_INTERNAL_HasBoundRWComputeSubresource(commandBuffer, texture)) {
+        if (fromDefault) {
+            VULKAN_INTERNAL_TextureTransitionFromDefaultUsage(
+                renderer,
+                commandBuffer,
+                VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
+                texture);
+        } else {
+            VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
+                renderer,
+                commandBuffer,
+                VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
+                texture);
+        }
+        return;
+    }
+
+    const Uint32 layerCount = (texture->type == SDL_GPU_TEXTURETYPE_3D) ? 1 : texture->layerCount;
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        for (Uint32 m = 0; m < texture->levelCount; m += 1) {
+            if (VULKAN_INTERNAL_IsRWComputeSubresourceBound(commandBuffer, texture, l, m)) {
+                continue;
+            }
+            VulkanTextureSubresource *sub = &texture->subresources[(l * texture->levelCount) + m];
+            if (fromDefault) {
+                VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+                    renderer,
+                    commandBuffer,
+                    VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
+                    sub);
+            } else {
+                VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+                    renderer,
+                    commandBuffer,
+                    VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
+                    sub);
+            }
+        }
+    }
+}
+
 static void VULKAN_BindComputeStorageTextures(
     SDL_GPUCommandBuffer *commandBuffer,
     Uint32 firstSlot,
@@ -9451,20 +9543,20 @@ static void VULKAN_BindComputeStorageTextures(
             vulkanCommandBuffer->readOnlyComputeStorageTextures[firstSlot + i] = NULL;
             if (previousTexture != NULL &&
                 !VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, previousTexture)) {
-                VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
+                VULKAN_INTERNAL_TransitionComputeROTexture(
                     renderer,
                     vulkanCommandBuffer,
-                    VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
-                    previousTexture);
+                    previousTexture,
+                    false);
             }
 
             /* Then transition the new texture and prepare it for binding */
             if (!VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, textureContainer->activeTexture)) {
-                VULKAN_INTERNAL_TextureTransitionFromDefaultUsage(
+                VULKAN_INTERNAL_TransitionComputeROTexture(
                     renderer,
                     vulkanCommandBuffer,
-                    VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
-                    textureContainer->activeTexture);
+                    textureContainer->activeTexture,
+                    true);
             }
 
             VULKAN_INTERNAL_TrackTexture(
@@ -9879,6 +9971,22 @@ static void VULKAN_EndComputePass(
         vulkanCommandBuffer->timestampBuffer = NULL;
     }
 
+    /* Transition read-only compute storage textures back before clearing RW subresource tracking
+       so mixed RW+RO bindings on distinct mips/layers of the same texture don't double-transition RW subresources. */
+    for (i = 0; i < MAX_STORAGE_TEXTURES_PER_STAGE; i += 1) {
+        VulkanTexture *texture = vulkanCommandBuffer->readOnlyComputeStorageTextures[i];
+
+        vulkanCommandBuffer->readOnlyComputeStorageTextures[i] = NULL;
+        if (texture != NULL &&
+            !VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, texture)) {
+            VULKAN_INTERNAL_TransitionComputeROTexture(
+                vulkanCommandBuffer->renderer,
+                vulkanCommandBuffer,
+                texture,
+                false);
+        }
+    }
+
     for (i = 0; i < vulkanCommandBuffer->readWriteComputeStorageTextureSubresourceCount; i += 1) {
         VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
             vulkanCommandBuffer->renderer,
@@ -9898,20 +10006,6 @@ static void VULKAN_EndComputePass(
                 vulkanCommandBuffer->readWriteComputeStorageBuffers[i]);
 
             vulkanCommandBuffer->readWriteComputeStorageBuffers[i] = NULL;
-        }
-    }
-
-    for (i = 0; i < MAX_STORAGE_TEXTURES_PER_STAGE; i += 1) {
-        VulkanTexture *texture = vulkanCommandBuffer->readOnlyComputeStorageTextures[i];
-
-        vulkanCommandBuffer->readOnlyComputeStorageTextures[i] = NULL;
-        if (texture != NULL &&
-            !VULKAN_INTERNAL_IsComputeStorageTextureBound(vulkanCommandBuffer, texture)) {
-            VULKAN_INTERNAL_TextureTransitionToDefaultUsage(
-                vulkanCommandBuffer->renderer,
-                vulkanCommandBuffer,
-                VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ,
-                texture);
         }
     }
 

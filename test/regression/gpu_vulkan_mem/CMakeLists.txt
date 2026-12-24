@@ -5,6 +5,7 @@ add_sdl_regression_test(gpu_vulkan_mem
         buffers_created_during_defragmentation
         render_pass_3d_texture_slices
         buffer_write_only_default_usage
+        compute_barrier_waw_and_storage_textures
         cubemap_upload_single_and_all_faces
         textures_created_during_defragmentation
         recording_during_defragmentation

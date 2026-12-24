@@ -105,9 +105,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL test_vkCreateImageView(VkDevice device, co
 }
 
 static const FakeObject *recorded_barrier_buffer;
+static VkPipelineStageFlags recorded_barrier_src_stages;
 static VkPipelineStageFlags recorded_barrier_dst_stages;
+static VkAccessFlags recorded_barrier_src_access;
 static VkAccessFlags recorded_barrier_dst_access;
 static const FakeObject *recorded_barrier_image;
+static VkPipelineStageFlags recorded_image_dst_stages;
 static int recorded_image_barriers;
 
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer command_buffer, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, VkDependencyFlags flags, uint32_t num_memory_barriers, const VkMemoryBarrier *memory_barriers, uint32_t num_buffer_barriers, const VkBufferMemoryBarrier *buffer_barriers, uint32_t num_image_barriers, const VkImageMemoryBarrier *image_barriers)
@@ -121,7 +124,9 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
     }
     for (i = 0; i < num_buffer_barriers; ++i) {
         if (recorded_barrier_buffer && FAKE_HANDLE(buffer_barriers[i].buffer) == FAKE_HANDLE(recorded_barrier_buffer)) {
+            recorded_barrier_src_stages = src_stages;
             recorded_barrier_dst_stages = dst_stages;
+            recorded_barrier_src_access = buffer_barriers[i].srcAccessMask;
             recorded_barrier_dst_access = buffer_barriers[i].dstAccessMask;
         }
         TrackBufferBarrier(command_buffer, &buffer_barriers[i], src_stages, dst_stages);
@@ -129,6 +134,7 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdPipelineBarrier(VkCommandBuffer comm
     for (i = 0; i < num_image_barriers; ++i) {
         if (recorded_barrier_image && FAKE_HANDLE(image_barriers[i].image) == FAKE_HANDLE(recorded_barrier_image)) {
             ++recorded_image_barriers;
+            recorded_image_dst_stages = dst_stages;
         }
         TrackImageBarrier(command_buffer, &image_barriers[i], src_stages, dst_stages);
     }
@@ -2593,6 +2599,123 @@ static void buffer_write_only_default_usage(void)
     DestroyDevice(device);
 }
 
+/* Verify TRANSFER_WRITE -> COMPUTE_WRITE WAW barrier on an indirect buffer,
+   COMPUTE_WRITE -> COMPUTE_READ cross-pass storage texture barrier (even with GRAPHICS_STORAGE_READ),
+   and mixed RW+RO compute binding across distinct mip levels of the same texture. */
+static void compute_barrier_waw_and_storage_textures(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUBuffer *template_buf = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, 256);
+    SDL_GPUBuffer *indirect_buf = CreateBuffer(
+        device,
+        SDL_GPU_BUFFERUSAGE_INDIRECT | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+        256);
+    const FakeObject *indirect_obj = FakeLast(VK_OBJECT_TYPE_BUFFER);
+    SDL_GPUTexture *storage_tex = CreateTextureOfType(
+        device,
+        SDL_GPU_TEXTURETYPE_2D,
+        SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
+            SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE,
+        16, 16, 1, 1);
+    const FakeObject *storage_tex_obj = FakeLast(VK_OBJECT_TYPE_IMAGE);
+    SDL_GPUTexture *mip_tex = CreateTextureOfType(
+        device,
+        SDL_GPU_TEXTURETYPE_2D,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
+            SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE,
+        16, 16, 1, 2);
+    SDL_GPUComputePipelineCreateInfo cp_info;
+    SDL_GPUComputePipeline *write_tex_pipe, *read_tex_pipe;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUCopyPass *copy_pass;
+    SDL_GPUComputePass *compute_pass;
+    SDL_GPUBufferLocation src_loc, dst_loc;
+    SDL_GPUStorageTextureReadWriteBinding tex_rw;
+
+    SDL_zero(cp_info);
+    cp_info.num_readwrite_storage_textures = 1;
+    write_tex_pipe = CreateComputePipeline(device, &cp_info);
+
+    SDL_zero(cp_info);
+    cp_info.num_readonly_storage_textures = 1;
+    read_tex_pipe = CreateComputePipeline(device, &cp_info);
+
+    /* 1. CopyBufferToBuffer into indirect_buf must make TRANSFER_WRITE visible to COMPUTE SHADER_WRITE */
+    recorded_barrier_buffer = indirect_obj;
+    recorded_barrier_src_stages = 0;
+    recorded_barrier_dst_stages = 0;
+    recorded_barrier_src_access = 0;
+    recorded_barrier_dst_access = 0;
+
+    commands = AcquireCommandBuffer(device);
+    copy_pass = SDL_BeginGPUCopyPass(commands);
+    REQUIRE(copy_pass != NULL);
+    SDL_zero(src_loc);
+    src_loc.buffer = template_buf;
+    SDL_zero(dst_loc);
+    dst_loc.buffer = indirect_buf;
+    SDL_CopyGPUBufferToBuffer(copy_pass, &src_loc, &dst_loc, 64, false);
+    SDL_EndGPUCopyPass(copy_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    CHECK((recorded_barrier_src_stages & VK_PIPELINE_STAGE_TRANSFER_BIT) != 0);
+    CHECK((recorded_barrier_src_access & VK_ACCESS_TRANSFER_WRITE_BIT) != 0);
+    CHECK((recorded_barrier_dst_stages & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) != 0);
+    CHECK((recorded_barrier_dst_access & (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)) ==
+          (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT));
+    CHECK((recorded_barrier_dst_stages & VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT) != 0);
+    CHECK((recorded_barrier_dst_access & VK_ACCESS_INDIRECT_COMMAND_READ_BIT) != 0);
+    recorded_barrier_buffer = NULL;
+
+    /* 2. ComputePass A writes storage_tex -> ComputePass B reads storage_tex */
+    recorded_barrier_image = storage_tex_obj;
+    recorded_image_dst_stages = 0;
+    recorded_image_barriers = 0;
+
+    commands = AcquireCommandBuffer(device);
+    SDL_zero(tex_rw);
+    tex_rw.texture = storage_tex;
+    compute_pass = SDL_BeginGPUComputePass(commands, &tex_rw, 1, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, write_tex_pipe);
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    SDL_EndGPUComputePass(compute_pass);
+
+    /* EndComputePass barrier must directly include COMPUTE_SHADER_BIT for subsequent compute read */
+    CHECK((recorded_image_dst_stages & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) != 0);
+
+    compute_pass = SDL_BeginGPUComputePass(commands, NULL, 0, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputePipeline(compute_pass, read_tex_pipe);
+    SDL_BindGPUComputeStorageTextures(compute_pass, 0, &storage_tex, 1);
+    SDL_DispatchGPUCompute(compute_pass, 1, 1, 1);
+    SDL_EndGPUComputePass(compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    recorded_barrier_image = NULL;
+
+    /* 3. Same-pass mixed RW (mip 1) + RO (mip 0) on mip_tex with COLOR_TARGET default mode:
+          must not collide with mip 1's GENERAL layout during BindComputeStorageTextures / EndComputePass. */
+    commands = AcquireCommandBuffer(device);
+    SDL_zero(tex_rw);
+    tex_rw.texture = mip_tex;
+    tex_rw.mip_level = 1;
+    compute_pass = SDL_BeginGPUComputePass(commands, &tex_rw, 1, NULL, 0);
+    REQUIRE(compute_pass != NULL);
+    SDL_BindGPUComputeStorageTextures(compute_pass, 0, &mip_tex, 1);
+    SDL_EndGPUComputePass(compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    SDL_ReleaseGPUComputePipeline(device, read_tex_pipe);
+    SDL_ReleaseGPUComputePipeline(device, write_tex_pipe);
+    SDL_ReleaseGPUTexture(device, mip_tex);
+    SDL_ReleaseGPUTexture(device, storage_tex);
+    SDL_ReleaseGPUBuffer(device, indirect_buf);
+    SDL_ReleaseGPUBuffer(device, template_buf);
+    DestroyDevice(device);
+}
+
 /* Cubemap uploads must always set Vulkan imageExtent.depth = 1 and imageOffset.z = 0,
    mapping region.d > 1 on non-3D textures to imageSubresource.layerCount with all layers transitioned. */
 static void cubemap_upload_single_and_all_faces(void)
@@ -2659,6 +2782,7 @@ static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "render_pass_3d_texture_slices", render_pass_3d_texture_slices },
     { "buffer_write_only_default_usage", buffer_write_only_default_usage },
+    { "compute_barrier_waw_and_storage_textures", compute_barrier_waw_and_storage_textures },
     { "cubemap_upload_single_and_all_faces", cubemap_upload_single_and_all_faces },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "recording_during_defragmentation", recording_during_defragmentation },
