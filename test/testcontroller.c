@@ -2548,7 +2548,9 @@ SDL_AppResult SDLCALL SDL_AppInit(void **appstate, int argc, char *argv[])
     }
 
     /* Initialize audio so we can look up audio devices associated with controllers */
-    SDL_Init(SDL_INIT_AUDIO);
+    if (!SDL_Init(SDL_INIT_AUDIO)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Couldn't initialize audio: %s", SDL_GetError());
+    }
 
     SDL_AddGamepadMappingsFromFile("gamecontrollerdb.txt");
 

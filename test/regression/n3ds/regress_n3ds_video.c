@@ -228,7 +228,7 @@ static void failed_init(void)
     for (i = 0; i < 6; ++i) {
         SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "n3ds", SDL_HINT_OVERRIDE);
         fail_driver_malloc = true;
-        SDL_Init(SDL_INIT_VIDEO);
+        CHECK(!SDL_Init(SDL_INIT_VIDEO));
         CHECK(SDL_GetPrimaryDisplay() == 0);
         fail_driver_malloc = false;
         SDL_Quit();

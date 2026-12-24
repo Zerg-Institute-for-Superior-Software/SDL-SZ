@@ -1770,7 +1770,7 @@ extern SDL_DECLSPEC Uint32 SDLCALL SDL_RegisterEvents(int numevents);
  * \sa SDL_WaitEvent
  * \sa SDL_WaitEventTimeout
  */
-extern SDL_DECLSPEC SDL_WindowID SDLCALL SDL_GetWindowIDFromEvent(const SDL_Event *event);
+SDL_NODISCARD extern SDL_DECLSPEC SDL_WindowID SDLCALL SDL_GetWindowIDFromEvent(const SDL_Event *event);
 
 /**
  * Get window associated with an event.
@@ -1787,7 +1787,7 @@ extern SDL_DECLSPEC SDL_WindowID SDLCALL SDL_GetWindowIDFromEvent(const SDL_Even
  * \sa SDL_WaitEvent
  * \sa SDL_WaitEventTimeout
  */
-extern SDL_DECLSPEC SDL_Window * SDLCALL SDL_GetWindowFromEvent(const SDL_Event *event);
+SDL_NODISCARD extern SDL_DECLSPEC SDL_Window * SDLCALL SDL_GetWindowFromEvent(const SDL_Event *event);
 
 /**
  * Generate an English description of an event.

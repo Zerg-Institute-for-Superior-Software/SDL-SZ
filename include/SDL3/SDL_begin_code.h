@@ -518,11 +518,13 @@
 
 #ifndef SDL_NODISCARD
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
+    (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L) || \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #define SDL_NODISCARD [[nodiscard]]
 #elif ( (defined(__GNUC__) && (__GNUC__ >= 4)) || defined(__clang__) )
 #define SDL_NODISCARD __attribute__((warn_unused_result))
-#elif defined(_MSC_VER) && (_MSC_VER >= 1700)
+#elif defined(_MSC_VER) && (_MSC_VER >= 1700) && !defined(SDL_DISABLE_ANALYZE_MACROS)
+#include <sal.h>
 #define SDL_NODISCARD _Check_return_
 #else
 #define SDL_NODISCARD

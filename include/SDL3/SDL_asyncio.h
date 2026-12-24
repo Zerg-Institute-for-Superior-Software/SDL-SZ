@@ -381,7 +381,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_CloseAsyncIO(SDL_AsyncIO *asyncio, bool flu
  * \sa SDL_GetAsyncIOResult
  * \sa SDL_WaitAsyncIOResult
  */
-extern SDL_DECLSPEC SDL_AsyncIOQueue * SDLCALL SDL_CreateAsyncIOQueue(void);
+SDL_NODISCARD extern SDL_DECLSPEC SDL_AsyncIOQueue * SDLCALL SDL_CreateAsyncIOQueue(void);
 
 /**
  * Destroy a previously-created async I/O task queue.

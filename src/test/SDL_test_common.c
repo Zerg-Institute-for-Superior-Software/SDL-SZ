@@ -1494,7 +1494,10 @@ bool SDLTest_CommonInit(SDLTest_CommonState *state)
         }
     }
 
-    SDL_InitSubSystem(state->flags);
+    if (!SDL_InitSubSystem(state->flags)) {
+        SDL_Log("Couldn't initialize SDL subsystems: %s", SDL_GetError());
+        return false;
+    }
 
 
     if (state->quit_after_ms_interval) {
