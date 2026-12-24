@@ -1211,12 +1211,18 @@ static void resource_usage_validation(void)
     REQUIRE(cmd != NULL);
     SDL_SetAssertionHandler(IgnoreAssertion, NULL);
 
-    /* Zero usage flags on texture/buffer creation must assert and return NULL */
+    /* Zero or unknown usage flags on texture/buffer creation must assert and return NULL */
     assertion_count = 0;
     CHECK(CreateTextureWithUsage(device, 0) == NULL);
     CHECK_INT(assertion_count, 1);
     assertion_count = 0;
+    CHECK(CreateTextureWithUsage(device, 1u << 30) == NULL);
+    CHECK_INT(assertion_count, 1);
+    assertion_count = 0;
     CHECK(CreateBufferWithUsage(device, 0) == NULL);
+    CHECK_INT(assertion_count, 1);
+    assertion_count = 0;
+    CHECK(CreateBufferWithUsage(device, 1u << 30) == NULL);
     CHECK_INT(assertion_count, 1);
 
     /* Create one resource per distinct usage flag */
@@ -1355,6 +1361,13 @@ static void resource_usage_validation(void)
     CHECK_INT(assertion_count, 2);
     CHECK_INT(fake_cmd->num_backend_calls, calls);
     sampler_bind.texture = tex_sampler;
+    sampler_bind.sampler = NULL;
+    calls = fake_cmd->num_backend_calls;
+    assertion_count = 0;
+    SDL_BindGPUVertexSamplers(rp, 0, &sampler_bind, 1);
+    CHECK_INT(assertion_count, 1);
+    CHECK_INT(fake_cmd->num_backend_calls, calls);
+    sampler_bind.sampler = (SDL_GPUSampler *)&driver.nearest_sampler;
     assertion_count = 0;
     SDL_BindGPUVertexSamplers(rp, 0, &sampler_bind, 1);
     SDL_BindGPUFragmentSamplers(rp, 0, &sampler_bind, 1);

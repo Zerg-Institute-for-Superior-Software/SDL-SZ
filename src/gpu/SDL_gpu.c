@@ -604,6 +604,10 @@ static bool SDL_GPU_CheckSamplerBindings(
             SDL_assert_release(!"Sampler binding texture cannot be NULL!");
             return false;
         }
+        if (texture_sampler_bindings[i].sampler == NULL) {
+            SDL_assert_release(!"Sampler binding sampler cannot be NULL!");
+            return false;
+        }
         if (!(texture_header->info.usage & SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
             SDL_assert_release(!"Sampler texture must be created with the SAMPLER usage flag!");
             return false;
@@ -1549,8 +1553,22 @@ SDL_GPUTexture *SDL_CreateGPUTexture(
         // Common checks for all texture types
         CHECK_TEXTUREFORMAT_ENUM_INVALID(createinfo->format, NULL);
 
+        const SDL_GPUTextureUsageFlags valid_texture_usage =
+            SDL_GPU_TEXTUREUSAGE_SAMPLER |
+            SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+            SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
+            SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ |
+            SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
+            SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE |
+            SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE |
+            SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE |
+            SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE;
+
         if (createinfo->usage == 0) {
             SDL_assert_release(!"For any texture: usage must contain at least one flag");
+            failed = true;
+        } else if (createinfo->usage & ~valid_texture_usage) {
+            SDL_assert_release(!"For any texture: usage contains unrecognized flags");
             failed = true;
         }
         if (createinfo->width <= 0 || createinfo->height <= 0 || createinfo->layer_count_or_depth <= 0) {
@@ -1689,8 +1707,21 @@ SDL_GPUBuffer *SDL_CreateGPUBuffer(
     }
 
     if (device->debug_mode) {
+        const SDL_GPUBufferUsageFlags valid_buffer_usage =
+            SDL_GPU_BUFFERUSAGE_VERTEX |
+            SDL_GPU_BUFFERUSAGE_INDEX |
+            SDL_GPU_BUFFERUSAGE_INDIRECT |
+            SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE |
+            SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_WRITE |
+            SDL_GPU_BUFFERUSAGE_QUERY;
         if (createinfo->usage == 0) {
             SDL_assert_release(!"Buffer must have at least one usage flag!");
+            return NULL;
+        }
+        if (createinfo->usage & ~valid_buffer_usage) {
+            SDL_assert_release(!"Buffer usage contains unrecognized flags!");
             return NULL;
         }
     }
@@ -2932,7 +2963,8 @@ void SDL_BeginGPUOcclusionQuery(
         return;
     }
 
-    if(RENDERPASS_DEVICE->debug_mode) {
+    if (RENDERPASS_DEVICE->debug_mode) {
+        CHECK_RENDERPASS
         if (offset / 8 >= MAX_OCCLUSION_QUERIES_PER_PASS) {
             SDL_assert_release(!"Occlusion offset exceeds the limit!");
             return;
@@ -2954,7 +2986,8 @@ void SDL_EndGPUOcclusionQuery(
         return;
     }
 
-    if(RENDERPASS_DEVICE->debug_mode) {
+    if (RENDERPASS_DEVICE->debug_mode) {
+        CHECK_RENDERPASS
         if (offset / 8 >= MAX_OCCLUSION_QUERIES_PER_PASS) {
             SDL_assert_release(!"Occlusion offset exceeds the limit!");
             return;
