@@ -10016,6 +10016,8 @@ static void VULKAN_UploadToTexture(
     VulkanBufferContainer *transferBufferContainer = (VulkanBufferContainer *)source->transfer_buffer;
     VulkanTextureContainer *vulkanTextureContainer = (VulkanTextureContainer *)destination->texture;
     VulkanTextureSubresource *vulkanTextureSubresource;
+    const bool is3D = (vulkanTextureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D);
+    const Uint32 layerCount = is3D ? 1 : ((destination->d > 0) ? destination->d : 1);
     VkBufferImageCopy imageCopy;
 
     // Note that the transfer buffer does not need a barrier, as it is synced by the client
@@ -10028,15 +10030,26 @@ static void VULKAN_UploadToTexture(
         cycle,
         VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
 
+    for (Uint32 l = 1; l < layerCount; l += 1) {
+        VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
+            renderer,
+            vulkanCommandBuffer,
+            vulkanTextureContainer,
+            destination->layer + l,
+            destination->mip_level,
+            false,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
+    }
+
     imageCopy.imageExtent.width = destination->w;
     imageCopy.imageExtent.height = destination->h;
-    imageCopy.imageExtent.depth = destination->d;
+    imageCopy.imageExtent.depth = is3D ? destination->d : 1;
     imageCopy.imageOffset.x = destination->x;
     imageCopy.imageOffset.y = destination->y;
-    imageCopy.imageOffset.z = destination->z;
+    imageCopy.imageOffset.z = is3D ? destination->z : 0;
     imageCopy.imageSubresource.aspectMask = vulkanTextureSubresource->parent->aspectFlags;
     imageCopy.imageSubresource.baseArrayLayer = destination->layer;
-    imageCopy.imageSubresource.layerCount = 1;
+    imageCopy.imageSubresource.layerCount = layerCount;
     imageCopy.imageSubresource.mipLevel = destination->mip_level;
     imageCopy.bufferOffset = source->offset;
     imageCopy.bufferRowLength = source->pixels_per_row;
@@ -10050,11 +10063,15 @@ static void VULKAN_UploadToTexture(
         1,
         &imageCopy);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
-        vulkanTextureSubresource);
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? vulkanTextureSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(vulkanTextureContainer, destination->layer + l, destination->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
+            sub);
+    }
 
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, transferBufferContainer->activeBuffer);
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, vulkanTextureSubresource->parent);
@@ -10116,6 +10133,8 @@ static void VULKAN_DownloadFromTexture(
     VulkanTextureContainer *textureContainer = (VulkanTextureContainer *)source->texture;
     VulkanTextureSubresource *vulkanTextureSubresource;
     VulkanBufferContainer *transferBufferContainer = (VulkanBufferContainer *)destination->transfer_buffer;
+    const bool is3D = (textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D);
+    const Uint32 layerCount = is3D ? 1 : ((source->d > 0) ? source->d : 1);
     VkBufferImageCopy imageCopy;
 
     vulkanTextureSubresource = VULKAN_INTERNAL_FetchTextureSubresource(
@@ -10124,22 +10143,25 @@ static void VULKAN_DownloadFromTexture(
         source->mip_level);
 
     // Note that the transfer buffer does not need a barrier, as it is synced by the client
-
-    VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        vulkanTextureSubresource);
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? vulkanTextureSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(textureContainer, source->layer + l, source->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+            sub);
+    }
 
     imageCopy.imageExtent.width = source->w;
     imageCopy.imageExtent.height = source->h;
-    imageCopy.imageExtent.depth = source->d;
+    imageCopy.imageExtent.depth = is3D ? source->d : 1;
     imageCopy.imageOffset.x = source->x;
     imageCopy.imageOffset.y = source->y;
-    imageCopy.imageOffset.z = source->z;
+    imageCopy.imageOffset.z = is3D ? source->z : 0;
     imageCopy.imageSubresource.aspectMask = vulkanTextureSubresource->parent->aspectFlags;
     imageCopy.imageSubresource.baseArrayLayer = source->layer;
-    imageCopy.imageSubresource.layerCount = 1;
+    imageCopy.imageSubresource.layerCount = layerCount;
     imageCopy.imageSubresource.mipLevel = source->mip_level;
     imageCopy.bufferOffset = destination->offset;
     imageCopy.bufferRowLength = destination->pixels_per_row;
@@ -10153,11 +10175,15 @@ static void VULKAN_DownloadFromTexture(
         1,
         &imageCopy);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        vulkanTextureSubresource);
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? vulkanTextureSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(textureContainer, source->layer + l, source->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+            sub);
+    }
 
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, transferBufferContainer->activeBuffer);
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, vulkanTextureSubresource->parent);
@@ -10215,47 +10241,69 @@ static void VULKAN_CopyTextureToTexture(
 {
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    VulkanTextureContainer *srcContainer = (VulkanTextureContainer *)source->texture;
+    VulkanTextureContainer *dstContainer = (VulkanTextureContainer *)destination->texture;
+    const bool srcIs3D = (srcContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D);
+    const bool dstIs3D = (dstContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D);
+    const Uint32 copyCount = (d > 0) ? d : 1;
+    const Uint32 srcLayerCount = srcIs3D ? 1 : copyCount;
+    const Uint32 dstLayerCount = dstIs3D ? 1 : copyCount;
     VulkanTextureSubresource *srcSubresource;
     VulkanTextureSubresource *dstSubresource;
     VkImageCopy imageCopy;
 
     srcSubresource = VULKAN_INTERNAL_FetchTextureSubresource(
-        (VulkanTextureContainer *)source->texture,
+        srcContainer,
         source->layer,
         source->mip_level);
 
     dstSubresource = VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
         renderer,
         vulkanCommandBuffer,
-        (VulkanTextureContainer *)destination->texture,
+        dstContainer,
         destination->layer,
         destination->mip_level,
         cycle,
         VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        srcSubresource);
+    for (Uint32 l = 1; l < dstLayerCount; l += 1) {
+        VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
+            renderer,
+            vulkanCommandBuffer,
+            dstContainer,
+            destination->layer + l,
+            destination->mip_level,
+            false,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
+    }
+
+    for (Uint32 l = 0; l < srcLayerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? srcSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(srcContainer, source->layer + l, source->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+            sub);
+    }
 
     imageCopy.srcOffset.x = source->x;
     imageCopy.srcOffset.y = source->y;
-    imageCopy.srcOffset.z = source->z;
+    imageCopy.srcOffset.z = srcIs3D ? source->z : 0;
     imageCopy.srcSubresource.aspectMask = srcSubresource->parent->aspectFlags;
     imageCopy.srcSubresource.baseArrayLayer = source->layer;
-    imageCopy.srcSubresource.layerCount = 1;
+    imageCopy.srcSubresource.layerCount = srcLayerCount;
     imageCopy.srcSubresource.mipLevel = source->mip_level;
     imageCopy.dstOffset.x = destination->x;
     imageCopy.dstOffset.y = destination->y;
-    imageCopy.dstOffset.z = destination->z;
+    imageCopy.dstOffset.z = dstIs3D ? destination->z : 0;
     imageCopy.dstSubresource.aspectMask = dstSubresource->parent->aspectFlags;
     imageCopy.dstSubresource.baseArrayLayer = destination->layer;
-    imageCopy.dstSubresource.layerCount = 1;
+    imageCopy.dstSubresource.layerCount = dstLayerCount;
     imageCopy.dstSubresource.mipLevel = destination->mip_level;
     imageCopy.extent.width = w;
     imageCopy.extent.height = h;
-    imageCopy.extent.depth = d;
+    imageCopy.extent.depth = (srcIs3D || dstIs3D) ? d : 1;
 
     renderer->vkCmdCopyImage(
         vulkanCommandBuffer->commandBuffer,
@@ -10266,17 +10314,25 @@ static void VULKAN_CopyTextureToTexture(
         1,
         &imageCopy);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        srcSubresource);
+    for (Uint32 l = 0; l < srcLayerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? srcSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(srcContainer, source->layer + l, source->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+            sub);
+    }
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
-        dstSubresource);
+    for (Uint32 l = 0; l < dstLayerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? dstSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(dstContainer, destination->layer + l, destination->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
+            sub);
+    }
 
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, srcSubresource->parent);
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, dstSubresource->parent);
@@ -10292,12 +10348,15 @@ static void VULKAN_CopyTextureToBuffer(
 {
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    VulkanTextureContainer *srcContainer = (VulkanTextureContainer *)source->texture;
+    const bool is3D = (srcContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D);
+    const Uint32 layerCount = is3D ? 1 : ((source->d > 0) ? source->d : 1);
     VulkanTextureSubresource *srcSubresource;
     VulkanBufferContainer *dstContainer = (VulkanBufferContainer *)destination->buffer;
     VkBufferImageCopy copyDetails;
 
     srcSubresource = VULKAN_INTERNAL_FetchTextureSubresource(
-        (VulkanTextureContainer *)source->texture,
+        srcContainer,
         source->layer,
         source->mip_level);
 
@@ -10308,21 +10367,25 @@ static void VULKAN_CopyTextureToBuffer(
         cycle,
         VULKAN_BUFFER_USAGE_MODE_COPY_DESTINATION);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        srcSubresource);
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? srcSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(srcContainer, source->layer + l, source->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+            sub);
+    }
 
     copyDetails.imageOffset.x = source->x;
     copyDetails.imageOffset.y = source->y;
-    copyDetails.imageOffset.z = source->z;
+    copyDetails.imageOffset.z = is3D ? source->z : 0;
     copyDetails.imageExtent.width = source->w;
     copyDetails.imageExtent.height = source->h;
-    copyDetails.imageExtent.depth = source->d;
+    copyDetails.imageExtent.depth = is3D ? source->d : 1;
     copyDetails.imageSubresource.aspectMask = srcSubresource->parent->aspectFlags;
     copyDetails.imageSubresource.baseArrayLayer = source->layer;
-    copyDetails.imageSubresource.layerCount = 1;
+    copyDetails.imageSubresource.layerCount = layerCount;
     copyDetails.imageSubresource.mipLevel = source->mip_level;
     copyDetails.bufferOffset = destination->offset;
     copyDetails.bufferRowLength = destination->pixels_per_row;
@@ -10336,11 +10399,15 @@ static void VULKAN_CopyTextureToBuffer(
         1,
         &copyDetails);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
-        srcSubresource);
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? srcSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(srcContainer, source->layer + l, source->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_SOURCE,
+            sub);
+    }
 
     VULKAN_INTERNAL_BufferTransitionToDefaultUsage(
         renderer,
@@ -10417,6 +10484,9 @@ static void VULKAN_CopyBufferToTexture(
 {
     VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    VulkanTextureContainer *dstContainer = (VulkanTextureContainer *)destination->texture;
+    const bool is3D = (dstContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D);
+    const Uint32 layerCount = is3D ? 1 : ((destination->d > 0) ? destination->d : 1);
     VulkanTextureSubresource *dstSubresource;
     VkBufferImageCopy copyDetails;
 
@@ -10431,21 +10501,32 @@ static void VULKAN_CopyBufferToTexture(
     dstSubresource = VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
         renderer,
         vulkanCommandBuffer,
-        (VulkanTextureContainer *)destination->texture,
+        dstContainer,
         destination->layer,
         destination->mip_level,
         cycle,
         VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
 
+    for (Uint32 l = 1; l < layerCount; l += 1) {
+        VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
+            renderer,
+            vulkanCommandBuffer,
+            dstContainer,
+            destination->layer + l,
+            destination->mip_level,
+            false,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION);
+    }
+
     copyDetails.imageExtent.width = destination->w;
     copyDetails.imageExtent.height = destination->h;
-    copyDetails.imageExtent.depth = destination->d;
+    copyDetails.imageExtent.depth = is3D ? destination->d : 1;
     copyDetails.imageOffset.x = destination->x;
     copyDetails.imageOffset.y = destination->y;
-    copyDetails.imageOffset.z = destination->z;
+    copyDetails.imageOffset.z = is3D ? destination->z : 0;
     copyDetails.imageSubresource.aspectMask = dstSubresource->parent->aspectFlags;
     copyDetails.imageSubresource.baseArrayLayer = destination->layer;
-    copyDetails.imageSubresource.layerCount = 1;
+    copyDetails.imageSubresource.layerCount = layerCount;
     copyDetails.imageSubresource.mipLevel = destination->mip_level;
     copyDetails.bufferOffset = source->offset;
     copyDetails.bufferRowLength = source->pixels_per_row;
@@ -10465,11 +10546,15 @@ static void VULKAN_CopyBufferToTexture(
         VULKAN_BUFFER_USAGE_MODE_COPY_SOURCE,
         srcBuffer);
 
-    VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
-        renderer,
-        vulkanCommandBuffer,
-        VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
-        dstSubresource);
+    for (Uint32 l = 0; l < layerCount; l += 1) {
+        VulkanTextureSubresource *sub = (l == 0) ? dstSubresource
+                                                 : VULKAN_INTERNAL_FetchTextureSubresource(dstContainer, destination->layer + l, destination->mip_level);
+        VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            renderer,
+            vulkanCommandBuffer,
+            VULKAN_TEXTURE_USAGE_MODE_COPY_DESTINATION,
+            sub);
+    }
 
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, srcBuffer);
     VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, dstSubresource->parent);

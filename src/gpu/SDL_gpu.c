@@ -3440,6 +3440,33 @@ void SDL_UploadToGPUTexture(
             SDL_assert_release(!"Destination texture cannot be NULL!");
             return;
         }
+        {
+            const SDL_GPUTextureCreateInfo *texInfo = &((TextureCommonHeader *)destination->texture)->info;
+            if (destination->w == 0 || destination->h == 0 || destination->d == 0) {
+                SDL_assert_release(!"Upload destination region dimensions (w, h, d) must be greater than 0!");
+                return;
+            }
+            if (destination->mip_level >= texInfo->num_levels) {
+                SDL_assert_release(!"Upload destination mip_level exceeds texture num_levels!");
+                return;
+            }
+            if (texInfo->type == SDL_GPU_TEXTURETYPE_3D) {
+                const Uint32 mipDepth = SDL_max(texInfo->layer_count_or_depth >> destination->mip_level, 1u);
+                if (destination->layer != 0 || destination->z >= mipDepth || destination->d > mipDepth - destination->z) {
+                    SDL_assert_release(!"Upload destination z/d exceeds 3D texture mip depth!");
+                    return;
+                }
+            } else {
+                if (destination->z != 0) {
+                    SDL_assert_release(!"Upload destination z must be 0 for non-3D textures!");
+                    return;
+                }
+                if (destination->layer >= texInfo->layer_count_or_depth || destination->d > texInfo->layer_count_or_depth - destination->layer) {
+                    SDL_assert_release(!"Upload destination layer + d exceeds texture layer count!");
+                    return;
+                }
+            }
+        }
     }
 
     COPYPASS_DEVICE->UploadToTexture(
@@ -3648,6 +3675,33 @@ void SDL_CopyGPUBufferToTexture(
         if (destination->texture == NULL) {
             SDL_assert_release(!"Destination texture cannot be NULL!");
             return;
+        }
+        {
+            const SDL_GPUTextureCreateInfo *texInfo = &((TextureCommonHeader *)destination->texture)->info;
+            if (destination->w == 0 || destination->h == 0 || destination->d == 0) {
+                SDL_assert_release(!"Upload destination region dimensions (w, h, d) must be greater than 0!");
+                return;
+            }
+            if (destination->mip_level >= texInfo->num_levels) {
+                SDL_assert_release(!"Upload destination mip_level exceeds texture num_levels!");
+                return;
+            }
+            if (texInfo->type == SDL_GPU_TEXTURETYPE_3D) {
+                const Uint32 mipDepth = SDL_max(texInfo->layer_count_or_depth >> destination->mip_level, 1u);
+                if (destination->layer != 0 || destination->z >= mipDepth || destination->d > mipDepth - destination->z) {
+                    SDL_assert_release(!"Upload destination z/d exceeds 3D texture mip depth!");
+                    return;
+                }
+            } else {
+                if (destination->z != 0) {
+                    SDL_assert_release(!"Upload destination z must be 0 for non-3D textures!");
+                    return;
+                }
+                if (destination->layer >= texInfo->layer_count_or_depth || destination->d > texInfo->layer_count_or_depth - destination->layer) {
+                    SDL_assert_release(!"Upload destination layer + d exceeds texture layer count!");
+                    return;
+                }
+            }
         }
     }
 

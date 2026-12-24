@@ -181,6 +181,8 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyImageToBuffer(VkCommandBuffer co
     ++num_copies;
 }
 
+static VkBufferImageCopy last_buffer_image_copy;
+
 static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBufferToImage(VkCommandBuffer command_buffer, VkBuffer source, VkImage destination, VkImageLayout destination_layout, uint32_t count, const VkBufferImageCopy *regions)
 {
     Uint32 i;
@@ -189,6 +191,7 @@ static VKAPI_ATTR void VKAPI_CALL test_vkCmdCopyBufferToImage(VkCommandBuffer co
     copy_destination = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(destination));
     TrackBufferUse(command_buffer, source, VK_PIPELINE_STAGE_TRANSFER_BIT, false, "vkCmdCopyBufferToImage");
     for (i = 0; i < count; ++i) {
+        last_buffer_image_copy = regions[i];
         TrackImageCopy(command_buffer, destination, &regions[i].imageSubresource, destination_layout, true, "vkCmdCopyBufferToImage");
     }
     ++num_copies;
@@ -2590,10 +2593,73 @@ static void buffer_write_only_default_usage(void)
     DestroyDevice(device);
 }
 
+/* Cubemap uploads must always set Vulkan imageExtent.depth = 1 and imageOffset.z = 0,
+   mapping region.d > 1 on non-3D textures to imageSubresource.layerCount with all layers transitioned. */
+static void cubemap_upload_single_and_all_faces(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *cubemap = CreateTextureOfType(device, SDL_GPU_TEXTURETYPE_CUBE, SDL_GPU_TEXTUREUSAGE_SAMPLER, 8, 8, 6, 1);
+    SDL_GPUTransferBuffer *transfer = CreateTransferBuffer(device);
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUCopyPass *copy_pass;
+    SDL_GPUTextureTransferInfo src;
+    SDL_GPUTextureRegion dst;
+    Uint32 face;
+
+    SDL_zero(src);
+    src.transfer_buffer = transfer;
+
+    /* 1. Single-face upload (d = 1) for each cubemap face */
+    commands = AcquireCommandBuffer(device);
+    copy_pass = SDL_BeginGPUCopyPass(commands);
+    REQUIRE(copy_pass != NULL);
+    for (face = 0; face < 6; ++face) {
+        SDL_zero(dst);
+        dst.texture = cubemap;
+        dst.layer = face;
+        dst.w = 8;
+        dst.h = 8;
+        dst.d = 1;
+        SDL_zero(last_buffer_image_copy);
+        SDL_UploadToGPUTexture(copy_pass, &src, &dst, false);
+        CHECK_INT((int)last_buffer_image_copy.imageExtent.depth, 1);
+        CHECK_INT((int)last_buffer_image_copy.imageOffset.z, 0);
+        CHECK_INT((int)last_buffer_image_copy.imageSubresource.baseArrayLayer, (int)face);
+        CHECK_INT((int)last_buffer_image_copy.imageSubresource.layerCount, 1);
+    }
+    SDL_EndGPUCopyPass(copy_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+
+    /* 2. All-6-faces cubemap upload in one call (layer = 0, d = 6, cycle = true) */
+    commands = AcquireCommandBuffer(device);
+    copy_pass = SDL_BeginGPUCopyPass(commands);
+    REQUIRE(copy_pass != NULL);
+    SDL_zero(dst);
+    dst.texture = cubemap;
+    dst.layer = 0;
+    dst.w = 8;
+    dst.h = 8;
+    dst.d = 6;
+    SDL_zero(last_buffer_image_copy);
+    SDL_UploadToGPUTexture(copy_pass, &src, &dst, true);
+    CHECK_INT((int)last_buffer_image_copy.imageExtent.depth, 1);
+    CHECK_INT((int)last_buffer_image_copy.imageOffset.z, 0);
+    CHECK_INT((int)last_buffer_image_copy.imageSubresource.baseArrayLayer, 0);
+    CHECK_INT((int)last_buffer_image_copy.imageSubresource.layerCount, 6);
+    SDL_EndGPUCopyPass(copy_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(commands));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
+    SDL_ReleaseGPUTexture(device, cubemap);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "buffers_created_during_defragmentation", buffers_created_during_defragmentation },
     { "render_pass_3d_texture_slices", render_pass_3d_texture_slices },
     { "buffer_write_only_default_usage", buffer_write_only_default_usage },
+    { "cubemap_upload_single_and_all_faces", cubemap_upload_single_and_all_faces },
     { "textures_created_during_defragmentation", textures_created_during_defragmentation },
     { "recording_during_defragmentation", recording_during_defragmentation },
     { "acquiring_during_defragmentation", acquiring_during_defragmentation },
