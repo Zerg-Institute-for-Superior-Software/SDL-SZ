@@ -45,6 +45,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     texture = SDL_LoadTexture(renderer, png_path);
     if (!texture) {
         SDL_Log("Couldn't load png: %s", SDL_GetError());
+        SDL_free(png_path);
         return SDL_APP_FAILURE;
     }
 
