@@ -896,18 +896,20 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         }
 
         // Write the bitmap image upside down
-        bits = (Uint8 *)state->intermediate_surface->pixels + ((size_t)state->intermediate_surface->h * state->intermediate_surface->pitch);
-        pad = ((bw % 4) ? (4 - (bw % 4)) : 0);
-        while (bits > (Uint8 *)state->intermediate_surface->pixels) {
-            bits -= state->intermediate_surface->pitch;
-            if (SDL_WriteIO(dst, bits, bw) != bw) {
-                goto done;
-            }
-            if (pad) {
-                const Uint8 padbyte = 0;
-                for (i = 0; i < pad; ++i) {
-                    if (!SDL_WriteU8(dst, padbyte)) {
-                        goto done;
+        if (state->intermediate_surface->h > 0 && state->intermediate_surface->pitch > 0) {
+            bits = (Uint8 *)state->intermediate_surface->pixels + ((size_t)state->intermediate_surface->h * state->intermediate_surface->pitch);
+            pad = ((bw % 4) ? (4 - (bw % 4)) : 0);
+            while (bits > (Uint8 *)state->intermediate_surface->pixels) {
+                bits -= state->intermediate_surface->pitch;
+                if (SDL_WriteIO(dst, bits, bw) != bw) {
+                    goto done;
+                }
+                if (pad) {
+                    const Uint8 padbyte = 0;
+                    for (i = 0; i < pad; ++i) {
+                        if (!SDL_WriteU8(dst, padbyte)) {
+                            goto done;
+                        }
                     }
                 }
             }

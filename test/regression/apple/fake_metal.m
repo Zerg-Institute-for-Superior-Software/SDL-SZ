@@ -187,6 +187,12 @@ static void ReportError(const char *message)
 @end
 
 @implementation FakeMetalObject
+
+- (NSUInteger)maxTotalThreadsPerThreadgroup
+{
+    return 1024;
+}
+
 @end
 
 @interface FakeMetalLibrary : NSObject <MTLLibrary>

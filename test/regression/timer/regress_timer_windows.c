@@ -48,6 +48,7 @@ typedef void *HMODULE;
 typedef void *LPVOID;
 typedef void *LPSECURITY_ATTRIBUTES;
 typedef void *PTIMERAPCROUTINE;
+struct _REASON_CONTEXT;
 typedef const char *LPCWSTR;
 typedef SDL_FunctionPointer FARPROC;
 typedef union { LONGLONG QuadPart; } LARGE_INTEGER;
@@ -136,7 +137,7 @@ static HANDLE WINAPI FakeCreateWaitableTimerExW(LPSECURITY_ATTRIBUTES attributes
 }
 
 /* The due time is relative if it's negative, otherwise it's a point in time */
-static BOOL WINAPI FakeSetWaitableTimerEx(HANDLE timer, const LARGE_INTEGER *due_time, LONG period, PTIMERAPCROUTINE routine, LPVOID arg, void *context, ULONG tolerable_delay)
+static BOOL WINAPI FakeSetWaitableTimerEx(HANDLE timer, const LARGE_INTEGER *due_time, LONG period, PTIMERAPCROUTINE routine, LPVOID arg, struct _REASON_CONTEXT *context, ULONG tolerable_delay)
 {
     if (fail_set_timer) {
         return FALSE;

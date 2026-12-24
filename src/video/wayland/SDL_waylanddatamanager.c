@@ -180,6 +180,9 @@ static int sigtimedwait(const sigset_t *set, siginfo_t *info, const struct times
 static bool MIMEDataListHasType(struct wl_array *list, const char *mime_type)
 {
     const char **item;
+    if (!list->data || list->size == 0) {
+        return false;
+    }
     wl_array_for_each (item, list) {
         if (SDL_strcmp(*item, mime_type) == 0) {
             return true;

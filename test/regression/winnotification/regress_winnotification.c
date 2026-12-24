@@ -648,6 +648,7 @@ typedef __x_ABI_CWindows_CData_CXml_CDom_CIXmlDocument XmlDocument;
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastActivatedEventArgs ToastActivatedEventArgs;
 typedef __x_ABI_CWindows_CUI_CNotifications_CIToastActivatedEventArgsVtbl ToastActivatedEventArgsVtbl;
 typedef __FITypedEventHandler_2_Windows__CUI__CNotifications__CToastNotification_IInspectable ToastActivatedHandler;
+typedef __FITypedEventHandler_2_Windows__CUI__CNotifications__CToastNotification_Windows__CUI__CNotifications__CToastDismissedEventArgs ToastDismissedHandler;
 
 #define FAKE_NOTIFICATION_ID 12345
 
@@ -751,10 +752,19 @@ static HRESULT STDMETHODCALLTYPE FakeToast_add_Activated(ToastNotification *_thi
     return S_OK;
 }
 
+static HRESULT STDMETHODCALLTYPE FakeToast_add_Dismissed(ToastNotification *_this, ToastDismissedHandler *handler, EventRegistrationToken *token)
+{
+    (void)_this;
+    (void)handler;
+    token->value = 1;
+    return S_OK;
+}
+
 static ToastNotificationVtbl fake_toast_vtbl = {
     .QueryInterface = FakeToast_QueryInterface,
     .AddRef = (void *)Fake_AddRef,
     .Release = (void *)Fake_Release,
+    .add_Dismissed = FakeToast_add_Dismissed,
     .add_Activated = FakeToast_add_Activated
 };
 static ToastNotification fake_toast = { &fake_toast_vtbl };

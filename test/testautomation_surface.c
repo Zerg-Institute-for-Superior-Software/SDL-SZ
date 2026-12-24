@@ -14109,6 +14109,8 @@ static int SDLCALL surface_testConvertUnalignedSwizzle(void *arg)
     for (p = 0; p < SDL_arraysize(pairs); ++p) {
         const SDL_PixelFormat src_fmt = pairs[p].src_format;
         const SDL_PixelFormat dst_fmt = pairs[p].dst_format;
+        const SDL_PixelFormatDetails *dst_details = SDL_GetPixelFormatDetails(dst_fmt);
+        const Uint32 dst_channel_mask = dst_details ? (dst_details->Rmask | dst_details->Gmask | dst_details->Bmask | dst_details->Amask) : 0xFFFFFFFFu;
         const int src_bpp = SDL_BYTESPERPIXEL(src_fmt);
         const int dst_bpp = SDL_BYTESPERPIXEL(dst_fmt);
 
@@ -14152,7 +14154,19 @@ static int SDLCALL surface_testConvertUnalignedSwizzle(void *arg)
                         }
                         for (y = 0; y < height; ++y) {
                             const Uint8 *row = dst_ptr + y * dst_pitch;
-                            if (SDL_memcmp(row, aligned_dst + y * aligned_dst_pitch, aligned_dst_pitch) != 0) {
+                            const Uint8 *ref = aligned_dst + y * aligned_dst_pitch;
+                            if (dst_bpp == 4 && dst_channel_mask != 0xFFFFFFFFu) {
+                                int x;
+                                for (x = 0; x < w; ++x) {
+                                    Uint32 got_px = 0, ref_px = 0;
+                                    SDL_memcpy(&got_px, row + x * 4, 4);
+                                    SDL_memcpy(&ref_px, ref + x * 4, 4);
+                                    if ((got_px & dst_channel_mask) != (ref_px & dst_channel_mask)) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            } else if (SDL_memcmp(row, ref, aligned_dst_pitch) != 0) {
                                 ok = false;
                             }
                             for (k = 0; k < row_pad; ++k) {

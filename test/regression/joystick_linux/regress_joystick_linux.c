@@ -120,6 +120,19 @@ static int FakeStat(int fd, struct stat *sb)
     return 0;
 }
 
+static int FakeStatPath(const char *path, struct stat *sb)
+{
+    int i;
+
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        if (fake_devices[i].path && strcmp(fake_devices[i].path, path) == 0) {
+            return FakeStat(FIRST_FD + i, sb);
+        }
+    }
+    errno = ENOENT;
+    return -1;
+}
+
 static ssize_t FakeRead(int fd, void *buf, size_t size)
 {
     FakeDevice *device = &fake_devices[fd - FIRST_FD];
@@ -271,7 +284,7 @@ static bool FakeGetProductInfo(const char *path, struct input_id *id, int *devic
 #define open(path, flags, mode)              FakeOpen(path)
 #define close(fd)                            FakeClose(fd)
 #define fstat(fd, sb)                        FakeStat(fd, sb)
-#define stat(path, sb)                       NotAvailable()
+#define stat(path, sb)                       FakeStatPath(path, sb)
 #define read(fd, buf, size)                  FakeRead(fd, buf, size)
 #define ioctl                                FakeIoctl
 #define scandir                              FakeScandir

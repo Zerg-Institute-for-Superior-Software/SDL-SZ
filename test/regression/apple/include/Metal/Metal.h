@@ -457,6 +457,7 @@ extern MTLCommonCounter MTLCommonCounterTimestamp;
 @end
 
 @protocol MTLComputePipelineState <NSObject>
+@property(readonly) NSUInteger maxTotalThreadsPerThreadgroup;
 @end
 
 @protocol MTLSharedEvent <NSObject>

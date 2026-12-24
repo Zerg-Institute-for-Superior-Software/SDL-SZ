@@ -978,7 +978,7 @@ static Sint64 SDLCALL mem_seek(void *userdata, Sint64 offset, SDL_IOWhence whenc
     offset = SDL_clamp(offset, -(Sint64)pos, (Sint64)(size - pos));
     pos = (size_t)((Sint64)pos + offset);
 
-    iodata->here = iodata->base + pos;
+    iodata->here = (pos > 0) ? (iodata->base + pos) : iodata->base;
     return (Sint64)pos;
 }
 
@@ -1265,7 +1265,7 @@ SDL_IOStream *SDL_IOFromMem(void *mem, size_t size)
 
     iodata->base = (Uint8 *)mem;
     iodata->here = iodata->base;
-    iodata->stop = iodata->base + size;
+    iodata->stop = size ? (iodata->base + size) : iodata->base;
     iodata->size = size;
 
     SDL_IOStream *iostr = SDL_OpenIO(&iface, iodata);
@@ -1300,7 +1300,7 @@ SDL_IOStream *SDL_IOFromConstMem(const void *mem, size_t size)
 
     iodata->base = (Uint8 *)mem;
     iodata->here = iodata->base;
-    iodata->stop = iodata->base + size;
+    iodata->stop = size ? (iodata->base + size) : iodata->base;
     iodata->size = size;
 
     SDL_IOStream *iostr = SDL_OpenIO(&iface, iodata);

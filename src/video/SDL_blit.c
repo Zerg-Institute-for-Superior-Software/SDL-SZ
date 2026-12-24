@@ -233,7 +233,7 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
     }
 
     // Set up source and destination buffer pointers, and BLIT!
-    if (okay) {
+    if (okay && srcrect->w > 0 && srcrect->h > 0 && dstrect->w > 0 && dstrect->h > 0) {
         SDL_BlitFunc RunBlit;
         SDL_BlitInfo *info = &src->map.info;
 
