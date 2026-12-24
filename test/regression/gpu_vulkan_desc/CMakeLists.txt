@@ -35,4 +35,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         single_instance_creation
         integer_color_target_clears
         storage_read_format_and_layout
+        command_pool_and_buffer_debug_names
 )

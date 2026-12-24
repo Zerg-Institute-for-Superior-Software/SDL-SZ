@@ -2472,6 +2472,56 @@ static void storage_read_format_and_layout(void)
     SDL_Quit();
 }
 
+/* Command pools and command buffers should receive VK_EXT_debug_utils object names
+   when debugMode and VK_EXT_debug_utils are enabled, and stay silent otherwise. */
+static void command_pool_and_buffer_debug_names(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *cmd;
+
+    FakeVulkan_Init();
+
+    /* 1. Debug mode enabled + VK_EXT_debug_utils available -> names assigned. */
+    fake.enable_debug_utils = true;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(fake.num_named_command_pools >= 1);
+    CHECK(fake.num_named_command_buffers >= 1);
+    CHECK(SDL_strstr(fake.last_command_pool_name, "Command pool") != NULL);
+    CHECK(SDL_strstr(fake.last_command_buffer_name, "Command buffer") != NULL);
+    SDL_DestroyGPUDevice(device);
+
+    /* 2. Debug mode disabled + VK_EXT_debug_utils available -> no automatic pool/cmd names. */
+    fake.num_named_command_pools = 0;
+    fake.num_named_command_buffers = 0;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, "vulkan");
+    REQUIRE(device != NULL);
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(fake.num_named_command_pools, 0);
+    CHECK_INT(fake.num_named_command_buffers, 0);
+    SDL_DestroyGPUDevice(device);
+
+    /* 3. Debug mode enabled + VK_EXT_debug_utils unavailable -> must not crash. */
+    fake.enable_debug_utils = false;
+    fake.num_named_command_pools = 0;
+    fake.num_named_command_buffers = 0;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(fake.num_named_command_pools, 0);
+    CHECK_INT(fake.num_named_command_buffers, 0);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2506,6 +2556,7 @@ static const RegressionCase cases[] = {
     { "single_instance_creation", single_instance_creation },
     { "integer_color_target_clears", integer_color_target_clears },
     { "storage_read_format_and_layout", storage_read_format_and_layout },
+    { "command_pool_and_buffer_debug_names", command_pool_and_buffer_debug_names },
     { NULL, NULL }
 };
 

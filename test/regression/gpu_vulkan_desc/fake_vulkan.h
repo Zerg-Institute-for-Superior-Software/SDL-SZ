@@ -69,6 +69,7 @@ static struct
     int failing_after;            /* after this many calls that work */
     const char *missing_function; /* the library doesn't have this function */
     bool busy; /* nothing that was submitted finishes until SDL waits for it */
+    bool enable_debug_utils;
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
@@ -91,6 +92,10 @@ static struct
     Uint32 last_clear_value_count;
     VkImageUsageFlags last_format_query_usage;
     VkImageLayout last_sampled_image_layout;
+    int num_named_command_pools;
+    int num_named_command_buffers;
+    char last_command_pool_name[256];
+    char last_command_buffer_name[256];
 } fake;
 
 static void FakeError(const char *message)
@@ -678,8 +683,40 @@ static VkResult FakeExtensions(const char *const *names, Uint32 num_names, uint3
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *count, VkExtensionProperties *properties)
 {
-    static const char *const names[] = { "VK_KHR_surface" };
-    return FakeExtensions(names, SDL_arraysize(names), count, properties);
+    static const char *const names[] = { "VK_KHR_surface", "VK_EXT_debug_utils" };
+    return FakeExtensions(names, fake.enable_debug_utils ? 2 : 1, count, properties);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkSetDebugUtilsObjectNameEXT(VkDevice device, const VkDebugUtilsObjectNameInfoEXT *info)
+{
+    (void)device;
+    if (info && info->pObjectName) {
+        if (info->objectType == VK_OBJECT_TYPE_COMMAND_POOL) {
+            ++fake.num_named_command_pools;
+            SDL_strlcpy(fake.last_command_pool_name, info->pObjectName, sizeof(fake.last_command_pool_name));
+        } else if (info->objectType == VK_OBJECT_TYPE_COMMAND_BUFFER) {
+            ++fake.num_named_command_buffers;
+            SDL_strlcpy(fake.last_command_buffer_name, info->pObjectName, sizeof(fake.last_command_buffer_name));
+        }
+    }
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBeginDebugUtilsLabelEXT(VkCommandBuffer commandBuffer, const VkDebugUtilsLabelEXT *labelInfo)
+{
+    (void)commandBuffer;
+    (void)labelInfo;
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkCmdEndDebugUtilsLabelEXT(VkCommandBuffer commandBuffer)
+{
+    (void)commandBuffer;
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkCmdInsertDebugUtilsLabelEXT(VkCommandBuffer commandBuffer, const VkDebugUtilsLabelEXT *labelInfo)
+{
+    (void)commandBuffer;
+    (void)labelInfo;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice device, const char *layer, uint32_t *count, VkExtensionProperties *properties)
@@ -777,8 +814,11 @@ static const struct
     FAKE_FUNCTION(vkCmdBindPipeline),
     FAKE_FUNCTION(vkCmdCopyBuffer),
     FAKE_FUNCTION(vkCmdDispatch),
+    FAKE_FUNCTION(vkCmdBeginDebugUtilsLabelEXT),
     FAKE_FUNCTION(vkCmdDraw),
+    FAKE_FUNCTION(vkCmdEndDebugUtilsLabelEXT),
     FAKE_FUNCTION(vkCmdEndRenderPass),
+    FAKE_FUNCTION(vkCmdInsertDebugUtilsLabelEXT),
     FAKE_FUNCTION(vkCmdPipelineBarrier),
     FAKE_FUNCTION(vkCmdResetQueryPool),
     FAKE_FUNCTION(vkCmdSetBlendConstants),
@@ -839,6 +879,7 @@ static const struct
     FAKE_FUNCTION(vkQueueSubmit),
     FAKE_FUNCTION(vkResetCommandBuffer),
     FAKE_FUNCTION(vkResetFences),
+    FAKE_FUNCTION(vkSetDebugUtilsObjectNameEXT),
     FAKE_FUNCTION(vkUpdateDescriptorSets),
 #undef FAKE_FUNCTION
 };

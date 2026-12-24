@@ -1356,6 +1356,33 @@ static inline const char *VkErrorMessages(VkResult code)
 
 // Utility
 
+static void SDL_PRINTF_VARARG_FUNC(4) VULKAN_INTERNAL_SetObjectNamePrintf(
+    VulkanRenderer *renderer,
+    uint64_t objectHandle,
+    VkObjectType objectType,
+    SDL_PRINTF_FORMAT_STRING const char *format,
+    ...)
+{
+    if (!renderer->debugMode || !renderer->supportsDebugUtils || !renderer->vkSetDebugUtilsObjectNameEXT) {
+        return;
+    }
+
+    va_list args;
+    char buf[256];
+    va_start(args, format);
+    SDL_vsnprintf(buf, sizeof(buf), format, args);
+    va_end(args);
+
+    VkDebugUtilsObjectNameInfoEXT nameInfo;
+    SDL_zero(nameInfo);
+    nameInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
+    nameInfo.pNext = NULL;
+    nameInfo.objectType = objectType;
+    nameInfo.objectHandle = objectHandle;
+    nameInfo.pObjectName = buf;
+    renderer->vkSetDebugUtilsObjectNameEXT(renderer->logicalDevice, &nameInfo);
+}
+
 static inline VkPolygonMode SDLToVK_PolygonMode(
     VulkanRenderer *renderer,
     SDL_GPUFillMode mode)
@@ -11125,6 +11152,15 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
 
     // Pool it!
 
+    VULKAN_INTERNAL_SetObjectNamePrintf(
+        renderer,
+        (uint64_t)(uintptr_t)commandBuffer->commandBuffer,
+        VK_OBJECT_TYPE_COMMAND_BUFFER,
+        "[Thread %" SDL_PRIu64 "'s Command pool %p] Command buffer %p",
+        vulkanCommandPool->threadID,
+        (void *)vulkanCommandPool,
+        (void *)commandBuffer);
+
     vulkanCommandPool->inactiveCommandBuffers[vulkanCommandPool->inactiveCommandBufferCount] = commandBuffer;
     vulkanCommandPool->inactiveCommandBufferCount += 1;
     vulkanCommandPool->inactiveCommandBufferCapacity += 1;
@@ -11174,6 +11210,14 @@ static VulkanCommandPool *VULKAN_INTERNAL_FetchCommandPool(
     }
 
     vulkanCommandPool->threadID = threadID;
+
+    VULKAN_INTERNAL_SetObjectNamePrintf(
+        renderer,
+        (uint64_t)vulkanCommandPool->commandPool,
+        VK_OBJECT_TYPE_COMMAND_POOL,
+        "[Thread %" SDL_PRIu64 "] Command pool %p",
+        threadID,
+        (void *)vulkanCommandPool);
 
     vulkanCommandPool->inactiveCommandBufferCapacity = 0;
     vulkanCommandPool->inactiveCommandBufferCount = 0;
