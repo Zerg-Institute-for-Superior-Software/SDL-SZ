@@ -125,6 +125,7 @@ typedef struct SDL_EVDEV_PrivateData
 {
     int ref_count;
     int num_devices;
+    int permission_denied;
     SDL_evdevlist_item *first;
     SDL_evdevlist_item *last;
     SDL_EVDEV_keyboard_state *kbd;
@@ -234,9 +235,13 @@ static void SDL_EVDEV_ScanDevices(void)
             int udev_class;
 
             (void)SDL_snprintf(path, sizeof(path), "/dev/input/%s", entries[i]->d_name);
+            errno = 0;
             udev_class = SDL_EVDEV_GuessDeviceClassFromPath(path);
             if (SDL_EVDEV_IsInputDeviceClass(udev_class)) {
                 SDL_EVDEV_device_added(path, udev_class);
+            } else if (errno == EACCES || errno == EPERM) {
+                ++_this->permission_denied;
+                SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "Couldn't open %s: %s", path, strerror(errno));
             }
             free(entries[i]); // This should NOT be SDL_free()
         }
@@ -270,6 +275,12 @@ bool SDL_EVDEV_Init(void)
 #else
         SDL_EVDEV_ScanDevices();
 #endif // SDL_USE_LIBUDEV
+
+        if (_this->num_devices == 0 && _this->permission_denied > 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
+                        "Failed to open %d /dev/input/event* device(s) due to permission errors; check 'input' group membership, logind permissions, or sandbox/Landlock rules",
+                        _this->permission_denied);
+        }
 
         _this->kbd = SDL_EVDEV_kbd_init();
 
@@ -969,7 +980,11 @@ static bool SDL_EVDEV_device_added(const char *dev_path, int udev_class)
 
     item->fd = SDL_EVDEV_OpenInput(dev_path, O_RDONLY);
     if (item->fd < 0) {
-        SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Couldn't open %s: %s", dev_path, strerror(errno));
+        int err = errno;
+        if (err == EACCES || err == EPERM) {
+            ++_this->permission_denied;
+        }
+        SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Couldn't open %s: %s", dev_path, strerror(err));
         SDL_free(item);
         return false;
     }
