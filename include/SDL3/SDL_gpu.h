@@ -5901,4 +5901,6 @@ extern SDL_DECLSPEC void SDLCALL SDL_GDKResumeGPU(SDL_GPUDevice *device);
 #endif /* __cplusplus */
 #include <SDL3/SDL_close_code.h>
 
+#include <SDL3/SDL_gpu_io.h>
+
 #endif /* SDL_gpu_h_ */

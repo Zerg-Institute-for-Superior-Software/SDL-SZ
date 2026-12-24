@@ -35,6 +35,7 @@
 #endif
 
 #include "../SDL_sysgpu.h"
+#include "SDL_dstorage_c.h"
 
 #ifdef __IDXGIInfoQueue_INTERFACE_DEFINED__
 #define HAVE_IDXGIINFOQUEUE
@@ -11044,6 +11045,451 @@ static XrResult D3D12_CreateXRSession(
 #endif
 }
 
+#if defined(_WIN32) && !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+
+typedef struct D3D12DirectStorageQueue
+{
+    SDL_SharedObject *dstorage_dll;
+    SDL_IDStorageFactory *factory;
+    SDL_IDStorageQueue *queue;
+    ID3D12Fence *fence;
+    HANDLE fenceEvent;
+    Uint64 fenceValue;
+    SDL_Mutex *ioLock;
+} D3D12DirectStorageQueue;
+
+static bool D3D12_INTERNAL_IsNativeGDeflateStream(const char *file_path, Uint64 src_offset)
+{
+    Uint8 hdr[8];
+    SDL_IOStream *io = SDL_IOFromFile(file_path, "rb");
+    if (!io) {
+        return false;
+    }
+    bool is_native = false;
+    if (SDL_SeekIO(io, (Sint64)src_offset, SDL_IO_SEEK_SET) >= 0 &&
+        SDL_ReadIO(io, hdr, sizeof(hdr)) == sizeof(hdr)) {
+        if (hdr[0] == 0x04u && hdr[1] == 0xFBu) {
+            Uint32 tile_info = ((Uint32)hdr[4]) |
+                               ((Uint32)hdr[5] << 8) |
+                               ((Uint32)hdr[6] << 16) |
+                               ((Uint32)hdr[7] << 24);
+            Uint32 flags = (tile_info >> 20) & 0xFFFu;
+            /* flags == 0 denotes genuine 32-way SIMT DirectStorage GDeflate;
+             * flags == 1 denotes SDL-SZ tiled RFC 1951 deflate handled by portable staging ring. */
+            is_native = (flags == 0u);
+        }
+    }
+    SDL_CloseIO(io);
+    return is_native;
+}
+
+static void *D3D12_CreateNativeGPUIOQueue(
+    SDL_GPURenderer *driverData,
+    const SDL_GPUIOQueueCreateInfo *createinfo,
+    SDL_GPUIOBackendType *out_backend)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    DXGI_ADAPTER_DESC1 adapterDesc;
+    SDL_SharedObject *dll = NULL;
+    PFN_DStorageGetFactory pGetFactory = NULL;
+    SDL_IDStorageFactory *factory = NULL;
+    SDL_IDStorageQueue *dsQueue = NULL;
+    ID3D12Fence *fence = NULL;
+    HANDLE fenceEvent = NULL;
+    SDL_Mutex *ioLock = NULL;
+    SDL_DSTORAGE_QUEUE_DESC qdesc;
+    HRESULT res;
+
+    if (!renderer || !renderer->device || !renderer->adapter) {
+        return NULL;
+    }
+
+    /* Skip DirectStorage on software/WARP adapters so tests stay deterministic */
+    SDL_zero(adapterDesc);
+    if (SUCCEEDED(IDXGIAdapter1_GetDesc1(renderer->adapter, &adapterDesc))) {
+        if ((adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+            return NULL;
+        }
+    }
+
+    dll = SDL_LoadObject(SDL_DSTORAGE_DLL);
+    if (!dll) {
+        return NULL;
+    }
+
+    pGetFactory = (PFN_DStorageGetFactory)SDL_LoadFunction(dll, "DStorageGetFactory");
+    if (!pGetFactory) {
+        SDL_UnloadObject(dll);
+        return NULL;
+    }
+
+    res = pGetFactory(D3D_GUID(SDL_IID_IDStorageFactory), (void **)&factory);
+    if (FAILED(res) || !factory) {
+        SDL_UnloadObject(dll);
+        return NULL;
+    }
+
+    SDL_zero(qdesc);
+    qdesc.SourceType = SDL_DSTORAGE_REQUEST_SOURCE_FILE;
+    {
+        Uint32 cap = (createinfo && createinfo->max_inflight_requests > 0)
+                         ? createinfo->max_inflight_requests
+                         : 256u;
+        cap = SDL_clamp(cap, SDL_DSTORAGE_MIN_QUEUE_CAPACITY, SDL_DSTORAGE_MAX_QUEUE_CAPACITY);
+        qdesc.Capacity = (UINT16)cap;
+    }
+    qdesc.Priority = SDL_DSTORAGE_PRIORITY_NORMAL;
+    qdesc.Name = "SDL_GPUIO_DirectStorage";
+    qdesc.Device = renderer->device;
+
+    res = factory->lpVtbl->CreateQueue(
+        factory,
+        &qdesc,
+        D3D_GUID(SDL_IID_IDStorageQueue),
+        (void **)&dsQueue);
+    if (FAILED(res) || !dsQueue) {
+        factory->lpVtbl->Release(factory);
+        SDL_UnloadObject(dll);
+        return NULL;
+    }
+
+    res = ID3D12Device_CreateFence(
+        renderer->device,
+        0,
+        D3D12_FENCE_FLAG_NONE,
+        D3D_GUID(D3D_IID_ID3D12Fence),
+        (void **)&fence);
+    if (FAILED(res) || !fence) {
+        dsQueue->lpVtbl->Close(dsQueue);
+        dsQueue->lpVtbl->Release(dsQueue);
+        factory->lpVtbl->Release(factory);
+        SDL_UnloadObject(dll);
+        return NULL;
+    }
+
+    fenceEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ioLock = SDL_CreateMutex();
+    if (!fenceEvent || !ioLock) {
+        if (fenceEvent) {
+            CloseHandle(fenceEvent);
+        }
+        if (ioLock) {
+            SDL_DestroyMutex(ioLock);
+        }
+        ID3D12Fence_Release(fence);
+        dsQueue->lpVtbl->Close(dsQueue);
+        dsQueue->lpVtbl->Release(dsQueue);
+        factory->lpVtbl->Release(factory);
+        SDL_UnloadObject(dll);
+        return NULL;
+    }
+
+    D3D12DirectStorageQueue *ds = (D3D12DirectStorageQueue *)SDL_calloc(1, sizeof(D3D12DirectStorageQueue));
+    if (!ds) {
+        CloseHandle(fenceEvent);
+        SDL_DestroyMutex(ioLock);
+        ID3D12Fence_Release(fence);
+        dsQueue->lpVtbl->Close(dsQueue);
+        dsQueue->lpVtbl->Release(dsQueue);
+        factory->lpVtbl->Release(factory);
+        SDL_UnloadObject(dll);
+        return NULL;
+    }
+
+    ds->dstorage_dll = dll;
+    ds->factory = factory;
+    ds->queue = dsQueue;
+    ds->fence = fence;
+    ds->fenceEvent = fenceEvent;
+    ds->fenceValue = 0;
+    ds->ioLock = ioLock;
+
+    if (out_backend) {
+        *out_backend = SDL_GPU_IO_BACKEND_DIRECTSTORAGE;
+    }
+    return ds;
+}
+
+static void D3D12_DestroyNativeGPUIOQueue(SDL_GPURenderer *driverData, void *native_io)
+{
+    (void)driverData;
+    D3D12DirectStorageQueue *ds = (D3D12DirectStorageQueue *)native_io;
+    if (!ds) {
+        return;
+    }
+    if (ds->queue) {
+        ds->queue->lpVtbl->Close(ds->queue);
+        ds->queue->lpVtbl->Release(ds->queue);
+    }
+    if (ds->fence) {
+        ID3D12Fence_Release(ds->fence);
+    }
+    if (ds->fenceEvent) {
+        CloseHandle(ds->fenceEvent);
+    }
+    if (ds->ioLock) {
+        SDL_DestroyMutex(ds->ioLock);
+    }
+    if (ds->factory) {
+        ds->factory->lpVtbl->Release(ds->factory);
+    }
+    if (ds->dstorage_dll) {
+        SDL_UnloadObject(ds->dstorage_dll);
+    }
+    SDL_free(ds);
+}
+
+static bool D3D12_NativeGPUIOSupportsCodec(
+    SDL_GPURenderer *driverData,
+    void *native_io,
+    SDL_GPUCompressionCodec codec)
+{
+    (void)driverData;
+    if (!native_io) {
+        return false;
+    }
+    return (codec == SDL_GPU_COMPRESSION_NONE || codec == SDL_GPU_COMPRESSION_GDEFLATE);
+}
+
+static SDL_GPUNativeIOResult D3D12_INTERNAL_ExecuteDirectStorageRequest(
+    D3D12Renderer *renderer,
+    D3D12DirectStorageQueue *ds,
+    const char *file_path,
+    Uint64 src_offset,
+    Uint64 effective_src_size,
+    SDL_DSTORAGE_REQUEST *req,
+    char *errbuf,
+    size_t errbuf_size)
+{
+    WCHAR *wpath = WIN_UTF8ToStringW(file_path);
+    if (!wpath) {
+        SDL_strlcpy(errbuf, "Failed to convert file path to UTF-16", errbuf_size);
+        return SDL_GPU_NATIVE_IO_ERROR;
+    }
+
+    SDL_IDStorageFile *dsFile = NULL;
+    HRESULT res = ds->factory->lpVtbl->OpenFile(
+        ds->factory,
+        wpath,
+        D3D_GUID(SDL_IID_IDStorageFile),
+        (void **)&dsFile);
+    SDL_free(wpath);
+    if (FAILED(res) || !dsFile) {
+        SDL_snprintf(errbuf, errbuf_size, "DirectStorage OpenFile failed " HRESULT_FMT, res);
+        return SDL_GPU_NATIVE_IO_ERROR;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo;
+    SDL_zero(fileInfo);
+    res = dsFile->lpVtbl->GetFileInformation(dsFile, &fileInfo);
+    if (SUCCEEDED(res)) {
+        Uint64 fileSize = (((Uint64)fileInfo.nFileSizeHigh) << 32) | (Uint64)fileInfo.nFileSizeLow;
+        if (src_offset > fileSize || effective_src_size > fileSize - src_offset) {
+            dsFile->lpVtbl->Close(dsFile);
+            dsFile->lpVtbl->Release(dsFile);
+            SDL_strlcpy(errbuf, "Requested read range exceeds file size", errbuf_size);
+            return SDL_GPU_NATIVE_IO_ERROR;
+        }
+    }
+
+    req->Source.File.Source = dsFile;
+    req->Source.File.Offset = src_offset;
+    req->Source.File.Size = (UINT32)effective_src_size;
+
+    SDL_LockMutex(ds->ioLock);
+    Uint64 targetVal = ++ds->fenceValue;
+    ds->queue->lpVtbl->EnqueueRequest(ds->queue, req);
+    ds->queue->lpVtbl->EnqueueSignal(ds->queue, ds->fence, targetVal);
+    ds->queue->lpVtbl->Submit(ds->queue);
+
+    if (ID3D12Fence_GetCompletedValue(ds->fence) < targetVal) {
+        res = ID3D12Fence_SetEventOnCompletion(ds->fence, targetVal, ds->fenceEvent);
+        if (SUCCEEDED(res)) {
+            WaitForSingleObject(ds->fenceEvent, INFINITE);
+        }
+    }
+
+    SDL_DSTORAGE_ERROR_RECORD errRec;
+    SDL_zero(errRec);
+    ds->queue->lpVtbl->RetrieveErrorRecord(ds->queue, &errRec);
+
+    /* Order D3D12 graphics/copy queue after DirectStorage fence */
+    SDL_LockMutex(renderer->submitLock);
+    ID3D12CommandQueue_Wait(renderer->commandQueue, ds->fence, targetVal);
+    SDL_UnlockMutex(renderer->submitLock);
+
+    SDL_UnlockMutex(ds->ioLock);
+
+    dsFile->lpVtbl->Close(dsFile);
+    dsFile->lpVtbl->Release(dsFile);
+
+    if (errRec.FailureCount > 0) {
+        SDL_snprintf(errbuf, errbuf_size, "DirectStorage transfer failed " HRESULT_FMT, errRec.FirstFailure.HResult);
+        return SDL_GPU_NATIVE_IO_ERROR;
+    }
+
+    return SDL_GPU_NATIVE_IO_OK;
+}
+
+static SDL_GPUNativeIOResult D3D12_NativeGPUIOLoadBuffer(
+    SDL_GPURenderer *driverData,
+    void *native_io,
+    const SDL_GPUBufferLoadInfo *info,
+    Uint64 effective_src_size,
+    char *errbuf,
+    size_t errbuf_size)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12DirectStorageQueue *ds = (D3D12DirectStorageQueue *)native_io;
+    D3D12BufferContainer *container = (D3D12BufferContainer *)info->dst_buffer;
+
+    if (!ds || !container || !container->activeBuffer ||
+        info->cycle ||
+        container->type != D3D12_BUFFER_TYPE_GPU ||
+        container->activeBuffer->transitioned ||
+        effective_src_size > (Uint64)SDL_MAX_UINT32) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+
+    UINT8 compFmt = SDL_DSTORAGE_COMPRESSION_FORMAT_NONE;
+    if (info->codec == SDL_GPU_COMPRESSION_GDEFLATE) {
+        if (!D3D12_INTERNAL_IsNativeGDeflateStream(info->file_path, info->src_offset)) {
+            return SDL_GPU_NATIVE_IO_FALLBACK;
+        }
+        compFmt = SDL_DSTORAGE_COMPRESSION_FORMAT_GDEFLATE;
+    } else if (info->codec != SDL_GPU_COMPRESSION_NONE) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+
+    SDL_DSTORAGE_REQUEST req;
+    SDL_zero(req);
+    req.Options.CompressionFormat = compFmt;
+    req.Options.SourceAndDestFlags = SDL_DStorageMakeFlags(
+        SDL_DSTORAGE_REQUEST_SOURCE_FILE,
+        SDL_DSTORAGE_REQUEST_DESTINATION_BUFFER);
+    req.Destination.Buffer.Resource = container->activeBuffer->handle;
+    req.Destination.Buffer.Offset = info->dst_offset;
+    req.Destination.Buffer.Size = info->uncompressed_size;
+    req.UncompressedSize = info->uncompressed_size;
+    req.Name = "SDL_GPUIO_Buffer";
+
+    return D3D12_INTERNAL_ExecuteDirectStorageRequest(
+        renderer,
+        ds,
+        info->file_path,
+        info->src_offset,
+        effective_src_size,
+        &req,
+        errbuf,
+        errbuf_size);
+}
+
+static SDL_GPUNativeIOResult D3D12_NativeGPUIOLoadTexture(
+    SDL_GPURenderer *driverData,
+    void *native_io,
+    const SDL_GPUTextureLoadInfo *info,
+    Uint64 effective_src_size,
+    Uint32 expected_uncompressed_size,
+    char *errbuf,
+    size_t errbuf_size)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12DirectStorageQueue *ds = (D3D12DirectStorageQueue *)native_io;
+    D3D12TextureContainer *container = (D3D12TextureContainer *)info->dst_region.texture;
+
+    if (!ds || !container || !container->activeTexture ||
+        info->cycle ||
+        info->dst_region.d != 1u ||
+        (info->pixels_per_row != 0 && info->pixels_per_row != info->dst_region.w) ||
+        (info->rows_per_layer != 0 && info->rows_per_layer != info->dst_region.h) ||
+        effective_src_size > (Uint64)SDL_MAX_UINT32) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+
+    UINT8 compFmt = SDL_DSTORAGE_COMPRESSION_FORMAT_NONE;
+    if (info->codec == SDL_GPU_COMPRESSION_GDEFLATE) {
+        if (!D3D12_INTERNAL_IsNativeGDeflateStream(info->file_path, info->src_offset)) {
+            return SDL_GPU_NATIVE_IO_FALLBACK;
+        }
+        compFmt = SDL_DSTORAGE_COMPRESSION_FORMAT_GDEFLATE;
+    } else if (info->codec != SDL_GPU_COMPRESSION_NONE) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+
+    D3D12Texture *tex = container->activeTexture;
+    Uint32 subIdx = D3D12_INTERNAL_CalcSubresource(
+        info->dst_region.mip_level,
+        info->dst_region.layer,
+        tex->levelCount);
+    if (subIdx >= tex->subresourceCount) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+    D3D12TextureSubresource *sub = &tex->subresources[subIdx];
+
+    /* Transition subresource from SDL default state -> COMMON before DirectStorage COPY queue access */
+    SDL_GPUCommandBuffer *preCmd = D3D12_AcquireCommandBuffer(driverData);
+    if (!preCmd) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+    D3D12_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
+        (D3D12CommandBuffer *)preCmd,
+        D3D12_RESOURCE_STATE_COMMON,
+        sub);
+    D3D12_INTERNAL_TrackTexture((D3D12CommandBuffer *)preCmd, tex);
+    SDL_GPUFence *preFence = D3D12_SubmitAndAcquireFence(preCmd);
+    if (!preFence) {
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+    D3D12_WaitForFences(driverData, true, &preFence, 1);
+    D3D12_ReleaseFence(driverData, preFence);
+
+    SDL_DSTORAGE_REQUEST req;
+    SDL_zero(req);
+    req.Options.CompressionFormat = compFmt;
+    req.Options.SourceAndDestFlags = SDL_DStorageMakeFlags(
+        SDL_DSTORAGE_REQUEST_SOURCE_FILE,
+        SDL_DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION);
+    req.Destination.Texture.Resource = tex->resource;
+    req.Destination.Texture.SubresourceIndex = subIdx;
+    req.Destination.Texture.Region.left = info->dst_region.x;
+    req.Destination.Texture.Region.top = info->dst_region.y;
+    req.Destination.Texture.Region.front = info->dst_region.z;
+    req.Destination.Texture.Region.right = info->dst_region.x + info->dst_region.w;
+    req.Destination.Texture.Region.bottom = info->dst_region.y + info->dst_region.h;
+    req.Destination.Texture.Region.back = info->dst_region.z + info->dst_region.d;
+    req.UncompressedSize = expected_uncompressed_size;
+    req.Name = "SDL_GPUIO_Texture";
+
+    SDL_GPUNativeIOResult dsRes = D3D12_INTERNAL_ExecuteDirectStorageRequest(
+        renderer,
+        ds,
+        info->file_path,
+        info->src_offset,
+        effective_src_size,
+        &req,
+        errbuf,
+        errbuf_size);
+
+    /* Restore SDL default texture resource state after DirectStorage completes */
+    SDL_GPUCommandBuffer *postCmd = D3D12_AcquireCommandBuffer(driverData);
+    if (postCmd) {
+        D3D12_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+            (D3D12CommandBuffer *)postCmd,
+            D3D12_RESOURCE_STATE_COMMON,
+            sub);
+        D3D12_INTERNAL_TrackTexture((D3D12CommandBuffer *)postCmd, tex);
+        SDL_GPUFence *postFence = D3D12_SubmitAndAcquireFence(postCmd);
+        if (postFence) {
+            D3D12_WaitForFences(driverData, true, &postFence, 1);
+            D3D12_ReleaseFence(driverData, postFence);
+        }
+    }
+
+    return dsRes;
+}
+
+#endif /* _WIN32 && !Xbox */
+
 static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SDL_PropertiesID props)
 {
     SDL_GPUDevice *result;
@@ -11753,6 +12199,13 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
     }
 
     ASSIGN_DRIVER(D3D12)
+#if defined(_WIN32) && !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    result->CreateNativeGPUIOQueue = D3D12_CreateNativeGPUIOQueue;
+    result->DestroyNativeGPUIOQueue = D3D12_DestroyNativeGPUIOQueue;
+    result->NativeGPUIOSupportsCodec = D3D12_NativeGPUIOSupportsCodec;
+    result->NativeGPUIOLoadBuffer = D3D12_NativeGPUIOLoadBuffer;
+    result->NativeGPUIOLoadTexture = D3D12_NativeGPUIOLoadTexture;
+#endif
     result->driverData = (SDL_GPURenderer *)renderer;
     result->shader_formats = shaderFormats;
     result->debug_mode = debugMode;

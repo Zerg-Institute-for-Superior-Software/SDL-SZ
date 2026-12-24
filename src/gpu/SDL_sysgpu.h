@@ -162,6 +162,13 @@ typedef struct BlitFragmentUniforms
     float layer_or_depth;
 } BlitFragmentUniforms;
 
+typedef enum SDL_GPUNativeIOResult
+{
+    SDL_GPU_NATIVE_IO_OK = 0,
+    SDL_GPU_NATIVE_IO_FALLBACK = 1,
+    SDL_GPU_NATIVE_IO_ERROR = 2
+} SDL_GPUNativeIOResult;
+
 typedef struct BlitPipelineCacheEntry
 {
     SDL_GPUTextureType type;
@@ -1179,6 +1186,40 @@ struct SDL_GPUDevice
         SDL_GPURenderer *driverData,
         SDL_GPUTextureFormat format,
         SDL_GPUSampleCount desiredSampleCount);
+
+    // Optional Native GPU I/O Fast Paths (DirectStorage / Metal IO)
+    // Populated only by backends supporting native OS storage-to-VRAM queues.
+
+    void *(*CreateNativeGPUIOQueue)(
+        SDL_GPURenderer *driverData,
+        const SDL_GPUIOQueueCreateInfo *createinfo,
+        SDL_GPUIOBackendType *out_backend);
+
+    void (*DestroyNativeGPUIOQueue)(
+        SDL_GPURenderer *driverData,
+        void *native_io);
+
+    bool (*NativeGPUIOSupportsCodec)(
+        SDL_GPURenderer *driverData,
+        void *native_io,
+        SDL_GPUCompressionCodec codec);
+
+    SDL_GPUNativeIOResult (*NativeGPUIOLoadBuffer)(
+        SDL_GPURenderer *driverData,
+        void *native_io,
+        const SDL_GPUBufferLoadInfo *info,
+        Uint64 effective_src_size,
+        char *errbuf,
+        size_t errbuf_size);
+
+    SDL_GPUNativeIOResult (*NativeGPUIOLoadTexture)(
+        SDL_GPURenderer *driverData,
+        void *native_io,
+        const SDL_GPUTextureLoadInfo *info,
+        Uint64 effective_src_size,
+        Uint32 expected_uncompressed_size,
+        char *errbuf,
+        size_t errbuf_size);
 
     // Opaque pointer for the Driver
     SDL_GPURenderer *driverData;

@@ -1368,6 +1368,19 @@ SDL3_0.0.0 {
     SDL_SetFlightRecorderDivergenceCallback;
     SDL_ValidateFlightRecording;
     SDL_ValidateFlightRecordingIO;
+    SDL_CreateGPUIOQueue;
+    SDL_DestroyGPUIOQueue;
+    SDL_LoadFileToGPUBufferAsync;
+    SDL_LoadFileToGPUTextureAsync;
+    SDL_SubmitGPUIOQueue;
+    SDL_GetGPUIOOutcome;
+    SDL_WaitGPUIOOutcome;
+    SDL_CancelGPUIOQueue;
+    SDL_GetGPUIOQueueStats;
+    SDL_GetGPUIOQueueBackend;
+    SDL_GPUIOQueueSupportsCodec;
+    SDL_CompressGPUIOData;
+    SDL_DecompressGPUIOData;
     # extra symbols go here (don't modify this line)
   local: *;
 };

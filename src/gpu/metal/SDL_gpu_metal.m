@@ -5434,6 +5434,244 @@ static XrResult METAL_CreateXRSession(
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 }
 
+#if (defined(__MAC_13_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_13_0) || \
+    (defined(__IPHONE_16_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_16_0) || \
+    (defined(__TVOS_16_0) && __TV_OS_VERSION_MAX_ALLOWED >= __TVOS_16_0)
+#define SDL_METAL_HAVE_IO_QUEUE 1
+#else
+#define SDL_METAL_HAVE_IO_QUEUE 0
+#endif
+
+#if SDL_METAL_HAVE_IO_QUEUE
+
+typedef struct MetalNativeGPUIO
+{
+    CFTypeRef ioQueue;
+} MetalNativeGPUIO;
+
+static void *METAL_CreateNativeGPUIOQueue(
+    SDL_GPURenderer *driverData,
+    const SDL_GPUIOQueueCreateInfo *createinfo,
+    SDL_GPUIOBackendType *out_backend)
+{
+    (void)createinfo;
+    @autoreleasepool {
+        MetalRenderer *renderer = (MetalRenderer *)driverData;
+        if (!renderer || !renderer->device) {
+            return NULL;
+        }
+        if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+            if (![renderer->device respondsToSelector:@selector(newIOCommandQueueWithDescriptor:error:)]) {
+                return NULL;
+            }
+            MTLIOCommandQueueDescriptor *desc = [[MTLIOCommandQueueDescriptor alloc] init];
+            desc.type = MTLIOCommandQueueTypeConcurrent;
+            desc.priority = MTLIOPriorityNormal;
+
+            NSError *error = nil;
+            id<MTLIOCommandQueue> ioQueue = [renderer->device newIOCommandQueueWithDescriptor:desc error:&error];
+            if (!ioQueue || error != nil) {
+                return NULL;
+            }
+
+            MetalNativeGPUIO *native = (MetalNativeGPUIO *)SDL_calloc(1, sizeof(MetalNativeGPUIO));
+            if (!native) {
+                return NULL;
+            }
+            native->ioQueue = (__bridge_retained CFTypeRef)ioQueue;
+            if (out_backend) {
+                *out_backend = SDL_GPU_IO_BACKEND_METAL_IO;
+            }
+            return native;
+        }
+        return NULL;
+    }
+}
+
+static void METAL_DestroyNativeGPUIOQueue(SDL_GPURenderer *driverData, void *native_io)
+{
+    (void)driverData;
+    @autoreleasepool {
+        MetalNativeGPUIO *native = (MetalNativeGPUIO *)native_io;
+        if (!native) {
+            return;
+        }
+        if (native->ioQueue) {
+            CFBridgingRelease(native->ioQueue);
+            native->ioQueue = NULL;
+        }
+        SDL_free(native);
+    }
+}
+
+static bool METAL_NativeGPUIOSupportsCodec(
+    SDL_GPURenderer *driverData,
+    void *native_io,
+    SDL_GPUCompressionCodec codec)
+{
+    (void)driverData;
+    return (native_io != NULL && codec == SDL_GPU_COMPRESSION_NONE);
+}
+
+static SDL_GPUNativeIOResult METAL_NativeGPUIOLoadBuffer(
+    SDL_GPURenderer *driverData,
+    void *native_io,
+    const SDL_GPUBufferLoadInfo *info,
+    Uint64 effective_src_size,
+    char *errbuf,
+    size_t errbuf_size)
+{
+    @autoreleasepool {
+        MetalRenderer *renderer = (MetalRenderer *)driverData;
+        MetalNativeGPUIO *native = (MetalNativeGPUIO *)native_io;
+        MetalBufferContainer *container = (MetalBufferContainer *)info->dst_buffer;
+
+        if (!native || !native->ioQueue || !container || !container->activeBuffer || info->cycle) {
+            return SDL_GPU_NATIVE_IO_FALLBACK;
+        }
+
+        if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+            NSString *path = [NSString stringWithUTF8String:info->file_path];
+            if (!path) {
+                SDL_strlcpy(errbuf, "Invalid UTF-8 file path", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            NSError *error = nil;
+            NSDictionary<NSFileAttributeKey, id> *attrs =
+                [[NSFileManager defaultManager] attributesOfItemAtPath:path error:&error];
+            if (!attrs || error != nil) {
+                SDL_strlcpy(errbuf, error ? [[error localizedDescription] UTF8String] : "File not found", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+            Uint64 fileSize = [[attrs objectForKey:NSFileSize] unsignedLongLongValue];
+            if (info->src_offset > fileSize || effective_src_size > fileSize - info->src_offset) {
+                SDL_strlcpy(errbuf, "Requested read range exceeds file size", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            NSURL *url = [NSURL fileURLWithPath:path];
+            id<MTLIOFileHandle> fileHandle = [renderer->device newIOHandleWithURL:url error:&error];
+            if (!fileHandle || error != nil) {
+                SDL_strlcpy(errbuf, error ? [[error localizedDescription] UTF8String] : "Metal newIOHandleWithURL failed", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            id<MTLIOCommandQueue> ioQueue = (__bridge id<MTLIOCommandQueue>)native->ioQueue;
+            id<MTLIOCommandBuffer> ioCmd = [ioQueue commandBuffer];
+            if (!ioCmd) {
+                return SDL_GPU_NATIVE_IO_FALLBACK;
+            }
+
+            [ioCmd loadBuffer:container->activeBuffer->handle
+                       offset:(NSUInteger)info->dst_offset
+                         size:(NSUInteger)info->uncompressed_size
+                 sourceHandle:fileHandle
+           sourceHandleOffset:(NSUInteger)info->src_offset];
+
+            [ioCmd commit];
+            [ioCmd waitUntilCompleted];
+
+            if ([ioCmd status] != MTLIOStatusComplete) {
+                NSError *cmdErr = [ioCmd error];
+                SDL_strlcpy(errbuf, cmdErr ? [[cmdErr localizedDescription] UTF8String] : "MTLIOCommandBuffer loadBuffer failed", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            return SDL_GPU_NATIVE_IO_OK;
+        }
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+}
+
+static SDL_GPUNativeIOResult METAL_NativeGPUIOLoadTexture(
+    SDL_GPURenderer *driverData,
+    void *native_io,
+    const SDL_GPUTextureLoadInfo *info,
+    Uint64 effective_src_size,
+    Uint32 expected_uncompressed_size,
+    char *errbuf,
+    size_t errbuf_size)
+{
+    (void)expected_uncompressed_size;
+    @autoreleasepool {
+        MetalRenderer *renderer = (MetalRenderer *)driverData;
+        MetalNativeGPUIO *native = (MetalNativeGPUIO *)native_io;
+        MetalTextureContainer *container = (MetalTextureContainer *)info->dst_region.texture;
+
+        if (!native || !native->ioQueue || !container || !container->activeTexture || info->cycle) {
+            return SDL_GPU_NATIVE_IO_FALLBACK;
+        }
+
+        if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+            NSString *path = [NSString stringWithUTF8String:info->file_path];
+            if (!path) {
+                SDL_strlcpy(errbuf, "Invalid UTF-8 file path", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            NSError *error = nil;
+            NSDictionary<NSFileAttributeKey, id> *attrs =
+                [[NSFileManager defaultManager] attributesOfItemAtPath:path error:&error];
+            if (!attrs || error != nil) {
+                SDL_strlcpy(errbuf, error ? [[error localizedDescription] UTF8String] : "File not found", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+            Uint64 fileSize = [[attrs objectForKey:NSFileSize] unsignedLongLongValue];
+            if (info->src_offset > fileSize || effective_src_size > fileSize - info->src_offset) {
+                SDL_strlcpy(errbuf, "Requested read range exceeds file size", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            SDL_GPUTextureFormat fmt = container->header.info.format;
+            Uint32 bw = (Uint32)Texture_GetBlockWidth(fmt);
+            Uint32 bh = (Uint32)Texture_GetBlockHeight(fmt);
+            Uint32 bs = SDL_GPUTextureFormatTexelBlockSize(fmt);
+            Uint32 effPpr = (info->pixels_per_row != 0) ? info->pixels_per_row : info->dst_region.w;
+            Uint32 effRpl = (info->rows_per_layer != 0) ? info->rows_per_layer : info->dst_region.h;
+            NSUInteger bytesPerRow = (NSUInteger)(((Uint64)effPpr + (bw - 1u)) / bw * bs);
+            NSUInteger bytesPerImage = bytesPerRow * (NSUInteger)(((Uint64)effRpl + (bh - 1u)) / bh);
+
+            NSURL *url = [NSURL fileURLWithPath:path];
+            id<MTLIOFileHandle> fileHandle = [renderer->device newIOHandleWithURL:url error:&error];
+            if (!fileHandle || error != nil) {
+                SDL_strlcpy(errbuf, error ? [[error localizedDescription] UTF8String] : "Metal newIOHandleWithURL failed", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            id<MTLIOCommandQueue> ioQueue = (__bridge id<MTLIOCommandQueue>)native->ioQueue;
+            id<MTLIOCommandBuffer> ioCmd = [ioQueue commandBuffer];
+            if (!ioCmd) {
+                return SDL_GPU_NATIVE_IO_FALLBACK;
+            }
+
+            [ioCmd loadTexture:container->activeTexture->handle
+                         slice:(NSUInteger)info->dst_region.layer
+                         level:(NSUInteger)info->dst_region.mip_level
+                          size:MTLSizeMake(info->dst_region.w, info->dst_region.h, info->dst_region.d)
+             sourceBytesPerRow:bytesPerRow
+           sourceBytesPerImage:bytesPerImage
+             destinationOrigin:MTLOriginMake(info->dst_region.x, info->dst_region.y, info->dst_region.z)
+                  sourceHandle:fileHandle
+            sourceHandleOffset:(NSUInteger)info->src_offset];
+
+            [ioCmd commit];
+            [ioCmd waitUntilCompleted];
+
+            if ([ioCmd status] != MTLIOStatusComplete) {
+                NSError *cmdErr = [ioCmd error];
+                SDL_strlcpy(errbuf, cmdErr ? [[cmdErr localizedDescription] UTF8String] : "MTLIOCommandBuffer loadTexture failed", errbuf_size);
+                return SDL_GPU_NATIVE_IO_ERROR;
+            }
+
+            return SDL_GPU_NATIVE_IO_OK;
+        }
+        return SDL_GPU_NATIVE_IO_FALLBACK;
+    }
+}
+
+#endif /* SDL_METAL_HAVE_IO_QUEUE */
+
 static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SDL_PropertiesID props)
 {
     @autoreleasepool {
@@ -5671,6 +5909,13 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         SDL_GPUDevice *result = SDL_calloc(1, sizeof(SDL_GPUDevice));
         ASSIGN_DRIVER(METAL)
+#if SDL_METAL_HAVE_IO_QUEUE
+        result->CreateNativeGPUIOQueue = METAL_CreateNativeGPUIOQueue;
+        result->DestroyNativeGPUIOQueue = METAL_DestroyNativeGPUIOQueue;
+        result->NativeGPUIOSupportsCodec = METAL_NativeGPUIOSupportsCodec;
+        result->NativeGPUIOLoadBuffer = METAL_NativeGPUIOLoadBuffer;
+        result->NativeGPUIOLoadTexture = METAL_NativeGPUIOLoadTexture;
+#endif
         result->driverData = (SDL_GPURenderer *)renderer;
         result->shader_formats = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
         renderer->sdlGPUDevice = result;
