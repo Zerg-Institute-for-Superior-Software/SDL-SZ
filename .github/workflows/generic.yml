@@ -15,6 +15,7 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.platform.name }}
+    timeout-minutes: 120
     runs-on: ${{ matrix.platform.os }}
     container: ${{ matrix.platform.container }}
     continue-on-error: ${{ matrix.platform.allow-failure }}
@@ -30,6 +31,7 @@ jobs:
         if: ${{ matrix.platform.platform == 'msys2' }}
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
+          cache: true
           msystem: ${{ matrix.platform.msys2-msystem }}
           install: ${{ matrix.platform.msys2-packages }}
       - name: 'Set up Cygwin'
@@ -455,6 +457,7 @@ jobs:
         continue-on-error: true
         if: ${{ always() && matrix.platform.artifact != '' && (steps.package.outcome == 'success' || steps.cpactions.outcome == 'success') && (matrix.platform.enable-artifacts || steps.tests.outcome == 'failure') }}
         with:
+          retention-days: 7
           if-no-files-found: error
           name: '${{ matrix.platform.artifact }}'
           path: |
@@ -466,6 +469,7 @@ jobs:
         continue-on-error: true
         if: ${{ always() && steps.tests.outcome == 'failure' && (matrix.platform.platform == 'msvc' || matrix.platform.platform == 'msys2') }}
         with:
+          retention-days: 7
           if-no-files-found: ignore
           name: '${{ matrix.platform.artifact }}-minidumps'
           path: build/**/*.dmp
@@ -474,6 +478,7 @@ jobs:
         continue-on-error: true
         if: ${{ matrix.platform.enable-artifacts && always() && matrix.platform.artifact != '' && steps.apks.outcome == 'success' }}
         with:
+          retention-days: 7
           if-no-files-found: error
           name: '${{ matrix.platform.artifact }}-apks'
           path: build/test/*.apk

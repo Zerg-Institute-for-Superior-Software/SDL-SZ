@@ -14,6 +14,7 @@ permissions:
 jobs:
 
   src:
+    timeout-minutes: 180
     runs-on: ubuntu-latest
     outputs:
       project: ${{ steps.releaser.outputs.project }}
@@ -48,6 +49,7 @@ jobs:
       - name: 'Store source archives'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 14
           name: sources
           path: '${{ github.workspace}}/dist'
       - name: 'Generate summary'
@@ -61,6 +63,7 @@ jobs:
 
   linux-verify:
     needs: [src]
+    timeout-minutes: 180
     runs-on: ubuntu-latest
     steps:
       - name: 'Download source archives'
@@ -112,6 +115,7 @@ jobs:
 
   dmg:
     needs: [src]
+    timeout-minutes: 180
     runs-on: macos-latest
     outputs:
       dmg: ${{ steps.releaser.outputs.dmg }}
@@ -148,11 +152,13 @@ jobs:
       - name: 'Store DMG image file'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 14
           name: dmg
           path: '${{ github.workspace }}/dist'
 
   dmg-verify:
     needs: [dmg, src]
+    timeout-minutes: 180
     runs-on: macos-latest
     steps:
       - name: 'Download source archives'
@@ -317,6 +323,7 @@ jobs:
 
   msvc:
     needs: [src]
+    timeout-minutes: 180
     runs-on: windows-2025
     outputs:
       VC-x86: ${{ steps.releaser.outputs.VC-x86 }}
@@ -355,11 +362,13 @@ jobs:
       - name: 'Store MSVC archives'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 14
           name: win32
           path: '${{ github.workspace }}/dist'
 
   msvc-verify:
     needs: [msvc, src]
+    timeout-minutes: 180
     runs-on: windows-latest
     steps:
       - name: 'Fetch .github/actions/setup-ninja/action.yml'
@@ -475,6 +484,7 @@ jobs:
 
   mingw:
     needs: [src]
+    timeout-minutes: 180
     runs-on: ubuntu-24.04  # FIXME: current ubuntu-latest ships an outdated mingw, replace with ubuntu-latest once 24.04 becomes the new default
     outputs:
       mingw-devel-tar-gz: ${{ steps.releaser.outputs.mingw-devel-tar-gz }}
@@ -515,11 +525,13 @@ jobs:
       - name: 'Store MinGW archives'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 14
           name: mingw
           path: '${{ github.workspace }}/dist'
 
   mingw-verify:
     needs: [mingw, src]
+    timeout-minutes: 180
     runs-on: ubuntu-latest
     steps:
       - name: 'Install Mingw toolchain'
@@ -577,6 +589,7 @@ jobs:
 
   android:
     needs: [src]
+    timeout-minutes: 180
     runs-on: ubuntu-latest
     outputs:
       android-aar: ${{ steps.releaser.outputs.android-aar }}
@@ -629,11 +642,13 @@ jobs:
       - name: 'Store Android archive(s)'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          retention-days: 14
           name: android
           path: '${{ github.workspace }}/dist'
 
   android-verify:
     needs: [android, src]
+    timeout-minutes: 180
     runs-on: ubuntu-latest
     steps:
       - name: 'Set up Python'
