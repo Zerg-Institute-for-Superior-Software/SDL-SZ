@@ -636,6 +636,40 @@ bool SDL_SYS_KillProcess(SDL_Process *process, bool force)
     }
 }
 
+static bool IsBackgroundProcessAlive(pid_t pid)
+{
+    if (kill(pid, 0) != 0) {
+        return false;
+    }
+#ifdef SDL_PLATFORM_LINUX
+    // In containers where PID 1 does not reap orphaned grandchildren, an exited
+    // background process remains a zombie and kill(pid, 0) keeps returning 0.
+    char path[64];
+    SDL_snprintf(path, sizeof(path), "/proc/%lld/stat", (long long)pid);
+#ifdef O_CLOEXEC
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+#else
+    const int fd = open(path, O_RDONLY);
+#endif
+    if (fd >= 0) {
+        char buf[512];
+        ssize_t len;
+        do {
+            len = read(fd, buf, sizeof(buf) - 1);
+        } while (len < 0 && errno == EINTR);
+        close(fd);
+        if (len > 0) {
+            buf[len] = '\0';
+            const char *rparen = SDL_strrchr(buf, ')');
+            if (rparen && rparen[1] == ' ' && (rparen[2] == 'Z' || rparen[2] == 'X' || rparen[2] == 'x')) {
+                return false;
+            }
+        }
+    }
+#endif
+    return true;
+}
+
 bool SDL_SYS_WaitProcess(SDL_Process *process, bool block, int *exitcode)
 {
     int wstatus = 0;
@@ -645,11 +679,11 @@ bool SDL_SYS_WaitProcess(SDL_Process *process, bool block, int *exitcode)
     if (process->background) {
         // We can't wait on the status, so we'll poll to see if it's alive
         if (block) {
-            while (kill(pid, 0) == 0) {
+            while (IsBackgroundProcessAlive(pid)) {
                 SDL_Delay(10);
             }
         } else {
-            if (kill(pid, 0) == 0) {
+            if (IsBackgroundProcessAlive(pid)) {
                 return false;
             }
         }

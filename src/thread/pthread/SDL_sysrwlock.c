@@ -20,8 +20,12 @@
 */
 #include "SDL_internal.h"
 
-#include <errno.h>
 #include <pthread.h>
+
+#ifdef __GLIBC__
+// glibc's default pthread_rwlock_t prefers readers, so recursive read locks do
+// not deadlock when a writer is waiting.
+#include <errno.h>
 
 struct SDL_RWLock
 {
@@ -58,6 +62,7 @@ void SDL_LockRWLockForReading(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS 
     if (rwlock) {
         const int rc = pthread_rwlock_rdlock(&rwlock->id);
         SDL_assert(rc == 0);  // assume we're in a lot of trouble if this assert fails.
+        (void)rc;
     }
 }
 
@@ -66,6 +71,7 @@ void SDL_LockRWLockForWriting(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS 
     if (rwlock) {
         const int rc = pthread_rwlock_wrlock(&rwlock->id);
         SDL_assert(rc == 0);  // assume we're in a lot of trouble if this assert fails.
+        (void)rc;
     }
 }
 
@@ -108,6 +114,144 @@ void SDL_UnlockRWLock(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clan
     if (rwlock) {
         const int rc = pthread_rwlock_unlock(&rwlock->id);
         SDL_assert(rc == 0);  // assume we're in a lot of trouble if this assert fails.
+        (void)rc;
     }
 }
+
+#else
+// POSIX allows pthread_rwlock_rdlock() to block a recursive reader behind a waiting
+// writer (macOS/Darwin and several BSD/libc implementations do this), which deadlocks
+// callers relying on SDL's documented recursive read-lock guarantee. Protect the
+// reader/writer state with a mutex and condition variable so readers only wait while
+// a writer actively holds the lock.
+struct SDL_RWLock
+{
+    pthread_mutex_t lock;
+    pthread_cond_t unlocked;
+    int num_readers;
+    bool write_locked;
+};
+
+SDL_RWLock *SDL_CreateRWLock(void)
+{
+    SDL_RWLock *rwlock = (SDL_RWLock *)SDL_calloc(1, sizeof(*rwlock));
+    if (rwlock) {
+        if (pthread_mutex_init(&rwlock->lock, NULL) != 0) {
+            SDL_SetError("pthread_mutex_init() failed");
+            SDL_free(rwlock);
+            return NULL;
+        }
+        if (pthread_cond_init(&rwlock->unlocked, NULL) != 0) {
+            SDL_SetError("pthread_cond_init() failed");
+            pthread_mutex_destroy(&rwlock->lock);
+            SDL_free(rwlock);
+            return NULL;
+        }
+    }
+    return rwlock;
+}
+
+void SDL_DestroyRWLock(SDL_RWLock *rwlock)
+{
+    if (rwlock) {
+        pthread_cond_destroy(&rwlock->unlocked);
+        pthread_mutex_destroy(&rwlock->lock);
+        SDL_free(rwlock);
+    }
+}
+
+void SDL_LockRWLockForReading(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
+{
+    if (rwlock) {
+        int rc = pthread_mutex_lock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        while (rwlock->write_locked) {
+            rc = pthread_cond_wait(&rwlock->unlocked, &rwlock->lock);
+            SDL_assert(rc == 0);
+        }
+        rwlock->num_readers++;
+        rc = pthread_mutex_unlock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        (void)rc;
+    }
+}
+
+void SDL_LockRWLockForWriting(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
+{
+    if (rwlock) {
+        int rc = pthread_mutex_lock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        while (rwlock->write_locked || rwlock->num_readers > 0) {
+            rc = pthread_cond_wait(&rwlock->unlocked, &rwlock->lock);
+            SDL_assert(rc == 0);
+        }
+        rwlock->write_locked = true;
+        rc = pthread_mutex_unlock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        (void)rc;
+    }
+}
+
+bool SDL_TryLockRWLockForReading(SDL_RWLock *rwlock)
+{
+    bool result = true;
+
+    if (rwlock) {
+        int rc = pthread_mutex_lock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        if (!rwlock->write_locked) {
+            rwlock->num_readers++;
+        } else {
+            result = false;
+        }
+        rc = pthread_mutex_unlock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        (void)rc;
+    }
+
+    return result;
+}
+
+bool SDL_TryLockRWLockForWriting(SDL_RWLock *rwlock)
+{
+    bool result = true;
+
+    if (rwlock) {
+        int rc = pthread_mutex_lock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        if (!rwlock->write_locked && rwlock->num_readers == 0) {
+            rwlock->write_locked = true;
+        } else {
+            result = false;
+        }
+        rc = pthread_mutex_unlock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        (void)rc;
+    }
+
+    return result;
+}
+
+void SDL_UnlockRWLock(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clang doesn't know about NULL mutexes
+{
+    if (rwlock) {
+        int rc = pthread_mutex_lock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        if (rwlock->write_locked) {
+            rwlock->write_locked = false;
+        } else {
+            SDL_assert(rwlock->num_readers > 0);
+            rwlock->num_readers--;
+        }
+        if (rwlock->num_readers == 0) {
+            // Broadcast before unlocking so a waking waiter cannot destroy the rwlock mid-broadcast.
+            rc = pthread_cond_broadcast(&rwlock->unlocked);
+            SDL_assert(rc == 0);
+        }
+        rc = pthread_mutex_unlock(&rwlock->lock);
+        SDL_assert(rc == 0);
+        (void)rc;
+    }
+}
+#endif
 

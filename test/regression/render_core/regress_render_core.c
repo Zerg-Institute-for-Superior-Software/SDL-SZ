@@ -1020,6 +1020,38 @@ static int CountDifferentPixels(const SDL_Surface *a, const SDL_Surface *b)
     return count;
 }
 
+static void DumpSurfaceStats(const char *label, const SDL_Surface *s)
+{
+    int non_black = 0;
+    int minx = s->w, miny = s->h, maxx = -1, maxy = -1;
+    Uint32 first_pixel = 0;
+    int first_x = -1, first_y = -1;
+    Uint32 hash = 2166136261u;
+    int x, y;
+
+    for (y = 0; y < s->h; ++y) {
+        const Uint32 *row = (const Uint32 *)((const Uint8 *)s->pixels + y * s->pitch);
+        for (x = 0; x < s->w; ++x) {
+            const Uint32 px = row[x] & 0x00FFFFFFu;
+            hash = (hash ^ row[x]) * 16777619u;
+            if (px != 0) {
+                if (non_black == 0) {
+                    first_pixel = px;
+                    first_x = x;
+                    first_y = y;
+                }
+                ++non_black;
+                if (x < minx) minx = x;
+                if (x > maxx) maxx = x;
+                if (y < miny) miny = y;
+                if (y > maxy) maxy = y;
+            }
+        }
+    }
+    printf("  %s: non_black=%d bbox=(%d..%d,%d..%d) first=(%d,%d)=0x%06X hash=0x%08X\n",
+           label, non_black, minx, maxx, miny, maxy, first_x, first_y, (unsigned)first_pixel, (unsigned)hash);
+}
+
 /* The angle of a texture was converted to float with all of its full turns */
 static void rotation_by_many_turns(void)
 {
@@ -1057,6 +1089,8 @@ static void rotation_by_many_turns(void)
                 const int diff = CountDifferentPixels(expected, last);
                 if (diff == 0) {
                     printf("j=%d direction=%g flip=%d had 0 different pixels from previous\n", j, direction, (int)flip);
+                    DumpSurfaceStats("expected", expected);
+                    DumpSurfaceStats("last", last);
                 }
                 CHECK(diff > 0);
             }

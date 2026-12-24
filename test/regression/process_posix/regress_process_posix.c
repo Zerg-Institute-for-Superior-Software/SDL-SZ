@@ -906,6 +906,44 @@ static void destroy_running_process(void)
     CHECK_INT(GetNumCheckedBlocks(), allocations);
 }
 
+static void wait_background_zombie(void)
+{
+#ifdef SDL_PLATFORM_LINUX
+    SDL_Process fake_process;
+    SDL_ProcessData fake_data;
+    int exit_code = -1;
+    pid_t zombie;
+
+    zombie = fork();
+    REQUIRE(zombie >= 0);
+    if (zombie == 0) {
+        _exit(0);
+    }
+
+    /* Wait until the child has exited without reaping it, leaving a zombie */
+    WaitForChildExit(zombie);
+    CHECK_INT(kill(zombie, 0), 0);
+    CHECK(!IsBackgroundProcessAlive(zombie));
+
+    SDL_zero(fake_process);
+    SDL_zero(fake_data);
+    fake_process.alive = true;
+    fake_process.background = true;
+    fake_process.internal = &fake_data;
+    fake_data.pid = zombie;
+
+    CHECK(SDL_SYS_WaitProcess(&fake_process, false, &exit_code));
+    CHECK_INT(exit_code, 0);
+    exit_code = -1;
+    CHECK(SDL_SYS_WaitProcess(&fake_process, true, &exit_code));
+    CHECK_INT(exit_code, 0);
+
+    CHECK_INT(waitpid(zombie, NULL, 0), zombie);
+#else
+    SKIP("Linux-only /proc zombie detection test");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -920,6 +958,7 @@ static const RegressionCase cases[] = {
     { "fork_failure", fork_failure },
     { "pipe_failure", pipe_failure },
     { "destroy_running_process", destroy_running_process },
+    { "wait_background_zombie", wait_background_zombie },
     { NULL, NULL }
 };
 

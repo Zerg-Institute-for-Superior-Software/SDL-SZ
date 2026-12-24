@@ -2,10 +2,6 @@ if(NOT SDL_PROCESS_POSIX)
     return()
 endif()
 
-# Running vfork/fork/signal regression tests under headless gdb (SDLTEST_GDB=ON)
-# causes gdb to intercept child process creation and signals, deadlocking these tests.
-set(CMAKE_TEST_LAUNCHER "")
-
 add_sdl_regression_test(process_posix
     SOURCES regress_process_posix.c
     CASES
@@ -22,6 +18,7 @@ add_sdl_regression_test(process_posix
         fork_failure
         pipe_failure
         destroy_running_process
+        wait_background_zombie
 )
 
 # The same for platforms that don't have pipe2()
