@@ -3821,6 +3821,40 @@ extern "C" {
 #define SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY "SDL_SZ_FLIGHT_RECORDER_RING_CAPACITY"
 
 /**
+ * A variable controlling whether built-in asset loaders (`SDL_LoadBMP_IO`,
+ * `SDL_LoadWAV_IO`) automatically route through sandboxed decoding.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "0": Use standard direct in-process decoding (default, zero overhead).
+ * - "1": Route built-in BMP and WAV decoders through strict sandboxed
+ *   decoding (using `SDL_HINT_SZ_SANDBOX_HELPER_PATH` for subprocess
+ *   isolation when set, or strict in-process dimension/size/budget limits).
+ *
+ * This hint can be set anytime.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_SANDBOX_HELPER_PATH
+ * \sa SDL_LoadBMPSandboxed_IO
+ * \sa SDL_LoadWAVSandboxed_IO
+ */
+#define SDL_HINT_SZ_SANDBOX_DECODERS "SDL_SZ_SANDBOX_DECODERS"
+
+/**
+ * Path to an executable implementing `SDL_RunSandboxDecoderWorker()` used to
+ * isolate untrusted asset decoding in a disposable restricted subprocess.
+ *
+ * This hint can be set anytime.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_SANDBOX_DECODERS
+ * \sa SDL_RunSandboxDecoderWorker
+ */
+#define SDL_HINT_SZ_SANDBOX_HELPER_PATH "SDL_SZ_SANDBOX_HELPER_PATH"
+
+/**
  * A variable controlling the spacing between the on-screen keyboard and text
  * input areas.
  *

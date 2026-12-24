@@ -342,6 +342,11 @@ static SDL_Surface *SDL_CreateSurfaceInternal(int width, int height, SDL_PixelFo
     }
 
     if (surface->w && surface->h && format != SDL_PIXELFORMAT_MJPG) {
+        if (!SDL_TryReserveSubsystemMemory(SDL_MEM_SUBSYSTEM_SURFACE, (Uint64)size)) {
+            SDL_DestroySurface(surface);
+            return NULL;
+        }
+        surface->budget_bytes = size;
         surface->flags &= ~SDL_SURFACE_PREALLOCATED;
         if (SDL_GetHintBoolean("SDL_SURFACE_MALLOC", false)) {
             if (clear_surface) {
@@ -3979,6 +3984,11 @@ void SDL_DestroySurface(SDL_Surface *surface)
     } else {
         // Normal
         SDL_free(surface->pixels);
+    }
+
+    if (surface->budget_bytes > 0) {
+        SDL_ReleaseSubsystemMemory(SDL_MEM_SUBSYSTEM_SURFACE, (Uint64)surface->budget_bytes);
+        surface->budget_bytes = 0;
     }
 
     surface->reserved = NULL;

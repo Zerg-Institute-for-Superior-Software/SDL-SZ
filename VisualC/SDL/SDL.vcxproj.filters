@@ -336,6 +336,9 @@
     <ClInclude Include="..\..\include\SDL3\SDL_flightrecorder.h">
       <Filter>API Headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\include\SDL3\SDL_sandbox.h">
+      <Filter>API Headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\SDL3\SDL_gamepad.h">
       <Filter>API Headers</Filter>
     </ClInclude>
@@ -1017,6 +1020,9 @@
     <ClInclude Include="..\..\src\core\SDL_flightrecorder_c.h">
       <Filter>core</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\core\SDL_sandbox_c.h">
+      <Filter>core</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\SDL3\SDL_storage.h">
       <Filter>API Headers</Filter>
     </ClInclude>
@@ -1463,6 +1469,9 @@
       <Filter>core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\core\SDL_flightrecorder.c">
+      <Filter>core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\core\SDL_sandbox.c">
       <Filter>core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\core\windows\SDL_gameinput.cpp">
@@ -2027,6 +2036,7 @@
     <ClCompile Include="..\..\src\storage\generic\SDL_genericstorage.c" />
     <ClCompile Include="..\..\src\storage\steam\SDL_steamstorage.c" />
     <ClCompile Include="..\..\src\storage\SDL_storage.c" />
+    <ClCompile Include="..\..\src\storage\SDL_jailedstorage.c" />
     <ClCompile Include="..\..\src\joystick\hidapi\SDL_hidapi_steam_triton.c">
       <Filter>joystick\hidapi</Filter>
     </ClCompile>
@@ -2073,6 +2083,9 @@
       <Filter>render\gpu</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\storage\SDL_storage.c">
+      <Filter>storage</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\storage\SDL_jailedstorage.c">
       <Filter>storage</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\storage\generic\SDL_genericstorage.c">

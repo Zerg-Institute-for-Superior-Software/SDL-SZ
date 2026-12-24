@@ -34,6 +34,7 @@
 
 #include "SDL_pixels_c.h"
 #include "SDL_surface_c.h"
+#include "../core/SDL_sandbox_c.h"
 
 #define SAVE_32BIT_BMP
 
@@ -205,6 +206,14 @@ bool SDL_IsBMP(SDL_IOStream *src)
 }
 
 SDL_Surface *SDL_LoadBMP_IO(SDL_IOStream *src, bool closeio)
+{
+    if (src && SDL_ShouldUseSandboxDecoders()) {
+        return SDL_LoadBMPSandboxed_IO(src, closeio, NULL);
+    }
+    return SDL_LoadBMPInternal_IO(src, closeio);
+}
+
+SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
 {
     bool was_error = true;
     Sint64 fp_offset = 0;

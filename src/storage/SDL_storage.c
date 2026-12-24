@@ -470,3 +470,14 @@ char **SDL_GlobStorageDirectory(SDL_Storage *storage, const char *path, const ch
     return SDL_InternalGlobDirectory(path, pattern, flags, count, GlobStorageDirectoryEnumerator, GlobStorageDirectoryGetPathInfo, GlobStorageDirectoryGetID, storage);
 }
 
+void *SDL_GetStorageInterfaceUserdata(SDL_Storage *storage, bool (SDLCALL *expected_close)(void *))
+{
+    if (!storage || !expected_close) {
+        return NULL;
+    }
+    if (storage->iface.close != expected_close) {
+        return NULL;
+    }
+    return storage->userdata;
+}
+

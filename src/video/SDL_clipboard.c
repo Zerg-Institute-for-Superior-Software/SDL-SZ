@@ -19,6 +19,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 #include "SDL_internal.h"
+#include "../core/SDL_sandbox_c.h"
 
 #include "SDL_clipboard_c.h"
 #include "SDL_sysvideo.h"
@@ -218,6 +219,10 @@ void *SDL_GetInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type
 
         const void *provided_data = _this->clipboard_callback(_this->clipboard_userdata, mime_type, size);
         if (provided_data) {
+            if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_CLIPBOARD, (Uint64)(*size))) {
+                *size = 0;
+                return NULL;
+            }
             // Make a copy of it for the caller and guarantee null termination
             data = SDL_malloc(*size + sizeof(Uint32));
             if (data) {
@@ -252,8 +257,9 @@ void *SDL_GetClipboardData(const char *mime_type, size_t *size)
     // Initialize size to empty, so implementations don't have to worry about it
     *size = 0;
 
+    void *result = NULL;
     if (_this->GetClipboardData) {
-        return _this->GetClipboardData(_this, mime_type, size);
+        result = _this->GetClipboardData(_this, mime_type, size);
     } else if (_this->GetClipboardText && SDL_IsTextMimeType(mime_type)) {
         char *text = _this->GetClipboardText(_this);
         if (text) {
@@ -264,10 +270,17 @@ void *SDL_GetClipboardData(const char *mime_type, size_t *size)
                 *size = SDL_strlen(text);
             }
         }
-        return text;
+        result = text;
     } else {
-        return SDL_GetInternalClipboardData(_this, mime_type, size);
+        result = SDL_GetInternalClipboardData(_this, mime_type, size);
     }
+
+    if (result && *size > 0 && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_CLIPBOARD, (Uint64)(*size))) {
+        SDL_free(result);
+        *size = 0;
+        return NULL;
+    }
+    return result;
 }
 
 bool SDL_HasInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type)

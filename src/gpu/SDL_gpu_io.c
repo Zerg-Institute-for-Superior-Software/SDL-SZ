@@ -1589,6 +1589,18 @@ static void GPUIO_ReleaseReqStaging(SDL_GPUIOQueue *queue, GPUIO_Request *req)
     }
 }
 
+static void GPUIO_FreeCompBuf(GPUIO_Request *req)
+{
+    if (req->comp_buf) {
+        SDL_free(req->comp_buf);
+        req->comp_buf = NULL;
+    }
+    if (req->comp_buf_size > 0) {
+        SDL_ReleaseSubsystemMemory(SDL_MEM_SUBSYSTEM_GPU_IO, (Uint64)req->comp_buf_size);
+        req->comp_buf_size = 0;
+    }
+}
+
 static void GPUIO_FreeRequest(SDL_GPUIOQueue *queue, GPUIO_Request *req)
 {
     if (!req) {
@@ -1596,7 +1608,7 @@ static void GPUIO_FreeRequest(SDL_GPUIOQueue *queue, GPUIO_Request *req)
     }
     GPUIO_ReleaseReqStaging(queue, req);
     GPUIO_CloseReqAsyncIO(queue, req);
-    SDL_free(req->comp_buf);
+    GPUIO_FreeCompBuf(req);
     SDL_free(req->file_path);
     SDL_free(req);
 }
@@ -1659,9 +1671,7 @@ static void GPUIO_FinishActiveRequest(
 {
     GPUIO_ReleaseReqStaging(queue, req);
     GPUIO_CloseReqAsyncIO(queue, req);
-    SDL_free(req->comp_buf);
-    req->comp_buf = NULL;
-    req->comp_buf_size = 0;
+    GPUIO_FreeCompBuf(req);
 
     SDL_LockMutex(queue->lock);
     GPUIO_PushOutcomeLocked(queue, req, result, err_msg, true);
@@ -1978,9 +1988,7 @@ static bool GPUIO_ProcessAsyncIOCompletions(SDL_GPUIOQueue *queue, Uint64 cur_ca
 
             SDL_UnmapGPUTransferBuffer(queue->device, tb);
             req->mapped_ptr = NULL;
-            SDL_free(req->comp_buf);
-            req->comp_buf = NULL;
-            req->comp_buf_size = 0;
+            GPUIO_FreeCompBuf(req);
 
             if (!ok) {
                 *pp = req->next;
@@ -2121,9 +2129,7 @@ static bool GPUIO_DispatchQueuedRequests(SDL_GPUIOQueue *queue, Uint64 cur_cance
 
             SDL_UnmapGPUTransferBuffer(queue->device, tb);
             req->mapped_ptr = NULL;
-            SDL_free(req->comp_buf);
-            req->comp_buf = NULL;
-            req->comp_buf_size = 0;
+            GPUIO_FreeCompBuf(req);
 
             if (!ok) {
                 *pp = req->next;
@@ -2350,8 +2356,15 @@ static bool GPUIO_DispatchQueuedRequests(SDL_GPUIOQueue *queue, Uint64 cur_cance
                 continue;
             }
 
+            if (!SDL_TryReserveSubsystemMemory(SDL_MEM_SUBSYSTEM_GPU_IO, file_size)) {
+                *pp = req->next;
+                GPUIO_FinishActiveRequest(queue, req, SDL_GPU_IO_FAILURE, "SDL_MEM_SUBSYSTEM_GPU_IO memory budget exceeded");
+                made_progress = true;
+                continue;
+            }
             Uint8 *buf = (Uint8 *)SDL_malloc((size_t)file_size);
             if (!buf) {
+                SDL_ReleaseSubsystemMemory(SDL_MEM_SUBSYSTEM_GPU_IO, file_size);
                 *pp = req->next;
                 GPUIO_FinishActiveRequest(queue, req, SDL_GPU_IO_FAILURE, "Out of memory reading SDL_Storage file");
                 made_progress = true;
@@ -2360,6 +2373,7 @@ static bool GPUIO_DispatchQueuedRequests(SDL_GPUIOQueue *queue, Uint64 cur_cance
             if (!SDL_ReadStorageFile(req->storage, req->file_path, buf, file_size)) {
                 const char *err = SDL_GetError();
                 SDL_free(buf);
+                SDL_ReleaseSubsystemMemory(SDL_MEM_SUBSYSTEM_GPU_IO, file_size);
                 *pp = req->next;
                 GPUIO_FinishActiveRequest(queue, req, SDL_GPU_IO_FAILURE,
                                           (err && err[0]) ? err : "SDL_ReadStorageFile failed");
@@ -2464,8 +2478,16 @@ static bool GPUIO_DispatchQueuedRequests(SDL_GPUIOQueue *queue, Uint64 cur_cance
         }
 
         /* Compressed OS file: issue async read into compact compressed buffer */
+        if (!SDL_TryReserveSubsystemMemory(SDL_MEM_SUBSYSTEM_GPU_IO, req->src_size)) {
+            *pp = req->next;
+            GPUIO_FinishActiveRequest(queue, req, SDL_GPU_IO_FAILURE,
+                                      "SDL_MEM_SUBSYSTEM_GPU_IO memory budget exceeded");
+            made_progress = true;
+            continue;
+        }
         req->comp_buf = (Uint8 *)SDL_malloc((size_t)req->src_size);
         if (!req->comp_buf) {
+            SDL_ReleaseSubsystemMemory(SDL_MEM_SUBSYSTEM_GPU_IO, req->src_size);
             *pp = req->next;
             GPUIO_FinishActiveRequest(queue, req, SDL_GPU_IO_FAILURE,
                                       "Out of memory allocating compressed read buffer");

@@ -19,6 +19,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 #include "SDL_internal.h"
+#include "../core/SDL_sandbox_c.h"
 
 #ifdef HAVE_LIMITS_H
 #include <limits.h>
@@ -2007,6 +2008,9 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
     *chunk = datachunk;
 
     if (chunk->length > 0) {
+        if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)chunk->length)) {
+            return false;
+        }
         result = WaveReadChunkData(src, chunk);
         if (result < 0) {
             return false;
@@ -2047,6 +2051,10 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
             return false;
         }
         break;
+    }
+
+    if (*audio_len > 0 && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)(*audio_len))) {
+        return false;
     }
 
     /* Setting up the specs. All unsupported formats were filtered out
@@ -2099,6 +2107,14 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
 }
 
 bool SDL_LoadWAV_IO(SDL_IOStream *src, bool closeio, SDL_AudioSpec *spec, Uint8 **audio_buf, Uint32 *audio_len)
+{
+    if (src && spec && audio_buf && audio_len && SDL_ShouldUseSandboxDecoders()) {
+        return SDL_LoadWAVSandboxed_IO(src, closeio, spec, audio_buf, audio_len, NULL);
+    }
+    return SDL_LoadWAVInternal_IO(src, closeio, spec, audio_buf, audio_len);
+}
+
+bool SDL_LoadWAVInternal_IO(SDL_IOStream *src, bool closeio, SDL_AudioSpec *spec, Uint8 **audio_buf, Uint32 *audio_len)
 {
     bool result = false;
     WaveFile file;

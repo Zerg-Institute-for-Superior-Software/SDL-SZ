@@ -52,4 +52,7 @@ extern SDL_Storage *GENERIC_OpenFileStorage(const char *path);
 // Works like SDL_SYS_GetDirectoryID(). Fails for a storage that isn't from the generic driver.
 extern bool GENERIC_GetStorageDirectoryID(const SDL_StorageInterface *iface, void *userdata, const char *path, Uint64 *device, Uint64 *inode);
 
+// Safely returns storage->userdata only when storage->iface.close matches expected_close.
+extern void *SDL_GetStorageInterfaceUserdata(SDL_Storage *storage, bool (SDLCALL *expected_close)(void *));
+
 #endif // SDL_sysstorage_h_

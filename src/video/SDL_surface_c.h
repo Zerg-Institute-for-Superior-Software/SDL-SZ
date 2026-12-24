@@ -81,6 +81,9 @@ struct SDL_Surface
 
     /** Original pixels when RLE is enabled */
     void *saved_pixels;
+
+    /** Pixel bytes reserved against SDL_MEM_SUBSYSTEM_SURFACE budget */
+    size_t budget_bytes;
 };
 
 // Surface functions
