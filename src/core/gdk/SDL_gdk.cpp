@@ -74,6 +74,12 @@ void GDK_DispatchTaskQueue(void)
 }
 
 extern "C"
+void GDK_ResetGlobalTaskQueue(void)
+{
+    GDK_GlobalTaskQueue = nullptr;
+}
+
+extern "C"
 bool GDK_RegisterChangeNotifications(void)
 {
     // Register suspend/resume handling
@@ -97,6 +103,8 @@ bool GDK_RegisterChangeNotifications(void)
         }
     };
     if (RegisterAppStateChangeNotification(rascn, NULL, &hPLM)) {
+        CloseHandle(plmSuspendComplete);
+        plmSuspendComplete = nullptr;
         return SDL_SetError("[GDK] Unable to call RegisterAppStateChangeNotification");
     }
 
@@ -113,6 +121,10 @@ bool GDK_RegisterChangeNotifications(void)
         }
     };
     if (RegisterAppConstrainedChangeNotification(raccn, NULL, &hCPLM)) {
+        UnregisterAppStateChangeNotification(hPLM);
+        hPLM = {};
+        CloseHandle(plmSuspendComplete);
+        plmSuspendComplete = nullptr;
         return SDL_SetError("[GDK] Unable to call RegisterAppConstrainedChangeNotification");
     }
 
@@ -123,11 +135,20 @@ extern "C"
 void GDK_UnregisterChangeNotifications(void)
 {
     // Unregister suspend/resume handling
-    UnregisterAppStateChangeNotification(hPLM);
-    CloseHandle(plmSuspendComplete);
+    if (hPLM) {
+        UnregisterAppStateChangeNotification(hPLM);
+        hPLM = {};
+    }
+    if (plmSuspendComplete) {
+        CloseHandle(plmSuspendComplete);
+        plmSuspendComplete = nullptr;
+    }
 
     // Unregister constrain/unconstrain handling
-    UnregisterAppConstrainedChangeNotification(hCPLM);
+    if (hCPLM) {
+        UnregisterAppConstrainedChangeNotification(hCPLM);
+        hCPLM = {};
+    }
 }
 
 extern "C"

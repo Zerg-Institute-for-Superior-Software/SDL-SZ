@@ -44,10 +44,11 @@ int SDL_RunApp(int argc, char **argv, SDL_main_func mainFunction, void *reserved
     }
 
     int result = -1;
-    XTaskQueueHandle taskQueue;
+    XTaskQueueHandle taskQueue = nullptr;
     HRESULT hr = XGameRuntimeInitialize();
+    bool runtime_initialized = SUCCEEDED(hr);
 
-    if (SUCCEEDED(hr) && SDL_GetGDKTaskQueue(&taskQueue)) {
+    if (runtime_initialized && SDL_GetGDKTaskQueue(&taskQueue)) {
         Uint32 titleid = 0;
         char scidBuffer[64];
         XblInitArgs xblArgs;
@@ -66,24 +67,21 @@ int SDL_RunApp(int argc, char **argv, SDL_main_func mainFunction, void *reserved
             SDL_SetError("[GDK] Unable to get titleid. Will not call XblInitialize. Check MicrosoftGame.config!");
         }
 
-        if (!GDK_RegisterChangeNotifications()) {
-            return -1;
+        if (GDK_RegisterChangeNotifications()) {
+            // Run the application main() code
+            result = SDL_CallMainFunction(argc, argv, mainFunction);
+
+            GDK_UnregisterChangeNotifications();
         }
 
-        // Run the application main() code
-        result = SDL_CallMainFunction(argc, argv, mainFunction);
-
-        GDK_UnregisterChangeNotifications();
-
-        // !!! FIXME: This follows the docs exactly, but for some reason still leaks handles on exit?
         // Terminate the task queue and dispatch any pending tasks
+        XTaskQueueSetCurrentProcessTaskQueue(nullptr);
         XTaskQueueTerminate(taskQueue, false, nullptr, nullptr);
         while (XTaskQueueDispatch(taskQueue, XTaskQueuePort::Completion, 0))
             ;
 
         XTaskQueueCloseHandle(taskQueue);
-
-        XGameRuntimeUninitialize();
+        GDK_ResetGlobalTaskQueue();
     } else {
 #ifdef SDL_PLATFORM_WINGDK
         if (hr == E_GAMERUNTIME_DLL_NOT_FOUND) {
@@ -94,6 +92,10 @@ int SDL_RunApp(int argc, char **argv, SDL_main_func mainFunction, void *reserved
 #else
         SDL_assert_always(0 && "[GDK] Could not initialize - aborting");
 #endif
+    }
+
+    if (runtime_initialized) {
+        XGameRuntimeUninitialize();
     }
 
     if (heap_allocated) {
