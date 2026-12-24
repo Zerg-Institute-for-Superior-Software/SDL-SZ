@@ -1293,6 +1293,7 @@ struct D3D12BufferContainer
 
     SDL_GPUBufferUsageFlags usage;
     Uint32 size;
+    Uint32 structureByteStride;
     D3D12BufferType type;
 
     D3D12Buffer *activeBuffer;
@@ -4010,6 +4011,7 @@ static D3D12Buffer *D3D12_INTERNAL_CreateBuffer(
     SDL_GPUBufferUsageFlags usageFlags,
     Uint32 size,
     D3D12BufferType type,
+    Uint32 structureByteStride,
     const char *debugName)
 {
     D3D12Buffer *buffer;
@@ -4122,12 +4124,19 @@ static D3D12Buffer *D3D12_INTERNAL_CreateBuffer(
         }
 
         uavDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
         uavDesc.Buffer.FirstElement = 0;
-        uavDesc.Buffer.NumElements = size / sizeof(Uint32);
-        uavDesc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         uavDesc.Buffer.CounterOffsetInBytes = 0; // TODO: support counters?
-        uavDesc.Buffer.StructureByteStride = 0;
+        if (structureByteStride > 0) {
+            uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+            uavDesc.Buffer.NumElements = size / structureByteStride;
+            uavDesc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
+            uavDesc.Buffer.StructureByteStride = structureByteStride;
+        } else {
+            uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+            uavDesc.Buffer.NumElements = size / sizeof(Uint32);
+            uavDesc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+            uavDesc.Buffer.StructureByteStride = 0;
+        }
 
         // Create UAV
         ID3D12Device_CreateUnorderedAccessView(
@@ -4149,13 +4158,20 @@ static D3D12Buffer *D3D12_INTERNAL_CreateBuffer(
             return NULL;
         }
 
-        srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
         srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         srvDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         srvDesc.Buffer.FirstElement = 0;
-        srvDesc.Buffer.NumElements = size / sizeof(Uint32);
-        srvDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-        srvDesc.Buffer.StructureByteStride = 0;
+        if (structureByteStride > 0) {
+            srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+            srvDesc.Buffer.NumElements = size / structureByteStride;
+            srvDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+            srvDesc.Buffer.StructureByteStride = structureByteStride;
+        } else {
+            srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+            srvDesc.Buffer.NumElements = size / sizeof(Uint32);
+            srvDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+            srvDesc.Buffer.StructureByteStride = 0;
+        }
 
         // Create SRV
         ID3D12Device_CreateShaderResourceView(
@@ -4204,6 +4220,7 @@ static D3D12BufferContainer *D3D12_INTERNAL_CreateBufferContainer(
     SDL_GPUBufferUsageFlags usageFlags,
     Uint32 size,
     D3D12BufferType type,
+    Uint32 structureByteStride,
     const char *debugName)
 {
     D3D12BufferContainer *container;
@@ -4216,6 +4233,7 @@ static D3D12BufferContainer *D3D12_INTERNAL_CreateBufferContainer(
 
     container->usage = usageFlags;
     container->size = size;
+    container->structureByteStride = structureByteStride;
     container->type = type;
 
     container->bufferCapacity = 1;
@@ -4233,6 +4251,7 @@ static D3D12BufferContainer *D3D12_INTERNAL_CreateBufferContainer(
         usageFlags,
         size,
         type,
+        structureByteStride,
         debugName);
 
     if (buffer == NULL) {
@@ -4257,13 +4276,30 @@ static SDL_GPUBuffer *D3D12_CreateBuffer(
     SDL_GPURenderer *driverData,
     SDL_GPUBufferUsageFlags usageFlags,
     Uint32 size,
-    const char *debugName)
+    const char *debugName,
+    SDL_PropertiesID props)
 {
+    Sint64 stride = SDL_GetNumberProperty(
+        props,
+        SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER,
+        0);
+
+    if (stride < 0 || stride > (Sint64)size) {
+        SDL_SetError("SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER must be between 0 and the buffer size");
+        return NULL;
+    }
+
+    if (stride > 0 && (size % (Uint32)stride) != 0) {
+        SDL_SetError("Buffer size must be a multiple of SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER");
+        return NULL;
+    }
+
     return (SDL_GPUBuffer *)D3D12_INTERNAL_CreateBufferContainer(
         (D3D12Renderer *)driverData,
         usageFlags,
         size,
         D3D12_BUFFER_TYPE_GPU,
+        (Uint32)stride,
         debugName);
 }
 
@@ -4278,6 +4314,7 @@ static SDL_GPUTransferBuffer *D3D12_CreateTransferBuffer(
         0,
         size,
         usage == SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD ? D3D12_BUFFER_TYPE_UPLOAD : D3D12_BUFFER_TYPE_DOWNLOAD,
+        0,
         debugName);
 }
 
@@ -4573,6 +4610,7 @@ static void D3D12_INTERNAL_CycleActiveBuffer(
         container->usage,
         container->size,
         container->type,
+        container->structureByteStride,
         container->debugName);
 
     if (!buffer) {
@@ -4994,6 +5032,7 @@ static D3D12UniformBuffer *D3D12_INTERNAL_AcquireUniformBufferFromPool(
             0,
             UNIFORM_BUFFER_SIZE,
             D3D12_BUFFER_TYPE_UNIFORM,
+            0,
             NULL);
         if (!uniformBuffer->buffer) {
             SDL_free(uniformBuffer);
@@ -6874,6 +6913,7 @@ static void D3D12_UploadToTexture(
             0,
             alignedBytesPerSlice * destination->d,
             D3D12_BUFFER_TYPE_UPLOAD,
+            0,
             NULL);
 
         if (!temporaryBuffer) {
@@ -7160,6 +7200,7 @@ static D3D12Buffer *D3D12_INTERNAL_CreateTemporaryCopyBuffer(
         0,
         layout->alignedBytesPerSlice * depth,
         D3D12_BUFFER_TYPE_GPU,
+        0,
         NULL);
 
     if (!buffer) {
@@ -7641,6 +7682,7 @@ static void D3D12_DownloadFromTexture(
             0,
             alignedRowPitch * blockRows * source->d,
             D3D12_BUFFER_TYPE_DOWNLOAD,
+            0,
             NULL);
 
         if (!textureDownload->temporaryBuffer) {

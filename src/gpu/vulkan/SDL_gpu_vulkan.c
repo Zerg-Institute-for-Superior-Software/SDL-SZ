@@ -7612,8 +7612,10 @@ static SDL_GPUBuffer *VULKAN_CreateBuffer(
     SDL_GPURenderer *driverData,
     SDL_GPUBufferUsageFlags usageFlags,
     Uint32 size,
-    const char *debugName)
+    const char *debugName,
+    SDL_PropertiesID props)
 {
+    (void)props;
     return (SDL_GPUBuffer *)VULKAN_INTERNAL_CreateBufferContainer(
         (VulkanRenderer *)driverData,
         (VkDeviceSize)size,

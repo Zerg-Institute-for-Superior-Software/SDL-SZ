@@ -3832,6 +3832,14 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUTexture * SDLCALL SDL_CreateGPUTexture(
  *
  * - `SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING`: a name that can be displayed in
  *   debugging tools.
+ * - `SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER`:
+ *   (Direct3D 12 only) the byte stride of each element when creating SRV and
+ *   UAV views for HLSL `StructuredBuffer` or `RWStructuredBuffer` shaders.
+ *   When omitted or 0 (the default), views are created as raw
+ *   `ByteAddressBuffer` / `RWByteAddressBuffer` views
+ *   (`DXGI_FORMAT_R32_TYPELESS`). When non-zero, the buffer `size` must be a
+ *   multiple of this stride and views are created with `DXGI_FORMAT_UNKNOWN`
+ *   and `StructureByteStride` set to this value.
  *
  * \param device a GPU Context.
  * \param createinfo a struct describing the state of the buffer to create.
@@ -3857,7 +3865,8 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUBuffer * SDLCALL SDL_CreateGPUBuffer(
     SDL_GPUDevice *device,
     const SDL_GPUBufferCreateInfo *createinfo);
 
-#define SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING "SDL.gpu.buffer.create.name"
+#define SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING                          "SDL.gpu.buffer.create.name"
+#define SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER   "SDL.gpu.buffer.create.d3d12.structure_byte_stride"
 
 /**
  * Creates a transfer buffer to be used when uploading to or downloading from

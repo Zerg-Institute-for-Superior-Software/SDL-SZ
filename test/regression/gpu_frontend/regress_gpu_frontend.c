@@ -109,8 +109,9 @@ static void Fake_ReleaseTexture(SDL_GPURenderer *renderer, SDL_GPUTexture *textu
     SDL_free(texture);
 }
 
-static SDL_GPUBuffer *Fake_CreateBuffer(SDL_GPURenderer *renderer, SDL_GPUBufferUsageFlags usage, Uint32 size, const char *debug_name)
+static SDL_GPUBuffer *Fake_CreateBuffer(SDL_GPURenderer *renderer, SDL_GPUBufferUsageFlags usage, Uint32 size, const char *debug_name, SDL_PropertiesID props)
 {
+    (void)props;
     FakeBuffer *buffer = (FakeBuffer *)SDL_calloc(1, sizeof(*buffer));
     REQUIRE(buffer != NULL);
     return (SDL_GPUBuffer *)buffer;

@@ -1755,7 +1755,8 @@ SDL_GPUBuffer *SDL_CreateGPUBuffer(
         device->driverData,
         createinfo->usage,
         size,
-        debugName);
+        debugName,
+        createinfo->props);
     if (buffer != NULL) {
         BufferCommonHeader *header = (BufferCommonHeader *)buffer;
         header->usage = createinfo->usage;

@@ -4652,8 +4652,10 @@ static SDL_GPUBuffer *WEBGPU_CreateBuffer(
     SDL_GPURenderer *driverData,
     SDL_GPUBufferUsageFlags usageFlags,
     Uint32 size,
-    const char *debugName)
+    const char *debugName,
+    SDL_PropertiesID props)
 {
+    (void)props;
     // #15981
     if ((usageFlags & SDL_GPU_BUFFERUSAGE_VERTEX) && (usageFlags & SDL_GPU_BUFFERUSAGE_INDEX) && ((WebGPURenderer *)driverData)->debugMode) {
         SDL_assert_release(!"Buffer cannot be created with both VERTEX and INDEX flags!");

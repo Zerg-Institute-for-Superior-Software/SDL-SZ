@@ -1795,8 +1795,10 @@ static SDL_GPUBuffer *METAL_CreateBuffer(
     SDL_GPURenderer *driverData,
     SDL_GPUBufferUsageFlags usage,
     Uint32 size,
-    const char *debugName)
+    const char *debugName,
+    SDL_PropertiesID props)
 {
+    (void)props;
     @autoreleasepool {
         return (SDL_GPUBuffer *)METAL_INTERNAL_CreateBufferContainer(
             (MetalRenderer *)driverData,

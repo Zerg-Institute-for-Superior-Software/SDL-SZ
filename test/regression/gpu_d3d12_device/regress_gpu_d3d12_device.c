@@ -183,6 +183,40 @@ static void Dispatch(ID3D12GraphicsCommandList *commands, UINT x, UINT y, UINT z
 #undef ID3D12GraphicsCommandList_Dispatch
 #define ID3D12GraphicsCommandList_Dispatch(commands, x, y, z) Dispatch(commands, x, y, z)
 
+/* Tracks buffer SRV/UAV descriptors created by the D3D12 driver. */
+static struct
+{
+    D3D12_SHADER_RESOURCE_VIEW_DESC last_srv;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC last_uav;
+    int srv_count;
+    int uav_count;
+} buffer_view_check;
+
+static void CreateShaderResourceView(ID3D12Device *device, ID3D12Resource *resource, const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE dest)
+{
+    if (desc && desc->ViewDimension == D3D12_SRV_DIMENSION_BUFFER) {
+        buffer_view_check.last_srv = *desc;
+        ++buffer_view_check.srv_count;
+    }
+    ID3D12Device_CreateShaderResourceView(device, resource, desc, dest);
+}
+
+static void CreateUnorderedAccessView(ID3D12Device *device, ID3D12Resource *resource, ID3D12Resource *counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE dest)
+{
+    if (desc && desc->ViewDimension == D3D12_UAV_DIMENSION_BUFFER) {
+        buffer_view_check.last_uav = *desc;
+        ++buffer_view_check.uav_count;
+    }
+    ID3D12Device_CreateUnorderedAccessView(device, resource, counter, desc, dest);
+}
+
+#undef ID3D12Device_CreateShaderResourceView
+#define ID3D12Device_CreateShaderResourceView(device, resource, desc, dest) \
+    CreateShaderResourceView(device, resource, desc, dest)
+#undef ID3D12Device_CreateUnorderedAccessView
+#define ID3D12Device_CreateUnorderedAccessView(device, resource, counter, desc, dest) \
+    CreateUnorderedAccessView(device, resource, counter, desc, dest)
+
 #include "gpu/d3d12/SDL_gpu_d3d12.c"
 
 #include "regression.h"
@@ -1987,6 +2021,145 @@ static void failed_compute_pipeline_creation(void)
     DestroyDevice(device);
 }
 
+/* Structured buffer views honor SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER, including across cycling. */
+static void structured_buffer_stride(void)
+{
+    static const char compute_source[] =
+        "struct Item { uint a; uint b; uint c; };\n"
+        "StructuredBuffer<Item> src : register(t0, space0);\n"
+        "RWStructuredBuffer<Item> dst : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void main(uint3 id : SV_DispatchThreadID)\n"
+        "{\n"
+        "    uint idx = (id.x + 1u) & 3u;\n"
+        "    Item item = src[idx];\n"
+        "    Item out_item;\n"
+        "    out_item.a = item.a + 1u;\n"
+        "    out_item.b = item.b + 2u;\n"
+        "    out_item.c = item.c + 3u;\n"
+        "    dst[id.x] = out_item;\n"
+        "}\n";
+    typedef struct Item
+    {
+        Uint32 a;
+        Uint32 b;
+        Uint32 c;
+    } Item;
+    const ShaderResources resources = { 0, 0, 1, 0, 1, 0 };
+    const Item input_items[4] = {
+        { 10u, 20u, 30u },
+        { 100u, 200u, 300u },
+        { 1000u, 2000u, 3000u },
+        { 10000u, 20000u, 30000u }
+    };
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_GPUBufferCreateInfo info;
+    SDL_GPUBuffer *raw_buffer;
+    SDL_GPUBuffer *src_buffer;
+    SDL_GPUBuffer *dst_buffer;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUCommandBuffer *commands;
+    SDL_GPUComputePass *pass;
+    SDL_GPUStorageBufferReadWriteBinding rw_binding;
+    SDL_PropertiesID props;
+    Item results[4];
+    int i;
+
+    /* Default (property omitted): raw ByteAddressBuffer / RWByteAddressBuffer views. */
+    SDL_zero(buffer_view_check);
+    raw_buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 64);
+    CHECK_INT(buffer_view_check.srv_count, 1);
+    CHECK_INT(buffer_view_check.uav_count, 1);
+    CHECK_INT(buffer_view_check.last_srv.Format, DXGI_FORMAT_R32_TYPELESS);
+    CHECK_INT(buffer_view_check.last_srv.Buffer.Flags, D3D12_BUFFER_SRV_FLAG_RAW);
+    CHECK_INT(buffer_view_check.last_srv.Buffer.StructureByteStride, 0);
+    CHECK_INT(buffer_view_check.last_srv.Buffer.NumElements, 16);
+    CHECK_INT(buffer_view_check.last_uav.Format, DXGI_FORMAT_R32_TYPELESS);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.Flags, D3D12_BUFFER_UAV_FLAG_RAW);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.StructureByteStride, 0);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.NumElements, 16);
+    SDL_ReleaseGPUBuffer(device, raw_buffer);
+
+    /* Reject negative, oversized, or non-dividing StructureByteStride values. */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_zero(info);
+    info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+    info.size = sizeof(input_items);
+    info.props = props;
+
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER, -12));
+    CHECK(SDL_CreateGPUBuffer(device, &info) == NULL);
+
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER, (Sint64)sizeof(input_items) + 12));
+    CHECK(SDL_CreateGPUBuffer(device, &info) == NULL);
+
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER, 20));
+    CHECK(SDL_CreateGPUBuffer(device, &info) == NULL);
+
+    /* Valid 12-byte (non-power-of-two) structured SRV and UAV views. */
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER, sizeof(Item)));
+    SDL_zero(buffer_view_check);
+    src_buffer = SDL_CreateGPUBuffer(device, &info);
+    REQUIRE(src_buffer != NULL);
+    CHECK_INT(buffer_view_check.srv_count, 1);
+    CHECK_INT(buffer_view_check.last_srv.Format, DXGI_FORMAT_UNKNOWN);
+    CHECK_INT(buffer_view_check.last_srv.Buffer.Flags, D3D12_BUFFER_SRV_FLAG_NONE);
+    CHECK_INT(buffer_view_check.last_srv.Buffer.StructureByteStride, sizeof(Item));
+    CHECK_INT(buffer_view_check.last_srv.Buffer.NumElements, 4);
+
+    info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+    dst_buffer = SDL_CreateGPUBuffer(device, &info);
+    REQUIRE(dst_buffer != NULL);
+    CHECK_INT(buffer_view_check.uav_count, 1);
+    CHECK_INT(buffer_view_check.last_uav.Format, DXGI_FORMAT_UNKNOWN);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.Flags, D3D12_BUFFER_UAV_FLAG_NONE);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.StructureByteStride, sizeof(Item));
+    CHECK_INT(buffer_view_check.last_uav.Buffer.NumElements, 4);
+
+    UploadToBuffer(device, src_buffer, input_items, sizeof(input_items));
+    pipeline = CreateComputePipeline(device, compute_source, resources);
+
+    /* Run two compute passes in one command buffer, cycling dst_buffer on the second pass to verify cycled structured views. */
+    commands = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(commands != NULL);
+    for (i = 0; i < 2; ++i) {
+        SDL_zero(rw_binding);
+        rw_binding.buffer = dst_buffer;
+        rw_binding.cycle = (i == 1);
+        pass = SDL_BeginGPUComputePass(commands, NULL, 0, &rw_binding, 1);
+        SDL_BindGPUComputePipeline(pass, pipeline);
+        SDL_BindGPUComputeStorageBuffers(pass, 0, &src_buffer, 1);
+        SDL_DispatchGPUCompute(pass, 4, 1, 1);
+        SDL_EndGPUComputePass(pass);
+    }
+    REQUIRE(SDL_SubmitGPUCommandBuffer(commands));
+
+    /* Cycling dst_buffer must have created a second structured UAV with the same stride. */
+    CHECK_INT(buffer_view_check.uav_count, 2);
+    CHECK_INT(buffer_view_check.last_uav.Format, DXGI_FORMAT_UNKNOWN);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.Flags, D3D12_BUFFER_UAV_FLAG_NONE);
+    CHECK_INT(buffer_view_check.last_uav.Buffer.StructureByteStride, sizeof(Item));
+    CHECK_INT(buffer_view_check.last_uav.Buffer.NumElements, 4);
+
+    SDL_zeroa(results);
+    ReadValues(device, dst_buffer, (Uint32)(sizeof(results) / sizeof(Uint32)), (Uint32 *)results);
+    for (i = 0; i < 4; ++i) {
+        const Item *expected = &input_items[(i + 1) & 3];
+        CHECK_INT(results[i].a, expected->a + 1u);
+        CHECK_INT(results[i].b, expected->b + 2u);
+        CHECK_INT(results[i].c, expected->c + 3u);
+    }
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUBuffer(device, dst_buffer);
+    SDL_ReleaseGPUBuffer(device, src_buffer);
+    SDL_DestroyProperties(props);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -2007,6 +2180,7 @@ static const RegressionCase cases[] = {
     { "failed_texture_creation", failed_texture_creation },
     { "serialized_root_signature_released", serialized_root_signature_released },
     { "failed_compute_pipeline_creation", failed_compute_pipeline_creation },
+    { "structured_buffer_stride", structured_buffer_stride },
     { NULL, NULL }
 };
 
