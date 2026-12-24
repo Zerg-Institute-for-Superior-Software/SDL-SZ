@@ -200,72 +200,61 @@ SDL_EventCategory SDL_GetEventCategory(Uint32 type)
     }
 }
 
-SDL_Window *SDL_GetWindowFromEvent(const SDL_Event *event)
+SDL_WindowID SDL_GetWindowIDFromEvent(const SDL_Event *event)
 {
-    SDL_WindowID windowID;
+    CHECK_PARAM(!event) {
+        SDL_InvalidParamError("event");
+        return 0;
+    }
 
     switch (SDL_GetEventCategory(event->type)) {
     case SDL_EVENTCATEGORY_USER:
-        windowID = event->user.windowID;
-        break;
+        return event->user.windowID;
     case SDL_EVENTCATEGORY_WINDOW:
-        windowID = event->window.windowID;
-        break;
+        return event->window.windowID;
     case SDL_EVENTCATEGORY_KEY:
-        windowID = event->key.windowID;
-        break;
+        return event->key.windowID;
     case SDL_EVENTCATEGORY_EDIT:
-        windowID = event->edit.windowID;
-        break;
+        return event->edit.windowID;
     case SDL_EVENTCATEGORY_TEXT:
-        windowID = event->text.windowID;
-        break;
+        return event->text.windowID;
     case SDL_EVENTCATEGORY_EDIT_CANDIDATES:
-        windowID = event->edit_candidates.windowID;
-        break;
+        return event->edit_candidates.windowID;
     case SDL_EVENTCATEGORY_MOTION:
-        windowID = event->motion.windowID;
-        break;
+        return event->motion.windowID;
     case SDL_EVENTCATEGORY_BUTTON:
-        windowID = event->button.windowID;
-        break;
+        return event->button.windowID;
     case SDL_EVENTCATEGORY_WHEEL:
-        windowID = event->wheel.windowID;
-        break;
+        return event->wheel.windowID;
     case SDL_EVENTCATEGORY_TFINGER:
-        windowID = event->tfinger.windowID;
-        break;
+        return event->tfinger.windowID;
     case SDL_EVENTCATEGORY_PPROXIMITY:
-        windowID = event->pproximity.windowID;
-        break;
+        return event->pproximity.windowID;
     case SDL_EVENTCATEGORY_PTOUCH:
-        windowID = event->ptouch.windowID;
-        break;
+        return event->ptouch.windowID;
     case SDL_EVENTCATEGORY_PBUTTON:
-        windowID = event->pbutton.windowID;
-        break;
+        return event->pbutton.windowID;
     case SDL_EVENTCATEGORY_PMOTION:
-        windowID = event->pmotion.windowID;
-        break;
+        return event->pmotion.windowID;
     case SDL_EVENTCATEGORY_PAXIS:
-        windowID = event->paxis.windowID;
-        break;
+        return event->paxis.windowID;
     case SDL_EVENTCATEGORY_DROP:
-        windowID = event->drop.windowID;
-        break;
+        return event->drop.windowID;
     case SDL_EVENTCATEGORY_RENDER:
-        windowID = event->render.windowID;
-        break;
+        return event->render.windowID;
     case SDL_EVENTCATEGORY_PINCH:
-        windowID = event->pinch.windowID;
-        break;
+        return event->pinch.windowID;
     case SDL_EVENTCATEGORY_HOLD:
-        windowID = event->hold.windowID;
-        break;
+        return event->hold.windowID;
     default:
         // < 0  -> invalid event type (error is set by SDL_GetEventCategory)
         // else -> event has no associated window (not an error)
-        return NULL;
+        return 0;
     }
-    return SDL_GetWindowFromID(windowID);
+}
+
+SDL_Window *SDL_GetWindowFromEvent(const SDL_Event *event)
+{
+    const SDL_WindowID windowID = SDL_GetWindowIDFromEvent(event);
+    return windowID ? SDL_GetWindowFromID(windowID) : NULL;
 }

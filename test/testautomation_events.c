@@ -820,17 +820,31 @@ static int SDLCALL events_getWindowFromEvent(void *arg)
     windowID = SDL_GetWindowID(window);
 
     for (i = 0; i < SDL_arraysize(types); ++i) {
+        SDL_WindowID resultID;
         SDL_zero(event);
         event.type = types[i].type;
         SDL_memcpy((Uint8 *)&event + types[i].offset, &windowID, sizeof(windowID));
+        resultID = SDL_GetWindowIDFromEvent(&event);
+        SDLTest_AssertCheck(resultID == windowID, "Check window ID of %s, expected: %u, got: %u", types[i].name, (unsigned)windowID, (unsigned)resultID);
         result = SDL_GetWindowFromEvent(&event);
         SDLTest_AssertCheck(result == window, "Check window of %s, expected: %p, got: %p", types[i].name, (void *)window, (void *)result);
     }
 
     SDL_zero(event);
     event.type = SDL_EVENT_QUIT;
+    SDLTest_AssertCheck(SDL_GetWindowIDFromEvent(&event) == 0, "Check window ID of SDL_EVENT_QUIT, expected: 0");
     result = SDL_GetWindowFromEvent(&event);
     SDLTest_AssertCheck(result == NULL, "Check window of SDL_EVENT_QUIT, expected: NULL, got: %p", (void *)result);
+
+    /* Non-existent window ID still returns the numeric ID in O(1), while SDL_GetWindowFromEvent returns NULL */
+    SDL_zero(event);
+    event.type = SDL_EVENT_MOUSE_MOTION;
+    event.motion.windowID = 0x12345678u;
+    SDLTest_AssertCheck(SDL_GetWindowIDFromEvent(&event) == 0x12345678u, "Check synthetic window ID returned directly");
+    SDLTest_AssertCheck(SDL_GetWindowFromEvent(&event) == NULL, "Check synthetic window ID resolves to NULL window");
+
+    SDLTest_AssertCheck(SDL_GetWindowIDFromEvent(NULL) == 0, "Check SDL_GetWindowIDFromEvent(NULL) returns 0");
+    SDLTest_AssertCheck(SDL_GetWindowFromEvent(NULL) == NULL, "Check SDL_GetWindowFromEvent(NULL) returns NULL");
 
     SDL_DestroyWindow(window);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);

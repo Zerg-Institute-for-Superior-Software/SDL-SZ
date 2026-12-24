@@ -1347,6 +1347,7 @@ SDL3_0.0.0 {
     SDL_CopyGPUTextureToBuffer;
     SDL_CopyGPUBufferToTexture;
     SDL_memset2;
+    SDL_GetWindowIDFromEvent;
     # extra symbols go here (don't modify this line)
   local: *;
 };
