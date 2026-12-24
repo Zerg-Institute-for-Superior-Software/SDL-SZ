@@ -551,6 +551,88 @@ static void async_read_at_end(void)
     CHECK(SDL_RemovePath(TEST_FILE));
 }
 
+static SDL_malloc_func orig_malloc;
+static SDL_calloc_func orig_calloc;
+static SDL_realloc_func orig_realloc;
+static SDL_free_func orig_free;
+static bool clobber_last_error_in_alloc;
+static bool fail_next_alloc;
+
+static void *SDLCALL ClobberMalloc(size_t size)
+{
+    if (clobber_last_error_in_alloc) {
+        SetLastError(ERROR_SUCCESS);
+    }
+    if (fail_next_alloc) {
+        fail_next_alloc = false;
+        return NULL;
+    }
+    return orig_malloc(size);
+}
+
+static void *SDLCALL ClobberCalloc(size_t nmemb, size_t size)
+{
+    if (clobber_last_error_in_alloc) {
+        SetLastError(ERROR_SUCCESS);
+    }
+    return orig_calloc(nmemb, size);
+}
+
+static void *SDLCALL ClobberRealloc(void *mem, size_t size)
+{
+    if (clobber_last_error_in_alloc) {
+        SetLastError(ERROR_SUCCESS);
+    }
+    return orig_realloc(mem, size);
+}
+
+static void SDLCALL ClobberFree(void *mem)
+{
+    if (clobber_last_error_in_alloc) {
+        SetLastError(ERROR_SUCCESS);
+    }
+    orig_free(mem);
+}
+
+/* windows_file_open() must preserve CreateFileW()'s GetLastError() across SDL_free/SetErrorMode/SDL_asprintf,
+   and return cleanly on WIN_UTF8ToStringW() allocation failure. */
+static void open_preserves_last_error(void)
+{
+    const char *missing_path = "regress_win_iostream_definitely_missing_file_98234.tmp";
+    char expected_msg[512];
+    char actual_msg[512];
+    SDL_IOStream *io;
+
+    SDL_RemovePath(missing_path);
+
+    /* Capture expected formatted Win32 ERROR_FILE_NOT_FOUND message */
+    SDL_ClearError();
+    WIN_SetErrorFromHRESULT("Couldn't open regress_win_iostream_definitely_missing_file_98234.tmp", ERROR_FILE_NOT_FOUND);
+    SDL_strlcpy(expected_msg, SDL_GetError(), sizeof(expected_msg));
+
+    SDL_GetMemoryFunctions(&orig_malloc, &orig_calloc, &orig_realloc, &orig_free);
+    REQUIRE(SDL_SetMemoryFunctions(ClobberMalloc, ClobberCalloc, ClobberRealloc, ClobberFree));
+
+    /* 1. Clobber GetLastError() inside allocator hooks during SDL_free/SDL_asprintf */
+    clobber_last_error_in_alloc = true;
+    SDL_ClearError();
+    io = SDL_IOFromFile(missing_path, "rb");
+    clobber_last_error_in_alloc = false;
+    CHECK(io == NULL);
+    SDL_strlcpy(actual_msg, SDL_GetError(), sizeof(actual_msg));
+    CHECK(SDL_strcmp(actual_msg, expected_msg) == 0);
+
+    /* 2. OOM inside WIN_UTF8ToStringW() must not call CreateFileW(NULL, ...) or clobber Out of memory */
+    SDL_ClearError();
+    fail_next_alloc = true;
+    io = SDL_IOFromFile(missing_path, "rb");
+    fail_next_alloc = false;
+    CHECK(io == NULL);
+    CHECK(SDL_strstr(SDL_GetError(), "Out of memory") != NULL);
+
+    REQUIRE(SDL_SetMemoryFunctions(orig_malloc, orig_calloc, orig_realloc, orig_free));
+}
+
 static const RegressionCase cases[] = {
     { "pipe_small_writes", pipe_small_writes },
     { "pipe_record_reads", pipe_record_reads },
@@ -561,6 +643,7 @@ static const RegressionCase cases[] = {
     { "huge_transfers", huge_transfers },
     { "unknown_size", unknown_size },
     { "flush_nothing", flush_nothing },
+    { "open_preserves_last_error", open_preserves_last_error },
     { NULL, NULL }
 };
 

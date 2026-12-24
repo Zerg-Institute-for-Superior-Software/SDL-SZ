@@ -11,5 +11,6 @@ if(WIN32)
             huge_transfers
             unknown_size
             flush_nothing
+            open_preserves_last_error
     )
 endif()

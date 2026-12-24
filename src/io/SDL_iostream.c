@@ -134,22 +134,25 @@ static HANDLE SDLCALL windows_file_open(const char *filename, const char *mode)
     }
     // failed (invalid call)
 
+    LPWSTR str = WIN_UTF8ToStringW(filename);
+    if (!str) {
+        return INVALID_HANDLE_VALUE;
+    }
+
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
     // Do not open a dialog box if failure
     old_error_mode = SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
 #endif
 
-    {
-        LPWSTR str = WIN_UTF8ToStringW(filename);
-        h = CreateFileW(str,
-                       (w_right | r_right),
-                       FILE_SHARE_READ | FILE_SHARE_WRITE,
-                       NULL,
-                       (must_exist | truncate | a_mode),
-                       FILE_ATTRIBUTE_NORMAL,
-                       NULL);
-        SDL_free(str);
-    }
+    h = CreateFileW(str,
+                   (w_right | r_right),
+                   FILE_SHARE_READ | FILE_SHARE_WRITE,
+                   NULL,
+                   (must_exist | truncate | a_mode),
+                   FILE_ATTRIBUTE_NORMAL,
+                   NULL);
+    const DWORD last_error = (h == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    SDL_free(str);
 
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
     // restore old behavior
@@ -159,7 +162,7 @@ static HANDLE SDLCALL windows_file_open(const char *filename, const char *mode)
     if (h == INVALID_HANDLE_VALUE) {
         char *error;
         if (SDL_asprintf(&error, "Couldn't open %s", filename) > 0) {
-            WIN_SetError(error);
+            WIN_SetErrorFromHRESULT(error, (HRESULT)last_error);
             SDL_free(error);
         } else {
             SDL_SetError("Couldn't open %s", filename);
