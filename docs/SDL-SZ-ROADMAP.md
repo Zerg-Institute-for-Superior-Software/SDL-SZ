@@ -15,7 +15,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Metric | Count |
 |---|---:|
 | Total upstream items audited | 1,337 |
-| **Resolved by SDL-SZ Engineering Commits (Closed)** | **15** |
+| **Resolved by SDL-SZ Engineering Commits (Closed)** | **27** |
 | Confirmed already resolved in SDL-SZ baseline (`main` + `audit/bugfixes`) | **38** |
 | — Skipped during initial triage | 8 |
 | — Standalone issues closed as already fixed on codebase audit | 24 |
@@ -23,24 +23,24 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Duplicates, superseded PRs, and invalid/retracted PRs pruned | **21** |
 | — Closed standalone duplicates & obsolete/flawed PRs | 9 |
 | — Consolidated/deduplicated epic items | 12 |
-| **Active Open Standalone GitHub Issues** (incl. native SDL-SZ workstreams) | **104** |
+| **Active Open Standalone GitHub Issues** (incl. native SDL-SZ workstreams) | **92** |
 | **Active Subsystem Backlog Epics** | **16** (215 open items) |
-| **Total Active Tracked Items** | **319** |
+| **Total Active Tracked Items** | **307** |
 
 ### Active Priority Breakdown
 
 | Priority | Standalone Issues | Backlog Epic Items | Total Active |
 |---|---:|---:|---:|
 | `critical` | 0 | 0 | **0** |
-| `high` | 51 | 0 | **51** |
-| `medium` | 41 | 154 | **195** |
+| `high` | 44 | 0 | **44** |
+| `medium` | 36 | 154 | **190** |
 | `low` | 12 | 61 | **73** |
 
 ### Execution Milestones
 
 | Milestone | Open Issues | Focus |
 |---|---:|---|
-| [M1: Security, Safety & Quick-Win Bugfixes](https://github.com/themuffinator/SDL-SZ/milestone/1) | 12 | Verified critical/high security, UB, escaping, memory safety, and small self-contained bugfixes ready to ship first. |
+| [M1: Security, Safety & Quick-Win Bugfixes](https://github.com/themuffinator/SDL-SZ/milestone/1) | 0 | Verified critical/high security, UB, escaping, memory safety, and small self-contained bugfixes ready to ship first. |
 | [M2: Performance, Latency & Diagnostics](https://github.com/themuffinator/SDL-SZ/milestone/2) | 31 | Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates. |
 | [M3: Platform Reliability](https://github.com/themuffinator/SDL-SZ/milestone/3) | 36 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes. |
 | [M4: Modern APIs & Features](https://github.com/themuffinator/SDL-SZ/milestone/4) | 25 | New cross-platform capabilities, external graphics interop, and ecosystem features. |
@@ -57,7 +57,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 
 ---
 
-## Shipped in SDL-SZ Engineering Waves (15 Resolved)
+## Shipped in SDL-SZ Engineering Waves (27 Resolved)
 
 Issues resolved directly on SDL-SZ `main` with regression tests and verification receipts:
 
@@ -67,19 +67,29 @@ Issues resolved directly on SDL-SZ `main` with regression tests and verification
 | [#3](https://github.com/themuffinator/SDL-SZ/issues/3) | [#15422](https://github.com/libsdl-org/SDL/issues/15422) | `00cab6275a` | Replace packed struct casts with explicit LE byte parsing & bounds checks across Steam Controller, Steam Deck, and Triton HIDAPI drivers; 4/4 `hid_steam_parse` tests pass under MSVC & Clang UBSan. |
 | [#5](https://github.com/themuffinator/SDL-SZ/issues/5) | [#14709](https://github.com/libsdl-org/SDL/issues/14709) | `4189fa6b31`, `96e2d9fba8` | Validate `SDL_GPURenderState` fragment uniform `slot_index`, `data`, and binding counts across D3D12/Vulkan/Metal/WebGPU; 28/28 `render_gpu`+`render_core`+`gpu_frontend` tests pass. |
 | [#7](https://github.com/themuffinator/SDL-SZ/issues/7) | [#16573](https://github.com/libsdl-org/SDL/pull/16573) | `e88d8be70f` | Fix CPUID inline asm constraints (`+r` on i386) and eliminate x86-64 red-zone clobber; `cpuinfo` tests + Clang `-O2 -S` disassembly verified. |
+| [#13](https://github.com/themuffinator/SDL-SZ/issues/13) | [#12200](https://github.com/libsdl-org/SDL/issues/12200) | `745bd7f517` | Add `SDL_PROP_GPU_BUFFER_CREATE_D3D12_STRUCTURE_BYTE_STRIDE_NUMBER` and emit typed structured SRV/UAV descriptors across buffer cycling; `gpu_d3d12_device/structured_buffer_stride` passes on WARP. |
 | [#14](https://github.com/themuffinator/SDL-SZ/issues/14) | [#17020](https://github.com/libsdl-org/SDL/issues/17020) | `35eb35ef61` | Fix Win32 WGL sRGB attribute handling for `-1`/default values (plus X11 GLX consistency); 3/3 `win_opengl` tests pass (12 GL/GLES cases). |
 | [#15](https://github.com/themuffinator/SDL-SZ/issues/15) | [#16547](https://github.com/libsdl-org/SDL/issues/16547) | `2234524ac2` | Single-pass `VULKAN_TryCreateDevice` eliminating double `vkCreateInstance` on device creation; `gpu_vulkan_desc/single_instance_creation` passes. |
 | [#21](https://github.com/themuffinator/SDL-SZ/issues/21) | [#17034](https://github.com/libsdl-org/SDL/issues/17034) | `450ff02287` | Create a single default texture view per WebGPU swapchain acquisition; 75/75 `gpu_webgpu` tests pass. |
 | [#24](https://github.com/themuffinator/SDL-SZ/issues/24) | [#16392](https://github.com/libsdl-org/SDL/issues/16392) | `35a1cb294d` | Deduplicate 3D texture slice subresource barriers per `(texture, mip_level)` in D3D12 and Vulkan; both `render_pass_3d_texture_slices` tests pass. |
+| [#34](https://github.com/themuffinator/SDL-SZ/issues/34) | [#14914](https://github.com/libsdl-org/SDL/issues/14914) | `2234524ac2` | Eliminate separate `VULKAN_PrepareDriver` loader/instance probe during `SDL_CreateGPUDevice`, fixing Windows SPIR-V virtual memory reservation leak; `gpu_vulkan_desc/single_instance_creation` passes. |
+| [#35](https://github.com/themuffinator/SDL-SZ/issues/35) | [#14809](https://github.com/libsdl-org/SDL/issues/14809) | `4fc0dad18b` | Reject integer `SAMPLER` queries, map Vulkan `STORAGE_READ` to `SAMPLED_BIT`, and transition read-only storage textures to `SHADER_READ_ONLY_OPTIMAL`; `gpu_vulkan_desc/storage_read_format_and_layout` passes. |
+| [#37](https://github.com/themuffinator/SDL-SZ/issues/37) | [#14754](https://github.com/libsdl-org/SDL/issues/14754) | `285d373e55`, `ba6a9894fc` | Preserve Vulkan compute write default usage, include shader write masks on write-to-default buffer transitions (WAW fix), and transition non-RW compute storage texture subresources; `gpu_vulkan_mem` 27/27 pass. |
+| [#51](https://github.com/themuffinator/SDL-SZ/issues/51) | [#12487](https://github.com/libsdl-org/SDL/issues/12487) | `f164d4ae29` | Use `imageExtent.depth = 1`, `imageOffset.z = 0`, `layerCount = d` for non-3D Vulkan texture transfers and add debug region bounds validation; `gpu_vulkan_mem/cubemap_upload_single_and_all_faces` passes. |
+| [#54](https://github.com/themuffinator/SDL-SZ/issues/54) | [#11843](https://github.com/libsdl-org/SDL/issues/11843) | `b16b7e564c` | Fix Win32 `WM_POINTER` `PT_MOUSE` passthrough, `PT_PEN` proximity-out tracking, zero-initialized pen structs, and `tablet_bounds` div-by-zero guards; 6/6 `win_events` tests pass. |
 | [#55](https://github.com/themuffinator/SDL-SZ/issues/55) | [#11725](https://github.com/libsdl-org/SDL/issues/11725) | `5720899ff6` | Clamp Metal scissor rect to active render pass color attachment texture bounds during live window resize. |
+| [#58](https://github.com/themuffinator/SDL-SZ/issues/58) | [#11343](https://github.com/libsdl-org/SDL/issues/11343) | `9a57be3a24` | Convert `SDL_FColor` to clamped `uint32`/`int32` clear values for Vulkan integer render targets and document semantics; `gpu_vulkan_desc/integer_color_target_clears` passes. |
 | [#77](https://github.com/themuffinator/SDL-SZ/issues/77) | [#13775](https://github.com/libsdl-org/SDL/issues/13775) | `a41f67f4de` | Guard Linux D-Bus context lookup and all message allocations against NULL dereferences (`SDL_dbus.c`, `SDL_dbustray.c`). |
+| [#78](https://github.com/themuffinator/SDL-SZ/issues/78) | [#13142](https://github.com/libsdl-org/SDL/issues/13142) | `44911071d4` | Track and report evdev `EACCES`/`EPERM` permission errors during synchronous `SDL_EVDEV_Init` device scan across libudev and scandir paths. |
+| [#80](https://github.com/themuffinator/SDL-SZ/issues/80) | [#12049](https://github.com/libsdl-org/SDL/issues/12049) | `14885454f0`, `c01be3e15a` | Validate SDL_GPU resource usage flags across passes, reject unknown usage bits and NULL samplers, and check active render pass on occlusion queries; 10/10 `gpu_frontend` tests pass. |
+| [#81](https://github.com/themuffinator/SDL-SZ/issues/81) | [#11411](https://github.com/libsdl-org/SDL/issues/11411) | `67bda56b6e` | Reject huge `SDL_CreateSurface` pixel allocations exceeding physical RAM (and Android `/proc/meminfo` `MemAvailable`) with `SDL_OutOfMemory()`; `surface_testExceedsSystemRAM` passes. |
 | [#86](https://github.com/themuffinator/SDL-SZ/issues/86) | [#17030](https://github.com/libsdl-org/SDL/pull/17030) + [#15241](https://github.com/libsdl-org/SDL/issues/15241) | `ca0157602e` | Validate Metal compute pipeline threadgroup product against `maxTotalThreadsPerThreadgroup` with overflow-safe 64-bit math. |
 | [#92](https://github.com/themuffinator/SDL-SZ/issues/92) | [#17023](https://github.com/libsdl-org/SDL/pull/17023) + [#17024](https://github.com/libsdl-org/SDL/issues/17024) | `9db0a770ac` | Fix Win32 borderless maximize `WM_NCCALCSIZE` monitor resolution and one-shot DWM extended-frame realignment; `win_events` tests pass. |
 | [#95](https://github.com/themuffinator/SDL-SZ/issues/95) | [#16989](https://github.com/libsdl-org/SDL/pull/16989) + [#17025](https://github.com/libsdl-org/SDL/issues/17025) | `2b1f2eab88` | Match Win32 `WM_GETMINMAXINFO` max size/position to monitor `rcWork` for maximized borderless windows; `win_events` tests pass. |
+| [#114](https://github.com/themuffinator/SDL-SZ/issues/114) | [#10966](https://github.com/libsdl-org/SDL/pull/10966) + [#10841](https://github.com/libsdl-org/SDL/issues/10841) | `6b3223e6c1` | Add zero-TOCTOU `SDL_CreateTempFile()` (exclusive delete-on-close / `O_TMPFILE` + `unlink`) and `SDL_CreateTempDirectory()` (`0700`/CSPRNG) APIs with dynapi and `testautomation_filesystem` tests. |
+| [#124](https://github.com/themuffinator/SDL-SZ/issues/124) | [#15812](https://github.com/libsdl-org/SDL/pull/15812) | `2415b29d9b` | Add least-privilege `permissions: contents: read` to GitHub workflows, pin all 18 external Actions to 40-char SHAs, and add `build-scripts/pin-github-actions.py` verifier. |
 | [#129](https://github.com/themuffinator/SDL-SZ/issues/129) | [#14547](https://github.com/libsdl-org/SDL/pull/14547) | `b34f27bcca` | Replace busy-wait polling in `METAL_WaitForFences` with refcounted `MetalFenceNotifier` condition wait and guard `numFences == 0`. |
 | [#167](https://github.com/themuffinator/SDL-SZ/issues/167) | [#17039](https://github.com/libsdl-org/SDL/issues/17039) | `15ea31c18d` | Fix unaligned UBSan accesses in AVX2/SSE4.1/NEON pixel swizzle & colorkey blitters and dispatch directly; 181/181 `surface` tests + 7/7 Clang UBSan pass. |
-
-Partial progress also landed on [#37](https://github.com/themuffinator/SDL-SZ/issues/37) (`285d373e55`: preserve compute write default usage alongside graphics write in Vulkan; `regression/gpu_vulkan_mem/buffer_write_only_default_usage` passes).
 
 ---
 
@@ -133,7 +143,7 @@ Also resolved inside backlog epics: `#11807` (`81e57147f8`), `#15638` (`a20530cf
 
 ---
 
-## Security & Memory-Safety Priority Queue (7)
+## Security & Memory-Safety Priority Queue (3)
 
 Strictly scoped to verified or active command-escaping, undefined behavior, untrusted-input parsing, symlink/temp-file hardening, and sanitizer/CI security gates.
 
@@ -141,15 +151,11 @@ Strictly scoped to verified or active command-escaping, undefined behavior, untr
 |---|---|---|---|---|---|
 | [#168](https://github.com/themuffinator/SDL-SZ/issues/168) | *SDL-SZ Native* | `high` | `quick-win` | `build` | ci: Configure SDL-SZ GitHub Actions matrix for regression suite and ASan/UBSan gates |
 | [#76](https://github.com/themuffinator/SDL-SZ/issues/76) | [#15728](https://github.com/libsdl-org/SDL/issues/15728) | `medium` | — | `filesystem` | Add cross-platform SDL_realpath() with symlink resolution |
-| [#78](https://github.com/themuffinator/SDL-SZ/issues/78) | [#13142](https://github.com/libsdl-org/SDL/issues/13142) | `medium` | — | `input` | Open evdev during init for Landlock compatibility and report permission errors |
 | [#79](https://github.com/themuffinator/SDL-SZ/issues/79) | [#12755](https://github.com/libsdl-org/SDL/issues/12755) | `medium` | — | `filesystem` | Add SDL_GetPathInfoWithProperties with option to not follow symlinks |
-| [#81](https://github.com/themuffinator/SDL-SZ/issues/81) | [#11411](https://github.com/libsdl-org/SDL/issues/11411) | `medium` | — | `platform-android` | Prevent Android OOM process kill on huge SDL_CreateSurface pixel allocations |
-| [#114](https://github.com/themuffinator/SDL-SZ/issues/114) | [#10966](https://github.com/libsdl-org/SDL/pull/10966) + [#10841](https://github.com/libsdl-org/SDL/issues/10841) | `medium` | `needs-design` | `filesystem` | Add secure SDL_SYS_CreateSafeTempFile and temporary folder APIs |
-| [#124](https://github.com/themuffinator/SDL-SZ/issues/124) | [#15812](https://github.com/libsdl-org/SDL/pull/15812) | `medium` | `quick-win` | `build` | ci: add least-privilege permissions and pin GitHub Action SHAs |
 
 ---
 
-## Verified Quick-Win Queue (6)
+## Verified Quick-Win Queue (5)
 
 Self-contained, well-scoped fixes and diagnostics ready to land with minimal design risk.
 
@@ -158,30 +164,17 @@ Self-contained, well-scoped fixes and diagnostics ready to land with minimal des
 | [#67](https://github.com/themuffinator/SDL-SZ/issues/67) | [#9834](https://github.com/libsdl-org/SDL/pull/9834) + [#9819](https://github.com/libsdl-org/SDL/pull/9819) | `high` | `robustness` | `core` | Add SDL_NODISCARD to resource creation and initialization functions |
 | [#168](https://github.com/themuffinator/SDL-SZ/issues/168) | *SDL-SZ Native* | `high` | `robustness`, `security` | `build` | ci: Configure SDL-SZ GitHub Actions matrix for regression suite and ASan/UBSan gates |
 | [#98](https://github.com/themuffinator/SDL-SZ/issues/98) | [#16739](https://github.com/libsdl-org/SDL/pull/16739) | `medium` | `efficiency`, `robustness` | `video` | Detect optimal pixel format for intermediate surfaces in more cases |
-| [#124](https://github.com/themuffinator/SDL-SZ/issues/124) | [#15812](https://github.com/libsdl-org/SDL/pull/15812) | `medium` | `security` | `build` | ci: add least-privilege permissions and pin GitHub Action SHAs |
 | [#94](https://github.com/themuffinator/SDL-SZ/issues/94) | [#17012](https://github.com/libsdl-org/SDL/pull/17012) | `low` | `robustness` | `build` | Disable versioned SONAME for SDL3 shared library on OpenHarmony |
 | [#103](https://github.com/themuffinator/SDL-SZ/issues/103) | [#15984](https://github.com/libsdl-org/SDL/pull/15984) | `low` | `robustness` | `video` | Skip desktop mode restoration on pure VGA DOS hardware to fix exit crash |
 
 ---
 
-## M1: Security, Safety & Quick-Win Bugfixes (12)
+## M1: Security, Safety & Quick-Win Bugfixes (0)
 
 Verified critical/high security, UB, escaping, memory safety, and small self-contained bugfixes ready to ship first.
 
-| SDL-SZ Issue | Upstream | Priority | Status | Pillars | Subsystem | Title |
-|---|---|---|---|---|---|---|
-| [#13](https://github.com/themuffinator/SDL-SZ/issues/13) | [#12200](https://github.com/libsdl-org/SDL/issues/12200) | `high` | `verified` | `efficiency`, `robustness` | `gpu` | Set StructureByteStride on D3D12 SDL_GPUBuffer views to fix AMD StructuredBuffer reads |
-| [#34](https://github.com/themuffinator/SDL-SZ/issues/34) | [#14914](https://github.com/libsdl-org/SDL/issues/14914) | `high` | — | `efficiency`, `robustness` | `gpu` | Fix Vulkan SDL_GPU virtual memory reservation leak on Windows with SPIR-V only |
-| [#35](https://github.com/themuffinator/SDL-SZ/issues/35) | [#14809](https://github.com/libsdl-org/SDL/issues/14809) | `high` | — | `efficiency`, `robustness` | `gpu` | Fix SDL_GPU STORAGE_READ vs SAMPLER validation errors and Vulkan layout overhead |
-| [#37](https://github.com/themuffinator/SDL-SZ/issues/37) | [#14754](https://github.com/libsdl-org/SDL/issues/14754) | `high` | — | `robustness` | `gpu` | Fix Vulkan GPU barriers for indirect draw buffers and compute-to-compute textures |
-| [#51](https://github.com/themuffinator/SDL-SZ/issues/51) | [#12487](https://github.com/libsdl-org/SDL/issues/12487) | `high` | — | `robustness` | `gpu` | Fix Vulkan SDL_UploadToGPUTexture cubemap upload validation and granularity bug |
-| [#54](https://github.com/themuffinator/SDL-SZ/issues/54) | [#11843](https://github.com/libsdl-org/SDL/issues/11843) | `high` | — | `robustness` | `platform-win32` | Fix undefined behavior in Windows WM_POINTER pen event handling |
-| [#58](https://github.com/themuffinator/SDL-SZ/issues/58) | [#11343](https://github.com/libsdl-org/SDL/issues/11343) | `high` | — | `robustness` | `gpu` | Fix diverging and broken integer color target clears across SDL_GPU backends |
-| [#78](https://github.com/themuffinator/SDL-SZ/issues/78) | [#13142](https://github.com/libsdl-org/SDL/issues/13142) | `medium` | — | `robustness`, `security` | `input` | Open evdev during init for Landlock compatibility and report permission errors |
-| [#80](https://github.com/themuffinator/SDL-SZ/issues/80) | [#12049](https://github.com/libsdl-org/SDL/issues/12049) | `medium` | — | `robustness` | `gpu` | Add debug-mode resource usage flag validation across SDL_GPU bindings |
-| [#81](https://github.com/themuffinator/SDL-SZ/issues/81) | [#11411](https://github.com/libsdl-org/SDL/issues/11411) | `medium` | — | `robustness`, `security` | `platform-android` | Prevent Android OOM process kill on huge SDL_CreateSurface pixel allocations |
-| [#114](https://github.com/themuffinator/SDL-SZ/issues/114) | [#10966](https://github.com/libsdl-org/SDL/pull/10966) + [#10841](https://github.com/libsdl-org/SDL/issues/10841) | `medium` | `needs-design` | `feature`, `security` | `filesystem` | Add secure SDL_SYS_CreateSafeTempFile and temporary folder APIs |
-| [#124](https://github.com/themuffinator/SDL-SZ/issues/124) | [#15812](https://github.com/libsdl-org/SDL/pull/15812) | `medium` | `quick-win` | `security` | `build` | ci: add least-privilege permissions and pin GitHub Action SHAs |
+*All issues in this milestone have been resolved!*
+
 
 ---
 
