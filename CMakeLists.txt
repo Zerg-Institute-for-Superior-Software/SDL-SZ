@@ -126,6 +126,9 @@ list(APPEND CMAKE_REQUIRED_LINK_OPTIONS ${SDL_CHECK_REQUIRED_LINK_OPTIONS})
 # Get the platform
 SDL_DetectCMakePlatform()
 
+# Fallback POSIX preseed (must run after SDL_DetectCMakePlatform and all platform-specific preseeds)
+include("${SDL3_SOURCE_DIR}/cmake/PreseedPOSIXCache.cmake")
+
 # Don't mistake macOS for unix
 if(UNIX AND NOT ANDROID AND NOT APPLE AND NOT RISCOS)
   set(UNIX_SYS ON)
