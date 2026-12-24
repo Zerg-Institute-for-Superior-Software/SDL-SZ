@@ -638,7 +638,7 @@ bool SDL_SYS_KillProcess(SDL_Process *process, bool force)
 
 static bool IsBackgroundProcessAlive(pid_t pid)
 {
-    if (kill(pid, 0) != 0) {
+    if (kill(pid, 0) != 0 && errno != EPERM) {
         return false;
     }
 #ifdef SDL_PLATFORM_LINUX

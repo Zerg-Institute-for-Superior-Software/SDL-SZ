@@ -648,7 +648,9 @@ extern SDL_DECLSPEC char * SDLCALL SDL_GetCurrentDirectory(void);
  *
  * On POSIX platforms this wraps `realpath()`. On Windows this resolves the
  * final normalized path via `GetFinalPathNameByHandleW()` and strips standard
- * `\\\\?\\` extended-length prefixes where applicable.
+ * `\\\\?\\` extended-length prefixes when the resolved path fits within
+ * `MAX_PATH` (preserving `\\\\?\\` for long paths so the returned path remains
+ * usable).
  *
  * \param path the UTF-8 path to resolve.
  * \returns a newly allocated UTF-8 string containing the canonical absolute

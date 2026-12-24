@@ -14,6 +14,9 @@
 
 #include <errno.h>
 #include <spawn.h>
+#ifdef SDL_PLATFORM_LINUX
+#include <sys/prctl.h>
+#endif
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -939,6 +942,42 @@ static void wait_background_zombie(void)
     CHECK_INT(exit_code, 0);
 
     CHECK_INT(waitpid(zombie, NULL, 0), zombie);
+
+    /* Verify a process whose comm contains ") Z " is not misclassified as a zombie while alive */
+    {
+        int ready_pipe[2];
+        char byte = 0;
+        ssize_t nread;
+
+        REQUIRE(pipe(ready_pipe) == 0);
+        zombie = fork();
+        REQUIRE(zombie >= 0);
+        if (zombie == 0) {
+            close(ready_pipe[0]);
+            prctl(PR_SET_NAME, "foo) Z ", 0, 0, 0);
+            if (write(ready_pipe[1], "1", 1) != 1) {
+                _exit(1);
+            }
+            close(ready_pipe[1]);
+            for (;;) {
+                pause();
+            }
+        }
+        close(ready_pipe[1]);
+        do {
+            nread = read(ready_pipe[0], &byte, 1);
+        } while (nread < 0 && errno == EINTR);
+        close(ready_pipe[0]);
+        REQUIRE(nread == 1);
+
+        CHECK(IsBackgroundProcessAlive(zombie));
+
+        REQUIRE(kill(zombie, SIGKILL) == 0);
+        WaitForChildExit(zombie);
+        CHECK_INT(kill(zombie, 0), 0);
+        CHECK(!IsBackgroundProcessAlive(zombie));
+        CHECK_INT(waitpid(zombie, NULL, 0), zombie);
+    }
 #else
     SKIP("Linux-only /proc zombie detection test");
 #endif

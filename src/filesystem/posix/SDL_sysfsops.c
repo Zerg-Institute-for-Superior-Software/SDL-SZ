@@ -542,16 +542,24 @@ char *SDL_SYS_GetCurrentDirectory(void)
 char *SDL_SYS_RealPath(const char *path)
 {
 #if defined(HAVE_REALPATH)
+    if (*path == '\0') {
+        SDL_SetError("Can't resolve path: %s", strerror(ENOENT));
+        return NULL;
+    }
+
     const char *target = path;
     char *apath = NULL;
 
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_OPENHARMONY)
     if (*path != '/') {
-        SDL_asprintf(&apath, "%s/%s", SDL_GetPlatformInternalStoragePath(), path);
-        if (!apath) {
-            return NULL;
+        const char *storage = SDL_GetPlatformInternalStoragePath();
+        if (storage && *storage) {
+            SDL_asprintf(&apath, "%s/%s", storage, path);
+            if (!apath) {
+                return NULL;
+            }
+            target = apath;
         }
-        target = apath;
     }
 #elif defined(SDL_PLATFORM_IOS)
     if (*path != '/') {
@@ -568,40 +576,58 @@ char *SDL_SYS_RealPath(const char *path)
     }
 #endif
 
-    long path_max = 0;
-#ifdef PATH_MAX
-    path_max = PATH_MAX;
-#elif defined(_PC_PATH_MAX)
-    path_max = pathconf(target, _PC_PATH_MAX);
-#endif
-    if (path_max <= 0) {
-        path_max = 4096;
-    }
-
-    char *resolved = (char *)SDL_malloc((size_t)path_max + 1);
-    if (!resolved) {
-        SDL_free(apath);
-        return NULL;
-    }
-
-    char *rc = realpath(target, resolved);
+    // Prefer POSIX.1-2008 realpath(path, NULL) to avoid fixed PATH_MAX buffer overflows on
+    // systems where PATH_MAX is undefined or resolved paths exceed PATH_MAX.
+    char *sys_resolved = realpath(target, NULL);
+    int origerrno = sys_resolved ? 0 : errno;
 #if defined(SDL_PLATFORM_IOS)
-    if (!rc && apath) {
-        rc = realpath(path, resolved);
+    if (!sys_resolved && apath) {
+        sys_resolved = realpath(path, NULL);
+        origerrno = sys_resolved ? 0 : errno;
     }
 #endif
-    SDL_free(apath);
 
-    if (!rc) {
-        const int origerrno = errno;
-        SDL_free(resolved);
-        SDL_SetError("Can't resolve path: %s", strerror(origerrno));
-        return NULL;
+    if (sys_resolved) {
+        char *result = SDL_strdup(sys_resolved);
+        free(sys_resolved); // This should NOT be SDL_free()
+        SDL_free(apath);
+        return result;
     }
 
-    const size_t len = SDL_strlen(resolved);
-    char *shrunk = (char *)SDL_realloc(resolved, len + 1);
-    return shrunk ? shrunk : resolved;
+#if defined(PATH_MAX)
+    // Fallback for pre-POSIX.1-2008 libc implementations that reject a NULL buffer with EINVAL.
+    if (origerrno == EINVAL) {
+        char *resolved = (char *)SDL_malloc((size_t)PATH_MAX + 1);
+        if (!resolved) {
+            SDL_free(apath);
+            return NULL;
+        }
+
+        char *rc = realpath(target, resolved);
+        origerrno = rc ? 0 : errno;
+#if defined(SDL_PLATFORM_IOS)
+        if (!rc && apath) {
+            rc = realpath(path, resolved);
+            origerrno = rc ? 0 : errno;
+        }
+#endif
+        SDL_free(apath);
+
+        if (!rc) {
+            SDL_free(resolved);
+            SDL_SetError("Can't resolve path: %s", strerror(origerrno));
+            return NULL;
+        }
+
+        const size_t len = SDL_strlen(resolved);
+        char *shrunk = (char *)SDL_realloc(resolved, len + 1);
+        return shrunk ? shrunk : resolved;
+    }
+#endif
+
+    SDL_free(apath);
+    SDL_SetError("Can't resolve path: %s", strerror(origerrno));
+    return NULL;
 #else
     (void)path;
     SDL_Unsupported();

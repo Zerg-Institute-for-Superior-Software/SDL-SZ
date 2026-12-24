@@ -791,6 +791,36 @@ static int SDLCALL filesystem_testRealPath(void *arg)
         }
     }
 
+    /* Verify SDL_realpath() respects custom SDL_SetMemoryFunctions() allocators with zero leaks */
+    {
+        char *real_custom = NULL;
+        SDL_GetMemoryFunctions(&counted_memory.malloc_func, &counted_memory.calloc_func, &counted_memory.realloc_func, &counted_memory.free_func);
+        counted_memory.thread = SDL_GetCurrentThreadID();
+        counted_memory.count = 0;
+        SDL_SetMemoryFunctions(CountingMalloc, CountingCalloc, CountingRealloc, CountingFree);
+        real_custom = SDL_realpath(target);
+        SDL_SetMemoryFunctions(counted_memory.malloc_func, counted_memory.calloc_func, counted_memory.realloc_func, counted_memory.free_func);
+        SDLTest_AssertCheck(real_custom != NULL, "Verify SDL_realpath succeeds with custom allocator");
+        if (real_custom) {
+            SDLTest_AssertCheck(SDL_strcmp(real_custom, real_target) == 0, "Verify custom-allocator SDL_realpath matches");
+            SDLTest_AssertCheck(counted_memory.count == 1, "Verify exactly 1 live SDL allocation from SDL_realpath, got %d", counted_memory.count);
+            CountingFree(real_custom);
+            SDLTest_AssertCheck(counted_memory.count == 0, "Verify zero leaked allocations after SDL_free, got %d", counted_memory.count);
+        }
+    }
+
+    /* Verify empty path still fails even when invalid parameter checks are disabled */
+    {
+        const char *old_hint = SDL_GetHint(SDL_HINT_INVALID_PARAM_CHECKS);
+        char *saved_hint = old_hint ? SDL_strdup(old_hint) : NULL;
+        SDL_SetHint(SDL_HINT_INVALID_PARAM_CHECKS, "0");
+        res = SDL_realpath("");
+        SDLTest_AssertCheck(res == NULL, "Verify SDL_realpath(\"\") fails even with SDL_HINT_INVALID_PARAM_CHECKS=0");
+        SDL_free(res);
+        SDL_SetHint(SDL_HINT_INVALID_PARAM_CHECKS, saved_hint);
+        SDL_free(saved_hint);
+    }
+
     SDL_free(real_target);
     SDL_free(real_dotdot);
     SDL_free(real_dot);

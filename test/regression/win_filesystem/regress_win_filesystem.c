@@ -223,14 +223,14 @@ static void path_info_symlink(void)
 /* Creates a junction that leads to the new folder 'target'. Unlike symbolic links, everyone can do that. */
 static bool CreateJunction(const char *name, const char *target)
 {
-    char command[128];
+    char command[1024];
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_Process *process;
     int exit_code = -1;
 
     SDL_RemovePath(name);
     REQUIRE(SDL_CreateDirectory(target));
-    SDL_snprintf(command, sizeof(command), "cmd.exe /d /c mklink /j %s %s", name, target);
+    SDL_snprintf(command, sizeof(command), "cmd.exe /d /c mklink /j \"%s\" \"%s\"", name, target);
     SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_CMDLINE_STRING, command);
     process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
@@ -304,6 +304,123 @@ static void realpath_junction(void)
     SDL_free(real_junction);
     SDL_free(real_target);
     CHECK(SDL_RemovePath("regress_rp_junction"));
+}
+
+static void realpath_long_path(void)
+{
+    const char *cwd = GetWorkingDirectory();
+    char root[1024];
+    char cur[2048];
+    char mid_dir[1024];
+    char long_file[2048];
+    char via_junction[1024];
+    char j_name[512];
+    char *real_long = NULL;
+    char *real_again = NULL;
+    char *real_via_j = NULL;
+    SDL_PathInfo info;
+    WCHAR *wpath;
+    HANDLE hFile;
+    int i;
+    bool junction_created = false;
+
+    SDL_snprintf(root, sizeof(root), "\\\\?\\%s\\regress_rp_long", cwd);
+    SDL_strlcpy(cur, root, sizeof(cur));
+    wpath = WIN_UTF8ToStringW(cur);
+    REQUIRE(wpath != NULL);
+    CreateDirectoryW(wpath, NULL);
+    SDL_free(wpath);
+
+    /* Create 6 nested 40-char segments (> 260 chars total); record segment 3 (< MAX_PATH) as junction target. */
+    mid_dir[0] = '\0';
+    for (i = 0; i < 6; ++i) {
+        SDL_strlcat(cur, "\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sizeof(cur));
+        wpath = WIN_UTF8ToStringW(cur);
+        REQUIRE(wpath != NULL);
+        if (!CreateDirectoryW(wpath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            SDL_free(wpath);
+            SKIP("cannot create long directory hierarchy here");
+        }
+        SDL_free(wpath);
+        if (i == 2) {
+            /* Strip \\?\ prefix for mid_dir (guaranteed < MAX_PATH if cwd is reasonably short) */
+            SDL_strlcpy(mid_dir, cur + 4, sizeof(mid_dir));
+        }
+    }
+
+    SDL_snprintf(long_file, sizeof(long_file), "%s\\target.txt", cur);
+    REQUIRE(SDL_strlen(long_file) > MAX_PATH + 4);
+
+    wpath = WIN_UTF8ToStringW(long_file);
+    REQUIRE(wpath != NULL);
+    hFile = CreateFileW(wpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    SDL_free(wpath);
+    REQUIRE(hFile != INVALID_HANDLE_VALUE);
+    CloseHandle(hFile);
+
+    real_long = SDL_realpath(long_file);
+    CHECK(real_long != NULL);
+    if (real_long) {
+        CHECK(SDL_strncmp(real_long, "\\\\?\\", 4) == 0);
+        SDL_zero(info);
+        CHECK(SDL_GetPathInfo(real_long, &info));
+        CHECK_INT(info.type, SDL_PATHTYPE_FILE);
+
+        real_again = SDL_realpath(real_long);
+        CHECK(real_again != NULL);
+        if (real_again) {
+            CHECK(SDL_strcmp(real_long, real_again) == 0);
+        }
+    }
+
+    /* Short input path via NTFS junction whose resolved canonical path exceeds MAX_PATH */
+    if (mid_dir[0] != '\0' && SDL_strlen(mid_dir) < MAX_PATH - 16) {
+        SDL_snprintf(j_name, sizeof(j_name), "%s\\regress_rp_long_j", cwd);
+        if (CreateJunction(j_name, mid_dir)) {
+            junction_created = true;
+            SDL_snprintf(via_junction, sizeof(via_junction),
+                         "%s\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\target.txt",
+                         j_name);
+            if (SDL_strlen(via_junction) < MAX_PATH) {
+                real_via_j = SDL_realpath(via_junction);
+                CHECK(real_via_j != NULL);
+                if (real_via_j && real_long) {
+                    CHECK(SDL_strcmp(real_via_j, real_long) == 0);
+                    CHECK(SDL_GetPathInfo(real_via_j, NULL));
+                }
+            }
+        }
+    }
+
+    SDL_free(real_via_j);
+    SDL_free(real_again);
+    SDL_free(real_long);
+
+    if (junction_created) {
+        SDL_RemovePath(j_name);
+    }
+
+    wpath = WIN_UTF8ToStringW(long_file);
+    if (wpath) {
+        DeleteFileW(wpath);
+        SDL_free(wpath);
+    }
+    for (i = 0; i < 6; ++i) {
+        wpath = WIN_UTF8ToStringW(cur);
+        if (wpath) {
+            RemoveDirectoryW(wpath);
+            SDL_free(wpath);
+        }
+        char *slash = SDL_strrchr(cur, '\\');
+        if (slash) {
+            *slash = '\0';
+        }
+    }
+    wpath = WIN_UTF8ToStringW(root);
+    if (wpath) {
+        RemoveDirectoryW(wpath);
+        SDL_free(wpath);
+    }
 }
 
 static void path_info_junction_nofollow(void)
@@ -559,6 +676,7 @@ static const RegressionCase cases[] = {
     { "path_info_symlink", path_info_symlink },
     { "path_info_junction", path_info_junction },
     { "realpath_junction", realpath_junction },
+    { "realpath_long_path", realpath_long_path },
     { "path_info_junction_nofollow", path_info_junction_nofollow },
     { "create_directory_junction", create_directory_junction },
     { "glob_junction_cycle", glob_junction_cycle },

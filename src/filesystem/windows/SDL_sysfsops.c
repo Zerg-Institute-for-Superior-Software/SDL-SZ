@@ -418,16 +418,29 @@ char *SDL_SYS_RealPath(const char *path)
         NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
-        if (err == ERROR_CANT_ACCESS_FILE && GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES) {
-            // Reparse points that are not links (such as store app execution aliases) cannot be opened directly.
-            char *fallback = WIN_FullPathFallback(wpath);
+        if (err == ERROR_CANT_ACCESS_FILE && GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES && !IsLinkReparsePoint(wpath)) {
+            // Reparse points that are not links (such as store app execution aliases) cannot be opened without
+            // FILE_FLAG_OPEN_REPARSE_POINT; reopen the reparse point itself so GetFinalPathNameByHandleW still
+            // resolves parent junctions/symlinks and normalizes casing.
+            hFile = CreateFileW(
+                wpath,
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                NULL,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                NULL);
+            if (hFile == INVALID_HANDLE_VALUE) {
+                char *fallback = WIN_FullPathFallback(wpath);
+                SDL_free(wpath);
+                return fallback;
+            }
+        } else {
             SDL_free(wpath);
-            return fallback;
+            SetLastError(err);
+            WIN_SetError("Can't resolve path");
+            return NULL;
         }
-        SDL_free(wpath);
-        SetLastError(err);
-        WIN_SetError("Can't resolve path");
-        return NULL;
     }
 
     DWORD buflen = MAX_PATH + 1;
@@ -483,15 +496,16 @@ char *SDL_SYS_RealPath(const char *path)
     }
 
     const WCHAR *out_wpath = wbuf;
-    if (len >= 8 && SDL_memcmp(wbuf, L"\\\\?\\UNC\\", 8 * sizeof(WCHAR)) == 0) {
-        // Convert "\\?\UNC\server\share\..." to "\\server\share\...".
+    const bool safe_end = (len > 0 && wbuf[len - 1] != L' ' && wbuf[len - 1] != L'.');
+    if (safe_end && len >= 8 && (len - 6) < MAX_PATH && SDL_memcmp(wbuf, L"\\\\?\\UNC\\", 8 * sizeof(WCHAR)) == 0) {
+        // Convert "\\?\UNC\server\share\..." to "\\server\share\..." when it fits in MAX_PATH.
         wbuf[6] = L'\\';
         out_wpath = wbuf + 6;
-    } else if (len >= 6 &&
+    } else if (safe_end && len >= 7 && (len - 4) < MAX_PATH &&
                SDL_memcmp(wbuf, L"\\\\?\\", 4 * sizeof(WCHAR)) == 0 &&
                ((wbuf[4] >= L'A' && wbuf[4] <= L'Z') || (wbuf[4] >= L'a' && wbuf[4] <= L'z')) &&
-               wbuf[5] == L':') {
-        // Convert "\\?\C:\..." to "C:\...", preserving "\\?\Volume{...}\" paths.
+               wbuf[5] == L':' && wbuf[6] == L'\\') {
+        // Convert "\\?\C:\..." to "C:\..." when it fits in MAX_PATH, preserving long paths and "\\?\Volume{...}\" paths.
         out_wpath = wbuf + 4;
     }
 

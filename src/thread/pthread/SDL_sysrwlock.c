@@ -129,6 +129,7 @@ struct SDL_RWLock
     pthread_mutex_t lock;
     pthread_cond_t unlocked;
     int num_readers;
+    int num_waiters;
     bool write_locked;
 };
 
@@ -166,7 +167,9 @@ void SDL_LockRWLockForReading(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS 
         int rc = pthread_mutex_lock(&rwlock->lock);
         SDL_assert(rc == 0);
         while (rwlock->write_locked) {
+            rwlock->num_waiters++;
             rc = pthread_cond_wait(&rwlock->unlocked, &rwlock->lock);
+            rwlock->num_waiters--;
             SDL_assert(rc == 0);
         }
         rwlock->num_readers++;
@@ -182,7 +185,9 @@ void SDL_LockRWLockForWriting(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS 
         int rc = pthread_mutex_lock(&rwlock->lock);
         SDL_assert(rc == 0);
         while (rwlock->write_locked || rwlock->num_readers > 0) {
+            rwlock->num_waiters++;
             rc = pthread_cond_wait(&rwlock->unlocked, &rwlock->lock);
+            rwlock->num_waiters--;
             SDL_assert(rc == 0);
         }
         rwlock->write_locked = true;
@@ -239,11 +244,12 @@ void SDL_UnlockRWLock(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS  // clan
         SDL_assert(rc == 0);
         if (rwlock->write_locked) {
             rwlock->write_locked = false;
-        } else {
-            SDL_assert(rwlock->num_readers > 0);
+        } else if (rwlock->num_readers > 0) {
             rwlock->num_readers--;
+        } else {
+            SDL_assert(!"Unlocking an unlocked rwlock");
         }
-        if (rwlock->num_readers == 0) {
+        if (rwlock->num_readers == 0 && rwlock->num_waiters > 0) {
             // Broadcast before unlocking so a waking waiter cannot destroy the rwlock mid-broadcast.
             rc = pthread_cond_broadcast(&rwlock->unlocked);
             SDL_assert(rc == 0);
