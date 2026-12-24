@@ -8681,10 +8681,43 @@ static void VULKAN_BeginRenderPass(
 
     int clearIndex = 0;
     for (i = 0; i < numColorTargets; i += 1) {
-        clearValues[clearIndex].color.float32[0] = colorTargetInfos[i].clear_color.r;
-        clearValues[clearIndex].color.float32[1] = colorTargetInfos[i].clear_color.g;
-        clearValues[clearIndex].color.float32[2] = colorTargetInfos[i].clear_color.b;
-        clearValues[clearIndex].color.float32[3] = colorTargetInfos[i].clear_color.a;
+        const SDL_GPUTextureFormat targetFormat = ((VulkanTextureContainer *)colorTargetInfos[i].texture)->header.info.format;
+        const float rgba[4] = {
+            colorTargetInfos[i].clear_color.r,
+            colorTargetInfos[i].clear_color.g,
+            colorTargetInfos[i].clear_color.b,
+            colorTargetInfos[i].clear_color.a
+        };
+        if (IsUnsignedIntegerFormat(targetFormat)) {
+            for (int c = 0; c < 4; c += 1) {
+                const double v = (double)rgba[c];
+                if (SDL_isnan(v) || v <= 0.0) {
+                    clearValues[clearIndex].color.uint32[c] = 0;
+                } else if (v >= (double)SDL_MAX_UINT32) {
+                    clearValues[clearIndex].color.uint32[c] = SDL_MAX_UINT32;
+                } else {
+                    clearValues[clearIndex].color.uint32[c] = (Uint32)v;
+                }
+            }
+        } else if (IsSignedIntegerFormat(targetFormat)) {
+            for (int c = 0; c < 4; c += 1) {
+                const double v = (double)rgba[c];
+                if (SDL_isnan(v)) {
+                    clearValues[clearIndex].color.int32[c] = 0;
+                } else if (v <= (double)SDL_MIN_SINT32) {
+                    clearValues[clearIndex].color.int32[c] = SDL_MIN_SINT32;
+                } else if (v >= (double)SDL_MAX_SINT32) {
+                    clearValues[clearIndex].color.int32[c] = SDL_MAX_SINT32;
+                } else {
+                    clearValues[clearIndex].color.int32[c] = (Sint32)v;
+                }
+            }
+        } else {
+            clearValues[clearIndex].color.float32[0] = rgba[0];
+            clearValues[clearIndex].color.float32[1] = rgba[1];
+            clearValues[clearIndex].color.float32[2] = rgba[2];
+            clearValues[clearIndex].color.float32[3] = rgba[3];
+        }
         clearIndex += 1;
 
         if (colorTargetInfos[i].store_op == SDL_GPU_STOREOP_RESOLVE || colorTargetInfos[i].store_op == SDL_GPU_STOREOP_RESOLVE_AND_STORE) {

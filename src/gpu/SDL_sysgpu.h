@@ -451,7 +451,7 @@ static inline bool IsStencilFormat(
     }
 }
 
-static inline bool IsIntegerFormat(
+static inline bool IsUnsignedIntegerFormat(
     SDL_GPUTextureFormat format)
 {
     switch (format) {
@@ -464,6 +464,17 @@ static inline bool IsIntegerFormat(
     case SDL_GPU_TEXTUREFORMAT_R32_UINT:
     case SDL_GPU_TEXTUREFORMAT_R32G32_UINT:
     case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_UINT:
+        return true;
+
+    default:
+        return false;
+    }
+}
+
+static inline bool IsSignedIntegerFormat(
+    SDL_GPUTextureFormat format)
+{
+    switch (format) {
     case SDL_GPU_TEXTUREFORMAT_R8_INT:
     case SDL_GPU_TEXTUREFORMAT_R8G8_INT:
     case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_INT:
@@ -478,6 +489,12 @@ static inline bool IsIntegerFormat(
     default:
         return false;
     }
+}
+
+static inline bool IsIntegerFormat(
+    SDL_GPUTextureFormat format)
+{
+    return IsUnsignedIntegerFormat(format) || IsSignedIntegerFormat(format);
 }
 
 static inline bool IsCompressedFormat(

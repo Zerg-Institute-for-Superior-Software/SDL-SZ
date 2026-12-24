@@ -2310,6 +2310,93 @@ static void single_instance_creation(void)
     SDL_Quit();
 }
 
+static void integer_color_target_clears(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTextureCreateInfo tex_info;
+    SDL_GPUTexture *uint_tex, *sint_tex, *float_tex;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUColorTargetInfo targets[3];
+    SDL_GPURenderPass *pass;
+    const float nan_val = SDL_sqrtf(-1.0f);
+
+    SDL_zero(tex_info);
+    tex_info.type = SDL_GPU_TEXTURETYPE_2D;
+    tex_info.width = 16;
+    tex_info.height = 16;
+    tex_info.layer_count_or_depth = 1;
+    tex_info.num_levels = 1;
+    tex_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UINT;
+    uint_tex = SDL_CreateGPUTexture(device, &tex_info);
+    REQUIRE(uint_tex != NULL);
+
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_INT;
+    sint_tex = SDL_CreateGPUTexture(device, &tex_info);
+    REQUIRE(sint_tex != NULL);
+
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    float_tex = SDL_CreateGPUTexture(device, &tex_info);
+    REQUIRE(float_tex != NULL);
+
+    SDL_zero(targets);
+    targets[0].texture = uint_tex;
+    targets[0].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[0].store_op = SDL_GPU_STOREOP_STORE;
+    targets[0].clear_color.r = 255.0f;
+    targets[0].clear_color.g = -10.0f;
+    targets[0].clear_color.b = nan_val;
+    targets[0].clear_color.a = 1.0e20f;
+
+    targets[1].texture = sint_tex;
+    targets[1].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[1].store_op = SDL_GPU_STOREOP_STORE;
+    targets[1].clear_color.r = -42.0f;
+    targets[1].clear_color.g = 12345.0f;
+    targets[1].clear_color.b = nan_val;
+    targets[1].clear_color.a = -1.0e20f;
+
+    targets[2].texture = float_tex;
+    targets[2].load_op = SDL_GPU_LOADOP_CLEAR;
+    targets[2].store_op = SDL_GPU_STOREOP_STORE;
+    targets[2].clear_color.r = 0.25f;
+    targets[2].clear_color.g = 0.5f;
+    targets[2].clear_color.b = 0.75f;
+    targets[2].clear_color.a = 1.0f;
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    pass = SDL_BeginGPURenderPass(cmd, targets, 3, NULL);
+    REQUIRE(pass != NULL);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    REQUIRE(fake.last_clear_value_count == 3);
+    CHECK(fake.last_clear_values[0].color.uint32[0] == 255U);
+    CHECK(fake.last_clear_values[0].color.uint32[1] == 0U);
+    CHECK(fake.last_clear_values[0].color.uint32[2] == 0U);
+    CHECK(fake.last_clear_values[0].color.uint32[3] == SDL_MAX_UINT32);
+
+    CHECK_INT(fake.last_clear_values[1].color.int32[0], -42);
+    CHECK_INT(fake.last_clear_values[1].color.int32[1], 12345);
+    CHECK_INT(fake.last_clear_values[1].color.int32[2], 0);
+    CHECK(fake.last_clear_values[1].color.int32[3] == SDL_MIN_SINT32);
+
+    CHECK(fake.last_clear_values[2].color.float32[0] == 0.25f);
+    CHECK(fake.last_clear_values[2].color.float32[1] == 0.5f);
+    CHECK(fake.last_clear_values[2].color.float32[2] == 0.75f);
+    CHECK(fake.last_clear_values[2].color.float32[3] == 1.0f);
+
+    SDL_ReleaseGPUTexture(device, float_tex);
+    SDL_ReleaseGPUTexture(device, sint_tex);
+    SDL_ReleaseGPUTexture(device, uint_tex);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2342,6 +2429,7 @@ static const RegressionCase cases[] = {
     { "defragmentation_without_memory", defragmentation_without_memory },
     { "documented_glsl_declarations", documented_glsl_declarations },
     { "single_instance_creation", single_instance_creation },
+    { "integer_color_target_clears", integer_color_target_clears },
     { NULL, NULL }
 };
 

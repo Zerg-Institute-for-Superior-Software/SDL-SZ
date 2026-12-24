@@ -87,6 +87,8 @@ static struct
     FakeObject *framebuffer;   /* of the last render pass */
     FakeObject *pipeline;      /* bound to the command buffer */
     FakeObject *bound_sets[4]; /* bound to the command buffer */
+    VkClearValue last_clear_values[8];
+    Uint32 last_clear_value_count;
 } fake;
 
 static void FakeError(const char *message)
@@ -532,6 +534,10 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdBeginRenderPass(VkCommandBuffer comm
     fake.framebuffer = FakeFind(VK_OBJECT_TYPE_FRAMEBUFFER, FAKE_HANDLE(info->framebuffer));
     if (render_pass && fake.framebuffer && render_pass->num_attachments != fake.framebuffer->num_attachments) {
         FakeError("the framebuffer doesn't have the attachments of the render pass");
+    }
+    fake.last_clear_value_count = SDL_min(info->clearValueCount, (Uint32)SDL_arraysize(fake.last_clear_values));
+    if (fake.last_clear_value_count > 0 && info->pClearValues) {
+        SDL_memcpy(fake.last_clear_values, info->pClearValues, fake.last_clear_value_count * sizeof(VkClearValue));
     }
     fake.in_render_pass = true;
 }
