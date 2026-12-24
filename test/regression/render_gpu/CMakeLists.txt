@@ -13,4 +13,5 @@ add_sdl_regression_test(render_gpu
         fragment_uniform_validation
         streaming_texture_zero_copy
         flush_submits_command_buffer
+        streaming_update_reuses_transfer_buffer
 )

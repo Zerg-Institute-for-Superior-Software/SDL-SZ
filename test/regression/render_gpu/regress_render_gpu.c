@@ -737,6 +737,67 @@ static void flush_submits_command_buffer(void)
     DestroyRenderer(renderer);
 }
 
+/* Streaming SDL_UpdateTexture / SDL_UpdateYUVTexture / SDL_UpdateNVTexture must
+ * reuse a single cached transfer buffer per texture instead of allocating and
+ * destroying new transfer buffers on every frame. */
+static void streaming_update_reuses_transfer_buffer(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *rgba_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 16, 16);
+    SDL_Texture *iyuv_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, 16, 16);
+    SDL_Texture *nv12_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_NV12, SDL_TEXTUREACCESS_STREAMING, 16, 16);
+    Uint8 rgba_pixels[16 * 16 * 4];
+    Uint8 y_plane[16 * 16];
+    Uint8 u_plane[8 * 8];
+    Uint8 v_plane[8 * 8];
+    Uint8 uv_plane[8 * 16];
+    int buffers_after_warmup = 0;
+    int i;
+
+    REQUIRE(rgba_tex != NULL);
+    REQUIRE(iyuv_tex != NULL);
+    REQUIRE(nv12_tex != NULL);
+
+    for (i = 0; i < 16; ++i) {
+        SDL_memset(rgba_pixels, (Uint8)(0x10 + i), sizeof(rgba_pixels));
+        SDL_memset(y_plane, (Uint8)(0x20 + i), sizeof(y_plane));
+        SDL_memset(u_plane, (Uint8)(0x40 + i), sizeof(u_plane));
+        SDL_memset(v_plane, (Uint8)(0x60 + i), sizeof(v_plane));
+        SDL_memset(uv_plane, (Uint8)(0x80 + i), sizeof(uv_plane));
+
+        fake_render.num_uploads = 0;
+        CHECK(SDL_UpdateTexture(rgba_tex, NULL, rgba_pixels, 16 * 4));
+        CHECK_INT(fake_render.num_uploads, 1);
+        CHECK_INT(fake_render.uploads[0].pixels[0], (Uint8)(0x10 + i));
+
+        fake_render.num_uploads = 0;
+        CHECK(SDL_UpdateYUVTexture(iyuv_tex, NULL, y_plane, 16, u_plane, 8, v_plane, 8));
+        CHECK_INT(fake_render.num_uploads, 3);
+        CHECK_INT(fake_render.uploads[0].pixels[0], (Uint8)(0x20 + i));
+        CHECK_INT(fake_render.uploads[1].pixels[0], (Uint8)(0x40 + i));
+        CHECK_INT(fake_render.uploads[2].pixels[0], (Uint8)(0x60 + i));
+
+        fake_render.num_uploads = 0;
+        CHECK(SDL_UpdateNVTexture(nv12_tex, NULL, y_plane, 16, uv_plane, 16));
+        CHECK_INT(fake_render.num_uploads, 2);
+        CHECK_INT(fake_render.uploads[0].pixels[0], (Uint8)(0x20 + i));
+        CHECK_INT(fake_render.uploads[1].pixels[0], (Uint8)(0x80 + i));
+
+        CHECK(SDL_RenderPresent(renderer));
+        if (i == 2) {
+            buffers_after_warmup = FakeCountObjects(VK_OBJECT_TYPE_BUFFER);
+        }
+    }
+
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_BUFFER), buffers_after_warmup);
+    CHECK_INT(fake.num_errors, 0);
+
+    SDL_DestroyTexture(nv12_tex);
+    SDL_DestroyTexture(iyuv_tex);
+    SDL_DestroyTexture(rgba_tex);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -750,6 +811,7 @@ static const RegressionCase cases[] = {
     { "fragment_uniform_validation", fragment_uniform_validation },
     { "streaming_texture_zero_copy", streaming_texture_zero_copy },
     { "flush_submits_command_buffer", flush_submits_command_buffer },
+    { "streaming_update_reuses_transfer_buffer", streaming_update_reuses_transfer_buffer },
     { NULL, NULL }
 };
 
