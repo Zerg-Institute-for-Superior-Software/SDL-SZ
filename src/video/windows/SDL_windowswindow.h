@@ -74,6 +74,7 @@ struct SDL_WindowData
     HHOOK keyboard_hook;
     WPARAM mouse_button_flags;
     LPARAM last_pointer_update;
+    UINT32 pointer_pen_id;
     WCHAR high_surrogate;
     float opacity;
     bool initializing;

@@ -1319,6 +1319,35 @@ static bool WIN_TextInputActive(SDL_WindowData *data)
     return SDL_TextInputActive(focus ? focus : data->window);
 }
 
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+static SDL_PenID WIN_EnsurePenDevice(SDL_Window *window, Uint64 timestamp, bool *added_new)
+{
+    void *hpointer = (void *)(size_t)1; // just something > 0. We're using this one ID any possible pen.
+    SDL_PenID pen = SDL_FindPenByHandle(hpointer);
+    if (added_new) {
+        *added_new = false;
+    }
+    if (!pen) {
+        // one can use GetPointerPenInfo() to get the current state of the pen, and check POINTER_PEN_INFO::penMask,
+        //  but the docs aren't clear if these masks are _always_ set for pens with specific features, or if they
+        //  could be unset at this moment because Windows is still deciding what capabilities the pen has, and/or
+        //  doesn't yet have valid data for them. As such, just say everything that the interface supports is
+        //  available...we don't expose this information through the public API at the moment anyhow.
+        SDL_PenInfo info;
+        SDL_zero(info);
+        info.capabilities = SDL_PEN_CAPABILITY_PRESSURE | SDL_PEN_CAPABILITY_XTILT | SDL_PEN_CAPABILITY_YTILT | SDL_PEN_CAPABILITY_DISTANCE | SDL_PEN_CAPABILITY_ROTATION | SDL_PEN_CAPABILITY_ERASER;
+        info.max_tilt = 90.0f;
+        info.num_buttons = 1;
+        info.subtype = SDL_PEN_TYPE_PENCIL;
+        pen = SDL_AddPenDevice(timestamp, NULL, window, &info, hpointer, true);
+        if (pen && added_new) {
+            *added_new = true;
+        }
+    }
+    return pen;
+}
+#endif
+
 LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     SDL_WindowData *data;
@@ -1464,24 +1493,13 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             break;  // we only care about pens here.
         }
 
-        void *hpointer = (void *)(size_t)1; // just something > 0. We're using this one ID any possible pen.
-        const SDL_PenID pen = SDL_FindPenByHandle(hpointer);
-        if (pen) {
-            SDL_SendPenProximity(WIN_GetEventTimestamp(), pen, data->window, true, true);
-        } else {
-            // one can use GetPointerPenInfo() to get the current state of the pen, and check POINTER_PEN_INFO::penMask,
-            //  but the docs aren't clear if these masks are _always_ set for pens with specific features, or if they
-            //  could be unset at this moment because Windows is still deciding what capabilities the pen has, and/or
-            //  doesn't yet have valid data for them. As such, just say everything that the interface supports is
-            //  available...we don't expose this information through the public API at the moment anyhow.
-            SDL_PenInfo info;
-            SDL_zero(info);
-            info.capabilities = SDL_PEN_CAPABILITY_PRESSURE | SDL_PEN_CAPABILITY_XTILT | SDL_PEN_CAPABILITY_YTILT | SDL_PEN_CAPABILITY_DISTANCE | SDL_PEN_CAPABILITY_ROTATION | SDL_PEN_CAPABILITY_ERASER;
-            info.max_tilt = 90.0f;
-            info.num_buttons = 1;
-            info.subtype = SDL_PEN_TYPE_PENCIL;
-            SDL_AddPenDevice(WIN_GetEventTimestamp(), NULL, data->window, &info, hpointer, true);
+        bool added_new = false;
+        const Uint64 timestamp = WIN_GetEventTimestamp();
+        const SDL_PenID pen = WIN_EnsurePenDevice(data->window, timestamp, &added_new);
+        if (pen && !added_new) {
+            SDL_SendPenProximity(timestamp, pen, data->window, true, true);
         }
+        data->pointer_pen_id = pointerid;
         returnCode = 0;
     } break;
 
@@ -1491,26 +1509,37 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         // NOTE: GET_POINTERID_WPARAM(wParam) is not a tool ID! It changes for each new WM_POINTERENTER, like a finger ID on a touch display. We can't identify a specific pen through these events.
         const UINT32 pointerid = GET_POINTERID_WPARAM(wParam);
         POINTER_INPUT_TYPE pointer_type = PT_POINTER;
-        if (!data->videodata->GetPointerType) {
-            break;  // Not on Windows8 or later? We shouldn't get this event, but just in case...
-        } else if (!data->videodata->GetPointerType(pointerid, &pointer_type)) {
-            break;  // oh well.
-        } else if (pointer_type != PT_PEN) {
+        bool is_pen = false;
+        if (data->videodata->GetPointerType && data->videodata->GetPointerType(pointerid, &pointer_type)) {
+            is_pen = (pointer_type == PT_PEN);
+        } else if ((msg == WM_POINTERCAPTURECHANGED) && (data->pointer_pen_id != 0) && (pointerid == data->pointer_pen_id)) {
+            // GetPointerType can fail on WM_POINTERCAPTURECHANGED once the pointer ID is invalidated.
+            is_pen = true;
+        }
+        if (!is_pen) {
             break;  // we only care about pens here.
         }
+
+        // Consume all PT_PEN pointer messages consistently instead of selectively passing them to DefWindowProc.
+        returnCode = 0;
 
         void *hpointer = (void *)(size_t)1; // just something > 0. We're using this one ID any possible pen.
         const SDL_PenID pen = SDL_FindPenByHandle(hpointer);
         if (pen == 0) {
-            break;  // not a pen, or not a pen we already knew about.
+            if (pointerid == data->pointer_pen_id) {
+                data->pointer_pen_id = 0;
+            }
+            break;
         }
 
         // if this just left the _window_, we don't care. If this is no longer visible to the tablet, time to remove it!
         if ((msg == WM_POINTERCAPTURECHANGED) || !IS_POINTER_INCONTACT_WPARAM(wParam)) {
             // technically this isn't just _proximity_ but maybe just leaving the window. Good enough. WinTab apparently has real proximity info.
             SDL_SendPenProximity(WIN_GetEventTimestamp(), pen, data->window, false, false);
+            if (pointerid == data->pointer_pen_id) {
+                data->pointer_pen_id = 0;
+            }
         }
-        returnCode = 0;
     } break;
 
     case WM_POINTERDOWN:
@@ -1522,24 +1551,33 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (!data->videodata->GetPointerType || !data->videodata->GetPointerType(pointerid, &pointer_type)) {
             break;  // oh well.
         } else if ((msg == WM_POINTERUPDATE) && (pointer_type == PT_MOUSE)) {
+            // Track lParam for synthetic mouse dedup, but let DefWindowProc handle PT_MOUSE consistently.
             data->last_pointer_update = lParam;
-            returnCode = 0;
             break;
         } else if (pointer_type != PT_PEN) {
             break; // we only care about pens here.
         }
 
-        void *hpointer = (void *)(size_t)1; // just something > 0. We're using this one ID any possible pen.
-        const SDL_PenID pen = SDL_FindPenByHandle(hpointer);
-        POINTER_PEN_INFO pen_info;
-        if (pen == 0) {
-            break;  // not a pen, or not a pen we already knew about.
-        } else if (!data->videodata->GetPointerPenInfo || !data->videodata->GetPointerPenInfo(pointerid, &pen_info)) {
-            break;  // oh well.
-        }
+        // Consume all PT_PEN pointer messages consistently instead of selectively passing them to DefWindowProc.
+        returnCode = 0;
 
         const Uint64 timestamp = WIN_GetEventTimestamp();
         SDL_Window *window = data->window;
+        SDL_PenID pen;
+        if (msg == WM_POINTERUP) {
+            pen = SDL_FindPenByHandle((void *)(size_t)1);
+        } else {
+            pen = WIN_EnsurePenDevice(window, timestamp, NULL);
+            data->pointer_pen_id = pointerid;
+        }
+
+        POINTER_PEN_INFO pen_info;
+        SDL_zero(pen_info);
+        if (pen == 0) {
+            break;
+        } else if (!data->videodata->GetPointerPenInfo || !data->videodata->GetPointerPenInfo(pointerid, &pen_info)) {
+            break;  // oh well.
+        }
 
         const bool istouching = IS_POINTER_INCONTACT_WPARAM(wParam) && IS_POINTER_FIRSTBUTTON_WPARAM(wParam);
 
@@ -1550,11 +1588,17 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         const POINTER_INFO *pointer_info = &pen_info.pointerInfo;
         RECT tablet_bounds, tablet_mapping;
+        SDL_zero(tablet_bounds);
+        SDL_zero(tablet_mapping);
         float fx, fy;
 
         // try to get a more-precise position than is stored in lParam...GetPointerDeviceRects is available starting in Windows 8.
         // we might need to cache this somewhere (and if we cache it, we will need to update it if the display changes)...for now we'll see if GetPointerDeviceRect is fast enough.
-        if (!data->videodata->GetPointerDeviceRects || !data->videodata->GetPointerDeviceRects(pointer_info->sourceDevice, &tablet_bounds, &tablet_mapping)) {
+        const bool have_device_rects = (data->videodata->GetPointerDeviceRects &&
+                                        data->videodata->GetPointerDeviceRects(pointer_info->sourceDevice, &tablet_bounds, &tablet_mapping));
+        const LONG tablet_w = have_device_rects ? (tablet_bounds.right - tablet_bounds.left) : 0;
+        const LONG tablet_h = have_device_rects ? (tablet_bounds.bottom - tablet_bounds.top) : 0;
+        if (!have_device_rects || tablet_w <= 0 || tablet_h <= 0) {
             POINT position = { (LONG) GET_X_LPARAM(lParam), (LONG) GET_Y_LPARAM(lParam) };
             ScreenToClient(data->hwnd, &position);
             fx = (float) position.x;
@@ -1564,11 +1608,11 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SDL_GetWindowPosition(window, &ix, &iy);
             const SDL_FPoint window_pos = { (float) ix, (float) iy };
 
-            const float facX = pointer_info->ptHimetricLocationRaw.x / (float) (tablet_bounds.right );
-            const float facY = pointer_info->ptHimetricLocationRaw.y / (float) (tablet_bounds.bottom);
+            const float facX = (float)(pointer_info->ptHimetricLocationRaw.x - tablet_bounds.left) / (float)tablet_w;
+            const float facY = (float)(pointer_info->ptHimetricLocationRaw.y - tablet_bounds.top) / (float)tablet_h;
 
-            const float w = tablet_mapping.right  - tablet_mapping.left;
-            const float h = tablet_mapping.bottom - tablet_mapping.top;
+            const float w = (float)(tablet_mapping.right - tablet_mapping.left);
+            const float h = (float)(tablet_mapping.bottom - tablet_mapping.top);
 
             fx = (tablet_mapping.left + (facX * w)) - window_pos.x;
             fy = (tablet_mapping.top  + (facY * h)) - window_pos.y;
@@ -1598,8 +1642,6 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (istouching) {
             SDL_SendPenTouch(timestamp, pen, window, (pen_info.penFlags & PEN_FLAG_INVERTED) != 0, true);
         }
-
-        returnCode = 0;
     } break;
 
     case WM_MOUSEMOVE:

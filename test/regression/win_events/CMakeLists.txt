@@ -7,7 +7,9 @@ if(WIN32)
             popup_menu_loses_focus
             borderless_maximize_minmaxinfo
             borderless_nccalcsize_maximize
+            pointer_pen_and_mouse_handling
     )
+    target_include_directories(regress_win_events SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
 
     add_sdl_regression_test(win_events/wait
         SOURCES regress_win_events_wait.c

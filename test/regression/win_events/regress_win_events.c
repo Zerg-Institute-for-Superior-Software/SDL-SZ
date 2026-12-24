@@ -15,6 +15,8 @@
 
 #include "core/windows/SDL_windows.h"
 #include "events/SDL_keyboard_c.h"
+#include "video/SDL_sysvideo.h"
+#include "video/windows/SDL_windowsvideo.h"
 
 #define SDL_MAIN_NOIMPL
 #include <SDL3/SDL_main.h>
@@ -235,12 +237,133 @@ static void borderless_nccalcsize_maximize(void)
     SDL_Quit();
 }
 
+static POINTER_INPUT_TYPE mock_pointer_type = PT_PEN;
+static BOOL mock_get_pointer_type_ok = TRUE;
+static RECT mock_tablet_bounds = { 0, 0, 0, 0 };
+static RECT mock_tablet_mapping = { 0, 0, 1920, 1080 };
+
+static BOOL WINAPI MockGetPointerType(UINT32 pointerId, POINTER_INPUT_TYPE *pointerType)
+{
+    (void)pointerId;
+    if (!mock_get_pointer_type_ok) {
+        return FALSE;
+    }
+    *pointerType = mock_pointer_type;
+    return TRUE;
+}
+
+static BOOL WINAPI MockGetPointerPenInfo(UINT32 pointerId, POINTER_PEN_INFO *penInfo)
+{
+    SDL_zero(*penInfo);
+    penInfo->pointerInfo.pointerId = pointerId;
+    penInfo->pointerInfo.pointerType = PT_PEN;
+    penInfo->pointerInfo.ptHimetricLocationRaw.x = 500;
+    penInfo->pointerInfo.ptHimetricLocationRaw.y = 250;
+    penInfo->penMask = PEN_MASK_PRESSURE;
+    penInfo->pressure = 512;
+    return TRUE;
+}
+
+static BOOL WINAPI MockGetPointerDeviceRects(HANDLE device, RECT *pointerDeviceRect, RECT *displayRect)
+{
+    (void)device;
+    *pointerDeviceRect = mock_tablet_bounds;
+    *displayRect = mock_tablet_mapping;
+    return TRUE;
+}
+
+static void pointer_pen_and_mouse_handling(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(0, &window);
+    SDL_VideoDevice *videodev = SDL_GetVideoDevice();
+    SDL_VideoData *videodata = videodev->internal;
+    SDL_WindowData *windata = window->internal;
+    BOOL (WINAPI *orig_GetPointerType)(UINT32, POINTER_INPUT_TYPE *) = videodata->GetPointerType;
+    BOOL (WINAPI *orig_GetPointerPenInfo)(UINT32, POINTER_PEN_INFO *) = videodata->GetPointerPenInfo;
+    BOOL (WINAPI *orig_GetPointerDeviceRects)(HANDLE, RECT *, RECT *) = videodata->GetPointerDeviceRects;
+    SDL_Event event;
+    bool got_prox_in = false;
+    bool got_motion = false;
+    bool got_prox_out = false;
+    float motion_x = 0.0f, motion_y = 0.0f;
+
+    videodata->GetPointerType = MockGetPointerType;
+    videodata->GetPointerPenInfo = MockGetPointerPenInfo;
+    videodata->GetPointerDeviceRects = MockGetPointerDeviceRects;
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    /* 1. PT_MOUSE WM_POINTERUPDATE must record last_pointer_update without swallowing DefWindowProc */
+    mock_get_pointer_type_ok = TRUE;
+    mock_pointer_type = PT_MOUSE;
+    windata->last_pointer_update = (LPARAM)-1;
+    SendMessage(hwnd, WM_POINTERUPDATE, MAKEWPARAM(7, 0), MAKELPARAM(42, 84));
+    CHECK(windata->last_pointer_update == MAKELPARAM(42, 84));
+
+    /* 2. PT_PEN WM_POINTERDOWN without prior WM_POINTERENTER registers the pen,
+          and zero-sized tablet_bounds must fall back cleanly instead of dividing by zero (NaN/Inf). */
+    mock_pointer_type = PT_PEN;
+    SDL_zero(mock_tablet_bounds);
+    CHECK_INT((int)SendMessage(hwnd, WM_POINTERDOWN, MAKEWPARAM(11, POINTER_MESSAGE_FLAG_INCONTACT | POINTER_MESSAGE_FLAG_FIRSTBUTTON), MAKELPARAM(100, 120)), 0);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_PROXIMITY_IN) {
+            got_prox_in = true;
+        } else if (event.type == SDL_EVENT_PEN_MOTION) {
+            got_motion = true;
+            motion_x = event.pmotion.x;
+            motion_y = event.pmotion.y;
+        }
+    }
+    CHECK(got_prox_in);
+    CHECK(got_motion);
+    CHECK(!SDL_isnan(motion_x) && !SDL_isinf(motion_x));
+    CHECK(!SDL_isnan(motion_y) && !SDL_isinf(motion_y));
+
+    /* 3. Non-zero tablet_bounds with non-zero origin must map accurately */
+    mock_tablet_bounds.left = 100;
+    mock_tablet_bounds.top = 50;
+    mock_tablet_bounds.right = 1100;
+    mock_tablet_bounds.bottom = 550;
+    got_motion = false;
+    CHECK_INT((int)SendMessage(hwnd, WM_POINTERUPDATE, MAKEWPARAM(11, POINTER_MESSAGE_FLAG_INCONTACT | POINTER_MESSAGE_FLAG_FIRSTBUTTON), MAKELPARAM(100, 120)), 0);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_MOTION) {
+            got_motion = true;
+            motion_x = event.pmotion.x;
+            motion_y = event.pmotion.y;
+        }
+    }
+    CHECK(got_motion);
+    CHECK(!SDL_isnan(motion_x) && !SDL_isinf(motion_x));
+    CHECK(!SDL_isnan(motion_y) && !SDL_isinf(motion_y));
+
+    /* 4. WM_POINTERCAPTURECHANGED when GetPointerType fails for invalidated pointer ID must still send proximity-out */
+    mock_get_pointer_type_ok = FALSE;
+    CHECK_INT((int)SendMessage(hwnd, WM_POINTERCAPTURECHANGED, MAKEWPARAM(11, 0), 0), 0);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+            got_prox_out = true;
+        }
+    }
+    CHECK(got_prox_out);
+    CHECK_INT((int)windata->pointer_pen_id, 0);
+
+    videodata->GetPointerType = orig_GetPointerType;
+    videodata->GetPointerPenInfo = orig_GetPointerPenInfo;
+    videodata->GetPointerDeviceRects = orig_GetPointerDeviceRects;
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
     { "popup_menu_loses_focus", popup_menu_loses_focus },
     { "borderless_maximize_minmaxinfo", borderless_maximize_minmaxinfo },
     { "borderless_nccalcsize_maximize", borderless_nccalcsize_maximize },
+    { "pointer_pen_and_mouse_handling", pointer_pen_and_mouse_handling },
     { NULL, NULL }
 };
 
