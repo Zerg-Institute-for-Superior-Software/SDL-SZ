@@ -631,6 +631,67 @@ static int SDLCALL keyboard_getScancodeFromNameNegative(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Check application launcher scancodes, keycodes, and name round-trips.
+ *
+ * \sa SDL_GetKeyFromScancode
+ * \sa SDL_GetScancodeFromKey
+ * \sa SDL_GetScancodeName
+ * \sa SDL_GetScancodeFromName
+ * \sa SDL_GetKeyName
+ * \sa SDL_GetKeyFromName
+ */
+static int SDLCALL keyboard_applicationLauncherKeys(void *arg)
+{
+    static const struct {
+        SDL_Scancode scancode;
+        SDL_Keycode keycode;
+        const char *name;
+    } al_keys[] = {
+        { SDL_SCANCODE_AL_CALCULATOR, SDLK_AL_CALCULATOR, "AL Calculator" },
+        { SDL_SCANCODE_AL_EMAIL_READER, SDLK_AL_EMAIL_READER, "AL Email Reader" },
+        { SDL_SCANCODE_AL_FILE_BROWSER, SDLK_AL_FILE_BROWSER, "AL File Browser" },
+        { SDL_SCANCODE_AL_MY_COMPUTER, SDLK_AL_MY_COMPUTER, "AL My Computer" }
+    };
+    size_t i;
+
+    (void)arg;
+
+    for (i = 0; i < SDL_arraysize(al_keys); ++i) {
+        const SDL_Scancode sc = al_keys[i].scancode;
+        const SDL_Keycode kc = al_keys[i].keycode;
+        const char *expected_name = al_keys[i].name;
+        const char *sc_name = SDL_GetScancodeName(sc);
+        const char *key_name = SDL_GetKeyName(kc);
+        SDL_Keycode mapped_key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
+        SDL_Scancode mapped_sc = SDL_GetScancodeFromKey(kc, NULL);
+
+        SDLTest_AssertCheck(SDL_SCANCODE_TO_KEYCODE(sc) == kc,
+                            "Verify SDL_SCANCODE_TO_KEYCODE(%d) == 0x%" SDL_PRIx32 ", got 0x%" SDL_PRIx32,
+                            sc, kc, SDL_SCANCODE_TO_KEYCODE(sc));
+        SDLTest_AssertCheck(mapped_key == kc,
+                            "Verify SDL_GetKeyFromScancode(%d) == 0x%" SDL_PRIx32 ", got 0x%" SDL_PRIx32,
+                            sc, kc, mapped_key);
+        SDLTest_AssertCheck(mapped_sc == sc,
+                            "Verify SDL_GetScancodeFromKey(0x%" SDL_PRIx32 ") == %d, got %d",
+                            kc, sc, mapped_sc);
+        SDLTest_AssertCheck(sc_name != NULL && SDL_strcmp(sc_name, expected_name) == 0,
+                            "Verify SDL_GetScancodeName(%d) == '%s', got '%s'",
+                            sc, expected_name, sc_name ? sc_name : "(null)");
+        SDLTest_AssertCheck(SDL_GetScancodeFromName(expected_name) == sc,
+                            "Verify SDL_GetScancodeFromName('%s') == %d, got %d",
+                            expected_name, sc, SDL_GetScancodeFromName(expected_name));
+        SDLTest_AssertCheck(key_name != NULL && SDL_strcmp(key_name, expected_name) == 0,
+                            "Verify SDL_GetKeyName(0x%" SDL_PRIx32 ") == '%s', got '%s'",
+                            kc, expected_name, key_name ? key_name : "(null)");
+        SDLTest_AssertCheck(SDL_GetKeyFromName(expected_name) == kc,
+                            "Verify SDL_GetKeyFromName('%s') == 0x%" SDL_PRIx32 ", got 0x%" SDL_PRIx32,
+                            expected_name, kc, SDL_GetKeyFromName(expected_name));
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Keyboard test cases */
@@ -690,6 +751,10 @@ static const SDLTest_TestCaseReference keyboardTestGetScancodeNameNegative = {
     keyboard_getScancodeNameNegative, "keyboard_getScancodeNameNegative", "Check call to SDL_GetScancodeName with invalid data", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference keyboardTestApplicationLauncherKeys = {
+    keyboard_applicationLauncherKeys, "keyboard_applicationLauncherKeys", "Check application launcher scancodes, keycodes, and names", TEST_ENABLED
+};
+
 /* Sequence of Keyboard test cases */
 static const SDLTest_TestCaseReference *keyboardTests[] = {
     &keyboardTestGetKeyboardState,
@@ -706,6 +771,7 @@ static const SDLTest_TestCaseReference *keyboardTests[] = {
     &keyboardTestGetScancodeFromNameNegative,
     &keyboardTestGetKeyNameNegative,
     &keyboardTestGetScancodeNameNegative,
+    &keyboardTestApplicationLauncherKeys,
     NULL
 };
 
