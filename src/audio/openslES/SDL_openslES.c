@@ -674,7 +674,8 @@ static void OPENSLES_UnblockWaitDevice(SDL_AudioDevice *device)
 {
     struct SDL_PrivateAudioData *audiodata = device->hidden;
     LOGV("OPENSLES_UnblockWaitDevice()");
-    if (audiodata) {
+    SDL_assert(audiodata != NULL);
+    if (audiodata && audiodata->playsem) {
         SDL_SignalSemaphore(audiodata->playsem);
     }
 }

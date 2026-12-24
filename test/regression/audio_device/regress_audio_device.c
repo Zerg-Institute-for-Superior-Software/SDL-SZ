@@ -176,6 +176,7 @@ static SDL_Thread *CreateThreadWithHook(SDL_ThreadFunction function, const char 
 struct SDL_PrivateAudioData
 {
     Uint8 *buffer;
+    SDL_Semaphore *wait_sem;
 };
 
 /* What the fake hardware does */
@@ -184,9 +185,14 @@ static struct
     int num_open;  /* the number of open devices */
     int num_started;  /* how many devices were opened completely, since the start of the test */
     int num_destroyed;  /* how many devices SDL doesn't know anymore, since the start of the test */
+    int num_unblock_calls;
+    int num_null_hidden_unblock_calls;
+    bool use_audio_thread;
+    bool open_fails;
     bool post_open_fails;
     int failing_freq;  /* it doesn't start with this sample rate */
     const int *surround_map;  /* the order of the channels, if there are 6 */
+    SDL_Semaphore *thread_waiting;
     void (*on_next_post_open)(void);  /* called once while a device is being started */
     void (*on_next_close)(void);  /* called once while a device is being closed */
 } hardware;
@@ -197,16 +203,48 @@ static SDL_AudioDevice *microphone;  /* the default recording device */
 
 static bool FAKE_OpenDevice(SDL_AudioDevice *device)
 {
+    if (hardware.open_fails) {
+        return SDL_SetError("The fake hardware refused to open");
+    }
     device->hidden = (struct SDL_PrivateAudioData *)SDL_calloc(1, sizeof(*device->hidden));
     REQUIRE(device->hidden != NULL);
     device->hidden->buffer = (Uint8 *)SDL_calloc(1, device->buffer_size);
     REQUIRE(device->hidden->buffer != NULL);
+    if (hardware.use_audio_thread) {
+        device->hidden->wait_sem = SDL_CreateSemaphore(0);
+        REQUIRE(device->hidden->wait_sem != NULL);
+    }
     if (hardware.surround_map && device->spec.channels == 6) {
         device->chmap = SDL_ChannelMapDup(hardware.surround_map, 6);
         REQUIRE(device->chmap != NULL);
     }
     hardware.num_open++;
     return true;
+}
+
+static bool FAKE_WaitDevice(SDL_AudioDevice *device)
+{
+    if (hardware.thread_waiting) {
+        SDL_SignalSemaphore(hardware.thread_waiting);
+    }
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
+        if (SDL_WaitSemaphoreTimeout(device->hidden->wait_sem, -1)) {
+            return true;
+        }
+    }
+    return true;
+}
+
+static void FAKE_UnblockWaitDevice(SDL_AudioDevice *device)
+{
+    hardware.num_unblock_calls++;
+    if (!device->hidden) {
+        hardware.num_null_hidden_unblock_calls++;
+        return;
+    }
+    if (device->hidden->wait_sem) {
+        SDL_SignalSemaphore(device->hidden->wait_sem);
+    }
 }
 
 static bool FAKE_PostOpenDevice(SDL_AudioDevice *device)
@@ -235,6 +273,9 @@ static void FAKE_CloseDevice(SDL_AudioDevice *device)
     }
     CHECK(!device->processing);  /* the audio thread needs it until the end of the buffer */
     if (device->hidden) {
+        if (device->hidden->wait_sem) {
+            SDL_DestroySemaphore(device->hidden->wait_sem);
+        }
         SDL_free(device->hidden->buffer);
         SDL_free(device->hidden);
         device->hidden = NULL;
@@ -274,9 +315,12 @@ static bool FAKE_Init(SDL_AudioDriverImpl *impl)
     impl->PostOpenDevice = FAKE_PostOpenDevice;
     impl->CloseDevice = FAKE_CloseDevice;
     impl->FreeDeviceHandle = FAKE_FreeDeviceHandle;
+    impl->WaitDevice = FAKE_WaitDevice;
+    impl->WaitRecordingDevice = FAKE_WaitDevice;
+    impl->UnblockWaitDevice = FAKE_UnblockWaitDevice;
     impl->GetDeviceBuf = FAKE_GetDeviceBuf;
     impl->RecordDevice = FAKE_RecordDevice;
-    impl->ProvidesOwnCallbackThread = true;  /* the tests call the thread functions */
+    impl->ProvidesOwnCallbackThread = !hardware.use_audio_thread;  /* most tests call thread functions directly */
     impl->HasRecordingSupport = true;
     return true;
 }
@@ -2641,6 +2685,62 @@ static void destroy_stream_during_close(void)
     CHECK(num_destroyed_by_callback > 0);
 }
 
+/* UnblockWaitDevice must only be called when an audio thread is running (never for unopened,
+   failed-open, or already-closed physical devices where device->hidden may be NULL). */
+static void unblock_wait_device_lifecycle(void)
+{
+    SDL_AudioDeviceID dev;
+
+    SDL_zero(hardware);
+    hardware.use_audio_thread = true;
+    hardware.thread_waiting = SDL_CreateSemaphore(0);
+    REQUIRE(hardware.thread_waiting != NULL);
+
+    StartAudio();
+
+    /* 1. Open and close a device with a blocking audio thread: UnblockWaitDevice runs once with non-NULL hidden. */
+    dev = SDL_OpenAudioDevice(speakers->instance_id, NULL);
+    REQUIRE(dev != 0);
+    REQUIRE(SDL_WaitSemaphoreTimeout(hardware.thread_waiting, TIMEOUT_MS));
+    SDL_CloseAudioDevice(dev);
+    CHECK_INT(hardware.num_unblock_calls, 1);
+    CHECK_INT(hardware.num_null_hidden_unblock_calls, 0);
+    CHECK_INT(hardware.num_open, 0);
+
+    /* 2. Failed OpenDevice (device->hidden == NULL): UnblockWaitDevice must NOT be called. */
+    hardware.open_fails = true;
+    CHECK_INT(SDL_OpenAudioDevice(headphones->instance_id, NULL), 0);
+    hardware.open_fails = false;
+    CHECK_INT(hardware.num_unblock_calls, 1);
+    CHECK_INT(hardware.num_null_hidden_unblock_calls, 0);
+
+    /* 3. Failed audio thread creation (device->hidden != NULL, device->thread == NULL): UnblockWaitDevice must NOT be called. */
+    cant_create_threads = true;
+    CHECK_INT(SDL_OpenAudioDevice(headphones->instance_id, NULL), 0);
+    cant_create_threads = false;
+    CHECK_INT(hardware.num_unblock_calls, 1);
+    CHECK_INT(hardware.num_null_hidden_unblock_calls, 0);
+    CHECK_INT(hardware.num_open, 0);
+
+    /* 4. SDL_Quit() tearing down already-closed and never-opened devices must NOT call UnblockWaitDevice. */
+    SDL_Quit();
+    CHECK_INT(hardware.num_unblock_calls, 1);
+    CHECK_INT(hardware.num_null_hidden_unblock_calls, 0);
+
+    /* 5. SDL_Quit() while one device is still open alongside two unopened devices: UnblockWaitDevice called once. */
+    StartAudio();
+    dev = SDL_OpenAudioDevice(speakers->instance_id, NULL);
+    REQUIRE(dev != 0);
+    REQUIRE(SDL_WaitSemaphoreTimeout(hardware.thread_waiting, TIMEOUT_MS));
+    SDL_Quit();
+    CHECK_INT(hardware.num_unblock_calls, 2);
+    CHECK_INT(hardware.num_null_hidden_unblock_calls, 0);
+    CHECK_INT(hardware.num_open, 0);
+
+    SDL_DestroySemaphore(hardware.thread_waiting);
+    SDL_zero(hardware);
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2676,6 +2776,7 @@ static const RegressionCase cases[] = {
     { "use_streams_during_quit", use_streams_during_quit },
     { "complete_data_during_quit", complete_data_during_quit },
     { "destroy_stream_during_close", destroy_stream_during_close },
+    { "unblock_wait_device_lifecycle", unblock_wait_device_lifecycle },
     { NULL, NULL }
 };
 

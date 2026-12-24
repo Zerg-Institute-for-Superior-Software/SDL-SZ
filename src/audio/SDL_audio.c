@@ -2012,7 +2012,9 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
     }
 
     SDL_SetAtomicInt(&device->shutdown, 1);
-    current_audio.impl.UnblockWaitDevice(device);
+    if (device->thread) {
+        device->UnblockWaitDevice(device);
+    }
 
     // YOU MUST PROTECT KEY POINTS WITH SerializePhysicalDeviceClose() WHILE THE THREAD JOINS
     SDL_UnlockMutex(device->lock);
