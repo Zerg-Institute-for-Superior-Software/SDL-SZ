@@ -415,6 +415,10 @@ void VITA_ShowScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window, SDL_Pro
     SDL_VideoData *videodata = _this->internal;
     SceInt32 res;
 
+    if (videodata->ime_active) {
+        return;
+    }
+
 #ifdef SDL_VIDEO_VITA_PVR
 
     SceUInt32 libime_work[SCE_IME_WORK_BUFFER_SIZE / sizeof(SceInt32)];

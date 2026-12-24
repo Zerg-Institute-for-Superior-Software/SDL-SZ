@@ -1647,6 +1647,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             mTextEdit.requestFocus();
 
             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            imm.restartInput(mTextEdit);
             imm.showSoftInput(mTextEdit, 0);
 
             if (imm.isAcceptingText()) {

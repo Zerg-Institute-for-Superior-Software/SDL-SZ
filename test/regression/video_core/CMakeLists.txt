@@ -25,4 +25,5 @@ add_sdl_regression_test(video_core
         update_modes_while_minimizing
         no_memory_for_window
         no_memory_for_window_options
+        screen_keyboard_updates_text_input_type
 )

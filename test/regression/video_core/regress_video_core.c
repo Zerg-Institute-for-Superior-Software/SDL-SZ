@@ -1450,6 +1450,74 @@ static void no_memory_for_window_options(void)
     REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, original_realloc, free_func));
 }
 
+static int screen_keyboard_show_count;
+static SDL_TextInputType screen_keyboard_last_type;
+
+static bool TEST_HasScreenKeyboardSupport(SDL_VideoDevice *_this)
+{
+    (void)_this;
+    return true;
+}
+
+static void TEST_ShowScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
+{
+    (void)_this;
+    (void)window;
+    screen_keyboard_show_count++;
+    screen_keyboard_last_type = SDL_GetTextInputType(props);
+    SDL_SendScreenKeyboardShown();
+}
+
+static void TEST_HideScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    (void)_this;
+    (void)window;
+    SDL_SendScreenKeyboardHidden();
+}
+
+static void screen_keyboard_updates_text_input_type(void)
+{
+    SDL_VideoDevice *device;
+    SDL_Window *window;
+    SDL_PropertiesID props_text;
+    SDL_PropertiesID props_num;
+
+    screen_keyboard_show_count = 0;
+    screen_keyboard_last_type = SDL_TEXTINPUT_TYPE_TEXT;
+
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "1");
+    StartVideo();
+    device = SDL_GetVideoDevice();
+    device->HasScreenKeyboardSupport = TEST_HasScreenKeyboardSupport;
+    device->ShowScreenKeyboard = TEST_ShowScreenKeyboard;
+    device->HideScreenKeyboard = TEST_HideScreenKeyboard;
+
+    window = CreateTestWindow();
+    props_text = SDL_CreateProperties();
+    props_num = SDL_CreateProperties();
+    REQUIRE(props_text != 0 && props_num != 0);
+    REQUIRE(SDL_SetNumberProperty(props_text, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT));
+    REQUIRE(SDL_SetNumberProperty(props_num, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_NUMBER));
+
+    CHECK(SDL_StartTextInputWithProperties(window, props_text));
+    CHECK_INT(screen_keyboard_show_count, 1);
+    CHECK_INT((int)screen_keyboard_last_type, (int)SDL_TEXTINPUT_TYPE_TEXT);
+    CHECK(SDL_ScreenKeyboardShown(window));
+
+    /* Updating text input properties while the screen keyboard is already shown must notify the driver */
+    CHECK(SDL_StartTextInputWithProperties(window, props_num));
+    CHECK_INT(screen_keyboard_show_count, 2);
+    CHECK_INT((int)screen_keyboard_last_type, (int)SDL_TEXTINPUT_TYPE_NUMBER);
+    CHECK(SDL_ScreenKeyboardShown(window));
+
+    CHECK(SDL_StopTextInput(window));
+    CHECK(!SDL_ScreenKeyboardShown(window));
+
+    SDL_DestroyProperties(props_text);
+    SDL_DestroyProperties(props_num);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
@@ -1475,6 +1543,7 @@ static const RegressionCase cases[] = {
     { "update_modes_while_minimizing", update_modes_while_minimizing },
     { "no_memory_for_window", no_memory_for_window },
     { "no_memory_for_window_options", no_memory_for_window_options },
+    { "screen_keyboard_updates_text_input_type", screen_keyboard_updates_text_input_type },
     { NULL, NULL }
 };
 
