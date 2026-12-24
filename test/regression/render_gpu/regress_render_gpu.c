@@ -678,6 +678,65 @@ static void streaming_texture_zero_copy(void)
     DestroyRenderer(renderer);
 }
 
+/* SDL_FlushRenderer() must submit the active GPU command buffer so offscreen
+ * render-target loops do not accumulate unbounded cycled buffers or deferred destroys. */
+static void flush_submits_command_buffer(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_Texture *target = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 64, 64);
+    SDL_Texture *sprite = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    int initial_submissions;
+    int buffers_after_warmup = 0;
+    int cmdbufs_after_warmup = 0;
+    int images_after_warmup = 0;
+    int submissions_after_loop;
+    int i;
+
+    /* Flush any initial upload command buffer from CreateTexture before measuring */
+    CHECK(SDL_FlushRenderer(renderer));
+    initial_submissions = fake_render.num_submissions;
+
+    /* Flushing with no queued GPU work must not submit redundant empty command buffers */
+    CHECK(SDL_FlushRenderer(renderer));
+    CHECK_INT(fake_render.num_submissions, initial_submissions);
+
+    REQUIRE(SDL_SetRenderTarget(renderer, target));
+
+    for (i = 0; i < 32; ++i) {
+        SDL_Texture *temp_target = CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 16, 16);
+        int before_flush;
+        REQUIRE(SDL_SetRenderTarget(renderer, temp_target));
+        DrawRect(renderer, sprite, (float)(i % 8), (float)(i / 8));
+        REQUIRE(SDL_SetRenderTarget(renderer, target));
+        DrawRect(renderer, temp_target, (float)(i % 8), (float)(i / 8));
+        before_flush = fake_render.num_submissions;
+        CHECK(SDL_FlushRenderer(renderer));
+        CHECK_INT(fake_render.num_submissions, before_flush + 1);
+        SDL_DestroyTexture(temp_target);
+        if (i == 2) {
+            buffers_after_warmup = FakeCountObjects(VK_OBJECT_TYPE_BUFFER);
+            cmdbufs_after_warmup = FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER);
+            images_after_warmup = FakeCountObjects(VK_OBJECT_TYPE_IMAGE);
+        }
+    }
+
+    submissions_after_loop = fake_render.num_submissions;
+    CHECK(submissions_after_loop >= initial_submissions + 32);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_BUFFER), buffers_after_warmup);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER), cmdbufs_after_warmup);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_IMAGE), images_after_warmup);
+
+    /* Another idle flush must remain a no-op */
+    CHECK(SDL_FlushRenderer(renderer));
+    CHECK_INT(fake_render.num_submissions, submissions_after_loop);
+    CHECK_INT(fake.num_errors, 0);
+
+    CHECK(SDL_SetRenderTarget(renderer, NULL));
+    SDL_DestroyTexture(sprite);
+    SDL_DestroyTexture(target);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -690,6 +749,7 @@ static const RegressionCase cases[] = {
     { "viewport_after_clip_rect", viewport_after_clip_rect },
     { "fragment_uniform_validation", fragment_uniform_validation },
     { "streaming_texture_zero_copy", streaming_texture_zero_copy },
+    { "flush_submits_command_buffer", flush_submits_command_buffer },
     { NULL, NULL }
 };
 

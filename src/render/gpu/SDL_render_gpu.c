@@ -175,6 +175,14 @@ static const SDL_PixelFormat supported_formats[] = {
     SDL_PIXELFORMAT_ARGB4444
 };
 
+static SDL_GPUCommandBuffer *GPU_GetCommandBuffer(GPU_RenderData *data)
+{
+    if (!data->state.command_buffer) {
+        data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
+    }
+    return data->state.command_buffer;
+}
+
 static bool CreateBackbuffer(SDL_Renderer *renderer, Uint32 w, Uint32 h)
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
@@ -296,7 +304,11 @@ static bool GPU_UpdatePalette(SDL_Renderer *renderer, SDL_TexturePalette *palett
     SDL_memcpy(output, colors, data_size);
     SDL_UnmapGPUTransferBuffer(data->device, tbuf);
 
-    SDL_GPUCommandBuffer *cbuf = data->state.command_buffer;
+    SDL_GPUCommandBuffer *cbuf = GPU_GetCommandBuffer(data);
+    if (!cbuf) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        return false;
+    }
     SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cbuf);
 
     SDL_GPUTextureTransferInfo tex_src;
@@ -603,7 +615,10 @@ static bool GPU_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
 
     bool retval = true;
-    SDL_GPUCommandBuffer *cbuf = renderdata->state.command_buffer;
+    SDL_GPUCommandBuffer *cbuf = GPU_GetCommandBuffer(renderdata);
+    if (!cbuf) {
+        return false;
+    }
     SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cbuf);
     int bpp = SDL_BYTESPERPIXEL(texture->format);
 
@@ -662,7 +677,10 @@ static bool GPU_UpdateTextureYUV(SDL_Renderer *renderer, SDL_Texture *texture,
     int bpp = SDL_BYTESPERPIXEL(texture->format);
 
     bool retval = true;
-    SDL_GPUCommandBuffer *cbuf = renderdata->state.command_buffer;
+    SDL_GPUCommandBuffer *cbuf = GPU_GetCommandBuffer(renderdata);
+    if (!cbuf) {
+        return false;
+    }
     SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cbuf);
     retval &= GPU_UpdateTextureInternal(renderdata, cpass, data->texture, bpp, rect->x, rect->y, rect->w, rect->h, Yplane, Ypitch);
     if (texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_I4FL) {
@@ -686,7 +704,10 @@ static bool GPU_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     int bpp = SDL_BYTESPERPIXEL(texture->format);
 
     bool retval = true;
-    SDL_GPUCommandBuffer *cbuf = renderdata->state.command_buffer;
+    SDL_GPUCommandBuffer *cbuf = GPU_GetCommandBuffer(renderdata);
+    if (!cbuf) {
+        return false;
+    }
     SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cbuf);
     retval &= GPU_UpdateTextureInternal(renderdata, cpass, data->texture, bpp, rect->x, rect->y, rect->w, rect->h, Yplane, Ypitch);
     bpp *= 2;
@@ -907,7 +928,8 @@ static void GPU_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     SDL_UnmapGPUTransferBuffer(renderdata->device, tbuf);
 
     if (GPU_CalculateLockedLayout(texture, data, &data->locked_rect, NULL, NULL, planes, &num_planes)) {
-        SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(renderdata->state.command_buffer);
+        SDL_GPUCommandBuffer *cbuf = GPU_GetCommandBuffer(renderdata);
+        SDL_GPUCopyPass *cpass = cbuf ? SDL_BeginGPUCopyPass(cbuf) : NULL;
         if (cpass) {
             for (int i = 0; i < num_planes; ++i) {
                 SDL_GPUTextureTransferInfo tex_src;
@@ -1045,6 +1067,17 @@ static void GPU_InvalidateCachedState(SDL_Renderer *renderer)
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
 
     data->state.scissor_enabled = false;
+
+    // Submit any pending GPU work so SDL_FlushRenderer() actually flushes the command buffer
+    // (preventing unbounded resource buildup during offscreen render-target loops without Present).
+    if (data->state.command_buffer) {
+        if (data->state.render_pass) {
+            SDL_EndGPURenderPass(data->state.render_pass);
+            data->state.render_pass = NULL;
+        }
+        SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
+        data->state.command_buffer = NULL;
+    }
 }
 
 static SDL_GPURenderPass *RestartRenderPass(GPU_RenderData *data)
@@ -1551,6 +1584,10 @@ static bool UploadVertices(GPU_RenderData *data, void *vertices, size_t vertsize
     SDL_memcpy(staging_buf, vertices, vertsize);
     SDL_UnmapGPUTransferBuffer(data->device, data->vertices.transfer_buf);
 
+    if (!GPU_GetCommandBuffer(data)) {
+        return false;
+    }
+
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(data->state.command_buffer);
 
     if (!pass) {
@@ -1584,6 +1621,10 @@ static bool UploadVertices(GPU_RenderData *data, void *vertices, size_t vertsize
 static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+
+    if (!GPU_GetCommandBuffer(data)) {
+        return false;
+    }
 
     if (data->pixel_size_changed) {
         GPU_UpdateForWindowSizeChange(renderer);
@@ -1822,6 +1863,12 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
         return NULL;
     }
 
+    if (!GPU_GetCommandBuffer(data)) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        SDL_DestroySurface(surface);
+        return NULL;
+    }
+
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(data->state.command_buffer);
 
     SDL_GPUTextureRegion src;
@@ -1843,7 +1890,7 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     SDL_EndGPUCopyPass(pass);
 
     SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(data->state.command_buffer);
-    data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
+    data->state.command_buffer = NULL;
     if (!fence) {
         SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
         SDL_DestroySurface(surface);
@@ -1881,6 +1928,10 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
 static bool GPU_RenderPresent(SDL_Renderer *renderer)
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+
+    if (!GPU_GetCommandBuffer(data)) {
+        return false;
+    }
 
     if (renderer->window) {
         SDL_GPUTexture *swapchain;
@@ -1924,7 +1975,7 @@ static bool GPU_RenderPresent(SDL_Renderer *renderer)
         SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
     }
 
-    data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
+    data->state.command_buffer = NULL;
 
     return true;
 }
@@ -2273,7 +2324,6 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
 
     data->state.viewport.min_depth = 0;
     data->state.viewport.max_depth = 1;
-    data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
 
     SDL_SetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, data->device);
 

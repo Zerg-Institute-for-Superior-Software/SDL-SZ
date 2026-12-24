@@ -12,4 +12,5 @@ add_sdl_regression_test(render_gpu
         viewport_after_clip_rect
         fragment_uniform_validation
         streaming_texture_zero_copy
+        flush_submits_command_buffer
 )
