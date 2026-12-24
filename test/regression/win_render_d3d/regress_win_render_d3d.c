@@ -1438,6 +1438,70 @@ static void d3d12_failed_present_with_debug_layer(void)
     CloseRenderer();
 }
 
+/* Changing the viewport while no clip rect is active must update the D3D12
+   scissor rectangle to the new viewport dimensions instead of keeping the
+   previous viewport's size cached in currentCliprect. */
+static void d3d12_viewport_resets_scissor_rect(void)
+{
+    const SDL_Rect quadrant = { 0, 0, IMAGE_W / 2, IMAGE_H / 2 };
+    const SDL_Rect shifted = { IMAGE_W / 2, IMAGE_H / 2, IMAGE_W / 2, IMAGE_H / 2 };
+    const SDL_Rect clip_small = { 4, 4, 8, 8 };
+    SDL_Surface *surface;
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+
+    OpenRenderer("direct3d12");
+
+    /* 1. Draw in a small quadrant viewport (clip rect disabled). */
+    Clear(0, 0, 0);
+    REQUIRE(SDL_SetRenderViewport(renderer, &quadrant));
+    REQUIRE(SDL_SetRenderClipRect(renderer, NULL));
+    REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 0, 255, 255));
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+
+    /* 2. Reset viewport to full target WITHOUT calling SDL_SetRenderClipRect,
+          then fill the entire target green. All 4 quadrants must be green. */
+    REQUIRE(SDL_SetRenderViewport(renderer, NULL));
+    REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 255, 0, 255));
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+
+    surface = SDL_RenderReadPixels(renderer, NULL);
+    REQUIRE(surface != NULL);
+    REQUIRE(SDL_ReadSurfacePixel(surface, 8, 8, &r, &g, &b, &a));
+    CHECK_INT(r, 0);
+    CHECK_INT(g, 255);
+    CHECK_INT(b, 0);
+    REQUIRE(SDL_ReadSurfacePixel(surface, IMAGE_W - 8, IMAGE_H - 8, &r, &g, &b, &a));
+    CHECK_INT(r, 0);
+    CHECK_INT(g, 255);
+    CHECK_INT(b, 0);
+    SDL_DestroySurface(surface);
+
+    /* 3. Verify an explicit clip rect still stays relative to a new viewport. */
+    Clear(0, 0, 0);
+    REQUIRE(SDL_SetRenderViewport(renderer, &quadrant));
+    REQUIRE(SDL_SetRenderClipRect(renderer, &clip_small));
+    REQUIRE(SDL_SetRenderViewport(renderer, &shifted));
+    REQUIRE(SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255));
+    REQUIRE(SDL_RenderFillRect(renderer, NULL));
+
+    REQUIRE(SDL_SetRenderViewport(renderer, NULL));
+    surface = SDL_RenderReadPixels(renderer, NULL);
+    REQUIRE(surface != NULL);
+    /* Inside shifted viewport + clip_small -> red */
+    REQUIRE(SDL_ReadSurfacePixel(surface, IMAGE_W / 2 + 6, IMAGE_H / 2 + 6, &r, &g, &b, &a));
+    CHECK_INT(r, 255);
+    CHECK_INT(g, 0);
+    CHECK_INT(b, 0);
+    /* Outside clip_small within shifted viewport -> black */
+    REQUIRE(SDL_ReadSurfacePixel(surface, IMAGE_W / 2 + 20, IMAGE_H / 2 + 20, &r, &g, &b, &a));
+    CHECK_INT(r, 0);
+    CHECK_INT(g, 0);
+    CHECK_INT(b, 0);
+    SDL_DestroySurface(surface);
+
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1468,6 +1532,7 @@ int main(int argc, char *argv[])
         { "d3d12_update_after_failed_batch", d3d12_update_after_failed_batch },
         { "d3d12_update_after_failed_present", d3d12_update_after_failed_present },
         { "d3d12_failed_present_with_debug_layer", d3d12_failed_present_with_debug_layer },
+        { "d3d12_viewport_resets_scissor_rect", d3d12_viewport_resets_scissor_rect },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

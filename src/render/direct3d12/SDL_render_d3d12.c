@@ -3037,7 +3037,18 @@ static bool D3D12_SetDrawState(SDL_Renderer *renderer, const SDL_RenderCommand *
 
     if (rendererData->cliprectDirty) {
         D3D12_RECT scissorRect;
-        if (!D3D12_GetViewportAlignedD3DRect(renderer, &rendererData->currentCliprect, &scissorRect, TRUE)) {
+        SDL_Rect cliprect;
+        if (rendererData->currentCliprectEnabled) {
+            cliprect = rendererData->currentCliprect;
+        } else {
+            /* If the clip rect is disabled, then the scissor rect should be the whole viewport,
+               since direct3d12 doesn't allow disabling the scissor rectangle */
+            cliprect.x = 0;
+            cliprect.y = 0;
+            cliprect.w = rendererData->currentViewport.w;
+            cliprect.h = rendererData->currentViewport.h;
+        }
+        if (!D3D12_GetViewportAlignedD3DRect(renderer, &cliprect, &scissorRect, TRUE)) {
             // D3D12_GetViewportAlignedD3DRect will have set the SDL error
             return false;
         }
@@ -3306,19 +3317,9 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
         case SDL_RENDERCMD_SETCLIPRECT:
         {
             const SDL_Rect *rect = &cmd->data.cliprect.rect;
-            SDL_Rect viewport_cliprect;
             if (rendererData->currentCliprectEnabled != cmd->data.cliprect.enabled) {
                 rendererData->currentCliprectEnabled = cmd->data.cliprect.enabled;
                 rendererData->cliprectDirty = true;
-            }
-            if (!rendererData->currentCliprectEnabled) {
-                /* If the clip rect is disabled, then the scissor rect should be the whole viewport,
-                   since direct3d12 doesn't allow disabling the scissor rectangle */
-                viewport_cliprect.x = 0;
-                viewport_cliprect.y = 0;
-                viewport_cliprect.w = rendererData->currentViewport.w;
-                viewport_cliprect.h = rendererData->currentViewport.h;
-                rect = &viewport_cliprect;
             }
             if (SDL_memcmp(&rendererData->currentCliprect, rect, sizeof(*rect)) != 0) {
                 SDL_copyp(&rendererData->currentCliprect, rect);

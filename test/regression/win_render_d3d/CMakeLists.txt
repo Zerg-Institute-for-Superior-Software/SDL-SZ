@@ -32,4 +32,5 @@ add_sdl_regression_test(win_render_d3d
         d3d12_update_after_failed_batch
         d3d12_update_after_failed_present
         d3d12_failed_present_with_debug_layer
+        d3d12_viewport_resets_scissor_rect
 )
