@@ -161,7 +161,7 @@ jobs:
           brew update --auto-update
           brew install --quiet ${{ matrix.platform.brew-packages }}
       - name: 'Setup Python'
-        uses: 'actions/setup-python@main'
+        uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
         if: ${{ matrix.platform.setup-python }}
         with:
           python-version: '3.x'

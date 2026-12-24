@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 USES_RE = re.compile(
-    r'^(\s*(?:-\s*)?uses:\s*)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@#]+)?)@([^\s#]+)(.*)$'
+    r"""^(\s*(?:-\s*)?uses:\s*)(['"]?)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s@#'"]+)?)@([^\s#'"]+)\2(.*)$"""
 )
 SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
 
@@ -94,7 +94,7 @@ def main() -> int:
                 new_lines.append(line)
                 continue
 
-            prefix, action, ref, trailing = m.groups()
+            prefix, quote, action, ref, trailing = m.groups()
             parts = action.split("/")
             repo = f"{parts[0]}/{parts[1]}"
             eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
@@ -113,7 +113,7 @@ def main() -> int:
             if SHA40_RE.match(ref):
                 if args.update and comment_ref:
                     sha = resolve_ref_to_sha(repo, comment_ref, cache)
-                    new_line = f"{prefix}{action}@{sha} # {comment_ref}{eol}"
+                    new_line = f"{prefix}{quote}{action}@{sha}{quote} # {comment_ref}{eol}"
                     if new_line != line:
                         file_changed = True
                     new_lines.append(new_line)
@@ -121,7 +121,7 @@ def main() -> int:
                     new_lines.append(line)
             else:
                 sha = resolve_ref_to_sha(repo, ref, cache)
-                new_line = f"{prefix}{action}@{sha} # {ref}{eol}"
+                new_line = f"{prefix}{quote}{action}@{sha}{quote} # {ref}{eol}"
                 if new_line != line:
                     file_changed = True
                 new_lines.append(new_line)

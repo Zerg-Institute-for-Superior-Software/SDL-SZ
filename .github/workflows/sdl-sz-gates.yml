@@ -1,0 +1,222 @@
+name: 'SDL-SZ Gates'
+
+on:
+  push:
+    branches:
+      - 'main'
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: 'Source & CI Hygiene'
+    runs-on: 'ubuntu-latest'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
+        with:
+          python-version: '3.x'
+      - name: 'Verify SHA-pinned GitHub Actions'
+        run: python3 build-scripts/pin-github-actions.py --check
+      - name: 'Verify SDL stdlib usage'
+        run: python3 build-scripts/check_stdlib_usage.py
+      - name: 'Verify Android JNI bindings'
+        run: python3 build-scripts/check_android_jni.py
+
+  regression-matrix:
+    name: 'Regression Matrix (${{ matrix.target.name }})'
+    runs-on: ${{ matrix.target.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: 'Linux GCC'
+            os: 'ubuntu-latest'
+            platform: 'linux'
+          - name: 'Windows MSVC x64'
+            os: 'windows-latest'
+            platform: 'windows'
+          - name: 'macOS AppleClang'
+            os: 'macos-latest'
+            platform: 'macos'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: 'Set up Python'
+        uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
+        with:
+          python-version: '3.x'
+      - name: 'Install Linux build dependencies'
+        if: matrix.target.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libpulse-dev \
+            libpipewire-0.3-dev \
+            libjack-dev \
+            libsndio-dev \
+            libusb-1.0-0-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libgles2-mesa-dev \
+            libwayland-dev \
+            libdecor-0-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxrandr-dev \
+            libxrender-dev \
+            libxss-dev \
+            libxtst-dev \
+            libfribidi-dev \
+            libibus-1.0-dev \
+            fcitx-libs-dev \
+            libunwind-dev
+      - name: 'Set up MSVC x64'
+        if: matrix.target.platform == 'windows'
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4
+        with:
+          arch: 'x64'
+      - name: 'Set up Ninja (Windows)'
+        if: matrix.target.platform == 'windows'
+        uses: ./.github/actions/setup-ninja
+      - name: 'Install macOS build dependencies'
+        if: matrix.target.platform == 'macos'
+        run: |
+          unset GITHUB_ACTIONS GITHUB_OUTPUT GITHUB_PATH
+          brew install --quiet ninja
+      - name: 'Configure (CMake)'
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSDL_STATIC=ON \
+            -DSDL_SHARED=ON \
+            -DSDL_TESTS=ON \
+            -DSDL_TEST_LIBRARY=ON \
+            -DSDL_WERROR=ON \
+            -DSDLTEST_TRACKMEM=ON
+      - name: 'Build SDL3, testautomation, and regression tests'
+        run: |
+          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests --parallel
+      - name: 'Run testautomation and regression suite'
+        env:
+          SDL_TESTS_QUICK: '1'
+        run: |
+          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/)' --output-on-failure -j 4
+
+  sanitizers:
+    name: 'Sanitizers (${{ matrix.target.name }})'
+    runs-on: ${{ matrix.target.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: 'Linux Clang ASan+UBSan'
+            os: 'ubuntu-latest'
+            platform: 'linux'
+            cc: 'clang'
+            cxx: 'clang++'
+          - name: 'macOS AppleClang ASan+UBSan'
+            os: 'macos-latest'
+            platform: 'macos'
+            cc: 'clang'
+            cxx: 'clang++'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: 'Set up Python'
+        uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
+        with:
+          python-version: '3.x'
+      - name: 'Install Linux Clang and build dependencies'
+        if: matrix.target.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libpulse-dev \
+            libpipewire-0.3-dev \
+            libjack-dev \
+            libsndio-dev \
+            libusb-1.0-0-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libgles2-mesa-dev \
+            libwayland-dev \
+            libdecor-0-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxrandr-dev \
+            libxrender-dev \
+            libxss-dev \
+            libxtst-dev \
+            libfribidi-dev \
+            libibus-1.0-dev \
+            fcitx-libs-dev
+      - name: 'Install macOS build dependencies'
+        if: matrix.target.platform == 'macos'
+        run: |
+          unset GITHUB_ACTIONS GITHUB_OUTPUT GITHUB_PATH
+          brew install --quiet ninja
+      - name: 'Configure (CMake + ASan + UBSan)'
+        env:
+          CC: ${{ matrix.target.cc }}
+          CXX: ${{ matrix.target.cxx }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSDL_STATIC=ON \
+            -DSDL_SHARED=ON \
+            -DSDL_TESTS=ON \
+            -DSDL_TEST_LIBRARY=ON \
+            -DSDL_WERROR=ON \
+            -DSDL_ASAN=ON \
+            -DSDL_UBSAN=ON
+      - name: 'Build SDL3, testautomation, and regression tests'
+        run: |
+          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests --parallel
+      - name: 'Run testautomation and regression suite under ASan+UBSan'
+        env:
+          SDL_TESTS_QUICK: '1'
+          ASAN_OPTIONS: 'halt_on_error=1:detect_leaks=0'
+          UBSAN_OPTIONS: 'print_stacktrace=1:halt_on_error=1'
+        run: |
+          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/)' --output-on-failure -j 4
