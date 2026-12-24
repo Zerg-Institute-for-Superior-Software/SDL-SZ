@@ -965,10 +965,64 @@ static void dead_keys(void)
 }
 #endif
 
+/* If the kernel already cached coordinates for an idle slot before SDL opened the device,
+   a new touch at those exact coordinates suppresses the duplicate ABS events. SDL must
+   populate idle slot coordinates on open so the first touch doesn't jump to 0. */
+static void initial_slot_coordinates(void)
+{
+    float x = 0.0f, y = 0.0f;
+
+    /* Multitouch: kernel already has (400, 650) cached in idle slot 0 and (720, 280) in slot 1. */
+    screen.slots[0].x = 400;
+    screen.slots[0].y = 650;
+    screen.slots[1].x = 720;
+    screen.slots[1].y = 280;
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+
+    /* Touch at the exact cached coordinates: MoveContact suppresses duplicate ABS_MT_POSITION_X/Y. */
+    AddContact(0, 1, 400, 650);
+    EndPacket();
+    SDL_PumpEvents();
+    CHECK(HasRightFingers());
+    (void)GetOnlyFinger(&x, &y);
+    CHECK_INT(SDL_lroundf(x * MAX_POS), 400);
+    CHECK_INT(SDL_lroundf(y * MAX_POS), 650);
+
+    /* Second finger on slot 1 with only X changed; Y stays cached at 280. */
+    AddContact(1, 2, 750, 280);
+    EndPacket();
+    SDL_PumpEvents();
+    CHECK(HasRightFingers());
+
+    RemoveContact(0);
+    RemoveContact(1);
+    EndPacket();
+    SDL_PumpEvents();
+    SDL_Quit();
+
+    /* Single-touch: kernel already has (300, 700) cached in ABS_X/ABS_Y. */
+    screen.single_touch = true;
+    screen.x = 300;
+    screen.y = 700;
+    Start(SDL_UDEV_DEVICE_TOUCHSCREEN);
+
+    PressScreen(300, 700);
+    EndPacket();
+    SDL_PumpEvents();
+    (void)GetOnlyFinger(&x, &y);
+    CHECK_INT(SDL_lroundf(x * MAX_POS), 300);
+    CHECK_INT(SDL_lroundf(y * MAX_POS), 700);
+    ReleaseScreen();
+    EndPacket();
+    SDL_PumpEvents();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "accented_letters", accented_letters },
     { "accented_unicode_letters", accented_unicode_letters },
     { "dead_keys", dead_keys },
+    { "initial_slot_coordinates", initial_slot_coordinates },
     { "lift_during_overflow", lift_during_overflow },
     { "long_device_name", long_device_name },
     { "replace_contact", replace_contact },

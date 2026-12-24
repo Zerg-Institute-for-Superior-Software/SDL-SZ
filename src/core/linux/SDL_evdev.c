@@ -729,8 +729,9 @@ static void SDL_EVDEV_destroy_mouse(SDL_evdevlist_item *item)
 
 static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
 {
-    int ret;
+    int i, ret;
     unsigned long xreq, yreq;
+    int initial_x, initial_y, initial_pressure;
     char name[64];
     struct input_absinfo abs_info;
 
@@ -778,6 +779,7 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
         SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
         return false;
     }
+    initial_x = abs_info.value;
     item->touchscreen_data->min_x = abs_info.minimum;
     item->touchscreen_data->max_x = abs_info.maximum;
     item->touchscreen_data->range_x = abs_info.maximum - abs_info.minimum;
@@ -789,6 +791,7 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
         SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
         return false;
     }
+    initial_y = abs_info.value;
     item->touchscreen_data->min_y = abs_info.minimum;
     item->touchscreen_data->max_y = abs_info.maximum;
     item->touchscreen_data->range_y = abs_info.maximum - abs_info.minimum;
@@ -800,6 +803,7 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
         SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
         return false;
     }
+    initial_pressure = abs_info.value;
     item->touchscreen_data->min_pressure = abs_info.minimum;
     item->touchscreen_data->max_pressure = abs_info.maximum;
     item->touchscreen_data->range_pressure = abs_info.maximum - abs_info.minimum;
@@ -811,6 +815,12 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
         SDL_free(item->touchscreen_data->name);
         SDL_free(item->touchscreen_data);
         return false;
+    }
+
+    for (i = 0; i < item->touchscreen_data->max_slots; i++) {
+        item->touchscreen_data->slots[i].x = initial_x;
+        item->touchscreen_data->slots[i].y = initial_y;
+        item->touchscreen_data->slots[i].pressure = initial_pressure;
     }
 
     ret = SDL_AddTouch(item->fd, // I guess our fd is unique enough
@@ -850,12 +860,20 @@ static void SDL_EVDEV_sync_single_touch(SDL_evdevlist_item *item)
     item->touchscreen_data->slots[0].tracking_id = test_bit(BTN_TOUCH, keybit) ? 1 : 0;
 
     if (ioctl(item->fd, EVIOCGABS(ABS_X), &abs_info) >= 0) {
-        item->touchscreen_data->slots[0].x = abs_info.value;
-        item->touchscreen_data->slots[0].moved = true;
+        if (item->touchscreen_data->slots[0].x != abs_info.value) {
+            item->touchscreen_data->slots[0].x = abs_info.value;
+            if (item->touchscreen_data->slots[0].tracking_id != 0) {
+                item->touchscreen_data->slots[0].moved = true;
+            }
+        }
     }
     if (ioctl(item->fd, EVIOCGABS(ABS_Y), &abs_info) >= 0) {
-        item->touchscreen_data->slots[0].y = abs_info.value;
-        item->touchscreen_data->slots[0].moved = true;
+        if (item->touchscreen_data->slots[0].y != abs_info.value) {
+            item->touchscreen_data->slots[0].y = abs_info.value;
+            if (item->touchscreen_data->slots[0].tracking_id != 0) {
+                item->touchscreen_data->slots[0].moved = true;
+            }
+        }
     }
 }
 #endif // EVIOCGMTSLOTS
@@ -914,10 +932,11 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
         return;
     }
     for (i = 0; i < item->touchscreen_data->max_slots; i++) {
-        if (item->touchscreen_data->slots[i].tracking_id != 0 &&
-            item->touchscreen_data->slots[i].x != mt_req_values[i]) {
+        if (item->touchscreen_data->slots[i].x != mt_req_values[i]) {
             item->touchscreen_data->slots[i].x = mt_req_values[i];
-            item->touchscreen_data->slots[i].moved = true;
+            if (item->touchscreen_data->slots[i].tracking_id != 0) {
+                item->touchscreen_data->slots[i].moved = true;
+            }
         }
     }
 
@@ -928,10 +947,11 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
         return;
     }
     for (i = 0; i < item->touchscreen_data->max_slots; i++) {
-        if (item->touchscreen_data->slots[i].tracking_id != 0 &&
-            item->touchscreen_data->slots[i].y != mt_req_values[i]) {
+        if (item->touchscreen_data->slots[i].y != mt_req_values[i]) {
             item->touchscreen_data->slots[i].y = mt_req_values[i];
-            item->touchscreen_data->slots[i].moved = true;
+            if (item->touchscreen_data->slots[i].tracking_id != 0) {
+                item->touchscreen_data->slots[i].moved = true;
+            }
         }
     }
 
@@ -942,10 +962,11 @@ static void SDL_EVDEV_sync_device(SDL_evdevlist_item *item)
         return;
     }
     for (i = 0; i < item->touchscreen_data->max_slots; i++) {
-        if (item->touchscreen_data->slots[i].tracking_id != 0 &&
-            item->touchscreen_data->slots[i].pressure != mt_req_values[i]) {
+        if (item->touchscreen_data->slots[i].pressure != mt_req_values[i]) {
             item->touchscreen_data->slots[i].pressure = mt_req_values[i];
-            item->touchscreen_data->slots[i].moved = true;
+            if (item->touchscreen_data->slots[i].tracking_id != 0) {
+                item->touchscreen_data->slots[i].moved = true;
+            }
         }
     }
 

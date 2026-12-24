@@ -9,6 +9,7 @@ add_sdl_regression_test(evdev
         accented_letters
         accented_unicode_letters
         dead_keys
+        initial_slot_coordinates
         lift_during_overflow
         long_device_name
         replace_contact
