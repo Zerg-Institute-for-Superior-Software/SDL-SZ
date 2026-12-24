@@ -19,7 +19,7 @@
 
 #include "../gpu_vulkan_desc/fake_vulkan.h"
 
-#define FAKE_MAX_SUBMISSIONS 16
+#define FAKE_MAX_SUBMISSIONS 32
 
 /* FakeObject.memory of a swapchain */
 typedef struct FakeSwapchain

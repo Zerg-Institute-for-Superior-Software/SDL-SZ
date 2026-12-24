@@ -24,6 +24,7 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         destroy_lost_device
         destroy_lost_device_out_of_memory
         failed_reset
+        non_swapchain_submit_cleanup
 )
 
 # SDL_stack_alloc() uses the heap here

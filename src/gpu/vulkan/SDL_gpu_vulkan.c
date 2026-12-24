@@ -1128,7 +1128,6 @@ typedef struct VulkanCommandBuffer
 
     VulkanFenceHandle *inFlightFence;
 
-    bool swapchainRequested;
     bool isDefrag; // Whether this CB was created for defragging
 
     VkQueryPool occlusionQueryPool; // FIXME: these should be pooled and acquired on demand
@@ -10852,8 +10851,6 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
 
     commandBuffer->tracksAllResources = false;
 
-    commandBuffer->swapchainRequested = false;
-
     commandBuffer->occlusionQueryPool = VK_NULL_HANDLE;
     commandBuffer->timestampQueryPool = VK_NULL_HANDLE;
 
@@ -11130,7 +11127,6 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
     SDL_zeroa(commandBuffer->readOnlyComputeStorageTextures);
     SDL_zeroa(commandBuffer->readOnlyComputeStorageBuffers);
 
-    commandBuffer->swapchainRequested = false;
     commandBuffer->isDefrag = 0;
 
     commandBuffer->occlusionBuffer = NULL;
@@ -11610,9 +11606,6 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
     if (windowData == NULL) {
         SET_STRING_ERROR_AND_RETURN("Cannot acquire a swapchain texture from an unclaimed window!", false);
     }
-
-    // The command buffer is flagged for cleanup when the swapchain is requested as a cleanup timing mechanism
-    vulkanCommandBuffer->swapchainRequested = true;
 
     if (window->flags & SDL_WINDOW_HIDDEN) {
         // Edge case, texture is filled in with NULL but not an error
@@ -12098,7 +12091,6 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(
     commandBuffer->presentDataCount = 0;
     commandBuffer->waitSemaphoreCount = 0;
     commandBuffer->signalSemaphoreCount = 0;
-    commandBuffer->swapchainRequested = false;
 
     // Reset defrag state
 
@@ -12302,10 +12294,7 @@ static bool VULKAN_INTERNAL_Submit(
     VulkanTextureSubresource *swapchainTextureSubresource;
     VulkanMemorySubAllocator *allocator;
     // A command may hold resources that it hasn't tracked yet, so nothing can be moved or destroyed inside of it
-    bool performCleanups =
-        !insideCommand &&
-        ((renderer->claimedWindowCount > 0 && vulkanCommandBuffer->swapchainRequested) ||
-         renderer->claimedWindowCount == 0);
+    bool performCleanups = !insideCommand;
 
     SDL_LockMutex(renderer->submitLock);
 
@@ -12426,19 +12415,18 @@ static bool VULKAN_INTERNAL_Submit(
             (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
     }
 
-    // Cycling does this too, or no image would become free again while an application cancels all of its command buffers
-    if (performCleanups || insideCommand) {
-        for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
-            vulkanResult = renderer->vkGetFenceStatus(
-                renderer->logicalDevice,
-                renderer->submittedCommandBuffers[i]->inFlightFence->fence);
+    // Always reclaim finished command buffers (including non-swapchain submits while windows
+    // are claimed and internal cycling submits) so pooled resources and cycled buffers are reused.
+    for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
+        vulkanResult = renderer->vkGetFenceStatus(
+            renderer->logicalDevice,
+            renderer->submittedCommandBuffers[i]->inFlightFence->fence);
 
-            if (vulkanResult == VK_SUCCESS) {
-                VULKAN_INTERNAL_CleanCommandBuffer(
-                    renderer,
-                    renderer->submittedCommandBuffers[i],
-                    false);
-            }
+        if (vulkanResult == VK_SUCCESS) {
+            VULKAN_INTERNAL_CleanCommandBuffer(
+                renderer,
+                renderer->submittedCommandBuffers[i],
+                false);
         }
     }
 

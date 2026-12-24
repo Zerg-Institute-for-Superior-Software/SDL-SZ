@@ -1333,8 +1333,8 @@ static void destroy_lost_device_out_of_memory(void)
         REQUIRE(device != NULL);
         REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
 
-        /* Without a swapchain texture the driver doesn't check which command buffers are finished,
-           and it has room for 16 of them at first */
+        /* Keep submitted command buffers in flight so the 17th submit grows submittedCommandBuffers */
+        fake_queue.busy = true;
         for (i = 0; i < 16; ++i) {
             command_buffer = SDL_AcquireGPUCommandBuffer(device);
             REQUIRE(command_buffer != NULL);
@@ -1347,6 +1347,7 @@ static void destroy_lost_device_out_of_memory(void)
         SDL_SubmitGPUCommandBuffer(command_buffer);
         failed = RestoreAllocations();
         fake_queue.lost_after_submit = false;
+        fake_queue.busy = false;
 
         SDL_DestroyGPUDevice(device);
         CHECK(fake.objects == NULL);
@@ -1451,6 +1452,108 @@ static void failed_reset(void)
     SDL_Quit();
 }
 
+/* Non-swapchain submits while a window is claimed must still reclaim finished command buffers,
+ * cycled buffers, and pending destroys so offscreen rendering does not leak resources. */
+static void non_swapchain_submit_cleanup(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUBufferCreateInfo buf_info;
+    SDL_GPUTransferBufferCreateInfo tbuf_info;
+    SDL_GPUTextureCreateInfo tex_info;
+    SDL_GPUBuffer *buffer;
+    SDL_GPUTransferBuffer *transfer_buffer;
+    int baseline_cmdbufs = 0;
+    int baseline_fences = 0;
+    int baseline_buffers = 0;
+    int baseline_images = 0;
+    int i;
+
+    FakeSwapchain_Init();
+    window = SDL_CreateWindow("regression", 64, 64, 0);
+    REQUIRE(window != NULL);
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+
+    SDL_zero(buf_info);
+    buf_info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    buf_info.size = 256;
+    buffer = SDL_CreateGPUBuffer(device, &buf_info);
+    REQUIRE(buffer != NULL);
+
+    SDL_zero(tbuf_info);
+    tbuf_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    tbuf_info.size = 256;
+    transfer_buffer = SDL_CreateGPUTransferBuffer(device, &tbuf_info);
+    REQUIRE(transfer_buffer != NULL);
+
+    SDL_zero(tex_info);
+    tex_info.type = SDL_GPU_TEXTURETYPE_2D;
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    tex_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    tex_info.width = 16;
+    tex_info.height = 16;
+    tex_info.layer_count_or_depth = 1;
+    tex_info.num_levels = 1;
+
+    for (i = 0; i < 32; ++i) {
+        SDL_GPUCommandBuffer *cmd;
+        SDL_GPUCopyPass *copy_pass;
+        SDL_GPUTexture *temp_texture;
+        SDL_GPUTransferBufferLocation src;
+        SDL_GPUBufferRegion dst;
+        void *mapped;
+
+        mapped = SDL_MapGPUTransferBuffer(device, transfer_buffer, true);
+        REQUIRE(mapped != NULL);
+        SDL_memset(mapped, i, 256);
+        SDL_UnmapGPUTransferBuffer(device, transfer_buffer);
+
+        temp_texture = SDL_CreateGPUTexture(device, &tex_info);
+        REQUIRE(temp_texture != NULL);
+
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmd != NULL);
+
+        copy_pass = SDL_BeginGPUCopyPass(cmd);
+        REQUIRE(copy_pass != NULL);
+        SDL_zero(src);
+        src.transfer_buffer = transfer_buffer;
+        SDL_zero(dst);
+        dst.buffer = buffer;
+        dst.size = 256;
+        SDL_UploadToGPUBuffer(copy_pass, &src, &dst, true);
+        SDL_EndGPUCopyPass(copy_pass);
+
+        ClearTexture(cmd, temp_texture);
+        SDL_ReleaseGPUTexture(device, temp_texture);
+
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+        if (i == 2) {
+            baseline_cmdbufs = FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER);
+            baseline_fences = FakeCountObjects(VK_OBJECT_TYPE_FENCE);
+            baseline_buffers = FakeCountObjects(VK_OBJECT_TYPE_BUFFER);
+            baseline_images = FakeCountObjects(VK_OBJECT_TYPE_IMAGE);
+        }
+    }
+
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_COMMAND_BUFFER), baseline_cmdbufs);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_FENCE), baseline_fences);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_BUFFER), baseline_buffers);
+    CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_IMAGE), baseline_images);
+
+    SDL_ReleaseGPUTransferBuffer(device, transfer_buffer);
+    SDL_ReleaseGPUBuffer(device, buffer);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1475,6 +1578,7 @@ static const RegressionCase cases[] = {
     { "destroy_lost_device", destroy_lost_device },
     { "destroy_lost_device_out_of_memory", destroy_lost_device_out_of_memory },
     { "failed_reset", failed_reset },
+    { "non_swapchain_submit_cleanup", non_swapchain_submit_cleanup },
     { NULL, NULL }
 };
 
