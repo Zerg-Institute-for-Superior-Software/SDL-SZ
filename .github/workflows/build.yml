@@ -16,14 +16,6 @@ on:
       commit:
         description: 'SDL commit'
         required: true
-  schedule:
-    #        ┌────────────── minute (0 - 59)
-    #        │  ┌───────────── hour (0 - 23)
-    #        │  │ ┌───────────── day of the month (1 - 31)
-    #        │  │ │ ┌───────────── month (1 - 12 or JAN-DEC)
-    #        │  │ │ │ ┌───────────── day of the week (0 - 6 or SUN-SAT)
-    #        │  │ │ │ │
-    - cron: '0 18 * * *'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -36,7 +28,7 @@ jobs:
   controller:
     name: 'Create test plan'
     runs-on: 'ubuntu-slim'
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name == 'schedule' && github.repository == 'libsdl-org/sdl') || github.event_name != 'schedule') }}
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     outputs:
       platforms-level1: ${{ steps.plan.outputs.platforms-level1 }}
       platforms-others: ${{ steps.plan.outputs.platforms-others }}
@@ -46,11 +38,12 @@ jobs:
           python-version: 3.x
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
-          ref: ${{ (github.event.name == 'workflow_dispatch' && inputs.commit) || '' }}
+          ref: ${{ inputs.commit }}
           sparse-checkout: '.github/workflows/create-test-plan.py'
       - name: 'Create plan'
         id: plan
         env:
+          SDL_COMMIT: ${{ inputs.commit }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           # Adding [sdl-ci-filter GLOB] to the commit message will limit the jobs
@@ -58,8 +51,8 @@ jobs:
           printf '%s\n' "$COMMIT_MESSAGE" >/tmp/commit_message.txt
 
           python .github/workflows/create-test-plan.py \
-            ${{ (github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' && '--priority-only') || '' }} \
-            ${{ (github.event.name == 'workflow_dispatch' && format('--commit {0}', inputs.commit)) || '' }} \
+            ${{ (github.event_name != 'workflow_dispatch' && '--priority-only') || '' }} \
+            --commit="$SDL_COMMIT" \
             --github-variable-prefix platforms \
             --github-ci \
             --verbose \
