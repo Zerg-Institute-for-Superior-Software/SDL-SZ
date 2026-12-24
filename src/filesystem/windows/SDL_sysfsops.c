@@ -301,6 +301,141 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     return true;
 }
 
+static char *WIN_FullPathFallback(const WCHAR *wpath)
+{
+    DWORD buflen = MAX_PATH + 1;
+    WCHAR *wbuf = NULL;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (buflen > (DWORD)(SDL_MAX_SINT32 / sizeof(WCHAR) - 2)) {
+            SDL_free(wbuf);
+            SDL_OutOfMemory();
+            return NULL;
+        }
+        WCHAR *newbuf = (WCHAR *)SDL_realloc(wbuf, (size_t)buflen * sizeof(WCHAR));
+        if (!newbuf) {
+            SDL_free(wbuf);
+            return NULL;
+        }
+        wbuf = newbuf;
+
+        DWORD len = GetFullPathNameW(wpath, buflen, wbuf, NULL);
+        if (len == 0) {
+            SDL_free(wbuf);
+            WIN_SetError("Can't resolve path");
+            return NULL;
+        }
+        if (len < buflen) {
+            char *result = WIN_StringToUTF8W(wbuf);
+            SDL_free(wbuf);
+            return result;
+        }
+        buflen = len + 1;
+    }
+
+    SDL_free(wbuf);
+    SDL_SetError("Path length kept changing");
+    return NULL;
+}
+
+char *SDL_SYS_RealPath(const char *path)
+{
+    WCHAR *wpath = WIN_UTF8ToStringW(path);
+    if (!wpath) {
+        return NULL;
+    }
+
+    HANDLE hFile = CreateFileW(
+        wpath,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_CANT_ACCESS_FILE && GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES) {
+            // Reparse points that are not links (such as store app execution aliases) cannot be opened directly.
+            char *fallback = WIN_FullPathFallback(wpath);
+            SDL_free(wpath);
+            return fallback;
+        }
+        SDL_free(wpath);
+        SetLastError(err);
+        WIN_SetError("Can't resolve path");
+        return NULL;
+    }
+
+    DWORD buflen = MAX_PATH + 1;
+    WCHAR *wbuf = NULL;
+    DWORD len = 0;
+    bool ok = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (buflen > (DWORD)(SDL_MAX_SINT32 / sizeof(WCHAR) - 2)) {
+            CloseHandle(hFile);
+            SDL_free(wbuf);
+            SDL_free(wpath);
+            SDL_OutOfMemory();
+            return NULL;
+        }
+        WCHAR *newbuf = (WCHAR *)SDL_realloc(wbuf, (size_t)buflen * sizeof(WCHAR));
+        if (!newbuf) {
+            CloseHandle(hFile);
+            SDL_free(wbuf);
+            SDL_free(wpath);
+            return NULL;
+        }
+        wbuf = newbuf;
+
+        len = GetFinalPathNameByHandleW(hFile, wbuf, buflen, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (len == 0) {
+            const DWORD err = GetLastError();
+            CloseHandle(hFile);
+            SDL_free(wbuf);
+            if (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED || err == ERROR_PATH_NOT_FOUND) {
+                char *fallback = WIN_FullPathFallback(wpath);
+                SDL_free(wpath);
+                return fallback;
+            }
+            SDL_free(wpath);
+            SetLastError(err);
+            WIN_SetError("Can't resolve path");
+            return NULL;
+        }
+        if (len < buflen) {
+            ok = true;
+            break;
+        }
+        buflen = len + 1;
+    }
+
+    CloseHandle(hFile);
+    SDL_free(wpath);
+
+    if (!ok) {
+        SDL_free(wbuf);
+        SDL_SetError("Path length kept changing");
+        return NULL;
+    }
+
+    const WCHAR *out_wpath = wbuf;
+    if (len >= 8 && SDL_memcmp(wbuf, L"\\\\?\\UNC\\", 8 * sizeof(WCHAR)) == 0) {
+        // Convert "\\?\UNC\server\share\..." to "\\server\share\...".
+        wbuf[6] = L'\\';
+        out_wpath = wbuf + 6;
+    } else if (len >= 6 &&
+               SDL_memcmp(wbuf, L"\\\\?\\", 4 * sizeof(WCHAR)) == 0 &&
+               ((wbuf[4] >= L'A' && wbuf[4] <= L'Z') || (wbuf[4] >= L'a' && wbuf[4] <= L'z')) &&
+               wbuf[5] == L':') {
+        // Convert "\\?\C:\..." to "C:\...", preserving "\\?\Volume{...}\" paths.
+        out_wpath = wbuf + 4;
+    }
+
+    char *result = WIN_StringToUTF8W(out_wpath);
+    SDL_free(wbuf);
+    return result;
+}
+
 #define SDL_TEMP_NAME_RANDOM_BYTES 16
 #define SDL_TEMP_NAME_CHARS        (8 + (SDL_TEMP_NAME_RANDOM_BYTES * 2)) // "sdl-tmp-" + 32 hex chars
 #define SDL_TEMP_MAX_ATTEMPTS      128

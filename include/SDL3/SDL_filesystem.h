@@ -602,6 +602,34 @@ extern SDL_DECLSPEC char ** SDLCALL SDL_GlobDirectory(const char *path, const ch
 extern SDL_DECLSPEC char * SDLCALL SDL_GetCurrentDirectory(void);
 
 /**
+ * Resolve a filesystem path to its canonical absolute form.
+ *
+ * This resolves relative paths, `.` and `..` components, redundant path
+ * separators, and all symbolic links (and NTFS junctions on Windows) along
+ * the path. The target path must exist on the filesystem; if it does not
+ * exist (including broken symbolic links), this function fails and returns
+ * NULL.
+ *
+ * On POSIX platforms this wraps `realpath()`. On Windows this resolves the
+ * final normalized path via `GetFinalPathNameByHandleW()` and strips standard
+ * `\\\\?\\` extended-length prefixes where applicable.
+ *
+ * \param path the UTF-8 path to resolve.
+ * \returns a newly allocated UTF-8 string containing the canonical absolute
+ *          path on success, or NULL on failure; call SDL_GetError() for more
+ *          information. This should be freed with SDL_free() when it is no
+ *          longer needed.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetCurrentDirectory
+ * \sa SDL_GetPathInfo
+ */
+SDL_NODISCARD extern SDL_DECLSPEC char * SDLCALL SDL_realpath(const char *path);
+
+/**
  * Create a secure, anonymous temporary file.
  *
  * The file is created atomically in the system temporary directory with

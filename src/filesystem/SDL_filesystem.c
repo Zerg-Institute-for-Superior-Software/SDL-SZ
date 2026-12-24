@@ -649,6 +649,15 @@ char *SDL_GetCurrentDirectory(void)
     return SDL_SYS_GetCurrentDirectory();
 }
 
+char *SDL_realpath(const char *path)
+{
+    CHECK_PARAM(!path || !*path) {
+        SDL_InvalidParamError("path");
+        return NULL;
+    }
+    return SDL_SYS_RealPath(path);
+}
+
 SDL_IOStream *SDL_CreateTempFile(void)
 {
     return SDL_SYS_CreateSafeTempFile();

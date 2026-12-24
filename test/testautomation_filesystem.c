@@ -672,6 +672,136 @@ static int SDLCALL filesystem_testCreateTempDirectory(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test canonical path resolution via SDL_realpath()
+ */
+static int SDLCALL filesystem_testRealPath(void *arg)
+{
+    const char *dir = FILESYSTEM_TEST_ROOT "/real";
+    const char *subdir = FILESYSTEM_TEST_ROOT "/real/sub";
+    const char *target = FILESYSTEM_TEST_ROOT "/real/target.txt";
+    const char *dotdot = FILESYSTEM_TEST_ROOT "/real/sub/../target.txt";
+    const char *dot = FILESYSTEM_TEST_ROOT "/real/./target.txt";
+    const char *unicode = FILESYSTEM_TEST_ROOT "/real/\xC3\xB8.txt";
+    const char *missing = FILESYSTEM_TEST_ROOT "/real/does_not_exist.txt";
+    char *real_target = NULL;
+    char *real_dotdot = NULL;
+    char *real_dot = NULL;
+    char *real_again = NULL;
+    char *real_dir = NULL;
+    char *real_dir_dotdot = NULL;
+    char *real_unicode = NULL;
+    char *res = NULL;
+    SDL_PathInfo info;
+
+    /* Invalid and nonexistent paths must fail */
+    SDL_ClearError();
+    res = SDL_realpath(NULL);
+    SDLTest_AssertCheck(res == NULL, "Verify SDL_realpath(NULL) returns NULL");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify SDL_realpath(NULL) sets an error");
+    SDL_free(res);
+
+    SDL_ClearError();
+    res = SDL_realpath("");
+    SDLTest_AssertCheck(res == NULL, "Verify SDL_realpath(\"\") returns NULL");
+    SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify SDL_realpath(\"\") sets an error");
+    SDL_free(res);
+
+    SDL_ClearError();
+    res = SDL_realpath(missing);
+    SDLTest_AssertCheck(res == NULL, "Verify SDL_realpath(missing) returns NULL");
+    SDL_free(res);
+
+    SDLTest_AssertCheck(SDL_CreateDirectory(subdir), "Verify SDL_CreateDirectory(\"%s\") succeeded", subdir);
+    SDLTest_AssertCheck(SDL_SaveFile(target, "hello", 5), "Verify SDL_SaveFile(\"%s\") succeeded", target);
+    SDLTest_AssertCheck(SDL_SaveFile(unicode, "u", 1), "Verify SDL_SaveFile(unicode) succeeded");
+
+    real_target = SDL_realpath(target);
+    SDLTest_AssertCheck(real_target != NULL, "Verify SDL_realpath(\"%s\") succeeded: %s", target, real_target ? "" : SDL_GetError());
+    if (!real_target) {
+        return TEST_ABORTED;
+    }
+
+#ifdef SDL_PLATFORM_WINDOWS
+    SDLTest_AssertCheck(SDL_strncmp(real_target, "\\\\?\\", 4) != 0, "Verify Windows SDL_realpath strips '\\\\?\\' prefix: \"%s\"", real_target);
+#else
+    SDLTest_AssertCheck(real_target[0] == '/', "Verify POSIX SDL_realpath returns absolute path: \"%s\"", real_target);
+#endif
+
+    real_dotdot = SDL_realpath(dotdot);
+    SDLTest_AssertCheck(real_dotdot != NULL, "Verify SDL_realpath(dotdot) succeeded: %s", real_dotdot ? "" : SDL_GetError());
+    if (real_dotdot) {
+        SDLTest_AssertCheck(SDL_strcmp(real_dotdot, real_target) == 0, "Verify dotdot path resolves identically: \"%s\" vs \"%s\"", real_dotdot, real_target);
+    }
+
+    real_dot = SDL_realpath(dot);
+    SDLTest_AssertCheck(real_dot != NULL, "Verify SDL_realpath(dot) succeeded");
+    if (real_dot) {
+        SDLTest_AssertCheck(SDL_strcmp(real_dot, real_target) == 0, "Verify dot path resolves identically");
+    }
+
+    real_again = SDL_realpath(real_target);
+    SDLTest_AssertCheck(real_again != NULL && SDL_strcmp(real_again, real_target) == 0, "Verify SDL_realpath is idempotent");
+
+    real_dir = SDL_realpath(dir);
+    real_dir_dotdot = SDL_realpath(FILESYSTEM_TEST_ROOT "/real/sub/..");
+    SDLTest_AssertCheck(real_dir != NULL && real_dir_dotdot != NULL, "Verify SDL_realpath works on directories");
+    if (real_dir && real_dir_dotdot) {
+        SDLTest_AssertCheck(SDL_strcmp(real_dir, real_dir_dotdot) == 0, "Verify directory dotdot resolves identically");
+    }
+
+    real_unicode = SDL_realpath(unicode);
+    SDLTest_AssertCheck(real_unicode != NULL, "Verify SDL_realpath works on Unicode filenames: %s", real_unicode ? "" : SDL_GetError());
+    if (real_unicode) {
+        SDL_zero(info);
+        SDLTest_AssertCheck(SDL_GetPathInfo(real_unicode, &info) && info.type == SDL_PATHTYPE_FILE, "Verify resolved Unicode path is stat-able");
+    }
+
+    /* Symlink resolution tests (run whenever symlinks can be created) */
+    if (CreateLink("target.txt", FILESYSTEM_TEST_ROOT "/real/link_file.txt", true)) {
+        char *real_link = SDL_realpath(FILESYSTEM_TEST_ROOT "/real/link_file.txt");
+        SDLTest_AssertCheck(real_link != NULL, "Verify SDL_realpath resolves file symlink: %s", real_link ? "" : SDL_GetError());
+        if (real_link) {
+            SDLTest_AssertCheck(SDL_strcmp(real_link, real_target) == 0, "Verify file symlink resolves to target: \"%s\" vs \"%s\"", real_link, real_target);
+            SDL_free(real_link);
+        }
+
+        if (CreateLink("link_file.txt", FILESYSTEM_TEST_ROOT "/real/link_chain.txt", true)) {
+            char *real_chain = SDL_realpath(FILESYSTEM_TEST_ROOT "/real/link_chain.txt");
+            SDLTest_AssertCheck(real_chain != NULL && SDL_strcmp(real_chain, real_target) == 0, "Verify chained symlink resolves to target");
+            SDL_free(real_chain);
+        }
+
+        if (CreateLink("real", FILESYSTEM_TEST_ROOT "/link_dir", true)) {
+            char *real_via_dir = SDL_realpath(FILESYSTEM_TEST_ROOT "/link_dir/target.txt");
+            SDLTest_AssertCheck(real_via_dir != NULL && SDL_strcmp(real_via_dir, real_target) == 0, "Verify file through directory symlink resolves to target");
+            SDL_free(real_via_dir);
+        }
+
+        if (CreateLink("nonexistent_target.txt", FILESYSTEM_TEST_ROOT "/real/broken_link.txt", true)) {
+            char *real_broken = SDL_realpath(FILESYSTEM_TEST_ROOT "/real/broken_link.txt");
+            SDLTest_AssertCheck(real_broken == NULL, "Verify broken symlink returns NULL");
+            SDL_free(real_broken);
+        }
+
+        if (CreateLink("loop_link.txt", FILESYSTEM_TEST_ROOT "/real/loop_link.txt", true)) {
+            char *real_loop = SDL_realpath(FILESYSTEM_TEST_ROOT "/real/loop_link.txt");
+            SDLTest_AssertCheck(real_loop == NULL, "Verify symlink loop returns NULL");
+            SDL_free(real_loop);
+        }
+    }
+
+    SDL_free(real_target);
+    SDL_free(real_dotdot);
+    SDL_free(real_dot);
+    SDL_free(real_again);
+    SDL_free(real_dir);
+    SDL_free(real_dir_dotdot);
+    SDL_free(real_unicode);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 static const SDLTest_TestCaseReference filesystemTestCopyFileToItself = {
@@ -706,6 +836,10 @@ static const SDLTest_TestCaseReference filesystemTestCreateTempDirectory = {
     filesystem_testCreateTempDirectory, "filesystem_testCreateTempDirectory", "Test creating private temporary directories", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestRealPath = {
+    filesystem_testRealPath, "filesystem_testRealPath", "Test resolving canonical paths and symlinks with SDL_realpath", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
@@ -715,6 +849,7 @@ static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestGlobOutOfMemory,
     &filesystemTestCreateTempFile,
     &filesystemTestCreateTempDirectory,
+    &filesystemTestRealPath,
     NULL
 };
 

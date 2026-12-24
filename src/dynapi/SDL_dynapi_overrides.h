@@ -1376,3 +1376,4 @@
 #define SDL_GetWindowIDFromEvent SDL_GetWindowIDFromEvent_REAL
 #define SDL_CreateTempFile SDL_CreateTempFile_REAL
 #define SDL_CreateTempDirectory SDL_CreateTempDirectory_REAL
+#define SDL_realpath SDL_realpath_REAL

@@ -58,6 +58,13 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     return SDL_Unsupported();
 }
 
+char *SDL_SYS_RealPath(const char *path)
+{
+    (void)path;
+    SDL_Unsupported();
+    return NULL;
+}
+
 SDL_IOStream *SDL_SYS_CreateSafeTempFile(void)
 {
     SDL_Unsupported();

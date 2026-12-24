@@ -1349,3 +1349,4 @@ _SDL_memset2
 _SDL_GetWindowIDFromEvent
 _SDL_CreateTempFile
 _SDL_CreateTempDirectory
+_SDL_realpath

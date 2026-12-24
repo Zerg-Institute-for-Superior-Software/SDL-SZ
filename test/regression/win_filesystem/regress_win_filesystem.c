@@ -261,6 +261,51 @@ static void path_info_junction(void)
     CHECK(SDL_RemovePath("regress_junction"));
 }
 
+static void realpath_junction(void)
+{
+    char *real_target = NULL;
+    char *real_junction = NULL;
+    char *real_file_target = NULL;
+    char *real_file_junction = NULL;
+    char *real_dangling = NULL;
+
+    if (!CreateJunction("regress_rp_junction", "regress_rp_target")) {
+        SKIP("can't create a junction here");
+    }
+
+    REQUIRE(SDL_SaveFile("regress_rp_target/probe.txt", "0123456789", 10));
+
+    real_target = SDL_realpath("regress_rp_target");
+    real_junction = SDL_realpath("regress_rp_junction");
+    CHECK(real_target != NULL);
+    CHECK(real_junction != NULL);
+    if (real_target && real_junction) {
+        CHECK(SDL_strncmp(real_target, "\\\\?\\", 4) != 0);
+        CHECK(SDL_strcmp(real_target, real_junction) == 0);
+    }
+
+    real_file_target = SDL_realpath("regress_rp_target/probe.txt");
+    real_file_junction = SDL_realpath("regress_rp_junction/probe.txt");
+    CHECK(real_file_target != NULL);
+    CHECK(real_file_junction != NULL);
+    if (real_file_target && real_file_junction) {
+        CHECK(SDL_strcmp(real_file_target, real_file_junction) == 0);
+    }
+
+    CHECK(SDL_RemovePath("regress_rp_target/probe.txt"));
+    CHECK(SDL_RemovePath("regress_rp_target"));
+
+    real_dangling = SDL_realpath("regress_rp_junction");
+    CHECK(real_dangling == NULL);
+
+    SDL_free(real_dangling);
+    SDL_free(real_file_junction);
+    SDL_free(real_file_target);
+    SDL_free(real_junction);
+    SDL_free(real_target);
+    CHECK(SDL_RemovePath("regress_rp_junction"));
+}
+
 static void create_directory_junction(void)
 {
     /* A file isn't a directory */
@@ -470,6 +515,7 @@ static const RegressionCase cases[] = {
     { "enumerate_root", enumerate_root },
     { "path_info_symlink", path_info_symlink },
     { "path_info_junction", path_info_junction },
+    { "realpath_junction", realpath_junction },
     { "create_directory_junction", create_directory_junction },
     { "glob_junction_cycle", glob_junction_cycle },
     { "user_folder_leak", user_folder_leak },

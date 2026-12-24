@@ -30,7 +30,9 @@
 #include "../../io/SDL_iostream_c.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -520,6 +522,76 @@ char *SDL_SYS_GetCurrentDirectory(void)
     }
 
     return buf;
+}
+
+char *SDL_SYS_RealPath(const char *path)
+{
+#if defined(HAVE_REALPATH)
+    const char *target = path;
+    char *apath = NULL;
+
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_OPENHARMONY)
+    if (*path != '/') {
+        SDL_asprintf(&apath, "%s/%s", SDL_GetPlatformInternalStoragePath(), path);
+        if (!apath) {
+            return NULL;
+        }
+        target = apath;
+    }
+#elif defined(SDL_PLATFORM_IOS)
+    if (*path != '/') {
+        char *base = SDL_GetPrefPath("", "");
+        if (!base) {
+            return NULL;
+        }
+        SDL_asprintf(&apath, "%s%s", base, path);
+        SDL_free(base);
+        if (!apath) {
+            return NULL;
+        }
+        target = apath;
+    }
+#endif
+
+    long path_max = 0;
+#ifdef PATH_MAX
+    path_max = PATH_MAX;
+#elif defined(_PC_PATH_MAX)
+    path_max = pathconf(target, _PC_PATH_MAX);
+#endif
+    if (path_max <= 0) {
+        path_max = 4096;
+    }
+
+    char *resolved = (char *)SDL_malloc((size_t)path_max + 1);
+    if (!resolved) {
+        SDL_free(apath);
+        return NULL;
+    }
+
+    char *rc = realpath(target, resolved);
+#if defined(SDL_PLATFORM_IOS)
+    if (!rc && apath) {
+        rc = realpath(path, resolved);
+    }
+#endif
+    SDL_free(apath);
+
+    if (!rc) {
+        const int origerrno = errno;
+        SDL_free(resolved);
+        SDL_SetError("Can't resolve path: %s", strerror(origerrno));
+        return NULL;
+    }
+
+    const size_t len = SDL_strlen(resolved);
+    char *shrunk = (char *)SDL_realloc(resolved, len + 1);
+    return shrunk ? shrunk : resolved;
+#else
+    (void)path;
+    SDL_Unsupported();
+    return NULL;
+#endif
 }
 
 #define SDL_TEMP_NAME_RANDOM_BYTES 16

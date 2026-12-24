@@ -9,6 +9,7 @@ add_sdl_regression_test(win_filesystem
         enumerate_root
         path_info_symlink
         path_info_junction
+        realpath_junction
         create_directory_junction
         glob_junction_cycle
         user_folder_leak
