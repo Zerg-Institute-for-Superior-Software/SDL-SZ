@@ -38,12 +38,16 @@ typedef struct FakeSwitch2
 
 /* Product IDs */
 #define FAKESWITCH2_JOYCON_RIGHT 0x2066
+#define FAKESWITCH2_JOYCON_LEFT  0x2067
 #define FAKESWITCH2_PRO          0x2069
+#define FAKESWITCH2_GAMECUBE     0x2073
 
 /* The formats of input reports */
 #define FAKESWITCH2_REPORT_UNIFIED      0x05
+#define FAKESWITCH2_REPORT_JOYCON_LEFT  0x07
 #define FAKESWITCH2_REPORT_JOYCON_RIGHT 0x08
 #define FAKESWITCH2_REPORT_PRO          0x09
+#define FAKESWITCH2_REPORT_GAMECUBE     0x0A
 
 /* Plugs in a new controller */
 extern void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id);

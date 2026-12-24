@@ -3250,13 +3250,15 @@ bool SDL_RumbleJoystick(SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uin
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
 
-        if (low_frequency_rumble == joystick->low_frequency_rumble &&
+        if (!joystick->rumble_effect_active &&
+            low_frequency_rumble == joystick->low_frequency_rumble &&
             high_frequency_rumble == joystick->high_frequency_rumble) {
             // Just update the expiration
             result = true;
         } else if (joystick->driver->Rumble) {
             result = joystick->driver->Rumble(joystick, low_frequency_rumble, high_frequency_rumble);
             if (result) {
+                joystick->rumble_effect_active = false;
                 joystick->rumble_resend = SDL_GetTicks() + SDL_RUMBLE_RESEND_MS;
                 if (joystick->rumble_resend == 0) {
                     joystick->rumble_resend = 1;

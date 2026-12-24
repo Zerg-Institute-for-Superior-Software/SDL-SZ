@@ -187,6 +187,28 @@ static bool HIDAPI_DriverCombined_SetJoystickLED(SDL_HIDAPI_Device *device, SDL_
     return result;
 }
 
+static bool HIDAPI_DriverCombined_SendJoystickEffect(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, const void *data, int size)
+{
+    bool supported = false;
+    bool result = false;
+
+    for (int i = 0; i < device->num_children; ++i) {
+        SDL_HIDAPI_Device *child = device->children[i];
+        if (!child->driver->SendJoystickEffect) {
+            continue;
+        }
+        supported = true;
+
+        if (child->driver->SendJoystickEffect(child, joystick, data, size)) {
+            result = true;
+        }
+    }
+    if (!supported) {
+        result = SDL_Unsupported();
+    }
+    return result;
+}
+
 static bool HIDAPI_DriverCombined_SetJoystickSensorsEnabled(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, bool enabled)
 {
     bool supported = false;
@@ -250,6 +272,7 @@ SDL_HIDAPI_DeviceDriver SDL_HIDAPI_DriverCombined = {
     .RumbleJoystickTriggers = HIDAPI_DriverCombined_RumbleJoystickTriggers,
     .GetJoystickCapabilities = HIDAPI_DriverCombined_GetJoystickCapabilities,
     .SetJoystickLED = HIDAPI_DriverCombined_SetJoystickLED,
+    .SendJoystickEffect = HIDAPI_DriverCombined_SendJoystickEffect,
     .SetJoystickSensorsEnabled = HIDAPI_DriverCombined_SetJoystickSensorsEnabled,
     .CloseJoystick = HIDAPI_DriverCombined_CloseJoystick,
 };

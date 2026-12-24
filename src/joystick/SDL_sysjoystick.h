@@ -173,6 +173,7 @@ struct SDL_Joystick
     Uint16 high_frequency_rumble _guarded;
     Uint64 rumble_expiration _guarded;
     Uint64 rumble_resend _guarded;
+    bool rumble_effect_active _guarded;
 
     Uint16 left_trigger_rumble _guarded;
     Uint16 right_trigger_rumble _guarded;

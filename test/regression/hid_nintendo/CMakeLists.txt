@@ -27,6 +27,7 @@ add_sdl_regression_test(hid_nintendo
         switch2_joycon_right_stick
         switch2_sensor_timestamps
         switch2_held_while_opening
+        switch2_hd_rumble_effect
         wii_change_extension
         wii_idle_before_opening
         wii_interrupted_connection

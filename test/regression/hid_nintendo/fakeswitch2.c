@@ -132,6 +132,10 @@ void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id)
     controller->stick_x = 2048;
     controller->stick_y = 2048;
     switch (product_id) {
+    case FAKESWITCH2_JOYCON_LEFT:
+        controller->hid.path = "fake-switch2-joycon-left";
+        controller->hid.name = L"Joy-Con 2 (L)";
+        break;
     case FAKESWITCH2_JOYCON_RIGHT:
         controller->hid.path = "fake-switch2-joycon-right";
         controller->hid.name = L"Joy-Con 2 (R)";
@@ -139,6 +143,10 @@ void FakeSwitch2_Plug(FakeSwitch2 *controller, Uint16 product_id)
     case FAKESWITCH2_PRO:
         controller->hid.path = "fake-switch2-pro";
         controller->hid.name = L"Switch 2 Pro Controller";
+        break;
+    case FAKESWITCH2_GAMECUBE:
+        controller->hid.path = "fake-switch2-gamecube";
+        controller->hid.name = L"Nintendo GameCube Controller";
         break;
     default:
         SDL_Log("Unknown controller");
@@ -206,6 +214,11 @@ void FakeSwitch2_SendReport(FakeSwitch2 *controller)
         SetStick(controller->stick_x, controller->stick_y, &report[6]);
         SetStick(2048, 2048, &report[9]);
         SetMotion(controller, &report[15]);
+        break;
+    case FAKESWITCH2_REPORT_GAMECUBE:
+        SDL_memcpy(&report[3], controller->buttons, sizeof(controller->buttons));
+        SetStick(controller->stick_x, controller->stick_y, &report[6]);
+        SetStick(2048, 2048, &report[9]);
         break;
     default:
         SDL_Log("Unknown report format");
