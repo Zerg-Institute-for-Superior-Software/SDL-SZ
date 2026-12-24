@@ -52,6 +52,7 @@ typedef struct PulseDeviceHandle
 static bool include_monitors = false;
 
 static pa_threaded_mainloop *pulseaudio_threaded_mainloop = NULL;
+static bool pulseaudio_threaded_mainloop_started = false;
 static pa_context *pulseaudio_context = NULL;
 static SDL_Thread *pulseaudio_hotplug_thread = NULL;
 static SDL_AtomicInt pulseaudio_hotplug_thread_active;
@@ -83,6 +84,7 @@ static void (*PULSEAUDIO_pa_threaded_mainloop_lock)(pa_threaded_mainloop *);
 static void (*PULSEAUDIO_pa_threaded_mainloop_unlock)(pa_threaded_mainloop *);
 static void (*PULSEAUDIO_pa_threaded_mainloop_wait)(pa_threaded_mainloop *);
 static void (*PULSEAUDIO_pa_threaded_mainloop_signal)(pa_threaded_mainloop *, int);
+static int (*PULSEAUDIO_pa_threaded_mainloop_in_thread)(pa_threaded_mainloop *);
 static void (*PULSEAUDIO_pa_threaded_mainloop_free)(pa_threaded_mainloop *);
 
 static pa_operation_state_t (*PULSEAUDIO_pa_operation_get_state)(
@@ -262,15 +264,19 @@ static bool load_pulseaudio_syms(void)
 #ifdef SDL_AUDIO_DRIVER_PULSEAUDIO_DYNAMIC
     load_pulseaudio_sym("pa_operation_set_state_callback", (void **)(char *)&PULSEAUDIO_pa_operation_set_state_callback);  // needs pulseaudio 4.0
     load_pulseaudio_sym("pa_threaded_mainloop_set_name", (void **)(char *)&PULSEAUDIO_pa_threaded_mainloop_set_name);  // needs pulseaudio 5.0
+    load_pulseaudio_sym("pa_threaded_mainloop_in_thread", (void **)(char *)&PULSEAUDIO_pa_threaded_mainloop_in_thread);  // needs pulseaudio 0.9.7
 #elif (PA_PROTOCOL_VERSION >= 29)
     PULSEAUDIO_pa_operation_set_state_callback = pa_operation_set_state_callback;
     PULSEAUDIO_pa_threaded_mainloop_set_name = pa_threaded_mainloop_set_name;
+    PULSEAUDIO_pa_threaded_mainloop_in_thread = pa_threaded_mainloop_in_thread;
 #elif (PA_PROTOCOL_VERSION >= 28)
     PULSEAUDIO_pa_operation_set_state_callback = pa_operation_set_state_callback;
     PULSEAUDIO_pa_threaded_mainloop_set_name = NULL;
+    PULSEAUDIO_pa_threaded_mainloop_in_thread = pa_threaded_mainloop_in_thread;
 #else
     PULSEAUDIO_pa_operation_set_state_callback = NULL;
     PULSEAUDIO_pa_threaded_mainloop_set_name = NULL;
+    PULSEAUDIO_pa_threaded_mainloop_in_thread = NULL;
 #endif
 
     return true;
@@ -307,12 +313,69 @@ static void WaitForPulseOperation(pa_operation *o)
     }
 }
 
+typedef struct PulseTLSCleanupData
+{
+    bool done;
+} PulseTLSCleanupData;
+
+static void CleanupMainloopThreadTLSCallback(pa_mainloop_api *api, pa_defer_event *event, void *userdata)
+{
+    PulseTLSCleanupData *data = (PulseTLSCleanupData *)userdata;
+
+    // Only clean up TLS on libpulse's own mainloop thread so we never clobber
+    // an application thread's SDL TLS (e.g. OpenGL context state).
+    if (pulseaudio_threaded_mainloop &&
+        (!PULSEAUDIO_pa_threaded_mainloop_in_thread ||
+         PULSEAUDIO_pa_threaded_mainloop_in_thread(pulseaudio_threaded_mainloop))) {
+        SDL_CleanupTLS();
+    }
+
+    if (api && api->defer_free && event) {
+        api->defer_free(event);
+    }
+    data->done = true;
+    PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
+}
+
 static void DisconnectFromPulseServer(void)
 {
-    if (pulseaudio_threaded_mainloop) {
+    if (pulseaudio_threaded_mainloop && pulseaudio_threaded_mainloop_started) {
+        PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
+
+        // Detach callbacks and disconnect context while the mainloop lock is held
+        // so no SDL callback can allocate fresh TLS on the mainloop thread afterwards.
+        if (pulseaudio_context) {
+            PULSEAUDIO_pa_context_set_state_callback(pulseaudio_context, NULL, NULL);
+            PULSEAUDIO_pa_context_set_subscribe_callback(pulseaudio_context, NULL, NULL);
+            PULSEAUDIO_pa_context_disconnect(pulseaudio_context);
+            PULSEAUDIO_pa_context_unref(pulseaudio_context);
+            pulseaudio_context = NULL;
+        }
+
+        // libpulse owns the threaded-mainloop thread, so clean up any SDL TLS
+        // (such as SDL_SetError buffers) on that thread before stopping it.
+        if (!PULSEAUDIO_pa_threaded_mainloop_in_thread ||
+            !PULSEAUDIO_pa_threaded_mainloop_in_thread(pulseaudio_threaded_mainloop)) {
+            pa_mainloop_api *mainloop_api = PULSEAUDIO_pa_threaded_mainloop_get_api(pulseaudio_threaded_mainloop);
+            if (mainloop_api && mainloop_api->defer_new && mainloop_api->defer_free) {
+                PulseTLSCleanupData cleanup_data;
+                cleanup_data.done = false;
+                pa_defer_event *event = mainloop_api->defer_new(mainloop_api, CleanupMainloopThreadTLSCallback, &cleanup_data);
+                if (event) {
+                    while (!cleanup_data.done) {
+                        PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
+                    }
+                }
+            }
+        }
+
+        PULSEAUDIO_pa_threaded_mainloop_unlock(pulseaudio_threaded_mainloop);
         PULSEAUDIO_pa_threaded_mainloop_stop(pulseaudio_threaded_mainloop);
+        pulseaudio_threaded_mainloop_started = false;
     }
     if (pulseaudio_context) {
+        PULSEAUDIO_pa_context_set_state_callback(pulseaudio_context, NULL, NULL);
+        PULSEAUDIO_pa_context_set_subscribe_callback(pulseaudio_context, NULL, NULL);
         PULSEAUDIO_pa_context_disconnect(pulseaudio_context);
         PULSEAUDIO_pa_context_unref(pulseaudio_context);
         pulseaudio_context = NULL;
@@ -353,6 +416,7 @@ static bool ConnectToPulseServer(void)
         pulseaudio_threaded_mainloop = NULL;
         return SDL_SetError("pa_threaded_mainloop_start() failed");
     }
+    pulseaudio_threaded_mainloop_started = true;
 
     PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
 
@@ -881,7 +945,10 @@ static void AddPulseAudioDevice(const bool recording, const char *description, c
             SDL_free(handle);
         } else {
             handle->device_index = index;
-            SDL_AddAudioDevice(recording, description, container_id, NULL, &spec, handle);
+            if (!SDL_AddAudioDevice(recording, description, container_id, NULL, &spec, handle)) {
+                SDL_free(handle->device_path);
+                SDL_free(handle);
+            }
         }
     }
     SDL_free(container_id);

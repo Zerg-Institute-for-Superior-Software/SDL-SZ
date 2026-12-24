@@ -22,19 +22,24 @@ typedef enum OperationType
     OPERATION_SERVER_INFO
 } OperationType;
 
+struct pa_defer_event
+{
+    pa_defer_event_cb_t callback;
+    void *userdata;
+    bool fired;
+    pa_defer_event *next;
+};
+
 struct pa_threaded_mainloop
 {
     SDL_Mutex *lock;
     SDL_Condition *cond;
     SDL_Thread *thread;
+    SDL_ThreadID thread_id;
     bool quit;
     int waiting;      /* threads in pa_threaded_mainloop_wait() that haven't been signaled */
     int num_signals;
-};
-
-struct pa_mainloop_api
-{
-    int unused;
+    pa_defer_event *defer_events;
 };
 
 struct pa_proplist
@@ -126,6 +131,9 @@ static void RunOperation(pa_operation *o)
                 info.description = device->description;
                 info.index = device->index;
                 FillSampleSpec(&info.sample_spec);
+                if (fakepulse.sink_info_hook) {
+                    fakepulse.sink_info_hook();
+                }
                 o->sink_callback(context, &info, 0, o->userdata);
             }
         }
@@ -186,6 +194,10 @@ static int SDLCALL MainloopThread(void *data)
 {
     bool quit = false;
 
+    pa_threaded_mainloop_lock(&mainloop);
+    mainloop.thread_id = SDL_GetCurrentThreadID();
+    pa_threaded_mainloop_unlock(&mainloop);
+
     while (!quit) {
         int i;
         pa_stream *s;
@@ -210,9 +222,24 @@ static int SDLCALL MainloopThread(void *data)
         for (s = streams; s; s = s->next) {
             RunStream(s);
         }
+        while (mainloop.defer_events) {
+            pa_defer_event *e = mainloop.defer_events;
+            while (e && e->fired) {
+                e = e->next;
+            }
+            if (!e) {
+                break;
+            }
+            e->fired = true;
+            e->callback(&mainloop_api, e, e->userdata);
+        }
         quit = mainloop.quit;
         pa_threaded_mainloop_unlock(&mainloop);
         SDL_Delay(1);
+    }
+
+    if (fakepulse.mainloop_exit_hook) {
+        fakepulse.mainloop_exit_hook();
     }
     return 0;
 }
@@ -308,12 +335,48 @@ const char *pa_proplist_gets(const pa_proplist *p, const char *key)
     return NULL;
 }
 
+static pa_defer_event *FakePulse_DeferNew(pa_mainloop_api *a, pa_defer_event_cb_t cb, void *userdata)
+{
+    pa_defer_event **tail = &mainloop.defer_events;
+    pa_defer_event *e = (pa_defer_event *)calloc(1, sizeof(*e));
+
+    (void)a;
+    if (!e) {
+        return NULL;
+    }
+    e->callback = cb;
+    e->userdata = userdata;
+    while (*tail) {
+        tail = &(*tail)->next;
+    }
+    *tail = e;
+    return e;
+}
+
+static void FakePulse_DeferFree(pa_defer_event *e)
+{
+    pa_defer_event **cur = &mainloop.defer_events;
+
+    while (*cur) {
+        if (*cur == e) {
+            *cur = e->next;
+            free(e);
+            return;
+        }
+        cur = &(*cur)->next;
+    }
+}
+
 pa_threaded_mainloop *pa_threaded_mainloop_new(void)
 {
     mainloop.lock = SDL_CreateMutex();
     mainloop.cond = SDL_CreateCondition();
+    mainloop.thread_id = 0;
     mainloop.quit = false;
     mainloop.waiting = 0;
+    mainloop.defer_events = NULL;
+    mainloop_api.defer_new = FakePulse_DeferNew;
+    mainloop_api.defer_free = FakePulse_DeferFree;
     return &mainloop;
 }
 
@@ -373,8 +436,18 @@ void pa_threaded_mainloop_signal(pa_threaded_mainloop *m, int wait_for_accept)
     SDL_BroadcastCondition(m->cond);
 }
 
+int pa_threaded_mainloop_in_thread(pa_threaded_mainloop *m)
+{
+    return (m->thread_id != 0 && SDL_GetCurrentThreadID() == m->thread_id) ? 1 : 0;
+}
+
 void pa_threaded_mainloop_free(pa_threaded_mainloop *m)
 {
+    while (m->defer_events) {
+        pa_defer_event *e = m->defer_events;
+        m->defer_events = e->next;
+        free(e);
+    }
     SDL_DestroyCondition(m->cond);
     SDL_DestroyMutex(m->lock);
 }

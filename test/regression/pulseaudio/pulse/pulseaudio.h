@@ -25,6 +25,7 @@
 
 typedef struct pa_threaded_mainloop pa_threaded_mainloop;
 typedef struct pa_mainloop_api pa_mainloop_api;
+typedef struct pa_defer_event pa_defer_event;
 typedef struct pa_context pa_context;
 typedef struct pa_stream pa_stream;
 typedef struct pa_operation pa_operation;
@@ -176,6 +177,13 @@ typedef void (*pa_stream_notify_cb_t)(pa_stream *s, void *userdata);
 typedef void (*pa_stream_request_cb_t)(pa_stream *s, size_t nbytes, void *userdata);
 typedef void (*pa_stream_success_cb_t)(pa_stream *s, int success, void *userdata);
 typedef void (*pa_free_cb_t)(void *p);
+typedef void (*pa_defer_event_cb_t)(pa_mainloop_api *a, pa_defer_event *e, void *userdata);
+
+struct pa_mainloop_api
+{
+    pa_defer_event *(*defer_new)(pa_mainloop_api *a, pa_defer_event_cb_t cb, void *userdata);
+    void (*defer_free)(pa_defer_event *e);
+};
 
 extern const char *pa_get_library_version(void);
 extern pa_channel_map *pa_channel_map_init_auto(pa_channel_map *m, unsigned channels, pa_channel_map_def_t def);
@@ -195,6 +203,7 @@ extern void pa_threaded_mainloop_lock(pa_threaded_mainloop *m);
 extern void pa_threaded_mainloop_unlock(pa_threaded_mainloop *m);
 extern void pa_threaded_mainloop_wait(pa_threaded_mainloop *m);
 extern void pa_threaded_mainloop_signal(pa_threaded_mainloop *m, int wait_for_accept);
+extern int pa_threaded_mainloop_in_thread(pa_threaded_mainloop *m);
 extern void pa_threaded_mainloop_free(pa_threaded_mainloop *m);
 
 extern pa_operation_state_t pa_operation_get_state(const pa_operation *o);

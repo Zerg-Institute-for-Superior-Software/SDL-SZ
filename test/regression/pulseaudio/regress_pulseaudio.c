@@ -48,6 +48,7 @@ static void DefaultAudioDeviceChangedWithHook(SDL_AudioDevice *device)
 #define BLOCK_FREED_VALUE 0xDD
 
 static SDL_AtomicInt num_overflows;
+static SDL_AtomicInt live_allocs;
 
 static void *SDLCALL GuardedMalloc(size_t size)
 {
@@ -58,6 +59,7 @@ static void *SDLCALL GuardedMalloc(size_t size)
     }
     memcpy(block, &size, sizeof(size));
     memset(block + BLOCK_HEADER_SIZE + size, BLOCK_GUARD_VALUE, BLOCK_GUARD_SIZE);
+    SDL_AddAtomicInt(&live_allocs, 1);
     return block + BLOCK_HEADER_SIZE;
 }
 
@@ -89,6 +91,7 @@ static void SDLCALL GuardedFree(void *mem)
         }
         memset(mem, BLOCK_FREED_VALUE, size);
         free(block);
+        SDL_AddAtomicInt(&live_allocs, -1);
     }
 }
 
@@ -447,6 +450,116 @@ static void playback_uses_mainloop_lock(void)
     CHECK_INT(SDL_GetAtomicInt(&fakepulse.num_unlocked_calls), 0);
 }
 
+static SDL_TLSID tls_test_key;
+static SDL_AtomicInt mainloop_tls_destroyed;
+static SDL_AtomicInt main_tls_destroyed;
+static SDL_AtomicInt mainloop_tls_remaining_at_exit;
+
+static void SDLCALL MainloopTLSDestructor(void *value)
+{
+    (void)value;
+    SDL_AddAtomicInt(&mainloop_tls_destroyed, 1);
+}
+
+static void SDLCALL MainTLSDestructor(void *value)
+{
+    (void)value;
+    SDL_AddAtomicInt(&main_tls_destroyed, 1);
+}
+
+static void SetTLSInSinkCallback(void)
+{
+    /* Simulate SDL_SetError() and TLS usage on libpulse's own mainloop thread. */
+    SDL_SetError("simulated pulseaudio callback error");
+    SDL_SetTLS(&tls_test_key, (void *)(uintptr_t)0xCAFE, MainloopTLSDestructor);
+}
+
+static void CheckMainloopTLSAtExit(void)
+{
+    /* On real libpulse, this thread is not an SDL_Thread, so SDL_CleanupTLS()
+       must already have run via the defer event before the thread exits. */
+    if (SDL_GetTLS(&tls_test_key) != NULL) {
+        SDL_AddAtomicInt(&mainloop_tls_remaining_at_exit, 1);
+    }
+}
+
+static void mainloop_thread_cleans_up_tls(void)
+{
+    void *sentinel = (void *)(uintptr_t)0x1234;
+
+    SDL_SetAtomicInt(&mainloop_tls_destroyed, 0);
+    SDL_SetAtomicInt(&main_tls_destroyed, 0);
+    SDL_SetAtomicInt(&mainloop_tls_remaining_at_exit, 0);
+
+    SetupServer();
+    fakepulse.sink_info_hook = SetTLSInSinkCallback;
+    fakepulse.mainloop_exit_hook = CheckMainloopTLSAtExit;
+
+    /* Preserve an existing TLS entry on the caller's thread (like an active OpenGL context). */
+    REQUIRE(SDL_SetTLS(&tls_test_key, sentinel, MainTLSDestructor));
+
+    InitAudio();
+    CHECK(FindDevice(false, "Speakers") != 0);
+    CHECK(SDL_GetTLS(&tls_test_key) == sentinel);
+    CHECK_INT(SDL_GetAtomicInt(&main_tls_destroyed), 0);
+
+    /* Open and close a device, then quit only the audio subsystem. */
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(dev != 0);
+    SDL_CloseAudioDevice(dev);
+
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+
+    /* PulseAudio's mainloop thread TLS must have been cleaned up before thread exit,
+       while the caller thread's TLS must remain completely untouched. */
+    CHECK(SDL_GetAtomicInt(&mainloop_tls_destroyed) >= 1);
+    CHECK_INT(SDL_GetAtomicInt(&mainloop_tls_remaining_at_exit), 0);
+    CHECK(SDL_GetTLS(&tls_test_key) == sentinel);
+    CHECK_INT(SDL_GetAtomicInt(&main_tls_destroyed), 0);
+
+    SDL_Quit();
+}
+
+static SDL_AtomicInt sink_info_calls;
+
+static void CountSinkInfoCallback(void)
+{
+    SDL_AddAtomicInt(&sink_info_calls, 1);
+}
+
+static void failed_add_device_frees_handle(void)
+{
+    int before_allocs;
+    int expected_calls;
+
+    SDL_SetAtomicInt(&sink_info_calls, 0);
+    SetupServer();
+    fakepulse.sink_info_hook = CountSinkInfoCallback;
+    InitAudio();
+
+    expected_calls = SDL_GetAtomicInt(&sink_info_calls) + 1;
+    before_allocs = SDL_GetAtomicInt(&live_allocs);
+
+    /* Mark the audio subsystem as shutting down so SDL_AddAudioDevice() rejects
+       the hotplugged sink and returns NULL; AddPulseAudioDevice() must free
+       its PulseDeviceHandle without leaking. */
+    SDL_SetAtomicInt(&current_audio.shutting_down, 1);
+    FakePulse_Lock();
+    AddFakeDevice(fakepulse.sinks, "late-sink", "Late Sink", 99);
+    FakePulse_Unlock();
+    FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_NEW, 99);
+
+    WAIT_FOR(SDL_GetAtomicInt(&sink_info_calls) >= expected_calls);
+    CHECK(SDL_GetAtomicInt(&sink_info_calls) >= expected_calls);
+    SDL_SetAtomicInt(&current_audio.shutting_down, 0);
+
+    /* Wait briefly for AddPulseAudioDevice to finish cleanup and verify zero leaked handle allocations. */
+    WAIT_FOR(SDL_GetAtomicInt(&live_allocs) <= before_allocs);
+    CHECK(SDL_GetAtomicInt(&live_allocs) <= before_allocs);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "remove_source_with_index_of_sink", remove_source_with_index_of_sink },
     { "close_suspended_sink", close_suspended_sink },
@@ -457,6 +570,8 @@ static const RegressionCase cases[] = {
     { "server_info_error", server_info_error },
     { "stream_fails_with_larger_buffer", stream_fails_with_larger_buffer },
     { "playback_uses_mainloop_lock", playback_uses_mainloop_lock },
+    { "mainloop_thread_cleans_up_tls", mainloop_thread_cleans_up_tls },
+    { "failed_add_device_frees_handle", failed_add_device_frees_handle },
     { NULL, NULL }
 };
 
