@@ -1975,6 +1975,93 @@ static int SDLCALL stdlib_qsortOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Call to SDL_memset2 and SDL_memset4 across lengths, alignments, and high-bit patterns
+ */
+static int SDLCALL stdlib_memset2And4(void *arg)
+{
+    static const Uint16 patterns2[] = { 0x0000, 0x1234, 0x8001, 0xBEEF, 0xFFFF };
+    static const Uint32 patterns4[] = { 0x00000000u, 0x12345678u, 0x80000001u, 0xCAFEBABEu, 0xFFFFFFFFu };
+    Uint8 buf[384];
+    size_t align, count, p, i;
+
+    for (p = 0; p < SDL_arraysize(patterns2); ++p) {
+        const Uint16 val = patterns2[p];
+        for (align = 0; align < 16; ++align) {
+            for (count = 0; count <= 67; ++count) {
+                Uint8 *dst = buf + 16 + align;
+                void *ret;
+                SDL_memset(buf, 0xA5, sizeof(buf));
+                ret = SDL_memset2(dst, val, count);
+                if (ret != dst) {
+                    SDLTest_AssertCheck(ret == dst, "SDL_memset2 returned unexpected pointer");
+                    return TEST_COMPLETED;
+                }
+                for (i = 0; i < 16 + align; ++i) {
+                    if (buf[i] != 0xA5) {
+                        SDLTest_AssertCheck(buf[i] == 0xA5, "SDL_memset2 overwrote leading guard byte at %u", (unsigned)i);
+                        return TEST_COMPLETED;
+                    }
+                }
+                for (i = 0; i < count; ++i) {
+                    Uint16 got = 0;
+                    SDL_memcpy(&got, dst + i * sizeof(Uint16), sizeof(Uint16));
+                    if (got != val) {
+                        SDLTest_AssertCheck(got == val, "SDL_memset2 mismatch at word %u (align=%u, count=%u): got 0x%04x expected 0x%04x", (unsigned)i, (unsigned)align, (unsigned)count, (unsigned)got, (unsigned)val);
+                        return TEST_COMPLETED;
+                    }
+                }
+                for (i = 16 + align + count * sizeof(Uint16); i < sizeof(buf); ++i) {
+                    if (buf[i] != 0xA5) {
+                        SDLTest_AssertCheck(buf[i] == 0xA5, "SDL_memset2 overwrote trailing guard byte at %u", (unsigned)i);
+                        return TEST_COMPLETED;
+                    }
+                }
+            }
+        }
+    }
+    SDLTest_AssertPass("SDL_memset2 passed all alignment, length, and pattern checks");
+
+    for (p = 0; p < SDL_arraysize(patterns4); ++p) {
+        const Uint32 val = patterns4[p];
+        for (align = 0; align < 16; ++align) {
+            for (count = 0; count <= 67; ++count) {
+                Uint8 *dst = buf + 16 + align;
+                void *ret;
+                SDL_memset(buf, 0x5A, sizeof(buf));
+                ret = SDL_memset4(dst, val, count);
+                if (ret != dst) {
+                    SDLTest_AssertCheck(ret == dst, "SDL_memset4 returned unexpected pointer");
+                    return TEST_COMPLETED;
+                }
+                for (i = 0; i < 16 + align; ++i) {
+                    if (buf[i] != 0x5A) {
+                        SDLTest_AssertCheck(buf[i] == 0x5A, "SDL_memset4 overwrote leading guard byte at %u", (unsigned)i);
+                        return TEST_COMPLETED;
+                    }
+                }
+                for (i = 0; i < count; ++i) {
+                    Uint32 got = 0;
+                    SDL_memcpy(&got, dst + i * sizeof(Uint32), sizeof(Uint32));
+                    if (got != val) {
+                        SDLTest_AssertCheck(got == val, "SDL_memset4 mismatch at dword %u (align=%u, count=%u): got 0x%08x expected 0x%08x", (unsigned)i, (unsigned)align, (unsigned)count, (unsigned)got, (unsigned)val);
+                        return TEST_COMPLETED;
+                    }
+                }
+                for (i = 16 + align + count * sizeof(Uint32); i < sizeof(buf); ++i) {
+                    if (buf[i] != 0x5A) {
+                        SDLTest_AssertCheck(buf[i] == 0x5A, "SDL_memset4 overwrote trailing guard byte at %u", (unsigned)i);
+                        return TEST_COMPLETED;
+                    }
+                }
+            }
+        }
+    }
+    SDLTest_AssertPass("SDL_memset4 passed all alignment, length, and pattern checks");
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Standard C routine test cases */
@@ -2074,6 +2161,10 @@ static const SDLTest_TestCaseReference stdlibTest_qsortOutOfMemory = {
     stdlib_qsortOutOfMemory, "stdlib_qsortOutOfMemory", "Call to SDL_qsort_r while there is no memory", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference stdlibTest_memset2And4 = {
+    stdlib_memset2And4, "stdlib_memset2And4", "Call to SDL_memset2 and SDL_memset4 across lengths and alignments", TEST_ENABLED
+};
+
 /* Sequence of Standard C routine test cases */
 static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_strnlen,
@@ -2100,6 +2191,7 @@ static const SDLTest_TestCaseReference *stdlibTests[] = {
     &stdlibTest_StepBackUTF8,
     &stdlibTest_strcasestr,
     &stdlibTest_qsortOutOfMemory,
+    &stdlibTest_memset2And4,
     NULL
 };
 

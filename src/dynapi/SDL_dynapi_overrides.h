@@ -1372,3 +1372,4 @@
 #define SDL_GetGPUTimestampFrequency SDL_GetGPUTimestampFrequency_REAL
 #define SDL_CopyGPUTextureToBuffer SDL_CopyGPUTextureToBuffer_REAL
 #define SDL_CopyGPUBufferToTexture SDL_CopyGPUBufferToTexture_REAL
+#define SDL_memset2 SDL_memset2_REAL

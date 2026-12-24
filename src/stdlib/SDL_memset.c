@@ -59,9 +59,8 @@ void *SDL_memset(SDL_OUT_BYTECAP(len) void *dst, int c, size_t len)
     dstp4 = (Uint32 *)dstp1;
     left = (len % 4);
     len /= 4;
-    while (len--) {
-        *dstp4++ = value4;
-    }
+    SDL_memset4(dstp4, value4, len);
+    dstp4 += len;
 
     dstp1 = (Uint8 *)dstp4;
     switch (left) {
@@ -79,9 +78,78 @@ void *SDL_memset(SDL_OUT_BYTECAP(len) void *dst, int c, size_t len)
 #endif // HAVE_MEMSET
 }
 
+// Note that memset() is a byte assignment and this is a 16-bit assignment, so they're not directly equivalent.
+void *SDL_memset2(void *dst, Uint16 val, size_t words)
+{
+    if (words == 0) {
+        return dst;
+    }
+
+    if (((uintptr_t)dst & 1) != 0) {
+        Uint8 *p = (Uint8 *)dst;
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+        const Uint8 b0 = (Uint8)(val >> 8);
+        const Uint8 b1 = (Uint8)(val & 0xFF);
+#else
+        const Uint8 b0 = (Uint8)(val & 0xFF);
+        const Uint8 b1 = (Uint8)(val >> 8);
+#endif
+        for (size_t i = 0; i < words; ++i) {
+            p[0] = b0;
+            p[1] = b1;
+            p += 2;
+        }
+        return dst;
+    }
+
+    Uint16 *p = SDL_static_cast(Uint16 *, dst);
+    if (((uintptr_t)p & 2) != 0) {
+        *p++ = val;
+        --words;
+    }
+    if (words >= 2) {
+        const Uint32 val4 = ((Uint32)val << 16) | (Uint32)val;
+        const size_t dwords = words >> 1;
+        SDL_memset4(p, val4, dwords);
+        p += dwords << 1;
+    }
+    if (words & 1) {
+        *p = val;
+    }
+
+    return dst;
+}
+
 // Note that memset() is a byte assignment and this is a 32-bit assignment, so they're not directly equivalent.
 void *SDL_memset4(void *dst, Uint32 val, size_t dwords)
 {
+    if (dwords == 0) {
+        return dst;
+    }
+
+    if (((uintptr_t)dst & 3) != 0) {
+        Uint8 *p = (Uint8 *)dst;
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+        const Uint8 b0 = (Uint8)((val >> 24) & 0xFF);
+        const Uint8 b1 = (Uint8)((val >> 16) & 0xFF);
+        const Uint8 b2 = (Uint8)((val >> 8) & 0xFF);
+        const Uint8 b3 = (Uint8)(val & 0xFF);
+#else
+        const Uint8 b0 = (Uint8)(val & 0xFF);
+        const Uint8 b1 = (Uint8)((val >> 8) & 0xFF);
+        const Uint8 b2 = (Uint8)((val >> 16) & 0xFF);
+        const Uint8 b3 = (Uint8)((val >> 24) & 0xFF);
+#endif
+        for (size_t i = 0; i < dwords; ++i) {
+            p[0] = b0;
+            p[1] = b1;
+            p[2] = b2;
+            p[3] = b3;
+            p += 4;
+        }
+        return dst;
+    }
+
 #if defined(__APPLE__) && defined(HAVE_STRING_H)
     memset_pattern4(dst, &val, dwords * 4);
 #elif defined(__GNUC__) && defined(__i386__)
@@ -93,27 +161,69 @@ void *SDL_memset4(void *dst, Uint32 val, size_t dwords)
         : "0"(dst), "1"(val), "2"(SDL_static_cast(Uint32, dwords))
         : "memory");
 #else
-    size_t _n = (dwords + 3) / 4;
-    Uint32 *_p = SDL_static_cast(Uint32 *, dst);
-    Uint32 _val = (val);
-    if (dwords == 0) {
-        return dst;
+    Uint32 *p = SDL_static_cast(Uint32 *, dst);
+#if defined(SDL_SSE2_INTRINSICS) && (defined(__SSE2__) || defined(_M_AMD64) || defined(_M_X64))
+    if (dwords >= 4) {
+        while (((uintptr_t)p & 15) != 0) {
+            *p++ = val;
+            --dwords;
+        }
+        const __m128i v = _mm_set1_epi32((int)val);
+        while (dwords >= 16) {
+            _mm_store_si128((__m128i *)(p + 0), v);
+            _mm_store_si128((__m128i *)(p + 4), v);
+            _mm_store_si128((__m128i *)(p + 8), v);
+            _mm_store_si128((__m128i *)(p + 12), v);
+            p += 16;
+            dwords -= 16;
+        }
+        while (dwords >= 4) {
+            _mm_store_si128((__m128i *)p, v);
+            p += 4;
+            dwords -= 4;
+        }
     }
-    switch (dwords % 4) {
-    case 0:
-        do {
-            *_p++ = _val;
-            SDL_FALLTHROUGH;
-        case 3:
-            *_p++ = _val;
-            SDL_FALLTHROUGH;
-        case 2:
-            *_p++ = _val;
-            SDL_FALLTHROUGH;
-        case 1:
-            *_p++ = _val;
-        } while (--_n);
+    while (dwords--) {
+        *p++ = val;
     }
+#elif defined(SDL_NEON_INTRINSICS) && (defined(__aarch64__) || defined(_M_ARM64))
+    if (dwords >= 4) {
+        const uint32x4_t v = vdupq_n_u32(val);
+        while (dwords >= 16) {
+            vst1q_u32(p + 0, v);
+            vst1q_u32(p + 4, v);
+            vst1q_u32(p + 8, v);
+            vst1q_u32(p + 12, v);
+            p += 16;
+            dwords -= 16;
+        }
+        while (dwords >= 4) {
+            vst1q_u32(p, v);
+            p += 4;
+            dwords -= 4;
+        }
+    }
+    while (dwords--) {
+        *p++ = val;
+    }
+#else
+    if (((uintptr_t)p & 4) != 0) {
+        *p++ = val;
+        --dwords;
+    }
+    if (dwords >= 2) {
+        const Uint64 val8 = ((Uint64)val << 32) | (Uint64)val;
+        const size_t qwords = dwords >> 1;
+        Uint64 *p8 = SDL_static_cast(Uint64 *, (void *)p);
+        for (size_t i = 0; i < qwords; ++i) {
+            p8[i] = val8;
+        }
+        p += qwords << 1;
+    }
+    if (dwords & 1) {
+        *p = val;
+    }
+#endif
 #endif
     return dst;
 }
