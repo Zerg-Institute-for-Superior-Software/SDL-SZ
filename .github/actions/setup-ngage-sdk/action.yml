@@ -29,7 +29,7 @@ runs:
 
     - name: 'Restore cached SDK package'
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ runner.temp }}/ngagesdk-windows-x64.zip
         key: ngagesdk-${{ inputs.version }}-windows-x64

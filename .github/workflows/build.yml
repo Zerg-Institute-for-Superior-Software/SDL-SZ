@@ -29,6 +29,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   controller:
     name: 'Create test plan'
@@ -38,10 +41,10 @@ jobs:
       platforms-level1: ${{ steps.plan.outputs.platforms-level1 }}
       platforms-others: ${{ steps.plan.outputs.platforms-others }}
     steps:
-      - uses: actions/setup-python@main
+      - uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
         with:
           python-version: 3.x
-      - uses: actions/checkout@main
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
           ref: ${{ (github.event.name == 'workflow_dispatch' && inputs.commit) || '' }}
           sparse-checkout: '.github/workflows/create-test-plan.py'
