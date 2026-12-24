@@ -797,6 +797,7 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
     device->hidden->waveformat = waveformat;
 
     SDL_AudioSpec newspec;
+    SDL_zero(newspec);
     newspec.channels = (Uint8)waveformat->nChannels;
 
     // Make sure we have a valid format that we can convert to whatever WASAPI wants.

@@ -248,6 +248,11 @@ static void report_out_of_memory(void)
     void *mem;
     int i;
 
+    /* Initialize the process environment before tracking allocations so SDL_Log()
+     * does not add hundreds of Windows environment entries to the tracked report
+     * and turn this OOM stress loop into O(N^2) DbgHelp symbol lookups. */
+    (void)SDL_GetEnvironment();
+
     SDLTest_TrackAllocations();
     mem = SDL_malloc(FIRST_SIZE);
     REQUIRE(mem != NULL);

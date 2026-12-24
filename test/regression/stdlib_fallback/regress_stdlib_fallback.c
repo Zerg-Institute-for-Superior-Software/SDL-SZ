@@ -16,6 +16,7 @@
  * This file defines everything that is in SDL_string.c and SDL_stdlib.c, so the linker
  * doesn't take those files from the library and all of SDL uses these functions here.
  */
+#define SDL_DISABLE_ANALYZE_MACROS
 #include "SDL_internal.h"
 
 #undef HAVE_MEMCMP

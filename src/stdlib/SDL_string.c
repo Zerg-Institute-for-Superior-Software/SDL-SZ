@@ -2884,6 +2884,8 @@ static int SDL_vsnprintf_utf8(char *text, size_t maxlen, char *fmt, va_list ap)
     bool has_wide_args = false;
     char *next;
 
+    SDL_zero(info);
+
     for (next = fmt ? SDL_strchr(fmt, '%') : NULL; next; next = SDL_strchr(next, '%')) {
         ++next;
         const SDL_ArgType type = SDL_ParseConversion(&next, &info);

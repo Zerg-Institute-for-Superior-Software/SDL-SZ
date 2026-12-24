@@ -2068,7 +2068,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 !data->in_borderless_realign && IsWindowVisible(hwnd)) {
                 RECT client_rect;
                 if (GetClientRect(hwnd, &client_rect) && WIN_WindowRectValid(&client_rect)) {
-                    RECT visible;
+                    RECT visible = { 0 };
                     bool have_visible = false;
                     ClientToScreen(hwnd, (LPPOINT)&client_rect);
                     ClientToScreen(hwnd, (LPPOINT)&client_rect + 1);

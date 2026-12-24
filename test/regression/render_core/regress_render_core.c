@@ -1054,7 +1054,11 @@ static void rotation_by_many_turns(void)
             SDL_Surface *expected = DrawRotated(renderer, texture, direction, flip);
 
             if (last) {
-                CHECK(CountDifferentPixels(expected, last) > 0);
+                const int diff = CountDifferentPixels(expected, last);
+                if (diff == 0) {
+                    printf("j=%d direction=%g flip=%d had 0 different pixels from previous\n", j, direction, (int)flip);
+                }
+                CHECK(diff > 0);
             }
             for (k = 0; k < (int)SDL_arraysize(turns); ++k) {
                 SDL_Surface *picture = DrawRotated(renderer, texture, direction + 360.0 * turns[k], flip);
