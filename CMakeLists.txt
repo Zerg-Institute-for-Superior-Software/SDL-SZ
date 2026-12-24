@@ -441,6 +441,9 @@ set(SDL_TESTS_TIMEOUT_MULTIPLIER "1" CACHE STRING "Timeout multiplier to account
 
 set_option(SDL_EXAMPLES           "Build the examples directory")
 dep_option(SDL_EXAMPLES_LINK_SHARED "link examples to shared SDL library" "${SDL_SHARED}" "SDL_SHARED;SDL_STATIC" "${SDL_SHARED}")
+set_option(SDL_FUZZERS            "Build the continuous fuzzing suite under test/fuzz" OFF)
+set_option(SDL_FUZZERS_LIBFUZZER  "Link fuzz targets with Clang -fsanitize=fuzzer instead of the standalone corpus runner" OFF)
+set_option(SDL_BENCHMARKS         "Build the microbenchmark suite under test/bench" OFF)
 
 if(VITA)
   set_option(VIDEO_VITA_PIB  "Build with PSVita piglet gles2 support" OFF)
@@ -4181,6 +4184,20 @@ if(SDL_TSAN)
   endif()
 endif()
 
+# enable libFuzzer coverage instrumentation when building true libFuzzer targets
+if(SDL_FUZZERS AND SDL_FUZZERS_LIBFUZZER)
+  if(NOT MSVC)
+    sdl_check_add_sanitizer_flag("-fsanitize=fuzzer-no-link" "SANITIZE_FUZZER_NO_LINK" FALSE)
+    if(HAS_C_FLAG_SANITIZE_FUZZER_NO_LINK)
+      set(HAVE_LIBFUZZER ON)
+    else()
+      message(FATAL_ERROR "SDL_FUZZERS_LIBFUZZER=ON requires a compiler supporting -fsanitize=fuzzer-no-link (e.g. Clang)")
+    endif()
+  else()
+    message(FATAL_ERROR "SDL_FUZZERS_LIBFUZZER=ON is not supported with MSVC; use Clang or disable SDL_FUZZERS_LIBFUZZER for the standalone corpus runner")
+  endif()
+endif()
+
 if(SDL_CCACHE)
   find_program(CCACHE_BINARY ccache)
   if(CCACHE_BINARY)
@@ -4738,6 +4755,22 @@ endif()
 if(SDL_EXAMPLES)
   set(HAVE_EXAMPLES ON)
   add_subdirectory(examples)
+endif()
+
+##### Fuzzing suite subproject #####
+
+if(SDL_FUZZERS)
+  set(HAVE_FUZZERS ON)
+  enable_testing()
+  add_subdirectory(test/fuzz)
+endif()
+
+##### Microbenchmark suite subproject #####
+
+if(SDL_BENCHMARKS)
+  set(HAVE_BENCHMARKS ON)
+  enable_testing()
+  add_subdirectory(test/bench)
 endif()
 
 ##### Fix Objective C builds #####

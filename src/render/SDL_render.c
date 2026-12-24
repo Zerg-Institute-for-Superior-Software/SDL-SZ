@@ -4571,14 +4571,18 @@ bool SDL_RenderFillRects(SDL_Renderer *renderer, const SDL_FRect *rects, int cou
         return true;
     }
 
+    const SDL_RenderViewState *view = renderer->view;
+    const float scale_x = view->current_scale.x;
+    const float scale_y = view->current_scale.y;
+    if ((scale_x == 1.0f) && (scale_y == 1.0f)) {
+        return QueueCmdFillRects(renderer, rects, count);
+    }
+
     frects = SDL_small_alloc(SDL_FRect, count, &isstack);
     if (!frects) {
         return false;
     }
 
-    const SDL_RenderViewState *view = renderer->view;
-    const float scale_x = view->current_scale.x;
-    const float scale_y = view->current_scale.y;
     for (i = 0; i < count; ++i) {
         frects[i].x = rects[i].x * scale_x;
         frects[i].y = rects[i].y * scale_y;

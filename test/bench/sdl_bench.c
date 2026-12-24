@@ -1,0 +1,743 @@
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+/* SDL-SZ Permanent Microbenchmark Harness (#293)
+ *
+ * Measures latency (min/p50/p95/mean ns), throughput (MB/s or Mops/s), and
+ * per-iteration heap allocation count across core SDL-SZ hot paths.
+ */
+
+#include <SDL3/SDL.h>
+#include <stdio.h>
+
+/* ------------------------------------------------------------------------- */
+/* Allocation Counting Hook                                                  */
+/* ------------------------------------------------------------------------- */
+
+static SDL_malloc_func g_orig_malloc = NULL;
+static SDL_calloc_func g_orig_calloc = NULL;
+static SDL_realloc_func g_orig_realloc = NULL;
+static SDL_free_func g_orig_free = NULL;
+
+static SDL_AtomicInt g_counting_active;
+static SDL_AtomicInt g_alloc_calls;
+
+static void *SDLCALL bench_malloc(size_t size)
+{
+    if (SDL_GetAtomicInt(&g_counting_active)) {
+        (void)SDL_AddAtomicInt(&g_alloc_calls, 1);
+    }
+    return g_orig_malloc(size);
+}
+
+static void *SDLCALL bench_calloc(size_t nmemb, size_t size)
+{
+    if (SDL_GetAtomicInt(&g_counting_active)) {
+        (void)SDL_AddAtomicInt(&g_alloc_calls, 1);
+    }
+    return g_orig_calloc(nmemb, size);
+}
+
+static void *SDLCALL bench_realloc(void *mem, size_t size)
+{
+    if (SDL_GetAtomicInt(&g_counting_active)) {
+        (void)SDL_AddAtomicInt(&g_alloc_calls, 1);
+    }
+    return g_orig_realloc(mem, size);
+}
+
+static void SDLCALL bench_free(void *mem)
+{
+    g_orig_free(mem);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Benchmark Framework                                                       */
+/* ------------------------------------------------------------------------- */
+
+typedef struct BenchContext
+{
+    void *state;
+    Uint64 bytes_per_iter;
+    Uint64 ops_per_iter;
+    volatile Uint64 sink;
+} BenchContext;
+
+typedef bool (*BenchSetupFn)(BenchContext *ctx);
+typedef void (*BenchRunFn)(BenchContext *ctx);
+typedef void (*BenchTeardownFn)(BenchContext *ctx);
+
+typedef struct BenchCase
+{
+    const char *name;
+    const char *category;
+    BenchSetupFn setup;
+    BenchRunFn run;
+    BenchTeardownFn teardown;
+    int default_iters;
+} BenchCase;
+
+typedef struct BenchResult
+{
+    const char *name;
+    const char *category;
+    int iterations;
+    double min_ns;
+    double p50_ns;
+    double p95_ns;
+    double mean_ns;
+    double throughput_mbs;
+    double ops_per_sec;
+    int total_allocs;
+} BenchResult;
+
+static int SDLCALL cmp_u64(const void *a, const void *b)
+{
+    const Uint64 va = *(const Uint64 *)a;
+    const Uint64 vb = *(const Uint64 *)b;
+    return (va < vb) ? -1 : ((va > vb) ? 1 : 0);
+}
+
+/* ------------------------------------------------------------------------- */
+/* 1. Memory / Stdlib Kernels                                                */
+/* ------------------------------------------------------------------------- */
+
+typedef struct MemBenchState
+{
+    Uint8 *src;
+    Uint8 *dst;
+    size_t size;
+} MemBenchState;
+
+static bool setup_mem_64k(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)SDL_calloc(1, sizeof(MemBenchState));
+    if (!st) {
+        return false;
+    }
+    st->size = 65536u;
+    st->src = (Uint8 *)SDL_aligned_alloc(64u, st->size);
+    st->dst = (Uint8 *)SDL_aligned_alloc(64u, st->size);
+    if (!st->src || !st->dst) {
+        SDL_aligned_free(st->src);
+        SDL_aligned_free(st->dst);
+        SDL_free(st);
+        return false;
+    }
+    SDL_memset(st->src, 0x5A, st->size);
+    SDL_memset(st->dst, 0xA5, st->size);
+    ctx->state = st;
+    ctx->bytes_per_iter = st->size;
+    ctx->ops_per_iter = 1;
+    return true;
+}
+
+static void teardown_mem(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)ctx->state;
+    if (st) {
+        SDL_aligned_free(st->src);
+        SDL_aligned_free(st->dst);
+        SDL_free(st);
+        ctx->state = NULL;
+    }
+}
+
+static void run_memset_64k(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)ctx->state;
+    SDL_memset(st->dst, 0x33, st->size);
+    ctx->sink ^= st->dst[st->size - 1u];
+}
+
+static void run_memset2_64k(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)ctx->state;
+    SDL_memset2(st->dst, 0xBEEFu, st->size / 2u);
+    ctx->sink ^= st->dst[st->size - 1u];
+}
+
+static void run_memset4_64k(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)ctx->state;
+    SDL_memset4(st->dst, 0xDEADBEEFu, st->size / 4u);
+    ctx->sink ^= st->dst[st->size - 1u];
+}
+
+static void run_memcpy_64k(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)ctx->state;
+    SDL_memcpy(st->dst, st->src, st->size);
+    ctx->sink ^= st->dst[st->size - 1u];
+}
+
+/* ------------------------------------------------------------------------- */
+/* 2. Surface Blits, Scaling & YUV->RGB                                      */
+/* ------------------------------------------------------------------------- */
+
+typedef struct SurfaceBenchState
+{
+    SDL_Surface *src;
+    SDL_Surface *dst;
+    Uint8 *yuv_buf;
+    int w;
+    int h;
+} SurfaceBenchState;
+
+static bool setup_surface_pair(BenchContext *ctx, SDL_PixelFormat sfmt, SDL_PixelFormat dfmt, SDL_BlendMode blend, int sw, int sh, int dw, int dh)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = dw;
+    st->h = dh;
+    st->src = SDL_CreateSurface(sw, sh, sfmt);
+    st->dst = SDL_CreateSurface(dw, dh, dfmt);
+    if (!st->src || !st->dst) {
+        SDL_DestroySurface(st->src);
+        SDL_DestroySurface(st->dst);
+        SDL_free(st);
+        return false;
+    }
+    SDL_memset(st->src->pixels, 0x77, (size_t)st->src->pitch * (size_t)sh);
+    SDL_memset(st->dst->pixels, 0x22, (size_t)st->dst->pitch * (size_t)dh);
+    (void)SDL_SetSurfaceBlendMode(st->src, blend);
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)dw * (Uint64)dh * 4u;
+    ctx->ops_per_iter = (Uint64)dw * (Uint64)dh;
+    return true;
+}
+
+static void teardown_surface(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    if (st) {
+        SDL_DestroySurface(st->src);
+        SDL_DestroySurface(st->dst);
+        SDL_free(st->yuv_buf);
+        SDL_free(st);
+        ctx->state = NULL;
+    }
+}
+
+static bool setup_blit_copy(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 256, 256, 256, 256);
+}
+
+static bool setup_blit_swizzle(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_BGRA8888, SDL_BLENDMODE_NONE, 256, 256, 256, 256);
+}
+
+static bool setup_blit_alpha(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_BLEND, 256, 256, 256, 256);
+}
+
+static bool setup_scale_nearest(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 128, 128, 256, 256);
+}
+
+static void run_surface_blit(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_BlitSurface(st->src, NULL, st->dst, NULL);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static void run_surface_scale(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_BlitSurfaceScaled(st->src, NULL, st->dst, NULL, SDL_SCALEMODE_NEAREST);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static bool setup_yuv_to_rgb(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = 256;
+    st->h = 256;
+    st->dst = SDL_CreateSurface(st->w, st->h, SDL_PIXELFORMAT_ARGB8888);
+    st->yuv_buf = (Uint8 *)SDL_malloc((size_t)st->w * (size_t)st->h * 3u / 2u);
+    if (!st->dst || !st->yuv_buf) {
+        SDL_DestroySurface(st->dst);
+        SDL_free(st->yuv_buf);
+        SDL_free(st);
+        return false;
+    }
+    SDL_memset(st->yuv_buf, 0x80, (size_t)st->w * (size_t)st->h * 3u / 2u);
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->w * (Uint64)st->h * 4u;
+    ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
+    return true;
+}
+
+static void run_yuv_to_rgb(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_IYUV, st->yuv_buf, st->w,
+                            SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+/* ------------------------------------------------------------------------- */
+/* 3. Hash Table / Properties Lookup                                         */
+/* ------------------------------------------------------------------------- */
+
+#define PROP_BENCH_KEYS 256
+
+typedef struct PropBenchState
+{
+    SDL_PropertiesID props;
+    char keys[PROP_BENCH_KEYS][24];
+} PropBenchState;
+
+static bool setup_properties_lookup(BenchContext *ctx)
+{
+    PropBenchState *st = (PropBenchState *)SDL_calloc(1, sizeof(PropBenchState));
+    if (!st) {
+        return false;
+    }
+    st->props = SDL_CreateProperties();
+    if (!st->props) {
+        SDL_free(st);
+        return false;
+    }
+    for (int i = 0; i < PROP_BENCH_KEYS; ++i) {
+        SDL_snprintf(st->keys[i], sizeof(st->keys[i]), "sdl.sz.bench.k%03d", i);
+        (void)SDL_SetNumberProperty(st->props, st->keys[i], (Sint64)(i * 17 + 3));
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = 0;
+    ctx->ops_per_iter = PROP_BENCH_KEYS * 4u;
+    return true;
+}
+
+static void run_properties_lookup(BenchContext *ctx)
+{
+    PropBenchState *st = (PropBenchState *)ctx->state;
+    Sint64 acc = 0;
+    for (int r = 0; r < 4; ++r) {
+        for (int i = 0; i < PROP_BENCH_KEYS; ++i) {
+            acc += SDL_GetNumberProperty(st->props, st->keys[i], 0);
+        }
+    }
+    ctx->sink ^= (Uint64)acc;
+}
+
+static void teardown_properties_lookup(BenchContext *ctx)
+{
+    PropBenchState *st = (PropBenchState *)ctx->state;
+    if (st) {
+        SDL_DestroyProperties(st->props);
+        SDL_free(st);
+        ctx->state = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* 4. Event Queue Push/Poll Throughput                                       */
+/* ------------------------------------------------------------------------- */
+
+static bool setup_events(BenchContext *ctx)
+{
+    if (!SDL_InitSubSystem(SDL_INIT_EVENTS)) {
+        return false;
+    }
+    /* Prime internal event pool */
+    for (int i = 0; i < 64; ++i) {
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_USER;
+        ev.user.code = i;
+        (void)SDL_PushEvent(&ev);
+    }
+    SDL_Event drain;
+    while (SDL_PollEvent(&drain)) {
+    }
+    ctx->bytes_per_iter = 0;
+    ctx->ops_per_iter = 512;
+    return true;
+}
+
+static void run_events(BenchContext *ctx)
+{
+    Uint64 sum = 0;
+    for (int batch = 0; batch < 16; ++batch) {
+        for (int i = 0; i < 32; ++i) {
+            SDL_Event ev;
+            SDL_zero(ev);
+            ev.type = SDL_EVENT_USER;
+            ev.user.code = i;
+            (void)SDL_PushEvent(&ev);
+        }
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            sum += (Uint64)ev.user.code;
+        }
+    }
+    ctx->sink ^= sum;
+}
+
+static void teardown_events(BenchContext *ctx)
+{
+    (void)ctx;
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+}
+
+/* ------------------------------------------------------------------------- */
+/* 5. Audio Mixing, Conversion & Resampling                                  */
+/* ------------------------------------------------------------------------- */
+
+typedef struct AudioBenchState
+{
+    float *src_f32;
+    float *dst_f32;
+    Sint16 *src_s16;
+    SDL_AudioStream *stream;
+    int samples;
+} AudioBenchState;
+
+static bool setup_audio_mix(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)SDL_calloc(1, sizeof(AudioBenchState));
+    if (!st) {
+        return false;
+    }
+    st->samples = 4096;
+    st->src_f32 = (float *)SDL_aligned_alloc(64u, (size_t)st->samples * sizeof(float));
+    st->dst_f32 = (float *)SDL_aligned_alloc(64u, (size_t)st->samples * sizeof(float));
+    if (!st->src_f32 || !st->dst_f32) {
+        SDL_aligned_free(st->src_f32);
+        SDL_aligned_free(st->dst_f32);
+        SDL_free(st);
+        return false;
+    }
+    for (int i = 0; i < st->samples; ++i) {
+        st->src_f32[i] = 0.25f;
+        st->dst_f32[i] = 0.125f;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->samples * sizeof(float);
+    ctx->ops_per_iter = (Uint64)st->samples;
+    return true;
+}
+
+static void run_audio_mix(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)ctx->state;
+    (void)SDL_MixAudio((Uint8 *)st->dst_f32, (const Uint8 *)st->src_f32,
+                       SDL_AUDIO_F32, (Uint32)((size_t)st->samples * sizeof(float)), 0.5f);
+    ctx->sink ^= (Uint64)(st->dst_f32[0] * 1000.0f);
+}
+
+static bool setup_audio_resample(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)SDL_calloc(1, sizeof(AudioBenchState));
+    if (!st) {
+        return false;
+    }
+    st->samples = 2048; /* 1024 stereo frames */
+    st->src_f32 = (float *)SDL_aligned_alloc(64u, (size_t)st->samples * sizeof(float));
+    st->dst_f32 = (float *)SDL_aligned_alloc(64u, (size_t)st->samples * 2u * sizeof(float));
+    SDL_AudioSpec src_spec = { SDL_AUDIO_F32, 2, 44100 };
+    SDL_AudioSpec dst_spec = { SDL_AUDIO_F32, 2, 48000 };
+    st->stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+    if (!st->src_f32 || !st->dst_f32 || !st->stream) {
+        SDL_DestroyAudioStream(st->stream);
+        SDL_aligned_free(st->src_f32);
+        SDL_aligned_free(st->dst_f32);
+        SDL_free(st);
+        return false;
+    }
+    for (int i = 0; i < st->samples; ++i) {
+        st->src_f32[i] = SDL_sinf((float)i * 0.05f) * 0.5f;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->samples * sizeof(float);
+    ctx->ops_per_iter = (Uint64)st->samples / 2u;
+    return true;
+}
+
+static void run_audio_resample(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)ctx->state;
+    const int in_bytes = (int)((size_t)st->samples * sizeof(float));
+    (void)SDL_PutAudioStreamData(st->stream, st->src_f32, in_bytes);
+    const int got = SDL_GetAudioStreamData(st->stream, st->dst_f32, in_bytes * 2);
+    ctx->sink ^= (Uint64)got;
+}
+
+static void teardown_audio(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)ctx->state;
+    if (st) {
+        SDL_DestroyAudioStream(st->stream);
+        SDL_aligned_free(st->src_f32);
+        SDL_aligned_free(st->dst_f32);
+        SDL_aligned_free(st->src_s16);
+        SDL_free(st);
+        ctx->state = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* 6. Software Renderer Draw Batch                                           */
+/* ------------------------------------------------------------------------- */
+
+typedef struct RenderBenchState
+{
+    SDL_Surface *target;
+    SDL_Renderer *renderer;
+    SDL_FRect rects[64];
+} RenderBenchState;
+
+static bool setup_render_batch(BenchContext *ctx)
+{
+    RenderBenchState *st = (RenderBenchState *)SDL_calloc(1, sizeof(RenderBenchState));
+    if (!st) {
+        return false;
+    }
+    st->target = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_ARGB8888);
+    if (!st->target) {
+        SDL_free(st);
+        return false;
+    }
+    st->renderer = SDL_CreateSoftwareRenderer(st->target);
+    if (!st->renderer) {
+        SDL_DestroySurface(st->target);
+        SDL_free(st);
+        return false;
+    }
+    for (int i = 0; i < 64; ++i) {
+        st->rects[i].x = (float)((i * 19) % 220);
+        st->rects[i].y = (float)((i * 31) % 220);
+        st->rects[i].w = 24.0f;
+        st->rects[i].h = 24.0f;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = 256u * 256u * 4u;
+    ctx->ops_per_iter = 64u;
+    return true;
+}
+
+static void run_render_batch(BenchContext *ctx)
+{
+    RenderBenchState *st = (RenderBenchState *)ctx->state;
+    (void)SDL_SetRenderDrawColor(st->renderer, 16, 24, 32, 255);
+    (void)SDL_RenderClear(st->renderer);
+    (void)SDL_SetRenderDrawColor(st->renderer, 220, 80, 40, 255);
+    (void)SDL_RenderFillRects(st->renderer, st->rects, 64);
+    (void)SDL_RenderPresent(st->renderer);
+    ctx->sink ^= ((const Uint8 *)st->target->pixels)[0];
+}
+
+static void teardown_render_batch(BenchContext *ctx)
+{
+    RenderBenchState *st = (RenderBenchState *)ctx->state;
+    if (st) {
+        SDL_DestroyRenderer(st->renderer);
+        SDL_DestroySurface(st->target);
+        SDL_free(st);
+        ctx->state = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Benchmark Registry & Runner                                               */
+/* ------------------------------------------------------------------------- */
+
+static const BenchCase g_cases[] = {
+    { "memset_64k", "memory", setup_mem_64k, run_memset_64k, teardown_mem, 200 },
+    { "memset2_64k", "memory", setup_mem_64k, run_memset2_64k, teardown_mem, 200 },
+    { "memset4_64k", "memory", setup_mem_64k, run_memset4_64k, teardown_mem, 200 },
+    { "memcpy_64k", "memory", setup_mem_64k, run_memcpy_64k, teardown_mem, 200 },
+    { "surface_blit_copy_256", "surface", setup_blit_copy, run_surface_blit, teardown_surface, 100 },
+    { "surface_blit_swizzle_256", "surface", setup_blit_swizzle, run_surface_blit, teardown_surface, 100 },
+    { "surface_blit_alpha_256", "surface", setup_blit_alpha, run_surface_blit, teardown_surface, 100 },
+    { "surface_scale_nearest_256", "surface", setup_scale_nearest, run_surface_scale, teardown_surface, 100 },
+    { "surface_yuv_to_rgb_256", "surface", setup_yuv_to_rgb, run_yuv_to_rgb, teardown_surface, 100 },
+    { "properties_hash_lookup_1024", "hashtable", setup_properties_lookup, run_properties_lookup, teardown_properties_lookup, 100 },
+    { "events_push_poll_512", "events", setup_events, run_events, teardown_events, 100 },
+    { "audio_mix_f32_4096", "audio", setup_audio_mix, run_audio_mix, teardown_audio, 200 },
+    { "audio_resample_44k_to_48k", "audio", setup_audio_resample, run_audio_resample, teardown_audio, 100 },
+    { "render_software_batch_64", "render", setup_render_batch, run_render_batch, teardown_render_batch, 80 }
+};
+
+static bool execute_bench(const BenchCase *bc, int iters_override, int warmup, bool quick, BenchResult *out)
+{
+    BenchContext ctx;
+    SDL_zero(ctx);
+    SDL_zerop(out);
+
+    if (!bc->setup(&ctx)) {
+        fprintf(stderr, "sdl_bench: setup failed for '%s': %s\n", bc->name, SDL_GetError());
+        return false;
+    }
+
+    int iters = (iters_override > 0) ? iters_override : (quick ? 10 : bc->default_iters);
+    if (iters < 1) {
+        iters = 1;
+    }
+    const int warm = quick ? 2 : warmup;
+
+    for (int i = 0; i < warm; ++i) {
+        bc->run(&ctx);
+    }
+
+    Uint64 *samples = (Uint64 *)SDL_malloc((size_t)iters * sizeof(Uint64));
+    if (!samples) {
+        bc->teardown(&ctx);
+        return false;
+    }
+
+    /* Prime clock subsystem before enabling allocation counting */
+    (void)SDL_GetTicksNS();
+
+    SDL_SetAtomicInt(&g_alloc_calls, 0);
+    SDL_SetAtomicInt(&g_counting_active, 1);
+
+    Uint64 sum_ns = 0;
+    for (int i = 0; i < iters; ++i) {
+        const Uint64 t0 = SDL_GetTicksNS();
+        bc->run(&ctx);
+        const Uint64 dt = SDL_GetTicksNS() - t0;
+        samples[i] = dt;
+        sum_ns += dt;
+    }
+
+    SDL_SetAtomicInt(&g_counting_active, 0);
+    const int allocs = SDL_GetAtomicInt(&g_alloc_calls);
+
+    SDL_qsort(samples, (size_t)iters, sizeof(Uint64), cmp_u64);
+
+    out->name = bc->name;
+    out->category = bc->category;
+    out->iterations = iters;
+    out->min_ns = (double)samples[0];
+    out->p50_ns = (double)samples[iters / 2];
+    out->p95_ns = (double)samples[(iters * 95) / 100];
+    out->mean_ns = (double)sum_ns / (double)iters;
+    out->total_allocs = allocs;
+
+    const double denom_s = (out->p50_ns > 0.0) ? (out->p50_ns * 1e-9) : 1e-9;
+    if (ctx.bytes_per_iter > 0) {
+        out->throughput_mbs = ((double)ctx.bytes_per_iter / (1024.0 * 1024.0)) / denom_s;
+    }
+    if (ctx.ops_per_iter > 0) {
+        out->ops_per_sec = (double)ctx.ops_per_iter / denom_s;
+    }
+
+    SDL_free(samples);
+    bc->teardown(&ctx);
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    bool quick = false;
+    bool json = false;
+    bool list_only = false;
+    const char *filter = NULL;
+    int iters_override = 0;
+    int warmup = 8;
+
+    for (int i = 1; i < argc; ++i) {
+        if (SDL_strcmp(argv[i], "--quick") == 0) {
+            quick = true;
+        } else if (SDL_strcmp(argv[i], "--json") == 0) {
+            json = true;
+        } else if (SDL_strcmp(argv[i], "--list") == 0) {
+            list_only = true;
+        } else if (SDL_strcmp(argv[i], "--filter") == 0 && i + 1 < argc) {
+            filter = argv[++i];
+        } else if (SDL_strcmp(argv[i], "--iterations") == 0 && i + 1 < argc) {
+            iters_override = (int)SDL_strtol(argv[++i], NULL, 10);
+        } else if (SDL_strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+            warmup = (int)SDL_strtol(argv[++i], NULL, 10);
+        } else if (SDL_strcmp(argv[i], "--help") == 0 || SDL_strcmp(argv[i], "-h") == 0) {
+            fprintf(stdout, "Usage: sdl_bench [--quick] [--json] [--list] [--filter substr] [--iterations N] [--warmup N]\n");
+            return 0;
+        }
+    }
+
+    if (list_only) {
+        for (size_t i = 0; i < SDL_arraysize(g_cases); ++i) {
+            fprintf(stdout, "%s (%s)\n", g_cases[i].name, g_cases[i].category);
+        }
+        return 0;
+    }
+
+    SDL_GetMemoryFunctions(&g_orig_malloc, &g_orig_calloc, &g_orig_realloc, &g_orig_free);
+    SDL_SetMemoryFunctions(bench_malloc, bench_calloc, bench_realloc, bench_free);
+
+    BenchResult results[SDL_arraysize(g_cases)];
+    size_t ran = 0;
+
+    if (!json) {
+        fprintf(stdout, "%-28s %-10s %10s %10s %10s %10s %8s\n",
+                "Benchmark", "Category", "min(ns)", "p50(ns)", "p95(ns)", "MB/s", "allocs");
+        fprintf(stdout, "-----------------------------------------------------------------------------------------------\n");
+    }
+
+    for (size_t i = 0; i < SDL_arraysize(g_cases); ++i) {
+        if (filter && !SDL_strstr(g_cases[i].name, filter) && !SDL_strstr(g_cases[i].category, filter)) {
+            continue;
+        }
+        if (!execute_bench(&g_cases[i], iters_override, warmup, quick, &results[ran])) {
+            SDL_Quit();
+            return 1;
+        }
+        if (!json) {
+            fprintf(stdout, "%-28s %-10s %10.0f %10.0f %10.0f %10.1f %8d\n",
+                    results[ran].name,
+                    results[ran].category,
+                    results[ran].min_ns,
+                    results[ran].p50_ns,
+                    results[ran].p95_ns,
+                    results[ran].throughput_mbs,
+                    results[ran].total_allocs);
+        }
+        ran++;
+    }
+
+    if (json) {
+        fprintf(stdout, "{\n  \"benchmarks\": [\n");
+        for (size_t i = 0; i < ran; ++i) {
+            const BenchResult *r = &results[i];
+            fprintf(stdout,
+                    "    {\"name\":\"%s\",\"category\":\"%s\",\"iterations\":%d,\"min_ns\":%.1f,\"p50_ns\":%.1f,\"p95_ns\":%.1f,\"mean_ns\":%.1f,\"throughput_mbs\":%.2f,\"ops_per_sec\":%.1f,\"allocs\":%d}%s\n",
+                    r->name, r->category, r->iterations, r->min_ns, r->p50_ns, r->p95_ns,
+                    r->mean_ns, r->throughput_mbs, r->ops_per_sec, r->total_allocs,
+                    (i + 1u < ran) ? "," : "");
+        }
+        fprintf(stdout, "  ]\n}\n");
+    }
+
+    SDL_Quit();
+    return (ran > 0) ? 0 : 1;
+}

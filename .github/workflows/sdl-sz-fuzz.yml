@@ -1,0 +1,100 @@
+name: 'SDL-SZ Nightly Fuzzing'
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: 'Maximum fuzzing seconds per target'
+        required: false
+        default: '60'
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  libfuzzer:
+    name: 'Nightly libFuzzer + ASan/UBSan (Linux Clang)'
+    timeout-minutes: 90
+    runs-on: 'ubuntu-latest'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: 'Install Clang and build dependencies'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libpulse-dev \
+            libpipewire-0.3-dev \
+            libjack-dev \
+            libsndio-dev \
+            libusb-1.0-0-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libgles2-mesa-dev \
+            libwayland-dev \
+            libdecor-0-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxfixes-dev \
+            libxrandr-dev \
+            libxrender-dev \
+            libxss-dev \
+            libxtst-dev \
+            libfribidi-dev \
+            libibus-1.0-dev \
+            fcitx-libs-dev
+      - name: 'Configure libFuzzer + ASan + UBSan build'
+        env:
+          CC: 'clang'
+          CXX: 'clang++'
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSDL_STATIC=ON \
+            -DSDL_SHARED=OFF \
+            -DSDL_TESTS=OFF \
+            -DSDL_TEST_LIBRARY=OFF \
+            -DSDL_FUZZERS=ON \
+            -DSDL_FUZZERS_LIBFUZZER=ON \
+            -DSDL_ASAN=ON \
+            -DSDL_UBSAN=ON \
+            -DSDL_WERROR=ON
+      - name: 'Build all libFuzzer targets'
+        run: |
+          cmake --build build-fuzz --target sdl-fuzzers --parallel
+      - name: 'Run coverage-guided libFuzzer campaign'
+        env:
+          SDL_VIDEODRIVER: 'dummy'
+          SDL_AUDIODRIVER: 'dummy'
+          ASAN_OPTIONS: 'halt_on_error=1:detect_leaks=0'
+          UBSAN_OPTIONS: 'print_stacktrace=1:halt_on_error=1'
+          FUZZ_TIME: ${{ inputs.max_total_time || '60' }}
+        run: |
+          set -euo pipefail
+          for target in bmp png wav gamepad_mapping hid_descriptor string_utf8_fmt flightrecorder sandbox_path; do
+            echo "=== Fuzzing fuzz_${target} for ${FUZZ_TIME}s ==="
+            "./build-fuzz/test/fuzz/fuzz_${target}" \
+              -max_total_time="${FUZZ_TIME}" \
+              -rss_limit_mb=2048 \
+              "test/fuzz/corpus/${target}"
+          done

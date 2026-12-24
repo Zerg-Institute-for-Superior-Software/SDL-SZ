@@ -120,17 +120,19 @@ jobs:
             -DSDL_SHARED=ON \
             -DSDL_TESTS=ON \
             -DSDL_TEST_LIBRARY=ON \
+            -DSDL_FUZZERS=ON \
+            -DSDL_BENCHMARKS=ON \
             -DSDL_WERROR=ON \
             -DSDLTEST_TRACKMEM=ON \
             -DSDLTEST_TIMEOUT_MULTIPLIER=3
-      - name: 'Build SDL3, testautomation, and regression tests'
+      - name: 'Build SDL3, testautomation, regression tests, fuzzers, and benchmarks'
         run: |
-          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests --parallel
-      - name: 'Run testautomation and regression suite'
+          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests sdl-fuzzers sdl-benchmarks --parallel
+      - name: 'Run testautomation, regression, fuzz smoke, and benchmark gates'
         env:
           SDL_TESTS_QUICK: '1'
         run: |
-          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/)' --output-on-failure -j 4
+          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/|fuzz/|bench/)' --output-on-failure -j 4
 
   sanitizers:
     name: 'Sanitizers (${{ matrix.target.name }})'
@@ -215,17 +217,19 @@ jobs:
             -DSDL_SHARED=ON \
             -DSDL_TESTS=ON \
             -DSDL_TEST_LIBRARY=ON \
+            -DSDL_FUZZERS=ON \
+            -DSDL_BENCHMARKS=ON \
             -DSDL_WERROR=ON \
             -DSDL_ASAN=ON \
             -DSDL_UBSAN=ON \
             -DSDLTEST_TIMEOUT_MULTIPLIER=3
-      - name: 'Build SDL3, testautomation, and regression tests'
+      - name: 'Build SDL3, testautomation, regression tests, fuzzers, and benchmarks'
         run: |
-          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests --parallel
-      - name: 'Run testautomation and regression suite under ASan+UBSan'
+          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests sdl-fuzzers sdl-benchmarks --parallel
+      - name: 'Run testautomation, regression, fuzz smoke, and benchmark gates under ASan+UBSan'
         env:
           SDL_TESTS_QUICK: '1'
           ASAN_OPTIONS: 'halt_on_error=1:detect_leaks=0'
           UBSAN_OPTIONS: 'print_stacktrace=1:halt_on_error=1'
         run: |
-          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/)' --output-on-failure -j 4
+          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/|fuzz/|bench/)' --output-on-failure -j 4

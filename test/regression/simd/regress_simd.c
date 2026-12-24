@@ -1,0 +1,1185 @@
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+/* Guard-Page Differential SIMD Verification Suite (#293)
+ *
+ * Places every source and destination buffer flush against OS-enforced
+ * PAGE_NOACCESS / PROT_NONE guard pages (both leading and trailing edges)
+ * and verifies SIMD paths bit-for-bit against pure scalar (-all) across
+ * alignment offsets 0..63, odd widths/heights/pitches, subnormals, and NaNs.
+ */
+
+#include "SDL_internal.h"
+#include "cpuinfo/SDL_cpuinfo_c.h"
+#include "video/SDL_surface_c.h"
+
+#ifdef SDL_PLATFORM_WINDOWS
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#include <math.h>
+#include "regression.h"
+
+static const char *g_self_exe = NULL;
+
+/* ------------------------------------------------------------------------- */
+/* Deterministic PRNG                                                        */
+/* ------------------------------------------------------------------------- */
+
+static Uint64 prng_next(Uint64 *s)
+{
+    Uint64 x = *s;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *s = x;
+    return x * SDL_UINT64_C(2685821657736338717);
+}
+
+static void fill_pattern(Uint8 *dst, size_t n, Uint64 seed)
+{
+    Uint64 s = seed ? seed : 1;
+    for (size_t i = 0; i < n; ++i) {
+        dst[i] = (Uint8)(prng_next(&s) & 0xFFu);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* OS Guard-Page Buffer Allocator                                            */
+/* ------------------------------------------------------------------------- */
+
+typedef enum GuardEdge
+{
+    GUARD_EDGE_LEFT = 0,
+    GUARD_EDGE_RIGHT = 1
+} GuardEdge;
+
+typedef struct GuardBuf
+{
+    Uint8 *mapping;
+    size_t mapping_size;
+    size_t page_size;
+    Uint8 *usable_base;
+    size_t usable_size;
+    Uint8 *ptr;
+    size_t size;
+    Uint8 poison;
+} GuardBuf;
+
+static size_t get_page_size(void)
+{
+    const int ps = SDL_GetSystemPageSize();
+    return (ps > 0) ? (size_t)ps : 4096u;
+}
+
+static void guard_buf_alloc(GuardBuf *gb, size_t size, GuardEdge edge, size_t align_offset, Uint8 poison)
+{
+    SDL_zerop(gb);
+    const size_t ps = get_page_size();
+    const size_t eff_align = (edge == GUARD_EDGE_LEFT) ? (align_offset % 64u) : 0u;
+    const size_t needed = size + eff_align;
+    const size_t data_pages = (needed + ps - 1u) / ps;
+    const size_t actual_data_pages = data_pages ? data_pages : 1u;
+    const size_t total_pages = actual_data_pages + 2u; /* 1 leading + N data + 1 trailing */
+    const size_t total_bytes = total_pages * ps;
+    Uint8 *base = NULL;
+
+#ifdef SDL_PLATFORM_WINDOWS
+    base = (Uint8 *)VirtualAlloc(NULL, total_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    REQUIRE(base != NULL);
+    DWORD old_prot = 0;
+    REQUIRE(VirtualProtect(base, ps, PAGE_NOACCESS, &old_prot) != 0);
+    REQUIRE(VirtualProtect(base + (actual_data_pages + 1u) * ps, ps, PAGE_NOACCESS, &old_prot) != 0);
+#else
+    void *m = mmap(NULL, total_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(m != MAP_FAILED);
+    base = (Uint8 *)m;
+    REQUIRE(mprotect(base, ps, PROT_NONE) == 0);
+    REQUIRE(mprotect(base + (actual_data_pages + 1u) * ps, ps, PROT_NONE) == 0);
+#endif
+
+    gb->mapping = base;
+    gb->mapping_size = total_bytes;
+    gb->page_size = ps;
+    gb->usable_base = base + ps;
+    gb->usable_size = actual_data_pages * ps;
+    gb->size = size;
+    gb->poison = poison;
+
+    SDL_memset(gb->usable_base, poison, gb->usable_size);
+
+    if (edge == GUARD_EDGE_LEFT) {
+        gb->ptr = gb->usable_base + eff_align;
+    } else {
+        gb->ptr = gb->usable_base + gb->usable_size - size;
+    }
+}
+
+static bool guard_buf_check_poison(const GuardBuf *gb)
+{
+    const size_t prefix = (size_t)(gb->ptr - gb->usable_base);
+    for (size_t i = 0; i < prefix; ++i) {
+        if (gb->usable_base[i] != gb->poison) {
+            return false;
+        }
+    }
+    const size_t tail_start = prefix + gb->size;
+    for (size_t i = tail_start; i < gb->usable_size; ++i) {
+        if (gb->usable_base[i] != gb->poison) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void guard_buf_free(GuardBuf *gb)
+{
+    if (!gb->mapping) {
+        return;
+    }
+#ifdef SDL_PLATFORM_WINDOWS
+    REQUIRE(VirtualFree(gb->mapping, 0, MEM_RELEASE) != 0);
+#else
+    REQUIRE(munmap(gb->mapping, gb->mapping_size) == 0);
+#endif
+    SDL_zerop(gb);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Active ISA Tier Discovery & Switching                                     */
+/* ------------------------------------------------------------------------- */
+
+typedef struct SimdTier
+{
+    const char *name;
+    const char *mask;
+} SimdTier;
+
+static void set_simd_mask(const char *mask)
+{
+    SDL_SetHint(SDL_HINT_CPU_FEATURE_MASK, mask ? mask : "");
+    SDL_QuitCPUInfo();
+}
+
+static size_t discover_simd_tiers(SimdTier *out_tiers, size_t max_tiers)
+{
+    size_t n = 0;
+    set_simd_mask("");
+    const bool has_sse2 = SDL_HasSSE2();
+    const bool has_sse41 = SDL_HasSSE41();
+    const bool has_avx2 = SDL_HasAVX2();
+    const bool has_neon = SDL_HasNEON();
+    const bool has_sve2 = SDL_HasSVE2();
+
+    if (has_sse2 && n < max_tiers) {
+        out_tiers[n].name = "SSE2";
+        out_tiers[n].mask = "-all,+sse,+sse2";
+        n++;
+    }
+    if (has_sse41 && n < max_tiers) {
+        out_tiers[n].name = "SSE4.1";
+        out_tiers[n].mask = "-all,+sse,+sse2,+sse3,+sse41";
+        n++;
+    }
+    if (has_avx2 && n < max_tiers) {
+        out_tiers[n].name = "AVX2";
+        out_tiers[n].mask = "-all,+sse,+sse2,+sse3,+sse41,+sse42,+avx,+avx2";
+        n++;
+    }
+    if (has_neon && n < max_tiers) {
+        out_tiers[n].name = "NEON";
+        out_tiers[n].mask = "-all,+neon";
+        n++;
+    }
+    if (has_sve2 && n < max_tiers) {
+        out_tiers[n].name = "SVE2";
+        out_tiers[n].mask = "-all,+neon,+sve2";
+        n++;
+    }
+    if (n < max_tiers) {
+        out_tiers[n].name = "HOST_DEFAULT";
+        out_tiers[n].mask = "";
+        n++;
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Case 1: Blit Swizzle & Copy (Guard-Paged Differential)                    */
+/* ------------------------------------------------------------------------- */
+
+static void blit_swizzle_and_copy_guard_pages(void)
+{
+    typedef struct FmtPair
+    {
+        SDL_PixelFormat src;
+        SDL_PixelFormat dst;
+    } FmtPair;
+
+    static const FmtPair pairs[] = {
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888 },
+        { SDL_PIXELFORMAT_ABGR8888, SDL_PIXELFORMAT_RGBA8888 },
+        { SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_BGRA8888 },
+        { SDL_PIXELFORMAT_BGRA8888, SDL_PIXELFORMAT_ARGB8888 },
+        { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XBGR8888 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_XRGB8888 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888 },
+        { SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_RGB24 },
+        { SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_BGRA8888 },
+        { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_RGB565 },
+        { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB8888 }
+    };
+    static const int widths[] = { 1, 2, 3, 5, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 97 };
+    static const int heights[] = { 1, 3 };
+    static const size_t left_aligns[] = { 0, 1, 2, 3, 4, 7, 15, 16, 31, 32, 63 };
+    static const int pitch_pads[] = { 0, 5 };
+
+    SimdTier tiers[8];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+    REQUIRE(num_tiers > 0);
+
+    for (size_t pi = 0; pi < SDL_arraysize(pairs); ++pi) {
+        const SDL_PixelFormatDetails *sdet = SDL_GetPixelFormatDetails(pairs[pi].src);
+        const SDL_PixelFormatDetails *ddet = SDL_GetPixelFormatDetails(pairs[pi].dst);
+        REQUIRE(sdet != NULL && ddet != NULL);
+
+        for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+            for (size_t hi = 0; hi < SDL_arraysize(heights); ++hi) {
+                for (size_t ppi = 0; ppi < SDL_arraysize(pitch_pads); ++ppi) {
+                    const int w = widths[wi];
+                    const int h = heights[hi];
+                    const int spitch = w * sdet->bytes_per_pixel + pitch_pads[ppi];
+                    const int dpitch = w * ddet->bytes_per_pixel + pitch_pads[ppi];
+                    const size_t ssize = (size_t)spitch * (size_t)h;
+                    const size_t dsize = (size_t)dpitch * (size_t)h;
+
+                    /* Compute pure scalar reference on right-edge guarded buffers */
+                    GuardBuf ref_src, ref_dst;
+                    guard_buf_alloc(&ref_src, ssize, GUARD_EDGE_RIGHT, 0, 0xA5);
+                    guard_buf_alloc(&ref_dst, dsize, GUARD_EDGE_RIGHT, 0, 0x5A);
+                    fill_pattern(ref_src.ptr, ssize, (Uint64)(pi * 977 + wi * 31 + hi * 7 + ppi + 1));
+                    SDL_memset(ref_dst.ptr, 0x3C, dsize);
+
+                    set_simd_mask("-all");
+                    SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, pairs[pi].src, ref_src.ptr, spitch);
+                    SDL_Surface *rd = SDL_CreateSurfaceFrom(w, h, pairs[pi].dst, ref_dst.ptr, dpitch);
+                    REQUIRE(rs != NULL && rd != NULL);
+                    REQUIRE(SDL_SetSurfaceBlendMode(rs, SDL_BLENDMODE_NONE));
+                    REQUIRE(SDL_BlitSurface(rs, NULL, rd, NULL));
+                    CHECK(guard_buf_check_poison(&ref_src));
+                    CHECK(guard_buf_check_poison(&ref_dst));
+                    SDL_DestroySurface(rs);
+                    SDL_DestroySurface(rd);
+
+                    /* Test every active SIMD tier against scalar on LEFT (unaligned) and RIGHT guard edges */
+                    for (size_t ti = 0; ti < num_tiers; ++ti) {
+                        set_simd_mask(tiers[ti].mask);
+
+                        /* Always test RIGHT edge (exact last byte before guard page) plus rotating LEFT alignments */
+                        for (int pass = 0; pass < 2; ++pass) {
+                            const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                            const size_t align = (pass == 0) ? 0u : left_aligns[(wi + pi + ti) % SDL_arraysize(left_aligns)];
+
+                            GuardBuf sbuf, dbuf;
+                            guard_buf_alloc(&sbuf, ssize, edge, align, 0xA5);
+                            guard_buf_alloc(&dbuf, dsize, edge, (align + 3u) % 64u, 0x5A);
+                            SDL_memcpy(sbuf.ptr, ref_src.ptr, ssize);
+                            SDL_memset(dbuf.ptr, 0x3C, dsize);
+
+                            SDL_Surface *ss = SDL_CreateSurfaceFrom(w, h, pairs[pi].src, sbuf.ptr, spitch);
+                            SDL_Surface *ds = SDL_CreateSurfaceFrom(w, h, pairs[pi].dst, dbuf.ptr, dpitch);
+                            REQUIRE(ss != NULL && ds != NULL);
+                            REQUIRE(SDL_SetSurfaceBlendMode(ss, SDL_BLENDMODE_NONE));
+                            REQUIRE(SDL_BlitSurface(ss, NULL, ds, NULL));
+                            CHECK(guard_buf_check_poison(&sbuf));
+                            CHECK(guard_buf_check_poison(&dbuf));
+
+                            /* Compare pixel bytes per row (ignoring pitch padding and undefined X padding byte in XRGB/XBGR) */
+                            const size_t row_bytes = (size_t)w * (size_t)ddet->bytes_per_pixel;
+                            const bool mask_x_padding = (ddet->bytes_per_pixel == 4 && ddet->Amask == 0);
+                            const Uint32 defined_mask = ddet->Rmask | ddet->Gmask | ddet->Bmask;
+                            for (int y = 0; y < h; ++y) {
+                                const Uint8 *got = dbuf.ptr + (size_t)y * (size_t)dpitch;
+                                const Uint8 *exp = ref_dst.ptr + (size_t)y * (size_t)dpitch;
+                                bool row_ok = true;
+                                if (mask_x_padding) {
+                                    for (int x = 0; x < w; ++x) {
+                                        Uint32 gp = 0, ep = 0;
+                                        SDL_memcpy(&gp, got + (size_t)x * 4u, 4u);
+                                        SDL_memcpy(&ep, exp + (size_t)x * 4u, 4u);
+                                        if ((gp & defined_mask) != (ep & defined_mask)) {
+                                            row_ok = false;
+                                            break;
+                                        }
+                                    }
+                                } else {
+                                    row_ok = (SDL_memcmp(got, exp, row_bytes) == 0);
+                                }
+                                if (!row_ok) {
+                                    CHECK(!"Blit pixel mismatch between SIMD and scalar");
+                                    printf("  tier=%s pair=%zu w=%d h=%d pad=%d edge=%d y=%d\n",
+                                           tiers[ti].name, pi, w, h, pitch_pads[ppi], (int)edge, y);
+                                    break;
+                                }
+                            }
+
+                            SDL_DestroySurface(ss);
+                            SDL_DestroySurface(ds);
+
+                            /* Also verify SDL_ConvertPixels directly on the guarded buffers */
+                            SDL_memset(dbuf.ptr, 0x3C, dsize);
+                            REQUIRE(SDL_ConvertPixels(w, h, pairs[pi].src, sbuf.ptr, spitch, pairs[pi].dst, dbuf.ptr, dpitch));
+                            CHECK(guard_buf_check_poison(&sbuf));
+                            CHECK(guard_buf_check_poison(&dbuf));
+
+                            guard_buf_free(&sbuf);
+                            guard_buf_free(&dbuf);
+                        }
+                    }
+
+                    guard_buf_free(&ref_src);
+                    guard_buf_free(&ref_dst);
+                }
+            }
+        }
+    }
+
+    set_simd_mask("");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Case 2: ColorKey & Alpha Blend Blits (Guard-Paged Differential)           */
+/* ------------------------------------------------------------------------- */
+
+static void blit_colorkey_and_alpha_guard_pages(void)
+{
+    static const SDL_PixelFormat ck_fmts[] = {
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_RGBA8888
+    };
+    static const int widths[] = { 1, 3, 7, 15, 16, 17, 31, 32, 33, 63, 65 };
+
+    SimdTier tiers[8];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+
+    /* Part A: Color-key blits (2bpp & 4bpp) */
+    for (size_t fi = 0; fi < SDL_arraysize(ck_fmts); ++fi) {
+        const SDL_PixelFormat fmt = ck_fmts[fi];
+        const SDL_PixelFormatDetails *det = SDL_GetPixelFormatDetails(fmt);
+        REQUIRE(det != NULL);
+
+        for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+            const int w = widths[wi];
+            const int h = 3;
+            const int pitch = w * det->bytes_per_pixel;
+            const size_t bytes = (size_t)pitch * (size_t)h;
+
+            GuardBuf ref_src, ref_dst;
+            guard_buf_alloc(&ref_src, bytes, GUARD_EDGE_RIGHT, 0, 0xA5);
+            guard_buf_alloc(&ref_dst, bytes, GUARD_EDGE_RIGHT, 0, 0x5A);
+            fill_pattern(ref_src.ptr, bytes, (Uint64)(fi * 101 + wi * 13 + 7));
+            fill_pattern(ref_dst.ptr, bytes, (Uint64)(fi * 211 + wi * 19 + 3));
+
+            /* Inject exact key pixel into every 3rd pixel so key branches trigger constantly */
+            Uint32 key = 0;
+            if (det->bytes_per_pixel == 2) {
+                key = 0x5A5Au;
+                Uint16 *p16 = (Uint16 *)ref_src.ptr;
+                for (int i = 0; i < w * h; i += 3) {
+                    p16[i] = (Uint16)key;
+                }
+            } else {
+                key = 0xFF123456u;
+                Uint32 *p32 = (Uint32 *)ref_src.ptr;
+                for (int i = 0; i < w * h; i += 3) {
+                    p32[i] = key;
+                }
+            }
+
+            Uint8 *dst_init = (Uint8 *)SDL_malloc(bytes);
+            REQUIRE(dst_init != NULL);
+            SDL_memcpy(dst_init, ref_dst.ptr, bytes);
+
+            set_simd_mask("-all");
+            SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, fmt, ref_src.ptr, pitch);
+            SDL_Surface *rd = SDL_CreateSurfaceFrom(w, h, fmt, ref_dst.ptr, pitch);
+            REQUIRE(rs && rd);
+            REQUIRE(SDL_SetSurfaceBlendMode(rs, SDL_BLENDMODE_NONE));
+            REQUIRE(SDL_SetSurfaceColorKey(rs, true, key));
+            REQUIRE(SDL_BlitSurface(rs, NULL, rd, NULL));
+            CHECK(guard_buf_check_poison(&ref_src));
+            CHECK(guard_buf_check_poison(&ref_dst));
+            SDL_DestroySurface(rs);
+            SDL_DestroySurface(rd);
+
+            for (size_t ti = 0; ti < num_tiers; ++ti) {
+                set_simd_mask(tiers[ti].mask);
+                for (int pass = 0; pass < 2; ++pass) {
+                    const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                    const size_t align = (pass == 0) ? 0u : ((wi * 7u + fi * 3u) % 64u);
+                    GuardBuf sbuf, dbuf;
+                    guard_buf_alloc(&sbuf, bytes, edge, align, 0xA5);
+                    guard_buf_alloc(&dbuf, bytes, edge, (align + 11u) % 64u, 0x5A);
+                    SDL_memcpy(sbuf.ptr, ref_src.ptr, bytes);
+                    SDL_memcpy(dbuf.ptr, dst_init, bytes);
+
+                    SDL_Surface *ss = SDL_CreateSurfaceFrom(w, h, fmt, sbuf.ptr, pitch);
+                    SDL_Surface *ds = SDL_CreateSurfaceFrom(w, h, fmt, dbuf.ptr, pitch);
+                    REQUIRE(ss && ds);
+                    REQUIRE(SDL_SetSurfaceBlendMode(ss, SDL_BLENDMODE_NONE));
+                    REQUIRE(SDL_SetSurfaceColorKey(ss, true, key));
+                    REQUIRE(SDL_BlitSurface(ss, NULL, ds, NULL));
+                    CHECK(guard_buf_check_poison(&sbuf));
+                    CHECK(guard_buf_check_poison(&dbuf));
+                    CHECK(SDL_memcmp(dbuf.ptr, ref_dst.ptr, bytes) == 0);
+
+                    SDL_DestroySurface(ss);
+                    SDL_DestroySurface(ds);
+                    guard_buf_free(&sbuf);
+                    guard_buf_free(&dbuf);
+                }
+            }
+
+            SDL_free(dst_init);
+            guard_buf_free(&ref_src);
+            guard_buf_free(&ref_dst);
+        }
+    }
+
+    /* Part B: Alpha-blend blits (ARGB8888 -> ARGB8888, RGBA8888 -> BGRA8888, alpha mod) */
+    for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+        const int w = widths[wi];
+        const int h = 3;
+        const int pitch = w * 4;
+        const size_t bytes = (size_t)pitch * (size_t)h;
+
+        GuardBuf ref_src, ref_dst;
+        guard_buf_alloc(&ref_src, bytes, GUARD_EDGE_RIGHT, 0, 0xA5);
+        guard_buf_alloc(&ref_dst, bytes, GUARD_EDGE_RIGHT, 0, 0x5A);
+        fill_pattern(ref_src.ptr, bytes, (Uint64)(0xABCD + wi * 37));
+        fill_pattern(ref_dst.ptr, bytes, (Uint64)(0x1234 + wi * 53));
+
+        Uint8 *dst_init = (Uint8 *)SDL_malloc(bytes);
+        REQUIRE(dst_init != NULL);
+        SDL_memcpy(dst_init, ref_dst.ptr, bytes);
+
+        set_simd_mask("-all");
+        SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, ref_src.ptr, pitch);
+        SDL_Surface *rd = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, ref_dst.ptr, pitch);
+        REQUIRE(rs && rd);
+        REQUIRE(SDL_SetSurfaceBlendMode(rs, SDL_BLENDMODE_BLEND));
+        REQUIRE(SDL_BlitSurface(rs, NULL, rd, NULL));
+        CHECK(guard_buf_check_poison(&ref_src));
+        CHECK(guard_buf_check_poison(&ref_dst));
+        SDL_DestroySurface(rs);
+        SDL_DestroySurface(rd);
+
+        for (size_t ti = 0; ti < num_tiers; ++ti) {
+            set_simd_mask(tiers[ti].mask);
+            for (int pass = 0; pass < 2; ++pass) {
+                const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                const size_t align = (pass == 0) ? 0u : ((wi * 13u + 5u) % 64u);
+                GuardBuf sbuf, dbuf;
+                guard_buf_alloc(&sbuf, bytes, edge, align, 0xA5);
+                guard_buf_alloc(&dbuf, bytes, edge, (align + 7u) % 64u, 0x5A);
+                SDL_memcpy(sbuf.ptr, ref_src.ptr, bytes);
+                SDL_memcpy(dbuf.ptr, dst_init, bytes);
+
+                SDL_Surface *ss = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, sbuf.ptr, pitch);
+                SDL_Surface *ds = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, dbuf.ptr, pitch);
+                REQUIRE(ss && ds);
+                REQUIRE(SDL_SetSurfaceBlendMode(ss, SDL_BLENDMODE_BLEND));
+                REQUIRE(SDL_BlitSurface(ss, NULL, ds, NULL));
+                CHECK(guard_buf_check_poison(&sbuf));
+                CHECK(guard_buf_check_poison(&dbuf));
+
+                /* Alpha SIMD kernels must match scalar within at most +/-1 rounding per channel */
+                int max_diff = 0;
+                for (size_t bi = 0; bi < bytes; ++bi) {
+                    const int d = SDL_abs((int)dbuf.ptr[bi] - (int)ref_dst.ptr[bi]);
+                    if (d > max_diff) {
+                        max_diff = d;
+                    }
+                }
+                CHECK(max_diff <= 1);
+
+                SDL_DestroySurface(ss);
+                SDL_DestroySurface(ds);
+                guard_buf_free(&sbuf);
+                guard_buf_free(&dbuf);
+            }
+        }
+
+        SDL_free(dst_init);
+        guard_buf_free(&ref_src);
+        guard_buf_free(&ref_dst);
+    }
+
+    set_simd_mask("");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Case 3: FillRect, memset/2/4, memcpy, memmove (Guard-Paged 0..63 Align)   */
+/* ------------------------------------------------------------------------- */
+
+static void fillrect_and_memset_guard_pages(void)
+{
+    /* Part A: SDL_memset, SDL_memset2, SDL_memset4, SDL_memcpy, SDL_memmove across ALL 0..63 alignments */
+    static const size_t lens[] = { 0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 257 };
+
+    for (size_t align = 0; align < 64u; ++align) {
+        const size_t len = lens[align % SDL_arraysize(lens)];
+        const GuardEdge edge = (align & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT;
+
+        /* SDL_memset */
+        {
+            GuardBuf gb;
+            guard_buf_alloc(&gb, len, edge, align, 0xA5);
+            SDL_memset(gb.ptr, 0x7E, len);
+            CHECK(guard_buf_check_poison(&gb));
+            for (size_t i = 0; i < len; ++i) {
+                CHECK(gb.ptr[i] == 0x7Eu);
+            }
+            guard_buf_free(&gb);
+        }
+
+        /* SDL_memset2 */
+        {
+            const size_t words = len;
+            const size_t bytes = words * 2u;
+            const Uint16 val = 0xBEEFu;
+            Uint8 expected[2];
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+            expected[0] = (Uint8)(val >> 8);
+            expected[1] = (Uint8)(val & 0xFFu);
+#else
+            expected[0] = (Uint8)(val & 0xFFu);
+            expected[1] = (Uint8)(val >> 8);
+#endif
+            GuardBuf gb;
+            guard_buf_alloc(&gb, bytes, edge, align, 0xA5);
+            SDL_memset2(gb.ptr, val, words);
+            CHECK(guard_buf_check_poison(&gb));
+            for (size_t i = 0; i < words; ++i) {
+                CHECK(gb.ptr[i * 2u] == expected[0] && gb.ptr[i * 2u + 1u] == expected[1]);
+            }
+            guard_buf_free(&gb);
+        }
+
+        /* SDL_memset4 */
+        {
+            const size_t dwords = len;
+            const size_t bytes = dwords * 4u;
+            const Uint32 val = 0xDEADBEEFu;
+            Uint8 expected[4];
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+            expected[0] = (Uint8)((val >> 24) & 0xFFu);
+            expected[1] = (Uint8)((val >> 16) & 0xFFu);
+            expected[2] = (Uint8)((val >> 8) & 0xFFu);
+            expected[3] = (Uint8)(val & 0xFFu);
+#else
+            expected[0] = (Uint8)(val & 0xFFu);
+            expected[1] = (Uint8)((val >> 8) & 0xFFu);
+            expected[2] = (Uint8)((val >> 16) & 0xFFu);
+            expected[3] = (Uint8)((val >> 24) & 0xFFu);
+#endif
+            GuardBuf gb;
+            guard_buf_alloc(&gb, bytes, edge, align, 0xA5);
+            SDL_memset4(gb.ptr, val, dwords);
+            CHECK(guard_buf_check_poison(&gb));
+            for (size_t i = 0; i < dwords; ++i) {
+                CHECK(SDL_memcmp(gb.ptr + i * 4u, expected, 4u) == 0);
+            }
+            guard_buf_free(&gb);
+        }
+
+        /* SDL_memcpy & overlapping SDL_memmove */
+        if (len > 0) {
+            GuardBuf sbuf, dbuf;
+            guard_buf_alloc(&sbuf, len, GUARD_EDGE_RIGHT, 0, 0xA5);
+            guard_buf_alloc(&dbuf, len, GUARD_EDGE_LEFT, align, 0x5A);
+            fill_pattern(sbuf.ptr, len, (Uint64)(align * 97 + 1));
+            SDL_memcpy(dbuf.ptr, sbuf.ptr, len);
+            CHECK(guard_buf_check_poison(&sbuf));
+            CHECK(guard_buf_check_poison(&dbuf));
+            CHECK(SDL_memcmp(dbuf.ptr, sbuf.ptr, len) == 0);
+            guard_buf_free(&sbuf);
+            guard_buf_free(&dbuf);
+
+            if (len >= 4u) {
+                const size_t shift = (align % (len - 1u)) + 1u;
+                const size_t move_len = len - shift;
+                GuardBuf mbuf;
+                guard_buf_alloc(&mbuf, len, edge, align, 0xA5);
+                fill_pattern(mbuf.ptr, len, (Uint64)(align * 131 + 9));
+                Uint8 orig[512];
+                SDL_memcpy(orig, mbuf.ptr, len);
+
+                /* Forward overlap (dst > src) */
+                SDL_memmove(mbuf.ptr + shift, mbuf.ptr, move_len);
+                CHECK(guard_buf_check_poison(&mbuf));
+                CHECK(SDL_memcmp(mbuf.ptr + shift, orig, move_len) == 0);
+
+                /* Backward overlap (dst < src) */
+                SDL_memcpy(mbuf.ptr, orig, len);
+                SDL_memmove(mbuf.ptr, mbuf.ptr + shift, move_len);
+                CHECK(guard_buf_check_poison(&mbuf));
+                CHECK(SDL_memcmp(mbuf.ptr, orig + shift, move_len) == 0);
+                guard_buf_free(&mbuf);
+            }
+        }
+    }
+
+    /* Part B: SDL_FillSurfaceRect across 1/2/3/4 bpp & all ISA tiers */
+    static const SDL_PixelFormat fill_fmts[] = {
+        SDL_PIXELFORMAT_INDEX8,
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_ARGB8888
+    };
+    static const int fwidths[] = { 1, 3, 7, 15, 16, 17, 31, 33, 65 };
+    SimdTier tiers[8];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+
+    for (size_t fi = 0; fi < SDL_arraysize(fill_fmts); ++fi) {
+        const SDL_PixelFormatDetails *det = SDL_GetPixelFormatDetails(fill_fmts[fi]);
+        REQUIRE(det != NULL);
+
+        for (size_t wi = 0; wi < SDL_arraysize(fwidths); ++wi) {
+            const int w = fwidths[wi];
+            const int h = 3;
+            const int pitch = w * det->bytes_per_pixel + 3;
+            const size_t bytes = (size_t)pitch * (size_t)h;
+            const Uint32 color = (det->bytes_per_pixel == 1) ? 0x5Au :
+                                 (det->bytes_per_pixel == 2) ? 0xA55Au :
+                                 (det->bytes_per_pixel == 3) ? 0x00123456u : 0xCAFEBABEu;
+
+            GuardBuf ref;
+            guard_buf_alloc(&ref, bytes, GUARD_EDGE_RIGHT, 0, 0xA5);
+            SDL_memset(ref.ptr, 0x11, bytes);
+
+            set_simd_mask("-all");
+            SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, fill_fmts[fi], ref.ptr, pitch);
+            REQUIRE(rs != NULL);
+            REQUIRE(SDL_FillSurfaceRect(rs, NULL, color));
+            CHECK(guard_buf_check_poison(&ref));
+            SDL_DestroySurface(rs);
+
+            for (size_t ti = 0; ti < num_tiers; ++ti) {
+                set_simd_mask(tiers[ti].mask);
+                GuardBuf gb;
+                guard_buf_alloc(&gb, bytes, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (wi * 5u + fi) % 64u, 0xA5);
+                SDL_memset(gb.ptr, 0x11, bytes);
+
+                SDL_Surface *s = SDL_CreateSurfaceFrom(w, h, fill_fmts[fi], gb.ptr, pitch);
+                REQUIRE(s != NULL);
+                REQUIRE(SDL_FillSurfaceRect(s, NULL, color));
+                CHECK(guard_buf_check_poison(&gb));
+                CHECK(SDL_memcmp(gb.ptr, ref.ptr, bytes) == 0);
+                SDL_DestroySurface(s);
+                guard_buf_free(&gb);
+            }
+
+            guard_buf_free(&ref);
+        }
+    }
+
+    set_simd_mask("");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Case 4: YUV -> RGB Guard-Paged Differential Verification                  */
+/* ------------------------------------------------------------------------- */
+
+static size_t yuv_buffer_size(SDL_PixelFormat fmt, int w, int h, int *out_pitch)
+{
+    if (fmt == SDL_PIXELFORMAT_YUY2 || fmt == SDL_PIXELFORMAT_UYVY || fmt == SDL_PIXELFORMAT_YVYU) {
+        *out_pitch = w * 2;
+        return (size_t)(*out_pitch) * (size_t)h;
+    }
+    /* Planar / semi-planar 4:2:0 (YV12, IYUV, NV12, NV21) */
+    *out_pitch = w;
+    const size_t y_bytes = (size_t)w * (size_t)h;
+    const size_t uv_w = (size_t)((w + 1) / 2);
+    const size_t uv_h = (size_t)((h + 1) / 2);
+    return y_bytes + 2u * uv_w * uv_h;
+}
+
+static void yuv_to_rgb_guard_pages(void)
+{
+    static const SDL_PixelFormat yuv_fmts[] = {
+        SDL_PIXELFORMAT_YV12,
+        SDL_PIXELFORMAT_IYUV,
+        SDL_PIXELFORMAT_NV12,
+        SDL_PIXELFORMAT_NV21,
+        SDL_PIXELFORMAT_YUY2,
+        SDL_PIXELFORMAT_UYVY,
+        SDL_PIXELFORMAT_YVYU
+    };
+    static const SDL_PixelFormat rgb_fmts[] = {
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_PIXELFORMAT_ABGR8888,
+        SDL_PIXELFORMAT_RGBA8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_RGB565
+    };
+    static const int dims[][2] = {
+        { 2, 2 }, { 6, 4 }, { 14, 4 }, { 16, 4 }, { 18, 6 }, { 30, 4 }, { 34, 6 }, { 66, 4 }
+    };
+
+    SimdTier tiers[8];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+
+    for (size_t yi = 0; yi < SDL_arraysize(yuv_fmts); ++yi) {
+        for (size_t ri = 0; ri < SDL_arraysize(rgb_fmts); ++ri) {
+            const SDL_PixelFormatDetails *rdet = SDL_GetPixelFormatDetails(rgb_fmts[ri]);
+            REQUIRE(rdet != NULL);
+
+            for (size_t di = 0; di < SDL_arraysize(dims); ++di) {
+                const int w = dims[di][0];
+                const int h = dims[di][1];
+                int ypitch = 0;
+                const size_t ysize = yuv_buffer_size(yuv_fmts[yi], w, h, &ypitch);
+                const int rpitch = w * rdet->bytes_per_pixel;
+                const size_t rsize = (size_t)rpitch * (size_t)h;
+
+                GuardBuf ref_yuv, ref_rgb;
+                guard_buf_alloc(&ref_yuv, ysize, GUARD_EDGE_RIGHT, 0, 0xA5);
+                guard_buf_alloc(&ref_rgb, rsize, GUARD_EDGE_RIGHT, 0, 0x5A);
+                fill_pattern(ref_yuv.ptr, ysize, (Uint64)(yi * 313 + ri * 47 + di * 11 + 1));
+                SDL_memset(ref_rgb.ptr, 0x22, rsize);
+
+                set_simd_mask("-all");
+                REQUIRE(SDL_ConvertPixels(w, h, yuv_fmts[yi], ref_yuv.ptr, ypitch, rgb_fmts[ri], ref_rgb.ptr, rpitch));
+                CHECK(guard_buf_check_poison(&ref_yuv));
+                CHECK(guard_buf_check_poison(&ref_rgb));
+
+                for (size_t ti = 0; ti < num_tiers; ++ti) {
+                    set_simd_mask(tiers[ti].mask);
+                    for (int pass = 0; pass < 2; ++pass) {
+                        const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                        const size_t align = (pass == 0) ? 0u : ((yi * 9u + ri * 5u + di * 3u) % 64u);
+
+                        GuardBuf ybuf, rbuf;
+                        guard_buf_alloc(&ybuf, ysize, edge, align, 0xA5);
+                        guard_buf_alloc(&rbuf, rsize, edge, (align + 13u) % 64u, 0x5A);
+                        SDL_memcpy(ybuf.ptr, ref_yuv.ptr, ysize);
+                        SDL_memset(rbuf.ptr, 0x22, rsize);
+
+                        REQUIRE(SDL_ConvertPixels(w, h, yuv_fmts[yi], ybuf.ptr, ypitch, rgb_fmts[ri], rbuf.ptr, rpitch));
+                        CHECK(guard_buf_check_poison(&ybuf));
+                        CHECK(guard_buf_check_poison(&rbuf));
+                        if (SDL_memcmp(rbuf.ptr, ref_rgb.ptr, rsize) != 0) {
+                            CHECK(!"YUV->RGB mismatch between SIMD and scalar");
+                            printf("  tier=%s yuv=%zu rgb=%zu w=%d h=%d edge=%d\n",
+                                   tiers[ti].name, yi, ri, w, h, (int)edge);
+                        }
+
+                        guard_buf_free(&ybuf);
+                        guard_buf_free(&rbuf);
+                    }
+                }
+
+                guard_buf_free(&ref_yuv);
+                guard_buf_free(&ref_rgb);
+            }
+        }
+    }
+
+    set_simd_mask("");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Case 5: Audio Conversion & Resampling (Guard-Paged + Cross-Process Diff)  */
+/* ------------------------------------------------------------------------- */
+
+static Uint8 *run_audio_simd_vectors(size_t *out_len)
+{
+    static const SDL_AudioFormat fmts[] = {
+        SDL_AUDIO_S8,
+        SDL_AUDIO_U8,
+        SDL_AUDIO_S16LE,
+        SDL_AUDIO_S16BE,
+        SDL_AUDIO_S32LE,
+        SDL_AUDIO_S32BE,
+        SDL_AUDIO_F32LE,
+        SDL_AUDIO_F32BE
+    };
+    static const int sample_counts[] = { 1, 3, 7, 15, 16, 17, 31, 33, 65, 131 };
+
+    SDL_IOStream *acc = SDL_IOFromDynamicMem();
+    REQUIRE(acc != NULL);
+
+    /* A. Integer & byte-swap formats -> F32 and back on guard-paged buffers */
+    for (size_t fi = 0; fi < SDL_arraysize(fmts); ++fi) {
+        const size_t bps = (size_t)SDL_AUDIO_BYTESIZE(fmts[fi]);
+        for (size_t ci = 0; ci < SDL_arraysize(sample_counts); ++ci) {
+            const int n = sample_counts[ci];
+            const size_t src_bytes = (size_t)n * bps;
+
+            for (int pass = 0; pass < 2; ++pass) {
+                const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                const size_t align = (pass == 0) ? 0u : ((fi * 7u + ci * 11u) % 64u);
+
+                GuardBuf sbuf;
+                guard_buf_alloc(&sbuf, src_bytes, edge, align, 0xA5);
+
+                if (SDL_AUDIO_ISFLOAT(fmts[fi])) {
+                    /* Include subnormals, signed zero, normal, clipping, and infinities */
+                    static const float edge_vals[] = {
+                        0.0f, -0.0f, 1e-40f, -1e-40f, 1e-7f, -1e-7f,
+                        0.25f, -0.25f, 0.5f, -0.5f, 0.9999999f, -0.9999999f,
+                        1.0f, -1.0f, 2.5f, -2.5f
+                    };
+                    for (int k = 0; k < n; ++k) {
+                        const float v = edge_vals[(k + (int)ci) % (int)SDL_arraysize(edge_vals)];
+                        Uint32 bits = 0;
+                        SDL_memcpy(&bits, &v, 4u);
+                        if (SDL_AUDIO_ISBIGENDIAN(fmts[fi])) {
+                            bits = SDL_Swap32(bits);
+                        }
+                        SDL_memcpy(sbuf.ptr + (size_t)k * 4u, &bits, 4u);
+                    }
+                } else {
+                    fill_pattern(sbuf.ptr, src_bytes, (Uint64)(fi * 257 + ci * 29 + 1));
+                }
+
+                SDL_AudioSpec src_spec = { fmts[fi], 1, 48000 };
+                SDL_AudioSpec f32_spec = { SDL_AUDIO_F32, 1, 48000 };
+                Uint8 *f32_out = NULL;
+                int f32_len = 0;
+                REQUIRE(SDL_ConvertAudioSamples(&src_spec, sbuf.ptr, (int)src_bytes, &f32_spec, &f32_out, &f32_len));
+                CHECK(guard_buf_check_poison(&sbuf));
+                REQUIRE(f32_out != NULL && f32_len == n * 4);
+
+                /* Record deterministic output bytes only once (pass 0) for differential comparison */
+                if (pass == 0) {
+                    REQUIRE(SDL_WriteIO(acc, f32_out, (size_t)f32_len) == (size_t)f32_len);
+                }
+
+                /* Convert F32 back to target format using a guard-paged F32 input */
+                GuardBuf fbuf;
+                guard_buf_alloc(&fbuf, (size_t)f32_len, edge, (align + 5u) % 64u, 0x5A);
+                SDL_memcpy(fbuf.ptr, f32_out, (size_t)f32_len);
+                Uint8 *back_out = NULL;
+                int back_len = 0;
+                REQUIRE(SDL_ConvertAudioSamples(&f32_spec, fbuf.ptr, f32_len, &src_spec, &back_out, &back_len));
+                CHECK(guard_buf_check_poison(&fbuf));
+                REQUIRE(back_out != NULL && back_len == (int)src_bytes);
+
+                if (pass == 0) {
+                    REQUIRE(SDL_WriteIO(acc, back_out, (size_t)back_len) == (size_t)back_len);
+                }
+
+                SDL_free(f32_out);
+                SDL_free(back_out);
+                guard_buf_free(&fbuf);
+                guard_buf_free(&sbuf);
+            }
+        }
+    }
+
+    /* B. Extreme NaN / Infinity safety pass (verify no guard-page fault or UB) */
+    {
+        GuardBuf fbuf;
+        const int n = 37;
+        guard_buf_alloc(&fbuf, (size_t)n * sizeof(float), GUARD_EDGE_RIGHT, 0, 0xA5);
+        float *fp = (float *)fbuf.ptr;
+        for (int i = 0; i < n; ++i) {
+            Uint32 bits = 0;
+            switch (i % 6) {
+            case 0: bits = 0x7FC00000u; break; /* qNaN */
+            case 1: bits = 0x7F800000u; break; /* +Inf */
+            case 2: bits = 0xFF800000u; break; /* -Inf */
+            case 3: bits = 0x00000001u; break; /* min +subnormal */
+            case 4: bits = 0x80000001u; break; /* min -subnormal */
+            default: bits = 0x80000000u; break; /* -0.0f */
+            }
+            SDL_memcpy(&fp[i], &bits, 4u);
+        }
+        SDL_AudioSpec f32_spec = { SDL_AUDIO_F32, 1, 48000 };
+        for (size_t fi = 0; fi < SDL_arraysize(fmts); ++fi) {
+            SDL_AudioSpec dst_spec = { fmts[fi], 1, 48000 };
+            Uint8 *out = NULL;
+            int out_bytes = 0;
+            REQUIRE(SDL_ConvertAudioSamples(&f32_spec, fbuf.ptr, (int)fbuf.size, &dst_spec, &out, &out_bytes));
+            CHECK(guard_buf_check_poison(&fbuf));
+            SDL_free(out);
+        }
+        guard_buf_free(&fbuf);
+    }
+
+    /* C. Resampler across odd channel counts & rates on guard-paged I/O buffers */
+    {
+        static const int rates[][2] = { { 44100, 48000 }, { 48000, 44100 }, { 22050, 48000 } };
+        static const int channels[] = { 1, 2, 4, 6 };
+
+        for (size_t ri = 0; ri < SDL_arraysize(rates); ++ri) {
+            for (size_t ci = 0; ci < SDL_arraysize(channels); ++ci) {
+                const int ch = channels[ci];
+                const int in_frames = 97;
+                const size_t in_bytes = (size_t)in_frames * (size_t)ch * sizeof(float);
+
+                GuardBuf in_gb;
+                guard_buf_alloc(&in_gb, in_bytes, GUARD_EDGE_RIGHT, 0, 0xA5);
+                float *in_f = (float *)in_gb.ptr;
+                for (int i = 0; i < in_frames * ch; ++i) {
+                    in_f[i] = SDL_sinf((float)i * 0.137f) * 0.8f;
+                }
+
+                SDL_AudioSpec src_spec = { SDL_AUDIO_F32, ch, rates[ri][0] };
+                SDL_AudioSpec dst_spec = { SDL_AUDIO_F32, ch, rates[ri][1] };
+                SDL_AudioStream *stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+                REQUIRE(stream != NULL);
+                REQUIRE(SDL_PutAudioStreamData(stream, in_gb.ptr, (int)in_bytes));
+                REQUIRE(SDL_FlushAudioStream(stream));
+                CHECK(guard_buf_check_poison(&in_gb));
+
+                const int avail = SDL_GetAudioStreamAvailable(stream);
+                REQUIRE(avail > 0);
+                GuardBuf out_gb;
+                guard_buf_alloc(&out_gb, (size_t)avail, GUARD_EDGE_RIGHT, 0, 0x5A);
+                const int got = SDL_GetAudioStreamData(stream, out_gb.ptr, avail);
+                CHECK_INT(got, avail);
+                CHECK(guard_buf_check_poison(&out_gb));
+
+                /* Write length prefix + resampled float frames for differential comparison */
+                const Uint32 ulen = (Uint32)got;
+                REQUIRE(SDL_WriteIO(acc, &ulen, sizeof(ulen)) == sizeof(ulen));
+                REQUIRE(SDL_WriteIO(acc, out_gb.ptr, (size_t)got) == (size_t)got);
+
+                SDL_DestroyAudioStream(stream);
+                guard_buf_free(&out_gb);
+                guard_buf_free(&in_gb);
+            }
+        }
+    }
+
+    const Sint64 total = SDL_TellIO(acc);
+    REQUIRE(total > 0);
+    Uint8 *res = (Uint8 *)SDL_malloc((size_t)total);
+    REQUIRE(res != NULL);
+    REQUIRE(SDL_SeekIO(acc, 0, SDL_IO_SEEK_SET) == 0);
+    REQUIRE(SDL_ReadIO(acc, res, (size_t)total) == (size_t)total);
+    SDL_CloseIO(acc);
+
+    *out_len = (size_t)total;
+    return res;
+}
+
+static bool spawn_audio_worker(const char *mask, const char *out_path)
+{
+    const char *args[4];
+    args[0] = g_self_exe;
+    args[1] = "--audio-worker";
+    args[2] = out_path;
+    args[3] = NULL;
+
+    SDL_Environment *env = SDL_CreateEnvironment(true);
+    if (!env) {
+        return false;
+    }
+    SDL_SetEnvironmentVariable(env, "SDL_CPU_FEATURE_MASK", mask, true);
+    SDL_SetEnvironmentVariable(env, "SDL_AUDIODRIVER", "dummy", true);
+
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
+
+    SDL_Process *proc = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    SDL_DestroyEnvironment(env);
+    if (!proc) {
+        return false;
+    }
+
+    int exitcode = -1;
+    const bool waited = SDL_WaitProcess(proc, true, &exitcode);
+    SDL_DestroyProcess(proc);
+    return waited && (exitcode == 0);
+}
+
+static void audio_convert_and_resample_guard_pages(void)
+{
+    REQUIRE(g_self_exe != NULL);
+
+    char *tmpdir = SDL_CreateTempDirectory();
+    REQUIRE(tmpdir != NULL);
+
+    char ref_path[1024];
+    SDL_snprintf(ref_path, sizeof(ref_path), "%s/audio_scalar.bin", tmpdir);
+    REQUIRE(spawn_audio_worker("-all", ref_path));
+
+    size_t ref_len = 0;
+    Uint8 *ref_data = (Uint8 *)SDL_LoadFile(ref_path, &ref_len);
+    REQUIRE(ref_data != NULL && ref_len > 0);
+
+    /* Run current process with full host SIMD (SSE/SSE2/SSSE3/NEON) */
+    size_t simd_len = 0;
+    Uint8 *simd_data = run_audio_simd_vectors(&simd_len);
+    REQUIRE(simd_data != NULL);
+    CHECK_INT(simd_len, ref_len);
+
+    if (simd_len == ref_len) {
+        /* Compute exact split point between Part A (exact bit-for-bit) and Part C (resampler float tolerance) */
+        static const SDL_AudioFormat fmts[] = {
+            SDL_AUDIO_S8, SDL_AUDIO_U8, SDL_AUDIO_S16LE, SDL_AUDIO_S16BE,
+            SDL_AUDIO_S32LE, SDL_AUDIO_S32BE, SDL_AUDIO_F32LE, SDL_AUDIO_F32BE
+        };
+        static const int sample_counts[] = { 1, 3, 7, 15, 16, 17, 31, 33, 65, 131 };
+        size_t part_a_bytes = 0;
+        for (size_t fi = 0; fi < SDL_arraysize(fmts); ++fi) {
+            const size_t bps = (size_t)SDL_AUDIO_BYTESIZE(fmts[fi]);
+            for (size_t ci = 0; ci < SDL_arraysize(sample_counts); ++ci) {
+                part_a_bytes += (size_t)sample_counts[ci] * 4u + (size_t)sample_counts[ci] * bps;
+            }
+        }
+        REQUIRE(part_a_bytes < ref_len);
+
+        /* Part A: Type conversions & byte swaps must be bit-for-bit identical */
+        CHECK(SDL_memcmp(simd_data, ref_data, part_a_bytes) == 0);
+
+        /* Part C: Resampled float streams must match within tight 1e-5f tolerance */
+        size_t pos = part_a_bytes;
+        float max_err = 0.0f;
+        while (pos + 4u <= ref_len) {
+            Uint32 rlen = 0, slen = 0;
+            SDL_memcpy(&rlen, ref_data + pos, 4u);
+            SDL_memcpy(&slen, simd_data + pos, 4u);
+            CHECK_INT(slen, rlen);
+            pos += 4u;
+            REQUIRE(pos + rlen <= ref_len);
+            const size_t nfloats = rlen / 4u;
+            for (size_t k = 0; k < nfloats; ++k) {
+                float rf = 0.0f, sf = 0.0f;
+                SDL_memcpy(&rf, ref_data + pos + k * 4u, 4u);
+                SDL_memcpy(&sf, simd_data + pos + k * 4u, 4u);
+                const float err = SDL_fabsf(sf - rf);
+                if (err > max_err) {
+                    max_err = err;
+                }
+            }
+            pos += rlen;
+        }
+        CHECK(max_err <= 1e-5f);
+    }
+
+    SDL_free(simd_data);
+    SDL_free(ref_data);
+    (void)SDL_RemovePath(tmpdir);
+    SDL_free(tmpdir);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Case 6: CRC16, CRC32, Murmur3 Guard-Paged Verification (0..63 Align)      */
+/* ------------------------------------------------------------------------- */
+
+static Uint32 ref_crc32_bitbybit(Uint32 crc, const Uint8 *data, size_t len)
+{
+    crc = ~crc;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (Uint32)data[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
+        }
+    }
+    return ~crc;
+}
+
+static void checksum_and_hash_guard_pages(void)
+{
+    static const size_t lens[] = { 0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 129, 257 };
+
+    for (size_t align = 0; align < 64u; ++align) {
+        const size_t len = lens[align % SDL_arraysize(lens)];
+        const GuardEdge edge = (align & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT;
+
+        GuardBuf gb;
+        guard_buf_alloc(&gb, len, edge, align, 0xA5);
+        fill_pattern(gb.ptr, len, (Uint64)(align * 73 + 17));
+
+        const Uint32 got_crc32 = SDL_crc32(0u, gb.ptr, len);
+        const Uint32 exp_crc32 = ref_crc32_bitbybit(0u, gb.ptr, len);
+        CHECK_INT(got_crc32, exp_crc32);
+
+        /* Verify chunked incremental CRC32 & CRC16 match single-shot */
+        if (len >= 2u) {
+            const size_t split = len / 2u;
+            const Uint32 inc32 = SDL_crc32(SDL_crc32(0u, gb.ptr, split), gb.ptr + split, len - split);
+            CHECK_INT(inc32, got_crc32);
+
+            const Uint16 full16 = SDL_crc16(0u, gb.ptr, len);
+            const Uint16 inc16 = SDL_crc16(SDL_crc16(0u, gb.ptr, split), gb.ptr + split, len - split);
+            CHECK_INT(inc16, full16);
+        }
+
+        /* Verify Murmur3 produces identical output across LEFT/RIGHT guard pages & alignments */
+        const Uint32 m1 = SDL_murmur3_32(gb.ptr, len, 0x9E3779B9u);
+        GuardBuf gb2;
+        guard_buf_alloc(&gb2, len, (edge == GUARD_EDGE_LEFT) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT, (align + 19u) % 64u, 0x5A);
+        if (len > 0) {
+            SDL_memcpy(gb2.ptr, gb.ptr, len);
+        }
+        const Uint32 m2 = SDL_murmur3_32(gb2.ptr, len, 0x9E3779B9u);
+        CHECK_INT(m2, m1);
+
+        CHECK(guard_buf_check_poison(&gb));
+        CHECK(guard_buf_check_poison(&gb2));
+        guard_buf_free(&gb2);
+        guard_buf_free(&gb);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Entry Point                                                               */
+/* ------------------------------------------------------------------------- */
+
+static const RegressionCase cases[] = {
+    { "blit_swizzle_and_copy_guard_pages", blit_swizzle_and_copy_guard_pages },
+    { "blit_colorkey_and_alpha_guard_pages", blit_colorkey_and_alpha_guard_pages },
+    { "fillrect_and_memset_guard_pages", fillrect_and_memset_guard_pages },
+    { "yuv_to_rgb_guard_pages", yuv_to_rgb_guard_pages },
+    { "audio_convert_and_resample_guard_pages", audio_convert_and_resample_guard_pages },
+    { "checksum_and_hash_guard_pages", checksum_and_hash_guard_pages },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    g_self_exe = (argc > 0) ? argv[0] : NULL;
+
+    if (argc >= 3 && SDL_strcmp(argv[1], "--audio-worker") == 0) {
+        size_t len = 0;
+        Uint8 *buf = run_audio_simd_vectors(&len);
+        const bool ok = (buf != NULL && len > 0 && SDL_SaveFile(argv[2], buf, len));
+        SDL_free(buf);
+        SDL_Quit();
+        return ok ? 0 : 1;
+    }
+
+    const int rc = RunRegressionCases(argc, argv, cases);
+    SDL_Quit();
+    return rc;
+}
