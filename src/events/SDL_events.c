@@ -29,6 +29,7 @@
 #include "../audio/SDL_audio_c.h"
 #include "../camera/SDL_camera_c.h"
 #include "../timer/SDL_timer_c.h"
+#include "../core/SDL_flightrecorder_c.h"
 #include "../core/linux/SDL_udev.h"
 #ifndef SDL_JOYSTICK_DISABLED
 #include "../joystick/SDL_joystick_c.h"
@@ -1269,6 +1270,10 @@ static int SDL_AddEvent(SDL_Event *event)
         SDL_EventQ.max_events_seen = final_count;
     }
 
+    if (SDL_FlightRecorder_IsRecordingEvents() && event->type != SDL_EVENT_POLL_SENTINEL) {
+        SDL_FlightRecorder_OnEventAdded(&entry->event);
+    }
+
     return 1;
 }
 
@@ -1808,23 +1813,32 @@ static void SDL_PumpEventsInternal(bool push_sentinel)
     // Run any pending main thread callbacks
     SDL_RunMainThreadCallbacks();
 
+    if (SDL_FlightRecorder_IsReplayingEvents()) {
+        // Deterministic replay suppresses live OS input noise and injects the next recorded batch.
+        SDL_FlightRecorder_InjectNextEventBatch();
+    } else {
 #ifdef SDL_USE_LIBDBUS
-    // DBus event processing is independent of the video subsystem
-    SDL_DBus_PumpEvents();
+        // DBus event processing is independent of the video subsystem
+        SDL_DBus_PumpEvents();
 #endif
 
 #ifdef SDL_PLATFORM_ANDROID
-    // Android event processing is independent of the video subsystem
-    Android_PumpEvents(0);
+        // Android event processing is independent of the video subsystem
+        Android_PumpEvents(0);
 #else
-    // Get events from the video subsystem
-    SDL_VideoDevice *_this = SDL_GetVideoDevice();
-    if (_this) {
-        _this->PumpEvents(_this);
-    }
+        // Get events from the video subsystem
+        SDL_VideoDevice *_this = SDL_GetVideoDevice();
+        if (_this) {
+            _this->PumpEvents(_this);
+        }
 #endif
 
-    SDL_PumpEventMaintenance();
+        SDL_PumpEventMaintenance();
+
+        if (SDL_FlightRecorder_IsRecordingEvents()) {
+            SDL_FlightRecorder_OnPumpBarrier();
+        }
+    }
 
     if (push_sentinel && SDL_EventEnabled(SDL_EVENT_POLL_SENTINEL)) {
         SDL_Event sentinel;
@@ -1950,7 +1964,7 @@ static int SDL_WaitEventTimeout_Device(SDL_Event *event, Uint64 start, Sint64 ti
         }
         // No events found in the queue, call WaitEventTimeout to wait for an event.
         if (timeoutNS > 0) {
-            Sint64 elapsed = SDL_GetTicksNS() - start;
+            Sint64 elapsed = SDL_GetTicksNS_Raw() - start;
             if (elapsed >= timeoutNS) {
                 return 0;
             }
@@ -2027,7 +2041,7 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
     int result;
 
     if (timeoutNS > 0) {
-        start = SDL_GetTicksNS();
+        start = SDL_GetTicksNS_Raw();
         expiration = start + timeoutNS;
     } else {
         start = 0;
@@ -2089,7 +2103,7 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
         // Wake up periodically if joysticks or sensors need to be polled
         Sint64 delay = SDL_events_get_polling_interval();
         if (timeoutNS > 0) {
-            Uint64 now = SDL_GetTicksNS();
+            Uint64 now = SDL_GetTicksNS_Raw();
             if (now >= expiration) {
                 // Timeout expired and no events
                 return false;
@@ -2122,7 +2136,7 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
 
         Uint64 delay = EVENT_POLL_INTERVAL_NS;
         if (timeoutNS > 0) {
-            Uint64 now = SDL_GetTicksNS();
+            Uint64 now = SDL_GetTicksNS_Raw();
             if (now >= expiration) {
                 // Timeout expired and no events
                 return false;
@@ -2168,7 +2182,7 @@ static bool SDL_CallEventWatchers(SDL_Event *event)
 bool SDL_PushEvent(SDL_Event *event)
 {
     if (!event->common.timestamp) {
-        event->common.timestamp = SDL_GetTicksNS();
+        event->common.timestamp = SDL_GetTicksNS_Raw();
     }
 
     if (!SDL_CallEventWatchers(event)) {

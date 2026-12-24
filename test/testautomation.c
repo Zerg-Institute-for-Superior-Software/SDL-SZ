@@ -27,6 +27,7 @@ static SDLTest_TestSuiteReference *testSuites[] = {
     &clipboardTestSuite,
     &eventsTestSuite,
     &filesystemTestSuite,
+    &flightrecorderTestSuite,
     &guidTestSuite,
     &hintsTestSuite,
     &intrinsicsTestSuite,

@@ -30,14 +30,14 @@
 #include <psprtc.h>
 
 
-Uint64 SDL_GetPerformanceCounter(void)
+Uint64 SDL_SYS_GetPerformanceCounter(void)
 {
     Uint64 ticks;
     sceRtcGetCurrentTick(&ticks);
     return ticks;
 }
 
-Uint64 SDL_GetPerformanceFrequency(void)
+Uint64 SDL_SYS_GetPerformanceFrequency(void)
 {
     return sceRtcGetTickResolution();
 }

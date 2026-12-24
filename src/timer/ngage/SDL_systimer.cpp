@@ -27,12 +27,12 @@
 extern "C" {
 #endif
 
-Uint64 SDL_GetPerformanceCounter(void)
+Uint64 SDL_SYS_GetPerformanceCounter(void)
 {
     return static_cast<Uint64>(User::TickCount());
 }
 
-Uint64 SDL_GetPerformanceFrequency(void)
+Uint64 SDL_SYS_GetPerformanceFrequency(void)
 {
     // On Symbian S60v1, tick frequency is 64 Hz => 1 tick = 15,625 microseconds.
     return 64;

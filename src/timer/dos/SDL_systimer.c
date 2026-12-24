@@ -32,12 +32,12 @@
    the same approach SDL2-dos used and gives sub-microsecond precision without
    any extra setup. */
 
-Uint64 SDL_GetPerformanceCounter(void)
+Uint64 SDL_SYS_GetPerformanceCounter(void)
 {
     return (Uint64)uclock();
 }
 
-Uint64 SDL_GetPerformanceFrequency(void)
+Uint64 SDL_SYS_GetPerformanceFrequency(void)
 {
     return (Uint64)UCLOCKS_PER_SEC;
 }

@@ -21,6 +21,7 @@
 #include "SDL_internal.h"
 
 #include "SDL_timer_c.h"
+#include "../core/SDL_flightrecorder_c.h"
 #include "../thread/SDL_systhread.h"
 
 // #define DEBUG_TIMERS
@@ -149,7 +150,7 @@ static int SDLCALL SDL_TimerThread(void *_data)
         // Initial delay if there are no timers
         delay = (Uint64)-1;
 
-        tick = SDL_GetTicksNS();
+        tick = SDL_GetTicksNS_Raw();
 
         // Process all the pending timers for this tick
         while (data->timers) {
@@ -193,7 +194,7 @@ static int SDLCALL SDL_TimerThread(void *_data)
         }
 
         // Adjust the delay based on processing time
-        now = SDL_GetTicksNS();
+        now = SDL_GetTicksNS_Raw();
         interval = (now - tick);
         if (interval > delay) {
             delay = 0;
@@ -649,7 +650,7 @@ void SDL_InitTicks(void)
         tick_denominator_ms = (Uint32)(tick_freq / gcd);
 #endif
 
-        tick_start = SDL_GetPerformanceCounter();
+        tick_start = SDL_SYS_GetPerformanceCounter();
         SDL_SetAtomicInt(&ticks_started, 1);
     }
     SDL_UnlockSpinlock(&lock);
@@ -665,7 +666,7 @@ void SDL_QuitTicks(void)
     SDL_SetAtomicInt(&ticks_started, 0);
 }
 
-Uint64 SDL_GetTicksNS(void)
+Uint64 SDL_GetTicksNS_Raw(void)
 {
     Uint64 starting_value, value;
 
@@ -673,7 +674,7 @@ Uint64 SDL_GetTicksNS(void)
         SDL_InitTicks();
     }
 
-    starting_value = (SDL_GetPerformanceCounter() - tick_start);
+    starting_value = (SDL_SYS_GetPerformanceCounter() - tick_start);
 #ifdef USE_128BIT_MATH
     value = (Uint64)(((Uint128)starting_value * tick_numerator_ns) >> 32);
 #else
@@ -683,15 +684,30 @@ Uint64 SDL_GetTicksNS(void)
     return value;
 }
 
+Uint64 SDL_GetTicksNS(void)
+{
+    if (SDL_FlightRecorder_ClockHookActive()) {
+        if (SDL_FlightRecorder_GetHookMask() & SDL_FR_HOOK_CLOCK_REPLAY) {
+            return SDL_FlightRecorder_OnGetTicksNS(0);
+        }
+        return SDL_FlightRecorder_OnGetTicksNS(SDL_GetTicksNS_Raw());
+    }
+    return SDL_GetTicksNS_Raw();
+}
+
 Uint64 SDL_GetTicks(void)
 {
     Uint64 starting_value, value;
+
+    if (SDL_FlightRecorder_ClockHookActive()) {
+        return SDL_NS_TO_MS(SDL_GetTicksNS());
+    }
 
     if (!SDL_GetAtomicInt(&ticks_started)) {
         SDL_InitTicks();
     }
 
-    starting_value = (SDL_GetPerformanceCounter() - tick_start);
+    starting_value = (SDL_SYS_GetPerformanceCounter() - tick_start);
 #ifdef USE_128BIT_MATH
     value = (Uint64)(((Uint128)starting_value * tick_numerator_ms) >> 32);
 #else
@@ -713,7 +729,7 @@ void SDL_DelayNS(Uint64 ns)
 
 void SDL_DelayPrecise(Uint64 ns)
 {
-    Uint64 current_value = SDL_GetTicksNS();
+    Uint64 current_value = SDL_GetTicksNS_Raw();
     const Uint64 target_value = (ns < SDL_MAX_UINT64 - current_value) ? (current_value + ns) : SDL_MAX_UINT64;
 
     // Sleep for a short number of cycles when real sleeps are desired.
@@ -730,7 +746,7 @@ void SDL_DelayPrecise(Uint64 ns)
         // Sleep for a short time
         SDL_SYS_DelayNS(SHORT_SLEEP_NS);
 
-        const Uint64 now = SDL_GetTicksNS();
+        const Uint64 now = SDL_GetTicksNS_Raw();
         const Uint64 next_sleep_ns = (now - current_value);
         if (next_sleep_ns > max_sleep_ns) {
             max_sleep_ns = next_sleep_ns;
@@ -755,7 +771,7 @@ void SDL_DelayPrecise(Uint64 ns)
     if (current_value < target_value && (target_value - current_value) > (max_sleep_ns - SHORT_SLEEP_NS)) {
         const Uint64 delay_ns = (target_value - current_value) - (max_sleep_ns - SHORT_SLEEP_NS);
         SDL_SYS_DelayNS(delay_ns);
-        current_value = SDL_GetTicksNS();
+        current_value = SDL_GetTicksNS_Raw();
     }
 
     // We've likely undershot target_value at this point by a pretty small
@@ -773,12 +789,12 @@ void SDL_DelayPrecise(Uint64 ns)
     // ms on the systems SDL supports.
     while (current_value + SHORT_SLEEP_NS < target_value) {
         SDL_SYS_DelayNS(SHORT_SLEEP_NS);
-        current_value = SDL_GetTicksNS();
+        current_value = SDL_GetTicksNS_Raw();
     }
 
     // Spin for any remaining time
     while (current_value < target_value) {
         SDL_CPUPauseInstruction();
-        current_value = SDL_GetTicksNS();
+        current_value = SDL_GetTicksNS_Raw();
     }
 }

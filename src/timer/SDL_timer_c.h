@@ -34,6 +34,9 @@ extern void SDL_QuitTicks(void);
 extern bool SDL_InitTimers(void);
 extern void SDL_QuitTimers(void);
 
+extern Uint64 SDL_GetTicksNS_Raw(void);
+extern Uint64 SDL_SYS_GetPerformanceCounter(void);
+extern Uint64 SDL_SYS_GetPerformanceFrequency(void);
 extern void SDL_SYS_DelayNS(Uint64 ns);
 
 #endif // SDL_timer_c_h_

@@ -81,6 +81,8 @@ struct SDL_AsyncIOTask
     Uint64 requested_size;
     Uint64 result_size;
     void *app_userdata;
+    Uint64 flight_seq_id;
+    struct SDL_AsyncIOTask *flight_next;
     LINKED_LIST_DECLARE_FIELDS(struct SDL_AsyncIOTask, asyncio);
     LINKED_LIST_DECLARE_FIELDS(struct SDL_AsyncIOTask, queue);      // the generic backend uses this, so I've added it here to avoid the extra allocation.
     LINKED_LIST_DECLARE_FIELDS(struct SDL_AsyncIOTask, threadpool); // the generic backend uses this, so I've added it here to avoid the extra allocation.
@@ -102,6 +104,8 @@ struct SDL_AsyncIOQueue
     void *userdata;
     SDL_AtomicInt tasks_inflight;
     SDL_AtomicInt refcount;  // the app has one until it destroys the queue, and each close task that waits for other tasks of its file has one.
+    SDL_AsyncIOTask *flight_stashed_head;
+    SDL_AsyncIOTask *flight_stashed_tail;
 };
 
 // this interface is kept per-object, even though generally it's going to decide

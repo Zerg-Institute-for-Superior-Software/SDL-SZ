@@ -42,6 +42,7 @@
 #include "SDL_properties_c.h"
 #include "audio/SDL_sysaudio.h"
 #include "camera/SDL_camera_c.h"
+#include "core/SDL_flightrecorder_c.h"
 #include "cpuinfo/SDL_cpuinfo_c.h"
 #include "events/SDL_events_c.h"
 #include "filesystem/SDL_filesystem_c.h"
@@ -344,6 +345,7 @@ void SDL_InitMainThread(void)
     SDL_InitTicks();
     SDL_InitFilesystem();
     SDL_CreateEventLock();
+    SDL_InitFlightRecorderFromHints();
 
     if (!done_info) {
         const char *value;
@@ -762,6 +764,8 @@ Uint32 SDL_WasInit(SDL_InitFlags flags)
 void SDL_Quit(void)
 {
     SDL_bInMainQuit = true;
+
+    SDL_QuitFlightRecorder();
 
     // Quit all subsystems
 #ifdef SDL_PLATFORM_WINDOWS

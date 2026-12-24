@@ -22,6 +22,8 @@
 #include "SDL_internal.h"
 #include "SDL_sysasyncio.h"
 #include "SDL_asyncio_c.h"
+#include "../core/SDL_flightrecorder_c.h"
+#include "../timer/SDL_timer_c.h"
 
 static const char *AsyncFileModeValid(const char *mode, bool *readonly)
 {
@@ -116,6 +118,9 @@ static bool RequestAsyncIO(bool reading, SDL_AsyncIO *asyncio, void *ptr, Uint64
     task->requested_size = size;
     task->app_userdata = userdata;
     task->queue = queue;
+    if (SDL_FlightRecorder_AsyncIOHookActive()) {
+        task->flight_seq_id = SDL_FlightRecorder_NextAsyncIOSeqID();
+    }
 
     SDL_LockMutex(asyncio->lock);
     if (asyncio->closing) {
@@ -172,6 +177,9 @@ bool SDL_CloseAsyncIO(SDL_AsyncIO *asyncio, bool flush, SDL_AsyncIOQueue *queue,
         task->app_userdata = userdata;
         task->queue = queue;
         task->flush = flush;
+        if (SDL_FlightRecorder_AsyncIOHookActive() && !asyncio->oneshot) {
+            task->flight_seq_id = SDL_FlightRecorder_NextAsyncIOSeqID();
+        }
 
         asyncio->closing = task;
 
@@ -269,9 +277,51 @@ static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *out
     return retval;
 }
 
+static void StashAsyncIOTask(SDL_AsyncIOQueue *queue, SDL_AsyncIOTask *task)
+{
+    task->flight_next = NULL;
+    if (queue->flight_stashed_tail) {
+        queue->flight_stashed_tail->flight_next = task;
+        queue->flight_stashed_tail = task;
+    } else {
+        queue->flight_stashed_head = task;
+        queue->flight_stashed_tail = task;
+    }
+}
+
+static SDL_AsyncIOTask *PopStashedAsyncIOTask(SDL_AsyncIOQueue *queue, Uint64 seq_id)
+{
+    SDL_AsyncIOTask *prev = NULL;
+    for (SDL_AsyncIOTask *cur = queue->flight_stashed_head; cur; prev = cur, cur = cur->flight_next) {
+        if (seq_id == 0 || cur->flight_seq_id == seq_id) {
+            if (prev) {
+                prev->flight_next = cur->flight_next;
+            } else {
+                queue->flight_stashed_head = cur->flight_next;
+            }
+            if (queue->flight_stashed_tail == cur) {
+                queue->flight_stashed_tail = prev;
+            }
+            cur->flight_next = NULL;
+            return cur;
+        }
+    }
+    return NULL;
+}
+
 // block until any pending tasks complete.
 static void DrainAsyncIOQueue(SDL_AsyncIOQueue *queue)
 {
+    SDL_AsyncIOTask *stashed;
+    while ((stashed = PopStashedAsyncIOTask(queue, 0)) != NULL) {
+        if (stashed->asyncio->oneshot) {
+            SDL_free(stashed->buffer);
+            stashed->buffer = NULL;
+        }
+        SDL_AsyncIOOutcome outcome;
+        GetAsyncIOTaskOutcome(stashed, &outcome);
+    }
+
     while (SDL_GetAtomicInt(&queue->tasks_inflight) > 0) {
         SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, -1);
         if (task) {
@@ -300,9 +350,50 @@ bool SDL_GetAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
         return false;
     }
 
+    if (SDL_FlightRecorder_IsReplayingAsyncIO()) {
+        Uint64 expected_seq = 0;
+        if (SDL_FlightRecorder_PeekExpectedAsyncIOSeqID(&expected_seq)) {
+            SDL_AsyncIOTask *matched = PopStashedAsyncIOTask(queue, expected_seq);
+            if (matched) {
+                SDL_FlightRecorder_ConsumeExpectedAsyncIOSeqID();
+                return GetAsyncIOTaskOutcome(matched, outcome);
+            }
+            SDL_AsyncIOTask *task;
+            while ((task = queue->iface.get_results(queue->userdata)) != NULL) {
+                if (task->asyncio->oneshot && task->type == SDL_ASYNCIO_TASK_CLOSE) {
+                    SDL_AsyncIOOutcome dummy;
+                    GetAsyncIOTaskOutcome(task, &dummy);
+                    continue;
+                }
+                if (task->flight_seq_id == expected_seq) {
+                    SDL_FlightRecorder_ConsumeExpectedAsyncIOSeqID();
+                    return GetAsyncIOTaskOutcome(task, outcome);
+                }
+                StashAsyncIOTask(queue, task);
+            }
+            return false;
+        }
+    }
+
+    /* Drain any leftover stashed tasks if replay has finished or was stopped */
+    SDL_AsyncIOTask *stashed = PopStashedAsyncIOTask(queue, 0);
+    if (stashed) {
+        const Uint64 seq_id = stashed->flight_seq_id;
+        if (GetAsyncIOTaskOutcome(stashed, outcome)) {
+            if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
+                SDL_FlightRecorder_OnAsyncIOCompleted(seq_id, outcome);
+            }
+            return true;
+        }
+    }
+
     SDL_AsyncIOTask *task;
     while ((task = queue->iface.get_results(queue->userdata)) != NULL) {
+        const Uint64 seq_id = task->flight_seq_id;
         if (GetAsyncIOTaskOutcome(task, outcome)) {
+            if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
+                SDL_FlightRecorder_OnAsyncIOCompleted(seq_id, outcome);
+            }
             return true;
         }
         // this was the close task of an SDL_LoadFileAsync, which isn't reported. There might be other results.
@@ -315,7 +406,67 @@ bool SDL_WaitAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome,
     if (!queue || !outcome) {
         return false;
     }
-    return GetAsyncIOTaskOutcome(queue->iface.wait_results(queue->userdata, timeoutMS), outcome);
+
+    if (SDL_FlightRecorder_IsReplayingAsyncIO()) {
+        Uint64 expected_seq = 0;
+        if (SDL_FlightRecorder_PeekExpectedAsyncIOSeqID(&expected_seq)) {
+            SDL_AsyncIOTask *matched = PopStashedAsyncIOTask(queue, expected_seq);
+            if (matched) {
+                SDL_FlightRecorder_ConsumeExpectedAsyncIOSeqID();
+                return GetAsyncIOTaskOutcome(matched, outcome);
+            }
+            const Uint64 start_ns = (timeoutMS > 0) ? SDL_GetTicksNS_Raw() : 0;
+            const Uint64 timeout_ns = (timeoutMS > 0) ? SDL_MS_TO_NS((Uint64)timeoutMS) : 0;
+            for (;;) {
+                Sint32 rem_ms = timeoutMS;
+                if (timeoutMS > 0) {
+                    const Uint64 elapsed = SDL_GetTicksNS_Raw() - start_ns;
+                    if (elapsed >= timeout_ns) {
+                        return false;
+                    }
+                    rem_ms = (Sint32)SDL_NS_TO_MS(timeout_ns - elapsed);
+                    if (rem_ms == 0) {
+                        rem_ms = 1;
+                    }
+                }
+                SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, rem_ms);
+                if (!task) {
+                    return false;
+                }
+                if (task->asyncio->oneshot && task->type == SDL_ASYNCIO_TASK_CLOSE) {
+                    SDL_AsyncIOOutcome dummy;
+                    GetAsyncIOTaskOutcome(task, &dummy);
+                    continue;
+                }
+                if (task->flight_seq_id == expected_seq) {
+                    SDL_FlightRecorder_ConsumeExpectedAsyncIOSeqID();
+                    return GetAsyncIOTaskOutcome(task, outcome);
+                }
+                StashAsyncIOTask(queue, task);
+            }
+        }
+    }
+
+    SDL_AsyncIOTask *stashed = PopStashedAsyncIOTask(queue, 0);
+    if (stashed) {
+        const Uint64 seq_id = stashed->flight_seq_id;
+        if (GetAsyncIOTaskOutcome(stashed, outcome)) {
+            if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
+                SDL_FlightRecorder_OnAsyncIOCompleted(seq_id, outcome);
+            }
+            return true;
+        }
+    }
+
+    SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, timeoutMS);
+    const Uint64 seq_id = task ? task->flight_seq_id : 0;
+    if (GetAsyncIOTaskOutcome(task, outcome)) {
+        if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
+            SDL_FlightRecorder_OnAsyncIOCompleted(seq_id, outcome);
+        }
+        return true;
+    }
+    return false;
 }
 
 void SDL_SignalAsyncIOQueue(SDL_AsyncIOQueue *queue)

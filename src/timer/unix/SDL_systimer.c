@@ -76,7 +76,7 @@ static void CheckMonotonicTime(void)
     checked_monotonic_time = true;
 }
 
-Uint64 SDL_GetPerformanceCounter(void)
+Uint64 SDL_SYS_GetPerformanceCounter(void)
 {
     Uint64 ticks;
 
@@ -110,7 +110,7 @@ Uint64 SDL_GetPerformanceCounter(void)
     return ticks;
 }
 
-Uint64 SDL_GetPerformanceFrequency(void)
+Uint64 SDL_SYS_GetPerformanceFrequency(void)
 {
     if (!checked_monotonic_time) {
         CheckMonotonicTime();
@@ -151,7 +151,7 @@ void SDL_SYS_DelayNS(Uint64 ns)
     remaining.tv_sec = (time_t)(ns / SDL_NS_PER_SECOND);
     remaining.tv_nsec = (long)(ns % SDL_NS_PER_SECOND);
 #else
-    then = SDL_GetTicksNS();
+    then = SDL_GetTicksNS_Raw();
 #endif
     do {
         errno = 0;
@@ -162,7 +162,7 @@ void SDL_SYS_DelayNS(Uint64 ns)
         was_error = nanosleep(&tv, &remaining);
 #else
         // Calculate the time interval left (in case of interrupt)
-        now = SDL_GetTicksNS();
+        now = SDL_GetTicksNS_Raw();
         elapsed = (now - then);
         then = now;
         if (elapsed >= ns) {

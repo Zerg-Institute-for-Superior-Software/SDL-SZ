@@ -19,15 +19,32 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 #include "SDL_internal.h"
+#include "../core/SDL_flightrecorder_c.h"
 
 // This file contains portable random functions for SDL
 
 static Uint64 SDL_rand_state;
 static bool SDL_rand_initialized = false;
 
+Uint64 SDL_GetRandomState_Internal(bool *out_initialized)
+{
+    if (out_initialized) {
+        *out_initialized = SDL_rand_initialized;
+    }
+    return SDL_rand_state;
+}
+
+void SDL_SetRandomState_Internal(Uint64 state, bool initialized)
+{
+    SDL_rand_state = state;
+    SDL_rand_initialized = initialized;
+}
+
 void SDL_srand(Uint64 seed)
 {
-    if (!seed) {
+    if (SDL_FlightRecorder_RandomHookActive()) {
+        seed = SDL_FlightRecorder_OnSrand(seed);
+    } else if (!seed) {
         seed = SDL_GetPerformanceCounter();
     }
     SDL_rand_state = seed;

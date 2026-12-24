@@ -25,6 +25,7 @@
 #endif
 
 #include "SDL_assert_c.h"
+#include "core/SDL_flightrecorder_c.h"
 #include "video/SDL_sysvideo.h"
 
 #if defined(SDL_PLATFORM_WINDOWS)
@@ -355,6 +356,10 @@ SDL_AssertState SDL_ReportAssertion(SDL_AssertData *data, const char *func, cons
             while (1) { // do nothing but spin; what else can you do?!
             }
         }
+    }
+
+    if (assertion_running == 1) {
+        SDL_FlightRecorder_OnAssertion();
     }
 
     if (!data->always_ignore) {

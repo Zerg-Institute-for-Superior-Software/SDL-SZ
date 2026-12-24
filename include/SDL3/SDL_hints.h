@@ -3769,6 +3769,58 @@ extern "C" {
 #define SDL_HINT_STORAGE_USER_DRIVER "SDL_STORAGE_USER_DRIVER"
 
 /**
+ * A variable controlling automatic activation of SDL-SZ's deterministic
+ * flight recorder (`SDL_FlightRecorder`).
+ *
+ * The variable can be set to the following values:
+ *
+ * - "off" or "0": Flight recorder is inactive with zero hot-path overhead. (default)
+ * - "record": Automatically starts recording to `SDL_HINT_SZ_FLIGHT_RECORDER_PATH`
+ *   when SDL initializes, and flushes/finalizes the `.sdlrec` file on `SDL_Quit()`.
+ * - "replay": Automatically loads, validates, and replays the `.sdlrec` trace at
+ *   `SDL_HINT_SZ_FLIGHT_RECORDER_PATH` when SDL initializes.
+ * - "ringbuffer": Starts a bounded in-memory ring buffer on SDL initialization
+ *   (sized by `SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY`), which can be dumped on
+ *   demand, on `SDL_assert` failure, or on `SDL_Quit()` if a path is configured.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_FLIGHT_RECORDER_PATH
+ * \sa SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY
+ */
+#define SDL_HINT_SZ_FLIGHT_RECORDER_MODE "SDL_SZ_FLIGHT_RECORDER_MODE"
+
+/**
+ * A variable specifying the `.sdlrec` file path used by `SDL_FlightRecorder`
+ * for automatic recording, replay, or ring-buffer dumps.
+ *
+ * This hint should be set before SDL is initialized (or before calling
+ * `SDL_StartFlightRecording(NULL, ...)`, `SDL_StartFlightReplay(NULL, ...)`,
+ * or `SDL_DumpFlightRecorderRingBuffer(NULL)`).
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_FLIGHT_RECORDER_MODE
+ */
+#define SDL_HINT_SZ_FLIGHT_RECORDER_PATH "SDL_SZ_FLIGHT_RECORDER_PATH"
+
+/**
+ * A variable specifying the capacity in bytes of the in-memory ring buffer
+ * used when `SDL_HINT_SZ_FLIGHT_RECORDER_MODE` is `"ringbuffer"`.
+ *
+ * Defaults to 4194304 (4 MiB) and is clamped to `[4096, 268435456]` bytes.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_FLIGHT_RECORDER_MODE
+ */
+#define SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY "SDL_SZ_FLIGHT_RECORDER_RING_CAPACITY"
+
+/**
  * A variable controlling the spacing between the on-screen keyboard and text
  * input areas.
  *

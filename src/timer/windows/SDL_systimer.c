@@ -22,9 +22,10 @@
 
 #ifdef SDL_TIMER_WINDOWS
 
+#include "../SDL_timer_c.h"
 #include "../../core/windows/SDL_windows.h"
 
-Uint64 SDL_GetPerformanceCounter(void)
+Uint64 SDL_SYS_GetPerformanceCounter(void)
 {
     LARGE_INTEGER counter;
     const BOOL rc = QueryPerformanceCounter(&counter);
@@ -32,7 +33,7 @@ Uint64 SDL_GetPerformanceCounter(void)
     return (Uint64)counter.QuadPart;
 }
 
-Uint64 SDL_GetPerformanceFrequency(void)
+Uint64 SDL_SYS_GetPerformanceFrequency(void)
 {
     LARGE_INTEGER frequency;
     const BOOL rc = QueryPerformanceFrequency(&frequency);
@@ -137,7 +138,7 @@ void SDL_SYS_DelayNS(Uint64 ns)
     // These waits only take whole milliseconds, and can also end a bit early. Spin for the rest,
     // because SDL_DelayPrecise() needs short delays that aren't rounded up.
     HANDLE event = SDL_GetWaitableEvent();
-    const Uint64 start = SDL_GetTicksNS();
+    const Uint64 start = SDL_GetTicksNS_Raw();
     Uint64 elapsed = 0;
     do {
         const DWORD delay = (DWORD)SDL_min(SDL_NS_TO_MS(ns - elapsed), INFINITE - 1);
@@ -146,7 +147,7 @@ void SDL_SYS_DelayNS(Uint64 ns)
         } else {
             Sleep(delay);
         }
-        elapsed = SDL_GetTicksNS() - start;
+        elapsed = SDL_GetTicksNS_Raw() - start;
     } while (elapsed < ns);
 }
 
