@@ -89,6 +89,8 @@ static struct
     FakeObject *bound_sets[4]; /* bound to the command buffer */
     VkClearValue last_clear_values[8];
     Uint32 last_clear_value_count;
+    VkImageUsageFlags last_format_query_usage;
+    VkImageLayout last_sampled_image_layout;
 } fake;
 
 static void FakeError(const char *message)
@@ -454,6 +456,9 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkUpdateDescriptorSets(VkDevice device, u
             FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(set->buffer_infos[j].buffer));
         } else if (writes[i].pImageInfo) {
             set->image_infos[j] = *writes[i].pImageInfo;
+            if (writes[i].descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+                fake.last_sampled_image_layout = writes[i].pImageInfo->imageLayout;
+            }
             FakeFind(VK_OBJECT_TYPE_IMAGE_VIEW, FAKE_HANDLE(set->image_infos[j].imageView));
         }
     }
@@ -723,6 +728,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceQueueFamilyProperties(
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice device, VkFormat format, VkImageType type, VkImageTiling tiling, VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *properties)
 {
+    fake.last_format_query_usage = usage;
     SDL_zerop(properties);
     if (format >= VK_FORMAT_D16_UNORM && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
         return VK_ERROR_FORMAT_NOT_SUPPORTED; /* depth and compressed formats */

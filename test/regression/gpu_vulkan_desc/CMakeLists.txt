@@ -34,4 +34,5 @@ add_sdl_regression_test(gpu_vulkan_desc
         documented_glsl_declarations
         single_instance_creation
         integer_color_target_clears
+        storage_read_format_and_layout
 )

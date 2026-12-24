@@ -2397,6 +2397,81 @@ static void integer_color_target_clears(void)
     SDL_Quit();
 }
 
+static void storage_read_format_and_layout(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTextureCreateInfo tex_info;
+    SDL_GPUTexture *ro_tex;
+    SDL_GPUComputePipelineCreateInfo cp_info;
+    SDL_GPUComputePipeline *pipeline;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUComputePass *pass;
+
+    /* Integer formats must not be reported as supporting SAMPLER (matches SDL_CreateGPUTexture) */
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R16_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+    CHECK(!SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R32_INT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER));
+
+    /* Read-only storage texture queries must check SAMPLED_BIT (not STORAGE_BIT), matching CreateTexture */
+    fake.last_format_query_usage = 0;
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R16_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ));
+    CHECK((fake.last_format_query_usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0);
+    CHECK((fake.last_format_query_usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0);
+
+    fake.last_format_query_usage = 0;
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R16_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ));
+    CHECK((fake.last_format_query_usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0);
+    CHECK((fake.last_format_query_usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0);
+
+    /* Write storage queries must still check STORAGE_BIT */
+    fake.last_format_query_usage = 0;
+    CHECK(SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_R16_UINT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE));
+    CHECK((fake.last_format_query_usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0);
+
+    /* Binding a readonly compute storage texture must use SHADER_READ_ONLY_OPTIMAL, not GENERAL */
+    SDL_zero(tex_info);
+    tex_info.type = SDL_GPU_TEXTURETYPE_2D;
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R16_UINT;
+    tex_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ;
+    tex_info.width = 16;
+    tex_info.height = 16;
+    tex_info.layer_count_or_depth = 1;
+    tex_info.num_levels = 1;
+    ro_tex = SDL_CreateGPUTexture(device, &tex_info);
+    REQUIRE(ro_tex != NULL);
+
+    static const Uint32 dummy_spirv[5] = { 0x07230203U, 0x00010000U, 0, 1, 0 };
+    SDL_zero(cp_info);
+    cp_info.code = (const Uint8 *)dummy_spirv;
+    cp_info.code_size = sizeof(dummy_spirv);
+    cp_info.entrypoint = "main";
+    cp_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    cp_info.num_readonly_storage_textures = 1;
+    cp_info.threadcount_x = 1;
+    cp_info.threadcount_y = 1;
+    cp_info.threadcount_z = 1;
+    pipeline = SDL_CreateGPUComputePipeline(device, &cp_info);
+    REQUIRE(pipeline != NULL);
+
+    fake.last_sampled_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    pass = SDL_BeginGPUComputePass(cmd, NULL, 0, NULL, 0);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUComputePipeline(pass, pipeline);
+    SDL_BindGPUComputeStorageTextures(pass, 0, &ro_tex, 1);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT((int)fake.last_sampled_image_layout, (int)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    SDL_ReleaseGPUComputePipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, ro_tex);
+    SDL_DestroyGPUDevice(device);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2430,6 +2505,7 @@ static const RegressionCase cases[] = {
     { "documented_glsl_declarations", documented_glsl_declarations },
     { "single_instance_creation", single_instance_creation },
     { "integer_color_target_clears", integer_color_target_clears },
+    { "storage_read_format_and_layout", storage_read_format_and_layout },
     { NULL, NULL }
 };
 

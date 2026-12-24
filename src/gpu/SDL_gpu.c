@@ -1180,6 +1180,10 @@ bool SDL_GPUTextureSupportsFormat(
         CHECK_TEXTUREFORMAT_ENUM_INVALID(format, false);
     }
 
+    if ((usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) && IsIntegerFormat(format)) {
+        return false;
+    }
+
     if ((usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE) ||
         (usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE) ||
         (usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) ||
