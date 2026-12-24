@@ -30,21 +30,76 @@ static bool test_double_isfinite(double d)
 
 /* Fixture */
 
-static void SDLCALL audioSetUp(void **arg)
+/* Number of times audioSetUp had to quit the audio subsystem */
+static int g_audioInitCount;
+/* Original SDL_HINT_AUDIO_DRIVER value before the test */
+static bool g_hasOriginalAudioDriverHint;
+static char g_originalAudioDriverHint[128];
+
+static void restoreOriginalAudioDriverHint(void)
+{
+    if (g_hasOriginalAudioDriverHint) {
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, g_originalAudioDriverHint);
+    } else {
+        SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+    }
+}
+
+static void initAudioSubSystem(void)
 {
     /* Start SDL audio subsystem */
     bool ret = SDL_InitSubSystem(SDL_INIT_AUDIO);
     SDLTest_AssertPass("Call to SDL_InitSubSystem(SDL_INIT_AUDIO)");
-    SDLTest_AssertCheck(ret == true, "Check result from SDL_InitSubSystem(SDL_INIT_AUDIO)");
+    SDLTest_AssertCheck(ret == true, "Check result from SDL_InitSubSystem(SDL_INIT_AUDIO) (%s)", ret ? "" : SDL_GetError());
     if (!ret) {
         SDLTest_LogError("%s", SDL_GetError());
     }
 }
 
+static void SDLCALL audioSetUp(void **arg)
+{
+    const char *hint = SDL_GetHint(SDL_HINT_AUDIO_DRIVER);
+
+    (void)arg;
+    g_audioInitCount = 0;
+    if (hint) {
+        g_hasOriginalAudioDriverHint = true;
+        SDL_strlcpy(g_originalAudioDriverHint, hint, sizeof(g_originalAudioDriverHint));
+    } else {
+        g_hasOriginalAudioDriverHint = false;
+        g_originalAudioDriverHint[0] = '\0';
+    }
+
+    /* Stop any pre-existing SDL audio subsystem references so tests can switch drivers cleanly */
+    while (SDL_WasInit(SDL_INIT_AUDIO)) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO)");
+        g_audioInitCount += 1;
+    }
+
+    initAudioSubSystem();
+}
+
 static void SDLCALL audioTearDown(void *arg)
 {
+    (void)arg;
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO)");
+
+    restoreOriginalAudioDriverHint();
+
+    /* Restore audio subsystem to its pre-test refcount */
+    if (g_audioInitCount > 0) {
+        int i;
+        for (i = 0; i < g_audioInitCount; i++) {
+            bool ret = SDL_InitSubSystem(SDL_INIT_AUDIO);
+            SDLTest_AssertPass("Call to SDL_InitSubSystem(SDL_INIT_AUDIO)");
+            SDLTest_AssertCheck(ret == true, "Check result from SDL_InitSubSystem(SDL_INIT_AUDIO) (%s)", ret ? "" : SDL_GetError());
+        }
+    }
+
     /* Remove a possibly created file from SDL disk writer audio driver; ignore errors */
-    (void)remove("sdlaudio.raw");
+    SDL_RemovePath("sdlaudio.raw");
 
     SDLTest_AssertPass("Cleanup of test files completed");
 }
@@ -82,7 +137,7 @@ static int SDLCALL audio_quitInitAudioSubSystem(void *arg)
     SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO)");
 
     /* Restart audio again */
-    audioSetUp(NULL);
+    initAudioSubSystem();
 
     return TEST_COMPLETED;
 }
@@ -118,6 +173,8 @@ static int SDLCALL audio_initQuitAudio(void *arg)
             continue;
         }
 
+        SDLTest_AssertCheck(!SDL_WasInit(SDL_INIT_AUDIO), "Validate audio subsystem not initialized");
+
         /* Call Init */
         SDL_SetHint(SDL_HINT_AUDIO_DRIVER, audioDriver);
         result = SDL_InitSubSystem(SDL_INIT_AUDIO);
@@ -143,7 +200,8 @@ static int SDLCALL audio_initQuitAudio(void *arg)
     SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO)");
 
     /* Restart audio again */
-    audioSetUp(NULL);
+    restoreOriginalAudioDriverHint();
+    initAudioSubSystem();
 
     return TEST_COMPLETED;
 }
@@ -184,6 +242,7 @@ static int SDLCALL audio_initOpenCloseQuitAudio(void *arg)
 
         /* Change specs */
         for (j = 0; j < 2; j++) {
+            SDLTest_AssertCheck(!SDL_WasInit(SDL_INIT_AUDIO), "Validate audio subsystem not initialized");
 
             /* Call Init */
             SDL_SetHint(SDL_HINT_AUDIO_DRIVER, audioDriver);
@@ -210,32 +269,35 @@ static int SDLCALL audio_initOpenCloseQuitAudio(void *arg)
             }
 
             /* Call Open (maybe multiple times) */
-            for (k = 0; k <= j; k++) {
-                result = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired);
-                if (k == 0) {
-                    g_audio_id = result;
+            {
+                SDL_AudioDeviceID opened_ids[2] = { 0, 0 };
+
+                for (k = 0; k <= j; k++) {
+                    opened_ids[k] = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired);
+                    if (k == 0) {
+                        g_audio_id = opened_ids[k];
+                    }
+                    SDLTest_AssertPass("Call to SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, desired_spec_%d), call %d", j, k + 1);
+                    SDLTest_AssertCheck(opened_ids[k] > 0, "Verify return value; expected: > 0, got: %" SDL_PRIu32, opened_ids[k]);
                 }
-                SDLTest_AssertPass("Call to SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, desired_spec_%d), call %d", j, k + 1);
-                SDLTest_AssertCheck(result > 0, "Verify return value; expected: > 0, got: %d", result);
+
+                /* Call Close (matching each opened device) */
+                for (k = 0; k <= j; k++) {
+                    SDL_CloseAudioDevice(opened_ids[k]);
+                    SDLTest_AssertPass("Call to SDL_CloseAudioDevice(), call %d", k + 1);
+                }
             }
 
-            /* Call Close (maybe multiple times) */
-            for (k = 0; k <= j; k++) {
-                SDL_CloseAudioDevice(g_audio_id);
-                SDLTest_AssertPass("Call to SDL_CloseAudioDevice(), call %d", k + 1);
-            }
-
-            /* Call Quit (maybe multiple times) */
-            for (k = 0; k <= j; k++) {
-                SDL_QuitSubSystem(SDL_INIT_AUDIO);
-                SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO), call %d", k + 1);
-            }
+            /* Call Quit */
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            SDLTest_AssertPass("Call to SDL_QuitSubSystem(SDL_INIT_AUDIO)");
 
         } /* spec loop */
     }     /* driver loop */
 
     /* Restart audio again */
-    audioSetUp(NULL);
+    restoreOriginalAudioDriverHint();
+    initAudioSubSystem();
 
     return TEST_COMPLETED;
 }
@@ -275,6 +337,7 @@ static int SDLCALL audio_pauseUnpauseAudio(void *arg)
 
         /* Change specs */
         for (j = 0; j < 2; j++) {
+            SDLTest_AssertCheck(!SDL_WasInit(SDL_INIT_AUDIO), "Validate audio subsystem not initialized");
 
             /* Call Init */
             SDL_SetHint(SDL_HINT_AUDIO_DRIVER, audioDriver);
@@ -361,7 +424,8 @@ static int SDLCALL audio_pauseUnpauseAudio(void *arg)
     }     /* driver loop */
 
     /* Restart audio again */
-    audioSetUp(NULL);
+    restoreOriginalAudioDriverHint();
+    initAudioSubSystem();
 
     return TEST_COMPLETED;
 }
