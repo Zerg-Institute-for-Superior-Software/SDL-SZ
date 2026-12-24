@@ -61,12 +61,11 @@ add_sdl_regression_test(dbus/fcitx
         input_context_path
 )
 
-# The directory ibus has a fake header, so this doesn't need the development files of IBus
+# IBus talks over D-Bus using inline protocol constants, so no ibus-1.0 dev headers are needed
 add_sdl_regression_test(dbus/ibus
     SOURCES regress_dbus_ibus.c testbus.c
     LIBRARIES PkgConfig::PkgDBus
-    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/ibus"
-    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}" HAVE_IBUS_IBUS_H=1
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}" HAVE_IBUS=1
     CASES
         address_from_environment
         address_from_file

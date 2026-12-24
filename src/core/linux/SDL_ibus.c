@@ -20,7 +20,7 @@
 */
 #include "SDL_internal.h"
 
-#ifdef HAVE_IBUS_IBUS_H
+#ifdef HAVE_IBUS
 #include "SDL_ibus.h"
 #include "SDL_dbus.h"
 
@@ -36,6 +36,7 @@
 #include <sys/inotify.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <limits.h>
 
 static const char IBUS_PATH[] = "/org/freedesktop/IBus";
 
@@ -765,4 +766,4 @@ void SDL_IBus_PumpEvents(void)
 
 #endif // SDL_USE_LIBDBUS
 
-#endif
+#endif // HAVE_IBUS
