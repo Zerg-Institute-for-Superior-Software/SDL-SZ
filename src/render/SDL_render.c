@@ -4806,6 +4806,40 @@ bool SDL_RenderTextureAffine(SDL_Renderer *renderer, SDL_Texture *texture,
     return result;
 }
 
+// Work around GCC 15 SLP complex-multiply wrong-code miscompilation at -O2
+// (e.g. GCC PR 124802 / PR 129007), which scrambles operands in the 2x2 rotation
+// matrix when vectorizing the 8 consecutive xy[] stores.
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ == 15)
+__attribute__((noinline, optimize("no-tree-slp-vectorize")))
+#endif
+static void ComputeRotatedQuadVertices(float xy[8], float minx, float miny, float maxx, float maxy,
+                                       float centerx, float centery, float s, float c)
+{
+    /* apply rotation with 2x2 matrix ( c -s )
+     *                                ( s  c ) */
+    const float s_minx = s * (minx - centerx);
+    const float s_miny = s * (miny - centery);
+    const float s_maxx = s * (maxx - centerx);
+    const float s_maxy = s * (maxy - centery);
+    const float c_minx = c * (minx - centerx);
+    const float c_miny = c * (miny - centery);
+    const float c_maxx = c * (maxx - centerx);
+    const float c_maxy = c * (maxy - centery);
+
+    // (minx, miny)
+    xy[0] = (c_minx - s_miny) + centerx;
+    xy[1] = (s_minx + c_miny) + centery;
+    // (maxx, miny)
+    xy[2] = (c_maxx - s_miny) + centerx;
+    xy[3] = (s_maxx + c_miny) + centery;
+    // (maxx, maxy)
+    xy[4] = (c_maxx - s_maxy) + centerx;
+    xy[5] = (s_maxx + c_maxy) + centery;
+    // (minx, maxy)
+    xy[6] = (c_minx - s_maxy) + centerx;
+    xy[7] = (s_minx + c_maxy) + centery;
+}
+
 bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
                       const SDL_FRect *srcrect, const SDL_FRect *dstrect,
                       double angle, const SDL_FPoint *center, const SDL_FlipMode flip)
@@ -4883,9 +4917,6 @@ bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
         float minx, miny, maxx, maxy;
         float centerx, centery;
 
-        float s_minx, s_miny, s_maxx, s_maxy;
-        float c_minx, c_miny, c_maxx, c_maxy;
-
         const float radian_angle = (float)((SDL_PI_D * angle) / 180.0);
         const float s = SDL_sinf(radian_angle);
         const float c = SDL_cosf(radian_angle);
@@ -4923,29 +4954,7 @@ bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
         uv[6] = minu;
         uv[7] = maxv;
 
-        /* apply rotation with 2x2 matrix ( c -s )
-         *                                ( s  c ) */
-        s_minx = s * (minx - centerx);
-        s_miny = s * (miny - centery);
-        s_maxx = s * (maxx - centerx);
-        s_maxy = s * (maxy - centery);
-        c_minx = c * (minx - centerx);
-        c_miny = c * (miny - centery);
-        c_maxx = c * (maxx - centerx);
-        c_maxy = c * (maxy - centery);
-
-        // (minx, miny)
-        xy[0] = (c_minx - s_miny) + centerx;
-        xy[1] = (s_minx + c_miny) + centery;
-        // (maxx, miny)
-        xy[2] = (c_maxx - s_miny) + centerx;
-        xy[3] = (s_maxx + c_miny) + centery;
-        // (maxx, maxy)
-        xy[4] = (c_maxx - s_maxy) + centerx;
-        xy[5] = (s_maxx + c_maxy) + centery;
-        // (minx, maxy)
-        xy[6] = (c_minx - s_maxy) + centerx;
-        xy[7] = (s_minx + c_maxy) + centery;
+        ComputeRotatedQuadVertices(xy, minx, miny, maxx, maxy, centerx, centery, s, c);
 
         result = QueueCmdGeometry(renderer, texture,
                                   xy, xy_stride, &texture->color, 0 /* color_stride */, uv, uv_stride,
