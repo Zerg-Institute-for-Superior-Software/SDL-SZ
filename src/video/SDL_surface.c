@@ -31,6 +31,11 @@
 
 #include "SDL_surface_c.h"
 
+#ifdef SDL_PLATFORM_ANDROID
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 
 // Check to make sure we can safely check multiplication of surface w and pitch and it won't overflow size_t
 SDL_COMPILE_TIME_ASSERT(surface_size_assumptions,
@@ -232,6 +237,64 @@ static bool SDL_InitializeSurface(SDL_Surface *surface, int width, int height, S
     return true;
 }
 
+#ifdef SDL_PLATFORM_ANDROID
+static Uint64 SDL_GetAndroidAvailableRAMBytes(void)
+{
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return 0;
+    }
+
+    char buf[2048];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+        return 0;
+    }
+    buf[n] = '\0';
+
+    const char *p = SDL_strstr(buf, "MemAvailable:");
+    if (!p) {
+        return 0;
+    }
+    p += 13;
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    Uint64 kb = SDL_strtoull(p, NULL, 10);
+    if (kb > SDL_MAX_UINT64 / 1024ULL) {
+        return 0;
+    }
+    return kb * 1024ULL;
+}
+#endif
+
+static bool SDL_SurfaceAllocationExceedsRAM(size_t size)
+{
+    if (size == 0) {
+        return false;
+    }
+
+    const int total_ram_mb = SDL_GetSystemRAM();
+    if (total_ram_mb > 0) {
+        const Uint64 total_ram_bytes = (Uint64)total_ram_mb * 1024ULL * 1024ULL;
+        if ((Uint64)size > total_ram_bytes) {
+            return true;
+        }
+    }
+
+#ifdef SDL_PLATFORM_ANDROID
+    // On 64-bit Android, optimistic memory overcommit lets calloc()/memset() fault pages
+    // beyond available RAM until LMKD kills the process instead of returning NULL.
+    const Uint64 avail_bytes = SDL_GetAndroidAvailableRAMBytes();
+    if (avail_bytes > 0 && (Uint64)size > avail_bytes) {
+        return true;
+    }
+#endif
+
+    return false;
+}
+
 /*
  * Create an empty surface of the appropriate depth using the given format
  */
@@ -261,6 +324,10 @@ static SDL_Surface *SDL_CreateSurfaceInternal(int width, int height, SDL_PixelFo
     }
     if (pitch > SDL_MAX_SINT32) {
         SDL_SetError("pitch would overflow");
+        return NULL;
+    }
+    if (width > 0 && height > 0 && format != SDL_PIXELFORMAT_MJPG && SDL_SurfaceAllocationExceedsRAM(size)) {
+        SDL_OutOfMemory();
         return NULL;
     }
 

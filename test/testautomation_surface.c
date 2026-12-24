@@ -8497,6 +8497,38 @@ static int SDLCALL surface_testCreatePitchOverflow(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Tests that huge surface allocations exceeding physical RAM fail gracefully with OOM
+ * instead of triggering overcommit/LMKD kills on 64-bit platforms (e.g., Android).
+ */
+static int SDLCALL surface_testExceedsSystemRAM(void *arg)
+{
+    const int ram_mb = SDL_GetSystemRAM();
+    if (sizeof(size_t) > 4 && ram_mb > 0 && ram_mb < (SDL_MAX_SINT32 - 256)) {
+        /* 65536 * 16 Bpp = 1 MiB pitch, so height = ram_mb + 256 requests (ram_mb + 256) MiB */
+        const int width = 65536;
+        const int height = ram_mb + 256;
+        SDL_Surface *surface;
+
+        SDL_ClearError();
+        surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA128_FLOAT);
+        SDLTest_AssertCheck(surface == NULL, "SDL_CreateSurface exceeding system RAM (%d MiB) should fail gracefully", ram_mb);
+        SDLTest_AssertCheck(*SDL_GetError() != '\0', "SDL_CreateSurface OOM should set an error message, got: '%s'", SDL_GetError());
+        SDL_DestroySurface(surface);
+
+        /* Also test 4-byte format: 262144 * 4 Bpp = 1 MiB pitch */
+        SDL_ClearError();
+        surface = SDL_CreateSurface(262144, height, SDL_PIXELFORMAT_ARGB8888);
+        SDLTest_AssertCheck(surface == NULL, "SDL_CreateSurface(ARGB8888) exceeding system RAM should fail gracefully");
+        SDLTest_AssertCheck(*SDL_GetError() != '\0', "SDL_CreateSurface(ARGB8888) OOM should set an error message, got: '%s'", SDL_GetError());
+        SDL_DestroySurface(surface);
+    } else {
+        SDLTest_Log("Skipping >RAM allocation guard check on 32-bit or unknown RAM size (%d MiB)", ram_mb);
+    }
+
+    return TEST_COMPLETED;
+}
+
 static int surface_testSetGetSurfaceClipRect(void *args)
 {
     const struct {
@@ -14878,6 +14910,10 @@ static const SDLTest_TestCaseReference surfaceTestConvertUnalignedSwizzle = {
     surface_testConvertUnalignedSwizzle, "surface_testConvertUnalignedSwizzle", "Test unaligned 8888 and 24-bit pixel swizzle conversions across vector and tail lengths.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestExceedsSystemRAM = {
+    surface_testExceedsSystemRAM, "surface_testExceedsSystemRAM", "Test huge surface allocations exceeding physical RAM fail gracefully with OOM.", TEST_ENABLED
+};
+
 /* Sequence of Surface test cases */
 static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestInvalidFormat,
@@ -15061,6 +15097,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTest16BitTo32Bit,
     &surfaceTest16BitTo32BitNarrow,
     &surfaceTestConvertUnalignedSwizzle,
+    &surfaceTestExceedsSystemRAM,
     NULL
 };
 
