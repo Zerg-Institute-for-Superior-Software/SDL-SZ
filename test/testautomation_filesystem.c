@@ -8,6 +8,7 @@
 
 #if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
 #define HAVE_LINKS
+#include <sys/stat.h>
 #include <unistd.h>
 #elif defined(SDL_PLATFORM_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -521,6 +522,156 @@ static int SDLCALL filesystem_testGlobOutOfMemory(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * SDL_CreateTempFile() returns a read/write anonymous stream that deletes on close
+ */
+static int SDLCALL filesystem_testCreateTempFile(void *arg)
+{
+    static const char greeting[] = "SDL-SZ secure temporary file test payload";
+    SDL_IOStream *io1;
+    SDL_IOStream *io2;
+    char readbuf[64];
+    Uint8 *large_write;
+    Uint8 *large_read;
+    const size_t large_size = 128 * 1024;
+    size_t i;
+#ifdef SDL_PLATFORM_WIN32
+    WCHAR win_path[MAX_PATH * 2];
+    DWORD win_path_len = 0;
+#endif
+
+    io1 = SDL_CreateTempFile();
+    SDLTest_AssertCheck(io1 != NULL, "Verify SDL_CreateTempFile() succeeded: %s", io1 ? "" : SDL_GetError());
+    if (!io1) {
+        return TEST_ABORTED;
+    }
+
+    io2 = SDL_CreateTempFile();
+    SDLTest_AssertCheck(io2 != NULL, "Verify second concurrent SDL_CreateTempFile() succeeded: %s", io2 ? "" : SDL_GetError());
+    SDLTest_AssertCheck(io1 != io2, "Verify concurrent temp files are distinct streams");
+
+#ifdef SDL_PLATFORM_WIN32
+    {
+        SDL_PropertiesID props = SDL_GetIOProperties(io1);
+        HANDLE handle = (HANDLE)SDL_GetPointerProperty(props, SDL_PROP_IOSTREAM_WINDOWS_HANDLE_POINTER, NULL);
+        SDLTest_AssertCheck(handle != NULL && handle != INVALID_HANDLE_VALUE, "Verify Windows handle property is valid");
+        if (handle && handle != INVALID_HANDLE_VALUE) {
+            win_path_len = GetFinalPathNameByHandleW(handle, win_path, (DWORD)SDL_arraysize(win_path), FILE_NAME_NORMALIZED);
+            SDLTest_AssertCheck(win_path_len > 0 && win_path_len < SDL_arraysize(win_path), "Verify GetFinalPathNameByHandleW succeeded");
+            if (win_path_len > 0 && win_path_len < SDL_arraysize(win_path)) {
+                HANDLE probe = CreateFileW(win_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                SDLTest_AssertCheck(probe == INVALID_HANDLE_VALUE, "Verify exclusive access denies second open while temp file is open");
+                if (probe != INVALID_HANDLE_VALUE) {
+                    CloseHandle(probe);
+                }
+            }
+        }
+    }
+#endif
+
+    SDLTest_AssertCheck(SDL_WriteIO(io1, greeting, sizeof(greeting)) == sizeof(greeting), "Verify write to temp file");
+    SDLTest_AssertCheck(SDL_FlushIO(io1), "Verify SDL_FlushIO() on temp file");
+    SDLTest_AssertCheck(SDL_GetIOSize(io1) == (Sint64)sizeof(greeting), "Verify SDL_GetIOSize() matches written bytes");
+    SDLTest_AssertCheck(SDL_SeekIO(io1, 0, SDL_IO_SEEK_SET) == 0, "Verify seek back to start");
+    SDL_zeroa(readbuf);
+    SDLTest_AssertCheck(SDL_ReadIO(io1, readbuf, sizeof(greeting)) == sizeof(greeting), "Verify read back from temp file");
+    SDLTest_AssertCheck(SDL_memcmp(readbuf, greeting, sizeof(greeting)) == 0, "Verify read-back contents match");
+
+    /* Verify isolation between concurrent temp files and large I/O beyond internal buffers */
+    if (io2) {
+        SDLTest_AssertCheck(SDL_GetIOSize(io2) == 0, "Verify second temp file starts empty");
+        large_write = (Uint8 *)SDL_malloc(large_size);
+        large_read = (Uint8 *)SDL_malloc(large_size);
+        SDLTest_AssertCheck(large_write != NULL && large_read != NULL, "Allocate 128 KiB test buffers");
+        if (large_write && large_read) {
+            for (i = 0; i < large_size; ++i) {
+                large_write[i] = (Uint8)((i * 37u + (i >> 8)) & 0xFFu);
+            }
+            SDLTest_AssertCheck(SDL_WriteIO(io2, large_write, large_size) == large_size, "Verify 128 KiB write to temp file");
+            SDLTest_AssertCheck(SDL_SeekIO(io2, 0, SDL_IO_SEEK_SET) == 0, "Verify seek on 128 KiB temp file");
+            SDLTest_AssertCheck(SDL_ReadIO(io2, large_read, large_size) == large_size, "Verify 128 KiB read from temp file");
+            SDLTest_AssertCheck(SDL_memcmp(large_write, large_read, large_size) == 0, "Verify 128 KiB contents match");
+        }
+        SDL_free(large_write);
+        SDL_free(large_read);
+        SDLTest_AssertCheck(SDL_CloseIO(io2), "Verify closing second temp file");
+    }
+
+    SDLTest_AssertCheck(SDL_CloseIO(io1), "Verify closing first temp file");
+
+#ifdef SDL_PLATFORM_WIN32
+    if (win_path_len > 0 && win_path_len < SDL_arraysize(win_path)) {
+        DWORD attrs = GetFileAttributesW(win_path);
+        SDLTest_AssertCheck(attrs == INVALID_FILE_ATTRIBUTES, "Verify temp file was automatically deleted on close");
+    }
+#endif
+
+    return TEST_COMPLETED;
+}
+
+/**
+ * SDL_CreateTempDirectory() creates unique private directories with a trailing path separator
+ */
+static int SDLCALL filesystem_testCreateTempDirectory(void *arg)
+{
+    char *dir1 = SDL_CreateTempDirectory();
+    char *dir2 = SDL_CreateTempDirectory();
+    SDL_PathInfo info;
+    char *file_path = NULL;
+    size_t len1;
+    static const char payload[] = "temp-dir-check";
+
+    SDLTest_AssertCheck(dir1 != NULL, "Verify first SDL_CreateTempDirectory() succeeded: %s", dir1 ? "" : SDL_GetError());
+    SDLTest_AssertCheck(dir2 != NULL, "Verify second SDL_CreateTempDirectory() succeeded: %s", dir2 ? "" : SDL_GetError());
+    if (!dir1 || !dir2) {
+        if (dir1) {
+            SDL_RemovePath(dir1);
+            SDL_free(dir1);
+        }
+        if (dir2) {
+            SDL_RemovePath(dir2);
+            SDL_free(dir2);
+        }
+        return TEST_ABORTED;
+    }
+
+    SDLTest_AssertCheck(SDL_strcmp(dir1, dir2) != 0, "Verify consecutive temp directories have distinct paths");
+
+    len1 = SDL_strlen(dir1);
+#ifdef SDL_PLATFORM_WINDOWS
+    SDLTest_AssertCheck(len1 > 0 && dir1[len1 - 1] == '\\', "Verify temp directory path ends with '\\\\': \"%s\"", dir1);
+#else
+    SDLTest_AssertCheck(len1 > 0 && dir1[len1 - 1] == '/', "Verify temp directory path ends with '/': \"%s\"", dir1);
+#endif
+
+    SDL_zero(info);
+    SDLTest_AssertCheck(SDL_GetPathInfo(dir1, &info), "Verify SDL_GetPathInfo() succeeds on temp directory");
+    SDLTest_AssertCheck(info.type == SDL_PATHTYPE_DIRECTORY, "Verify created temp path is a directory");
+
+#if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
+    {
+        struct stat st;
+        SDLTest_AssertCheck(stat(dir1, &st) == 0, "Verify stat() succeeds on temp directory");
+        SDLTest_AssertCheck((st.st_mode & 0777) == 0700, "Verify POSIX temp directory has 0700 permissions, got 0%o", (unsigned int)(st.st_mode & 0777));
+    }
+#endif
+
+    if (SDL_asprintf(&file_path, "%sprobe.txt", dir1) >= 0) {
+        SDLTest_AssertCheck(SDL_SaveFile(file_path, payload, sizeof(payload)), "Verify writing file inside temp directory");
+        CheckFileContents(file_path, payload, sizeof(payload));
+        SDLTest_AssertCheck(SDL_RemovePath(file_path), "Verify removing file inside temp directory");
+        SDL_free(file_path);
+    }
+
+    SDLTest_AssertCheck(SDL_RemovePath(dir1), "Verify removing first temp directory");
+    SDLTest_AssertCheck(SDL_RemovePath(dir2), "Verify removing second temp directory");
+    SDLTest_AssertCheck(!SDL_GetPathInfo(dir1, NULL), "Verify first temp directory no longer exists");
+    SDL_free(dir1);
+    SDL_free(dir2);
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 static const SDLTest_TestCaseReference filesystemTestCopyFileToItself = {
@@ -547,6 +698,14 @@ static const SDLTest_TestCaseReference filesystemTestGlobStorageLinkCycle = {
     filesystem_testGlobStorageLinkCycle, "filesystem_testGlobStorageLinkCycle", "Test globbing a storage with links to parent directories", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestCreateTempFile = {
+    filesystem_testCreateTempFile, "filesystem_testCreateTempFile", "Test creating anonymous auto-deleting temporary files", TEST_ENABLED
+};
+
+static const SDLTest_TestCaseReference filesystemTestCreateTempDirectory = {
+    filesystem_testCreateTempDirectory, "filesystem_testCreateTempDirectory", "Test creating private temporary directories", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
@@ -554,6 +713,8 @@ static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestGlobStorageLinkCycle,
     &filesystemTestGlobQuestionMark,
     &filesystemTestGlobOutOfMemory,
+    &filesystemTestCreateTempFile,
+    &filesystemTestCreateTempDirectory,
     NULL
 };
 

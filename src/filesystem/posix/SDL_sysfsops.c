@@ -27,10 +27,12 @@
 // System dependent filesystem routines
 
 #include "../SDL_sysfilesystem.h"
+#include "../../io/SDL_iostream_c.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -518,6 +520,224 @@ char *SDL_SYS_GetCurrentDirectory(void)
     }
 
     return buf;
+}
+
+#define SDL_TEMP_NAME_RANDOM_BYTES 16
+#define SDL_TEMP_NAME_CHARS        (8 + (SDL_TEMP_NAME_RANDOM_BYTES * 2)) // "sdl-tmp-" + 32 hex chars
+#define SDL_TEMP_MAX_ATTEMPTS      128
+
+static const char *POSIX_GetTempDir(void)
+{
+#ifdef SDL_PLATFORM_ANDROID
+    const char *cache_path = SDL_GetAndroidCachePath();
+    if (cache_path && *cache_path) {
+        return cache_path;
+    }
+#endif
+
+    bool allow_env = true;
+#if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
+    if (getuid() != geteuid() || getgid() != getegid()) {
+        allow_env = false;
+    }
+#endif
+    if (allow_env) {
+        const char *env = SDL_getenv_unsafe("TMPDIR");
+        if (env && *env) {
+            return env;
+        }
+    }
+
+#ifdef P_tmpdir
+    if (P_tmpdir[0] != '\0') {
+        return P_tmpdir;
+    }
+#endif
+
+    return "/tmp";
+}
+
+static void POSIX_FillRandomBytes(Uint8 *buf, size_t len)
+{
+    size_t got = 0;
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open("/dev/urandom", flags);
+    if (fd >= 0) {
+        while (got < len) {
+            ssize_t n = read(fd, buf + got, len - got);
+            if (n > 0) {
+                got += (size_t)n;
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        close(fd);
+    }
+
+    if (got < len) {
+        static SDL_AtomicInt s_fallback_seq;
+        Uint64 pid_mix = 0;
+#if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
+        pid_mix = (Uint64)getpid();
+#endif
+        Uint64 state = SDL_GetPerformanceCounter() ^
+                       (pid_mix << 32) ^
+                       (Uint64)(uintptr_t)buf ^
+                       ((Uint64)(Uint32)SDL_AddAtomicInt(&s_fallback_seq, 1) * 0x9E3779B97F4A7C15ULL);
+        for (size_t i = got; i < len; ++i) {
+            state += 0x9E3779B97F4A7C15ULL;
+            Uint64 z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            buf[i] = (Uint8)(z ^ (z >> 31));
+        }
+    }
+}
+
+static void POSIX_WriteTempLeaf(char *dst)
+{
+    static const char hex[] = "0123456789abcdef";
+    Uint8 bytes[SDL_TEMP_NAME_RANDOM_BYTES];
+    POSIX_FillRandomBytes(bytes, sizeof(bytes));
+
+    SDL_memcpy(dst, "sdl-tmp-", 8);
+    char *p = dst + 8;
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+        *p++ = hex[(bytes[i] >> 4) & 0x0F];
+        *p++ = hex[bytes[i] & 0x0F];
+    }
+    *p = '\0';
+}
+
+static char *POSIX_AllocTempPathBuf(size_t *out_prefix_len, size_t extra_tail)
+{
+    const char *tmpdir = POSIX_GetTempDir();
+    size_t dirlen = SDL_strlen(tmpdir);
+    while (dirlen > 1 && tmpdir[dirlen - 1] == '/') {
+        --dirlen;
+    }
+
+    const bool need_sep = (dirlen > 0 && tmpdir[dirlen - 1] != '/');
+    const size_t prefix_len = dirlen + (need_sep ? 1 : 0);
+    char *path = (char *)SDL_malloc(prefix_len + SDL_TEMP_NAME_CHARS + extra_tail + 1);
+    if (!path) {
+        return NULL;
+    }
+
+    SDL_memcpy(path, tmpdir, dirlen);
+    if (need_sep) {
+        path[dirlen] = '/';
+    }
+    path[prefix_len] = '\0';
+    *out_prefix_len = prefix_len;
+    return path;
+}
+
+SDL_IOStream *SDL_SYS_CreateSafeTempFile(void)
+{
+#ifdef O_TMPFILE
+    {
+        const char *tmpdir = POSIX_GetTempDir();
+        int tmpfile_flags = O_TMPFILE | O_RDWR | O_EXCL;
+#ifdef O_CLOEXEC
+        tmpfile_flags |= O_CLOEXEC;
+#endif
+        int fd = open(tmpdir, tmpfile_flags, 0600);
+        if (fd >= 0) {
+            return SDL_IOFromFD(fd, true);
+        }
+        // Fall back if the filesystem or kernel doesn't support O_TMPFILE.
+        if (errno != EOPNOTSUPP && errno != EISDIR && errno != EINVAL && errno != ENOSYS && errno != EACCES) {
+            SDL_SetError("Couldn't create temporary file: %s", strerror(errno));
+            return NULL;
+        }
+    }
+#endif
+
+    size_t prefix_len = 0;
+    char *path = POSIX_AllocTempPathBuf(&prefix_len, 0);
+    if (!path) {
+        return NULL;
+    }
+
+    int open_flags = O_RDWR | O_CREAT | O_EXCL;
+#ifdef O_CLOEXEC
+    open_flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+    open_flags |= O_NOFOLLOW;
+#endif
+
+    int fd = -1;
+    for (int attempt = 0; attempt < SDL_TEMP_MAX_ATTEMPTS; ++attempt) {
+        POSIX_WriteTempLeaf(path + prefix_len);
+        fd = open(path, open_flags, 0600);
+        if (fd >= 0) {
+            break;
+        }
+        if (errno != EEXIST) {
+            SDL_free(path);
+            SDL_SetError("Couldn't create temporary file: %s", strerror(errno));
+            return NULL;
+        }
+    }
+
+    if (fd < 0) {
+        SDL_free(path);
+        SDL_SetError("Couldn't create unique temporary file");
+        return NULL;
+    }
+
+    // Immediately unlink so no path remains and the kernel reclaims the file on close or crash.
+    if (unlink(path) != 0) {
+        const int unlink_errno = errno;
+        close(fd);
+        unlink(path);
+        SDL_free(path);
+        SDL_SetError("Couldn't unlink temporary file: %s", strerror(unlink_errno));
+        return NULL;
+    }
+
+    SDL_free(path);
+    return SDL_IOFromFD(fd, true);
+}
+
+char *SDL_SYS_CreateTempDirectory(void)
+{
+    size_t prefix_len = 0;
+    char *path = POSIX_AllocTempPathBuf(&prefix_len, 1); // +1 for trailing '/'
+    if (!path) {
+        return NULL;
+    }
+
+    bool created = false;
+    for (int attempt = 0; attempt < SDL_TEMP_MAX_ATTEMPTS; ++attempt) {
+        POSIX_WriteTempLeaf(path + prefix_len);
+        if (mkdir(path, 0700) == 0) {
+            created = true;
+            break;
+        }
+        if (errno != EEXIST) {
+            SDL_free(path);
+            SDL_SetError("Couldn't create temporary directory: %s", strerror(errno));
+            return NULL;
+        }
+    }
+
+    if (!created) {
+        SDL_free(path);
+        SDL_SetError("Couldn't create unique temporary directory");
+        return NULL;
+    }
+
+    path[prefix_len + SDL_TEMP_NAME_CHARS] = '/';
+    path[prefix_len + SDL_TEMP_NAME_CHARS + 1] = '\0';
+    return path;
 }
 
 #endif // SDL_FSOPS_POSIX

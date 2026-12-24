@@ -46,6 +46,7 @@
 
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_iostream.h>
 
 #include <SDL3/SDL_begin_code.h>
 
@@ -599,6 +600,61 @@ extern SDL_DECLSPEC char ** SDLCALL SDL_GlobDirectory(const char *path, const ch
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC char * SDLCALL SDL_GetCurrentDirectory(void);
+
+/**
+ * Create a secure, anonymous temporary file.
+ *
+ * The file is created atomically in the system temporary directory with
+ * exclusive permissions and is automatically deleted when the returned
+ * SDL_IOStream is closed (or if the process terminates unexpectedly). Because
+ * no filesystem path is exposed to the caller and creation never follows
+ * symlinks, this avoids `/tmp` symlink and time-of-check-to-time-of-use
+ * (TOCTOU) race vulnerabilities.
+ *
+ * On Linux, `O_TMPFILE | O_EXCL` is used when supported by the filesystem,
+ * falling back to an exclusive `O_CREAT | O_EXCL` creation followed by an
+ * immediate `unlink()`. On Windows, the file is opened exclusively with
+ * `CREATE_NEW | FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE`.
+ *
+ * \returns an open read/write SDL_IOStream on success, or NULL on failure;
+ *          call SDL_GetError() for more information. Close with
+ *          SDL_CloseIO() when finished.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateTempDirectory
+ * \sa SDL_CloseIO
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_CreateTempFile(void);
+
+/**
+ * Create a unique private temporary directory.
+ *
+ * The directory is created atomically with a cryptographically random name
+ * inside the system temporary directory (with mode `0700` on POSIX platforms),
+ * avoiding symlink and TOCTOU races. Callers that need path-based temporary
+ * files (for example, to pass paths to child processes) should create them
+ * inside a directory returned by this function.
+ *
+ * The returned path is guaranteed to end with a path separator (`'\\'` on
+ * Windows, `'/'` on most other platforms). The caller is responsible for
+ * removing the directory and its contents (e.g., via SDL_RemovePath()) when
+ * no longer needed, and freeing the returned string with SDL_free().
+ *
+ * \returns a UTF-8 string containing the path to the new temporary directory,
+ *          or NULL on failure; call SDL_GetError() for more information. This
+ *          should be freed with SDL_free() when it is no longer needed.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateTempFile
+ * \sa SDL_RemovePath
+ */
+SDL_NODISCARD extern SDL_DECLSPEC char * SDLCALL SDL_CreateTempDirectory(void);
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

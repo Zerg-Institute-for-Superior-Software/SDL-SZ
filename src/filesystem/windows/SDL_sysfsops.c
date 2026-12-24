@@ -27,6 +27,7 @@
 // System dependent filesystem routines
 
 #include "../../core/windows/SDL_windows.h"
+#include "../../io/SDL_iostream_c.h"
 #include "../SDL_sysfilesystem.h"
 
 #ifndef COPY_FILE_NO_BUFFERING
@@ -298,6 +299,210 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     info->access_time = SDL_TimeFromWindows(winstat.ftLastAccessTime.dwLowDateTime, winstat.ftLastAccessTime.dwHighDateTime);
 
     return true;
+}
+
+#define SDL_TEMP_NAME_RANDOM_BYTES 16
+#define SDL_TEMP_NAME_CHARS        (8 + (SDL_TEMP_NAME_RANDOM_BYTES * 2)) // "sdl-tmp-" + 32 hex chars
+#define SDL_TEMP_MAX_ATTEMPTS      128
+
+static bool WIN_GetTempDirW(WCHAR **out_dir, DWORD *out_len)
+{
+    typedef DWORD(WINAPI *GetTempPath2W_t)(DWORD, LPWSTR);
+    GetTempPath2W_t pGetTempPath2W = NULL;
+#if defined(SDL_PLATFORM_WIN32)
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    if (kernel32) {
+        pGetTempPath2W = (GetTempPath2W_t)(void *)GetProcAddress(kernel32, "GetTempPath2W");
+    }
+#endif
+
+    DWORD buflen = MAX_PATH + 1;
+    WCHAR *buf = NULL;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        WCHAR *newbuf = (WCHAR *)SDL_realloc(buf, (size_t)(buflen + 2) * sizeof(WCHAR));
+        if (!newbuf) {
+            SDL_free(buf);
+            return false;
+        }
+        buf = newbuf;
+
+        DWORD len = pGetTempPath2W ? pGetTempPath2W(buflen, buf) : GetTempPathW(buflen, buf);
+        if (len == 0) {
+            SDL_free(buf);
+            return WIN_SetError("Couldn't get temporary directory");
+        }
+        if (len < buflen) {
+            if (buf[len - 1] != L'\\' && buf[len - 1] != L'/') {
+                buf[len++] = L'\\';
+                buf[len] = L'\0';
+            }
+            *out_dir = buf;
+            *out_len = len;
+            return true;
+        }
+        buflen = len + 1;
+    }
+
+    SDL_free(buf);
+    return SDL_SetError("Temporary directory path length kept changing");
+}
+
+static void WIN_FillRandomBytes(Uint8 *buf, size_t len)
+{
+    typedef LONG(WINAPI *BCryptGenRandom_t)(void *, PUCHAR, ULONG, ULONG);
+    typedef BOOLEAN(WINAPI *RtlGenRandom_t)(PVOID, ULONG);
+    bool filled = false;
+
+#if defined(SDL_PLATFORM_WIN32)
+    HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
+    if (bcrypt) {
+        BCryptGenRandom_t pBCryptGenRandom = (BCryptGenRandom_t)(void *)GetProcAddress(bcrypt, "BCryptGenRandom");
+        if (pBCryptGenRandom && pBCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)len, 0x00000002 /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0) {
+            filled = true;
+        }
+        FreeLibrary(bcrypt);
+    }
+
+    if (!filled) {
+        HMODULE advapi32 = LoadLibraryW(L"advapi32.dll");
+        if (advapi32) {
+            RtlGenRandom_t pRtlGenRandom = (RtlGenRandom_t)(void *)GetProcAddress(advapi32, "SystemFunction036");
+            if (pRtlGenRandom && pRtlGenRandom(buf, (ULONG)len)) {
+                filled = true;
+            }
+            FreeLibrary(advapi32);
+        }
+    }
+#endif
+
+    if (!filled) {
+        static SDL_AtomicInt s_fallback_seq;
+        Uint64 state = SDL_GetPerformanceCounter() ^
+                       ((Uint64)GetCurrentProcessId() << 32) ^
+                       (Uint64)GetCurrentThreadId() ^
+                       ((Uint64)(Uint32)SDL_AddAtomicInt(&s_fallback_seq, 1) * 0x9E3779B97F4A7C15ULL);
+        for (size_t i = 0; i < len; ++i) {
+            state += 0x9E3779B97F4A7C15ULL;
+            Uint64 z = state;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            buf[i] = (Uint8)(z ^ (z >> 31));
+        }
+    }
+}
+
+static void WIN_WriteTempLeafW(WCHAR *dst)
+{
+    static const WCHAR hex[] = L"0123456789abcdef";
+    Uint8 bytes[SDL_TEMP_NAME_RANDOM_BYTES];
+    WIN_FillRandomBytes(bytes, sizeof(bytes));
+
+    SDL_memcpy(dst, L"sdl-tmp-", 8 * sizeof(WCHAR));
+    WCHAR *p = dst + 8;
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+        *p++ = hex[(bytes[i] >> 4) & 0x0F];
+        *p++ = hex[bytes[i] & 0x0F];
+    }
+    *p = L'\0';
+}
+
+SDL_IOStream *SDL_SYS_CreateSafeTempFile(void)
+{
+    WCHAR *tmpdir = NULL;
+    DWORD dirlen = 0;
+    if (!WIN_GetTempDirW(&tmpdir, &dirlen)) {
+        return NULL;
+    }
+
+    WCHAR *path = (WCHAR *)SDL_malloc((size_t)(dirlen + SDL_TEMP_NAME_CHARS + 1) * sizeof(WCHAR));
+    if (!path) {
+        SDL_free(tmpdir);
+        return NULL;
+    }
+
+    SDL_memcpy(path, tmpdir, (size_t)dirlen * sizeof(WCHAR));
+    SDL_free(tmpdir);
+
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < SDL_TEMP_MAX_ATTEMPTS; ++attempt) {
+        WIN_WriteTempLeafW(path + dirlen);
+        hFile = CreateFileW(
+            path,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            NULL,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+            NULL);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) {
+            SDL_free(path);
+            WIN_SetError("Couldn't create temporary file");
+            return NULL;
+        }
+    }
+
+    SDL_free(path);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        SDL_SetError("Couldn't create unique temporary file");
+        return NULL;
+    }
+
+    return SDL_IOFromHandle(hFile, "w+b", true);
+}
+
+char *SDL_SYS_CreateTempDirectory(void)
+{
+    WCHAR *tmpdir = NULL;
+    DWORD dirlen = 0;
+    if (!WIN_GetTempDirW(&tmpdir, &dirlen)) {
+        return NULL;
+    }
+
+    // Reserve space for trailing '\\' and NUL terminator.
+    WCHAR *path = (WCHAR *)SDL_malloc((size_t)(dirlen + SDL_TEMP_NAME_CHARS + 2) * sizeof(WCHAR));
+    if (!path) {
+        SDL_free(tmpdir);
+        return NULL;
+    }
+
+    SDL_memcpy(path, tmpdir, (size_t)dirlen * sizeof(WCHAR));
+    SDL_free(tmpdir);
+
+    bool created = false;
+    for (int attempt = 0; attempt < SDL_TEMP_MAX_ATTEMPTS; ++attempt) {
+        WIN_WriteTempLeafW(path + dirlen);
+        if (CreateDirectoryW(path, NULL)) {
+            created = true;
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS) {
+            SDL_free(path);
+            WIN_SetError("Couldn't create temporary directory");
+            return NULL;
+        }
+    }
+
+    if (!created) {
+        SDL_free(path);
+        SDL_SetError("Couldn't create unique temporary directory");
+        return NULL;
+    }
+
+    path[dirlen + SDL_TEMP_NAME_CHARS] = L'\\';
+    path[dirlen + SDL_TEMP_NAME_CHARS + 1] = L'\0';
+
+    char *retval = WIN_StringToUTF8W(path);
+    if (!retval) {
+        path[dirlen + SDL_TEMP_NAME_CHARS] = L'\0';
+        RemoveDirectoryW(path);
+    }
+    SDL_free(path);
+    return retval;
 }
 
 #endif // SDL_FSOPS_WINDOWS

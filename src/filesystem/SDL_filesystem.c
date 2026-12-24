@@ -649,6 +649,16 @@ char *SDL_GetCurrentDirectory(void)
     return SDL_SYS_GetCurrentDirectory();
 }
 
+SDL_IOStream *SDL_CreateTempFile(void)
+{
+    return SDL_SYS_CreateSafeTempFile();
+}
+
+char *SDL_CreateTempDirectory(void)
+{
+    return SDL_SYS_CreateTempDirectory();
+}
+
 void SDL_InitFilesystem(void)
 {
 }

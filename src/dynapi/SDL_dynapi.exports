@@ -1347,3 +1347,5 @@ _SDL_CopyGPUTextureToBuffer
 _SDL_CopyGPUBufferToTexture
 _SDL_memset2
 _SDL_GetWindowIDFromEvent
+_SDL_CreateTempFile
+_SDL_CreateTempDirectory

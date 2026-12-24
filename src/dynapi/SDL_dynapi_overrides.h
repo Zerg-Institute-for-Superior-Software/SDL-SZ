@@ -1374,3 +1374,5 @@
 #define SDL_CopyGPUBufferToTexture SDL_CopyGPUBufferToTexture_REAL
 #define SDL_memset2 SDL_memset2_REAL
 #define SDL_GetWindowIDFromEvent SDL_GetWindowIDFromEvent_REAL
+#define SDL_CreateTempFile SDL_CreateTempFile_REAL
+#define SDL_CreateTempDirectory SDL_CreateTempDirectory_REAL
