@@ -47,6 +47,7 @@
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_properties.h>
 
 #include <SDL3/SDL_begin_code.h>
 
@@ -325,7 +326,7 @@ typedef enum SDL_PathType
     SDL_PATHTYPE_NONE,      /**< path does not exist */
     SDL_PATHTYPE_FILE,      /**< a normal file */
     SDL_PATHTYPE_DIRECTORY, /**< a directory */
-    SDL_PATHTYPE_OTHER      /**< something completely different like a device node (not a symlink, those are always followed) */
+    SDL_PATHTYPE_OTHER      /**< something completely different like a device node (or a symlink when not followed via SDL_GetPathInfoWithProperties()) */
 } SDL_PathType;
 
 /**
@@ -544,6 +545,41 @@ extern SDL_DECLSPEC bool SDLCALL SDL_CopyFile(const char *oldpath, const char *n
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetPathInfo(const char *path, SDL_PathInfo *info);
+
+/**
+ * Get information about a filesystem path, with optional properties.
+ *
+ * These are the supported properties:
+ *
+ * - `SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN`: true to follow symbolic
+ *   links (and NTFS junctions on Windows) to their target, false to query the
+ *   link itself without following it. Defaults to true.
+ *
+ * When `SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN` is false and `path`
+ * refers to a symbolic link (or NTFS junction on Windows), `info->type` is
+ * set to `SDL_PATHTYPE_OTHER` and the query succeeds even if the link target
+ * does not exist.
+ *
+ * Passing `0` for `props` uses default values and behaves identically to
+ * SDL_GetPathInfo().
+ *
+ * \param path the path to query.
+ * \param info a pointer filled in with information about the path, or NULL to
+ *             check for the existence of a file.
+ * \param props the properties to use, or 0 for defaults.
+ * \returns true on success or false if the file doesn't exist, or another
+ *          failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetPathInfo
+ * \sa SDL_realpath
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetPathInfoWithProperties(const char *path, SDL_PathInfo *info, SDL_PropertiesID props);
+
+#define SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN "SDL.path_info.follow_symlinks"
 
 /**
  * Enumerate a directory tree, filtered by pattern, and return a list.

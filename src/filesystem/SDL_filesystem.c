@@ -164,7 +164,7 @@ bool SDL_EnumerateDirectory(const char *path, SDL_EnumerateDirectoryCallback cal
     return SDL_SYS_EnumerateDirectory(path, callback, userdata);
 }
 
-bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info)
+bool SDL_GetPathInfoWithProperties(const char *path, SDL_PathInfo *info, SDL_PropertiesID props)
 {
     SDL_PathInfo dummy;
 
@@ -176,7 +176,14 @@ bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info)
     CHECK_PARAM(!path) {
         return SDL_InvalidParamError("path");
     }
-    return SDL_SYS_GetPathInfo(path, info);
+
+    const bool follow_symlinks = SDL_GetBooleanProperty(props, SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN, true);
+    return SDL_SYS_GetPathInfoWithOptions(path, info, follow_symlinks);
+}
+
+bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info)
+{
+    return SDL_GetPathInfoWithProperties(path, info, 0);
 }
 
 static bool EverythingMatch(const char *pattern, const char *str, bool *matched_to_dir)

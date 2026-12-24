@@ -53,9 +53,17 @@ bool SDL_SYS_CreateDirectory(const char *path)
     return SDL_Unsupported();
 }
 
+bool SDL_SYS_GetPathInfoWithOptions(const char *path, SDL_PathInfo *info, bool follow_symlinks)
+{
+    (void)path;
+    (void)info;
+    (void)follow_symlinks;
+    return SDL_Unsupported();
+}
+
 bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
 {
-    return SDL_Unsupported();
+    return SDL_SYS_GetPathInfoWithOptions(path, info, true);
 }
 
 char *SDL_SYS_RealPath(const char *path)

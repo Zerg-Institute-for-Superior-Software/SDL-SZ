@@ -1385,3 +1385,4 @@ SDL_DYNAPI_PROC(SDL_WindowID,SDL_GetWindowIDFromEvent,(const SDL_Event *a),(a),r
 SDL_DYNAPI_PROC(SDL_IOStream*,SDL_CreateTempFile,(void),(),return)
 SDL_DYNAPI_PROC(char*,SDL_CreateTempDirectory,(void),(),return)
 SDL_DYNAPI_PROC(char*,SDL_realpath,(const char *a),(a),return)
+SDL_DYNAPI_PROC(bool,SDL_GetPathInfoWithProperties,(const char *a,SDL_PathInfo *b,SDL_PropertiesID c),(a,b,c),return)

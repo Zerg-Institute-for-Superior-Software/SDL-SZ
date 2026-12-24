@@ -10,6 +10,7 @@ add_sdl_regression_test(win_filesystem
         path_info_symlink
         path_info_junction
         realpath_junction
+        path_info_junction_nofollow
         create_directory_junction
         glob_junction_cycle
         user_folder_leak

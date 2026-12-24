@@ -266,7 +266,58 @@ bool SDL_SYS_GetDirectoryID(const char *path, Uint64 *device, Uint64 *inode)
     return true;
 }
 
-bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK 0xA000000CL
+#endif
+#ifndef IO_REPARSE_TAG_MOUNT_POINT
+#define IO_REPARSE_TAG_MOUNT_POINT 0xA0000003L
+#endif
+
+static bool IsLinkReparsePoint(const WCHAR *wpath)
+{
+    HANDLE file = CreateFileW(
+        wpath,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        FILE_ATTRIBUTE_TAG_INFO tag_info;
+        const BOOL ok = GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag_info, sizeof(tag_info));
+        CloseHandle(file);
+        if (ok) {
+            return (tag_info.ReparseTag == IO_REPARSE_TAG_SYMLINK) || (tag_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT);
+        }
+    }
+
+    // Fallback: query reparse tag via FindFirstFileExW (stripping trailing slashes unless drive root).
+    size_t len = SDL_wcslen(wpath);
+    while (len > 1 && (wpath[len - 1] == L'\\' || wpath[len - 1] == L'/')) {
+        if (len == 3 && wpath[1] == L':') {
+            break;
+        }
+        --len;
+    }
+    WCHAR *trimmed = (WCHAR *)SDL_malloc((len + 1) * sizeof(WCHAR));
+    if (!trimmed) {
+        return false;
+    }
+    SDL_memcpy(trimmed, wpath, len * sizeof(WCHAR));
+    trimmed[len] = L'\0';
+
+    WIN32_FIND_DATAW finddata;
+    HANDLE hFind = FindFirstFileExW(trimmed, FindExInfoStandard, &finddata, FindExSearchNameMatch, NULL, 0);
+    SDL_free(trimmed);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        FindClose(hFind);
+        return (finddata.dwReserved0 == IO_REPARSE_TAG_SYMLINK) || (finddata.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT);
+    }
+    return false;
+}
+
+bool SDL_SYS_GetPathInfoWithOptions(const char *path, SDL_PathInfo *info, bool follow_symlinks)
 {
     WCHAR *wpath = WIN_UTF8ToStringW(path);
     if (!wpath) {
@@ -275,15 +326,23 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
 
     WIN32_FILE_ATTRIBUTE_DATA winstat;
     BOOL rc = GetFileAttributesExW(wpath, GetFileExInfoStandard, &winstat);
+    bool is_unfollowed_link = false;
     if (rc && (winstat.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        rc = FollowLink(wpath, &winstat);
+        if (follow_symlinks) {
+            rc = FollowLink(wpath, &winstat);
+        } else {
+            is_unfollowed_link = IsLinkReparsePoint(wpath);
+        }
     }
     SDL_free(wpath);
     if (!rc) {
         return WIN_SetError("Can't stat");
     }
 
-    if (winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+    if (is_unfollowed_link) {
+        info->type = SDL_PATHTYPE_OTHER;
+        info->size = ((((Uint64) winstat.nFileSizeHigh) << 32) | winstat.nFileSizeLow);
+    } else if (winstat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
         info->type = SDL_PATHTYPE_DIRECTORY;
         info->size = 0;
     } else if (winstat.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_DEVICE)) {
@@ -299,6 +358,11 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     info->access_time = SDL_TimeFromWindows(winstat.ftLastAccessTime.dwLowDateTime, winstat.ftLastAccessTime.dwHighDateTime);
 
     return true;
+}
+
+bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
+{
+    return SDL_SYS_GetPathInfoWithOptions(path, info, true);
 }
 
 static char *WIN_FullPathFallback(const WCHAR *wpath)

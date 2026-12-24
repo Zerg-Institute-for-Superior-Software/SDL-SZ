@@ -802,6 +802,94 @@ static int SDLCALL filesystem_testRealPath(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test SDL_GetPathInfoWithProperties() with symlink follow/no-follow options
+ */
+static int SDLCALL filesystem_testGetPathInfoWithProperties(void *arg)
+{
+    const char *dir = FILESYSTEM_TEST_ROOT "/pinfo";
+    const char *target = FILESYSTEM_TEST_ROOT "/pinfo/target.txt";
+    const char *link_file = FILESYSTEM_TEST_ROOT "/pinfo/link_file.txt";
+    const char *link_dir = FILESYSTEM_TEST_ROOT "/link_pinfo";
+    const char *broken_link = FILESYSTEM_TEST_ROOT "/pinfo/broken_link.txt";
+    const char *loop_link = FILESYSTEM_TEST_ROOT "/pinfo/loop_link.txt";
+    SDL_PropertiesID follow_props = 0;
+    SDL_PropertiesID nofollow_props = 0;
+    SDL_PathInfo info;
+
+    SDLTest_AssertCheck(SDL_CreateDirectory(dir), "Verify SDL_CreateDirectory(\"%s\") succeeded", dir);
+    SDLTest_AssertCheck(SDL_SaveFile(target, "0123456789", 10), "Verify SDL_SaveFile(\"%s\") succeeded", target);
+
+    follow_props = SDL_CreateProperties();
+    nofollow_props = SDL_CreateProperties();
+    SDLTest_AssertCheck(follow_props != 0 && nofollow_props != 0, "Verify properties created");
+    if (!follow_props || !nofollow_props) {
+        SDL_DestroyProperties(follow_props);
+        SDL_DestroyProperties(nofollow_props);
+        return TEST_ABORTED;
+    }
+
+    SDLTest_AssertCheck(SDL_SetBooleanProperty(follow_props, SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN, true), "Verify setting follow_symlinks=true");
+    SDLTest_AssertCheck(SDL_SetBooleanProperty(nofollow_props, SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN, false), "Verify setting follow_symlinks=false");
+
+    /* Invalid path zeroes info and returns false */
+    info.type = SDL_PATHTYPE_FILE;
+    SDLTest_AssertCheck(!SDL_GetPathInfoWithProperties(NULL, &info, nofollow_props), "Verify NULL path fails");
+    SDLTest_AssertCheck(info.type == SDL_PATHTYPE_NONE, "Verify info is zeroed on failure");
+
+    /* Regular file and directory behave identically regardless of follow_symlinks */
+    SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(target, &info, 0), "Verify default props on regular file");
+    SDLTest_AssertCheck(info.type == SDL_PATHTYPE_FILE && info.size == 10, "Verify regular file type and size (default)");
+
+    SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(target, &info, nofollow_props), "Verify nofollow on regular file");
+    SDLTest_AssertCheck(info.type == SDL_PATHTYPE_FILE && info.size == 10, "Verify regular file type and size (nofollow)");
+
+    SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(dir, &info, nofollow_props), "Verify nofollow on regular directory");
+    SDLTest_AssertCheck(info.type == SDL_PATHTYPE_DIRECTORY, "Verify regular directory type (nofollow)");
+
+    SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(target, NULL, nofollow_props), "Verify NULL info existence check works");
+    SDLTest_AssertCheck(!SDL_GetPathInfoWithProperties(FILESYSTEM_TEST_ROOT "/pinfo/nope", NULL, nofollow_props), "Verify nonexistent path fails");
+
+    /* Symlink inspection tests */
+    if (CreateLink("target.txt", link_file, true)) {
+        SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(link_file, &info, 0), "Verify default props follow file symlink");
+        SDLTest_AssertCheck(info.type == SDL_PATHTYPE_FILE && info.size == 10, "Verify followed file symlink reports target file and size");
+
+        SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(link_file, &info, follow_props), "Verify follow_symlinks=true follows file symlink");
+        SDLTest_AssertCheck(info.type == SDL_PATHTYPE_FILE && info.size == 10, "Verify follow_symlinks=true reports target file and size");
+
+        SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(link_file, &info, nofollow_props), "Verify follow_symlinks=false inspects file symlink itself");
+        SDLTest_AssertCheck(info.type == SDL_PATHTYPE_OTHER, "Verify unfollowed file symlink reports SDL_PATHTYPE_OTHER, got %d", (int)info.type);
+
+        if (CreateLink("pinfo", link_dir, true)) {
+            SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(link_dir, &info, follow_props), "Verify follow_symlinks=true follows directory symlink");
+            SDLTest_AssertCheck(info.type == SDL_PATHTYPE_DIRECTORY, "Verify followed directory symlink reports SDL_PATHTYPE_DIRECTORY");
+
+            SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(link_dir, &info, nofollow_props), "Verify follow_symlinks=false inspects directory symlink itself");
+            SDLTest_AssertCheck(info.type == SDL_PATHTYPE_OTHER, "Verify unfollowed directory symlink reports SDL_PATHTYPE_OTHER, got %d", (int)info.type);
+        }
+
+        if (CreateLink("missing_target.txt", broken_link, true)) {
+            SDLTest_AssertCheck(!SDL_GetPathInfoWithProperties(broken_link, &info, follow_props), "Verify follow_symlinks=true fails on broken symlink");
+            SDLTest_AssertCheck(info.type == SDL_PATHTYPE_NONE, "Verify broken symlink with follow sets SDL_PATHTYPE_NONE");
+
+            SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(broken_link, &info, nofollow_props), "Verify follow_symlinks=false succeeds on broken symlink");
+            SDLTest_AssertCheck(info.type == SDL_PATHTYPE_OTHER, "Verify broken symlink with nofollow reports SDL_PATHTYPE_OTHER");
+            SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(broken_link, NULL, nofollow_props), "Verify NULL info existence check succeeds on broken symlink with nofollow");
+        }
+
+        if (CreateLink("loop_link.txt", loop_link, true)) {
+            SDLTest_AssertCheck(!SDL_GetPathInfoWithProperties(loop_link, &info, follow_props), "Verify follow_symlinks=true fails on symlink loop");
+            SDLTest_AssertCheck(SDL_GetPathInfoWithProperties(loop_link, &info, nofollow_props), "Verify follow_symlinks=false succeeds on symlink loop");
+            SDLTest_AssertCheck(info.type == SDL_PATHTYPE_OTHER, "Verify symlink loop with nofollow reports SDL_PATHTYPE_OTHER");
+        }
+    }
+
+    SDL_DestroyProperties(follow_props);
+    SDL_DestroyProperties(nofollow_props);
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 static const SDLTest_TestCaseReference filesystemTestCopyFileToItself = {
@@ -840,6 +928,10 @@ static const SDLTest_TestCaseReference filesystemTestRealPath = {
     filesystem_testRealPath, "filesystem_testRealPath", "Test resolving canonical paths and symlinks with SDL_realpath", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference filesystemTestGetPathInfoWithProperties = {
+    filesystem_testGetPathInfoWithProperties, "filesystem_testGetPathInfoWithProperties", "Test SDL_GetPathInfoWithProperties with follow/no-follow symlink options", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCopyFileToItself,
     &filesystemTestGlobCaseInsensitivePath,
@@ -850,6 +942,7 @@ static const SDLTest_TestCaseReference *filesystemTests[] = {
     &filesystemTestCreateTempFile,
     &filesystemTestCreateTempDirectory,
     &filesystemTestRealPath,
+    &filesystemTestGetPathInfoWithProperties,
     NULL
 };
 

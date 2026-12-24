@@ -37,6 +37,7 @@ extern bool SDL_SYS_RenamePath(const char *oldpath, const char *newpath);
 extern bool SDL_SYS_CopyFile(const char *oldpath, const char *newpath);
 extern bool SDL_SYS_CreateDirectory(const char *path);
 extern bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info);
+extern bool SDL_SYS_GetPathInfoWithOptions(const char *path, SDL_PathInfo *info, bool follow_symlinks);
 extern SDL_IOStream *SDL_SYS_CreateSafeTempFile(void);
 extern char *SDL_SYS_CreateTempDirectory(void);
 

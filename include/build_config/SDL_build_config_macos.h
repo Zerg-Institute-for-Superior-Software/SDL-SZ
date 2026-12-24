@@ -50,6 +50,7 @@
 #define HAVE_MALLOC 1
 #define HAVE_GETENV 1
 #define HAVE_GETHOSTNAME 1
+#define HAVE_LSTAT 1
 #define HAVE_REALPATH 1
 #define HAVE_SETENV 1
 #define HAVE_PUTENV 1

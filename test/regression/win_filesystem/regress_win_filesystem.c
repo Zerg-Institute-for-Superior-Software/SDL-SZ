@@ -306,6 +306,49 @@ static void realpath_junction(void)
     CHECK(SDL_RemovePath("regress_rp_junction"));
 }
 
+static void path_info_junction_nofollow(void)
+{
+    SDL_PathInfo info;
+    SDL_PropertiesID follow_props = SDL_CreateProperties();
+    SDL_PropertiesID nofollow_props = SDL_CreateProperties();
+
+    REQUIRE(follow_props != 0);
+    REQUIRE(nofollow_props != 0);
+    REQUIRE(SDL_SetBooleanProperty(follow_props, SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN, true));
+    REQUIRE(SDL_SetBooleanProperty(nofollow_props, SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN, false));
+
+    if (!CreateJunction("regress_nf_junction", "regress_nf_target")) {
+        SDL_DestroyProperties(follow_props);
+        SDL_DestroyProperties(nofollow_props);
+        SKIP("can't create a junction here");
+    }
+
+    CHECK(SDL_GetPathInfoWithProperties("regress_nf_junction", &info, 0));
+    CHECK_INT(info.type, SDL_PATHTYPE_DIRECTORY);
+
+    CHECK(SDL_GetPathInfoWithProperties("regress_nf_junction", &info, follow_props));
+    CHECK_INT(info.type, SDL_PATHTYPE_DIRECTORY);
+
+    CHECK(SDL_GetPathInfoWithProperties("regress_nf_junction", &info, nofollow_props));
+    CHECK_INT(info.type, SDL_PATHTYPE_OTHER);
+
+    CHECK(SDL_GetPathInfoWithProperties("regress_nf_target", &info, nofollow_props));
+    CHECK_INT(info.type, SDL_PATHTYPE_DIRECTORY);
+
+    /* Remove target so the junction becomes dangling */
+    CHECK(SDL_RemovePath("regress_nf_target"));
+    CHECK(!SDL_GetPathInfoWithProperties("regress_nf_junction", &info, follow_props));
+    CHECK_INT(info.type, SDL_PATHTYPE_NONE);
+
+    CHECK(SDL_GetPathInfoWithProperties("regress_nf_junction", &info, nofollow_props));
+    CHECK_INT(info.type, SDL_PATHTYPE_OTHER);
+    CHECK(SDL_GetPathInfoWithProperties("regress_nf_junction", NULL, nofollow_props));
+
+    SDL_DestroyProperties(follow_props);
+    SDL_DestroyProperties(nofollow_props);
+    CHECK(SDL_RemovePath("regress_nf_junction"));
+}
+
 static void create_directory_junction(void)
 {
     /* A file isn't a directory */
@@ -516,6 +559,7 @@ static const RegressionCase cases[] = {
     { "path_info_symlink", path_info_symlink },
     { "path_info_junction", path_info_junction },
     { "realpath_junction", realpath_junction },
+    { "path_info_junction_nofollow", path_info_junction_nofollow },
     { "create_directory_junction", create_directory_junction },
     { "glob_junction_cycle", glob_junction_cycle },
     { "user_folder_leak", user_folder_leak },

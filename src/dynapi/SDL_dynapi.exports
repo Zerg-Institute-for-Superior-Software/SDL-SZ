@@ -1350,3 +1350,4 @@ _SDL_GetWindowIDFromEvent
 _SDL_CreateTempFile
 _SDL_CreateTempDirectory
 _SDL_realpath
+_SDL_GetPathInfoWithProperties

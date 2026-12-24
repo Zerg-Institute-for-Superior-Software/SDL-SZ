@@ -1351,6 +1351,7 @@ SDL3_0.0.0 {
     SDL_CreateTempFile;
     SDL_CreateTempDirectory;
     SDL_realpath;
+    SDL_GetPathInfoWithProperties;
     # extra symbols go here (don't modify this line)
   local: *;
 };

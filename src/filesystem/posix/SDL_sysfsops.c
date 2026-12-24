@@ -405,7 +405,17 @@ bool SDL_SYS_CreateDirectory(const char *path)
     return true;
 }
 
-bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
+static int POSIX_StatPath(const char *path, struct stat *statbuf, bool follow_symlinks)
+{
+#if defined(HAVE_LSTAT)
+    return follow_symlinks ? stat(path, statbuf) : lstat(path, statbuf);
+#else
+    (void)follow_symlinks;
+    return stat(path, statbuf);
+#endif
+}
+
+bool SDL_SYS_GetPathInfoWithOptions(const char *path, SDL_PathInfo *info, bool follow_symlinks)
 {
     struct stat statbuf;
     int rc;
@@ -414,7 +424,7 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     if (*path == '\0') {
         return SDL_SetError("No such file or directory");
     } else if (*path == '/') {
-        rc = stat(path, &statbuf);
+        rc = POSIX_StatPath(path, &statbuf, follow_symlinks);
     } else if (SDL_strncmp(path, "assets://", 9) == 0) {
         return SDL_PlatformGetAssetPathInfo(path, info);
     } else {
@@ -423,7 +433,7 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
         if (!apath) {
             return false;
         }
-        rc = stat(apath, &statbuf);
+        rc = POSIX_StatPath(apath, &statbuf, follow_symlinks);
         SDL_free(apath);
     }
     if (rc < 0) {  // Maybe it's an asset... that didn't use an "assets://" URL?
@@ -431,7 +441,7 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     }
 #elif defined(SDL_PLATFORM_IOS)
     if (*path == '/') {
-        rc = stat(path, &statbuf);
+        rc = POSIX_StatPath(path, &statbuf, follow_symlinks);
     } else {
         char *base = SDL_GetPrefPath("", "");
         if (!base) {
@@ -444,15 +454,15 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
         if (!apath) {
             return false;
         }
-        rc = stat(apath, &statbuf);
+        rc = POSIX_StatPath(apath, &statbuf, follow_symlinks);
         SDL_free(apath);
 
         if (rc < 0) {
-            rc = stat(path, &statbuf);
+            rc = POSIX_StatPath(path, &statbuf, follow_symlinks);
         }
     }
 #else
-    rc = stat(path, &statbuf);
+    rc = POSIX_StatPath(path, &statbuf, follow_symlinks);
 #endif
     if (rc < 0) {
         return SDL_SetError("Can't stat: %s", strerror(errno));
@@ -483,6 +493,11 @@ bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
     info->access_time = (SDL_Time)SDL_SECONDS_TO_NS(statbuf.st_atime);
 #endif
     return true;
+}
+
+bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info)
+{
+    return SDL_SYS_GetPathInfoWithOptions(path, info, true);
 }
 
 // Note that this is actually part of filesystem, not fsops, but everything that uses posix fsops uses this implementation, even with separate filesystem code.
