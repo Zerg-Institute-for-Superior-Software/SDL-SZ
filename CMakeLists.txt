@@ -721,7 +721,7 @@ if(MSVC)
   endif()
 
   # for VS >= 17.14 targeting ARM64: inline the Interlocked funcs
-  if(MSVC_VERSION GREATER 1943 AND SDL_CPU_ARM64 AND NOT SDL_LIBC)
+  if(MSVC_VERSION GREATER 1943 AND SDL_CPU_ARM64 AND NOT SDL_LIBC AND NOT MSVC_CLANG)
     sdl_compile_options(PRIVATE "/forceInterlockedFunctions-")
   endif()
 endif()
