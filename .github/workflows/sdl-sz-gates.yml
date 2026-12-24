@@ -132,6 +132,10 @@ jobs:
 
   sanitizers:
     name: 'Sanitizers (${{ matrix.target.name }})'
+    # Stagger after regression-matrix so macOS jobs do not saturate the macOS runner
+    # concurrency pool alongside Build (All) and hit GitHub's 15-minute queue timeout.
+    needs: [regression-matrix]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.target.os }}
     defaults:
       run:

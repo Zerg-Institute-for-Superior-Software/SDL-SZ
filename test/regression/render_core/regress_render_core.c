@@ -1020,6 +1020,45 @@ static int CountDifferentPixels(const SDL_Surface *a, const SDL_Surface *b)
     return count;
 }
 
+static bool (*RealQueueGeometry)(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
+                                 const float *xy, int xy_stride, const SDL_FColor *color, int color_stride, const float *uv, int uv_stride,
+                                 int num_vertices, const void *indices, int num_indices, int size_indices,
+                                 float scale_x, float scale_y);
+static float last_geom_xy[8];
+static float last_geom_scale[2];
+static int last_geom_dst[12];
+static bool last_geom_valid;
+
+static bool CaptureQueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,
+                                 const float *xy, int xy_stride, const SDL_FColor *color, int color_stride, const float *uv, int uv_stride,
+                                 int num_vertices, const void *indices, int num_indices, int size_indices,
+                                 float scale_x, float scale_y)
+{
+    int v;
+    bool ok;
+
+    last_geom_valid = (num_vertices == 4);
+    last_geom_scale[0] = scale_x;
+    last_geom_scale[1] = scale_y;
+    for (v = 0; v < 4 && v < num_vertices; ++v) {
+        const float *p = (const float *)((const char *)xy + v * xy_stride);
+        last_geom_xy[v * 2] = p[0];
+        last_geom_xy[v * 2 + 1] = p[1];
+    }
+    ok = RealQueueGeometry(renderer, cmd, texture, xy, xy_stride, color, color_stride, uv, uv_stride,
+                           num_vertices, indices, num_indices, size_indices, scale_x, scale_y);
+    if (ok && renderer->vertex_data && cmd->data.draw.count == 6) {
+        const Uint8 *base = (const Uint8 *)renderer->vertex_data + cmd->data.draw.first;
+        for (v = 0; v < 6; ++v) {
+            /* GeometryCopyData: SDL_Point src (8B), SDL_Point dst (8B), SDL_Color (4B) = 20B */
+            const SDL_Point *dst = (const SDL_Point *)(base + v * 20 + 8);
+            last_geom_dst[v * 2] = dst->x;
+            last_geom_dst[v * 2 + 1] = dst->y;
+        }
+    }
+    return ok;
+}
+
 static void DumpSurfaceStats(const char *label, const SDL_Surface *s)
 {
     int non_black = 0;
@@ -1079,11 +1118,16 @@ static void rotation_by_many_turns(void)
         printf("%s\n", i == 0 ? "with QueueCopyEx()" : "without QueueCopyEx()");
         if (i == 1) {
             renderer->QueueCopyEx = NULL;
+            RealQueueGeometry = renderer->QueueGeometry;
+            renderer->QueueGeometry = CaptureQueueGeometry;
         }
         for (j = 0; j < (int)(SDL_arraysize(directions) * SDL_arraysize(flips)); ++j) {
             const double direction = directions[j / SDL_arraysize(flips)];
             const SDL_FlipMode flip = flips[j % SDL_arraysize(flips)];
-            SDL_Surface *expected = DrawRotated(renderer, texture, direction, flip);
+            SDL_Surface *expected;
+
+            last_geom_valid = false;
+            expected = DrawRotated(renderer, texture, direction, flip);
 
             if (last) {
                 const int diff = CountDifferentPixels(expected, last);
@@ -1091,6 +1135,16 @@ static void rotation_by_many_turns(void)
                     printf("j=%d direction=%g flip=%d had 0 different pixels from previous\n", j, direction, (int)flip);
                     DumpSurfaceStats("expected", expected);
                     DumpSurfaceStats("last", last);
+                    if (last_geom_valid) {
+                        printf("  scale=(%g,%g) xy=(%g,%g) (%g,%g) (%g,%g) (%g,%g)\n",
+                               last_geom_scale[0], last_geom_scale[1],
+                               last_geom_xy[0], last_geom_xy[1], last_geom_xy[2], last_geom_xy[3],
+                               last_geom_xy[4], last_geom_xy[5], last_geom_xy[6], last_geom_xy[7]);
+                        printf("  sw_dst=(%d,%d) (%d,%d) (%d,%d) | (%d,%d) (%d,%d) (%d,%d)\n",
+                               last_geom_dst[0], last_geom_dst[1], last_geom_dst[2], last_geom_dst[3],
+                               last_geom_dst[4], last_geom_dst[5], last_geom_dst[6], last_geom_dst[7],
+                               last_geom_dst[8], last_geom_dst[9], last_geom_dst[10], last_geom_dst[11]);
+                    }
                 }
                 CHECK(diff > 0);
             }
@@ -1108,6 +1162,9 @@ static void rotation_by_many_turns(void)
             last = expected;
         }
         SDL_DestroySurface(last);
+        if (i == 1) {
+            renderer->QueueGeometry = RealQueueGeometry;
+        }
     }
 
     SDL_DestroyTexture(texture);

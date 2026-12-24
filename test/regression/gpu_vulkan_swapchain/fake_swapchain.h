@@ -21,6 +21,12 @@
 
 #define FAKE_MAX_SUBMISSIONS 32
 
+/* FakeObject.memory of a surface */
+typedef struct FakeSurface
+{
+    SDL_WindowID window_id;
+} FakeSurface;
+
 /* FakeObject.memory of a swapchain */
 typedef struct FakeSwapchain
 {
@@ -90,11 +96,21 @@ static bool FakeSurfaceIsLost(void)
 
 static bool FakeWindow_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window, VkInstance instance, const struct VkAllocationCallbacks *allocator, VkSurfaceKHR *surface)
 {
+    FakeObject *object;
+    FakeSurface *data;
+
     /* Like most video drivers, this doesn't write to the surface if it fails */
     if (FakeFails("Vulkan_CreateSurface")) {
         return SDL_SetError("The window has no surface");
     }
-    *surface = (VkSurfaceKHR)(uintptr_t)FakeCreate(VK_OBJECT_TYPE_SURFACE_KHR);
+    data = (FakeSurface *)calloc(1, sizeof(*data));
+    if (!data) {
+        abort();
+    }
+    data->window_id = SDL_GetWindowID(window);
+    object = FakeCreate(VK_OBJECT_TYPE_SURFACE_KHR);
+    object->memory = data;
+    *surface = (VkSurfaceKHR)(uintptr_t)object;
     fake_queue.surface_calls = 0;
     ++fake_queue.num_new_surfaces;
     return true;
@@ -122,15 +138,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceSupportKHR(
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice device, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR *capabilities)
 {
-    FakeFind(VK_OBJECT_TYPE_SURFACE_KHR, FAKE_HANDLE(surface));
+    FakeObject *object = FakeFind(VK_OBJECT_TYPE_SURFACE_KHR, FAKE_HANDLE(surface));
     if (FakeSurfaceIsLost()) {
         return VK_ERROR_SURFACE_LOST_KHR;
     }
     SDL_zerop(capabilities);
     capabilities->minImageCount = 2;
     if (!fake_queue.minimized) {
-        capabilities->currentExtent.width = 64;
-        capabilities->currentExtent.height = 64;
+        int w = 64;
+        int h = 64;
+        if (object && object->memory) {
+            SDL_Window *window = SDL_GetWindowFromID(((const FakeSurface *)object->memory)->window_id);
+            if (window) {
+                SDL_GetWindowSizeInPixels(window, &w, &h);
+            }
+        }
+        capabilities->currentExtent.width = (uint32_t)((w > 0) ? w : 64);
+        capabilities->currentExtent.height = (uint32_t)((h > 0) ? h : 64);
         capabilities->minImageExtent.width = 1;
         capabilities->minImageExtent.height = 1;
         capabilities->maxImageExtent.width = 4096;
