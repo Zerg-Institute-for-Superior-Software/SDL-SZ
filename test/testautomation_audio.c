@@ -1567,13 +1567,12 @@ static int SDLCALL audio_putPlanarDataTooLarge(void *arg)
 
     for (i = 0; i < SDL_arraysize(tests); ++i) {
         const SDL_AudioSpec spec = { tests[i].format, tests[i].channels, 48000 };
-        const void *channel_buffers[8];
+        const void *channel_buffers[8] = { NULL };
         SDL_AudioStream *stream;
         int queued;
         bool result;
 
         /* NULL means silence, so that the test doesn't need gigabytes of samples */
-        SDL_zeroa(channel_buffers);
         if (spec.channels == 1) {
             channel_buffers[0] = samples;
         }

@@ -77,3 +77,8 @@ add_sdl_regression_test(gpu_webgpu
         depth_download_padding
         unaligned_copy
 )
+
+if(MSVC)
+    # Included src/gpu/webgpu/SDL_gpu_webgpu.c uses signed int loop counters against Uint32/size_t counts.
+    target_compile_options(regress_gpu_webgpu PRIVATE /wd4018)
+endif()

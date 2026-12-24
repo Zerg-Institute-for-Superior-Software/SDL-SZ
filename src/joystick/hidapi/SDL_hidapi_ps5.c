@@ -1579,9 +1579,12 @@ static bool VerifyCRC(Uint8 *data, int size)
 
 static bool HIDAPI_DriverPS5_IsPacketValid(SDL_DriverPS5_Context *ctx, Uint8 *data, int size)
 {
+    if (size <= 0) {
+        return false;
+    }
     switch (data[0]) {
     case k_EPS5ReportIdState:
-        if (ctx->is_dongle && size >= (1 + sizeof(PS5StatePacketAlt_t))) {
+        if (ctx->is_dongle && size >= (int)(1 + sizeof(PS5StatePacketAlt_t))) {
             // The report timestamp doesn't change when the controller isn't connected
             PS5StatePacketAlt_t *packet = (PS5StatePacketAlt_t *)&data[1];
             if (SDL_memcmp(packet->rgucPacketSequence, ctx->last_state.state.rgucPacketSequence, sizeof(packet->rgucPacketSequence)) == 0) {
@@ -1600,7 +1603,7 @@ static bool HIDAPI_DriverPS5_IsPacketValid(SDL_DriverPS5_Context *ctx, Uint8 *da
             // This is non-enhanced mode, this packet is fine
             return true;
         }
-        if (size >= (1 + (ctx->use_alternate_report ? sizeof(PS5StatePacketAlt_t) : sizeof(PS5StatePacket_t)))) {
+        if (size >= (int)(1 + (ctx->use_alternate_report ? sizeof(PS5StatePacketAlt_t) : sizeof(PS5StatePacket_t)))) {
             return true;
         }
         break;

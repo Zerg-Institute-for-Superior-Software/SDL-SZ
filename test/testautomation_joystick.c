@@ -16,7 +16,11 @@
 /* Create a 32-bit writable surface for blitting tests */
 static void SDLCALL joystickSetUp(void **arg)
 {
-    SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    bool ret = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    SDLTest_AssertCheck(ret == true, "Check result from SDL_InitSubSystem(SDL_INIT_GAMEPAD)");
+    if (!ret) {
+        SDLTest_LogError("%s", SDL_GetError());
+    }
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 }

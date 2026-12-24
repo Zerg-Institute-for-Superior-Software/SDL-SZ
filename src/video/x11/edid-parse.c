@@ -563,8 +563,8 @@ decode_cta_block (const uchar *edid,
 MonitorInfo *
 decode_edid (const uchar *edid, size_t size)
 {
-    const int EDID_PAGE_SIZE = 128;
-    int num_blocks = (size / EDID_PAGE_SIZE);
+    const size_t EDID_PAGE_SIZE = 128;
+    size_t num_blocks = (size / EDID_PAGE_SIZE);
     MonitorInfo *info;
 
     if (num_blocks < 1 || (size % EDID_PAGE_SIZE) != 0) {
@@ -588,8 +588,8 @@ decode_edid (const uchar *edid, size_t size)
     }
     
     if (num_blocks > 1) {
-	for (int i = 1; i < num_blocks; ++i) {
-	    int offset = i * EDID_PAGE_SIZE;
+	for (size_t i = 1; i < num_blocks; ++i) {
+	    size_t offset = i * EDID_PAGE_SIZE;
 	    uchar extension = edid[offset];
 	    if (extension == 0x02) {
 		// CTA-861 Extension Block

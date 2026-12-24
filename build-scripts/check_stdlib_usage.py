@@ -177,6 +177,7 @@ EXCLUDED_PATHS = (
     "build-scripts/gen_audio_resampler_filter.c",
     "build-scripts/gen_audio_channel_conversion.c",
     "test/win32/sdlprocdump.c",
+    "test/regression/",
 )
 
 
