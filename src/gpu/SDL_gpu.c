@@ -812,35 +812,50 @@ static const SDL_GPUBootstrap * SDL_GPUSelectBackend(SDL_PropertiesID props)
     return NULL;
 }
 
-static void SDL_GPU_FillProperties(
+static bool SDL_GPU_FillProperties(
     SDL_PropertiesID props,
     SDL_GPUShaderFormat format_flags,
     bool debug_mode,
     const char *name)
 {
-    if (format_flags & SDL_GPU_SHADERFORMAT_PRIVATE) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN, true);
+    if (!props) {
+        return false;
     }
-    if (format_flags & SDL_GPU_SHADERFORMAT_SPIRV) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_PRIVATE) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN, true)) {
+        return false;
     }
-    if (format_flags & SDL_GPU_SHADERFORMAT_DXBC) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, true);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_SPIRV) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true)) {
+        return false;
     }
-    if (format_flags & SDL_GPU_SHADERFORMAT_DXIL) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_DXBC) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, true)) {
+        return false;
     }
-    if (format_flags & SDL_GPU_SHADERFORMAT_MSL) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_DXIL) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true)) {
+        return false;
     }
-    if (format_flags & SDL_GPU_SHADERFORMAT_METALLIB) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN, true);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_MSL) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true)) {
+        return false;
     }
-    if (format_flags & SDL_GPU_SHADERFORMAT_WGSL) {
-        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN, true);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_METALLIB) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN, true)) {
+        return false;
     }
-    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug_mode);
-    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, name);
+    if ((format_flags & SDL_GPU_SHADERFORMAT_WGSL) &&
+        !SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN, true)) {
+        return false;
+    }
+    if (!SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug_mode)) {
+        return false;
+    }
+    if (name && !SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, name)) {
+        return false;
+    }
+    return true;
 }
 #endif // SDL_GPU_DISABLED
 
@@ -849,10 +864,11 @@ bool SDL_GPUSupportsShaderFormats(
     const char *name)
 {
 #ifndef SDL_GPU_DISABLED
-    bool result;
+    bool result = false;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_GPU_FillProperties(props, format_flags, false, name);
-    result = SDL_GPUSupportsProperties(props);
+    if (SDL_GPU_FillProperties(props, format_flags, false, name)) {
+        result = SDL_GPUSupportsProperties(props);
+    }
     SDL_DestroyProperties(props);
     return result;
 #else
@@ -877,10 +893,11 @@ SDL_GPUDevice *SDL_CreateGPUDevice(
     const char *name)
 {
 #ifndef SDL_GPU_DISABLED
-    SDL_GPUDevice *result;
+    SDL_GPUDevice *result = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_GPU_FillProperties(props, format_flags, debug_mode, name);
-    result = SDL_CreateGPUDeviceWithProperties(props);
+    if (SDL_GPU_FillProperties(props, format_flags, debug_mode, name)) {
+        result = SDL_CreateGPUDeviceWithProperties(props);
+    }
     SDL_DestroyProperties(props);
     return result;
 #else

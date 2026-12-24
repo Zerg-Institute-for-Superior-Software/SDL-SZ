@@ -16,6 +16,7 @@
 #include "gpu/SDL_sysgpu.h"
 
 #include "regression.h"
+#include "../../testautomation_memory.h"
 
 #define DRIVER_NAME "private"
 
@@ -351,12 +352,17 @@ static bool Fake_PrepareDriver(SDL_VideoDevice *video, SDL_PropertiesID props)
 static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, SDL_PropertiesID props)
 {
     SDL_GPUDevice *result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(*result));
-    REQUIRE(result != NULL);
+    if (!result) {
+        return NULL;
+    }
 
     SDL_zero(driver);
     driver.blit_pipeline_capacity = 2;
     driver.blit_pipelines = (BlitPipelineCacheEntry *)SDL_calloc(driver.blit_pipeline_capacity, sizeof(*driver.blit_pipelines));
-    REQUIRE(driver.blit_pipelines != NULL);
+    if (!driver.blit_pipelines) {
+        SDL_free(result);
+        return NULL;
+    }
 
     ASSIGN_DRIVER_FUNC(AcquireCommandBuffer, Fake)
     ASSIGN_DRIVER_FUNC(BeginComputePass, Fake)
@@ -582,7 +588,7 @@ static void blit_in_two_threads(void)
     SDL_Quit();
 }
 
-static void *SDLCALL FailingRealloc(void *memory, size_t size)
+static void *SDLCALL AlwaysFailingRealloc(void *memory, size_t size)
 {
     return NULL;
 }
@@ -621,7 +627,7 @@ static void blit_without_memory(void)
         destinations[i] = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, formats[i], 1, 1);
         info.destination.texture = destinations[i];
         SDL_ClearError();
-        REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, FailingRealloc, original_free));
+        REQUIRE(SDL_SetMemoryFunctions(original_malloc, original_calloc, AlwaysFailingRealloc, original_free));
         SDL_BlitGPUTexture(command_buffer, &info);
         for (j = 0; j < i; ++j) {
             CHECK(Blit(command_buffer, source, destinations[j]) == pipelines[j]);
@@ -1554,6 +1560,52 @@ static void resource_usage_validation(void)
     SDL_Quit();
 }
 
+/* Failing SDL_CreateProperties() or any SDL_Set*Property() inside SDL_CreateGPUDevice()
+ * or SDL_GPUSupportsShaderFormats() must fail cleanly rather than proceeding with
+ * missing shader format, debug_mode, or driver-name properties. */
+static void create_device_properties_oom(void)
+{
+    int i;
+    int oom_failures = 0;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    /* Warm up global properties table once so subsequent iterations fail inside CreateProperties/Set*Property */
+    CHECK(SDL_GPUSupportsShaderFormats(SDL_GPU_SHADERFORMAT_PRIVATE, DRIVER_NAME));
+
+    for (i = 0; i < 16; ++i) {
+        SDL_GPUDevice *device;
+        bool supported;
+        bool alloc_failed;
+
+        FailAllocation(i);
+        supported = SDL_GPUSupportsShaderFormats(
+            SDL_GPU_SHADERFORMAT_PRIVATE | SDL_GPU_SHADERFORMAT_SPIRV,
+            DRIVER_NAME);
+        alloc_failed = RestoreAllocations();
+        if (alloc_failed) {
+            CHECK(!supported);
+            ++oom_failures;
+        }
+
+        FailAllocation(i);
+        device = SDL_CreateGPUDevice(
+            SDL_GPU_SHADERFORMAT_PRIVATE | SDL_GPU_SHADERFORMAT_SPIRV,
+            true,
+            DRIVER_NAME);
+        alloc_failed = RestoreAllocations();
+        if (alloc_failed) {
+            CHECK(device == NULL);
+            ++oom_failures;
+        } else if (device) {
+            CHECK(device->debug_mode);
+            SDL_DestroyGPUDevice(device);
+        }
+    }
+
+    CHECK(oom_failures > 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -1565,6 +1617,7 @@ static const RegressionCase cases[] = {
     { "viewport_of_mip_level", viewport_of_mip_level },
     { "negative_scissor", negative_scissor },
     { "resource_usage_validation", resource_usage_validation },
+    { "create_device_properties_oom", create_device_properties_oom },
     { NULL, NULL }
 };
 

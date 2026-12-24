@@ -87,24 +87,13 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
 
 SDL_Tray *SDL_CreateTray(SDL_Surface *icon, const char *tooltip)
 {
-    SDL_Tray *tray;
-    SDL_PropertiesID props;
-
-    props = SDL_CreateProperties();
-
-    if (!props) {
-        return NULL;
+    SDL_Tray *tray = NULL;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    if (props &&
+        (!icon || SDL_SetPointerProperty(props, SDL_PROP_TRAY_CREATE_ICON_POINTER, icon)) &&
+        (!tooltip || SDL_SetStringProperty(props, SDL_PROP_TRAY_CREATE_TOOLTIP_STRING, tooltip))) {
+        tray = SDL_CreateTrayWithProperties(props);
     }
-
-    if (icon) {
-        SDL_SetPointerProperty(props, SDL_PROP_TRAY_CREATE_ICON_POINTER, icon);
-    }
-
-    if (tooltip) {
-        SDL_SetStringProperty(props, SDL_PROP_TRAY_CREATE_TOOLTIP_STRING, tooltip);
-    }
-
-    tray = SDL_CreateTrayWithProperties(props);
     SDL_DestroyProperties(props);
     return tray;
 }

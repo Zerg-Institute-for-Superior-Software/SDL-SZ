@@ -59,15 +59,15 @@ bool SDL_get_zenity_version(int *major, int *minor)
     const char *argv[] = { "zenity", "--version", NULL };
     bool result = false;
 
+    SDL_Process *process = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    if (!props) {
-        return false;
+    if (props &&
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL)) {
+        process = SDL_CreateProcessWithProperties(props);
     }
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv);
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
-    SDL_Process *process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     if (!process) {
         return false;
@@ -184,18 +184,14 @@ bool SDL_Zenity_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *bu
     }
     argv[argc] = NULL;
 
+    process = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
-    if (!props) {
-        return false;
+    if (props &&
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER,
+                              buttonID ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL)) {
+        process = SDL_CreateProcessWithProperties(props);
     }
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv);
-    // If buttonID is set we need to wait and read the results
-    if (buttonID) {
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    } else {
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_NULL);
-    }
-    process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     if (!process) {
         return false;

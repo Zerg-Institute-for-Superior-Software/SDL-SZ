@@ -86,13 +86,12 @@ bool SDL_SYS_OpenURL(const char *url)
     }
 
     SDL_PropertiesID props = SDL_CreateProperties();
-    if (!props) {
-        goto done;
+    if (props &&
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args) &&
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env) &&
+        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true)) {
+        process = SDL_CreateProcessWithProperties(props);
     }
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
-    process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     if (!process) {
         goto done;
