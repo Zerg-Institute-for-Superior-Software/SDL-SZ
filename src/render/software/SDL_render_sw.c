@@ -537,6 +537,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
     int applyModulation = false;
     int blitRequired = false;
     int isOpaque = false;
+    SDL_PixelFormat tmp_format;
 
     if (!SDL_SurfaceValid(surface)) {
         return false;
@@ -582,7 +583,10 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
 
     // SDLgfx_rotateSurface only accepts 32-bit surfaces with a 8888 layout. Everything else has to be converted.
     if (!(SDL_BITSPERPIXEL(src->format) == 32 && SDL_PIXELLAYOUT(src->format) == SDL_PACKEDLAYOUT_8888)) {
+        tmp_format = SDL_PromotePixelFormatTo8888(src->format);
         blitRequired = true;
+    } else {
+        tmp_format = src->format;
     }
 
     // If scaling and cropping is necessary, it has to be taken care of before the rotation.
@@ -611,7 +615,8 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
      * to clear the pixels in the destination surface. The other steps are explained below.
      */
     if (blendmode == SDL_BLENDMODE_NONE && !isOpaque) {
-        mask = SDL_CreateSurfaceZeroed(final_rect->w, final_rect->h, SDL_PIXELFORMAT_ARGB8888);
+        SDL_PixelFormat mask_format = SDL_PromotePixelFormatToAlpha(tmp_format);
+        mask = SDL_CreateSurfaceZeroed(final_rect->w, final_rect->h, mask_format);
         if (!mask) {
             result = false;
         } else {
@@ -624,7 +629,8 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
      */
     if (result && (blitRequired || applyModulation)) {
         SDL_Rect scale_rect = tmp_rect;
-        src_scaled = SDL_CreateSurfaceUninitialized(final_rect->w, final_rect->h, SDL_PIXELFORMAT_ARGB8888);
+        tmp_format = SDL_PromotePixelFormatToAlpha(tmp_format);
+        src_scaled = SDL_CreateSurfaceUninitialized(final_rect->w, final_rect->h, tmp_format);
         if (!src_scaled) {
             result = false;
         } else {
@@ -1075,7 +1081,10 @@ static void SW_RunCommands(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Ren
                     // Palettes can have transparent colors, and the intermediate surface doesn't have a palette
                     SDL_PixelFormat tmp_format = surface->format;
                     if (SDL_ISPIXELFORMAT_ALPHA(src->format) || SDL_ISPIXELFORMAT_INDEXED(src->format) || SDL_ISPIXELFORMAT_INDEXED(surface->format)) {
-                        tmp_format = SDL_PIXELFORMAT_ARGB8888;
+                        tmp_format = SDL_PromotePixelFormatToAlpha(SDL_PromotePixelFormatTo8888(surface->format));
+                    } else if (cmd->data.draw.texture_scale_mode == SDL_SCALEMODE_LINEAR) {
+                        // Linear scaling expects an 8888 format - convert here to avoid extra steps later
+                        tmp_format = SDL_PromotePixelFormatTo8888(surface->format);
                     }
                     SDL_Surface *tmp = SDL_CreateSurfaceUninitialized(dstrect->w, dstrect->h, tmp_format);
                     // Scale to an intermediate surface, then blit

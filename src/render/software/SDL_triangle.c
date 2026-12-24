@@ -320,9 +320,9 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
     if (blend != SDL_BLENDMODE_NONE) {
         SDL_PixelFormat format = dst->format;
 
-        // need a format that can store the alpha of the colors
+        // need a format that can store 8-bit alpha while matching dst channel order
         if (dst->fmt->Abits < 8) {
-            format = SDL_PIXELFORMAT_ARGB8888;
+            format = SDL_PromotePixelFormatToAlpha(SDL_PromotePixelFormatTo8888(dst->format));
         }
 
         // Use an intermediate surface

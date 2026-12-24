@@ -1321,7 +1321,8 @@ static SDL_Surface *SDL_ConvertSurfaceForScaling(SDL_Surface *surface, SDL_Pixel
 {
     SDL_BlendMode blendMode;
     Uint8 r, g, b;
-    SDL_Surface *convert = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
+    SDL_PixelFormat format = SDL_PromotePixelFormatToAlpha(SDL_PromotePixelFormatTo8888(dst_format));
+    SDL_Surface *convert = SDL_ConvertSurface(surface, format);
     if (!convert) {
         return NULL;
     }
@@ -2690,7 +2691,7 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
                SDL_BYTESPERPIXEL(surface->format) >= 1 && SDL_BYTESPERPIXEL(surface->format) <= 4) {
         rotated = SDL_RotateSurfaceWithColorKey(surface, angle, &rect_dest, cangle, sangle, &center);
     } else {
-        SDL_Surface *convert = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *convert = SDL_ConvertSurface(surface, SDL_PromotePixelFormatToAlpha(SDL_PromotePixelFormatTo8888(surface->format)));
         if (convert) {
             const bool has_alpha = SDL_ISPIXELFORMAT_ALPHA(surface->format);
             const bool has_colorkey = SDL_SurfaceHasColorKey(convert);
@@ -3310,7 +3311,7 @@ static bool SDL_PremultiplyAlphaPixelsAndColorspace(int width, int height, SDL_P
             src_format == SDL_PIXELFORMAT_BGRA8888) {
             format = src_format;
         } else {
-            format = SDL_PIXELFORMAT_ARGB8888;
+            format = SDL_PromotePixelFormatToAlpha(SDL_PromotePixelFormatTo8888(dst_format));
         }
     }
     if (linear) {

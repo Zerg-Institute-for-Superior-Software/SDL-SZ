@@ -14183,6 +14183,164 @@ static int SDLCALL surface_testConvertUnalignedSwizzle(void *arg)
 }
 
 
+/**
+ * Tests intermediate surface pixel format promotion across PremultiplyAlpha,
+ * RotateSurface, sub-8bpp scaled blits with colorkey, and YUV-to-RGB conversion.
+ */
+static int SDLCALL surface_testIntermediateFormatPromotion(void *arg)
+{
+    static const SDL_PixelFormat premul_dsts[] = {
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_BGR565,
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_XBGR8888,
+        SDL_PIXELFORMAT_RGBX8888,
+        SDL_PIXELFORMAT_BGRX8888,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_RGBA8888,
+        SDL_PIXELFORMAT_BGRA8888,
+        SDL_PIXELFORMAT_ABGR8888,
+        SDL_PIXELFORMAT_ARGB8888
+    };
+    static const SDL_PixelFormat rotate_formats[] = {
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_BGR565,
+        SDL_PIXELFORMAT_ARGB1555,
+        SDL_PIXELFORMAT_ABGR4444,
+        SDL_PIXELFORMAT_BGRA4444,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24
+    };
+    static const SDL_PixelFormat scaled_dsts[] = {
+        SDL_PIXELFORMAT_XRGB8888,
+        SDL_PIXELFORMAT_XBGR8888,
+        SDL_PIXELFORMAT_RGBX8888,
+        SDL_PIXELFORMAT_BGRX8888,
+        SDL_PIXELFORMAT_RGBA8888,
+        SDL_PIXELFORMAT_RGB565
+    };
+    static const SDL_PixelFormat yuv_dsts[] = {
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_BGR565,
+        SDL_PIXELFORMAT_RGB24,
+        SDL_PIXELFORMAT_BGR24,
+        SDL_PIXELFORMAT_ABGR4444
+    };
+    size_t i;
+
+    /* 1. SDL_PremultiplyAlpha with non-8888 src and opaque/non-ARGB dst formats */
+    for (i = 0; i < SDL_arraysize(premul_dsts); ++i) {
+        SDL_Surface *src = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_ARGB4444);
+        SDL_Surface *dst = SDL_CreateSurface(4, 4, premul_dsts[i]);
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+        bool ok;
+
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create premul surfaces for %s", SDL_GetPixelFormatName(premul_dsts[i]));
+        if (!src || !dst) {
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, SDL_MapSurfaceRGBA(src, 0xFF, 0x00, 0xFF, 0x88)));
+        ok = SDL_PremultiplyAlpha(4, 4, src->format, src->pixels, src->pitch, dst->format, dst->pixels, dst->pitch, false);
+        SDLTest_AssertCheck(ok, "SDL_PremultiplyAlpha ARGB4444 -> %s: %s", SDL_GetPixelFormatName(premul_dsts[i]), SDL_GetError());
+        if (ok) {
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, &a));
+            SDLTest_AssertCheck(r > 100 && r < 160 && g < 16 && b > 100 && b < 160,
+                                "Check premultiplied pixel for %s, got (%u,%u,%u,%u)",
+                                SDL_GetPixelFormatName(premul_dsts[i]), r, g, b, a);
+        }
+        SDL_DestroySurface(dst);
+        SDL_DestroySurface(src);
+    }
+
+    /* 2. SDL_RotateSurface on non-8888 packed/array formats */
+    for (i = 0; i < SDL_arraysize(rotate_formats); ++i) {
+        SDL_Surface *src = SDL_CreateSurface(8, 8, rotate_formats[i]);
+        SDL_Surface *rot;
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+
+        SDLTest_AssertCheck(src != NULL, "Create rotate surface %s", SDL_GetPixelFormatName(rotate_formats[i]));
+        if (!src) {
+            return TEST_ABORTED;
+        }
+        CHECK_FUNC(SDL_FillSurfaceRect, (src, NULL, SDL_MapSurfaceRGBA(src, 0x20, 0xE0, 0x40, 0xFF)));
+        rot = SDL_RotateSurface(src, 90.0f);
+        SDLTest_AssertCheck(rot != NULL, "SDL_RotateSurface(%s, 90): %s", SDL_GetPixelFormatName(rotate_formats[i]), SDL_GetError());
+        if (rot) {
+            SDLTest_AssertCheck(rot->format == rotate_formats[i], "Rotated surface preserves format %s", SDL_GetPixelFormatName(rotate_formats[i]));
+            CHECK_FUNC(SDL_ReadSurfacePixel, (rot, 4, 4, &r, &g, &b, &a));
+            SDLTest_AssertCheck(g > 180 && r < 80, "Check rotated center pixel for %s, got (%u,%u,%u,%u)",
+                                SDL_GetPixelFormatName(rotate_formats[i]), r, g, b, a);
+            SDL_DestroySurface(rot);
+        }
+        SDL_DestroySurface(src);
+    }
+
+    /* 3. Scaled blit from <8bpp indexed surface with colorkey into diverse destination formats */
+    for (i = 0; i < SDL_arraysize(scaled_dsts); ++i) {
+        static const SDL_Color colors[2] = { { 0, 0, 0, 255 }, { 0, 255, 0, 255 } };
+        SDL_Surface *src = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_INDEX4LSB);
+        SDL_Surface *dst = SDL_CreateSurface(8, 8, scaled_dsts[i]);
+        SDL_Palette *pal;
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+
+        SDLTest_AssertCheck(src != NULL && dst != NULL, "Create scaled bitmap surfaces for %s", SDL_GetPixelFormatName(scaled_dsts[i]));
+        if (!src || !dst) {
+            SDL_DestroySurface(src);
+            SDL_DestroySurface(dst);
+            return TEST_ABORTED;
+        }
+        pal = SDL_CreateSurfacePalette(src);
+        SDLTest_AssertCheck(pal != NULL, "Create surface palette");
+        if (pal) {
+            int x, y;
+            CHECK_FUNC(SDL_SetPaletteColors, (pal, colors, 0, 2));
+            SDL_memset(src->pixels, 0, (size_t)src->pitch * src->h);
+            for (y = 0; y < 4; ++y) {
+                for (x = 2; x < 4; ++x) {
+                    CHECK_FUNC(SDL_WriteSurfacePixel, (src, x, y, 0, 255, 0, 255));
+                }
+            }
+            CHECK_FUNC(SDL_SetSurfaceColorKey, (src, true, 0));
+            CHECK_FUNC(SDL_SetSurfaceBlendMode, (src, SDL_BLENDMODE_NONE));
+            CHECK_FUNC(SDL_FillSurfaceRect, (dst, NULL, SDL_MapSurfaceRGB(dst, 255, 0, 0)));
+            CHECK_FUNC(SDL_BlitSurfaceScaled, (src, NULL, dst, NULL, SDL_SCALEMODE_NEAREST));
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, &a));
+            SDLTest_AssertCheck(r > 200 && g < 32, "Colorkey pixel preserved red bg for %s, got (%u,%u,%u,%u)",
+                                SDL_GetPixelFormatName(scaled_dsts[i]), r, g, b, a);
+            CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 6, 4, &r, &g, &b, &a));
+            SDLTest_AssertCheck(g > 200 && r < 32, "Opaque pixel drew green fg for %s, got (%u,%u,%u,%u)",
+                                SDL_GetPixelFormatName(scaled_dsts[i]), r, g, b, a);
+        }
+        SDL_DestroySurface(dst);
+        SDL_DestroySurface(src);
+    }
+
+    /* 4. YUV-to-RGB conversion through intermediate 8888 promotion */
+    for (i = 0; i < SDL_arraysize(yuv_dsts); ++i) {
+        SDL_Surface *yuv = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_IYUV);
+        SDL_Surface *rgb = SDL_CreateSurface(4, 4, yuv_dsts[i]);
+        bool ok;
+
+        SDLTest_AssertCheck(yuv != NULL && rgb != NULL, "Create YUV/RGB surfaces for %s", SDL_GetPixelFormatName(yuv_dsts[i]));
+        if (!yuv || !rgb) {
+            SDL_DestroySurface(yuv);
+            SDL_DestroySurface(rgb);
+            return TEST_ABORTED;
+        }
+        SDL_memset(yuv->pixels, 128, (size_t)yuv->pitch * 6);
+        ok = SDL_ConvertPixels(4, 4, yuv->format, yuv->pixels, yuv->pitch, rgb->format, rgb->pixels, rgb->pitch);
+        SDLTest_AssertCheck(ok, "SDL_ConvertPixels IYUV -> %s: %s", SDL_GetPixelFormatName(yuv_dsts[i]), SDL_GetError());
+        SDL_DestroySurface(rgb);
+        SDL_DestroySurface(yuv);
+    }
+
+    return TEST_COMPLETED;
+}
+
+
 /* ================= Test References ================== */
 
 /* Surface test cases */
@@ -14914,6 +15072,10 @@ static const SDLTest_TestCaseReference surfaceTestExceedsSystemRAM = {
     surface_testExceedsSystemRAM, "surface_testExceedsSystemRAM", "Test huge surface allocations exceeding physical RAM fail gracefully with OOM.", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference surfaceTestIntermediateFormatPromotion = {
+    surface_testIntermediateFormatPromotion, "surface_testIntermediateFormatPromotion", "Test intermediate surface format promotion across premultiply, rotate, scaled bitmap blit, and YUV conversion.", TEST_ENABLED
+};
+
 /* Sequence of Surface test cases */
 static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTestInvalidFormat,
@@ -15098,6 +15260,7 @@ static const SDLTest_TestCaseReference *surfaceTests[] = {
     &surfaceTest16BitTo32BitNarrow,
     &surfaceTestConvertUnalignedSwizzle,
     &surfaceTestExceedsSystemRAM,
+    &surfaceTestIntermediateFormatPromotion,
     NULL
 };
 
