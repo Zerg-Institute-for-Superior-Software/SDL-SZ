@@ -1074,7 +1074,7 @@ static void WIN_CheckKeyboardAndMouseHotplug(bool hid_loaded)
         char devName[MAX_PATH] = { 0 };
         UINT rdiSize = sizeof(rdi);
         UINT nameSize = SDL_arraysize(devName);
-        int vendor = 0, product = 0;
+        unsigned int vendor = 0, product = 0;
         DWORD dwType = raw_devices[i].dwType;
         char *instance, *ptr, *name;
 

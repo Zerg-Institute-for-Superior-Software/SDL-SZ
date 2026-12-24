@@ -1819,7 +1819,7 @@ void SDLTest_PrintEvent(const SDL_Event *event)
                 event->jaxis.value);
         break;
     case SDL_EVENT_JOYSTICK_BALL_MOTION:
-        SDL_Log("SDL EVENT: Joystick %" SDL_PRIs32 ": ball %d moved by %d,%d",
+        SDL_Log("SDL EVENT: Joystick %" SDL_PRIu32 ": ball %d moved by %d,%d",
                 event->jball.which, event->jball.ball, event->jball.xrel,
                 event->jball.yrel);
         break;
@@ -2053,7 +2053,7 @@ void SDLTest_PrintEvent(const SDL_Event *event)
                 event->pmotion.which, event->pmotion.x, event->pmotion.y);
         break;
     case SDL_EVENT_PEN_AXIS:
-        SDL_Log("SDL EVENT: Pen %" SDL_PRIu32 " axis %d changed to %.2f",
+        SDL_Log("SDL EVENT: Pen %" SDL_PRIu32 " axis %u changed to %.2f",
                 event->paxis.which, event->paxis.axis, event->paxis.value);
         break;
     case SDL_EVENT_LOCALE_CHANGED:
