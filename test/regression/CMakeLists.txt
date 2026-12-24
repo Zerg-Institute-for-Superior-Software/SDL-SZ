@@ -53,10 +53,13 @@ function(add_sdl_regression_test NAME)
     target_include_directories(${target} PRIVATE
         ${ART_INCLUDES}
         "${SDL_REGRESSION_DIR}"
-        "$<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>"
+        "$<FILTER:$<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>,EXCLUDE,wayland-generated-protocols>"
         "${SDL3_SOURCE_DIR}/src"
         "${SDL3_SOURCE_DIR}/src/video/khronos"
     )
+    if(EXISTS "${SDL3_BINARY_DIR}/wayland-generated-protocols")
+        target_include_directories(${target} SYSTEM PRIVATE "${SDL3_BINARY_DIR}/wayland-generated-protocols")
+    endif()
     target_compile_definitions(${target} PRIVATE ${ART_DEFINITIONS})
     target_link_libraries(${target} PRIVATE ${ART_LIBRARIES} SDL3::SDL3_test SDL3::SDL3-static)
     if(ART_DEPENDS)

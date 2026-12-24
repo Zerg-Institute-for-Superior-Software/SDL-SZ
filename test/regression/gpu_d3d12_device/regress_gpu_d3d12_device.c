@@ -2144,7 +2144,7 @@ static void structured_buffer_stride(void)
     CHECK_INT(buffer_view_check.last_uav.Buffer.NumElements, 4);
 
     SDL_zeroa(results);
-    ReadValues(device, dst_buffer, (Uint32)(sizeof(results) / sizeof(Uint32)), (Uint32 *)results);
+    ReadValues(device, dst_buffer, (Uint32)(SDL_arraysize(results) * (sizeof(Item) / sizeof(Uint32))), (Uint32 *)results);
     for (i = 0; i < 4; ++i) {
         const Item *expected = &input_items[(i + 1) & 3];
         CHECK_INT(results[i].a, expected->a + 1u);

@@ -36,6 +36,6 @@ if(UNIX AND CMAKE_CXX_COMPILER)
         CASES
             chroma_position
     )
-    # The attributes of the Metal shading language
-    target_compile_options(regress_render_yuv_msl PRIVATE -Wno-attributes)
+    # The attributes and unsuffixed float literals of the Metal shading language
+    target_compile_options(regress_render_yuv_msl PRIVATE -Wno-attributes -Wno-float-conversion)
 endif()

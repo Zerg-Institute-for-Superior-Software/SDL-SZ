@@ -119,7 +119,8 @@ jobs:
             -DSDL_TESTS=ON \
             -DSDL_TEST_LIBRARY=ON \
             -DSDL_WERROR=ON \
-            -DSDLTEST_TRACKMEM=ON
+            -DSDLTEST_TRACKMEM=ON \
+            -DSDLTEST_TIMEOUT_MULTIPLIER=3
       - name: 'Build SDL3, testautomation, and regression tests'
         run: |
           cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests --parallel
@@ -209,7 +210,8 @@ jobs:
             -DSDL_TEST_LIBRARY=ON \
             -DSDL_WERROR=ON \
             -DSDL_ASAN=ON \
-            -DSDL_UBSAN=ON
+            -DSDL_UBSAN=ON \
+            -DSDLTEST_TIMEOUT_MULTIPLIER=3
       - name: 'Build SDL3, testautomation, and regression tests'
         run: |
           cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests --parallel

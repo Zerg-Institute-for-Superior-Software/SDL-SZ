@@ -51,3 +51,7 @@ add_sdl_regression_test(testlib/dbghelp
         with_symbols
         without_symbols
 )
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    # RtlCaptureStackBackTrace on 32-bit x86 requires frame pointers (/Oy-)
+    target_compile_options(regress_testlib_dbghelp PRIVATE /Oy-)
+endif()

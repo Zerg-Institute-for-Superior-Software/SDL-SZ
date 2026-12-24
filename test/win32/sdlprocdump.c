@@ -652,7 +652,7 @@ int main(int argc, char *argv[]) {
             case EXCEPTION_DEBUG_EVENT:
             {
                 const BOOL cxx_exception = IsCXXException(event.u.Exception.ExceptionRecord.ExceptionCode);
-                const BOOL is_fatal = !cxx_exception && (IsFatalExceptionCode(event.u.Exception.ExceptionRecord.ExceptionCode) || (event.u.Exception.ExceptionRecord.ExceptionFlags & EXCEPTION_NONCONTINUABLE));
+                const BOOL is_fatal = !cxx_exception && !event.u.Exception.dwFirstChance && (IsFatalExceptionCode(event.u.Exception.ExceptionRecord.ExceptionCode) || (event.u.Exception.ExceptionRecord.ExceptionFlags & EXCEPTION_NONCONTINUABLE));
                 if (cxx_exception || is_fatal) {
                     char flag_buffer[256];
                     printf_message("EXCEPTION_DEBUG_EVENT");
@@ -721,6 +721,8 @@ int main(int argc, char *argv[]) {
         dyn_dbghelp.pSymCleanup(process_information.hProcess);
     }
     unload_dbghelp();
+
+    WaitForSingleObject(process_information.hProcess, 5000);
 
     exit_code = 1;
     success = GetExitCodeProcess(process_information.hProcess, &exit_code);

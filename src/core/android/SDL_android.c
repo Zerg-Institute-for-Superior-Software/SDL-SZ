@@ -1713,7 +1713,7 @@ static void LocalReferenceHolder_Cleanup(struct LocalReferenceHolder *refholder)
     if (refholder->m_env) {
         JNIEnv *env = refholder->m_env;
         (*env)->PopLocalFrame(env, NULL);
-        SDL_AtomicDecRef(&s_active);
+        (void)SDL_AtomicDecRef(&s_active);
     }
 }
 

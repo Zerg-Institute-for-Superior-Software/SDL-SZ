@@ -56,3 +56,11 @@ add_sdl_regression_test(gpu_d3d12_commands
         claim_window_out_of_memory
         names_out_of_memory
 )
+
+# Microsoft's d3d10warp.dll has an internal use-after-free when ID3D12Device5::RemoveDevice()
+# aborts a queued CopyBufferRegion and the resources are released immediately, which crashes
+# inside d3d10warp.dll when sdlprocdump activates the Windows NT Debug Heap (0xFEEEFEEE).
+# SDL's own allocations are still checked by CheckFreedMemory() inside this test.
+set_property(TEST "regression/gpu_d3d12_commands/removed_device_wait_for_idle" APPEND PROPERTY
+    ENVIRONMENT "_NO_DEBUG_HEAP=1"
+)

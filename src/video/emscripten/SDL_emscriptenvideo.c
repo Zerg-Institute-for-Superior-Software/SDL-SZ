@@ -390,7 +390,7 @@ bool Emscripten_VideoInit(SDL_VideoDevice *_this)
     SDL_zero(mode);
     mode.format = SDL_PIXELFORMAT_RGBA32;
     emscripten_get_screen_size(&mode.w, &mode.h);
-    mode.pixel_density = emscripten_get_device_pixel_ratio();
+    mode.pixel_density = (float)emscripten_get_device_pixel_ratio();
 
     if (SDL_AddBasicVideoDisplay(&mode) == 0) {
         return false;
@@ -516,7 +516,7 @@ static bool Emscripten_SetWindowFillDocument(SDL_VideoDevice *_this, SDL_Window 
             canvas.style.left = '0';
         }, wdata->canvas_id);
 
-        emscripten_set_canvas_element_size(wdata->canvas_id, SDL_lroundf(scaled_w), SDL_lroundf(scaled_h));
+        emscripten_set_canvas_element_size(wdata->canvas_id, (int)SDL_lround(scaled_w), (int)SDL_lround(scaled_h));
 
         // set_canvas_size unsets this
         if (wdata->pixel_ratio != 1.0f) {
@@ -554,7 +554,7 @@ static bool Emscripten_SetWindowFillDocument(SDL_VideoDevice *_this, SDL_Window 
         window->h = wdata->non_fill_document_height;
         const double scaled_w = SDL_floor(window->w * wdata->pixel_ratio);
         const double scaled_h = SDL_floor(window->h * wdata->pixel_ratio);
-        emscripten_set_canvas_element_size(wdata->canvas_id, SDL_lroundf(scaled_w), SDL_lroundf(scaled_h));
+        emscripten_set_canvas_element_size(wdata->canvas_id, (int)SDL_lround(scaled_w), (int)SDL_lround(scaled_h));
 
         // if the size is not being controlled by css, we need to scale down for hidpi
         if (!wdata->external_size && (wdata->pixel_ratio != 1.0f)) {
@@ -604,7 +604,7 @@ static bool Emscripten_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, 
     wdata->keyboard_element = SDL_strdup(selector);
 
     if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) {
-        wdata->pixel_ratio = emscripten_get_device_pixel_ratio();
+        wdata->pixel_ratio = (float)emscripten_get_device_pixel_ratio();
     } else {
         wdata->pixel_ratio = 1.0f;
     }
@@ -671,7 +671,7 @@ static void Emscripten_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
 
         // update pixel ratio
         if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) {
-            data->pixel_ratio = emscripten_get_device_pixel_ratio();
+            data->pixel_ratio = (float)emscripten_get_device_pixel_ratio();
         }
         emscripten_set_canvas_element_size(data->canvas_id, SDL_lroundf(window->pending.w * data->pixel_ratio), SDL_lroundf(window->pending.h * data->pixel_ratio));
 
