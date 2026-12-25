@@ -86,8 +86,100 @@ def framework_components(tmp: pathlib.Path) -> None:
                 find("SDL3-static", "HAVE_STATIC_LIBRARY=ON", "FIND_STATIC_DEPENDENCIES=set(SDL3_SDL3-static_FOUND OFF)"), missing)
 
 
+def soname_resolution(tmp: pathlib.Path) -> None:
+    """Verify library_soname_from_path / FindLibraryAndSONAME edge cases across platforms."""
+    cmake_dir = pathlib.Path(__file__).resolve().parents[3] / "cmake"
+    dummy_static = tmp / "libdummy_soname_test.a"
+    dummy_static.write_text("!<arch>\n", encoding="utf-8")
+    dummy_script = tmp / "libdummy_script.so"
+    dummy_script.write_text("/* GNU ld script */\nGROUP ( /lib/libc.so.6 )\n", encoding="utf-8")
+
+    script = tmp / "test_soname.cmake"
+    script.write_text(
+        f"""\
+cmake_minimum_required(VERSION 3.16)
+set(CMAKE_MODULE_PATH "{cmake_dir.as_posix()}")
+include(CheckIncludeFile)
+include(CheckCSourceCompiles)
+include(CheckCXXSourceCompiles)
+include(CheckSymbolExists)
+include(CMakePushCheckState)
+include("{cmake_dir.as_posix()}/macros.cmake")
+include("{cmake_dir.as_posix()}/sdlchecks.cmake")
+
+if(WIN32)
+  # Non-import static archive must not trigger FATAL_ERROR
+  library_soname_from_path(OUT_WIN_STATIC "{dummy_static.as_posix()}")
+  if(OUT_WIN_STATIC)
+    message(FATAL_ERROR "Expected NOTFOUND for Windows non-import archive, got: '${{OUT_WIN_STATIC}}'")
+  endif()
+  if(NOT OUT_WIN_STATIC STREQUAL "OUT_WIN_STATIC-NOTFOUND")
+    message(FATAL_ERROR "Expected OUT_WIN_STATIC-NOTFOUND, got: '${{OUT_WIN_STATIC}}'")
+  endif()
+else()
+  set(CMAKE_SHARED_LIBRARY_SUFFIX ".so")
+  set(CMAKE_STATIC_LIBRARY_SUFFIX ".a")
+
+  # Static archive must return NOTFOUND (never libdummy_soname_test.a)
+  library_soname_from_path(OUT_STATIC "{dummy_static.as_posix()}")
+  if(OUT_STATIC OR NOT OUT_STATIC STREQUAL "OUT_STATIC-NOTFOUND")
+    message(FATAL_ERROR "Expected OUT_STATIC-NOTFOUND for .a archive, got: '${{OUT_STATIC}}'")
+  endif()
+
+  # GNU ld script must return NOTFOUND with zero stderr
+  if(UNIX AND NOT APPLE)
+    elf_read_soname(OUT_SCRIPT "{dummy_script.as_posix()}")
+    if(OUT_SCRIPT)
+      message(FATAL_ERROR "Expected NOTFOUND for ld script, got: '${{OUT_SCRIPT}}'")
+    endif()
+    # Verify '+' characters in SONAMEs (e.g. libstdc++.so.6) if present on host
+    foreach(cand "/lib/x86_64-linux-gnu/libstdc++.so.6" "/usr/lib/libstdc++.so.6" "/usr/lib64/libstdc++.so.6")
+      if(EXISTS "${{cand}}")
+        elf_read_soname(OUT_CPP "${{cand}}")
+        if(NOT OUT_CPP STREQUAL "libstdc++.so.6")
+          message(FATAL_ERROR "Expected libstdc++.so.6 for ${{cand}}, got: '${{OUT_CPP}}'")
+        endif()
+        break()
+      endif()
+    endforeach()
+  endif()
+
+  # FindLibraryAndSONAME on static archive must not leak 'soname' into parent scope
+  unset(soname)
+  FindLibraryAndSONAME("dummy_soname_test" LIBDIRS "{tmp.as_posix()}")
+  if(DEFINED soname)
+    message(FATAL_ERROR "FindLibraryAndSONAME leaked 'soname'='${{soname}}' into parent scope!")
+  endif()
+  if(DUMMY_SONAME_TEST_SHARED)
+    message(FATAL_ERROR "Expected DUMMY_SONAME_TEST_SHARED=FALSE")
+  endif()
+  if(NOT DUMMY_SONAME_TEST_LIB_SONAME STREQUAL "DUMMY_SONAME_TEST_LIB_SONAME-NOTFOUND")
+    message(FATAL_ERROR "Unexpected DUMMY_SONAME_TEST_LIB_SONAME='${{DUMMY_SONAME_TEST_LIB_SONAME}}'")
+  endif()
+endif()
+message(STATUS "SONAME_RESOLUTION_OK")
+""",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        [os.environ["REGRESSION_CMAKE"], "-P", str(script)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    print(proc.stdout)
+    if proc.stderr:
+        print(proc.stderr, file=sys.stderr)
+    check_equal("cmake -P exit code", proc.returncode, 0)
+    check_equal("cmake -P stderr empty", proc.stderr.strip(), "")
+    check_equal("SONAME_RESOLUTION_OK present", "SONAME_RESOLUTION_OK" in proc.stdout, True)
+
+
 CASES = {
     "framework_components": framework_components,
+    "soname_resolution": soname_resolution,
 }
 
 

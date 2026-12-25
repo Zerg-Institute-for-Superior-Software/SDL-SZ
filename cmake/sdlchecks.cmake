@@ -5,7 +5,7 @@ macro(check_c_source_compiles_static SOURCE VAR)
   set(CMAKE_TRY_COMPILE_TARGET_TYPE "${saved_CMAKE_TRY_COMPILE_TARGET_TYPE}")
 endmacro()
 
-macro(FindLibraryAndSONAME _LIB)
+function(FindLibraryAndSONAME _LIB)
   cmake_parse_arguments(_FLAS "" "" "LIBDIRS" ${ARGN})
 
   string(TOUPPER ${_LIB} _UPPERLNAME)
@@ -13,41 +13,22 @@ macro(FindLibraryAndSONAME _LIB)
 
   find_library(${_LNAME}_LIB ${_LIB} PATHS ${_FLAS_LIBDIRS})
 
-  # FIXME: fail FindLibraryAndSONAME when library is not shared.
+  set(soname "${_LNAME}_LIB_SONAME-NOTFOUND")
+  set(is_shared FALSE)
   if(${_LNAME}_LIB MATCHES ".*\\${CMAKE_SHARED_LIBRARY_SUFFIX}.*" AND NOT ${_LNAME}_LIB MATCHES ".*\\${CMAKE_STATIC_LIBRARY_SUFFIX}.*")
-    set(${_LNAME}_SHARED TRUE)
-  else()
-    set(${_LNAME}_SHARED FALSE)
-  endif()
-
-  if(${_LNAME}_LIB)
-    # reduce the library name for shared linking
-
-    get_filename_component(_LIB_REALPATH ${${_LNAME}_LIB} REALPATH)  # resolves symlinks
-    get_filename_component(_LIB_LIBDIR ${_LIB_REALPATH} DIRECTORY)
-    get_filename_component(_LIB_JUSTNAME ${_LIB_REALPATH} NAME)
-
-    if(APPLE)
-      string(REGEX REPLACE "(\\.[0-9]*)\\.[0-9\\.]*dylib$" "\\1.dylib" _LIB_REGEXD "${_LIB_JUSTNAME}")
-    else()
-      string(REGEX REPLACE "(\\.[0-9]*)\\.[0-9\\.]*$" "\\1" _LIB_REGEXD "${_LIB_JUSTNAME}")
+    library_soname_from_path(soname "${${_LNAME}_LIB}")
+    if(soname)
+      set(is_shared TRUE)
+      message(STATUS "dynamic lib${_LIB} -> ${soname}")
     endif()
-
-    if(NOT EXISTS "${_LIB_LIBDIR}/${_LIB_REGEXD}")
-      set(_LIB_REGEXD "${_LIB_JUSTNAME}")
-    endif()
-    set(${_LNAME}_LIBDIR "${_LIB_LIBDIR}")
-
-    message(STATUS "dynamic lib${_LIB} -> ${_LIB_REGEXD}")
-    set(${_LNAME}_LIB_SONAME ${_LIB_REGEXD})
   endif()
+  set(${_LNAME}_SHARED "${is_shared}" PARENT_SCOPE)
+  set(${_LNAME}_LIB_SONAME "${soname}" PARENT_SCOPE)
 
+  message(DEBUG "DYNLIB soname: ${soname}")
   message(DEBUG "DYNLIB OUTPUTVAR: ${_LIB} ... ${_LNAME}_LIB")
-  message(DEBUG "DYNLIB ORIGINAL LIB: ${_LIB} ... ${${_LNAME}_LIB}")
-  message(DEBUG "DYNLIB REALPATH LIB: ${_LIB} ... ${_LIB_REALPATH}")
-  message(DEBUG "DYNLIB JUSTNAME LIB: ${_LIB} ... ${_LIB_JUSTNAME}")
-  message(DEBUG "DYNLIB SONAME LIB: ${_LIB} ... ${_LIB_REGEXD}")
-endmacro()
+  message(DEBUG "DYNLIB SONAME LIB: ${_LIB} ... ${soname}")
+endfunction()
 
 macro(CheckDLOPEN)
   check_symbol_exists(dlopen "dlfcn.h" HAVE_DLOPEN_IN_LIBC)

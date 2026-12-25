@@ -6,4 +6,5 @@ add_sdl_regression_script(cmake_config
         "REGRESSION_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
     CASES
         framework_components
+        soname_resolution
 )
