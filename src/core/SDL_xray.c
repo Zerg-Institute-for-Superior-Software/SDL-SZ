@@ -299,7 +299,20 @@ void SDL_XRayOnKeyEventInternal(SDL_Scancode scancode, SDL_Keymod mod, bool down
     SDL_UnlockSpinlock(&g_xray_lock);
 
     if (target != SDL_SCANCODE_UNKNOWN && scancode == target) {
-        if (req_mod == SDL_KMOD_NONE || (mod & req_mod) != 0) {
+        bool mods_ok = true;
+        if ((req_mod & SDL_KMOD_SHIFT) != 0 && (mod & SDL_KMOD_SHIFT) == 0) {
+            mods_ok = false;
+        }
+        if ((req_mod & SDL_KMOD_CTRL) != 0 && (mod & SDL_KMOD_CTRL) == 0) {
+            mods_ok = false;
+        }
+        if ((req_mod & SDL_KMOD_ALT) != 0 && (mod & SDL_KMOD_ALT) == 0) {
+            mods_ok = false;
+        }
+        if ((req_mod & SDL_KMOD_GUI) != 0 && (mod & SDL_KMOD_GUI) == 0) {
+            mods_ok = false;
+        }
+        if (mods_ok) {
             const int cur = SDL_GetAtomicInt(&SDL_sz_xray_overlay_visible);
             SDL_SetAtomicInt(&SDL_sz_xray_overlay_visible, cur ? 0 : 1);
         }
@@ -374,16 +387,17 @@ void SDL_XRayDisable(void)
     SDL_LatencySetMarkerHook(NULL);
     SDL_SetAtomicU32(&SDL_sz_xray_active_flags, 0u);
     SDL_SetAtomicInt(&SDL_sz_xray_overlay_visible, 0);
-    WaitForTraceQuiescence();
 
     SDL_LockSpinlock(&g_xray_lock);
-    SDL_TraceRing *ring = (SDL_TraceRing *)SDL_GetAtomicPointer(&g_trace_ring_ptr);
+    SDL_TraceRing *ring = (SDL_TraceRing *)SDL_SetAtomicPointer(&g_trace_ring_ptr, NULL);
+    SDL_UnlockSpinlock(&g_xray_lock);
+
+    WaitForTraceQuiescence();
     if (ring) {
-        SDL_SetAtomicPointer(&g_trace_ring_ptr, NULL);
-        SDL_UnlockSpinlock(&g_xray_lock);
         SDL_free(ring);
-        SDL_LockSpinlock(&g_xray_lock);
     }
+
+    SDL_LockSpinlock(&g_xray_lock);
     SDL_zero(g_xray_state);
     SDL_UnlockSpinlock(&g_xray_lock);
 
@@ -622,6 +636,19 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
 
     Uint8 orig_r = 0, orig_g = 0, orig_b = 0, orig_a = 255;
     SDL_BlendMode orig_blend = SDL_BLENDMODE_NONE;
+    float orig_scale_x = 1.0f, orig_scale_y = 1.0f;
+    SDL_Rect orig_clip;
+    SDL_zero(orig_clip);
+    const bool had_clip = SDL_RenderClipEnabled(renderer);
+    if (had_clip) {
+        (void)SDL_GetRenderClipRect(renderer, &orig_clip);
+        (void)SDL_SetRenderClipRect(renderer, NULL);
+    }
+    (void)SDL_GetRenderScale(renderer, &orig_scale_x, &orig_scale_y);
+    const bool reset_scale = (orig_scale_x != 1.0f || orig_scale_y != 1.0f);
+    if (reset_scale) {
+        (void)SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+    }
     (void)SDL_GetRenderDrawColor(renderer, &orig_r, &orig_g, &orig_b, &orig_a);
     (void)SDL_GetRenderDrawBlendMode(renderer, &orig_blend);
     (void)SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -757,6 +784,12 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
 
     (void)SDL_SetRenderDrawBlendMode(renderer, orig_blend);
     (void)SDL_SetRenderDrawColor(renderer, orig_r, orig_g, orig_b, orig_a);
+    if (reset_scale) {
+        (void)SDL_SetRenderScale(renderer, orig_scale_x, orig_scale_y);
+    }
+    if (had_clip) {
+        (void)SDL_SetRenderClipRect(renderer, &orig_clip);
+    }
     return true;
 }
 
@@ -765,20 +798,22 @@ static void SurfaceBlendPixel32(SDL_Surface *surf, int x, int y, Uint8 r, Uint8 
     if (x < 0 || y < 0 || x >= surf->w || y >= surf->h) {
         return;
     }
-    Uint8 *row = (Uint8 *)surf->pixels + (size_t)y * (size_t)surf->pitch;
-    Uint32 *px = (Uint32 *)row + x;
+    Uint8 *px_ptr = (Uint8 *)surf->pixels + (size_t)y * (size_t)surf->pitch + (size_t)x * 4u;
     const Uint32 mapped = SDL_MapSurfaceRGBA(surf, r, g, b, a);
     if (a == 255) {
-        *px = mapped;
+        SDL_memcpy(px_ptr, &mapped, sizeof(mapped));
         return;
     }
+    Uint32 dst_px = 0;
+    SDL_memcpy(&dst_px, px_ptr, sizeof(dst_px));
     Uint8 dr = 0, dg = 0, db = 0, da = 255;
-    SDL_GetRGBA(*px, SDL_GetPixelFormatDetails(surf->format), NULL, &dr, &dg, &db, &da);
+    SDL_GetRGBA(dst_px, SDL_GetPixelFormatDetails(surf->format), NULL, &dr, &dg, &db, &da);
     const Uint32 inv_a = 255u - (Uint32)a;
     const Uint8 out_r = (Uint8)(((Uint32)r * (Uint32)a + (Uint32)dr * inv_a) / 255u);
     const Uint8 out_g = (Uint8)(((Uint32)g * (Uint32)a + (Uint32)dg * inv_a) / 255u);
     const Uint8 out_b = (Uint8)(((Uint32)b * (Uint32)a + (Uint32)db * inv_a) / 255u);
-    *px = SDL_MapSurfaceRGBA(surf, out_r, out_g, out_b, 255);
+    const Uint32 out_px = SDL_MapSurfaceRGBA(surf, out_r, out_g, out_b, 255);
+    SDL_memcpy(px_ptr, &out_px, sizeof(out_px));
 }
 
 static void SurfaceFillRectBlend(SDL_Surface *surf, int rx, int ry, int rw, int rh, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
@@ -816,7 +851,7 @@ static void SurfaceDrawDebugString(SDL_Surface *surf, int x, int y, const char *
 
 bool SDL_XRayRenderOverlayToSurface(SDL_Surface *surface)
 {
-    if (!surface || !surface->pixels) {
+    if (!surface || !surface->pixels || surface->w <= 0 || surface->h <= 0 || surface->pitch < surface->w * 4) {
         return SDL_InvalidParamError("surface");
     }
     if (SDL_BYTESPERPIXEL(surface->format) != 4) {
@@ -950,6 +985,16 @@ static bool WriteAll(SDL_IOStream *dst, const void *buf, size_t len)
     return SDL_WriteIO(dst, buf, len) == len;
 }
 
+static bool WriteFormatted(SDL_IOStream *dst, const char *buf, size_t cap, int snprintf_ret)
+{
+    if (snprintf_ret <= 0 || cap == 0) {
+        return snprintf_ret == 0;
+    }
+    const size_t max_len = cap - 1u;
+    const size_t write_len = ((size_t)snprintf_ret < max_len) ? (size_t)snprintf_ret : max_len;
+    return WriteAll(dst, buf, write_len);
+}
+
 static bool WriteJsonEscaped(SDL_IOStream *dst, const char *s)
 {
     if (!WriteAll(dst, "\"", 1)) {
@@ -966,7 +1011,7 @@ static bool WriteJsonEscaped(SDL_IOStream *dst, const char *s)
             } else if (c < 0x20u) {
                 char uesc[8];
                 const int n = SDL_snprintf(uesc, sizeof(uesc), "\\u%04x", (unsigned int)c);
-                if (!WriteAll(dst, uesc, (size_t)n)) {
+                if (!WriteFormatted(dst, uesc, sizeof(uesc), n)) {
                     return false;
                 }
             } else {
@@ -1005,19 +1050,26 @@ static bool ExportChromeJSON(SDL_IOStream *dst, const SDL_TraceExportRecord *rec
         if (r->kind == SDL_TRACE_KIND_ZONE) {
             const int n = SDL_snprintf(buf, sizeof(buf), ",\"ph\":\"X\",\"pid\":1,\"tid\":%" SDL_PRIu64 ",\"ts\":%" SDL_PRIu64 ",\"dur\":%" SDL_PRIu64 "}",
                                        r->tid, rel_us, dur_us);
-            if (!WriteAll(dst, buf, (size_t)n)) {
+            if (!WriteFormatted(dst, buf, sizeof(buf), n)) {
                 return false;
             }
         } else if (r->kind == SDL_TRACE_KIND_COUNTER) {
-            const int n = SDL_snprintf(buf, sizeof(buf), ",\"ph\":\"C\",\"pid\":1,\"tid\":%" SDL_PRIu64 ",\"ts\":%" SDL_PRIu64 ",\"args\":{\"value\":%.6f}}",
-                                       r->tid, rel_us, r->counter_value);
-            if (!WriteAll(dst, buf, (size_t)n)) {
+            double val = r->counter_value;
+            if (SDL_isnan(val) || SDL_isinf(val)) {
+                val = 0.0;
+            }
+            const int n = (SDL_fabs(val) < 1e15)
+                ? SDL_snprintf(buf, sizeof(buf), ",\"ph\":\"C\",\"pid\":1,\"tid\":%" SDL_PRIu64 ",\"ts\":%" SDL_PRIu64 ",\"args\":{\"value\":%.6f}}",
+                               r->tid, rel_us, val)
+                : SDL_snprintf(buf, sizeof(buf), ",\"ph\":\"C\",\"pid\":1,\"tid\":%" SDL_PRIu64 ",\"ts\":%" SDL_PRIu64 ",\"args\":{\"value\":%.9g}}",
+                               r->tid, rel_us, val);
+            if (!WriteFormatted(dst, buf, sizeof(buf), n)) {
                 return false;
             }
         } else {
             const int n = SDL_snprintf(buf, sizeof(buf), ",\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":%" SDL_PRIu64 ",\"ts\":%" SDL_PRIu64 "}",
                                        r->tid, rel_us);
-            if (!WriteAll(dst, buf, (size_t)n)) {
+            if (!WriteFormatted(dst, buf, sizeof(buf), n)) {
                 return false;
             }
         }
@@ -1390,15 +1442,22 @@ static void ParseHotkeyHint(const char *hint)
     }
     SDL_Keymod mods = SDL_KMOD_NONE;
     const char *key = hint;
-    if (SDL_strncasecmp(key, "Shift+", 6) == 0) {
-        mods |= SDL_KMOD_SHIFT;
-        key += 6;
-    } else if (SDL_strncasecmp(key, "Ctrl+", 5) == 0) {
-        mods |= SDL_KMOD_CTRL;
-        key += 5;
-    } else if (SDL_strncasecmp(key, "Alt+", 4) == 0) {
-        mods |= SDL_KMOD_ALT;
-        key += 4;
+    for (;;) {
+        if (SDL_strncasecmp(key, "Shift+", 6) == 0) {
+            mods |= SDL_KMOD_SHIFT;
+            key += 6;
+        } else if (SDL_strncasecmp(key, "Ctrl+", 5) == 0) {
+            mods |= SDL_KMOD_CTRL;
+            key += 5;
+        } else if (SDL_strncasecmp(key, "Alt+", 4) == 0) {
+            mods |= SDL_KMOD_ALT;
+            key += 4;
+        } else if (SDL_strncasecmp(key, "GUI+", 4) == 0) {
+            mods |= SDL_KMOD_GUI;
+            key += 4;
+        } else {
+            break;
+        }
     }
     const SDL_Scancode sc = SDL_GetScancodeFromName(key);
     if (sc != SDL_SCANCODE_UNKNOWN) {

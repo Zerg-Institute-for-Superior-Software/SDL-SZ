@@ -149,6 +149,16 @@ static bool validate_perfetto_wire_stream(const Uint8 *buf, size_t len, Uint32 *
     return packets > 0;
 }
 
+static bool xray_is_compiled_out(void)
+{
+    if (SDL_XRayEnable(SDL_XRAY_FLAG_OVERLAY)) {
+        SDL_XRayDisable();
+        return false;
+    }
+    const char *err = SDL_GetError();
+    return (err && SDL_strstr(err, "disabled at compile time") != NULL);
+}
+
 static void test_live_metrics_latency_gpu_audio_allocs(void)
 {
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
@@ -157,7 +167,22 @@ static void test_live_metrics_latency_gpu_audio_allocs(void)
     CHECK_INT(SDL_XRayGetFlags(), 0);
     CHECK(!SDL_XRayIsOverlayVisible());
 
-    REQUIRE(SDL_XRayEnable(SDL_XRAY_FLAG_ALL));
+    if (!SDL_XRayEnable(SDL_XRAY_FLAG_ALL)) {
+        const char *err = SDL_GetError();
+        if (err && SDL_strstr(err, "disabled at compile time") != NULL) {
+            /* Compile-out mode (-DSDL_SZ_XRAY=OFF): verify stubs are clean no-ops */
+            CHECK_INT(SDL_XRayGetFlags(), 0);
+            CHECK(!SDL_XRayIsOverlayVisible());
+            CHECK_INT((Sint64)SDL_TraceZoneBegin("cat", "zone"), 0);
+            SDL_TraceCounter("c", 1.0);
+            SDL_XRayMarkFrame();
+            SDL_XRayFrameStats st;
+            CHECK(!SDL_XRayGetStats(&st));
+            SDL_Quit();
+            return;
+        }
+        REQUIRE(false);
+    }
     CHECK_INT(SDL_XRayGetFlags(), SDL_XRAY_FLAG_ALL);
     CHECK(SDL_XRayIsOverlayVisible());
 
@@ -219,6 +244,9 @@ static void test_live_metrics_latency_gpu_audio_allocs(void)
 
 static void test_overlay_render_surface_and_renderer_zero_alloc(void)
 {
+    if (xray_is_compiled_out()) {
+        SKIP("X-Ray compiled out (-DSDL_SZ_XRAY=OFF)");
+    }
     install_alloc_gate();
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     REQUIRE(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS));
@@ -265,10 +293,25 @@ static void test_overlay_render_surface_and_renderer_zero_alloc(void)
     /* 2. SDL_Renderer software backend: warm 1-time debug font atlas & command queue, then verify ZERO steady-state allocs */
     SDL_Renderer *ren = SDL_CreateSoftwareRenderer(surf);
     REQUIRE(ren != NULL);
+    /* Verify render scale & clip rect are preserved across HUD overlay render */
+    const SDL_Rect custom_clip = { 4, 4, 120, 80 };
+    CHECK(SDL_SetRenderScale(ren, 2.5f, 1.5f));
+    CHECK(SDL_SetRenderClipRect(ren, &custom_clip));
     SDL_XRaySetOverlayVisible(true);
     for (int i = 0; i < 3; ++i) {
         CHECK(SDL_RenderPresent(ren));
     }
+    float sx = 0.0f, sy = 0.0f;
+    SDL_Rect out_clip;
+    SDL_zero(out_clip);
+    CHECK(SDL_GetRenderScale(ren, &sx, &sy));
+    CHECK(sx == 2.5f && sy == 1.5f);
+    CHECK(SDL_RenderClipEnabled(ren));
+    CHECK(SDL_GetRenderClipRect(ren, &out_clip));
+    CHECK_INT(out_clip.x, 4);
+    CHECK_INT(out_clip.w, 120);
+    CHECK(SDL_SetRenderScale(ren, 1.0f, 1.0f));
+    CHECK(SDL_SetRenderClipRect(ren, NULL));
 
     SDL_SetAtomicInt(&g_alloc_hits, 0);
     SDL_SetAtomicInt(&g_gate_armed, 1);
@@ -286,6 +329,9 @@ static void test_overlay_render_surface_and_renderer_zero_alloc(void)
 
 static void test_trace_export_json_perfetto_tracy_schema(void)
 {
+    if (xray_is_compiled_out()) {
+        SKIP("X-Ray compiled out (-DSDL_SZ_XRAY=OFF)");
+    }
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
     REQUIRE(SDL_XRayEnable(SDL_XRAY_FLAG_TRACE));
 
@@ -294,6 +340,13 @@ static void test_trace_export_json_perfetto_tracy_schema(void)
     SDL_TraceZoneEnd(t1, "physics", "StepWorld \"Quoted\" \\ Slash");
     SDL_TraceInstantEvent("gameplay", "SpawnBoss");
     SDL_TraceCounter("ActiveEntities", 1234.5);
+    /* Stress extreme/non-finite counter values (regression for stack buffer overflow & JSON validity) */
+    const double huge_val = 1e250;
+    const double nan_val = SDL_sqrt(-1.0);
+    const double inf_val = huge_val * huge_val;
+    SDL_TraceCounter("HugeCounter", huge_val);
+    SDL_TraceCounter("NaNCounter", nan_val);
+    SDL_TraceCounter("InfCounter", inf_val);
 
     /* 1. Chrome trace_event JSON export */
     SDL_IOStream *json_io = SDL_IOFromDynamicMem();
@@ -311,6 +364,9 @@ static void test_trace_export_json_perfetto_tracy_schema(void)
     CHECK(SDL_strstr(json_buf, "\"ph\":\"i\"") != NULL);
     CHECK(SDL_strstr(json_buf, "\"ph\":\"C\"") != NULL);
     CHECK(SDL_strstr(json_buf, "1234.5") != NULL);
+    CHECK(SDL_strstr(json_buf, "1e+250") != NULL);
+    CHECK(SDL_strstr(json_buf, "\"value\":nan") == NULL);
+    CHECK(SDL_strstr(json_buf, "\"value\":inf") == NULL);
     CHECK(SDL_strstr(json_buf, "\"displayTimeUnit\":\"ms\"}") != NULL);
     SDL_free(json_buf);
     SDL_CloseIO(json_io);
@@ -368,8 +424,26 @@ static int SDLCALL trace_worker_thread(void *userdata)
     return 0;
 }
 
+static int SDLCALL trace_reader_vs_disable_thread(void *userdata)
+{
+    SDL_AtomicInt *stop = (SDL_AtomicInt *)userdata;
+    SDL_XRayFrameStats st;
+    while (!SDL_GetAtomicInt(stop)) {
+        (void)SDL_XRayGetStats(&st);
+        SDL_IOStream *io = SDL_IOFromDynamicMem();
+        if (io) {
+            (void)SDL_TraceExportToIO(io, SDL_XRAY_TRACE_FORMAT_CHROME_JSON, false);
+            SDL_CloseIO(io);
+        }
+    }
+    return 0;
+}
+
 static void test_trace_ring_multithread_wraparound(void)
 {
+    if (xray_is_compiled_out()) {
+        SKIP("X-Ray compiled out (-DSDL_SZ_XRAY=OFF)");
+    }
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
     REQUIRE(SDL_XRayEnable(SDL_XRAY_FLAG_TRACE));
 
@@ -413,12 +487,28 @@ static void test_trace_ring_multithread_wraparound(void)
     SDL_free(buf);
     SDL_CloseIO(final_io);
 
+    /* Stress concurrent SDL_XRayDisable vs SDL_XRayGetStats / SDL_TraceExportToIO (regression for UAF race) */
+    SDL_AtomicInt stop_reader;
+    SDL_SetAtomicInt(&stop_reader, 0);
+    SDL_Thread *reader = SDL_CreateThread(trace_reader_vs_disable_thread, "TraceDisReader", &stop_reader);
+    REQUIRE(reader != NULL);
+    for (int iter = 0; iter < 15; ++iter) {
+        SDL_TraceInstantEvent("stress", "tick");
+        SDL_XRayDisable();
+        CHECK(SDL_XRayEnable(SDL_XRAY_FLAG_TRACE));
+    }
+    SDL_SetAtomicInt(&stop_reader, 1);
+    SDL_WaitThread(reader, NULL);
+
     SDL_XRayDisable();
     SDL_Quit();
 }
 
 static void test_hints_hotkey_and_auto_export_on_quit(void)
 {
+    if (xray_is_compiled_out()) {
+        SKIP("X-Ray compiled out (-DSDL_SZ_XRAY=OFF)");
+    }
     char *tmp_dir = SDL_CreateTempDirectory();
     REQUIRE(tmp_dir != NULL);
 
@@ -427,19 +517,25 @@ static void test_hints_hotkey_and_auto_export_on_quit(void)
 
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_SZ_XRAY_OVERLAY, "1");
-    SDL_SetHint(SDL_HINT_SZ_XRAY_HOTKEY, "F11");
+    SDL_SetHint(SDL_HINT_SZ_XRAY_HOTKEY, "Ctrl+Shift+F11");
     SDL_SetHint(SDL_HINT_SZ_TRACE_EXPORT, out_path);
 
     REQUIRE(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS));
     CHECK(SDL_XRayIsOverlayVisible());
     CHECK((SDL_XRayGetFlags() & (SDL_XRAY_FLAG_OVERLAY | SDL_XRAY_FLAG_TRACE)) == (SDL_XRAY_FLAG_OVERLAY | SDL_XRAY_FLAG_TRACE));
 
-    /* Press F11 hotkey to toggle overlay visibility off, then back on */
+    /* Pressing F11 alone or Ctrl+F11 without Shift must NOT toggle overlay */
     SDL_Event ev;
     SDL_zero(ev);
     ev.type = SDL_EVENT_KEY_DOWN;
     ev.key.scancode = SDL_SCANCODE_F11;
+    ev.key.mod = SDL_KMOD_LCTRL;
     ev.key.down = true;
+    CHECK(SDL_PushEvent(&ev));
+    CHECK(SDL_XRayIsOverlayVisible());
+
+    /* Pressing Ctrl+Shift+F11 toggles overlay visibility off, then back on */
+    ev.key.mod = SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT;
     CHECK(SDL_PushEvent(&ev));
     CHECK(!SDL_XRayIsOverlayVisible());
     CHECK(SDL_PushEvent(&ev));
