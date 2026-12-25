@@ -1409,6 +1409,8 @@ static GamepadMapping_t *SDL_CreateMappingForHIDAPIGamepad(SDL_GUID guid)
             if (product == USB_PRODUCT_8BITDO_SF30_PRO_BT) {
                 SDL_strlcat(mapping_string, "guide:b5,", sizeof(mapping_string));
             }
+    } else if (SDL_IsJoystickPSMove(vendor, product)) {
+        SDL_strlcat(mapping_string, "a:b0,b:b1,back:b4,guide:b5,misc1:b7,righttrigger:a0,start:b6,x:b2,y:b3,", sizeof(mapping_string));
     } else if (SDL_IsJoystickSInputController(vendor, product)) {
 
         Uint8 face_style = (guid.data[15] & 0xE0) >> 5;

@@ -4446,6 +4446,15 @@ bool SDL_IsJoystickDualSenseEdge(Uint16 vendor_id, Uint16 product_id)
     return eType == k_eControllerType_PS5EdgeController;
 }
 
+bool SDL_IsJoystickPSMove(Uint16 vendor_id, Uint16 product_id)
+{
+    if (vendor_id == USB_VENDOR_SONY &&
+        (product_id == USB_PRODUCT_SONY_PSMOVE || product_id == USB_PRODUCT_SONY_PSMOVE_V2)) {
+        return true;
+    }
+    return false;
+}
+
 bool SDL_IsJoystickNintendoSwitchPro(Uint16 vendor_id, Uint16 product_id)
 {
     EControllerType eType = GuessControllerType(vendor_id, product_id);
