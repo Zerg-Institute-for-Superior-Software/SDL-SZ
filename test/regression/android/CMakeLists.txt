@@ -23,6 +23,8 @@ add_android_regression_test(core
     CASES
         asset_times
         assets_on_two_threads
+        content_uri_normalization
+        content_enumerate_and_info
         missing_package
         open_file_descriptor
 )

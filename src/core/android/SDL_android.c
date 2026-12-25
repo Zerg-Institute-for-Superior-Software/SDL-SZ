@@ -99,6 +99,8 @@ static jmethodID midManualBackButton;
 #ifndef SDL_DIALOG_DISABLED
 static jmethodID midShowFileDialog;
 #endif // !SDL_DIALOG_DISABLED
+static jmethodID midGetDocumentChildrenNames;
+static jmethodID midGetSAFDocument;
 static jmethodID midGetPreferredLocales;
 static jmethodID midSetBackButtonTrapEnabled;
 
@@ -165,6 +167,13 @@ static void Internal_Android_Create_AssetManager(void);
 static void Internal_Android_Destroy_AssetManager(void);
 static AAssetManager *asset_manager = NULL;
 static jobject javaAssetManagerRef = 0;
+
+// Android content file handling
+static jclass mSAFDocumentClass = NULL;
+static jfieldID fidIsDirectory = NULL;
+static jfieldID fidLastModified = NULL;
+static jfieldID fidSize = NULL;
+static jmethodID midGetUri = NULL;
 
 static SDL_Mutex *Android_ActivityMutex = NULL;
 static int Android_ActivityMutexCount = 0;
@@ -673,11 +682,13 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
     midRequestPermission = (*env)->GetStaticMethodID(env, mActivityClass, "requestPermission", "(Ljava/lang/String;I)V");
     midShowToast = (*env)->GetStaticMethodID(env, mActivityClass, "showToast", "(Ljava/lang/String;IIII)Z");
     midSendMessage = (*env)->GetStaticMethodID(env, mActivityClass, "sendMessage", "(II)Z");
-    midOpenFileDescriptor = (*env)->GetStaticMethodID(env, mActivityClass, "openFileDescriptor", "(Ljava/lang/String;Ljava/lang/String;)I");
+    midOpenFileDescriptor = (*env)->GetStaticMethodID(env, mActivityClass, "openFileDescriptor", "(Ljava/lang/String;Ljava/lang/String;Z)I");
     midManualBackButton = (*env)->GetStaticMethodID(env, mActivityClass, "manualBackButton", "()V");
 #ifndef SDL_DIALOG_DISABLED
     midShowFileDialog = (*env)->GetStaticMethodID(env, mActivityClass, "showFileDialog", "([Ljava/lang/String;ZILjava/lang/String;I)Z");
 #endif // !SDL_DIALOG_DISABLED
+    midGetDocumentChildrenNames = (*env)->GetStaticMethodID(env, mActivityClass, "getSAFDocumentChildrenNames", "(Ljava/lang/String;)[Ljava/lang/String;");
+    midGetSAFDocument = (*env)->GetStaticMethodID(env, mActivityClass, "getSAFDocument", "(Ljava/lang/String;)Lorg/libsdl/app/SDLActivity$SAFDocument;");
     midGetPreferredLocales = (*env)->GetStaticMethodID(env, mActivityClass, "getPreferredLocales", "()Ljava/lang/String;");
     midSetBackButtonTrapEnabled = (*env)->GetStaticMethodID(env, mActivityClass, "setBackButtonTrapEnabled", "(Z)V");
 
@@ -697,7 +708,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
         !midManualBackButton ||
 #ifndef SDL_DIALOG_DISABLED
         !midShowFileDialog ||
-#endif
+#endif // !SDL_DIALOG_DISABLED
+        !midGetDocumentChildrenNames ||
+        !midGetSAFDocument ||
         !midGetPreferredLocales ||
         !midSetBackButtonTrapEnabled) {
         __android_log_print(ANDROID_LOG_WARN, "SDL", "Missing some core Java callbacks, do you have the latest version of SDLActivity.java?");
@@ -3263,6 +3276,389 @@ bool Android_JNI_GetAssetPathInfo(const char *path, SDL_PathInfo *info)
     return true;
 }
 
+static char *GetURIWithNormalizedPath(const char *uri, bool should_append_slash)
+{
+    if (!uri) {
+        return NULL;
+    }
+
+    const char *uri_cursor = SDL_strchr(uri, '#');
+
+    // Don't try to normalize real URIs or empty paths
+    if (!uri_cursor || !uri_cursor[1]) {
+        char *normalized = SDL_strdup(uri);
+        if (!normalized) {
+            SDL_OutOfMemory();
+        }
+        return normalized;
+    }
+
+    uri_cursor++;
+
+    // Reserve room for a temporary/trailing slash and the NUL terminator.
+    char *normalized = (char *)SDL_malloc(SDL_strlen(uri) + 2);
+    if (!normalized) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+
+    // Copy "content://<tree>#" to the normalized string
+    const size_t prefix_len = (size_t)(uri_cursor - uri);
+    SDL_strlcpy(normalized, uri, prefix_len + 1);
+    char *path = normalized + prefix_len;
+    char *path_cursor = path;
+
+    while (*uri_cursor) {
+        // Skip empty path segments (double slashes)
+        if (*uri_cursor == '/' || *uri_cursor == '\\') {
+            uri_cursor++;
+            continue;
+        }
+        // Single dot path segment, skip
+        if (uri_cursor[0] == '.' &&
+            (uri_cursor[1] == '\0' || uri_cursor[1] == '/' || uri_cursor[1] == '\\')) {
+            uri_cursor++;
+            continue;
+        }
+        // Double dot path segment: remove the previous segment or reject escaping the root path
+        if (uri_cursor[0] == '.' && uri_cursor[1] == '.' &&
+            (uri_cursor[2] == '\0' || uri_cursor[2] == '/' || uri_cursor[2] == '\\')) {
+            if (path_cursor == path) {
+                SDL_SetError("Traversing over the root path is not allowed. Path: %s",
+                             SDL_strchr(uri, '#') + 1);
+                SDL_free(normalized);
+                return NULL;
+            }
+            path_cursor--;
+            while (path_cursor != path && *(path_cursor - 1) != '/') {
+                *path_cursor = '\0';
+                path_cursor--;
+            }
+            uri_cursor += 2;
+            continue;
+        }
+        // Copy the current path segment until the next slash or end of string
+        while (*uri_cursor && *uri_cursor != '/' && *uri_cursor != '\\') {
+            *path_cursor++ = *uri_cursor++;
+        }
+        // Append a slash to separate segments
+        if (path_cursor != path) {
+            *path_cursor++ = '/';
+        }
+    }
+    // Remove the trailing slash if it was not requested
+    if (!should_append_slash && path_cursor > path && *(path_cursor - 1) == '/') {
+        path_cursor--;
+    }
+    *path_cursor = '\0';
+
+    return normalized;
+}
+
+static bool CreateSAFDocumentClass(JNIEnv *env, jobject jSAFDocument)
+{
+    bool result = false;
+
+    if (!env || !jSAFDocument) {
+        return false;
+    }
+
+    if (Android_ActivityMutex) {
+        SDL_LockMutex(Android_ActivityMutex);
+    }
+
+    if (mSAFDocumentClass && fidIsDirectory && fidLastModified && fidSize && midGetUri) {
+        result = true;
+        goto done;
+    }
+
+    if (!mSAFDocumentClass) {
+        jclass jLocalSAFDocumentClass = (*env)->GetObjectClass(env, jSAFDocument);
+        if (Android_JNI_ExceptionOccurred(false) || !jLocalSAFDocumentClass) {
+            goto done;
+        }
+
+        jclass globalCls = (jclass)(*env)->NewGlobalRef(env, jLocalSAFDocumentClass);
+        (*env)->DeleteLocalRef(env, jLocalSAFDocumentClass);
+        if (Android_JNI_ExceptionOccurred(false) || !globalCls) {
+            goto done;
+        }
+        mSAFDocumentClass = globalCls;
+    }
+
+    if (!fidIsDirectory) {
+        fidIsDirectory = (*env)->GetFieldID(env, mSAFDocumentClass, "isDirectory", "Z");
+        if (Android_JNI_ExceptionOccurred(false) || !fidIsDirectory) {
+            goto done;
+        }
+    }
+
+    if (!fidLastModified) {
+        fidLastModified = (*env)->GetFieldID(env, mSAFDocumentClass, "lastModified", "J");
+        if (Android_JNI_ExceptionOccurred(false) || !fidLastModified) {
+            goto done;
+        }
+    }
+
+    if (!fidSize) {
+        fidSize = (*env)->GetFieldID(env, mSAFDocumentClass, "size", "J");
+        if (Android_JNI_ExceptionOccurred(false) || !fidSize) {
+            goto done;
+        }
+    }
+
+    if (!midGetUri) {
+        midGetUri = (*env)->GetMethodID(env, mSAFDocumentClass, "getUri", "()Ljava/lang/String;");
+        if (Android_JNI_ExceptionOccurred(false) || !midGetUri) {
+            goto done;
+        }
+    }
+
+    result = true;
+
+done:
+    if (Android_ActivityMutex) {
+        SDL_UnlockMutex(Android_ActivityMutex);
+    }
+    return result;
+}
+
+static char *GetDocumentURIFromTreeURI(JNIEnv *env, const char *uri)
+{
+    if (!mActivityClass || !midGetSAFDocument) {
+        SDL_SetError("Missing SDLActivity.getSAFDocument JNI method");
+        return NULL;
+    }
+
+    jstring juri = (*env)->NewStringUTF(env, uri);
+    if (Android_JNI_ExceptionOccurred(false) || !juri) {
+        return NULL;
+    }
+
+    jobject jSAFDocument = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetSAFDocument, juri);
+    (*env)->DeleteLocalRef(env, juri);
+
+    if (Android_JNI_ExceptionOccurred(false) || !jSAFDocument) {
+        return NULL;
+    }
+
+    if (!CreateSAFDocumentClass(env, jSAFDocument)) {
+        (*env)->DeleteLocalRef(env, jSAFDocument);
+        return NULL;
+    }
+
+    jstring jdocument_uri = (jstring)(*env)->CallObjectMethod(env, jSAFDocument, midGetUri);
+    if (Android_JNI_ExceptionOccurred(false) || !jdocument_uri) {
+        (*env)->DeleteLocalRef(env, jSAFDocument);
+        return NULL;
+    }
+
+    const char *document_uri = (*env)->GetStringUTFChars(env, jdocument_uri, NULL);
+    if (Android_JNI_ExceptionOccurred(false) || !document_uri) {
+        (*env)->DeleteLocalRef(env, jdocument_uri);
+        (*env)->DeleteLocalRef(env, jSAFDocument);
+        return NULL;
+    }
+
+    // Reserve space for an encoded separator ("%2F") and NUL terminator
+    const size_t doc_len = SDL_strlen(document_uri);
+    char *final_uri = (char *)SDL_malloc(doc_len + 4);
+    if (!final_uri) {
+        SDL_OutOfMemory();
+        (*env)->ReleaseStringUTFChars(env, jdocument_uri, document_uri);
+        (*env)->DeleteLocalRef(env, jdocument_uri);
+        (*env)->DeleteLocalRef(env, jSAFDocument);
+        return NULL;
+    }
+
+    SDL_memcpy(final_uri, document_uri, doc_len);
+    SDL_memcpy(final_uri + doc_len, "%2F", 4);
+
+    (*env)->ReleaseStringUTFChars(env, jdocument_uri, document_uri);
+    (*env)->DeleteLocalRef(env, jdocument_uri);
+    (*env)->DeleteLocalRef(env, jSAFDocument);
+
+    return final_uri;
+}
+
+bool Android_JNI_EnumerateContentDirectory(const char *uri, SDL_EnumerateDirectoryCallback cb, void *userdata)
+{
+    SDL_assert(uri != NULL);
+    SDL_assert(SDL_strncmp(uri, "content://", 10) == 0);
+
+    if (!mActivityClass || !midGetDocumentChildrenNames) {
+        return SDL_SetError("Missing SDLActivity.getSAFDocumentChildrenNames JNI method");
+    }
+
+    struct LocalReferenceHolder refs = LocalReferenceHolder_Setup(SDL_FUNCTION);
+    JNIEnv *env = Android_JNI_GetEnv();
+
+    if (!LocalReferenceHolder_Init(&refs, env)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    char *dirname = NULL;
+
+    // If we are traversing a genuine tree URI and not an SDL-generated one, the "dirname"
+    // parameter on the enumeration callback must provide the document URI, not the tree URI.
+    if (!SDL_strchr(uri, '#')) {
+        dirname = GetDocumentURIFromTreeURI(env, uri);
+    } else {
+        dirname = GetURIWithNormalizedPath(uri, true);
+    }
+
+    if (!dirname) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jstring juri = (*env)->NewStringUTF(env, dirname);
+    if (Android_JNI_ExceptionOccurred(false) || !juri) {
+        SDL_free(dirname);
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jobjectArray jFileNamesArray = (jobjectArray)(*env)->CallStaticObjectMethod(env, mActivityClass, midGetDocumentChildrenNames, juri);
+    if (Android_JNI_ExceptionOccurred(false)) {
+        SDL_free(dirname);
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+    if (!jFileNamesArray) {
+        SDL_SetError("getSAFDocumentChildrenNames returned NULL");
+        SDL_free(dirname);
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jsize length = (*env)->GetArrayLength(env, jFileNamesArray);
+    bool success = true;
+
+    for (jsize i = 0; i < length; ++i) {
+        jstring jFileName = (jstring)(*env)->GetObjectArrayElement(env, jFileNamesArray, i);
+        if (Android_JNI_ExceptionOccurred(false)) {
+            success = false;
+            break;
+        }
+        if (!jFileName) {
+            continue;
+        }
+
+        const char *filename = (*env)->GetStringUTFChars(env, jFileName, NULL);
+        if (Android_JNI_ExceptionOccurred(false) || !filename) {
+            (*env)->DeleteLocalRef(env, jFileName);
+            success = false;
+            break;
+        }
+
+        SDL_EnumerationResult result = cb(userdata, dirname, filename);
+
+        (*env)->ReleaseStringUTFChars(env, jFileName, filename);
+        (*env)->DeleteLocalRef(env, jFileName);
+
+        if (result != SDL_ENUM_CONTINUE) {
+            success = (result == SDL_ENUM_SUCCESS);
+            break;
+        }
+    }
+
+    SDL_free(dirname);
+    LocalReferenceHolder_Cleanup(&refs);
+
+    return success;
+}
+
+bool Android_JNI_GetContentInfo(const char *uri, SDL_PathInfo *info)
+{
+    SDL_assert(uri != NULL);
+    SDL_assert(SDL_strncmp(uri, "content://", 10) == 0);
+
+    if (!mActivityClass || !midGetSAFDocument) {
+        return SDL_SetError("Missing SDLActivity.getSAFDocument JNI method");
+    }
+
+    struct LocalReferenceHolder refs = LocalReferenceHolder_Setup(SDL_FUNCTION);
+    JNIEnv *env = Android_JNI_GetEnv();
+
+    if (!LocalReferenceHolder_Init(&refs, env)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    char *normalizedUri = GetURIWithNormalizedPath(uri, false);
+    if (!normalizedUri) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jstring juri = (*env)->NewStringUTF(env, normalizedUri);
+    if (Android_JNI_ExceptionOccurred(false) || !juri) {
+        SDL_free(normalizedUri);
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jobject jSAFDocument = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetSAFDocument, juri);
+    SDL_free(normalizedUri);
+    if (Android_JNI_ExceptionOccurred(false)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+    if (!jSAFDocument) {
+        SDL_SetError("No such content document");
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    if (!CreateSAFDocumentClass(env, jSAFDocument)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    bool is_directory = ((*env)->GetBooleanField(env, jSAFDocument, fidIsDirectory) != JNI_FALSE);
+    if (Android_JNI_ExceptionOccurred(false)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jlong last_modified = (*env)->GetLongField(env, jSAFDocument, fidLastModified);
+    if (Android_JNI_ExceptionOccurred(false)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    jlong size = (*env)->GetLongField(env, jSAFDocument, fidSize);
+    if (Android_JNI_ExceptionOccurred(false)) {
+        LocalReferenceHolder_Cleanup(&refs);
+        return false;
+    }
+
+    if (info) {
+        SDL_zerop(info);
+        info->type = is_directory ? SDL_PATHTYPE_DIRECTORY : SDL_PATHTYPE_FILE;
+        // Android COLUMN_LAST_MODIFIED is milliseconds since epoch; SDL_Time is nanoseconds.
+        SDL_Time modify_time = 0;
+        if (last_modified > 0) {
+            if (last_modified > (jlong)(SDL_MAX_TIME / SDL_NS_PER_MS)) {
+                modify_time = SDL_MAX_TIME;
+            } else {
+                modify_time = (SDL_Time)SDL_MS_TO_NS(last_modified);
+            }
+        }
+        info->modify_time = modify_time;
+        // Android doesn't provide separate create and access times, so reuse modify_time.
+        info->create_time = modify_time;
+        info->access_time = modify_time;
+        info->size = (size > 0) ? (Uint64)size : 0;
+    }
+
+    LocalReferenceHolder_Cleanup(&refs);
+
+    return true;
+}
+
 // Environment support
 void Android_JNI_GetManifestEnvironmentVariables(void)
 {
@@ -3284,6 +3680,12 @@ int Android_JNI_OpenFileDescriptor(const char *uri, const char *mode)
 {
     // Get fopen-style modes
     int moderead = 0, modewrite = 0, modeappend = 0, modeupdate = 0;
+    jboolean no_overwrite = JNI_FALSE;
+
+    if (!mActivityClass || !midOpenFileDescriptor) {
+        SDL_SetError("Missing SDLActivity.openFileDescriptor JNI method");
+        return -1;
+    }
 
     for (const char *cmode = mode; *cmode; cmode++) {
         switch (*cmode) {
@@ -3298,6 +3700,9 @@ int Android_JNI_OpenFileDescriptor(const char *uri, const char *mode)
                 break;
             case '+':
                 modeupdate = 1;
+                break;
+            case 'x':
+                no_overwrite = JNI_TRUE;
                 break;
             default:
                 break;
@@ -3320,16 +3725,35 @@ int Android_JNI_OpenFileDescriptor(const char *uri, const char *mode)
         contentResolverMode = modeupdate ? "rw" : "wa";
     }
 
+    char *normalizedUri = GetURIWithNormalizedPath(uri, false);
+    if (!normalizedUri) {
+        return -1;
+    }
+
     struct LocalReferenceHolder refs = LocalReferenceHolder_Setup(SDL_FUNCTION);
     JNIEnv *env = Android_JNI_GetEnv();
     if (!LocalReferenceHolder_Init(&refs, env)) {
+        SDL_free(normalizedUri);
         LocalReferenceHolder_Cleanup(&refs);
         return -1;
     }
 
-    jstring jstringUri = (*env)->NewStringUTF(env, uri);
+    jstring jstringUri = (*env)->NewStringUTF(env, normalizedUri);
+    if (Android_JNI_ExceptionOccurred(false) || !jstringUri) {
+        SDL_free(normalizedUri);
+        LocalReferenceHolder_Cleanup(&refs);
+        return -1;
+    }
+
     jstring jstringMode = (*env)->NewStringUTF(env, contentResolverMode);
-    jint fd = (*env)->CallStaticIntMethod(env, mActivityClass, midOpenFileDescriptor, jstringUri, jstringMode);
+    if (Android_JNI_ExceptionOccurred(false) || !jstringMode) {
+        SDL_free(normalizedUri);
+        LocalReferenceHolder_Cleanup(&refs);
+        return -1;
+    }
+
+    jint fd = (*env)->CallStaticIntMethod(env, mActivityClass, midOpenFileDescriptor, jstringUri, jstringMode, no_overwrite);
+    SDL_free(normalizedUri);
 
     if (Android_JNI_ExceptionOccurred(false)) {
         fd = -1;
@@ -3771,8 +4195,12 @@ bool Android_JNI_ShowFileDialog(
 
     // Setup initial path
     jstring initialPathString = NULL;
+    char *normalizedInitialPath = NULL;
     if (initialPath && *initialPath) {
-        initialPathString = (*env)->NewStringUTF(env, initialPath);
+        normalizedInitialPath = GetURIWithNormalizedPath(initialPath, false);
+        if (normalizedInitialPath && *normalizedInitialPath) {
+            initialPathString = (*env)->NewStringUTF(env, normalizedInitialPath);
+        }
     }
 
     // Setup data
@@ -3787,6 +4215,7 @@ bool Android_JNI_ShowFileDialog(
         dialogType, initialPathString, mAndroidFileDialogData.request_code);
     (*env)->DeleteLocalRef(env, filtersArray);
     (*env)->DeleteLocalRef(env, initialPathString);
+    SDL_free(normalizedInitialPath);
     if (!success) {
         mAndroidFileDialogData.callback = NULL;
         SDL_AddAtomicInt(&next_request_code, -1);

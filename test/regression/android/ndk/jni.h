@@ -49,6 +49,7 @@ typedef jarray jbyteArray;
 typedef jarray jintArray;
 
 typedef struct _jmethodID *jmethodID;
+typedef struct _jfieldID *jfieldID;
 
 typedef struct JNINativeMethod
 {
@@ -92,6 +93,9 @@ struct JNINativeInterface
     jobject (*NewObject)(JNIEnv *env, jclass cls, jmethodID method, ...);
     jclass (*GetObjectClass)(JNIEnv *env, jobject object);
     jmethodID (*GetMethodID)(JNIEnv *env, jclass cls, const char *name, const char *signature);
+    jfieldID (*GetFieldID)(JNIEnv *env, jclass cls, const char *name, const char *signature);
+    jboolean (*GetBooleanField)(JNIEnv *env, jobject obj, jfieldID fieldID);
+    jlong (*GetLongField)(JNIEnv *env, jobject obj, jfieldID fieldID);
     jobject (*CallObjectMethod)(JNIEnv *env, jobject object, jmethodID method, ...);
     jobject (*CallObjectMethodV)(JNIEnv *env, jobject object, jmethodID method, va_list args);
     jboolean (*CallBooleanMethod)(JNIEnv *env, jobject object, jmethodID method, ...);

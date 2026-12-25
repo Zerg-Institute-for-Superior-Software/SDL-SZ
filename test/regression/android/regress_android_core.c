@@ -90,7 +90,27 @@ struct _jmethodID
     char name[48];
 };
 
+struct _jfieldID
+{
+    char name[48];
+};
+
+typedef struct FakeSAFDocument
+{
+    bool is_directory;
+    jlong last_modified;
+    jlong size;
+    const char *uri;
+} FakeSAFDocument;
+
+typedef struct FakeStringArray
+{
+    jsize length;
+    const char **items;
+} FakeStringArray;
+
 static struct _jmethodID java_methods[64];
+static struct _jfieldID java_fields[16];
 static struct JNINativeInterface java_functions;
 static struct JNIInvokeInterface java_vm_functions;
 static JNIEnv java_env = &java_functions;
@@ -106,6 +126,13 @@ static SDL_AtomicInt num_local_frames;
 static int num_paths_read;
 static jthrowable pending_exception;
 static int descriptor;
+static bool last_open_no_overwrite;
+static char last_open_uri[256];
+static FakeSAFDocument fake_saf_doc;
+static bool return_null_saf_doc;
+static FakeStringArray fake_children_array;
+static bool return_null_children_array;
+static char last_children_uri[256];
 
 /* Java stops the app when native code goes on after an exception with anything but cleaning up */
 #define CHECK_NO_EXCEPTION() CHECK(pending_exception == NULL)
@@ -190,6 +217,62 @@ static jmethodID JavaGetMethodID(JNIEnv *env, jclass cls, const char *name, cons
     return NULL;
 }
 
+static jfieldID JavaGetFieldID(JNIEnv *env, jclass cls, const char *name, const char *signature)
+{
+    int i;
+
+    CHECK_NO_EXCEPTION();
+    for (i = 0; i < SDL_arraysize(java_fields); ++i) {
+        if (!java_fields[i].name[0] || SDL_strcmp(java_fields[i].name, name) == 0) {
+            SDL_strlcpy(java_fields[i].name, name, sizeof(java_fields[i].name));
+            return &java_fields[i];
+        }
+    }
+    return NULL;
+}
+
+static jboolean JavaGetBooleanField(JNIEnv *env, jobject obj, jfieldID field)
+{
+    const FakeSAFDocument *doc = (const FakeSAFDocument *)obj;
+
+    CHECK_NO_EXCEPTION();
+    if (SDL_strcmp(field->name, "isDirectory") == 0) {
+        return doc->is_directory ? JNI_TRUE : JNI_FALSE;
+    }
+    return JNI_FALSE;
+}
+
+static jlong JavaGetLongField(JNIEnv *env, jobject obj, jfieldID field)
+{
+    const FakeSAFDocument *doc = (const FakeSAFDocument *)obj;
+
+    CHECK_NO_EXCEPTION();
+    if (SDL_strcmp(field->name, "lastModified") == 0) {
+        return doc->last_modified;
+    } else if (SDL_strcmp(field->name, "size") == 0) {
+        return doc->size;
+    }
+    return 0;
+}
+
+static jsize JavaGetArrayLength(JNIEnv *env, jarray array)
+{
+    const FakeStringArray *arr = (const FakeStringArray *)array;
+
+    CHECK_NO_EXCEPTION();
+    REQUIRE(arr != NULL);
+    return arr->length;
+}
+
+static jobject JavaGetObjectArrayElement(JNIEnv *env, jobjectArray array, jsize index)
+{
+    const FakeStringArray *arr = (const FakeStringArray *)array;
+
+    CHECK_NO_EXCEPTION();
+    REQUIRE(arr != NULL && index >= 0 && index < arr->length);
+    return (jobject)arr->items[index];
+}
+
 static jobject JavaCallObjectMethod(JNIEnv *env, jobject object, jmethodID method, ...)
 {
     CHECK_NO_EXCEPTION();
@@ -201,13 +284,28 @@ static jobject JavaCallObjectMethod(JNIEnv *env, jobject object, jmethodID metho
         return exception_class_name;
     } else if (SDL_strcmp(method->name, "getMessage") == 0) {
         return object;
+    } else if (SDL_strcmp(method->name, "getUri") == 0) {
+        const FakeSAFDocument *doc = (const FakeSAFDocument *)object;
+        return (jobject)doc->uri;
     }
     return NULL;
 }
 
 static jobject JavaCallStaticObjectMethod(JNIEnv *env, jclass cls, jmethodID method, ...)
 {
+    va_list args;
+
     CHECK_NO_EXCEPTION();
+    if (SDL_strcmp(method->name, "getSAFDocument") == 0) {
+        return return_null_saf_doc ? NULL : (jobject)&fake_saf_doc;
+    } else if (SDL_strcmp(method->name, "getSAFDocumentChildrenNames") == 0) {
+        const char *uri;
+        va_start(args, method);
+        uri = (const char *)va_arg(args, jstring);
+        va_end(args);
+        SDL_strlcpy(last_children_uri, uri ? uri : "", sizeof(last_children_uri));
+        return return_null_children_array ? NULL : (jobject)&fake_children_array;
+    }
     return activity;
 }
 
@@ -215,12 +313,19 @@ static jint JavaCallStaticIntMethod(JNIEnv *env, jclass cls, jmethodID method, .
 {
     va_list args;
     const char *uri;
+    const char *mode;
+    int no_overwrite;
 
     CHECK_NO_EXCEPTION();
     CHECK(SDL_strcmp(method->name, "openFileDescriptor") == 0);
     va_start(args, method);
     uri = (const char *)va_arg(args, jstring);
+    mode = (const char *)va_arg(args, jstring);
+    no_overwrite = va_arg(args, int);
     va_end(args);
+    (void)mode;
+    SDL_strlcpy(last_open_uri, uri ? uri : "", sizeof(last_open_uri));
+    last_open_no_overwrite = (no_overwrite != JNI_FALSE);
 
     if (SDL_strcmp(uri, "content://denied") == 0) {
         pending_exception = security_exception;
@@ -295,7 +400,12 @@ static void start_activity(void)
     java_functions.DeleteLocalRef = JavaDeleteRef;
     java_functions.GetObjectClass = JavaGetObjectClass;
     java_functions.GetMethodID = JavaGetMethodID;
+    java_functions.GetFieldID = JavaGetFieldID;
+    java_functions.GetBooleanField = JavaGetBooleanField;
+    java_functions.GetLongField = JavaGetLongField;
     java_functions.GetStaticMethodID = JavaGetMethodID;
+    java_functions.GetArrayLength = JavaGetArrayLength;
+    java_functions.GetObjectArrayElement = JavaGetObjectArrayElement;
     java_functions.CallObjectMethod = JavaCallObjectMethod;
     java_functions.CallStaticObjectMethod = JavaCallStaticObjectMethod;
     java_functions.CallStaticIntMethod = JavaCallStaticIntMethod;
@@ -329,10 +439,161 @@ static void test_open_file_descriptor(void)
 
     SDL_ClearError();
     descriptor = 42;
+    CHECK_INT(Android_JNI_OpenFileDescriptor("content://tree#dir\\./sub/../file.txt", "wx"), 42);
+    CHECK(SDL_strcmp(last_open_uri, "content://tree#dir/file.txt") == 0);
+    CHECK(last_open_no_overwrite);
     CHECK_INT(Android_JNI_OpenFileDescriptor("content://file", "rb"), 42);
+    CHECK(!last_open_no_overwrite);
     CHECK(*SDL_GetError() == '\0');
     CHECK_INT(SDL_GetAtomicInt(&num_local_frames), 0);
 
+    SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
+}
+
+static void test_content_uri_normalization(void)
+{
+    char *s;
+
+    CHECK(GetURIWithNormalizedPath(NULL, false) == NULL);
+
+    s = GetURIWithNormalizedPath("content://auth/doc/1", false);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/doc/1") == 0);
+    SDL_free(s);
+
+    s = GetURIWithNormalizedPath("content://auth/tree#", true);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#") == 0);
+    SDL_free(s);
+
+    /* Single segment without trailing slash exercises the exact +2 allocation margin under ASan */
+    s = GetURIWithNormalizedPath("content://auth/tree#a", false);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#a") == 0);
+    SDL_free(s);
+
+    s = GetURIWithNormalizedPath("content://auth/tree#a", true);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#a/") == 0);
+    SDL_free(s);
+
+    /* Mixed separators, double slashes, '.' and '..' segments */
+    s = GetURIWithNormalizedPath("content://auth/tree#a\\b//./c/../d/", false);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#a/b/d") == 0);
+    SDL_free(s);
+
+    s = GetURIWithNormalizedPath("content://auth/tree#a\\b//./c/../d", true);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#a/b/d/") == 0);
+    SDL_free(s);
+
+    /* Collapsing back to root stays at '#' without buffer underflow */
+    s = GetURIWithNormalizedPath("content://auth/tree#a/..", false);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#") == 0);
+    SDL_free(s);
+
+    s = GetURIWithNormalizedPath("content://auth/tree#///./", false);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#") == 0);
+    SDL_free(s);
+
+    /* Names merely starting with '..' are valid filenames */
+    s = GetURIWithNormalizedPath("content://auth/tree#..hidden/..file", false);
+    REQUIRE(s != NULL);
+    CHECK(SDL_strcmp(s, "content://auth/tree#..hidden/..file") == 0);
+    SDL_free(s);
+
+    /* Root escape attempts must be rejected */
+    CHECK(GetURIWithNormalizedPath("content://auth/tree#..", false) == NULL);
+    CHECK(GetURIWithNormalizedPath("content://auth/tree#a/../..", false) == NULL);
+}
+
+typedef struct EnumCapture
+{
+    int count;
+    char dirname[256];
+    char names[4][64];
+    SDL_EnumerationResult stop_after;
+} EnumCapture;
+
+static SDL_EnumerationResult SDLCALL capture_content_cb(void *userdata, const char *dirname, const char *fname)
+{
+    EnumCapture *cap = (EnumCapture *)userdata;
+    if (cap->count == 0) {
+        SDL_strlcpy(cap->dirname, dirname, sizeof(cap->dirname));
+    }
+    if (cap->count < 4) {
+        SDL_strlcpy(cap->names[cap->count], fname, sizeof(cap->names[cap->count]));
+    }
+    cap->count++;
+    return (cap->stop_after != SDL_ENUM_CONTINUE) ? cap->stop_after : SDL_ENUM_CONTINUE;
+}
+
+static void test_content_enumerate_and_info(void)
+{
+    SDL_PathInfo info;
+    EnumCapture cap;
+    const char *items[3] = { "alpha.txt", NULL, "beta.bin" };
+
+    start_activity();
+
+    /* 1. Verify SDL_PathInfo converts Android epoch ms -> SDL_Time ns, clamps negative size, and handles NULL info */
+    return_null_saf_doc = false;
+    fake_saf_doc.is_directory = false;
+    fake_saf_doc.last_modified = 1700000000123LL;
+    fake_saf_doc.size = 4096;
+    fake_saf_doc.uri = "content://auth/tree/root/document/root";
+
+    CHECK(Android_JNI_GetContentInfo("content://auth/tree/root#sub/file.dat", &info));
+    CHECK_INT(info.type, SDL_PATHTYPE_FILE);
+    CHECK(info.size == 4096);
+    CHECK(info.modify_time == (SDL_Time)(1700000000123LL * SDL_NS_PER_MS));
+    CHECK(info.create_time == info.modify_time);
+    CHECK(info.access_time == info.modify_time);
+
+    /* Negative size from SAF provider must clamp to 0 (not underflow to Uint64 max) */
+    fake_saf_doc.is_directory = true;
+    fake_saf_doc.size = -1;
+    CHECK(Android_JNI_GetContentInfo("content://auth/tree/root#", &info));
+    CHECK_INT(info.type, SDL_PATHTYPE_DIRECTORY);
+    CHECK(info.size == 0);
+
+    /* NULL info pointer must succeed without crashing */
+    CHECK(Android_JNI_GetContentInfo("content://auth/tree/root#", NULL));
+
+    /* NULL SAFDocument return fails cleanly */
+    return_null_saf_doc = true;
+    CHECK(!Android_JNI_GetContentInfo("content://auth/tree/root#missing", &info));
+    return_null_saf_doc = false;
+
+    /* 2. Enumerate SDL '#' URI: skips NULL array elements cleanly */
+    return_null_children_array = false;
+    fake_children_array.length = 3;
+    fake_children_array.items = items;
+    SDL_zero(cap);
+    cap.stop_after = SDL_ENUM_CONTINUE;
+    CHECK(Android_JNI_EnumerateContentDirectory("content://auth/tree/root#sub\\dir", capture_content_cb, &cap));
+    CHECK_INT(cap.count, 2);
+    CHECK(SDL_strcmp(cap.dirname, "content://auth/tree/root#sub/dir/") == 0);
+    CHECK(SDL_strcmp(cap.names[0], "alpha.txt") == 0);
+    CHECK(SDL_strcmp(cap.names[1], "beta.bin") == 0);
+
+    /* 3. Enumerate raw tree URI (no '#'): resolves document URI and appends "%2F" */
+    SDL_zero(cap);
+    cap.stop_after = SDL_ENUM_SUCCESS;
+    CHECK(Android_JNI_EnumerateContentDirectory("content://auth/tree/root", capture_content_cb, &cap));
+    CHECK_INT(cap.count, 1);
+    CHECK(SDL_strcmp(cap.dirname, "content://auth/tree/root/document/root%2F") == 0);
+    CHECK(SDL_strcmp(last_children_uri, "content://auth/tree/root/document/root%2F") == 0);
+
+    /* 4. NULL children array fails cleanly without crashing GetArrayLength */
+    return_null_children_array = true;
+    CHECK(!Android_JNI_EnumerateContentDirectory("content://auth/tree/root#", capture_content_cb, &cap));
+    return_null_children_array = false;
+
+    CHECK_INT(SDL_GetAtomicInt(&num_local_frames), 0);
     SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
 }
 
@@ -522,6 +783,8 @@ static void test_missing_package(void)
 static const RegressionCase cases[] = {
     { "asset_times", test_asset_times },
     { "assets_on_two_threads", test_assets_on_two_threads },
+    { "content_uri_normalization", test_content_uri_normalization },
+    { "content_enumerate_and_info", test_content_enumerate_and_info },
     { "missing_package", test_missing_package },
     { "open_file_descriptor", test_open_file_descriptor },
     { NULL, NULL }
