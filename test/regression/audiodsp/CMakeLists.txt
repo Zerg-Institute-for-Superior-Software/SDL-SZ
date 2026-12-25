@@ -5,4 +5,5 @@ add_sdl_regression_test(audiodsp
         biquad_reverb_limiter_nan_inf_denormal_hardening
         rt_audio_graph_zero_alloc_and_concurrent_param_sweep
         audio_to_haptics_switch2_dualsense_and_virtual_gamepad
+        hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases
 )

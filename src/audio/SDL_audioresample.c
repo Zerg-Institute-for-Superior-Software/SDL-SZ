@@ -618,10 +618,12 @@ int SDL_GetResamplerPaddingFrames(Sint64 resample_rate)
     return resample_rate ? RESAMPLER_MAX_PADDING_FRAMES : 0;
 }
 
-// These are not general purpose. They do not check for all possible underflow/overflow
 SDL_FORCE_INLINE bool ResamplerAdd(Sint64 a, Sint64 b, Sint64 *ret)
 {
     if ((b > 0) && (a > SDL_MAX_SINT64 - b)) {
+        return false;
+    }
+    if ((b < 0) && (a < SDL_MIN_SINT64 - b)) {
         return false;
     }
 
@@ -641,12 +643,16 @@ SDL_FORCE_INLINE bool ResamplerMul(Sint64 a, Sint64 b, Sint64 *ret)
 
 Sint64 SDL_GetResamplerInputFrames(Sint64 output_frames, Sint64 resample_rate, Sint64 resample_offset)
 {
+    if (output_frames <= 0) {
+        return 0;
+    }
+
     // Calculate the index of the last input frame, then add 1.
     // ((((output_frames - 1) * resample_rate) + resample_offset) >> 32) + 1
-
     Sint64 output_offset;
-    if (!ResamplerMul(output_frames, resample_rate, &output_offset) ||
-        !ResamplerAdd(output_offset, -resample_rate + resample_offset + 0x100000000, &output_offset)) {
+    if (!ResamplerMul(output_frames - 1, resample_rate, &output_offset) ||
+        !ResamplerAdd(output_offset, resample_offset, &output_offset) ||
+        !ResamplerAdd(output_offset, 0x100000000LL, &output_offset)) {
         output_offset = SDL_MAX_SINT64;
     }
 
@@ -662,45 +668,172 @@ Sint64 SDL_GetResamplerOutputFrames(Sint64 input_frames, Sint64 resample_rate, S
 
     // input_offset = (input_frames << 32) - resample_offset;
     Sint64 input_offset;
-    if (!ResamplerMul(input_frames, 0x100000000, &input_offset) ||
+    if (!ResamplerMul(input_frames, 0x100000000LL, &input_offset) ||
+        resample_offset == SDL_MIN_SINT64 ||
         !ResamplerAdd(input_offset, -resample_offset, &input_offset)) {
         input_offset = SDL_MAX_SINT64;
     }
 
     // output_frames = div_ceil(input_offset, resample_rate)
-    Sint64 output_frames = (input_offset > 0) ? ((input_offset - 1) / resample_rate) + 1 : 0;
-
-    *inout_resample_offset = (output_frames * resample_rate) - input_offset;
+    Sint64 output_frames = 0;
+    if (input_offset > 0) {
+        const Sint64 adjusted = input_offset - 1;
+        output_frames = (adjusted / resample_rate) + 1;
+        // (output_frames * resample_rate) - input_offset == (resample_rate - 1) - (adjusted % resample_rate),
+        // strictly overflow-free for all Sint64 resample_rate and input_offset.
+        *inout_resample_offset = (resample_rate - 1) - (adjusted % resample_rate);
+    } else {
+        *inout_resample_offset = (input_offset == SDL_MIN_SINT64) ? SDL_MAX_SINT64 : -input_offset;
+    }
 
     return output_frames;
 }
 
+#ifdef SDL_SSE_INTRINSICS
+#define sdl_madd_ps(a, b, c) _mm_add_ps(a, _mm_mul_ps(b, c))
+
+static void SDL_TARGETING("sse") ResampleAudio_Stereo_SSE(const float *src, float *dst, int outframes,
+                                                          Uint64 *inout_srcpos, Uint64 resample_rate)
+{
+    Uint64 srcpos = *inout_srcpos;
+    const float inv_range = 1.0f / (float)RESAMPLER_FILTER_INTERP_RANGE;
+
+    for (int i = 0; i < outframes; ++i) {
+        const int srcindex = (int)(Sint32)(srcpos >> 32);
+        const Uint32 srcfraction = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += resample_rate;
+
+        const Cubic *filter = ResamplerFilter[srcfraction >> RESAMPLER_FILTER_INTERP_BITS];
+        const float frac = (float)(srcfraction & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * inv_range;
+        const float *frame = &src[(ptrdiff_t)srcindex * 2];
+
+        const __m128 frac1 = _mm_set1_ps(frac);
+        const __m128 frac2 = _mm_mul_ps(frac1, frac1);
+        const __m128 frac3 = _mm_mul_ps(frac1, frac2);
+
+        __m128 f0 = _mm_load_ps(filter[0].v);
+        f0 = sdl_madd_ps(f0, frac1, _mm_load_ps(filter[1].v));
+        f0 = sdl_madd_ps(f0, frac2, _mm_load_ps(filter[2].v));
+        f0 = sdl_madd_ps(f0, frac3, _mm_load_ps(filter[3].v));
+
+        __m128 f1 = _mm_load_ps(filter[4].v);
+        f1 = sdl_madd_ps(f1, frac1, _mm_load_ps(filter[5].v));
+        f1 = sdl_madd_ps(f1, frac2, _mm_load_ps(filter[6].v));
+        f1 = sdl_madd_ps(f1, frac3, _mm_load_ps(filter[7].v));
+
+        __m128 f2 = _mm_load_ps(filter[8].v);
+        f2 = sdl_madd_ps(f2, frac1, _mm_load_ps(filter[9].v));
+        f2 = sdl_madd_ps(f2, frac2, _mm_load_ps(filter[10].v));
+        f2 = sdl_madd_ps(f2, frac3, _mm_load_ps(filter[11].v));
+
+        __m128 out0 = _mm_mul_ps(_mm_loadu_ps(frame + 0), _mm_unpacklo_ps(f0, f0));
+        __m128 out1 = _mm_mul_ps(_mm_loadu_ps(frame + 4), _mm_unpackhi_ps(f0, f0));
+        out0 = sdl_madd_ps(out0, _mm_loadu_ps(frame + 8), _mm_unpacklo_ps(f1, f1));
+        out1 = sdl_madd_ps(out1, _mm_loadu_ps(frame + 12), _mm_unpackhi_ps(f1, f1));
+        out0 = sdl_madd_ps(out0, _mm_loadu_ps(frame + 16), _mm_unpacklo_ps(f2, f2));
+        out1 = sdl_madd_ps(out1, _mm_loadu_ps(frame + 20), _mm_unpackhi_ps(f2, f2));
+
+        __m128 out = _mm_add_ps(out0, out1);
+        out = _mm_add_ps(out, _mm_movehl_ps(out, out));
+        _mm_storel_pi((__m64 *)dst, out);
+        dst += 2;
+    }
+
+    *inout_srcpos = srcpos;
+}
+
+static void SDL_TARGETING("sse") ResampleAudio_Mono_SSE(const float *src, float *dst, int outframes,
+                                                        Uint64 *inout_srcpos, Uint64 resample_rate)
+{
+    Uint64 srcpos = *inout_srcpos;
+    const float inv_range = 1.0f / (float)RESAMPLER_FILTER_INTERP_RANGE;
+
+    for (int i = 0; i < outframes; ++i) {
+        const int srcindex = (int)(Sint32)(srcpos >> 32);
+        const Uint32 srcfraction = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += resample_rate;
+
+        const Cubic *filter = ResamplerFilter[srcfraction >> RESAMPLER_FILTER_INTERP_BITS];
+        const float frac = (float)(srcfraction & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * inv_range;
+        const float *frame = &src[srcindex];
+
+        const __m128 frac1 = _mm_set1_ps(frac);
+        const __m128 frac2 = _mm_mul_ps(frac1, frac1);
+        const __m128 frac3 = _mm_mul_ps(frac1, frac2);
+
+        __m128 f0 = _mm_load_ps(filter[0].v);
+        f0 = sdl_madd_ps(f0, frac1, _mm_load_ps(filter[1].v));
+        f0 = sdl_madd_ps(f0, frac2, _mm_load_ps(filter[2].v));
+        f0 = sdl_madd_ps(f0, frac3, _mm_load_ps(filter[3].v));
+
+        __m128 f1 = _mm_load_ps(filter[4].v);
+        f1 = sdl_madd_ps(f1, frac1, _mm_load_ps(filter[5].v));
+        f1 = sdl_madd_ps(f1, frac2, _mm_load_ps(filter[6].v));
+        f1 = sdl_madd_ps(f1, frac3, _mm_load_ps(filter[7].v));
+
+        __m128 f2 = _mm_load_ps(filter[8].v);
+        f2 = sdl_madd_ps(f2, frac1, _mm_load_ps(filter[9].v));
+        f2 = sdl_madd_ps(f2, frac2, _mm_load_ps(filter[10].v));
+        f2 = sdl_madd_ps(f2, frac3, _mm_load_ps(filter[11].v));
+
+        __m128 out = _mm_mul_ps(f0, _mm_loadu_ps(frame + 0));
+        out = sdl_madd_ps(out, f1, _mm_loadu_ps(frame + 4));
+        out = sdl_madd_ps(out, f2, _mm_loadu_ps(frame + 8));
+
+        __m128 shuf = _mm_shuffle_ps(out, out, _MM_SHUFFLE(2, 3, 0, 1));
+        out = _mm_add_ps(out, shuf);
+        out = _mm_add_ss(out, _mm_movehl_ps(shuf, out));
+        _mm_store_ss(dst, out);
+        dst += 1;
+    }
+
+    *inout_srcpos = srcpos;
+}
+
+#undef sdl_madd_ps
+#endif
+
 void SDL_ResampleAudio(int chans, const float *src, int inframes, float *dst, int outframes,
                        Sint64 resample_rate, Sint64 *inout_resample_offset)
 {
-    int i;
-    Sint64 srcpos = *inout_resample_offset;
-    ResampleFrameFunc resample_frame = ResampleFrame[chans - 1];
+    Uint64 srcpos = (Uint64)(*inout_resample_offset);
+    const Uint64 urate = (Uint64)resample_rate;
 
     SDL_assert(resample_rate > 0);
 
     src -= (RESAMPLER_ZERO_CROSSINGS - 1) * chans;
 
-    for (i = 0; i < outframes; ++i) {
+#ifdef SDL_SSE_INTRINSICS
+    if (ResampleFrame[chans - 1] == ResampleFrame_Generic_SSE) {
+        if (chans == 2) {
+            ResampleAudio_Stereo_SSE(src, dst, outframes, &srcpos, urate);
+            *inout_resample_offset = (Sint64)(srcpos - ((Uint64)(Sint64)inframes << 32));
+            return;
+        }
+        if (chans == 1) {
+            ResampleAudio_Mono_SSE(src, dst, outframes, &srcpos, urate);
+            *inout_resample_offset = (Sint64)(srcpos - ((Uint64)(Sint64)inframes << 32));
+            return;
+        }
+    }
+#endif
+
+    ResampleFrameFunc resample_frame = ResampleFrame[chans - 1];
+    for (int i = 0; i < outframes; ++i) {
         int srcindex = (int)(Sint32)(srcpos >> 32);
-        Uint32 srcfraction = (Uint32)(srcpos & 0xFFFFFFFF);
-        srcpos += resample_rate;
+        Uint32 srcfraction = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += urate;
 
         SDL_assert(srcindex >= -1 && srcindex < inframes);
 
         const Cubic *filter = ResamplerFilter[srcfraction >> RESAMPLER_FILTER_INTERP_BITS];
         const float frac = (float)(srcfraction & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * (1.0f / RESAMPLER_FILTER_INTERP_RANGE);
 
-        const float *frame = &src[srcindex * chans];
+        const float *frame = &src[(ptrdiff_t)srcindex * chans];
         resample_frame(frame, dst, filter, frac, chans);
 
         dst += chans;
     }
 
-    *inout_resample_offset = srcpos - ((Sint64)inframes << 32);
+    *inout_resample_offset = (Sint64)(srcpos - ((Uint64)(Sint64)inframes << 32));
 }

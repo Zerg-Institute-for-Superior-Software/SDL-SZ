@@ -77,130 +77,288 @@ static const Uint8 mix8[] = {
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 };
 
-// The volume ranges from 0 - 128
+// The volume ranges from 0 - 128 (or higher for overdrive; scaled in 64-bit to saturate without wraparound)
 #define MIX_MAXVOLUME 128
-#define ADJUST_VOLUME(type, s, v) ((s) = (type)(((s) * (v)) / MIX_MAXVOLUME))
-#define ADJUST_VOLUME_U8(s, v)    ((s) = (Uint8)(((((s) - 128) * (v)) / MIX_MAXVOLUME) + 128))
 
-// !!! FIXME: Add fast-path for volume = 1
-// !!! FIXME: Use larger scales for 16-bit/32-bit integers
-
-#ifdef SDL_SSE_INTRINSICS
-static void SDL_TARGETING("sse") SDL_MixAudio_F32_SSE(float *dst, const float *src, Uint32 num_samples, float fvolume)
+static SDL_INLINE float LoadUnalignedF32(const Uint8 *p)
 {
-    const __m128 volume = _mm_set1_ps(fvolume);
-    const __m128 max_audioval = _mm_set1_ps(1.0f);
-    const __m128 min_audioval = _mm_set1_ps(-1.0f);
+    float v;
+    SDL_memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static SDL_INLINE void StoreUnalignedF32(Uint8 *p, float v)
+{
+    SDL_memcpy(p, &v, sizeof(v));
+}
+
+static SDL_INLINE Sint16 LoadUnalignedS16(const Uint8 *p)
+{
+    Sint16 v;
+    SDL_memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static SDL_INLINE void StoreUnalignedS16(Uint8 *p, Sint16 v)
+{
+    SDL_memcpy(p, &v, sizeof(v));
+}
+
+static SDL_INLINE Uint32 LoadUnalignedU32(const Uint8 *p)
+{
+    Uint32 v;
+    SDL_memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static SDL_INLINE void StoreUnalignedU32(Uint8 *p, Uint32 v)
+{
+    SDL_memcpy(p, &v, sizeof(v));
+}
+
+#ifdef SDL_AVX_INTRINSICS
+static void SDL_TARGETING("avx") SDL_MixAudio_F32_AVX(Uint8 *dst, const Uint8 *src, Uint32 num_samples, float fvolume)
+{
+    const __m256 max_audioval = _mm256_set1_ps(1.0f);
+    const __m256 min_audioval = _mm256_set1_ps(-1.0f);
     Uint32 i = 0;
 
-    for (; i + 4 <= num_samples; i += 4) {
-        __m128 sample = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(&src[i]), volume), _mm_loadu_ps(&dst[i]));
-        sample = _mm_min_ps(max_audioval, sample);
-        sample = _mm_max_ps(min_audioval, sample);
-        _mm_storeu_ps(&dst[i], sample);
+    if (fvolume == 1.0f) {
+        for (; i + 8 <= num_samples; i += 8) {
+            __m256 sample = _mm256_add_ps(_mm256_loadu_ps((const float *)(src + i * 4u)),
+                                          _mm256_loadu_ps((const float *)(dst + i * 4u)));
+            sample = _mm256_min_ps(max_audioval, sample);
+            sample = _mm256_max_ps(min_audioval, sample);
+            _mm256_storeu_ps((float *)(dst + i * 4u), sample);
+        }
+    } else {
+        const __m256 volume = _mm256_set1_ps(fvolume);
+        for (; i + 8 <= num_samples; i += 8) {
+            __m256 sample = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps((const float *)(src + i * 4u)), volume),
+                                          _mm256_loadu_ps((const float *)(dst + i * 4u)));
+            sample = _mm256_min_ps(max_audioval, sample);
+            sample = _mm256_max_ps(min_audioval, sample);
+            _mm256_storeu_ps((float *)(dst + i * 4u), sample);
+        }
     }
 
     for (; i < num_samples; ++i) {
-        float sample = src[i] * fvolume + dst[i];
+        float sample = LoadUnalignedF32(src + i * 4u) * fvolume + LoadUnalignedF32(dst + i * 4u);
         if (sample > 1.0f) {
             sample = 1.0f;
         } else if (sample < -1.0f) {
             sample = -1.0f;
         }
-        dst[i] = sample;
+        StoreUnalignedF32(dst + i * 4u, sample);
+    }
+}
+#endif
+
+#ifdef SDL_SSE_INTRINSICS
+static void SDL_TARGETING("sse") SDL_MixAudio_F32_SSE(Uint8 *dst, const Uint8 *src, Uint32 num_samples, float fvolume)
+{
+    const __m128 max_audioval = _mm_set1_ps(1.0f);
+    const __m128 min_audioval = _mm_set1_ps(-1.0f);
+    Uint32 i = 0;
+
+    if (fvolume == 1.0f) {
+        for (; i + 4 <= num_samples; i += 4) {
+            __m128 sample = _mm_add_ps(_mm_loadu_ps((const float *)(src + i * 4u)),
+                                       _mm_loadu_ps((const float *)(dst + i * 4u)));
+            sample = _mm_min_ps(max_audioval, sample);
+            sample = _mm_max_ps(min_audioval, sample);
+            _mm_storeu_ps((float *)(dst + i * 4u), sample);
+        }
+    } else {
+        const __m128 volume = _mm_set1_ps(fvolume);
+        for (; i + 4 <= num_samples; i += 4) {
+            __m128 sample = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps((const float *)(src + i * 4u)), volume),
+                                       _mm_loadu_ps((const float *)(dst + i * 4u)));
+            sample = _mm_min_ps(max_audioval, sample);
+            sample = _mm_max_ps(min_audioval, sample);
+            _mm_storeu_ps((float *)(dst + i * 4u), sample);
+        }
+    }
+
+    for (; i < num_samples; ++i) {
+        float sample = LoadUnalignedF32(src + i * 4u) * fvolume + LoadUnalignedF32(dst + i * 4u);
+        if (sample > 1.0f) {
+            sample = 1.0f;
+        } else if (sample < -1.0f) {
+            sample = -1.0f;
+        }
+        StoreUnalignedF32(dst + i * 4u, sample);
+    }
+}
+#endif
+
+#ifdef SDL_SSE2_INTRINSICS
+static void SDL_TARGETING("sse2") SDL_MixAudio_S16_Unit_SSE2(Uint8 *dst, const Uint8 *src, Uint32 num_samples)
+{
+    Uint32 i = 0;
+    for (; i + 8 <= num_samples; i += 8) {
+        const __m128i s = _mm_loadu_si128((const __m128i *)(const void *)(src + i * 2u));
+        const __m128i d = _mm_loadu_si128((const __m128i *)(const void *)(dst + i * 2u));
+        _mm_storeu_si128((__m128i *)(void *)(dst + i * 2u), _mm_adds_epi16(s, d));
+    }
+    for (; i < num_samples; ++i) {
+        int sum = (int)LoadUnalignedS16(src + i * 2u) + (int)LoadUnalignedS16(dst + i * 2u);
+        if (sum > SDL_MAX_SINT16) {
+            sum = SDL_MAX_SINT16;
+        } else if (sum < SDL_MIN_SINT16) {
+            sum = SDL_MIN_SINT16;
+        }
+        StoreUnalignedS16(dst + i * 2u, (Sint16)sum);
     }
 }
 #endif
 
 #ifdef SDL_NEON_INTRINSICS
-static void SDL_MixAudio_F32_NEON(float *dst, const float *src, Uint32 num_samples, float fvolume)
+static void SDL_MixAudio_F32_NEON(Uint8 *dst, const Uint8 *src, Uint32 num_samples, float fvolume)
 {
     const float32x4_t max_audioval = vdupq_n_f32(1.0f);
     const float32x4_t min_audioval = vdupq_n_f32(-1.0f);
     Uint32 i = 0;
 
     // vminq_f32/vmaxq_f32 propagate NaN regardless of operand order.
-    for (; i + 4 <= num_samples; i += 4) {
-        float32x4_t sample = vaddq_f32(vmulq_n_f32(vld1q_f32(&src[i]), fvolume), vld1q_f32(&dst[i]));
-        sample = vminq_f32(max_audioval, sample);
-        sample = vmaxq_f32(min_audioval, sample);
-        vst1q_f32(&dst[i], sample);
+    if (fvolume == 1.0f) {
+        for (; i + 4 <= num_samples; i += 4) {
+            float32x4_t s, d;
+            SDL_memcpy(&s, src + i * 4u, sizeof(s));
+            SDL_memcpy(&d, dst + i * 4u, sizeof(d));
+            float32x4_t sample = vaddq_f32(s, d);
+            sample = vminq_f32(max_audioval, sample);
+            sample = vmaxq_f32(min_audioval, sample);
+            SDL_memcpy(dst + i * 4u, &sample, sizeof(sample));
+        }
+    } else {
+        for (; i + 4 <= num_samples; i += 4) {
+            float32x4_t s, d;
+            SDL_memcpy(&s, src + i * 4u, sizeof(s));
+            SDL_memcpy(&d, dst + i * 4u, sizeof(d));
+            float32x4_t sample = vaddq_f32(vmulq_n_f32(s, fvolume), d);
+            sample = vminq_f32(max_audioval, sample);
+            sample = vmaxq_f32(min_audioval, sample);
+            SDL_memcpy(dst + i * 4u, &sample, sizeof(sample));
+        }
     }
 
     for (; i < num_samples; ++i) {
-        float sample = src[i] * fvolume + dst[i];
+        float sample = LoadUnalignedF32(src + i * 4u) * fvolume + LoadUnalignedF32(dst + i * 4u);
         if (sample > 1.0f) {
             sample = 1.0f;
         } else if (sample < -1.0f) {
             sample = -1.0f;
         }
-        dst[i] = sample;
+        StoreUnalignedF32(dst + i * 4u, sample);
     }
 }
 #endif
 
 bool SDL_MixAudio(Uint8 *dst, const Uint8 *src, SDL_AudioFormat format, Uint32 len, float fvolume)
 {
-    int volume = (int)SDL_roundf(fvolume * MIX_MAXVOLUME);
+    if (len == 0) {
+        return true;
+    }
+    CHECK_PARAM(!dst) {
+        return SDL_InvalidParamError("dst");
+    }
+    CHECK_PARAM(!src) {
+        return SDL_InvalidParamError("src");
+    }
+    if (SDL_isnan(fvolume)) {
+        return true;
+    }
 
+    Sint64 volume = 0;
     if (SDL_AUDIO_ISFLOAT(format)) {
         if (fvolume == 0.0f) {
             return true;
         }
     } else {
+        if (SDL_isinf(fvolume)) {
+            volume = (fvolume > 0.0f) ? (Sint64)1048576 : -(Sint64)1048576;
+        } else {
+            const double scaled = (double)fvolume * (double)MIX_MAXVOLUME;
+            if (scaled >= 1048576.0) {
+                volume = 1048576;
+            } else if (scaled <= -1048576.0) {
+                volume = -1048576;
+            } else {
+                volume = (Sint64)SDL_round(scaled);
+            }
+        }
         if (volume == 0) {
             return true;
         }
     }
 
     if (format == SDL_AUDIO_F32) {
+#ifdef SDL_AVX_INTRINSICS
+        if (SDL_HasAVX() && len >= 32u) {
+            SDL_MixAudio_F32_AVX(dst, src, len / sizeof(float), fvolume);
+            return true;
+        }
+#endif
 #ifdef SDL_SSE_INTRINSICS
         if (SDL_HasSSE()) {
-            SDL_MixAudio_F32_SSE((float *)dst, (const float *)src, len / sizeof(float), fvolume);
+            SDL_MixAudio_F32_SSE(dst, src, len / sizeof(float), fvolume);
             return true;
         }
 #endif
 #ifdef SDL_NEON_INTRINSICS
         if (SDL_HasNEON()) {
-            SDL_MixAudio_F32_NEON((float *)dst, (const float *)src, len / sizeof(float), fvolume);
+            SDL_MixAudio_F32_NEON(dst, src, len / sizeof(float), fvolume);
             return true;
         }
 #endif
     }
 
+#ifdef SDL_SSE2_INTRINSICS
+    if (format == SDL_AUDIO_S16 && volume == MIX_MAXVOLUME && SDL_HasSSE2()) {
+        SDL_MixAudio_S16_Unit_SSE2(dst, src, len / sizeof(Sint16));
+        return true;
+    }
+#endif
+
     switch (format) {
 
     case SDL_AUDIO_U8:
     {
-        Uint8 src_sample;
-
-        while (len--) {
-            src_sample = *src;
-            ADJUST_VOLUME_U8(src_sample, volume);
-            *dst = mix8[*dst + src_sample];
-            ++dst;
-            ++src;
+        if (volume >= 0 && volume <= MIX_MAXVOLUME) {
+            while (len--) {
+                const int scaled = (((int)(*src) - 128) * (int)volume) / MIX_MAXVOLUME + 128;
+                *dst = mix8[*dst + (Uint8)scaled];
+                ++dst;
+                ++src;
+            }
+        } else {
+            while (len--) {
+                const Sint64 scaled = (((Sint64)(*src) - 128) * volume) / MIX_MAXVOLUME;
+                Sint64 sum = (Sint64)(*dst) + scaled;
+                if (sum > 255) {
+                    sum = 255;
+                } else if (sum < 0) {
+                    sum = 0;
+                }
+                *dst = (Uint8)sum;
+                ++dst;
+                ++src;
+            }
         }
     } break;
 
     case SDL_AUDIO_S8:
     {
-        Sint8 *dst8, *src8;
-        Sint8 src_sample;
-        int dst_sample;
-        const int max_audioval = SDL_MAX_SINT8;
-        const int min_audioval = SDL_MIN_SINT8;
-
-        src8 = (Sint8 *)src;
-        dst8 = (Sint8 *)dst;
+        const Sint8 *src8 = (const Sint8 *)src;
+        Sint8 *dst8 = (Sint8 *)dst;
         while (len--) {
-            src_sample = *src8;
-            ADJUST_VOLUME(Sint8, src_sample, volume);
-            dst_sample = *dst8 + src_sample;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            const Sint64 scaled = ((Sint64)(*src8) * volume) / MIX_MAXVOLUME;
+            Sint64 dst_sample = (Sint64)(*dst8) + scaled;
+            if (dst_sample > SDL_MAX_SINT8) {
+                dst_sample = SDL_MAX_SINT8;
+            } else if (dst_sample < SDL_MIN_SINT8) {
+                dst_sample = SDL_MIN_SINT8;
             }
             *dst8 = (Sint8)dst_sample;
             ++dst8;
@@ -210,149 +368,109 @@ bool SDL_MixAudio(Uint8 *dst, const Uint8 *src, SDL_AudioFormat format, Uint32 l
 
     case SDL_AUDIO_S16LE:
     {
-        Sint16 src1, src2;
-        int dst_sample;
-        const int max_audioval = SDL_MAX_SINT16;
-        const int min_audioval = SDL_MIN_SINT16;
-
         len /= 2;
         while (len--) {
-            src1 = SDL_Swap16LE(*(Sint16 *)src);
-            ADJUST_VOLUME(Sint16, src1, volume);
-            src2 = SDL_Swap16LE(*(Sint16 *)dst);
+            const Sint64 src1 = ((Sint64)SDL_Swap16LE(LoadUnalignedS16(src)) * volume) / MIX_MAXVOLUME;
+            const Sint64 src2 = (Sint64)SDL_Swap16LE(LoadUnalignedS16(dst));
+            Sint64 dst_sample = src1 + src2;
             src += 2;
-            dst_sample = src1 + src2;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            if (dst_sample > SDL_MAX_SINT16) {
+                dst_sample = SDL_MAX_SINT16;
+            } else if (dst_sample < SDL_MIN_SINT16) {
+                dst_sample = SDL_MIN_SINT16;
             }
-            *(Sint16 *)dst = SDL_Swap16LE((Sint16)dst_sample);
+            StoreUnalignedS16(dst, SDL_Swap16LE((Sint16)dst_sample));
             dst += 2;
         }
     } break;
 
     case SDL_AUDIO_S16BE:
     {
-        Sint16 src1, src2;
-        int dst_sample;
-        const int max_audioval = SDL_MAX_SINT16;
-        const int min_audioval = SDL_MIN_SINT16;
-
         len /= 2;
         while (len--) {
-            src1 = SDL_Swap16BE(*(Sint16 *)src);
-            ADJUST_VOLUME(Sint16, src1, volume);
-            src2 = SDL_Swap16BE(*(Sint16 *)dst);
+            const Sint64 src1 = ((Sint64)SDL_Swap16BE(LoadUnalignedS16(src)) * volume) / MIX_MAXVOLUME;
+            const Sint64 src2 = (Sint64)SDL_Swap16BE(LoadUnalignedS16(dst));
+            Sint64 dst_sample = src1 + src2;
             src += 2;
-            dst_sample = src1 + src2;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            if (dst_sample > SDL_MAX_SINT16) {
+                dst_sample = SDL_MAX_SINT16;
+            } else if (dst_sample < SDL_MIN_SINT16) {
+                dst_sample = SDL_MIN_SINT16;
             }
-            *(Sint16 *)dst = SDL_Swap16BE((Sint16)dst_sample);
+            StoreUnalignedS16(dst, SDL_Swap16BE((Sint16)dst_sample));
             dst += 2;
         }
     } break;
 
     case SDL_AUDIO_S32LE:
     {
-        const Uint32 *src32 = (Uint32 *)src;
-        Uint32 *dst32 = (Uint32 *)dst;
-        Sint64 src1, src2;
-        Sint64 dst_sample;
-        const Sint64 max_audioval = SDL_MAX_SINT32;
-        const Sint64 min_audioval = SDL_MIN_SINT32;
-
         len /= 4;
         while (len--) {
-            src1 = (Sint64)((Sint32)SDL_Swap32LE(*src32));
-            src32++;
-            ADJUST_VOLUME(Sint64, src1, volume);
-            src2 = (Sint64)((Sint32)SDL_Swap32LE(*dst32));
-            dst_sample = src1 + src2;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            const Sint64 src1 = ((Sint64)((Sint32)SDL_Swap32LE(LoadUnalignedU32(src))) * volume) / MIX_MAXVOLUME;
+            const Sint64 src2 = (Sint64)((Sint32)SDL_Swap32LE(LoadUnalignedU32(dst)));
+            Sint64 dst_sample = src1 + src2;
+            src += 4;
+            if (dst_sample > SDL_MAX_SINT32) {
+                dst_sample = SDL_MAX_SINT32;
+            } else if (dst_sample < SDL_MIN_SINT32) {
+                dst_sample = SDL_MIN_SINT32;
             }
-            *(dst32++) = SDL_Swap32LE((Uint32)((Sint32)dst_sample));
+            StoreUnalignedU32(dst, SDL_Swap32LE((Uint32)((Sint32)dst_sample)));
+            dst += 4;
         }
     } break;
 
     case SDL_AUDIO_S32BE:
     {
-        const Uint32 *src32 = (Uint32 *)src;
-        Uint32 *dst32 = (Uint32 *)dst;
-        Sint64 src1, src2;
-        Sint64 dst_sample;
-        const Sint64 max_audioval = SDL_MAX_SINT32;
-        const Sint64 min_audioval = SDL_MIN_SINT32;
-
         len /= 4;
         while (len--) {
-            src1 = (Sint64)((Sint32)SDL_Swap32BE(*src32));
-            src32++;
-            ADJUST_VOLUME(Sint64, src1, volume);
-            src2 = (Sint64)((Sint32)SDL_Swap32BE(*dst32));
-            dst_sample = src1 + src2;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            const Sint64 src1 = ((Sint64)((Sint32)SDL_Swap32BE(LoadUnalignedU32(src))) * volume) / MIX_MAXVOLUME;
+            const Sint64 src2 = (Sint64)((Sint32)SDL_Swap32BE(LoadUnalignedU32(dst)));
+            Sint64 dst_sample = src1 + src2;
+            src += 4;
+            if (dst_sample > SDL_MAX_SINT32) {
+                dst_sample = SDL_MAX_SINT32;
+            } else if (dst_sample < SDL_MIN_SINT32) {
+                dst_sample = SDL_MIN_SINT32;
             }
-            *(dst32++) = SDL_Swap32BE((Uint32)((Sint32)dst_sample));
+            StoreUnalignedU32(dst, SDL_Swap32BE((Uint32)((Sint32)dst_sample)));
+            dst += 4;
         }
     } break;
 
     case SDL_AUDIO_F32LE:
     {
-        const float *src32 = (float *)src;
-        float *dst32 = (float *)dst;
-        float src1, src2;
-        float dst_sample;
-        const float max_audioval = 1.0f;
-        const float min_audioval = -1.0f;
-
         len /= 4;
         while (len--) {
-            src1 = SDL_SwapFloatLE(*src32) * fvolume;
-            src2 = SDL_SwapFloatLE(*dst32);
-            src32++;
-
-            dst_sample = src1 + src2;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            const float src1 = SDL_SwapFloatLE(LoadUnalignedF32(src)) * fvolume;
+            const float src2 = SDL_SwapFloatLE(LoadUnalignedF32(dst));
+            float dst_sample = src1 + src2;
+            src += 4;
+            if (dst_sample > 1.0f) {
+                dst_sample = 1.0f;
+            } else if (dst_sample < -1.0f) {
+                dst_sample = -1.0f;
             }
-            *(dst32++) = SDL_SwapFloatLE(dst_sample);
+            StoreUnalignedF32(dst, SDL_SwapFloatLE(dst_sample));
+            dst += 4;
         }
     } break;
 
     case SDL_AUDIO_F32BE:
     {
-        const float *src32 = (float *)src;
-        float *dst32 = (float *)dst;
-        float src1, src2;
-        float dst_sample;
-        const float max_audioval = 1.0f;
-        const float min_audioval = -1.0f;
-
         len /= 4;
         while (len--) {
-            src1 = SDL_SwapFloatBE(*src32) * fvolume;
-            src2 = SDL_SwapFloatBE(*dst32);
-            src32++;
-
-            dst_sample = src1 + src2;
-            if (dst_sample > max_audioval) {
-                dst_sample = max_audioval;
-            } else if (dst_sample < min_audioval) {
-                dst_sample = min_audioval;
+            const float src1 = SDL_SwapFloatBE(LoadUnalignedF32(src)) * fvolume;
+            const float src2 = SDL_SwapFloatBE(LoadUnalignedF32(dst));
+            float dst_sample = src1 + src2;
+            src += 4;
+            if (dst_sample > 1.0f) {
+                dst_sample = 1.0f;
+            } else if (dst_sample < -1.0f) {
+                dst_sample = -1.0f;
             }
-            *(dst32++) = SDL_SwapFloatBE(dst_sample);
+            StoreUnalignedF32(dst, SDL_SwapFloatBE(dst_sample));
+            dst += 4;
         }
     } break;
 

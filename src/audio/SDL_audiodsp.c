@@ -74,10 +74,11 @@ static void StoreGlobalRMS(float rms)
 
 static SDL_INLINE float SanitizeSample(float x)
 {
-    if (SDL_isnan(x) || SDL_isinf(x)) {
-        return 0.0f;
-    }
-    if (x > -1e-20f && x < 1e-20f) {
+    Uint32 u = 0;
+    SDL_memcpy(&u, &x, sizeof(u));
+    const Uint32 abs_u = u & 0x7FFFFFFFu;
+    /* Filter NaN (>0x7F800000), +/-Inf (==0x7F800000), and denormals/tiny (<~1.35e-20f) */
+    if (abs_u >= 0x7F800000u || abs_u < 0x1E800000u) {
         return 0.0f;
     }
     return x;
@@ -188,46 +189,6 @@ static float DotProduct16_RVV(const float *a, const float *b)
     return __riscv_vfmv_f_s_f32m1_f32(vsum);
 }
 #endif
-
-typedef float (*DotProduct16Fn)(const float *a, const float *b);
-
-static DotProduct16Fn SelectDot16Kernel(void)
-{
-    if (SDL_GetAtomicInt(&g_dsp_force_scalar)) {
-        return DotProduct16_Scalar;
-    }
-#ifdef SDL_AVX512F_INTRINSICS
-    if (SDL_HasAVX512F()) {
-        return DotProduct16_AVX512F;
-    }
-#endif
-#ifdef SDL_AVX2_INTRINSICS
-    if (SDL_HasAVX2()) {
-        return DotProduct16_AVX2;
-    }
-#endif
-#ifdef SDL_SSE2_INTRINSICS
-    if (SDL_HasSSE2()) {
-        return DotProduct16_SSE2;
-    }
-#endif
-#ifdef SDL_AUDIODSP_HAS_SVE2
-    if (SDL_HasSVE2()) {
-        return DotProduct16_SVE2;
-    }
-#endif
-#ifdef SDL_NEON_INTRINSICS
-    if (SDL_HasNEON()) {
-        return DotProduct16_NEON;
-    }
-#endif
-#ifdef SDL_RVV_INTRINSICS
-    if (SDL_HasRISCVRVV()) {
-        return DotProduct16_RVV;
-    }
-#endif
-    return DotProduct16_Scalar;
-}
 
 /* Vectorized 4-wide Hadamard matrix step: y = 0.5 * H4 * x */
 static SDL_INLINE void Hadamard4Step(const float in[4], float out[4])
@@ -445,7 +406,18 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
     const float dx = SanitizeSample(SanitizeSample(p->source_pos.x) - SanitizeSample(p->listener_pos.x));
     const float dy = SanitizeSample(SanitizeSample(p->source_pos.y) - SanitizeSample(p->listener_pos.y));
     const float dz = SanitizeSample(SanitizeSample(p->source_pos.z) - SanitizeSample(p->listener_pos.z));
-    const float dist = SanitizeSample(SDL_sqrtf(dx * dx + dy * dy + dz * dz));
+    float dist;
+    {
+        const float ax = SDL_fabsf(dx), ay = SDL_fabsf(dy), az = SDL_fabsf(dz);
+        const float max_c = SDL_max(ax, SDL_max(ay, az));
+        if (max_c > 1e10f) {
+            const float inv_m = 1.0f / max_c;
+            const float sx = ax * inv_m, sy = ay * inv_m, sz = az * inv_m;
+            dist = SanitizeSample(max_c * SDL_sqrtf(sx * sx + sy * sy + sz * sz));
+        } else {
+            dist = SanitizeSample(SDL_sqrtf(dx * dx + dy * dy + dz * dz));
+        }
+    }
 
     /* Normalize listener basis (default forward = (0,0,-1), up = (0,1,0)) */
     float fx = SanitizeSample(p->listener_forward.x);
@@ -501,8 +473,11 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
     float atten = 1.0f;
     switch (p->attenuation) {
     case SDL_AUDIO_ATTENUATION_LINEAR:
-        atten = 1.0f - rolloff * (clamped_d - ref_d) / (max_d - ref_d);
+    {
+        const float span = max_d - ref_d;
+        atten = (span > 1e-6f) ? (1.0f - rolloff * (clamped_d - ref_d) / span) : 1.0f;
         break;
+    }
     case SDL_AUDIO_ATTENUATION_EXPONENTIAL:
         atten = SDL_powf(clamped_d / ref_d, -rolloff);
         break;
@@ -836,57 +811,132 @@ static float ReadDelayLinear(const float *ring, Uint32 write_pos, float delay_sa
     return ring[idx0] * (1.0f - frac) + ring[idx1] * frac;
 }
 
+#define DEFINE_PROCESS_HRTF3D_LOOP(SUFFIX, DOT16_EXPR)                                                             \
+static void ProcessHRTF3D_##SUFFIX(SDL_AudioDSPNode *node, const HRTFSnapshot *p, const float *in, int in_ch,      \
+                                   float *out, Uint32 frames)                                                      \
+{                                                                                                                  \
+    const float inv_ch = 1.0f / (float)in_ch;                                                                      \
+    const int out_ch = node->channels;                                                                             \
+    const bool doppler_active = (SDL_fabsf(p->doppler_ratio - 1.0f) >= 1e-5f);                                     \
+    const float doppler_step = 1.0f - p->doppler_ratio;                                                            \
+                                                                                                                   \
+    for (Uint32 i = 0; i < frames; ++i) {                                                                          \
+        float mono = 0.0f;                                                                                         \
+        for (int c = 0; c < in_ch; ++c) {                                                                          \
+            mono += SanitizeSample(in[i * (Uint32)in_ch + (Uint32)c]);                                             \
+        }                                                                                                          \
+        mono *= inv_ch * p->attenuation_gain;                                                                      \
+                                                                                                                   \
+        node->itd_write_pos = (node->itd_write_pos + 1u) & SDL_DSP_ITD_DELAY_MASK;                                 \
+        node->itd_ring[node->itd_write_pos] = mono;                                                                \
+                                                                                                                   \
+        float sl, sr;                                                                                              \
+        if (!doppler_active) {                                                                                     \
+            node->doppler_phase = 0.0f;                                                                            \
+            sl = ReadDelayLinear(node->itd_ring, node->itd_write_pos, p->delay_l_samples);                         \
+            sr = ReadDelayLinear(node->itd_ring, node->itd_write_pos, p->delay_r_samples);                         \
+        } else {                                                                                                   \
+            /* Dual-tap triangle-windowed pitch shifter over 64-sample window: continuous Doppler                  \
+             * that never pegs or wipes out binaural ITD (delay_l_samples - delay_r_samples). */                   \
+            float ph = node->doppler_phase + doppler_step;                                                         \
+            while (ph < 0.0f) { ph += 64.0f; }                                                                     \
+            while (ph >= 64.0f) { ph -= 64.0f; }                                                                   \
+            node->doppler_phase = ph;                                                                              \
+            const float ph_b = (ph >= 32.0f) ? (ph - 32.0f) : (ph + 32.0f);                                        \
+            const float w_a = 1.0f - SDL_fabsf(ph - 32.0f) * (1.0f / 32.0f);                                       \
+            const float w_b = 1.0f - w_a;                                                                          \
+            sl = w_a * ReadDelayLinear(node->itd_ring, node->itd_write_pos, p->delay_l_samples + ph) +             \
+                 w_b * ReadDelayLinear(node->itd_ring, node->itd_write_pos, p->delay_l_samples + ph_b);            \
+            sr = w_a * ReadDelayLinear(node->itd_ring, node->itd_write_pos, p->delay_r_samples + ph) +             \
+                 w_b * ReadDelayLinear(node->itd_ring, node->itd_write_pos, p->delay_r_samples + ph_b);            \
+        }                                                                                                          \
+                                                                                                                   \
+        const Uint32 pos = (node->fir_pos + SDL_DSP_HRTF_TAPS - 1u) & (SDL_DSP_HRTF_TAPS - 1u);                    \
+        node->fir_pos = pos;                                                                                       \
+        node->fir_hist_l[pos] = sl;                                                                                \
+        node->fir_hist_l[pos + SDL_DSP_HRTF_TAPS] = sl;                                                            \
+        node->fir_hist_r[pos] = sr;                                                                                \
+        node->fir_hist_r[pos + SDL_DSP_HRTF_TAPS] = sr;                                                            \
+                                                                                                                   \
+        const float out_l = SanitizeSample(DOT16_EXPR(&node->fir_hist_l[pos], p->ir_l));                           \
+        const float out_r = SanitizeSample(DOT16_EXPR(&node->fir_hist_r[pos], p->ir_r));                           \
+                                                                                                                   \
+        if (out_ch == 2) {                                                                                         \
+            out[i * 2u + 0u] = out_l;                                                                              \
+            out[i * 2u + 1u] = out_r;                                                                              \
+        } else {                                                                                                   \
+            const float colored = 0.5f * (out_l + out_r);                                                          \
+            for (int c = 0; c < out_ch; ++c) {                                                                     \
+                out[i * (Uint32)out_ch + (Uint32)c] = colored * p->channel_gains[c];                               \
+            }                                                                                                      \
+        }                                                                                                          \
+    }                                                                                                              \
+}
+
+DEFINE_PROCESS_HRTF3D_LOOP(Scalar, DotProduct16_Scalar)
+#ifdef SDL_SSE2_INTRINSICS
+DEFINE_PROCESS_HRTF3D_LOOP(SSE2, DotProduct16_SSE2)
+#endif
+#ifdef SDL_AVX2_INTRINSICS
+DEFINE_PROCESS_HRTF3D_LOOP(AVX2, DotProduct16_AVX2)
+#endif
+#ifdef SDL_AVX512F_INTRINSICS
+DEFINE_PROCESS_HRTF3D_LOOP(AVX512F, DotProduct16_AVX512F)
+#endif
+#ifdef SDL_NEON_INTRINSICS
+DEFINE_PROCESS_HRTF3D_LOOP(NEON, DotProduct16_NEON)
+#endif
+#ifdef SDL_AUDIODSP_HAS_SVE2
+DEFINE_PROCESS_HRTF3D_LOOP(SVE2, DotProduct16_SVE2)
+#endif
+#ifdef SDL_RVV_INTRINSICS
+DEFINE_PROCESS_HRTF3D_LOOP(RVV, DotProduct16_RVV)
+#endif
+#undef DEFINE_PROCESS_HRTF3D_LOOP
+
 static void ProcessHRTF3D(SDL_AudioDSPNode *node, const HRTFSnapshot *p, const float *in, int in_ch, float *out, Uint32 frames)
 {
-    const DotProduct16Fn dot16 = SelectDot16Kernel();
-    const float inv_ch = 1.0f / (float)in_ch;
-    const int out_ch = node->channels;
-
-    for (Uint32 i = 0; i < frames; ++i) {
-        /* Downmix input frame to mono cleanly while sanitizing NaN/Inf/denormals */
-        float mono = 0.0f;
-        for (int c = 0; c < in_ch; ++c) {
-            mono += SanitizeSample(in[i * (Uint32)in_ch + (Uint32)c]);
-        }
-        mono *= inv_ch * p->attenuation_gain;
-
-        /* Write into ITD / Doppler ring */
-        node->itd_write_pos = (node->itd_write_pos + 1u) & SDL_DSP_ITD_DELAY_MASK;
-        node->itd_ring[node->itd_write_pos] = mono;
-
-        /* Modulate delay slightly for Doppler pitch shift */
-        node->doppler_phase = ClampF(node->doppler_phase + (1.0f - p->doppler_ratio), -32.0f, 32.0f);
-        if (SDL_fabsf(p->doppler_ratio - 1.0f) < 1e-5f) {
-            node->doppler_phase *= 0.999f;
-        }
-        const float dl = ClampF(p->delay_l_samples + node->doppler_phase, 0.0f, 128.0f);
-        const float dr = ClampF(p->delay_r_samples + node->doppler_phase, 0.0f, 128.0f);
-
-        const float sl = ReadDelayLinear(node->itd_ring, node->itd_write_pos, dl);
-        const float sr = ReadDelayLinear(node->itd_ring, node->itd_write_pos, dr);
-
-        /* Double-mirrored FIR history buffer so 16 contiguous floats are always ready for SIMD dot16! */
-        const Uint32 pos = (node->fir_pos + SDL_DSP_HRTF_TAPS - 1u) & (SDL_DSP_HRTF_TAPS - 1u);
-        node->fir_pos = pos;
-        node->fir_hist_l[pos] = sl;
-        node->fir_hist_l[pos + SDL_DSP_HRTF_TAPS] = sl;
-        node->fir_hist_r[pos] = sr;
-        node->fir_hist_r[pos + SDL_DSP_HRTF_TAPS] = sr;
-
-        const float out_l = SanitizeSample(dot16(&node->fir_hist_l[pos], p->ir_l));
-        const float out_r = SanitizeSample(dot16(&node->fir_hist_r[pos], p->ir_r));
-
-        if (out_ch == 2) {
-            out[i * 2u + 0u] = out_l;
-            out[i * 2u + 1u] = out_r;
-        } else {
-            /* 5.1 / 7.1 VBAP surround panning with subtle binaural spectral coloration */
-            const float colored = 0.5f * (out_l + out_r);
-            for (int c = 0; c < out_ch; ++c) {
-                out[i * (Uint32)out_ch + (Uint32)c] = colored * p->channel_gains[c];
-            }
-        }
+    if (SDL_GetAtomicInt(&g_dsp_force_scalar)) {
+        ProcessHRTF3D_Scalar(node, p, in, in_ch, out, frames);
+        return;
     }
+#ifdef SDL_AVX512F_INTRINSICS
+    if (SDL_HasAVX512F()) {
+        ProcessHRTF3D_AVX512F(node, p, in, in_ch, out, frames);
+        return;
+    }
+#endif
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        ProcessHRTF3D_AVX2(node, p, in, in_ch, out, frames);
+        return;
+    }
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+    if (SDL_HasSSE2()) {
+        ProcessHRTF3D_SSE2(node, p, in, in_ch, out, frames);
+        return;
+    }
+#endif
+#ifdef SDL_AUDIODSP_HAS_SVE2
+    if (SDL_HasSVE2()) {
+        ProcessHRTF3D_SVE2(node, p, in, in_ch, out, frames);
+        return;
+    }
+#endif
+#ifdef SDL_NEON_INTRINSICS
+    if (SDL_HasNEON()) {
+        ProcessHRTF3D_NEON(node, p, in, in_ch, out, frames);
+        return;
+    }
+#endif
+#ifdef SDL_RVV_INTRINSICS
+    if (SDL_HasRISCVRVV()) {
+        ProcessHRTF3D_RVV(node, p, in, in_ch, out, frames);
+        return;
+    }
+#endif
+    ProcessHRTF3D_Scalar(node, p, in, in_ch, out, frames);
 }
 
 static void ProcessBiquad(SDL_AudioDSPNode *node, const BiquadSnapshot *p, const float *in, float *out, Uint32 frames)
@@ -932,9 +982,28 @@ static void ProcessFDNReverb(SDL_AudioDSPNode *node, const ReverbSnapshot *p, co
         float mixed[4];
         Hadamard4Step(d, mixed);
 
+        float feed[4];
+        if (ch <= 2) {
+            feed[0] = x0;
+            feed[1] = x1;
+            feed[2] = x0;
+            feed[3] = x1;
+        } else {
+            /* Fold all surround channels (incl. Center/Rear/Side) into the 4 FDN tank lines */
+            feed[0] = x0;
+            feed[1] = x1;
+            feed[2] = 0.0f;
+            feed[3] = 0.0f;
+            for (int c = 2; c < ch; ++c) {
+                const float xc = SanitizeSample(in[base + (Uint32)c]);
+                /* Keep LFE (ch 3 in 5.1/7.1) gently attenuated so sub-bass does not muddy reverb */
+                const float weight = (c == 3 && ch >= 6) ? 0.25f : 0.70710678f;
+                feed[c & 3] += xc * weight;
+            }
+        }
+
         for (int k = 0; k < 4; ++k) {
-            const float feed = (k & 1) ? x1 : x0;
-            node->fdn_buf[k][node->fdn_pos[k]] = SanitizeSample(feed + mixed[k] * fb);
+            node->fdn_buf[k][node->fdn_pos[k]] = SanitizeSample(feed[k] + mixed[k] * fb);
             node->fdn_pos[k]++;
             if (node->fdn_pos[k] >= node->fdn_len[k]) {
                 node->fdn_pos[k] = 0;
@@ -966,9 +1035,12 @@ static void ProcessLimiter(SDL_AudioDSPNode *node, const LimiterSnapshot *p, con
 
     for (Uint32 i = 0; i < frames; ++i) {
         const Uint32 base = i * (Uint32)ch;
+        float s_buf[SDL_DSP_MAX_CHANNELS];
         float peak = 0.0f;
         for (int c = 0; c < ch; ++c) {
-            const float a = SDL_fabsf(SanitizeSample(in[base + (Uint32)c]));
+            const float s = SanitizeSample(in[base + (Uint32)c]);
+            s_buf[c] = s;
+            const float a = SDL_fabsf(s);
             if (a > peak) {
                 peak = a;
             }
@@ -981,7 +1053,7 @@ static void ProcessLimiter(SDL_AudioDSPNode *node, const LimiterSnapshot *p, con
 
         const float gain = (env > ceil) ? (ceil / env) : 1.0f;
         for (int c = 0; c < ch; ++c) {
-            float s = SanitizeSample(in[base + (Uint32)c]) * gain;
+            float s = s_buf[c] * gain;
             /* Smooth soft-knee safety clamp so output NEVER exceeds +/- ceiling */
             if (s > ceil) {
                 s = ceil;
@@ -1201,7 +1273,8 @@ bool SDL_EncodeAudioToHapticsFrame(
     const float raw_int = SanitizeSample(cfg.intensity);
     const float raw_thresh = SanitizeSample(cfg.threshold);
     const float low_hz = (raw_low_hz > 20.0f) ? ClampF(raw_low_hz, 20.0f, 1000.0f) : 110.0f;
-    const float high_hz = (raw_high_hz > low_hz) ? ClampF(raw_high_hz, low_hz + 10.0f, 2000.0f) : 300.0f;
+    const float default_high = (low_hz + 10.0f > 300.0f) ? (low_hz + 10.0f) : 300.0f;
+    const float high_hz = (raw_high_hz > low_hz) ? ClampF(raw_high_hz, low_hz + 10.0f, 2000.0f) : default_high;
     const float intensity = (raw_int > 0.0f) ? ClampF(raw_int, 0.0f, 4.0f) : 1.0f;
     const float threshold = ClampF(raw_thresh > 0.0f ? raw_thresh : 0.02f, 0.0f, 0.9f);
 
@@ -1215,8 +1288,9 @@ bool SDL_EncodeAudioToHapticsFrame(
     float prev_band = 0.0f;
 
     for (Uint32 i = 0; i < num_frames; ++i) {
-        const float sl = SanitizeSample(pcm[i * (Uint32)channels + 0u]);
-        const float sr = (channels >= 2) ? SanitizeSample(pcm[i * (Uint32)channels + 1u]) : sl;
+        /* Clamp extreme finite values (e.g. FLT_MAX) so sl+sr cannot overflow to Inf -> NaN */
+        const float sl = ClampF(SanitizeSample(pcm[i * (Uint32)channels + 0u]), -1e6f, 1e6f);
+        const float sr = (channels >= 2) ? ClampF(SanitizeSample(pcm[i * (Uint32)channels + 1u]), -1e6f, 1e6f) : sl;
         const float mono = 0.5f * (sl + sr);
 
         lp_lo += alpha_lo * (mono - lp_lo);

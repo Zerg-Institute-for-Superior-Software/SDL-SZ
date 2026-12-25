@@ -30,6 +30,70 @@
 #endif
 
 #ifdef SDL_SSE3_INTRINSICS
+#ifdef SDL_AVX_INTRINSICS
+static void SDL_TARGETING("avx") ApplyAudioGain_AVX(float *dst, const float *src, int total_samples, float gain)
+{
+    const __m256 vgain = _mm256_set1_ps(gain);
+    int i = 0;
+    for (; i + 8 <= total_samples; i += 8) {
+        _mm256_storeu_ps(&dst[i], _mm256_mul_ps(_mm256_loadu_ps(&src[i]), vgain));
+    }
+    for (; i < total_samples; ++i) {
+        dst[i] = src[i] * gain;
+    }
+}
+#endif
+#ifdef SDL_SSE_INTRINSICS
+static void SDL_TARGETING("sse") ApplyAudioGain_SSE(float *dst, const float *src, int total_samples, float gain)
+{
+    const __m128 vgain = _mm_set1_ps(gain);
+    int i = 0;
+    for (; i + 4 <= total_samples; i += 4) {
+        _mm_storeu_ps(&dst[i], _mm_mul_ps(_mm_loadu_ps(&src[i]), vgain));
+    }
+    for (; i < total_samples; ++i) {
+        dst[i] = src[i] * gain;
+    }
+}
+#endif
+#ifdef SDL_NEON_INTRINSICS
+static void ApplyAudioGain_NEON(float *dst, const float *src, int total_samples, float gain)
+{
+    int i = 0;
+    for (; i + 4 <= total_samples; i += 4) {
+        vst1q_f32(&dst[i], vmulq_n_f32(vld1q_f32(&src[i]), gain));
+    }
+    for (; i < total_samples; ++i) {
+        dst[i] = src[i] * gain;
+    }
+}
+#endif
+
+static void ApplyAudioGain(float *dst, const float *src, int total_samples, float gain)
+{
+#ifdef SDL_AVX_INTRINSICS
+    if (SDL_HasAVX() && total_samples >= 8) {
+        ApplyAudioGain_AVX(dst, src, total_samples, gain);
+        return;
+    }
+#endif
+#ifdef SDL_SSE_INTRINSICS
+    if (SDL_HasSSE() && total_samples >= 4) {
+        ApplyAudioGain_SSE(dst, src, total_samples, gain);
+        return;
+    }
+#endif
+#ifdef SDL_NEON_INTRINSICS
+    if (SDL_HasNEON() && total_samples >= 4) {
+        ApplyAudioGain_NEON(dst, src, total_samples, gain);
+        return;
+    }
+#endif
+    for (int i = 0; i < total_samples; ++i) {
+        dst[i] = src[i] * gain;
+    }
+}
+
 // Convert from stereo to mono. Average left and right.
 static void SDL_TARGETING("sse3") SDL_ConvertStereoToMono_SSE3(float *dst, const float *src, int num_frames)
 {
@@ -298,6 +362,12 @@ void ConvertAudio(int num_frames,
         src = buf;
     }
 
+    // Fast path for zero gain: output is pure silence regardless of source format or channel layout.
+    if (gain == 0.0f) {
+        SDL_memset(dst, SDL_GetSilenceValueForFormat(dst_format), (size_t)num_frames * dst_sample_frame_size);
+        return;
+    }
+
     // see if we can skip float conversion entirely.
     if ((src_channels == dst_channels) && (gain == 1.0f)) {
         if (src_format == dst_format) {
@@ -340,16 +410,7 @@ void ConvertAudio(int num_frames,
     if (gain != 1.0f) {
         float *buf = (float *)((channelconvert || dstconvert) ? scratch : dst);
         const int total_samples = num_frames * src_channels;
-        if (src == buf) {
-            for (int i = 0; i < total_samples; i++) {
-                buf[i] *= gain;
-            }
-        } else {
-            const float *fsrc = (const float *)src;
-            for (int i = 0; i < total_samples; i++) {
-                buf[i] = fsrc[i] * gain;
-            }
-        }
+        ApplyAudioGain(buf, (const float *)src, total_samples, gain);
         src = buf;
     }
 
@@ -693,11 +754,17 @@ bool SetAudioStreamChannelMap(SDL_AudioStream *stream, const SDL_AudioSpec *spec
 
 bool SDL_SetAudioStreamInputChannelMap(SDL_AudioStream *stream, const int *chmap, int channels)
 {
+    CHECK_PARAM(!stream) {
+        return SDL_InvalidParamError("stream");
+    }
     return SetAudioStreamChannelMap(stream, &stream->src_spec, &stream->src_chmap, chmap, channels, 1);
 }
 
 bool SDL_SetAudioStreamOutputChannelMap(SDL_AudioStream *stream, const int *chmap, int channels)
 {
+    CHECK_PARAM(!stream) {
+        return SDL_InvalidParamError("stream");
+    }
     return SetAudioStreamChannelMap(stream, &stream->dst_spec, &stream->dst_chmap, chmap, channels, 0);
 }
 
@@ -923,11 +990,13 @@ bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, int len)
 
 #define GENERIC_INTERLEAVE_FUNCTION(bits) \
     static void InterleaveAudioChannelsGeneric##bits(void *output, const void * const *channel_buffers, const int channels, int num_samples) { \
-        Uint##bits *dst = (Uint##bits *) output; \
-        const Uint##bits * const *srcs = (const Uint##bits * const *) channel_buffers; \
+        Uint8 *dst = (Uint8 *) output; \
+        const size_t elem_size = sizeof(Uint##bits); \
         for (int frame = 0; frame < num_samples; frame++) { \
+            const size_t offset = (size_t)frame * elem_size; \
             for (int channel = 0; channel < channels; channel++) { \
-                *(dst++) = srcs[channel][frame]; \
+                SDL_memcpy(dst, (const Uint8 *)channel_buffers[channel] + offset, elem_size); \
+                dst += elem_size; \
             } \
         } \
     }
@@ -941,11 +1010,17 @@ GENERIC_INTERLEAVE_FUNCTION(32)
 #define GENERIC_INTERLEAVE_WITH_NULLS_FUNCTION(bits) \
     static void InterleaveAudioChannelsWithNullsGeneric##bits(void *output, const void * const *channel_buffers, const int channels, int num_samples, const int isilence) { \
         const Uint##bits silence = (Uint##bits) isilence; \
-        Uint##bits *dst = (Uint##bits *) output; \
-        const Uint##bits * const *srcs = (const Uint##bits * const *) channel_buffers; \
+        Uint8 *dst = (Uint8 *) output; \
+        const size_t elem_size = sizeof(Uint##bits); \
         for (int frame = 0; frame < num_samples; frame++) { \
+            const size_t offset = (size_t)frame * elem_size; \
             for (int channel = 0; channel < channels; channel++) { \
-                *(dst++) = srcs[channel] ? srcs[channel][frame] : silence; \
+                if (channel_buffers[channel]) { \
+                    SDL_memcpy(dst, (const Uint8 *)channel_buffers[channel] + offset, elem_size); \
+                } else { \
+                    SDL_memcpy(dst, &silence, elem_size); \
+                } \
+                dst += elem_size; \
             } \
         } \
     }
@@ -1053,7 +1128,7 @@ bool SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *c
 
     // Is the data small enough to just interleave it on the stack and put it through the normal interface?
     #define INTERLEAVE_STACK_SIZE 1024
-    Uint8 stackbuf[INTERLEAVE_STACK_SIZE];
+    Uint32 stackbuf[INTERLEAVE_STACK_SIZE / sizeof(Uint32)];
     void *data = stackbuf;
     SDL_ReleaseAudioBufferCallback callback = NULL;
 
@@ -1299,8 +1374,8 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     if (resample_rate == 0) {
         Uint8 *work_buffer = NULL;
 
-        // Ensure we have enough scratch space for any conversions
-        if ((src_format != dst_format) || (src_channels != dst_channels) || (gain != 1.0f)) {
+        // Ensure we have enough scratch space for any conversions or channel-map swizzles (alignment safety)
+        if ((src_format != dst_format) || (src_channels != dst_channels) || (gain != 1.0f) || (stream->input_chmap != NULL) || (dst_map != NULL)) {
             work_buffer = EnsureAudioStreamWorkBufferSize(stream, output_frames * max_frame_size);
 
             if (!work_buffer) {

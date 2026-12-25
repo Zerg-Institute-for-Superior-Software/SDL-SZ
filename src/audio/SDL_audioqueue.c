@@ -338,43 +338,70 @@ bool SDL_WriteToAudioQueue(SDL_AudioQueue *queue, const SDL_AudioSpec *spec, con
     }
 
     SDL_AudioTrack *track = queue->tail;
+    bool need_flush = false;
+    size_t existing_avail = 0;
 
     if (track) {
         if (!SDL_AudioSpecsEqual(&track->spec, spec, track->chmap, chmap)) {
-            FlushAudioTrack(track);
+            need_flush = true;
+        } else if (!track->flushed && !track->drained && track->tail < track->capacity) {
+            existing_avail = track->capacity - track->tail;
         }
-    } else {
-        SDL_assert(!queue->head);
-        track = CreateChunkedAudioTrack(queue, spec, chmap);
-
-        if (!track) {
-            return false;
-        }
-
-        queue->head = track;
-        queue->tail = track;
     }
 
-    for (;;) {
+    // Pre-allocate all required new chunk tracks before mutating queue state so OOM is strictly atomic.
+    SDL_AudioTrack *new_head = NULL;
+    SDL_AudioTrack *new_tail = NULL;
+    if (len > existing_avail) {
+        size_t chunk_cap = queue->chunk_pool.block_size;
+        const size_t frame_size = SDL_AUDIO_FRAMESIZE(*spec);
+        chunk_cap -= chunk_cap % frame_size;
+        if (chunk_cap == 0) {
+            return SDL_SetError("Audio frame size exceeds queue chunk capacity");
+        }
+        size_t remaining = len - existing_avail;
+        while (remaining > 0) {
+            SDL_AudioTrack *nt = CreateChunkedAudioTrack(queue, spec, chmap);
+            if (!nt) {
+                DestroyAudioTracks(queue, new_head);
+                return false;
+            }
+            if (!new_head) {
+                new_head = nt;
+            } else {
+                new_tail->next = nt;
+            }
+            new_tail = nt;
+            remaining = (remaining > chunk_cap) ? (remaining - chunk_cap) : 0;
+        }
+    }
+
+    if (need_flush && track) {
+        FlushAudioTrack(track);
+    }
+
+    if (track && existing_avail > 0) {
         const size_t written = WriteToAudioTrack(track, data, len);
         data += written;
         len -= written;
-
-        if (len == 0) {
-            break;
-        }
-
-        SDL_AudioTrack *new_track = CreateChunkedAudioTrack(queue, spec, chmap);
-
-        if (!new_track) {
-            return false;
-        }
-
-        track->next = new_track;
-        queue->tail = new_track;
-        track = new_track;
     }
 
+    if (new_head) {
+        if (track) {
+            track->next = new_head;
+        } else {
+            SDL_assert(!queue->head);
+            queue->head = new_head;
+        }
+        queue->tail = new_tail;
+        for (SDL_AudioTrack *cur = new_head; cur && len > 0; cur = cur->next) {
+            const size_t written = WriteToAudioTrack(cur, data, len);
+            data += written;
+            len -= written;
+        }
+    }
+
+    SDL_assert(len == 0);
     return true;
 }
 
@@ -639,21 +666,36 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     SDL_AudioTrack *finished = NULL;
 
     if (src_past_bytes) {
-        const Uint8 *src = AlignAudioQueueInput(PeekIntoAudioQueuePast(queue, scratch, src_past_bytes), scratch, src_past_bytes, src_align);
+        const Uint8 *raw = PeekIntoAudioQueuePast(queue, scratch, src_past_bytes);
+        if (!raw) {
+            DestroyAudioTracks(queue, finished);
+            return NULL;
+        }
+        const Uint8 *src = AlignAudioQueueInput(raw, scratch, src_past_bytes, src_align);
         ConvertAudio(past_frames, src, src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_past_bytes;
         scratch += dst_past_bytes;
     }
 
     if (src_present_bytes) {
-        const Uint8 *src = AlignAudioQueueInput(ReadFromAudioQueue(queue, scratch, src_present_bytes, &finished), scratch, src_present_bytes, src_align);
+        const Uint8 *raw = ReadFromAudioQueue(queue, scratch, src_present_bytes, &finished);
+        if (!raw) {
+            DestroyAudioTracks(queue, finished);
+            return NULL;
+        }
+        const Uint8 *src = AlignAudioQueueInput(raw, scratch, src_present_bytes, src_align);
         ConvertAudio(present_frames, src, src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_present_bytes;
         scratch += dst_present_bytes;
     }
 
     if (src_future_bytes) {
-        const Uint8 *src = AlignAudioQueueInput(PeekIntoAudioQueueFuture(queue, scratch, src_future_bytes), scratch, src_future_bytes, src_align);
+        const Uint8 *raw = PeekIntoAudioQueueFuture(queue, scratch, src_future_bytes);
+        if (!raw) {
+            DestroyAudioTracks(queue, finished);
+            return NULL;
+        }
+        const Uint8 *src = AlignAudioQueueInput(raw, scratch, src_future_bytes, src_align);
         ConvertAudio(future_frames, src, src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_future_bytes;
         scratch += dst_future_bytes;

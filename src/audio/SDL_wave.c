@@ -685,6 +685,10 @@ static bool MS_ADPCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len
         return SDL_SetError("WAVE file too big");
     }
 
+    if (outputsize > 0 && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)outputsize + (Uint64)chunk->size)) {
+        return false;
+    }
+
     state.output.pos = 0;
     state.output.size = outputsize / sizeof(Sint16);
     state.output.data = (Sint16 *)SDL_calloc(1, outputsize);
@@ -1076,6 +1080,10 @@ static bool IMA_ADPCM_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_le
         return SDL_SetError("WAVE file too big");
     }
 
+    if (outputsize > 0 && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)outputsize + (Uint64)chunk->size)) {
+        return false;
+    }
+
     state.output.pos = 0;
     state.output.size = outputsize / sizeof(Sint16);
     state.output.data = (Sint16 *)SDL_malloc(outputsize);
@@ -1237,6 +1245,10 @@ static bool LAW_Decode(WaveFile *file, Uint8 **audio_buf, Uint32 *audio_len)
         return SDL_SetError("WAVE file too big");
     }
 
+    if (expanded_len > 0 && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)expanded_len)) {
+        return false;
+    }
+
     // 1 to avoid allocating zero bytes, to keep static analysis happy.
     src = (Uint8 *)SDL_realloc(chunk->data, expanded_len ? expanded_len : 1);
     if (!src) {
@@ -1372,6 +1384,10 @@ static bool PCM_ConvertSint24ToSint32(WaveFile *file, Uint8 **audio_buf, Uint32 
         return SDL_SetError("WAVE file too big");
     } else if (expanded_len > SDL_MAX_UINT32 || file->sampleframes > SIZE_MAX) {
         return SDL_SetError("WAVE file too big");
+    }
+
+    if (expanded_len > 0 && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)expanded_len)) {
+        return false;
     }
 
     // 1 to avoid allocating zero bytes, to keep static analysis happy.
@@ -1631,6 +1647,7 @@ static bool WaveReadFormat(WaveFile *file)
         !SDL_ReadU32LE(fmtsrc, &format->frequency) ||
         !SDL_ReadU32LE(fmtsrc, &format->byterate) ||
         !SDL_ReadU16LE(fmtsrc, &format->blockalign)) {
+        SDL_CloseIO(fmtsrc);
         return false;
     }
     format->encoding = format->formattag;
@@ -1638,6 +1655,7 @@ static bool WaveReadFormat(WaveFile *file)
     // This is PCM specific in the first version of the specification.
     if (fmtlen >= 16) {
         if (!SDL_ReadU16LE(fmtsrc, &format->bitspersample)) {
+            SDL_CloseIO(fmtsrc);
             return false;
         }
     } else if (format->encoding == PCM_CODE) {
@@ -1648,6 +1666,7 @@ static bool WaveReadFormat(WaveFile *file)
     // The earlier versions also don't have this field.
     if (fmtlen >= 18) {
         if (!SDL_ReadU16LE(fmtsrc, &format->extsize)) {
+            SDL_CloseIO(fmtsrc);
             return false;
         }
     }
@@ -1668,6 +1687,8 @@ static bool WaveReadFormat(WaveFile *file)
         if (!SDL_ReadU16LE(fmtsrc, &format->validsamplebits) ||
             !SDL_ReadU32LE(fmtsrc, &format->channelmask) ||
             SDL_ReadIO(fmtsrc, format->subformat, 16) != 16) {
+            SDL_CloseIO(fmtsrc);
+            return SDL_SetError("Could not read extensible WAVE fmt chunk");
         }
         format->samplesperblock = format->validsamplebits;
         format->encoding = WaveGetFormatGUIDEncoding(format);
@@ -1873,15 +1894,15 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
         }
 
         result = WaveNextChunk(src, chunk);
-        if (result < 0) {
+        if (result == -2) {
+            return SDL_SetError("Could not seek to WAVE chunk header");
+        } else if (result < 0) {
             // Unexpected EOF. Corrupt file or I/O issues.
             if (file->trunchint == TruncVeryStrict) {
                 return SDL_SetError("Unexpected end of WAVE file");
             }
             // Let the checks after this loop sort this issue out.
             break;
-        } else if (result == -2) {
-            return SDL_SetError("Could not seek to WAVE chunk header");
         }
 
         if (chunk->fourcc == FMT) {
@@ -1903,7 +1924,7 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
                 if (file->trunchint == TruncVeryStrict || file->trunchint == TruncStrict) {
                     return SDL_SetError("Could not read data of WAVE data chunk");
                 }
-                chunk->length = (Uint32) (flen - chunk->position);
+                chunk->length = (flen > chunk->position) ? (Uint32)(flen - chunk->position) : 0;
             }
 
             /* Only use the first data chunk. Handling the wavl list madness
@@ -2012,10 +2033,10 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
             return false;
         }
         result = WaveReadChunkData(src, chunk);
-        if (result < 0) {
-            return false;
-        } else if (result == -2) {
+        if (result == -2) {
             return SDL_SetError("Could not seek data of WAVE data chunk");
+        } else if (result < 0) {
+            return false;
         }
     }
 

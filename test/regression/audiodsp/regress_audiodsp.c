@@ -436,11 +436,105 @@ static void test_audio_to_haptics_switch2_dualsense_and_virtual_gamepad(void)
     SDL_Quit();
 }
 
+static void test_hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases(void)
+{
+    /* 1. Continuous approaching Doppler over 2048 frames must preserve binaural ITD & not peg to 0 */
+    SDL_AudioDSPNode *hrtf = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+    REQUIRE(hrtf != NULL);
+    SDL_AudioHRTFParams p;
+    SDL_zero(p);
+    p.source_pos.x = 5.0f; /* to the right */
+    p.source_pos.z = -1.0f;
+    p.source_vel.x = -34.0f; /* approaching (~10% c) */
+    p.listener_forward.z = -1.0f;
+    p.listener_up.y = 1.0f;
+    p.doppler_factor = 1.0f;
+    p.speed_of_sound = 343.0f;
+    p.attenuation = SDL_AUDIO_ATTENUATION_NONE;
+    p.gain = 1.0f;
+    CHECK(SDL_SetAudioDSPNodeHRTFParams(hrtf, &p));
+
+    float in_mono[2048];
+    float out_stereo[2048 * 2];
+    for (int i = 0; i < 2048; ++i) {
+        in_mono[i] = 0.5f * SDL_sinf(2.0f * 3.14159265f * 1000.0f * (float)i / 48000.0f);
+    }
+    CHECK(SDL_ProcessAudioDSPNode(hrtf, in_mono, 1, out_stereo, 2048));
+
+    /* Check frames 1024..2047: left vs right must remain distinct (ITD not wiped to 0) and finite */
+    double diff_sq = 0.0;
+    for (int i = 1024; i < 2048; ++i) {
+        const float l = out_stereo[i * 2 + 0];
+        const float r = out_stereo[i * 2 + 1];
+        CHECK(!SDL_isnan(l) && !SDL_isinf(l));
+        CHECK(!SDL_isnan(r) && !SDL_isinf(r));
+        const double d = (double)l - (double)r;
+        diff_sq += d * d;
+    }
+    CHECK(diff_sq > 1.0);
+
+    /* 2. Linear attenuation with ref_distance = 2e9f (ULP > 99) and huge coordinates must not divide by zero */
+    p.attenuation = SDL_AUDIO_ATTENUATION_LINEAR;
+    p.ref_distance = 2e9f;
+    p.max_distance = 0.0f;
+    p.source_pos.x = 1e20f;
+    p.source_pos.y = 1e20f;
+    p.source_pos.z = 1e20f;
+    CHECK(SDL_SetAudioDSPNodeHRTFParams(hrtf, &p));
+    CHECK(SDL_ProcessAudioDSPNode(hrtf, in_mono, 1, out_stereo, 64));
+    for (int i = 0; i < 64 * 2; ++i) {
+        CHECK(!SDL_isnan(out_stereo[i]) && !SDL_isinf(out_stereo[i]));
+    }
+    SDL_DestroyAudioDSPNode(hrtf);
+
+    /* 3. 5.1 FDN reverb must excite wet tail from Center channel (channel 2), not only FL/FR */
+    SDL_AudioDSPNode *rev = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_FDN_REVERB, 48000, 6);
+    REQUIRE(rev != NULL);
+    SDL_AudioReverbParams rp;
+    SDL_zero(rp);
+    rp.room_size = 0.8f;
+    rp.damping = 0.2f;
+    rp.wet_mix = 1.0f;
+    rp.dry_mix = 0.0f;
+    CHECK(SDL_SetAudioDSPNodeReverbParams(rev, &rp));
+
+    float in_51[2048 * 6];
+    float out_51[2048 * 6];
+    SDL_zero(in_51);
+    /* Impulse solely on Center channel (c == 2) */
+    for (int i = 0; i < 64; ++i) {
+        in_51[i * 6 + 2] = 0.8f;
+    }
+    CHECK(SDL_ProcessAudioDSPNode(rev, in_51, 6, out_51, 2048));
+    double wet_energy = 0.0;
+    for (int i = 100; i < 2048 * 6; ++i) {
+        wet_energy += (double)out_51[i] * (double)out_51[i];
+    }
+    CHECK(wet_energy > 0.01);
+    SDL_DestroyAudioDSPNode(rev);
+
+    /* 4. Haptics crossover with low_band_hz=500, high_band_hz=0 and FLT_MAX input must saturate cleanly */
+    float hot_pcm[256 * 2];
+    for (int i = 0; i < 256 * 2; ++i) {
+        hot_pcm[i] = 3.4e38f;
+    }
+    SDL_AudioHapticsConfig hcfg;
+    SDL_zero(hcfg);
+    hcfg.low_band_hz = 500.0f;
+    hcfg.high_band_hz = 0.0f;
+    hcfg.intensity = 1.0f;
+    SDL_AudioHapticsFrame hf;
+    CHECK(SDL_EncodeAudioToHapticsFrame(hot_pcm, 256, 2, 48000, &hcfg, &hf));
+    CHECK(!SDL_isnan(hf.low_envelope) && hf.low_envelope > 0.5f);
+    CHECK(!SDL_isnan(hf.high_envelope));
+}
+
 static const RegressionCase cases[] = {
     { "hrtf_3d_spatial_itd_attenuation_and_simd_vs_scalar", test_hrtf_3d_spatial_itd_attenuation_and_simd_vs_scalar },
     { "biquad_reverb_limiter_nan_inf_denormal_hardening", test_biquad_reverb_limiter_nan_inf_denormal_hardening },
     { "rt_audio_graph_zero_alloc_and_concurrent_param_sweep", test_rt_audio_graph_zero_alloc_and_concurrent_param_sweep },
     { "audio_to_haptics_switch2_dualsense_and_virtual_gamepad", test_audio_to_haptics_switch2_dualsense_and_virtual_gamepad },
+    { "hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases", test_hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases },
     { NULL, NULL }
 };
 

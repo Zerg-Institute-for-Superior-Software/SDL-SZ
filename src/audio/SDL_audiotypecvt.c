@@ -97,6 +97,20 @@ static void SDL_Convert_S32_to_F32_Scalar(float *dst, const Sint32 *src, int num
 // Create a bit-mask based on the sign-bit. Should optimize to a single arithmetic-shift-right
 #define SIGNMASK(x) (Uint32)(0u - ((Uint32)(x) >> 31))
 
+static SDL_INLINE float ClampAudioFloat(float v)
+{
+    if (v >= 1.0f) {
+        return 1.0f;
+    }
+    if (v <= -1.0f) {
+        return -1.0f;
+    }
+    if (SDL_isnan(v)) {
+        return 0.0f;
+    }
+    return v;
+}
+
 static void SDL_Convert_F32_to_S8_Scalar(Sint8 *dst, const float *src, int num_samples)
 {
     int i;
@@ -104,11 +118,12 @@ static void SDL_Convert_F32_to_S8_Scalar(Sint8 *dst, const float *src, int num_s
     LOG_DEBUG_AUDIO_CONVERT("F32", "S8");
 
     for (i = 0; i < num_samples; ++i) {
-        /* 1) Shift the float range from [-1.0, 1.0] to [98303.0, 98305.0]
-         * 2) Shift the integer range from [0x47BFFF80, 0x47C00080] to [-128, 128]
-         * 3) Clamp the value to [-128, 127] */
+        /* 1) Clamp to [-1.0, 1.0] (NaN -> 0.0) so loud/Inf inputs saturate instead of wrapping
+         * 2) Shift the float range from [-1.0, 1.0] to [98303.0, 98305.0]
+         * 3) Shift the integer range from [0x47BFFF80, 0x47C00080] to [-128, 128]
+         * 4) Clamp the value to [-128, 127] */
         union float_bits x;
-        x.f32 = src[i] + 98304.0f;
+        x.f32 = ClampAudioFloat(src[i]) + 98304.0f;
 
         Uint32 y = x.u32 - 0x47C00000u;
         Uint32 z = 0x7Fu - (y ^ SIGNMASK(y));
@@ -125,12 +140,13 @@ static void SDL_Convert_F32_to_U8_Scalar(Uint8 *dst, const float *src, int num_s
     LOG_DEBUG_AUDIO_CONVERT("F32", "U8");
 
     for (i = 0; i < num_samples; ++i) {
-        /* 1) Shift the float range from [-1.0, 1.0] to [98303.0, 98305.0]
-         * 2) Shift the integer range from [0x47BFFF80, 0x47C00080] to [-128, 128]
-         * 3) Clamp the value to [-128, 127]
-         * 4) Shift the integer range from [-128, 127] to [0, 255] */
+        /* 1) Clamp to [-1.0, 1.0] (NaN -> 0.0)
+         * 2) Shift the float range from [-1.0, 1.0] to [98303.0, 98305.0]
+         * 3) Shift the integer range from [0x47BFFF80, 0x47C00080] to [-128, 128]
+         * 4) Clamp the value to [-128, 127]
+         * 5) Shift the integer range from [-128, 127] to [0, 255] */
         union float_bits x;
-        x.f32 = src[i] + 98304.0f;
+        x.f32 = ClampAudioFloat(src[i]) + 98304.0f;
 
         Uint32 y = x.u32 - 0x47C00000u;
         Uint32 z = 0x7Fu - (y ^ SIGNMASK(y));
@@ -147,11 +163,12 @@ static void SDL_Convert_F32_to_S16_Scalar(Sint16 *dst, const float *src, int num
     LOG_DEBUG_AUDIO_CONVERT("F32", "S16");
 
     for (i = 0; i < num_samples; ++i) {
-        /* 1) Shift the float range from [-1.0, 1.0] to [383.0, 385.0]
-         * 2) Shift the integer range from [0x43BF8000, 0x43C08000] to [-32768, 32768]
-         * 3) Clamp values outside the [-32768, 32767] range */
+        /* 1) Clamp to [-1.0, 1.0] (NaN -> 0.0)
+         * 2) Shift the float range from [-1.0, 1.0] to [383.0, 385.0]
+         * 3) Shift the integer range from [0x43BF8000, 0x43C08000] to [-32768, 32768]
+         * 4) Clamp values outside the [-32768, 32767] range */
         union float_bits x;
-        x.f32 = src[i] + 384.0f;
+        x.f32 = ClampAudioFloat(src[i]) + 384.0f;
 
         Uint32 y = x.u32 - 0x43C00000u;
         Uint32 z = 0x7FFFu - (y ^ SIGNMASK(y));
@@ -168,11 +185,12 @@ static void SDL_Convert_F32_to_S32_Scalar(Sint32 *dst, const float *src, int num
     LOG_DEBUG_AUDIO_CONVERT("F32", "S32");
 
     for (i = 0; i < num_samples; ++i) {
-        /* 1) Shift the float range from [-1.0, 1.0] to [-2147483648.0, 2147483648.0]
-         * 2) Set values outside the [-2147483648.0, 2147483647.0] range to -2147483648.0
-         * 3) Convert the float to an integer, and fixup values outside the valid range */
+        /* 1) Clamp to [-1.0, 1.0] (NaN -> 0.0) so +/-Inf and huge values saturate cleanly
+         * 2) Shift the float range from [-1.0, 1.0] to [-2147483648.0, 2147483648.0]
+         * 3) Set values outside the [-2147483648.0, 2147483647.0] range to -2147483648.0
+         * 4) Convert the float to an integer, and fixup values outside the valid range */
         union float_bits x;
-        x.f32 = src[i];
+        x.f32 = ClampAudioFloat(src[i]);
 
         Uint32 y = x.u32 + 0x0F800000u;
         Uint32 z = y - 0xCF000000u;
@@ -345,25 +363,37 @@ static void SDL_TARGETING("sse2") SDL_Convert_S32_to_F32_SSE2(float *dst, const 
     })
 }
 
+static SDL_INLINE __m128 SDL_TARGETING("sse2") sse2_clamp_audio_ps(__m128 v, __m128 neg_one, __m128 pos_one)
+{
+    // Ordered comparison zeros NaN; then clamp to [-1.0f, 1.0f] so +/-Inf and overdrive saturate cleanly.
+    v = _mm_and_ps(v, _mm_cmpeq_ps(v, v));
+    return _mm_min_ps(pos_one, _mm_max_ps(neg_one, v));
+}
+
+static SDL_INLINE __m128 SDL_TARGETING("sse2") sse2_clamp_audio_ss(__m128 v, __m128 neg_one, __m128 pos_one)
+{
+    v = _mm_and_ps(v, _mm_cmpeq_ss(v, v));
+    return _mm_min_ss(pos_one, _mm_max_ss(neg_one, v));
+}
+
 static void SDL_TARGETING("sse2") SDL_Convert_F32_to_S8_SSE2(Sint8 *dst, const float *src, int num_samples)
 {
-    /* 1) Shift the float range from [-1.0, 1.0] to [98303.0, 98305.0]
-     * 2) Extract the lowest 16 bits and clamp to [-128, 127]
-     * Overflow is correctly handled for inputs between roughly [-255.0, 255.0]
-     * dst[i] = clamp(i16(f2i(src[i] + 98304.0) & 0xFFFF), -128, 127) */
     const __m128 offset = _mm_set1_ps(98304.0f);
+    const __m128 neg_one = _mm_set1_ps(-1.0f);
+    const __m128 pos_one = _mm_set1_ps(1.0f);
     const __m128i mask = _mm_set1_epi16(0xFF);
 
     LOG_DEBUG_AUDIO_CONVERT("F32", "S8 (using SSE2)");
 
     CONVERT_16_FWD({
-        const __m128i ints = _mm_castps_si128(_mm_add_ss(_mm_load_ss(&src[i]), offset));
+        const __m128 clamped = sse2_clamp_audio_ss(_mm_load_ss(&src[i]), neg_one, pos_one);
+        const __m128i ints = _mm_castps_si128(_mm_add_ss(clamped, offset));
         dst[i] = (Sint8)(_mm_cvtsi128_si32(_mm_packs_epi16(ints, ints)) & 0xFF);
     }, {
-        const __m128 floats0 = _mm_loadu_ps(&src[i]);
-        const __m128 floats1 = _mm_loadu_ps(&src[i + 4]);
-        const __m128 floats2 = _mm_loadu_ps(&src[i + 8]);
-        const __m128 floats3 = _mm_loadu_ps(&src[i + 12]);
+        const __m128 floats0 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i]), neg_one, pos_one);
+        const __m128 floats1 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 4]), neg_one, pos_one);
+        const __m128 floats2 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 8]), neg_one, pos_one);
+        const __m128 floats3 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 12]), neg_one, pos_one);
 
         const __m128i ints0 = _mm_castps_si128(_mm_add_ps(floats0, offset));
         const __m128i ints1 = _mm_castps_si128(_mm_add_ps(floats1, offset));
@@ -381,23 +411,22 @@ static void SDL_TARGETING("sse2") SDL_Convert_F32_to_S8_SSE2(Sint8 *dst, const f
 
 static void SDL_TARGETING("sse2") SDL_Convert_F32_to_U8_SSE2(Uint8 *dst, const float *src, int num_samples)
 {
-    /* 1) Shift the float range from [-1.0, 1.0] to [98304.0, 98306.0]
-     * 2) Extract the lowest 16 bits and clamp to [0, 255]
-     * Overflow is correctly handled for inputs between roughly [-254.0, 254.0]
-     * dst[i] = clamp(i16(f2i(src[i] + 98305.0) & 0xFFFF), 0, 255) */
     const __m128 offset = _mm_set1_ps(98305.0f);
+    const __m128 neg_one = _mm_set1_ps(-1.0f);
+    const __m128 pos_one = _mm_set1_ps(1.0f);
     const __m128i mask = _mm_set1_epi16(0xFF);
 
     LOG_DEBUG_AUDIO_CONVERT("F32", "U8 (using SSE2)");
 
     CONVERT_16_FWD({
-        const __m128i ints = _mm_castps_si128(_mm_add_ss(_mm_load_ss(&src[i]), offset));
+        const __m128 clamped = sse2_clamp_audio_ss(_mm_load_ss(&src[i]), neg_one, pos_one);
+        const __m128i ints = _mm_castps_si128(_mm_add_ss(clamped, offset));
         dst[i] = (Uint8)(_mm_cvtsi128_si32(_mm_packus_epi16(ints, ints)) & 0xFF);
     }, {
-        const __m128 floats0 = _mm_loadu_ps(&src[i]);
-        const __m128 floats1 = _mm_loadu_ps(&src[i + 4]);
-        const __m128 floats2 = _mm_loadu_ps(&src[i + 8]);
-        const __m128 floats3 = _mm_loadu_ps(&src[i + 12]);
+        const __m128 floats0 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i]), neg_one, pos_one);
+        const __m128 floats1 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 4]), neg_one, pos_one);
+        const __m128 floats2 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 8]), neg_one, pos_one);
+        const __m128 floats3 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 12]), neg_one, pos_one);
 
         const __m128i ints0 = _mm_castps_si128(_mm_add_ps(floats0, offset));
         const __m128i ints1 = _mm_castps_si128(_mm_add_ps(floats1, offset));
@@ -415,23 +444,21 @@ static void SDL_TARGETING("sse2") SDL_Convert_F32_to_U8_SSE2(Uint8 *dst, const f
 
 static void SDL_TARGETING("sse2") SDL_Convert_F32_to_S16_SSE2(Sint16 *dst, const float *src, int num_samples)
 {
-    /* 1) Shift the float range from [-1.0, 1.0] to [256.0, 258.0]
-     * 2) Shift the int range from [0x43800000, 0x43810000] to [-32768,32768]
-     * 3) Clamp to range [-32768,32767]
-     * Overflow is correctly handled for inputs between roughly [-257.0, +inf)
-     * dst[i] = clamp(f2i(src[i] + 257.0) - 0x43808000, -32768, 32767) */
     const __m128 offset = _mm_set1_ps(257.0f);
+    const __m128 neg_one = _mm_set1_ps(-1.0f);
+    const __m128 pos_one = _mm_set1_ps(1.0f);
 
     LOG_DEBUG_AUDIO_CONVERT("F32", "S16 (using SSE2)");
 
     CONVERT_16_FWD({
-        const __m128i ints = _mm_sub_epi32(_mm_castps_si128(_mm_add_ss(_mm_load_ss(&src[i]), offset)), _mm_castps_si128(offset));
+        const __m128 clamped = sse2_clamp_audio_ss(_mm_load_ss(&src[i]), neg_one, pos_one);
+        const __m128i ints = _mm_sub_epi32(_mm_castps_si128(_mm_add_ss(clamped, offset)), _mm_castps_si128(offset));
         dst[i] = (Sint16)(_mm_cvtsi128_si32(_mm_packs_epi32(ints, ints)) & 0xFFFF);
     }, {
-        const __m128 floats0 = _mm_loadu_ps(&src[i]);
-        const __m128 floats1 = _mm_loadu_ps(&src[i + 4]);
-        const __m128 floats2 = _mm_loadu_ps(&src[i + 8]);
-        const __m128 floats3 = _mm_loadu_ps(&src[i + 12]);
+        const __m128 floats0 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i]), neg_one, pos_one);
+        const __m128 floats1 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 4]), neg_one, pos_one);
+        const __m128 floats2 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 8]), neg_one, pos_one);
+        const __m128 floats3 = sse2_clamp_audio_ps(_mm_loadu_ps(&src[i + 12]), neg_one, pos_one);
 
         const __m128i ints0 = _mm_sub_epi32(_mm_castps_si128(_mm_add_ps(floats0, offset)), _mm_castps_si128(offset));
         const __m128i ints1 = _mm_sub_epi32(_mm_castps_si128(_mm_add_ps(floats1, offset)), _mm_castps_si128(offset));
@@ -448,29 +475,26 @@ static void SDL_TARGETING("sse2") SDL_Convert_F32_to_S16_SSE2(Sint16 *dst, const
 
 static void SDL_TARGETING("sse2") SDL_Convert_F32_to_S32_SSE2(Sint32 *dst, const float *src, int num_samples)
 {
-    /* 1) Scale the float range from [-1.0, 1.0] to [-2147483648.0, 2147483648.0]
-     * 2) Convert to integer (values too small/large become 0x80000000 = -2147483648)
-     * 3) Fixup values which were too large (0x80000000 ^ 0xFFFFFFFF = 2147483647)
-     * dst[i] = i32(src[i] * 2147483648.0) ^ ((src[i] >= 2147483648.0) ? 0xFFFFFFFF : 0x00000000) */
     const __m128 limit = _mm_set1_ps(2147483648.0f);
 
     LOG_DEBUG_AUDIO_CONVERT("F32", "S32 (using SSE2)");
 
     CONVERT_16_FWD({
         const __m128 floats = _mm_load_ss(&src[i]);
-        const __m128 values = _mm_mul_ss(floats, limit);
+        const __m128 valid = _mm_cmpeq_ss(floats, floats);
+        const __m128 values = _mm_mul_ss(_mm_and_ps(floats, valid), limit);
         const __m128i ints = _mm_xor_si128(_mm_cvttps_epi32(values), _mm_castps_si128(_mm_cmpge_ss(values, limit)));
         dst[i] = (Sint32)_mm_cvtsi128_si32(ints);
     }, {
-        const __m128 floats0 = _mm_loadu_ps(&src[i]);
-        const __m128 floats1 = _mm_loadu_ps(&src[i + 4]);
-        const __m128 floats2 = _mm_loadu_ps(&src[i + 8]);
-        const __m128 floats3 = _mm_loadu_ps(&src[i + 12]);
+        const __m128 raw0 = _mm_loadu_ps(&src[i]);
+        const __m128 raw1 = _mm_loadu_ps(&src[i + 4]);
+        const __m128 raw2 = _mm_loadu_ps(&src[i + 8]);
+        const __m128 raw3 = _mm_loadu_ps(&src[i + 12]);
 
-        const __m128 values1 = _mm_mul_ps(floats0, limit);
-        const __m128 values2 = _mm_mul_ps(floats1, limit);
-        const __m128 values3 = _mm_mul_ps(floats2, limit);
-        const __m128 values4 = _mm_mul_ps(floats3, limit);
+        const __m128 values1 = _mm_mul_ps(_mm_and_ps(raw0, _mm_cmpeq_ps(raw0, raw0)), limit);
+        const __m128 values2 = _mm_mul_ps(_mm_and_ps(raw1, _mm_cmpeq_ps(raw1, raw1)), limit);
+        const __m128 values3 = _mm_mul_ps(_mm_and_ps(raw2, _mm_cmpeq_ps(raw2, raw2)), limit);
+        const __m128 values4 = _mm_mul_ps(_mm_and_ps(raw3, _mm_cmpeq_ps(raw3, raw3)), limit);
 
         const __m128i ints0 = _mm_xor_si128(_mm_cvttps_epi32(values1), _mm_castps_si128(_mm_cmpge_ps(values1, limit)));
         const __m128i ints1 = _mm_xor_si128(_mm_cvttps_epi32(values2), _mm_castps_si128(_mm_cmpge_ps(values2, limit)));
@@ -983,8 +1007,8 @@ void ConvertAudioSwapEndian(void *dst, const void *src, int num_samples, int bit
 
 void SDL_ChooseAudioConverters(void)
 {
-    static bool converters_chosen = false;
-    if (converters_chosen) {
+    static SDL_InitState init;
+    if (!SDL_ShouldInit(&init)) {
         return;
     }
 
@@ -1034,5 +1058,5 @@ void SDL_ChooseAudioConverters(void)
 
 #undef SET_CONVERTER_FUNCS
 
-    converters_chosen = true;
+    SDL_SetInitialized(&init, true);
 }
