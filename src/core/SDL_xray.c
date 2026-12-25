@@ -67,8 +67,21 @@ SDL_AtomicU32 SDL_sz_xray_active_flags = { 0 };
 SDL_AtomicInt SDL_sz_xray_overlay_visible = { 0 };
 
 static SDL_AtomicInt g_trace_in_flight = { 0 };
+static SDL_AtomicInt g_xray_lifecycle_lock = { 0 };
 static void *g_trace_ring_ptr = NULL;
 static SDL_SpinLock g_xray_lock = 0;
+
+static void XRayAcquireLifecycleLock(void)
+{
+    while (!SDL_CompareAndSwapAtomicInt(&g_xray_lifecycle_lock, 0, 1)) {
+        SDL_Delay(0);
+    }
+}
+
+static void XRayReleaseLifecycleLock(void)
+{
+    SDL_SetAtomicInt(&g_xray_lifecycle_lock, 0);
+}
 
 /* Lock-free per-frame allocation counters (incremented from SDL_malloc/free when enabled) */
 static SDL_AtomicU32 g_alloc_frame_count = { 0 };
@@ -168,36 +181,41 @@ static Uint64 Fnv1a64(const char *s)
     return h;
 }
 
-static float ComputeHighPercentile(const float *samples, Uint32 count, float p)
+static void ComputeHighPercentilesInPlace(float *samples, Uint32 count, float *out_p99, float *out_p999)
 {
-    /* Compute exact percentile on stack without allocating (up to 1024 floats = 4 KiB) */
-    float tmp[SDL_XRAY_HISTORY_CAPACITY];
+    /* Compute both 1% low (p99) and 0.1% low (p99.9) in a single Shell sort pass,
+     * zero recursion and zero heap allocation (caller passes stack snapshot). */
     if (count == 0) {
-        return 0.0f;
+        *out_p99 = 0.0f;
+        *out_p999 = 0.0f;
+        return;
     }
     if (count > SDL_XRAY_HISTORY_CAPACITY) {
         count = SDL_XRAY_HISTORY_CAPACITY;
     }
-    SDL_memcpy(tmp, samples, (size_t)count * sizeof(float));
 
-    /* Shell sort: O(N log^2 N), zero recursion, zero heap allocation */
     for (Uint32 gap = count / 2u; gap > 0u; gap /= 2u) {
         for (Uint32 i = gap; i < count; ++i) {
-            const float val = tmp[i];
+            const float val = samples[i];
             Uint32 j = i;
-            while (j >= gap && tmp[j - gap] > val) {
-                tmp[j] = tmp[j - gap];
+            while (j >= gap && samples[j - gap] > val) {
+                samples[j] = samples[j - gap];
                 j -= gap;
             }
-            tmp[j] = val;
+            samples[j] = val;
         }
     }
 
-    Uint32 idx = (Uint32)(p * (float)(count - 1u) + 0.5f);
-    if (idx >= count) {
-        idx = count - 1u;
+    Uint32 idx99 = (Uint32)(0.99f * (float)(count - 1u) + 0.5f);
+    if (idx99 >= count) {
+        idx99 = count - 1u;
     }
-    return tmp[idx];
+    Uint32 idx999 = (Uint32)(0.999f * (float)(count - 1u) + 0.5f);
+    if (idx999 >= count) {
+        idx999 = count - 1u;
+    }
+    *out_p99 = samples[idx99];
+    *out_p999 = samples[idx999];
 }
 
 static void WaitForTraceQuiescence(void)
@@ -341,33 +359,40 @@ bool SDL_XRayEnable(SDL_XRayFlags flags)
     }
     flags &= SDL_XRAY_FLAG_ALL;
 
-    SDL_LockSpinlock(&g_xray_lock);
+    XRayAcquireLifecycleLock();
 
     if ((flags & SDL_XRAY_FLAG_TRACE) != 0u && SDL_GetAtomicPointer(&g_trace_ring_ptr) == NULL) {
         /* Temporarily pause alloc tracking while allocating the trace ring once */
         const Uint32 prev_flags = SDL_GetAtomicU32(&SDL_sz_xray_active_flags);
         SDL_SetAtomicU32(&SDL_sz_xray_active_flags, prev_flags & ~SDL_XRAY_FLAG_ALLOC_TRACKING);
-        SDL_UnlockSpinlock(&g_xray_lock);
 
         SDL_TraceRing *ring = (SDL_TraceRing *)SDL_calloc(1, sizeof(SDL_TraceRing));
         if (!ring) {
             SDL_SetAtomicU32(&SDL_sz_xray_active_flags, prev_flags);
+            XRayReleaseLifecycleLock();
             return SDL_OutOfMemory();
         }
         ring->origin_ns = SDL_GetTicksNS();
 
+        SDL_TraceRing *unused_ring = NULL;
         SDL_LockSpinlock(&g_xray_lock);
         if (SDL_GetAtomicPointer(&g_trace_ring_ptr) == NULL) {
             SDL_SetAtomicPointer(&g_trace_ring_ptr, ring);
         } else {
-            SDL_free(ring);
+            unused_ring = ring;
+        }
+        SDL_UnlockSpinlock(&g_xray_lock);
+        if (unused_ring) {
+            SDL_free(unused_ring);
         }
     }
 
+    SDL_LockSpinlock(&g_xray_lock);
     if (g_xray_state.hotkey_scancode == SDL_SCANCODE_UNKNOWN) {
         g_xray_state.hotkey_scancode = SDL_SCANCODE_F12;
         g_xray_state.hotkey_mod_mask = SDL_KMOD_NONE;
     }
+    SDL_UnlockSpinlock(&g_xray_lock);
 
     SDL_SetAtomicU32(&SDL_sz_xray_active_flags, flags);
     if ((flags & SDL_XRAY_FLAG_OVERLAY) != 0u) {
@@ -378,12 +403,14 @@ bool SDL_XRayEnable(SDL_XRayFlags flags)
         SDL_LatencySetMarkerHook(XRayLatencyMarkerCallback);
     }
 
-    SDL_UnlockSpinlock(&g_xray_lock);
+    XRayReleaseLifecycleLock();
     return true;
 }
 
 void SDL_XRayDisable(void)
 {
+    XRayAcquireLifecycleLock();
+
     SDL_LatencySetMarkerHook(NULL);
     SDL_SetAtomicU32(&SDL_sz_xray_active_flags, 0u);
     SDL_SetAtomicInt(&SDL_sz_xray_overlay_visible, 0);
@@ -409,6 +436,8 @@ void SDL_XRayDisable(void)
     SDL_SetAtomicU32(&g_audio_queued_bytes, 0u);
     SDL_SetAtomicU32(&g_audio_xrun_lo, 0u);
     SDL_SetAtomicU32(&g_audio_xrun_hi, 0u);
+
+    XRayReleaseLifecycleLock();
 }
 
 SDL_XRayFlags SDL_XRayGetFlags(void)
@@ -499,11 +528,14 @@ void SDL_XRayRecordGPUPassTiming(const char *pass_name, float duration_ms, bool 
         return;
     }
 
+    const bool valid_dur = !SDL_isnan(duration_ms) && !SDL_isinf(duration_ms) && duration_ms > 0.0f;
+    const float safe_ms = valid_dur ? (duration_ms > 1e10f ? 1e10f : duration_ms) : 0.0f;
+
     SDL_LockSpinlock(&g_xray_lock);
     if (g_xray_state.active_pass_count < SDL_XRAY_MAX_GPU_PASSES) {
         SDL_XRayGPUPassTiming *slot = &g_xray_state.active_passes[g_xray_state.active_pass_count++];
         CopyShortString(slot->name, sizeof(slot->name), pass_name ? pass_name : "GPUPass");
-        slot->duration_ms = duration_ms;
+        slot->duration_ms = safe_ms;
         slot->stalled = stalled;
     }
     if (stalled) {
@@ -513,7 +545,7 @@ void SDL_XRayRecordGPUPassTiming(const char *pass_name, float duration_ms, bool 
 
     if ((flags & SDL_XRAY_FLAG_TRACE) != 0u) {
         const Uint64 now_ns = SDL_GetTicksNS();
-        const Uint64 dur_ns = (duration_ms > 0.0f) ? (Uint64)(duration_ms * 1e6f) : 0ULL;
+        const Uint64 dur_ns = valid_dur ? (Uint64)((double)safe_ms * 1e6) : 0ULL;
         const Uint64 start_ns = (now_ns > dur_ns) ? (now_ns - dur_ns) : now_ns;
         RecordTraceEventLockFree(SDL_TRACE_KIND_ZONE, start_ns, dur_ns, "gpu", pass_name ? pass_name : "GPUPass", 0.0);
     }
@@ -588,8 +620,7 @@ bool SDL_XRayGetStats(SDL_XRayFrameStats *stats)
         if (stats->avg_frame_ms > 0.0001f) {
             stats->fps = 1000.0f / stats->avg_frame_ms;
         }
-        stats->low_1pct_ms = ComputeHighPercentile(history_copy, history_count, 0.99f);
-        stats->low_0_1pct_ms = ComputeHighPercentile(history_copy, history_count, 0.999f);
+        ComputeHighPercentilesInPlace(history_copy, history_count, &stats->low_1pct_ms, &stats->low_0_1pct_ms);
     }
 
     /* Pull live input-to-photon latency stats from SDL_latency (#290) */
@@ -793,54 +824,90 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
     return true;
 }
 
-static void SurfaceBlendPixel32(SDL_Surface *surf, int x, int y, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
-{
-    if (x < 0 || y < 0 || x >= surf->w || y >= surf->h) {
-        return;
-    }
-    Uint8 *px_ptr = (Uint8 *)surf->pixels + (size_t)y * (size_t)surf->pitch + (size_t)x * 4u;
-    const Uint32 mapped = SDL_MapSurfaceRGBA(surf, r, g, b, a);
-    if (a == 255) {
-        SDL_memcpy(px_ptr, &mapped, sizeof(mapped));
-        return;
-    }
-    Uint32 dst_px = 0;
-    SDL_memcpy(&dst_px, px_ptr, sizeof(dst_px));
-    Uint8 dr = 0, dg = 0, db = 0, da = 255;
-    SDL_GetRGBA(dst_px, SDL_GetPixelFormatDetails(surf->format), NULL, &dr, &dg, &db, &da);
-    const Uint32 inv_a = 255u - (Uint32)a;
-    const Uint8 out_r = (Uint8)(((Uint32)r * (Uint32)a + (Uint32)dr * inv_a) / 255u);
-    const Uint8 out_g = (Uint8)(((Uint32)g * (Uint32)a + (Uint32)dg * inv_a) / 255u);
-    const Uint8 out_b = (Uint8)(((Uint32)b * (Uint32)a + (Uint32)db * inv_a) / 255u);
-    const Uint32 out_px = SDL_MapSurfaceRGBA(surf, out_r, out_g, out_b, 255);
-    SDL_memcpy(px_ptr, &out_px, sizeof(out_px));
-}
-
 static void SurfaceFillRectBlend(SDL_Surface *surf, int rx, int ry, int rw, int rh, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
 {
+    if (rw <= 0 || rh <= 0) {
+        return;
+    }
+    const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(surf->format);
+    if (!fmt) {
+        return;
+    }
     const int x0 = rx < 0 ? 0 : rx;
     const int y0 = ry < 0 ? 0 : ry;
     const int x1 = (rx + rw > surf->w) ? surf->w : (rx + rw);
     const int y1 = (ry + rh > surf->h) ? surf->h : (ry + rh);
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+
+    if (a == 255) {
+        const Uint32 mapped = SDL_MapRGBA(fmt, NULL, r, g, b, 255);
+        for (int y = y0; y < y1; ++y) {
+            Uint8 *row_ptr = (Uint8 *)surf->pixels + (size_t)y * (size_t)surf->pitch + (size_t)x0 * 4u;
+            for (int x = x0; x < x1; ++x) {
+                SDL_memcpy(row_ptr, &mapped, sizeof(mapped));
+                row_ptr += 4u;
+            }
+        }
+        return;
+    }
+
+    const Uint32 ra = (Uint32)r * (Uint32)a;
+    const Uint32 ga = (Uint32)g * (Uint32)a;
+    const Uint32 ba = (Uint32)b * (Uint32)a;
+    const Uint32 inv_a = 255u - (Uint32)a;
     for (int y = y0; y < y1; ++y) {
+        Uint8 *row_ptr = (Uint8 *)surf->pixels + (size_t)y * (size_t)surf->pitch + (size_t)x0 * 4u;
         for (int x = x0; x < x1; ++x) {
-            SurfaceBlendPixel32(surf, x, y, r, g, b, a);
+            Uint32 dst_px = 0;
+            SDL_memcpy(&dst_px, row_ptr, sizeof(dst_px));
+            Uint8 dr = 0, dg = 0, db = 0, da = 255;
+            SDL_GetRGBA(dst_px, fmt, NULL, &dr, &dg, &db, &da);
+            const Uint32 sr = ra + (Uint32)dr * inv_a;
+            const Uint32 sg = ga + (Uint32)dg * inv_a;
+            const Uint32 sb = ba + (Uint32)db * inv_a;
+            const Uint8 out_r = (Uint8)((sr + 1u + (sr >> 8)) >> 8);
+            const Uint8 out_g = (Uint8)((sg + 1u + (sg >> 8)) >> 8);
+            const Uint8 out_b = (Uint8)((sb + 1u + (sb >> 8)) >> 8);
+            const Uint32 out_px = SDL_MapRGBA(fmt, NULL, out_r, out_g, out_b, 255);
+            SDL_memcpy(row_ptr, &out_px, sizeof(out_px));
+            row_ptr += 4u;
         }
     }
 }
 
 static void SurfaceDrawDebugString(SDL_Surface *surf, int x, int y, const char *s, Uint8 r, Uint8 g, Uint8 b)
 {
+    if (!s || !*s) {
+        return;
+    }
+    const SDL_PixelFormatDetails *fmt = SDL_GetPixelFormatDetails(surf->format);
+    if (!fmt) {
+        return;
+    }
+    const Uint32 mapped = SDL_MapRGBA(fmt, NULL, r, g, b, 255);
     int curx = x;
-    while (s && *s) {
+    while (*s) {
         const unsigned char c = (unsigned char)*s++;
         if (c >= 33 && (int)(c - 33) < SDL_DEBUG_FONT_NUM_GLYPHS) {
             const Uint8 *glyph = SDL_RenderDebugTextFontData + ((size_t)(c - 33) * 8u);
             for (int row = 0; row < 8; ++row) {
+                const int py = y + row;
+                if (py < 0 || py >= surf->h) {
+                    continue;
+                }
                 const Uint8 bits = glyph[row];
+                if (bits == 0) {
+                    continue;
+                }
+                Uint8 *row_base = (Uint8 *)surf->pixels + (size_t)py * (size_t)surf->pitch;
                 for (int col = 0; col < 8; ++col) {
                     if ((bits >> col) & 1u) {
-                        SurfaceBlendPixel32(surf, curx + col, y + row, r, g, b, 255);
+                        const int px = curx + col;
+                        if (px >= 0 && px < surf->w) {
+                            SDL_memcpy(row_base + (size_t)px * 4u, &mapped, sizeof(mapped));
+                        }
                     }
                 }
             }
@@ -851,7 +918,8 @@ static void SurfaceDrawDebugString(SDL_Surface *surf, int x, int y, const char *
 
 bool SDL_XRayRenderOverlayToSurface(SDL_Surface *surface)
 {
-    if (!surface || !surface->pixels || surface->w <= 0 || surface->h <= 0 || surface->pitch < surface->w * 4) {
+    if (!surface || !surface->pixels || surface->w <= 0 || surface->h <= 0 ||
+        surface->pitch <= 0 || (size_t)surface->pitch < (size_t)surface->w * 4u) {
         return SDL_InvalidParamError("surface");
     }
     if (SDL_BYTESPERPIXEL(surface->format) != 4) {
@@ -997,31 +1065,41 @@ static bool WriteFormatted(SDL_IOStream *dst, const char *buf, size_t cap, int s
 
 static bool WriteJsonEscaped(SDL_IOStream *dst, const char *s)
 {
-    if (!WriteAll(dst, "\"", 1)) {
-        return false;
-    }
+    char buf[256];
+    size_t pos = 0;
+    buf[pos++] = '"';
+
     if (s) {
         while (*s) {
             const unsigned char c = (unsigned char)*s++;
-            if (c == '"' || c == '\\') {
-                char esc[2] = { '\\', (char)c };
-                if (!WriteAll(dst, esc, 2)) {
+            if (pos + 8u >= sizeof(buf)) {
+                if (!WriteAll(dst, buf, pos)) {
                     return false;
                 }
+                pos = 0;
+            }
+            if (c == '"' || c == '\\') {
+                buf[pos++] = '\\';
+                buf[pos++] = (char)c;
             } else if (c < 0x20u) {
-                char uesc[8];
-                const int n = SDL_snprintf(uesc, sizeof(uesc), "\\u%04x", (unsigned int)c);
-                if (!WriteFormatted(dst, uesc, sizeof(uesc), n)) {
-                    return false;
+                const int n = SDL_snprintf(buf + pos, sizeof(buf) - pos, "\\u%04x", (unsigned int)c);
+                if (n > 0 && (size_t)n < sizeof(buf) - pos) {
+                    pos += (size_t)n;
                 }
             } else {
-                if (!WriteAll(dst, &c, 1)) {
-                    return false;
-                }
+                buf[pos++] = (char)c;
             }
         }
     }
-    return WriteAll(dst, "\"", 1);
+
+    if (pos + 1u > sizeof(buf)) {
+        if (!WriteAll(dst, buf, pos)) {
+            return false;
+        }
+        pos = 0;
+    }
+    buf[pos++] = '"';
+    return WriteAll(dst, buf, pos);
 }
 
 static bool ExportChromeJSON(SDL_IOStream *dst, const SDL_TraceExportRecord *recs, Uint32 count, Uint64 origin_ns)

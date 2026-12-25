@@ -866,6 +866,73 @@ static void sandbox_decode_subprocess_timeout_kill(void)
     CHECK(elapsed_ms >= 100u && elapsed_ms < 4000u);
 }
 
+static void hardened_prevalidation_copy_budget_and_rename_depth(void)
+{
+    /* 1. 24-bit BMP whose pixel count (64*64=4096) <= max_output_bytes (6000),
+     *    but true decoded byte size (64*64*3=12288) > max_output_bytes must be rejected! */
+    {
+        size_t bmp_sz = 0;
+        Uint8 *bmp = BuildTestBMP24(64u, 64u, &bmp_sz);
+        SDL_SandboxDecodeConfig cfg;
+        SDL_zero(cfg);
+        cfg.flags = SDL_SANDBOX_DECODE_IN_PROCESS;
+        cfg.max_width = 256u;
+        cfg.max_height = 256u;
+        cfg.max_output_bytes = 6000u; /* > 4096 pixels, < 12288 decoded bytes */
+        SDL_Surface *s = SDL_LoadBMPSandboxed_IO(SDL_IOFromConstMem(bmp, bmp_sz), true, &cfg);
+        CHECK(s == NULL);
+        SDL_free(bmp);
+    }
+
+    /* 2. Jailed storage CopyFile must not double-count SDL_MEM_SUBSYSTEM_STORAGE budget,
+     *    and directory rename must enforce max_path_depth on moved subtrees. */
+    {
+        char *tmp = SDL_CreateTempDirectory();
+        REQUIRE(tmp != NULL);
+
+        SDL_JailedStorageConfig jcfg;
+        SDL_zero(jcfg);
+        jcfg.capabilities = SDL_STORAGE_CAP_ALL;
+        jcfg.max_path_depth = 3u;
+        jcfg.max_total_bytes = 1024u * 1024u;
+        jcfg.max_files = 64u;
+
+        SDL_Storage *st = SDL_OpenJailedStorage(tmp, &jcfg);
+        REQUIRE(st != NULL);
+
+        /* Exact storage budget = 256 bytes: CopyFile of a 256-byte file must succeed! */
+        Uint8 payload[256];
+        SDL_memset(payload, 0x5Au, sizeof(payload));
+        REQUIRE(SDL_WriteStorageFile(st, "src.bin", payload, sizeof(payload)));
+
+        REQUIRE(SDL_SetSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, sizeof(payload)));
+        CHECK(SDL_CopyStorageFile(st, "src.bin", "dst.bin"));
+        REQUIRE(SDL_SetSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, 0));
+
+        Uint8 verify[256];
+        SDL_zeroa(verify);
+        REQUIRE(SDL_ReadStorageFile(st, "dst.bin", verify, sizeof(verify)));
+        CHECK(SDL_memcmp(payload, verify, sizeof(payload)) == 0);
+
+        /* Subtree depth enforcement on directory rename:
+         * max_path_depth = 3. Create "a/b/leaf.txt" (depth 3) and "x/y" (depth 2).
+         * Renaming "a" -> "x/y/a" would put leaf.txt at depth 5 (> 3) -> MUST FAIL! */
+        REQUIRE(SDL_CreateStorageDirectory(st, "a"));
+        REQUIRE(SDL_CreateStorageDirectory(st, "a/b"));
+        REQUIRE(SDL_WriteStorageFile(st, "a/b/leaf.txt", "hi", 2));
+        REQUIRE(SDL_CreateStorageDirectory(st, "x"));
+        REQUIRE(SDL_CreateStorageDirectory(st, "x/y"));
+        CHECK(!SDL_RenameStoragePath(st, "a", "x/y/a"));
+
+        /* Renaming "a" -> "a2" preserves depth 3 <= 3 -> MUST SUCCEED! */
+        CHECK(SDL_RenameStoragePath(st, "a", "a2"));
+
+        REQUIRE(SDL_CloseStorage(st));
+        SDL_RemovePath(tmp);
+        SDL_free(tmp);
+    }
+}
+
 /* ============================================================================
  * Main Entry Point (Also Acts as Its Own Isolated Sandbox Worker!)
  * ============================================================================ */
@@ -902,6 +969,7 @@ int main(int argc, char *argv[])
         { "sandbox_decode_subprocess_bmp_and_wav", sandbox_decode_subprocess_bmp_and_wav },
         { "sandbox_decode_hint_transparent_routing", sandbox_decode_hint_transparent_routing },
         { "sandbox_decode_subprocess_timeout_kill", sandbox_decode_subprocess_timeout_kill },
+        { "hardened_prevalidation_copy_budget_and_rename_depth", hardened_prevalidation_copy_budget_and_rename_depth },
         { NULL, NULL }
     };
 

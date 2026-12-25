@@ -451,12 +451,115 @@ static void adversarial_truncation_and_fuzz_corpus(void)
     SDL_Quit();
 }
 
+typedef struct ReentrantWriteSink
+{
+    SDL_IOStream *backing;
+    int callbacks;
+} ReentrantWriteSink;
+
+static size_t SDLCALL ReentrantSinkWrite(void *userdata, const void *ptr, size_t size, SDL_IOStatus *status)
+{
+    ReentrantWriteSink *sink = (ReentrantWriteSink *)userdata;
+    sink->callbacks++;
+    /* Re-enter SDL clock & event APIs from inside SDL_DumpFlightRecorderRingBufferIO's write callback */
+    (void)SDL_GetTicksNS();
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_USER;
+    ev.user.code = sink->callbacks;
+    (void)SDL_PushEvent(&ev);
+
+    const size_t wrote = SDL_WriteIO(sink->backing, ptr, size);
+    if (wrote != size) {
+        *status = SDL_IO_STATUS_ERROR;
+    }
+    return wrote;
+}
+
+static bool SDLCALL ReentrantSinkClose(void *userdata)
+{
+    (void)userdata;
+    return true;
+}
+
+static void ring_dump_reentrancy_and_nonzero_offset_replay(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    SDL_FlightRecorderConfig cfg;
+    SDL_zero(cfg);
+    cfg.flags = SDL_FLIGHT_RECORDER_FLAG_ALL;
+    cfg.ring_capacity = 4096u; /* Small ring to force eviction of clock RLE & event records */
+    REQUIRE(SDL_StartFlightRingBuffer(&cfg));
+
+    /* Drive ring overflow & evictions across both clock and event records */
+    for (int i = 0; i < 120; ++i) {
+        (void)SDL_FlightRecorder_OnGetTicksNS(SDL_UINT64_C(5000000) + (Uint64)i * SDL_UINT64_C(100000) + (Uint64)(i % 3));
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_USER;
+        ev.user.code = i;
+        REQUIRE(SDL_PushEvent(&ev));
+        REQUIRE(SDL_StepFlightRecorderFrame());
+    }
+
+    SDL_IOStream *backing = SDL_IOFromDynamicMem();
+    REQUIRE(backing != NULL);
+
+    ReentrantWriteSink sink;
+    sink.backing = backing;
+    sink.callbacks = 0;
+
+    SDL_IOStreamInterface iface;
+    SDL_INIT_INTERFACE(&iface);
+    iface.write = ReentrantSinkWrite;
+    iface.close = ReentrantSinkClose;
+
+    SDL_IOStream *reentrant_io = SDL_OpenIO(&iface, &sink);
+    REQUIRE(reentrant_io != NULL);
+    REQUIRE(SDL_DumpFlightRecorderRingBufferIO(reentrant_io, true));
+    CHECK(sink.callbacks > 0);
+    REQUIRE(SDL_StopFlightRecorder());
+
+    size_t dump_len = 0;
+    const Uint8 *dump_bytes = GetDynMem(backing, &dump_len);
+    REQUIRE(dump_bytes != NULL && dump_len > 64u);
+
+    /* Validate directly and also at a non-zero seek offset inside a prefixed stream */
+    SDL_FlightRecorderStats st_direct, st_offset;
+    REQUIRE(SDL_ValidateFlightRecordingIO(SDL_IOFromConstMem(dump_bytes, dump_len), true, &st_direct));
+
+    const size_t prefix_len = 37u;
+    Uint8 *prefixed = (Uint8 *)SDL_malloc(prefix_len + dump_len);
+    REQUIRE(prefixed != NULL);
+    SDL_memset(prefixed, 0xA5, prefix_len);
+    SDL_memcpy(prefixed + prefix_len, dump_bytes, dump_len);
+
+    SDL_IOStream *off_io = SDL_IOFromConstMem(prefixed, prefix_len + dump_len);
+    REQUIRE(off_io != NULL);
+    REQUIRE(SDL_SeekIO(off_io, (Sint64)prefix_len, SDL_IO_SEEK_SET) == (Sint64)prefix_len);
+    REQUIRE(SDL_ValidateFlightRecordingIO(off_io, true, &st_offset));
+    CHECK_INT(st_offset.frame_count, st_direct.frame_count);
+    CHECK_INT(st_offset.event_count, st_direct.event_count);
+
+    SDL_IOStream *replay_io = SDL_IOFromConstMem(prefixed, prefix_len + dump_len);
+    REQUIRE(replay_io != NULL);
+    REQUIRE(SDL_SeekIO(replay_io, (Sint64)prefix_len, SDL_IO_SEEK_SET) == (Sint64)prefix_len);
+    REQUIRE(SDL_StartFlightReplayIO(replay_io, true, NULL));
+    REQUIRE(SDL_StopFlightRecorder());
+
+    SDL_free(prefixed);
+    SDL_CloseIO(backing);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "clock_rle_compression_and_replay", clock_rle_compression_and_replay },
     { "out_of_order_asyncio_replay", out_of_order_asyncio_replay },
     { "hint_lifecycle_auto_record_replay", hint_lifecycle_auto_record_replay },
     { "assert_ringbuffer_autodump", assert_ringbuffer_autodump },
     { "adversarial_truncation_and_fuzz_corpus", adversarial_truncation_and_fuzz_corpus },
+    { "ring_dump_reentrancy_and_nonzero_offset_replay", ring_dump_reentrancy_and_nonzero_offset_replay },
     { NULL, NULL }
 };
 

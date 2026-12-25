@@ -6,4 +6,5 @@ add_sdl_regression_test(xray
         trace_export_json_perfetto_tracy_schema
         trace_ring_multithread_wraparound
         hints_hotkey_and_auto_export_on_quit
+        concurrent_lifecycle_and_nan_gpu_timing
 )

@@ -564,12 +564,94 @@ static void test_hints_hotkey_and_auto_export_on_quit(void)
     SDL_ResetHint(SDL_HINT_SZ_TRACE_EXPORT);
 }
 
+static int SDLCALL xray_lifecycle_toggle_worker(void *userdata)
+{
+    SDL_AtomicInt *stop = (SDL_AtomicInt *)userdata;
+    while (!SDL_GetAtomicInt(stop)) {
+        (void)SDL_XRayEnable(SDL_XRAY_FLAG_TRACE | SDL_XRAY_FLAG_GPU_TIMINGS);
+        SDL_TraceInstantEvent("stress", "TogglePing");
+        SDL_XRayDisable();
+    }
+    return 0;
+}
+
+static float make_f32_bits(Uint32 bits)
+{
+    float v = 0.0f;
+    SDL_memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static int SDLCALL xray_trace_spam_worker(void *userdata)
+{
+    SDL_AtomicInt *stop = (SDL_AtomicInt *)userdata;
+    const float nan_f = make_f32_bits(0x7FC00000u);
+    const float inf_f = make_f32_bits(0x7F800000u);
+    while (!SDL_GetAtomicInt(stop)) {
+        SDL_TraceInstantEvent("stress", "SpamEvent");
+        SDL_XRayRecordGPUPassTiming("NaNPass", nan_f, false);
+        SDL_XRayRecordGPUPassTiming("InfPass", inf_f, false);
+        SDL_XRayRecordGPUPassTiming("NegPass", -42.0f, false);
+        SDL_XRayMarkFrame();
+    }
+    return 0;
+}
+
+static void test_concurrent_lifecycle_and_nan_gpu_timing(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    SDL_AtomicInt stop;
+    SDL_SetAtomicInt(&stop, 0);
+
+    SDL_Thread *t1 = SDL_CreateThread(xray_lifecycle_toggle_worker, "xr_tog1", &stop);
+    SDL_Thread *t2 = SDL_CreateThread(xray_lifecycle_toggle_worker, "xr_tog2", &stop);
+    SDL_Thread *t3 = SDL_CreateThread(xray_trace_spam_worker, "xr_spam", &stop);
+    REQUIRE(t1 != NULL && t2 != NULL && t3 != NULL);
+
+    SDL_Delay(60);
+    SDL_SetAtomicInt(&stop, 1);
+
+    SDL_WaitThread(t1, NULL);
+    SDL_WaitThread(t2, NULL);
+    SDL_WaitThread(t3, NULL);
+
+    /* Verify NaN / Inf / negative GPU timings are sanitized and export valid JSON */
+    REQUIRE(SDL_XRayEnable(SDL_XRAY_FLAG_TRACE | SDL_XRAY_FLAG_GPU_TIMINGS));
+    const float nan_f = make_f32_bits(0x7FC00000u);
+    const float inf_f = make_f32_bits(0x7F800000u);
+    SDL_XRayRecordGPUPassTiming("BadNaN", nan_f, false);
+    SDL_XRayRecordGPUPassTiming("BadInf", inf_f, true);
+    SDL_XRayRecordGPUPassTiming("BadNeg", -5.0f, false);
+    SDL_XRayRecordGPUPassTiming("GoodPass", 2.5f, false);
+
+    SDL_XRayFrameStats st;
+    REQUIRE(SDL_XRayGetStats(&st));
+    REQUIRE(st.gpu_pass_count == 4u);
+    for (Uint32 i = 0; i < st.gpu_pass_count; ++i) {
+        CHECK(!SDL_isnan(st.gpu_passes[i].duration_ms));
+        CHECK(!SDL_isinf(st.gpu_passes[i].duration_ms));
+        CHECK(st.gpu_passes[i].duration_ms >= 0.0f);
+    }
+    CHECK(st.gpu_passes[3].duration_ms > 2.4f && st.gpu_passes[3].duration_ms < 2.6f);
+
+    SDL_IOStream *json_io = SDL_IOFromDynamicMem();
+    REQUIRE(json_io != NULL);
+    REQUIRE(SDL_TraceExportToIO(json_io, SDL_XRAY_TRACE_FORMAT_CHROME_JSON, true));
+    CHECK(SDL_GetIOSize(json_io) > 32);
+    SDL_CloseIO(json_io);
+
+    SDL_XRayDisable();
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "live_metrics_latency_gpu_audio_allocs", test_live_metrics_latency_gpu_audio_allocs },
     { "overlay_render_surface_and_renderer_zero_alloc", test_overlay_render_surface_and_renderer_zero_alloc },
     { "trace_export_json_perfetto_tracy_schema", test_trace_export_json_perfetto_tracy_schema },
     { "trace_ring_multithread_wraparound", test_trace_ring_multithread_wraparound },
     { "hints_hotkey_and_auto_export_on_quit", test_hints_hotkey_and_auto_export_on_quit },
+    { "concurrent_lifecycle_and_nan_gpu_timing", test_concurrent_lifecycle_and_nan_gpu_timing },
     { NULL, NULL }
 };
 

@@ -357,12 +357,13 @@ static bool Sandbox_PrevalidateBMPHeader(const Uint8 *data, size_t size, const S
         return SDL_SetError("Invalid or truncated BMP header");
     }
     Uint32 bi_size = Sandbox_ReadLE32(data + 14);
-    Uint32 w = 0, h = 0;
+    Uint32 w = 0, h = 0, bpp = 0;
     if (bi_size == 12u) {
         /* OS/2 BITMAPCOREHEADER */
         w = (Uint32)data[18] | ((Uint32)data[19] << 8);
         h = (Uint32)data[20] | ((Uint32)data[21] << 8);
-    } else if (bi_size >= 40u && size >= 26u) {
+        bpp = (Uint32)data[24] | ((Uint32)data[25] << 8);
+    } else if (bi_size >= 40u && size >= 30u) {
         Sint32 sw = (Sint32)Sandbox_ReadLE32(data + 18);
         Sint32 sh = (Sint32)Sandbox_ReadLE32(data + 22);
         if (sw <= 0 || sh == 0 || sh == SDL_MIN_SINT32) {
@@ -370,6 +371,7 @@ static bool Sandbox_PrevalidateBMPHeader(const Uint8 *data, size_t size, const S
         }
         w = (Uint32)sw;
         h = (sh < 0) ? (Uint32)(-sh) : (Uint32)sh;
+        bpp = (Uint32)data[28] | ((Uint32)data[29] << 8);
     } else {
         return SDL_SetError("Unsupported BMP DIB header size (%u)", bi_size);
     }
@@ -379,11 +381,19 @@ static bool Sandbox_PrevalidateBMPHeader(const Uint8 *data, size_t size, const S
                             w, h, cfg->max_width, cfg->max_height);
     }
 
-    /* Conservative pixel bound check (4 bytes/pixel max for RGBA32) */
-    if ((Uint64)w * (Uint64)h * 4ULL > cfg->max_output_bytes &&
-        (Uint64)w * (Uint64)h > cfg->max_output_bytes) {
-        return SDL_SetError("BMP pixel area (%ux%u) exceeds sandbox max_output_bytes (%" SDL_PRIu64 ")",
-                            w, h, cfg->max_output_bytes);
+    Uint64 min_bytes_per_pixel = 1ULL;
+    if (bpp > 24u) {
+        min_bytes_per_pixel = 4ULL;
+    } else if (bpp > 16u) {
+        min_bytes_per_pixel = 3ULL;
+    } else if (bpp > 8u) {
+        min_bytes_per_pixel = 2ULL;
+    }
+    const Uint64 pixel_count = (Uint64)w * (Uint64)h;
+    if (pixel_count > SDL_MAX_UINT64 / min_bytes_per_pixel ||
+        pixel_count * min_bytes_per_pixel > cfg->max_output_bytes) {
+        return SDL_SetError("BMP decoded size (%ux%u @ %ubpp) exceeds sandbox max_output_bytes (%" SDL_PRIu64 ")",
+                            w, h, bpp, cfg->max_output_bytes);
     }
     return true;
 }
@@ -418,14 +428,56 @@ static bool Sandbox_PrevalidateWAVHeader(const Uint8 *data, size_t size, const S
     return true;
 }
 
-static bool Sandbox_WriteAllIO(SDL_IOStream *io, const Uint8 *data, size_t len)
+static bool Sandbox_IsAllowedBMPWorkerFormat(SDL_PixelFormat fmt)
 {
+    if (fmt == SDL_PIXELFORMAT_UNKNOWN ||
+        SDL_ISPIXELFORMAT_INDEXED(fmt) ||
+        SDL_ISPIXELFORMAT_FOURCC(fmt) ||
+        !(SDL_ISPIXELFORMAT_PACKED(fmt) || SDL_ISPIXELFORMAT_ARRAY(fmt))) {
+        return false;
+    }
+    const int bpp = SDL_BYTESPERPIXEL(fmt);
+    if (bpp < 1 || bpp > 4) {
+        return false;
+    }
+    return (SDL_GetPixelFormatDetails(fmt) != NULL);
+}
+
+static bool Sandbox_IsAllowedWAVWorkerFormat(SDL_AudioFormat fmt)
+{
+    switch (fmt) {
+    case SDL_AUDIO_U8:
+    case SDL_AUDIO_S8:
+    case SDL_AUDIO_S16LE:
+    case SDL_AUDIO_S16BE:
+    case SDL_AUDIO_S32LE:
+    case SDL_AUDIO_S32BE:
+    case SDL_AUDIO_F32LE:
+    case SDL_AUDIO_F32BE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool Sandbox_WriteAllIO(
+    SDL_IOStream *io,
+    const Uint8 *data,
+    size_t len,
+    Uint64 deadline_ns,
+    bool *out_timed_out)
+{
+    *out_timed_out = false;
     size_t sent = 0;
     while (sent < len) {
         size_t w = SDL_WriteIO(io, data + sent, len - sent);
         if (w == 0) {
             SDL_IOStatus st = SDL_GetIOStatus(io);
             if (st == SDL_IO_STATUS_NOT_READY) {
+                if (SDL_GetTicksNS() >= deadline_ns) {
+                    *out_timed_out = true;
+                    return false;
+                }
                 SDL_Delay(1);
                 continue;
             }
@@ -552,10 +604,16 @@ static bool Sandbox_ExecuteSubprocessIPC(
         Sandbox_WriteLE64(req_hdr + 20, cfg->max_output_bytes);
         Sandbox_WriteLE64(req_hdr + 28, (Uint64)input_size);
 
-        if (!Sandbox_WriteAllIO(proc_in, req_hdr, sizeof(req_hdr)) ||
-            (input_size > 0 && !Sandbox_WriteAllIO(proc_in, input_data, input_size))) {
+        bool write_timed_out = false;
+        if (!Sandbox_WriteAllIO(proc_in, req_hdr, sizeof(req_hdr), deadline_ns, &write_timed_out) ||
+            (input_size > 0 && !Sandbox_WriteAllIO(proc_in, input_data, input_size, deadline_ns, &write_timed_out))) {
             SDL_CloseIO(proc_in);
-            SDL_SetError("Failed writing untrusted payload to sandbox worker");
+            if (write_timed_out) {
+                SDL_KillProcess(proc, true);
+                SDL_SetError("Sandboxed decoder worker timed out writing payload after %u ms", cfg->timeout_ms);
+            } else {
+                SDL_SetError("Failed writing untrusted payload to sandbox worker");
+            }
             goto cleanup;
         }
         SDL_CloseIO(proc_in); /* Signal EOF to worker */
@@ -637,6 +695,12 @@ static bool Sandbox_ExecuteSubprocessIPC(
 
 cleanup:
     {
+        char saved_err[256];
+        saved_err[0] = '\0';
+        if (!ok) {
+            SDL_strlcpy(saved_err, SDL_GetError(), sizeof(saved_err));
+        }
+
         int exit_code = 0;
         if (!SDL_WaitProcess(proc, false, &exit_code)) {
             Uint64 wait_end = SDL_GetTicksNS() + SDL_MS_TO_NS(250);
@@ -649,13 +713,16 @@ cleanup:
                 SDL_Delay(1);
             }
         }
-    }
-    SDL_DestroyProcess(proc);
+        SDL_DestroyProcess(proc);
 #if defined(SDL_PLATFORM_WINDOWS)
-    if (job) {
-        CloseHandle(job);
-    }
+        if (job) {
+            CloseHandle(job);
+        }
 #endif
+        if (!ok && saved_err[0] != '\0') {
+            SDL_SetError("%s", saved_err);
+        }
+    }
     return ok;
 }
 
@@ -716,9 +783,24 @@ SDL_Surface *SDL_LoadBMPSandboxed_IO(
             return NULL;
         }
 
-        if (w == 0 || h == 0 || w > cfg.max_width || h > cfg.max_height || pitch == 0) {
+        const SDL_PixelFormat fmt = (SDL_PixelFormat)fmt_u32;
+        if (!Sandbox_IsAllowedBMPWorkerFormat(fmt)) {
+            SDL_free(pixels);
+            SDL_SetError("Sandboxed BMP worker returned disallowed pixel format (0x%08x)", fmt_u32);
+            return NULL;
+        }
+        if (w == 0 || h == 0 || w > cfg.max_width || h > cfg.max_height ||
+            w > (Uint32)SDL_MAX_SINT32 || h > (Uint32)SDL_MAX_SINT32 || pitch == 0) {
             SDL_free(pixels);
             SDL_SetError("Sandboxed BMP worker returned out-of-policy dimensions");
+            return NULL;
+        }
+        size_t surf_size = 0;
+        size_t min_pitch = 0;
+        if (!SDL_CalculateSurfaceSize(fmt, (int)w, (int)h, &surf_size, &min_pitch, false) ||
+            (Uint64)surf_size > cfg.max_output_bytes || (size_t)pitch < min_pitch) {
+            SDL_free(pixels);
+            SDL_SetError("Sandboxed BMP worker surface size or pitch violates sandbox policy");
             return NULL;
         }
         if ((Uint64)pitch > SDL_MAX_UINT64 / (Uint64)h || (Uint64)pitch * (Uint64)h != (Uint64)pixel_bytes) {
@@ -727,7 +809,7 @@ SDL_Surface *SDL_LoadBMPSandboxed_IO(
             return NULL;
         }
 
-        SDL_Surface *surf = SDL_CreateSurface((int)w, (int)h, (SDL_PixelFormat)fmt_u32);
+        SDL_Surface *surf = SDL_CreateSurface((int)w, (int)h, fmt);
         if (!surf) {
             SDL_free(pixels);
             return NULL;
@@ -855,16 +937,25 @@ bool SDL_LoadWAVSandboxed_IO(
         if (!ipc_ok) {
             return false;
         }
-        if (ch == 0 || ch > cfg.max_audio_channels || freq == 0 || pcm_len > (size_t)SDL_MAX_UINT32) {
+        const SDL_AudioFormat wav_fmt = (SDL_AudioFormat)fmt_u32;
+        if (!Sandbox_IsAllowedWAVWorkerFormat(wav_fmt) ||
+            ch == 0 || ch > cfg.max_audio_channels || ch > (Uint32)SDL_MAX_SINT32 ||
+            freq == 0 || freq > (Uint32)SDL_MAX_SINT32 ||
+            pcm_len > (size_t)SDL_MAX_UINT32) {
             SDL_free(pcm);
             return SDL_SetError("Sandboxed WAV worker returned invalid audio spec or length");
+        }
+        const Uint64 frame_bytes = (Uint64)ch * (Uint64)SDL_AUDIO_BYTESIZE(wav_fmt);
+        if (frame_bytes == 0 || ((Uint64)pcm_len % frame_bytes) != 0) {
+            SDL_free(pcm);
+            return SDL_SetError("Sandboxed WAV worker returned unaligned PCM payload");
         }
         if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_AUDIO, (Uint64)pcm_len)) {
             SDL_free(pcm);
             return false;
         }
 
-        spec->format = (SDL_AudioFormat)fmt_u32;
+        spec->format = wav_fmt;
         spec->channels = (int)ch;
         spec->freq = (int)freq;
         *audio_buf = pcm;
@@ -1079,7 +1170,7 @@ bool SDL_RunSandboxDecoderWorker(int argc, char *const *argv, int *out_exit_code
         SandboxWorker_SendError("Worker received invalid IPC request magic/version");
         return true;
     }
-    if (in_sz == 0 || in_sz > SANDBOX_DEFAULT_MAX_INPUT_BYTES || in_sz > (Uint64)SDL_SIZE_MAX) {
+    if (in_sz == 0 || in_sz > (256ULL * 1024ULL * 1024ULL) || in_sz > (Uint64)SDL_SIZE_MAX) {
         SandboxWorker_SendError("Worker input payload size out of bounds");
         return true;
     }

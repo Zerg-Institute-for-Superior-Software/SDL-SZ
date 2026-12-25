@@ -253,6 +253,9 @@ static bool JailedWin_IsInsideRoot(const WCHAR *root, size_t root_len, const WCH
     if (cand_len == root_len) {
         return allow_exact_root;
     }
+    if (root_len > 0 && root[root_len - 1u] == L'\\') {
+        return true;
+    }
     return (candidate[root_len] == L'\\');
 }
 
@@ -340,6 +343,7 @@ static WCHAR *JailedWin_BuildJoinedWPath(
     /* Compute UTF-16 lengths safely */
     WCHAR *wparts[JAILED_HARD_MAX_DEPTH];
     size_t wlens[JAILED_HARD_MAX_DEPTH];
+    const bool root_has_sep = (root_len > 0 && root[root_len - 1u] == L'\\');
     size_t total = root_len;
 
     for (Uint32 i = 0; i < count; ++i) {
@@ -351,7 +355,7 @@ static WCHAR *JailedWin_BuildJoinedWPath(
             return NULL;
         }
         wlens[i] = JailedWin_WcsLen(wparts[i]);
-        total += 1u + wlens[i];
+        total += ((i > 0 || !root_has_sep) ? 1u : 0u) + wlens[i];
     }
 
     WCHAR *out = (WCHAR *)SDL_calloc(total + 1u, sizeof(WCHAR));
@@ -367,7 +371,9 @@ static WCHAR *JailedWin_BuildJoinedWPath(
     pos += root_len;
 
     for (Uint32 i = 0; i < count; ++i) {
-        out[pos++] = L'\\';
+        if (i > 0 || !root_has_sep) {
+            out[pos++] = L'\\';
+        }
         SDL_memcpy(out + pos, wparts[i], wlens[i] * sizeof(WCHAR));
         pos += wlens[i];
         SDL_free(wparts[i]);
@@ -414,14 +420,18 @@ static void JailedWin_ScanInitialQuota(JailedStorageData *jail, const WCHAR *dir
     }
 
     size_t dir_len = JailedWin_WcsLen(dir_path);
-    WCHAR *pattern = (WCHAR *)SDL_calloc(dir_len + 3u, sizeof(WCHAR));
+    const bool has_sep = (dir_len > 0 && dir_path[dir_len - 1u] == L'\\');
+    WCHAR *pattern = (WCHAR *)SDL_calloc(dir_len + (has_sep ? 2u : 3u), sizeof(WCHAR));
     if (!pattern) {
         return;
     }
     SDL_memcpy(pattern, dir_path, dir_len * sizeof(WCHAR));
-    pattern[dir_len] = L'\\';
-    pattern[dir_len + 1u] = L'*';
-    pattern[dir_len + 2u] = 0;
+    size_t pat_pos = dir_len;
+    if (!has_sep) {
+        pattern[pat_pos++] = L'\\';
+    }
+    pattern[pat_pos++] = L'*';
+    pattern[pat_pos] = 0;
 
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
@@ -441,11 +451,14 @@ static void JailedWin_ScanInitialQuota(JailedStorageData *jail, const WCHAR *dir
         }
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             size_t name_len = JailedWin_WcsLen(fd.cFileName);
-            WCHAR *sub = (WCHAR *)SDL_calloc(dir_len + 1u + name_len + 1u, sizeof(WCHAR));
+            WCHAR *sub = (WCHAR *)SDL_calloc(dir_len + (has_sep ? 0u : 1u) + name_len + 1u, sizeof(WCHAR));
             if (sub) {
                 SDL_memcpy(sub, dir_path, dir_len * sizeof(WCHAR));
-                sub[dir_len] = L'\\';
-                SDL_memcpy(sub + dir_len + 1u, fd.cFileName, (name_len + 1u) * sizeof(WCHAR));
+                size_t sub_pos = dir_len;
+                if (!has_sep) {
+                    sub[sub_pos++] = L'\\';
+                }
+                SDL_memcpy(sub + sub_pos, fd.cFileName, (name_len + 1u) * sizeof(WCHAR));
                 JailedWin_ScanInitialQuota(jail, sub, depth + 1u);
                 SDL_free(sub);
             }
@@ -545,7 +558,7 @@ static bool JailedWin_Info(JailedStorageData *jail, const char *path, SDL_PathIn
     return true;
 }
 
-static bool JailedWin_ReadFile(JailedStorageData *jail, const char *path, void *destination, Uint64 length)
+static bool JailedWin_ReadFile(JailedStorageData *jail, const char *path, void *destination, Uint64 length, bool check_budget)
 {
     if (!Jailed_RequireCap(jail, SDL_STORAGE_CAP_READ)) {
         return false;
@@ -558,7 +571,7 @@ static bool JailedWin_ReadFile(JailedStorageData *jail, const char *path, void *
         return SDL_SetError("Read length (%" SDL_PRIu64 ") exceeds jailed storage max_file_size (%" SDL_PRIu64 ")",
                             length, jail->config.max_file_size);
     }
-    if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
+    if (check_budget && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
         jail->stats.denied_operations++;
         return false;
     }
@@ -625,7 +638,7 @@ static bool JailedWin_ReadFile(JailedStorageData *jail, const char *path, void *
     return true;
 }
 
-static bool JailedWin_WriteFile(JailedStorageData *jail, const char *path, const void *source, Uint64 length)
+static bool JailedWin_WriteFile(JailedStorageData *jail, const char *path, const void *source, Uint64 length, bool check_budget)
 {
     if ((jail->config.capabilities & (SDL_STORAGE_CAP_WRITE | SDL_STORAGE_CAP_CREATE)) == 0) {
         jail->stats.denied_operations++;
@@ -639,7 +652,7 @@ static bool JailedWin_WriteFile(JailedStorageData *jail, const char *path, const
         return SDL_SetError("Write length (%" SDL_PRIu64 ") exceeds jailed storage max_file_size (%" SDL_PRIu64 ")",
                             length, jail->config.max_file_size);
     }
-    if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
+    if (check_budget && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
         jail->stats.denied_operations++;
         return false;
     }
@@ -873,6 +886,94 @@ static bool JailedWin_Remove(JailedStorageData *jail, const char *path)
     return true;
 }
 
+static Uint32 JailedWin_MeasureSubtreeDepth(const WCHAR *dir_path, Uint32 max_allowed)
+{
+    size_t dir_len = JailedWin_WcsLen(dir_path);
+    const bool has_sep = (dir_len > 0 && dir_path[dir_len - 1u] == L'\\');
+    WCHAR *pattern = (WCHAR *)SDL_calloc(dir_len + (has_sep ? 2u : 3u), sizeof(WCHAR));
+    if (!pattern) {
+        return max_allowed + 1u;
+    }
+    SDL_memcpy(pattern, dir_path, dir_len * sizeof(WCHAR));
+    size_t pat_pos = dir_len;
+    if (!has_sep) {
+        pattern[pat_pos++] = L'\\';
+    }
+    pattern[pat_pos++] = L'*';
+    pattern[pat_pos] = 0;
+
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
+    SDL_free(pattern);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+
+    Uint32 deepest = 0;
+    do {
+        if ((fd.cFileName[0] == L'.' && fd.cFileName[1] == 0) ||
+            (fd.cFileName[0] == L'.' && fd.cFileName[1] == L'.' && fd.cFileName[2] == 0)) {
+            continue;
+        }
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            continue;
+        }
+        if (deepest < 1u) {
+            deepest = 1u;
+        }
+        if (deepest > max_allowed) {
+            break;
+        }
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            if (max_allowed <= 1u) {
+                /* Child directory may contain deeper items; check if non-empty. */
+                size_t name_len = JailedWin_WcsLen(fd.cFileName);
+                WCHAR *sub = (WCHAR *)SDL_calloc(dir_len + (has_sep ? 0u : 1u) + name_len + 1u, sizeof(WCHAR));
+                if (!sub) {
+                    deepest = max_allowed + 1u;
+                    break;
+                }
+                SDL_memcpy(sub, dir_path, dir_len * sizeof(WCHAR));
+                size_t sub_pos = dir_len;
+                if (!has_sep) {
+                    sub[sub_pos++] = L'\\';
+                }
+                SDL_memcpy(sub + sub_pos, fd.cFileName, (name_len + 1u) * sizeof(WCHAR));
+                Uint32 sub_d = JailedWin_MeasureSubtreeDepth(sub, 0u);
+                SDL_free(sub);
+                if (sub_d > 0) {
+                    deepest = max_allowed + 1u;
+                    break;
+                }
+            } else {
+                size_t name_len = JailedWin_WcsLen(fd.cFileName);
+                WCHAR *sub = (WCHAR *)SDL_calloc(dir_len + (has_sep ? 0u : 1u) + name_len + 1u, sizeof(WCHAR));
+                if (!sub) {
+                    deepest = max_allowed + 1u;
+                    break;
+                }
+                SDL_memcpy(sub, dir_path, dir_len * sizeof(WCHAR));
+                size_t sub_pos = dir_len;
+                if (!has_sep) {
+                    sub[sub_pos++] = L'\\';
+                }
+                SDL_memcpy(sub + sub_pos, fd.cFileName, (name_len + 1u) * sizeof(WCHAR));
+                Uint32 sub_d = 1u + JailedWin_MeasureSubtreeDepth(sub, max_allowed - 1u);
+                SDL_free(sub);
+                if (sub_d > deepest) {
+                    deepest = sub_d;
+                }
+                if (deepest > max_allowed) {
+                    break;
+                }
+            }
+        }
+    } while (FindNextFileW(hFind, &fd));
+
+    FindClose(hFind);
+    return deepest;
+}
+
 static bool JailedWin_Rename(JailedStorageData *jail, const char *oldpath, const char *newpath)
 {
     if (!Jailed_RequireCap(jail, SDL_STORAGE_CAP_RENAME)) {
@@ -895,6 +996,7 @@ static bool JailedWin_Rename(JailedStorageData *jail, const char *oldpath, const
         return false;
     }
 
+    const Uint32 new_depth = new_c.count;
     WCHAR *wold = JailedWin_BuildJoinedWPath(jail->win_root_final, jail->win_root_final_len, old_c.parts, old_c.count);
     WCHAR *wnew = JailedWin_BuildJoinedWPath(jail->win_root_final, jail->win_root_final_len, new_c.parts, new_c.count);
     Jailed_FreeComponents(&old_c);
@@ -919,12 +1021,33 @@ static bool JailedWin_Rename(JailedStorageData *jail, const char *oldpath, const
         SDL_free(wnew);
         return WIN_SetError("Source path not found for rename in jailed storage");
     }
-    bool old_ok = JailedWin_VerifyHandleConfined(jail, hOld, false, false, false, NULL);
+    BY_HANDLE_FILE_INFORMATION old_bhfi;
+    bool old_ok = JailedWin_VerifyHandleConfined(jail, hOld, false, false, false, &old_bhfi);
     CloseHandle(hOld);
     if (!old_ok) {
         SDL_free(wold);
         SDL_free(wnew);
         return false;
+    }
+
+    const bool old_is_dir = ((old_bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    if (!old_is_dir &&
+        (jail->config.flags & SDL_JAILED_STORAGE_FLAG_NO_HARDLINKS) != 0 &&
+        old_bhfi.nNumberOfLinks > 1u) {
+        SDL_free(wold);
+        SDL_free(wnew);
+        jail->stats.escape_attempts_blocked++;
+        return SDL_SetError("Jailed storage blocked rename of hardlinked file");
+    }
+    if (old_is_dir) {
+        const Uint32 max_sub = (jail->config.max_path_depth > new_depth) ? (jail->config.max_path_depth - new_depth) : 0u;
+        const Uint32 sub_depth = JailedWin_MeasureSubtreeDepth(wold, max_sub);
+        if (sub_depth > max_sub) {
+            SDL_free(wold);
+            SDL_free(wnew);
+            jail->stats.denied_operations++;
+            return SDL_SetError("Jailed storage directory rename exceeds max_path_depth (%u)", jail->config.max_path_depth);
+        }
     }
 
     /* Verify destination does not already exist as a reparse point */
@@ -971,16 +1094,20 @@ static bool JailedWin_Enumerate(
     }
 
     size_t wdir_len = JailedWin_WcsLen(wdir);
-    WCHAR *pattern = (WCHAR *)SDL_calloc(wdir_len + 3u, sizeof(WCHAR));
+    const bool wdir_has_sep = (wdir_len > 0 && wdir[wdir_len - 1u] == L'\\');
+    WCHAR *pattern = (WCHAR *)SDL_calloc(wdir_len + (wdir_has_sep ? 2u : 3u), sizeof(WCHAR));
     if (!pattern) {
         SDL_free(wdir);
         Jailed_FreeComponents(&comps);
         return false;
     }
     SDL_memcpy(pattern, wdir, wdir_len * sizeof(WCHAR));
-    pattern[wdir_len] = L'\\';
-    pattern[wdir_len + 1u] = L'*';
-    pattern[wdir_len + 2u] = 0;
+    size_t pat_pos = wdir_len;
+    if (!wdir_has_sep) {
+        pattern[pat_pos++] = L'\\';
+    }
+    pattern[pat_pos++] = L'*';
+    pattern[pat_pos] = 0;
     SDL_free(wdir);
 
     /* Build clean normalized dirname with trailing '/' for storage callback */
@@ -1072,7 +1199,7 @@ static int JailedPosix_TryOpenAt2(JailedStorageData *jail, const char *rel, int 
     how.mode = (oflags & O_CREAT) ? (Uint64)(unsigned int)mode : 0ULL;
     how.resolve = SDL_RESOLVE_BENEATH | SDL_RESOLVE_NO_SYMLINKS | SDL_RESOLVE_NO_MAGICLINKS;
     int fd = (int)syscall(__NR_openat2, jail->root_fd, rel, &how, sizeof(how));
-    if (fd < 0 && errno == ENOSYS) {
+    if (fd < 0 && (errno == ENOSYS || errno == EPERM)) {
         jail->openat2_unsupported = true;
     }
     return fd;
@@ -1126,7 +1253,7 @@ static int JailedPosix_OpenConfined(
     if (fd2 >= 0) {
         return fd2;
     }
-    if (errno != ENOSYS) {
+    if (errno != ENOSYS && errno != EPERM) {
         if (errno == ELOOP || errno == EXDEV) {
             jail->stats.escape_attempts_blocked++;
             SDL_SetError("Jailed storage blocked symlink or root escape (openat2)");
@@ -1254,7 +1381,7 @@ static bool JailedPosix_Info(JailedStorageData *jail, const char *path, SDL_Path
     return true;
 }
 
-static bool JailedPosix_ReadFile(JailedStorageData *jail, const char *path, void *destination, Uint64 length)
+static bool JailedPosix_ReadFile(JailedStorageData *jail, const char *path, void *destination, Uint64 length, bool check_budget)
 {
     if (!Jailed_RequireCap(jail, SDL_STORAGE_CAP_READ)) {
         return false;
@@ -1266,7 +1393,7 @@ static bool JailedPosix_ReadFile(JailedStorageData *jail, const char *path, void
         jail->stats.denied_operations++;
         return SDL_SetError("Read length exceeds jailed storage max_file_size");
     }
-    if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
+    if (check_budget && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
         jail->stats.denied_operations++;
         return false;
     }
@@ -1276,7 +1403,7 @@ static bool JailedPosix_ReadFile(JailedStorageData *jail, const char *path, void
         return false;
     }
 
-    int fd = JailedPosix_OpenConfined(jail, path, &comps, O_RDONLY, 0);
+    int fd = JailedPosix_OpenConfined(jail, path, &comps, O_RDONLY | O_NONBLOCK, 0);
     Jailed_FreeComponents(&comps);
     if (fd < 0) {
         return false;
@@ -1286,6 +1413,12 @@ static bool JailedPosix_ReadFile(JailedStorageData *jail, const char *path, void
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
         return SDL_SetError("Jailed storage read target is not a regular file");
+    }
+    {
+        int fl = fcntl(fd, F_GETFL);
+        if (fl >= 0 && (fl & O_NONBLOCK) != 0) {
+            (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+        }
     }
     if ((jail->config.flags & SDL_JAILED_STORAGE_FLAG_NO_HARDLINKS) != 0 && st.st_nlink > 1) {
         close(fd);
@@ -1322,7 +1455,7 @@ static bool JailedPosix_ReadFile(JailedStorageData *jail, const char *path, void
     return true;
 }
 
-static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, const void *source, Uint64 length)
+static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, const void *source, Uint64 length, bool check_budget)
 {
     if ((jail->config.capabilities & (SDL_STORAGE_CAP_WRITE | SDL_STORAGE_CAP_CREATE)) == 0) {
         jail->stats.denied_operations++;
@@ -1335,7 +1468,7 @@ static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, con
         jail->stats.denied_operations++;
         return SDL_SetError("Write length exceeds jailed storage max_file_size");
     }
-    if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
+    if (check_budget && !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_STORAGE, length)) {
         jail->stats.denied_operations++;
         return false;
     }
@@ -1357,7 +1490,7 @@ static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, con
     int fd = -1;
 
     if ((jail->config.capabilities & SDL_STORAGE_CAP_CREATE) != 0) {
-        fd = openat(parent_fd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        fd = openat(parent_fd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
         if (fd >= 0) {
             existed = false;
         } else if (errno == EEXIST) {
@@ -1368,11 +1501,11 @@ static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, con
                 return SDL_SetError("Jailed storage WRITE capability denied for existing file");
             }
             existed = true;
-            fd = openat(parent_fd, leaf, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+            fd = openat(parent_fd, leaf, O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
         }
     } else {
         existed = true;
-        fd = openat(parent_fd, leaf, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+        fd = openat(parent_fd, leaf, O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     }
 
     if (fd < 0) {
@@ -1394,6 +1527,12 @@ static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, con
         close(parent_fd);
         Jailed_FreeComponents(&comps);
         return SDL_SetError("Jailed storage write target is not a regular file");
+    }
+    {
+        int fl = fcntl(fd, F_GETFL);
+        if (fl >= 0 && (fl & O_NONBLOCK) != 0) {
+            (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+        }
     }
 
     if ((jail->config.flags & SDL_JAILED_STORAGE_FLAG_NO_HARDLINKS) != 0 && pre_st.st_nlink > 1) {
@@ -1555,6 +1694,64 @@ static bool JailedPosix_Remove(JailedStorageData *jail, const char *path)
     return true;
 }
 
+static Uint32 JailedPosix_MeasureSubtreeDepth(int dir_fd, Uint32 max_allowed)
+{
+    int scan_fd = openat(dir_fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (scan_fd < 0) {
+        return max_allowed + 1u;
+    }
+    DIR *d = fdopendir(scan_fd);
+    if (!d) {
+        close(scan_fd);
+        return max_allowed + 1u;
+    }
+    rewinddir(d);
+
+    Uint32 deepest = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (SDL_strcmp(ent->d_name, ".") == 0 || SDL_strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        struct stat st;
+        if (fstatat(dir_fd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || S_ISLNK(st.st_mode)) {
+            continue;
+        }
+        if (deepest < 1u) {
+            deepest = 1u;
+        }
+        if (deepest > max_allowed) {
+            break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            int sub_fd = openat(dir_fd, ent->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (sub_fd < 0) {
+                continue;
+            }
+            if (max_allowed <= 1u) {
+                Uint32 sub_d = JailedPosix_MeasureSubtreeDepth(sub_fd, 0u);
+                close(sub_fd);
+                if (sub_d > 0) {
+                    deepest = max_allowed + 1u;
+                    break;
+                }
+            } else {
+                Uint32 sub_d = 1u + JailedPosix_MeasureSubtreeDepth(sub_fd, max_allowed - 1u);
+                close(sub_fd);
+                if (sub_d > deepest) {
+                    deepest = sub_d;
+                }
+                if (deepest > max_allowed) {
+                    break;
+                }
+            }
+        }
+    }
+
+    closedir(d);
+    return deepest;
+}
+
 static bool JailedPosix_Rename(JailedStorageData *jail, const char *oldpath, const char *newpath)
 {
     if (!Jailed_RequireCap(jail, SDL_STORAGE_CAP_RENAME)) {
@@ -1582,8 +1779,11 @@ static bool JailedPosix_Rename(JailedStorageData *jail, const char *oldpath, con
         return false;
     }
 
+    const char *old_leaf = old_c.parts[old_c.count - 1u];
+    const char *new_leaf = new_c.parts[new_c.count - 1u];
+
     struct stat st;
-    if (fstatat(old_parent, old_c.parts[old_c.count - 1u], &st, AT_SYMLINK_NOFOLLOW) != 0 || S_ISLNK(st.st_mode)) {
+    if (fstatat(old_parent, old_leaf, &st, AT_SYMLINK_NOFOLLOW) != 0 || S_ISLNK(st.st_mode)) {
         close(old_parent);
         close(new_parent);
         Jailed_FreeComponents(&old_c);
@@ -1592,13 +1792,104 @@ static bool JailedPosix_Rename(JailedStorageData *jail, const char *oldpath, con
         return SDL_SetError("Jailed storage blocked rename of missing or symlink path");
     }
 
-    int r = renameat(old_parent, old_c.parts[old_c.count - 1u], new_parent, new_c.parts[new_c.count - 1u]);
+    if (S_ISREG(st.st_mode) &&
+        (jail->config.flags & SDL_JAILED_STORAGE_FLAG_NO_HARDLINKS) != 0 &&
+        st.st_nlink > 1) {
+        close(old_parent);
+        close(new_parent);
+        Jailed_FreeComponents(&old_c);
+        Jailed_FreeComponents(&new_c);
+        jail->stats.escape_attempts_blocked++;
+        return SDL_SetError("Jailed storage blocked rename of hardlinked file");
+    }
+
+    if (S_ISDIR(st.st_mode)) {
+        int old_dir_fd = openat(old_parent, old_leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (old_dir_fd < 0) {
+            close(old_parent);
+            close(new_parent);
+            Jailed_FreeComponents(&old_c);
+            Jailed_FreeComponents(&new_c);
+            return SDL_SetError("Failed to inspect directory for rename in jailed storage");
+        }
+        const Uint32 max_sub = (jail->config.max_path_depth > new_c.count) ? (jail->config.max_path_depth - new_c.count) : 0u;
+        const Uint32 sub_depth = JailedPosix_MeasureSubtreeDepth(old_dir_fd, max_sub);
+        close(old_dir_fd);
+        if (sub_depth > max_sub) {
+            close(old_parent);
+            close(new_parent);
+            Jailed_FreeComponents(&old_c);
+            Jailed_FreeComponents(&new_c);
+            jail->stats.denied_operations++;
+            return SDL_SetError("Jailed storage directory rename exceeds max_path_depth (%u)", jail->config.max_path_depth);
+        }
+    }
+
+    const bool can_overwrite = ((jail->config.capabilities & (SDL_STORAGE_CAP_DELETE | SDL_STORAGE_CAP_WRITE)) != 0);
+    bool overwrote_reg = false;
+    Uint64 overwrote_size = 0;
+
+    struct stat dst_st;
+    if (fstatat(new_parent, new_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISLNK(dst_st.st_mode)) {
+            close(old_parent);
+            close(new_parent);
+            Jailed_FreeComponents(&old_c);
+            Jailed_FreeComponents(&new_c);
+            jail->stats.escape_attempts_blocked++;
+            return SDL_SetError("Jailed storage blocked rename over symlink");
+        }
+        if (S_ISREG(dst_st.st_mode) &&
+            (jail->config.flags & SDL_JAILED_STORAGE_FLAG_NO_HARDLINKS) != 0 &&
+            dst_st.st_nlink > 1) {
+            close(old_parent);
+            close(new_parent);
+            Jailed_FreeComponents(&old_c);
+            Jailed_FreeComponents(&new_c);
+            jail->stats.escape_attempts_blocked++;
+            return SDL_SetError("Jailed storage blocked rename over hardlinked file");
+        }
+        if (!can_overwrite) {
+            close(old_parent);
+            close(new_parent);
+            Jailed_FreeComponents(&old_c);
+            Jailed_FreeComponents(&new_c);
+            jail->stats.denied_operations++;
+            return SDL_SetError("Jailed storage rename overwrite denied (requires DELETE or WRITE capability)");
+        }
+        if (S_ISREG(dst_st.st_mode) && (st.st_dev != dst_st.st_dev || st.st_ino != dst_st.st_ino)) {
+            overwrote_reg = true;
+            overwrote_size = (Uint64)dst_st.st_size;
+        }
+    }
+
+    int r = -1;
+#if defined(SDL_PLATFORM_LINUX) && defined(__NR_renameat2)
+    if (!can_overwrite) {
+        /* RENAME_NOREPLACE = 1u */
+        r = (int)syscall(__NR_renameat2, old_parent, old_leaf, new_parent, new_leaf, 1u);
+        if (r != 0 && (errno == ENOSYS || errno == EINVAL || errno == EPERM)) {
+            r = renameat(old_parent, old_leaf, new_parent, new_leaf);
+        }
+    } else {
+        r = renameat(old_parent, old_leaf, new_parent, new_leaf);
+    }
+#else
+    r = renameat(old_parent, old_leaf, new_parent, new_leaf);
+#endif
+
     close(old_parent);
     close(new_parent);
     Jailed_FreeComponents(&old_c);
     Jailed_FreeComponents(&new_c);
     if (r != 0) {
         return SDL_SetError("renameat failed in jailed storage");
+    }
+    if (overwrote_reg) {
+        jail->stats.bytes_used = (jail->stats.bytes_used >= overwrote_size) ? (jail->stats.bytes_used - overwrote_size) : 0u;
+        if (jail->stats.file_count > 0) {
+            jail->stats.file_count--;
+        }
     }
     return true;
 }
@@ -1736,9 +2027,9 @@ static bool SDLCALL JAILED_ReadFile(void *userdata, const char *path, void *dest
     JailedStorageData *jail = (JailedStorageData *)userdata;
     SDL_LockMutex(jail->lock);
 #if defined(SDL_PLATFORM_WINDOWS)
-    bool ok = JailedWin_ReadFile(jail, path, destination, length);
+    bool ok = JailedWin_ReadFile(jail, path, destination, length, true);
 #elif defined(SDL_JAILED_STORAGE_POSIX)
-    bool ok = JailedPosix_ReadFile(jail, path, destination, length);
+    bool ok = JailedPosix_ReadFile(jail, path, destination, length, true);
 #else
     (void)path;
     (void)destination;
@@ -1754,9 +2045,9 @@ static bool SDLCALL JAILED_WriteFile(void *userdata, const char *path, const voi
     JailedStorageData *jail = (JailedStorageData *)userdata;
     SDL_LockMutex(jail->lock);
 #if defined(SDL_PLATFORM_WINDOWS)
-    bool ok = JailedWin_WriteFile(jail, path, source, length);
+    bool ok = JailedWin_WriteFile(jail, path, source, length, true);
 #elif defined(SDL_JAILED_STORAGE_POSIX)
-    bool ok = JailedPosix_WriteFile(jail, path, source, length);
+    bool ok = JailedPosix_WriteFile(jail, path, source, length, true);
 #else
     (void)path;
     (void)source;
@@ -1866,11 +2157,11 @@ static bool SDLCALL JAILED_Copy(void *userdata, const char *oldpath, const char 
     }
 
 #if defined(SDL_PLATFORM_WINDOWS)
-    bool ok = JailedWin_ReadFile(jail, oldpath, buf, info.size) &&
-              JailedWin_WriteFile(jail, newpath, buf, info.size);
+    bool ok = JailedWin_ReadFile(jail, oldpath, buf, info.size, false) &&
+              JailedWin_WriteFile(jail, newpath, buf, info.size, false);
 #elif defined(SDL_JAILED_STORAGE_POSIX)
-    bool ok = JailedPosix_ReadFile(jail, oldpath, buf, info.size) &&
-              JailedPosix_WriteFile(jail, newpath, buf, info.size);
+    bool ok = JailedPosix_ReadFile(jail, oldpath, buf, info.size, false) &&
+              JailedPosix_WriteFile(jail, newpath, buf, info.size, false);
 #else
     bool ok = SDL_Unsupported();
 #endif
@@ -1945,44 +2236,67 @@ SDL_Storage *SDL_OpenJailedStorage(const char *root_path, const SDL_JailedStorag
         cfg.max_path_depth = JAILED_HARD_MAX_DEPTH;
     }
 
+    /* Strip trailing path separators (preserving "/" or "X:\") so "symlink/"
+     * or "junction\" cannot bypass O_NOFOLLOW / FILE_FLAG_OPEN_REPARSE_POINT checks. */
+    char *norm_root = SDL_strdup(root_path);
+    if (!norm_root) {
+        return NULL;
+    }
+    size_t rlen = SDL_strlen(norm_root);
+    while (rlen > 1u && (norm_root[rlen - 1u] == '/' || norm_root[rlen - 1u] == '\\')) {
+#if defined(SDL_PLATFORM_WINDOWS)
+        if (rlen == 3u && norm_root[1] == ':') {
+            break;
+        }
+#endif
+        norm_root[--rlen] = '\0';
+    }
+
     /* Check root_path without following symlinks first */
     SDL_PropertiesID pi_props = SDL_CreateProperties();
     if (!pi_props) {
+        SDL_free(norm_root);
         return NULL;
     }
     SDL_SetBooleanProperty(pi_props, SDL_PROP_PATH_INFO_FOLLOW_SYMLINKS_BOOLEAN, false);
 
     SDL_PathInfo root_info;
     SDL_zero(root_info);
-    bool exists = SDL_GetPathInfoWithProperties(root_path, &root_info, pi_props);
+    bool exists = SDL_GetPathInfoWithProperties(norm_root, &root_info, pi_props);
     SDL_DestroyProperties(pi_props);
 
     if (!exists) {
         if ((cfg.flags & SDL_JAILED_STORAGE_FLAG_CREATE_ROOT) == 0) {
+            SDL_free(norm_root);
             SDL_SetError("Jailed storage root_path does not exist");
             return NULL;
         }
-        if (!SDL_CreateDirectory(root_path)) {
+        if (!SDL_CreateDirectory(norm_root)) {
+            SDL_free(norm_root);
             return NULL;
         }
     } else if (root_info.type != SDL_PATHTYPE_DIRECTORY) {
+        SDL_free(norm_root);
         SDL_SetError("Jailed storage root_path must be a real directory (not a symlink or file)");
         return NULL;
     }
 
-    char *canonical = SDL_realpath(root_path);
+    char *canonical = SDL_realpath(norm_root);
     if (!canonical) {
+        SDL_free(norm_root);
         return NULL;
     }
 
     JailedStorageData *jail = (JailedStorageData *)SDL_calloc(1, sizeof(JailedStorageData));
     if (!jail) {
+        SDL_free(norm_root);
         SDL_free(canonical);
         return NULL;
     }
 
     jail->lock = SDL_CreateMutex();
     if (!jail->lock) {
+        SDL_free(norm_root);
         SDL_free(canonical);
         SDL_free(jail);
         return NULL;
@@ -1994,7 +2308,8 @@ SDL_Storage *SDL_OpenJailedStorage(const char *root_path, const SDL_JailedStorag
     jail->stats.max_files = cfg.max_files;
 
 #if defined(SDL_PLATFORM_WINDOWS)
-    WCHAR *wroot = WIN_UTF8ToStringW(root_path);
+    WCHAR *wroot = WIN_UTF8ToStringW(norm_root);
+    SDL_free(norm_root);
     if (!wroot) {
         JAILED_CloseStorage(jail);
         return NULL;
@@ -2033,7 +2348,8 @@ SDL_Storage *SDL_OpenJailedStorage(const char *root_path, const SDL_JailedStorag
     jail->win_root_final_len = JailedWin_WcsLen(jail->win_root_final);
     JailedWin_ScanInitialQuota(jail, jail->win_root_final, 0);
 #elif defined(SDL_JAILED_STORAGE_POSIX)
-    jail->root_fd = open(root_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    jail->root_fd = open(norm_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    SDL_free(norm_root);
     if (jail->root_fd < 0) {
         SDL_SetError("Failed to pin jailed storage root directory descriptor (errno=%d)", errno);
         JAILED_CloseStorage(jail);
@@ -2041,6 +2357,7 @@ SDL_Storage *SDL_OpenJailedStorage(const char *root_path, const SDL_JailedStorag
     }
     JailedPosix_ScanInitialQuota(jail, jail->root_fd, 0);
 #else
+    SDL_free(norm_root);
     JAILED_CloseStorage(jail);
     SDL_Unsupported();
     return NULL;

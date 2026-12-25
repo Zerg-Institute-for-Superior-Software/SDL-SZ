@@ -188,12 +188,14 @@ typedef struct SDL_FlightReplayPlan
 
 typedef struct SDL_FlightRecorderState
 {
-    SDL_Mutex *lock;
-    SDL_ThreadID session_thread_id;
+    void *lock_ptr; /* SDL_Mutex *, accessed atomically via SDL_GetAtomicPointer/SDL_SetAtomicPointer */
+    SDL_AtomicU32 session_tid_lo;
+    SDL_AtomicU32 session_tid_hi;
     SDL_FlightRecorderMode mode;
     SDL_FlightRecorderFlags flags;
     bool started_from_hints;
     bool io_error;
+    bool dumping_ring;
 
     /* Streaming RECORD state */
     SDL_IOStream *io;
@@ -256,23 +258,69 @@ typedef struct SDL_FlightRecorderState
 
 static SDL_FlightRecorderState g_fr;
 static SDL_SpinLock g_fr_init_spinlock;
+static SDL_AtomicInt g_fr_in_flight;
 static SDL_AtomicInt g_fr_injecting_depth;
 
 /* =========================================================================
  * Locking & Fast-Path Mask Helpers
  * ========================================================================= */
 
-static bool FR_EnsureLock(void)
+static void FR_SetSessionThreadID(SDL_ThreadID tid)
 {
-    if (g_fr.lock) {
-        return true;
+    const Uint64 v = (Uint64)tid;
+    SDL_SetAtomicU32(&g_fr.session_tid_hi, (Uint32)(v >> 32));
+    SDL_SetAtomicU32(&g_fr.session_tid_lo, (Uint32)(v & 0xFFFFFFFFu));
+}
+
+static SDL_ThreadID FR_GetSessionThreadID(void)
+{
+    for (;;) {
+        const Uint32 h1 = SDL_GetAtomicU32(&g_fr.session_tid_hi);
+        const Uint32 l = SDL_GetAtomicU32(&g_fr.session_tid_lo);
+        const Uint32 h2 = SDL_GetAtomicU32(&g_fr.session_tid_hi);
+        if (h1 == h2) {
+            return (SDL_ThreadID)(((Uint64)h1 << 32) | (Uint64)l);
+        }
+    }
+}
+
+static SDL_Mutex *FR_AcquireLockRef(void)
+{
+    SDL_AddAtomicInt(&g_fr_in_flight, 1);
+    SDL_Mutex *m = (SDL_Mutex *)SDL_GetAtomicPointer(&g_fr.lock_ptr);
+    if (!m) {
+        SDL_AddAtomicInt(&g_fr_in_flight, -1);
+        return NULL;
+    }
+    return m;
+}
+
+static SDL_Mutex *FR_EnsureLockRef(void)
+{
+    SDL_AddAtomicInt(&g_fr_in_flight, 1);
+    SDL_Mutex *m = (SDL_Mutex *)SDL_GetAtomicPointer(&g_fr.lock_ptr);
+    if (m) {
+        return m;
     }
     SDL_LockSpinlock(&g_fr_init_spinlock);
-    if (!g_fr.lock) {
-        g_fr.lock = SDL_CreateMutex();
+    m = (SDL_Mutex *)SDL_GetAtomicPointer(&g_fr.lock_ptr);
+    if (!m) {
+        m = SDL_CreateMutex();
+        if (m) {
+            SDL_SetAtomicPointer(&g_fr.lock_ptr, m);
+        }
     }
     SDL_UnlockSpinlock(&g_fr_init_spinlock);
-    return (g_fr.lock != NULL);
+    if (!m) {
+        SDL_AddAtomicInt(&g_fr_in_flight, -1);
+        return NULL;
+    }
+    return m;
+}
+
+static void FR_ReleaseLockRef(void)
+{
+    SDL_AddAtomicInt(&g_fr_in_flight, -1);
 }
 
 static void FR_UpdateHookMaskLocked(void)
@@ -514,6 +562,7 @@ static size_t FR_GetEventStructSize(Uint32 type)
     case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
     case SDL_EVENT_WINDOW_DESTROYED:
     case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
+    case SDL_EVENT_WINDOW_SETTINGS_CHANGED:
         return sizeof(SDL_WindowEvent);
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
@@ -775,18 +824,19 @@ static bool FR_RingEvictOldestLocked(void)
         FR_RingReadBytes((g_fr.ring_head + 4u) % g_fr.ring_capacity, small_buf, to_read);
         size_t pos = 1;
         Uint64 payload_len = 0;
-        if (ReadVarU64(small_buf, to_read, &pos, &payload_len) && pos + payload_len <= to_read) {
+        if (ReadVarU64(small_buf, to_read, &pos, &payload_len) && payload_len <= (Uint64)(to_read - pos)) {
+            const size_t rec_end = pos + (size_t)payload_len;
             if (tag == SDLREC_TAG_CLOCK_TICKS_NS) {
                 Uint64 zz = 0, rep = 0;
-                if (ReadVarU64(small_buf, pos + (size_t)payload_len, &pos, &zz) &&
-                    ReadVarU64(small_buf, pos + (size_t)payload_len, &pos, &rep)) {
+                if (ReadVarU64(small_buf, rec_end, &pos, &zz) &&
+                    ReadVarU64(small_buf, rec_end, &pos, &rep)) {
                     const Uint64 delta = ZigZagDecode64(zz);
                     g_fr.ring_base_ticks_ns += delta * (rep + 1u);
                 }
             } else if (tag == SDLREC_TAG_CLOCK_PERF) {
                 Uint64 zz = 0, rep = 0;
-                if (ReadVarU64(small_buf, pos + (size_t)payload_len, &pos, &zz) &&
-                    ReadVarU64(small_buf, pos + (size_t)payload_len, &pos, &rep)) {
+                if (ReadVarU64(small_buf, rec_end, &pos, &zz) &&
+                    ReadVarU64(small_buf, rec_end, &pos, &rep)) {
                     const Uint64 delta = ZigZagDecode64(zz);
                     g_fr.ring_base_perf_counter += delta * (rep + 1u);
                 }
@@ -1069,6 +1119,14 @@ static Uint8 *FR_ReadAllBounded(SDL_IOStream *src, size_t *out_len)
     *out_len = 0;
     Sint64 sz = SDL_GetIOSize(src);
     if (sz >= 0) {
+        const Sint64 cur = SDL_TellIO(src);
+        if (cur > 0) {
+            if (cur > sz) {
+                SDL_SetError("Flight recording stream offset exceeds stream size");
+                return NULL;
+            }
+            sz -= cur;
+        }
         if ((Uint64)sz > SDLREC_MAX_TRACE_BYTES) {
             SDL_SetError("Flight recording exceeds maximum allowed size (%u bytes)", SDLREC_MAX_TRACE_BYTES);
             return NULL;
@@ -1108,9 +1166,19 @@ static Uint8 *FR_ReadAllBounded(SDL_IOStream *src, size_t *out_len)
     for (;;) {
         if (len == cap) {
             if (cap >= SDLREC_MAX_TRACE_BYTES) {
-                SDL_free(buf);
-                SDL_SetError("Flight recording stream exceeds maximum allowed size");
-                return NULL;
+                Uint8 extra = 0;
+                const size_t probe = SDL_ReadIO(src, &extra, 1u);
+                if (probe > 0) {
+                    SDL_free(buf);
+                    SDL_SetError("Flight recording stream exceeds maximum allowed size");
+                    return NULL;
+                }
+                if (SDL_GetIOStatus(src) == SDL_IO_STATUS_ERROR) {
+                    SDL_free(buf);
+                    SDL_SetError("I/O error while reading flight recording");
+                    return NULL;
+                }
+                break;
             }
             size_t next_cap = (cap > SDLREC_MAX_TRACE_BYTES / 2u) ? SDLREC_MAX_TRACE_BYTES : (cap * 2u);
             Uint8 *nb = (Uint8 *)SDL_realloc(buf, next_cap);
@@ -1684,6 +1752,7 @@ static void FR_ResetSessionStateLocked(void)
     g_fr.replay = NULL;
 
     g_fr.asyncio_seq_counter = 0;
+    FR_SetSessionThreadID(0);
     SDL_zero(g_fr.stats);
     FR_UpdateHookMaskLocked();
 }
@@ -1748,16 +1817,18 @@ bool SDL_StartFlightRecordingIO(SDL_IOStream *dst, bool closeio, const SDL_Fligh
     CHECK_PARAM(!dst) {
         return SDL_InvalidParamError("dst");
     }
-    if (!FR_EnsureLock()) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
         if (closeio) {
             SDL_CloseIO(dst);
         }
         return false;
     }
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_OFF) {
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         if (closeio) {
             SDL_CloseIO(dst);
         }
@@ -1768,7 +1839,7 @@ bool SDL_StartFlightRecordingIO(SDL_IOStream *dst, bool closeio, const SDL_Fligh
     FR_CaptureCommonSessionBasesLocked(config);
 
     g_fr.mode = SDL_FLIGHT_RECORDER_MODE_RECORD;
-    g_fr.session_thread_id = SDL_GetCurrentThreadID();
+    FR_SetSessionThreadID(SDL_GetCurrentThreadID());
     g_fr.stats.mode = SDL_FLIGHT_RECORDER_MODE_RECORD;
     g_fr.io = dst;
     g_fr.closeio = closeio;
@@ -1787,7 +1858,8 @@ bool SDL_StartFlightRecordingIO(SDL_IOStream *dst, bool closeio, const SDL_Fligh
     if (!ok) {
         SDL_IOStream *to_close = g_fr.closeio ? g_fr.io : NULL;
         FR_ResetSessionStateLocked();
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         if (to_close) {
             SDL_CloseIO(to_close);
         }
@@ -1795,7 +1867,8 @@ bool SDL_StartFlightRecordingIO(SDL_IOStream *dst, bool closeio, const SDL_Fligh
     }
 
     FR_UpdateHookMaskLocked();
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
@@ -1817,7 +1890,8 @@ bool SDL_StartFlightRecording(const char *path, const SDL_FlightRecorderConfig *
 
 bool SDL_StartFlightRingBuffer(const SDL_FlightRecorderConfig *config)
 {
-    if (!FR_EnsureLock()) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
         return false;
     }
 
@@ -1830,17 +1904,20 @@ bool SDL_StartFlightRingBuffer(const SDL_FlightRecorderConfig *config)
 
     Uint8 *ring_mem = (Uint8 *)SDL_malloc(capacity);
     if (!ring_mem) {
+        FR_ReleaseLockRef();
         return false;
     }
     Uint8 *scratch_mem = (Uint8 *)SDL_malloc(4096u);
     if (!scratch_mem) {
         SDL_free(ring_mem);
+        FR_ReleaseLockRef();
         return false;
     }
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_OFF) {
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         SDL_free(ring_mem);
         SDL_free(scratch_mem);
         return SDL_SetError("Flight recorder is already active; call SDL_StopFlightRecorder() first");
@@ -1850,7 +1927,7 @@ bool SDL_StartFlightRingBuffer(const SDL_FlightRecorderConfig *config)
     FR_CaptureCommonSessionBasesLocked(config);
 
     g_fr.mode = SDL_FLIGHT_RECORDER_MODE_RINGBUFFER;
-    g_fr.session_thread_id = SDL_GetCurrentThreadID();
+    FR_SetSessionThreadID(SDL_GetCurrentThreadID());
     g_fr.stats.mode = SDL_FLIGHT_RECORDER_MODE_RINGBUFFER;
     g_fr.ring_buf = ring_mem;
     g_fr.ring_capacity = capacity;
@@ -1861,7 +1938,8 @@ bool SDL_StartFlightRingBuffer(const SDL_FlightRecorderConfig *config)
     g_fr.scratch_cap = 4096u;
 
     FR_UpdateHookMaskLocked();
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
@@ -1870,16 +1948,18 @@ bool SDL_DumpFlightRecorderRingBufferIO(SDL_IOStream *dst, bool closeio)
     CHECK_PARAM(!dst) {
         return SDL_InvalidParamError("dst");
     }
-    if (!FR_EnsureLock()) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
         if (closeio) {
             SDL_CloseIO(dst);
         }
         return false;
     }
 
-    SDL_LockMutex(g_fr.lock);
-    if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_RINGBUFFER || !g_fr.ring_buf) {
-        SDL_UnlockMutex(g_fr.lock);
+    SDL_LockMutex(m);
+    if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_RINGBUFFER || !g_fr.ring_buf || g_fr.dumping_ring) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         if (closeio) {
             SDL_CloseIO(dst);
         }
@@ -1888,6 +1968,11 @@ bool SDL_DumpFlightRecorderRingBufferIO(SDL_IOStream *dst, bool closeio)
 
     /* Flush any pending RLE clock deltas into the ring buffer before snapshotting */
     (void)FR_FlushPendingRLELocked();
+
+    /* Suspend recorder hooks while writing to dst so custom SDL_IOStream write
+     * callbacks cannot re-enter g_fr.lock and mutate scratch_buf or ring_buf. */
+    g_fr.dumping_ring = true;
+    SDL_SetAtomicInt(&SDL_flight_recorder_active_mask, 0);
 
     const Uint32 app_len = (Uint32)SDL_strlen(g_fr.app_name);
     Uint8 hdr[SDLREC_HEADER_SIZE];
@@ -1956,7 +2041,10 @@ bool SDL_DumpFlightRecorderRingBufferIO(SDL_IOStream *dst, bool closeio)
         ok = (SDL_WriteIO(dst, footer_rec, sizeof(footer_rec)) == sizeof(footer_rec));
     }
 
-    SDL_UnlockMutex(g_fr.lock);
+    g_fr.dumping_ring = false;
+    FR_UpdateHookMaskLocked();
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     if (closeio) {
         if (!SDL_CloseIO(dst)) {
             ok = false;
@@ -1989,7 +2077,8 @@ bool SDL_StartFlightReplayIO(SDL_IOStream *src, bool closeio, const SDL_FlightRe
     CHECK_PARAM(!src) {
         return SDL_InvalidParamError("src");
     }
-    if (!FR_EnsureLock()) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
         if (closeio) {
             SDL_CloseIO(src);
         }
@@ -2002,6 +2091,7 @@ bool SDL_StartFlightReplayIO(SDL_IOStream *src, bool closeio, const SDL_FlightRe
         SDL_CloseIO(src);
     }
     if (!raw_buf) {
+        FR_ReleaseLockRef();
         return false;
     }
 
@@ -2011,12 +2101,14 @@ bool SDL_StartFlightReplayIO(SDL_IOStream *src, bool closeio, const SDL_FlightRe
     SDL_free(raw_buf);
     if (!valid || !plan) {
         FR_DestroyReplayPlan(plan);
+        FR_ReleaseLockRef();
         return false;
     }
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_OFF) {
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         FR_DestroyReplayPlan(plan);
         return SDL_SetError("Flight recorder is already active; call SDL_StopFlightRecorder() first");
     }
@@ -2034,7 +2126,7 @@ bool SDL_StartFlightReplayIO(SDL_IOStream *src, bool closeio, const SDL_FlightRe
     }
 
     g_fr.mode = SDL_FLIGHT_RECORDER_MODE_REPLAY;
-    g_fr.session_thread_id = SDL_GetCurrentThreadID();
+    FR_SetSessionThreadID(SDL_GetCurrentThreadID());
     g_fr.flags = active_flags;
     g_fr.replay = plan;
     g_fr.perf_frequency = plan->perf_frequency;
@@ -2057,7 +2149,8 @@ bool SDL_StartFlightReplayIO(SDL_IOStream *src, bool closeio, const SDL_FlightRe
 
     FR_UpdateReplayFinishedLocked();
     FR_UpdateHookMaskLocked();
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
@@ -2076,14 +2169,15 @@ bool SDL_StartFlightReplay(const char *path, const SDL_FlightRecorderConfig *con
 
 bool SDL_StopFlightRecorder(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return true;
     }
 
     bool ok = true;
     SDL_IOStream *to_close = NULL;
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD) {
         /* Disable hooks first so closing I/O never recursively records */
         SDL_SetAtomicInt(&SDL_flight_recorder_active_mask, 0);
@@ -2113,7 +2207,8 @@ bool SDL_StopFlightRecorder(void)
     }
 
     FR_ResetSessionStateLocked();
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 
     if (to_close) {
         if (!SDL_CloseIO(to_close)) {
@@ -2125,12 +2220,14 @@ bool SDL_StopFlightRecorder(void)
 
 SDL_FlightRecorderMode SDL_GetFlightRecorderMode(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return SDL_FLIGHT_RECORDER_MODE_OFF;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     const SDL_FlightRecorderMode mode = g_fr.mode;
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return mode;
 }
 
@@ -2139,24 +2236,27 @@ bool SDL_GetFlightRecorderStats(SDL_FlightRecorderStats *stats)
     CHECK_PARAM(!stats) {
         return SDL_InvalidParamError("stats");
     }
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         SDL_zerop(stats);
         return true;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     FR_UpdateReplayFinishedLocked();
     *stats = g_fr.stats;
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
 bool SDL_StepFlightRecorderFrame(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return true;
     }
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
         g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
         const Uint64 now_ns = SDL_GetTicksNS_Raw();
@@ -2170,15 +2270,18 @@ bool SDL_StepFlightRecorderFrame(void)
         pos += WriteVarU64(payload + pos, g_fr.stats.frame_count);
         pos += WriteVarU64(payload + pos, dt_ns);
         const bool ok = FR_EmitRecordLocked(SDLREC_TAG_FRAME_STEP, payload, pos);
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return ok;
     } else if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY) {
         g_fr.stats.frame_count++;
         FR_UpdateReplayFinishedLocked();
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return true;
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
@@ -2187,21 +2290,24 @@ bool SDL_AddFlightRecorderMarker(const char *label)
     CHECK_PARAM(!label) {
         return SDL_InvalidParamError("label");
     }
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return true;
     }
 
     const size_t slen = SDL_strnlen(label, SDLREC_MAX_MARKER_LEN + 1u);
     if (slen > SDLREC_MAX_MARKER_LEN) {
+        FR_ReleaseLockRef();
         return SDL_SetError("Flight recorder marker label exceeds maximum length (%u)", SDLREC_MAX_MARKER_LEN);
     }
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
         g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
         const size_t needed = 20u + slen;
         if (!FR_EnsureScratchLocked(needed)) {
-            SDL_UnlockMutex(g_fr.lock);
+            SDL_UnlockMutex(m);
+            FR_ReleaseLockRef();
             return false;
         }
         size_t pos = 0;
@@ -2215,24 +2321,28 @@ bool SDL_AddFlightRecorderMarker(const char *label)
         if (ok) {
             g_fr.stats.marker_count++;
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return ok;
     } else if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay) {
         if (g_fr.replay->cur_marker < g_fr.replay->num_markers) {
             g_fr.replay->cur_marker++;
             g_fr.stats.marker_count++;
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return true;
     }
 
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
 bool SDL_AddFlightRecorderStateHash(Uint64 hash)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return true;
     }
 
@@ -2241,7 +2351,7 @@ bool SDL_AddFlightRecorderStateHash(Uint64 hash)
     SDL_FlightRecorderDivergence div_info;
     bool diverged = false;
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
         g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
         const Uint64 cp_idx = g_fr.stats.state_hash_count;
@@ -2255,7 +2365,8 @@ bool SDL_AddFlightRecorderStateHash(Uint64 hash)
         if (ok) {
             g_fr.stats.state_hash_count++;
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return ok;
     } else if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay) {
         SDL_FlightReplayPlan *p = g_fr.replay;
@@ -2287,7 +2398,8 @@ bool SDL_AddFlightRecorderStateHash(Uint64 hash)
             }
         }
         FR_UpdateReplayFinishedLocked();
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
 
         if (diverged) {
             if (cb) {
@@ -2302,19 +2414,22 @@ bool SDL_AddFlightRecorderStateHash(Uint64 hash)
         return true;
     }
 
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return true;
 }
 
 void SDL_SetFlightRecorderDivergenceCallback(SDL_FlightRecorderDivergenceCallback callback, void *userdata)
 {
-    if (!FR_EnsureLock()) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
         return;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     g_fr.divergence_cb = callback;
     g_fr.divergence_userdata = userdata;
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 }
 
 bool SDL_ValidateFlightRecordingIO(SDL_IOStream *src, bool closeio, SDL_FlightRecorderStats *out_stats)
@@ -2368,17 +2483,25 @@ void SDL_InitFlightRecorderFromHints(void)
 
     if (SDL_strcasecmp(mode_str, "record") == 0) {
         if (SDL_StartFlightRecording(NULL, &cfg)) {
-            SDL_LockMutex(g_fr.lock);
-            g_fr.started_from_hints = true;
-            SDL_UnlockMutex(g_fr.lock);
+            SDL_Mutex *m = FR_AcquireLockRef();
+            if (m) {
+                SDL_LockMutex(m);
+                g_fr.started_from_hints = true;
+                SDL_UnlockMutex(m);
+                FR_ReleaseLockRef();
+            }
         } else {
             SDL_LogWarn(SDL_LOG_CATEGORY_SYSTEM, "SDL_FlightRecorder auto-record failed: %s", SDL_GetError());
         }
     } else if (SDL_strcasecmp(mode_str, "replay") == 0) {
         if (SDL_StartFlightReplay(NULL, &cfg)) {
-            SDL_LockMutex(g_fr.lock);
-            g_fr.started_from_hints = true;
-            SDL_UnlockMutex(g_fr.lock);
+            SDL_Mutex *m = FR_AcquireLockRef();
+            if (m) {
+                SDL_LockMutex(m);
+                g_fr.started_from_hints = true;
+                SDL_UnlockMutex(m);
+                FR_ReleaseLockRef();
+            }
         } else {
             SDL_LogWarn(SDL_LOG_CATEGORY_SYSTEM, "SDL_FlightRecorder auto-replay failed: %s", SDL_GetError());
         }
@@ -2392,9 +2515,13 @@ void SDL_InitFlightRecorderFromHints(void)
             }
         }
         if (SDL_StartFlightRingBuffer(&cfg)) {
-            SDL_LockMutex(g_fr.lock);
-            g_fr.started_from_hints = true;
-            SDL_UnlockMutex(g_fr.lock);
+            SDL_Mutex *m = FR_AcquireLockRef();
+            if (m) {
+                SDL_LockMutex(m);
+                g_fr.started_from_hints = true;
+                SDL_UnlockMutex(m);
+                FR_ReleaseLockRef();
+            }
         } else {
             SDL_LogWarn(SDL_LOG_CATEGORY_SYSTEM, "SDL_FlightRecorder auto-ringbuffer failed: %s", SDL_GetError());
         }
@@ -2414,19 +2541,21 @@ void SDL_FlightRecorder_OnAssertion(void)
 
 void SDL_QuitFlightRecorder(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m_check = FR_AcquireLockRef();
+    if (!m_check) {
         return;
     }
 
     bool should_dump_ring = false;
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m_check);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER && g_fr.started_from_hints) {
         const char *path = SDL_GetHint(SDL_HINT_SZ_FLIGHT_RECORDER_PATH);
         if (path && *path) {
             should_dump_ring = true;
         }
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m_check);
+    FR_ReleaseLockRef();
 
     if (should_dump_ring) {
         (void)SDL_DumpFlightRecorderRingBuffer(NULL);
@@ -2435,16 +2564,20 @@ void SDL_QuitFlightRecorder(void)
     (void)SDL_StopFlightRecorder();
 
     SDL_LockSpinlock(&g_fr_init_spinlock);
-    if (g_fr.lock) {
-        SDL_Mutex *m = g_fr.lock;
-        g_fr.lock = NULL;
+    SDL_Mutex *m = (SDL_Mutex *)SDL_SetAtomicPointer(&g_fr.lock_ptr, NULL);
+    if (m) {
         g_fr.started_from_hints = false;
         g_fr.divergence_cb = NULL;
         g_fr.divergence_userdata = NULL;
-        SDL_UnlockSpinlock(&g_fr_init_spinlock);
+    }
+    SDL_UnlockSpinlock(&g_fr_init_spinlock);
+
+    if (m) {
+        /* Wait for any concurrent hooks referencing the previous mutex to drain. */
+        while (SDL_GetAtomicInt(&g_fr_in_flight) > 0) {
+            SDL_CPUPauseInstruction();
+        }
         SDL_DestroyMutex(m);
-    } else {
-        SDL_UnlockSpinlock(&g_fr_init_spinlock);
     }
 }
 
@@ -2454,10 +2587,19 @@ void SDL_QuitFlightRecorder(void)
 
 Uint64 SDL_FlightRecorder_OnGetTicksNS(Uint64 raw_ns)
 {
-    if (!g_fr.lock || SDL_GetCurrentThreadID() != g_fr.session_thread_id) {
+    if (SDL_GetCurrentThreadID() != FR_GetSessionThreadID()) {
         return raw_ns ? raw_ns : SDL_GetTicksNS_Raw();
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
+        return raw_ns ? raw_ns : SDL_GetTicksNS_Raw();
+    }
+    SDL_LockMutex(m);
+    if (g_fr.dumping_ring) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
+        return raw_ns ? raw_ns : SDL_GetTicksNS_Raw();
+    }
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
         g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
         if (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_CLOCK) {
@@ -2475,7 +2617,8 @@ Uint64 SDL_FlightRecorder_OnGetTicksNS(Uint64 raw_ns)
             g_fr.last_ticks_ns = raw_ns;
             g_fr.stats.clock_samples++;
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return raw_ns;
     } else if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
                (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_CLOCK)) {
@@ -2493,19 +2636,30 @@ Uint64 SDL_FlightRecorder_OnGetTicksNS(Uint64 raw_ns)
             FR_UpdateReplayFinishedLocked();
         }
         const Uint64 out_ns = p->cur_ticks_ns;
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return out_ns;
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return raw_ns ? raw_ns : SDL_GetTicksNS_Raw();
 }
 
 Uint64 SDL_FlightRecorder_OnGetPerformanceCounter(Uint64 raw_counter)
 {
-    if (!g_fr.lock || SDL_GetCurrentThreadID() != g_fr.session_thread_id) {
+    if (SDL_GetCurrentThreadID() != FR_GetSessionThreadID()) {
         return raw_counter ? raw_counter : SDL_SYS_GetPerformanceCounter();
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
+        return raw_counter ? raw_counter : SDL_SYS_GetPerformanceCounter();
+    }
+    SDL_LockMutex(m);
+    if (g_fr.dumping_ring) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
+        return raw_counter ? raw_counter : SDL_SYS_GetPerformanceCounter();
+    }
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
         g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
         if (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_CLOCK) {
@@ -2523,7 +2677,8 @@ Uint64 SDL_FlightRecorder_OnGetPerformanceCounter(Uint64 raw_counter)
             g_fr.last_perf_counter = raw_counter;
             g_fr.stats.clock_samples++;
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return raw_counter;
     } else if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
                (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_CLOCK)) {
@@ -2541,26 +2696,34 @@ Uint64 SDL_FlightRecorder_OnGetPerformanceCounter(Uint64 raw_counter)
             FR_UpdateReplayFinishedLocked();
         }
         const Uint64 out_val = p->cur_perf_counter;
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return out_val;
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return raw_counter ? raw_counter : SDL_SYS_GetPerformanceCounter();
 }
 
 Uint64 SDL_FlightRecorder_OnGetPerformanceFrequency(Uint64 raw_freq)
 {
-    if (!g_fr.lock || SDL_GetCurrentThreadID() != g_fr.session_thread_id) {
+    if (SDL_GetCurrentThreadID() != FR_GetSessionThreadID()) {
         return raw_freq;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
+        return raw_freq;
+    }
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
         (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_CLOCK)) {
         const Uint64 freq = g_fr.replay->perf_frequency;
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return freq;
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return raw_freq;
 }
 
@@ -2589,11 +2752,17 @@ Uint64 SDL_GetPerformanceFrequency(void)
 
 Uint64 SDL_FlightRecorder_OnSrand(Uint64 requested_seed)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return requested_seed ? requested_seed : SDL_SYS_GetPerformanceCounter();
     }
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
+    if (g_fr.dumping_ring) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
+        return requested_seed ? requested_seed : SDL_SYS_GetPerformanceCounter();
+    }
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
         g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
         Uint64 resolved = requested_seed ? requested_seed : SDL_SYS_GetPerformanceCounter();
@@ -2604,7 +2773,8 @@ Uint64 SDL_FlightRecorder_OnSrand(Uint64 requested_seed)
                 g_fr.stats.prng_reseeds++;
             }
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return resolved;
     } else if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
                (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_RANDOM)) {
@@ -2615,11 +2785,13 @@ Uint64 SDL_FlightRecorder_OnSrand(Uint64 requested_seed)
             g_fr.stats.prng_reseeds++;
             FR_UpdateReplayFinishedLocked();
         }
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return out_seed;
     }
 
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return requested_seed ? requested_seed : SDL_SYS_GetPerformanceCounter();
 }
 
@@ -2658,18 +2830,24 @@ bool SDL_FlightRecorder_IsInjectingEvent(void)
 
 void SDL_FlightRecorder_OnEventAdded(const SDL_Event *event)
 {
-    if (!event || event->type == SDL_EVENT_POLL_SENTINEL || !g_fr.lock) {
+    if (!event || event->type == SDL_EVENT_POLL_SENTINEL) {
         return;
     }
     if (SDL_FlightRecorder_IsInjectingEvent()) {
         return;
     }
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
+        return;
+    }
 
-    SDL_LockMutex(g_fr.lock);
-    if ((g_fr.mode != SDL_FLIGHT_RECORDER_MODE_RECORD &&
+    SDL_LockMutex(m);
+    if (g_fr.dumping_ring ||
+        (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_RECORD &&
          g_fr.mode != SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) ||
         !(g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_EVENTS)) {
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return;
     }
 
@@ -2731,7 +2909,8 @@ void SDL_FlightRecorder_OnEventAdded(const SDL_Event *event)
     }
 
     if (!FR_EnsureScratchLocked(extra_max)) {
-        SDL_UnlockMutex(g_fr.lock);
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return;
     }
 
@@ -2783,16 +2962,19 @@ void SDL_FlightRecorder_OnEventAdded(const SDL_Event *event)
         g_fr.stats.event_count++;
         g_fr.events_since_barrier++;
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 }
 
 void SDL_FlightRecorder_OnPumpBarrier(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return;
     }
-    SDL_LockMutex(g_fr.lock);
-    if ((g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
+    SDL_LockMutex(m);
+    if (!g_fr.dumping_ring &&
+        (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
          g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) &&
         (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_EVENTS)) {
         Uint8 payload[24];
@@ -2802,7 +2984,8 @@ void SDL_FlightRecorder_OnPumpBarrier(void)
         g_fr.events_since_barrier = 0;
         (void)FR_EmitRecordLocked(SDLREC_TAG_PUMP_BARRIER, payload, pos);
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 }
 
 static const char **FR_AllocTemporaryStringArray(char **strings, Sint32 count)
@@ -2838,7 +3021,8 @@ static const char **FR_AllocTemporaryStringArray(char **strings, Sint32 count)
 
 bool SDL_FlightRecorder_InjectNextEventBatch(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return false;
     }
 
@@ -2848,42 +3032,53 @@ bool SDL_FlightRecorder_InjectNextEventBatch(void)
     size_t batch_count = 0;
     bool has_more = false;
 
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
         (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_EVENTS)) {
         SDL_FlightReplayPlan *p = g_fr.replay;
         if (p->cur_batch < p->num_batches) {
-            const SDL_FlightEventBatch b = p->batches[p->cur_batch++];
+            const SDL_FlightEventBatch b = p->batches[p->cur_batch];
             batch_count = b.count;
             if (batch_count > 0) {
+                if (batch_count > SDL_SIZE_MAX / sizeof(SDL_FlightReplayEvent)) {
+                    SDL_UnlockMutex(m);
+                    FR_ReleaseLockRef();
+                    return false;
+                }
                 batch_copy = (SDL_FlightReplayEvent *)SDL_malloc(batch_count * sizeof(SDL_FlightReplayEvent));
-                if (batch_copy) {
-                    for (size_t i = 0; i < batch_count; ++i) {
-                        const SDL_FlightReplayEvent *src = &p->events[b.start_index + i];
-                        batch_copy[i].event = src->event;
-                        batch_copy[i].str_kind = src->str_kind;
-                        batch_copy[i].str1 = src->str1 ? SDL_strdup(src->str1) : NULL;
-                        batch_copy[i].str2 = src->str2 ? SDL_strdup(src->str2) : NULL;
-                        batch_copy[i].str_array = NULL;
-                        batch_copy[i].str_array_count = 0;
-                        if (src->str_array && src->str_array_count > 0) {
-                            batch_copy[i].str_array = (char **)SDL_calloc((size_t)src->str_array_count, sizeof(char *));
-                            if (batch_copy[i].str_array) {
-                                batch_copy[i].str_array_count = src->str_array_count;
-                                for (Sint32 j = 0; j < src->str_array_count; ++j) {
-                                    batch_copy[i].str_array[j] = src->str_array[j] ? SDL_strdup(src->str_array[j]) : NULL;
-                                }
+                if (!batch_copy) {
+                    /* Do not advance cur_batch or stats on OOM so caller/retry stays consistent */
+                    SDL_UnlockMutex(m);
+                    FR_ReleaseLockRef();
+                    return false;
+                }
+                for (size_t i = 0; i < batch_count; ++i) {
+                    const SDL_FlightReplayEvent *src = &p->events[b.start_index + i];
+                    batch_copy[i].event = src->event;
+                    batch_copy[i].str_kind = src->str_kind;
+                    batch_copy[i].str1 = src->str1 ? SDL_strdup(src->str1) : NULL;
+                    batch_copy[i].str2 = src->str2 ? SDL_strdup(src->str2) : NULL;
+                    batch_copy[i].str_array = NULL;
+                    batch_copy[i].str_array_count = 0;
+                    if (src->str_array && src->str_array_count > 0) {
+                        batch_copy[i].str_array = (char **)SDL_calloc((size_t)src->str_array_count, sizeof(char *));
+                        if (batch_copy[i].str_array) {
+                            batch_copy[i].str_array_count = src->str_array_count;
+                            for (Sint32 j = 0; j < src->str_array_count; ++j) {
+                                batch_copy[i].str_array[j] = src->str_array[j] ? SDL_strdup(src->str_array[j]) : NULL;
                             }
                         }
                     }
                 }
             }
+            p->cur_batch++;
             g_fr.stats.event_count += batch_count;
             has_more = (p->cur_batch < p->num_batches) || (batch_count > 0);
             FR_UpdateReplayFinishedLocked();
         }
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 
     if (batch_copy) {
         SDL_AddAtomicInt(&g_fr_injecting_depth, 1);
@@ -2938,22 +3133,29 @@ bool SDL_FlightRecorder_InjectNextEventBatch(void)
 
 Uint64 SDL_FlightRecorder_NextAsyncIOSeqID(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return 0;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     const Uint64 id = ++g_fr.asyncio_seq_counter;
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return id;
 }
 
 void SDL_FlightRecorder_OnAsyncIOCompleted(Uint64 seq_id, const SDL_AsyncIOOutcome *outcome)
 {
-    if (!outcome || !g_fr.lock || seq_id == 0) {
+    if (!outcome || seq_id == 0) {
         return;
     }
-    SDL_LockMutex(g_fr.lock);
-    if ((g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
+        return;
+    }
+    SDL_LockMutex(m);
+    if (!g_fr.dumping_ring &&
+        (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RECORD ||
          g_fr.mode == SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) &&
         (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_ASYNCIO)) {
         Uint8 payload[48];
@@ -2968,15 +3170,20 @@ void SDL_FlightRecorder_OnAsyncIOCompleted(Uint64 seq_id, const SDL_AsyncIOOutco
             g_fr.stats.asyncio_completions++;
         }
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 }
 
 bool SDL_FlightRecorder_PeekExpectedAsyncIOSeqID(Uint64 *out_seq_id)
 {
-    if (!out_seq_id || !g_fr.lock) {
+    if (!out_seq_id) {
         return false;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
+        return false;
+    }
+    SDL_LockMutex(m);
     bool have = false;
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
         (g_fr.flags & SDL_FLIGHT_RECORDER_FLAG_ASYNCIO) &&
@@ -2984,21 +3191,24 @@ bool SDL_FlightRecorder_PeekExpectedAsyncIOSeqID(Uint64 *out_seq_id)
         *out_seq_id = g_fr.replay->asyncio_records[g_fr.replay->cur_asyncio].seq_id;
         have = true;
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
     return have;
 }
 
 void SDL_FlightRecorder_ConsumeExpectedAsyncIOSeqID(void)
 {
-    if (!g_fr.lock) {
+    SDL_Mutex *m = FR_AcquireLockRef();
+    if (!m) {
         return;
     }
-    SDL_LockMutex(g_fr.lock);
+    SDL_LockMutex(m);
     if (g_fr.mode == SDL_FLIGHT_RECORDER_MODE_REPLAY && g_fr.replay &&
         g_fr.replay->cur_asyncio < g_fr.replay->num_asyncio_records) {
         g_fr.replay->cur_asyncio++;
         g_fr.stats.asyncio_completions++;
         FR_UpdateReplayFinishedLocked();
     }
-    SDL_UnlockMutex(g_fr.lock);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
 }

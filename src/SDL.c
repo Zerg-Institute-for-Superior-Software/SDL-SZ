@@ -771,7 +771,6 @@ void SDL_Quit(void)
 {
     SDL_bInMainQuit = true;
 
-    SDL_QuitFlightRecorder();
     SDL_QuitAutomation();
     SDL_QuitXRay();
     SDL_QuitLatency();
@@ -790,6 +789,10 @@ void SDL_Quit(void)
 
     SDL_QuitTimers();
     SDL_QuitAsyncIO();
+
+    // Stop Flight Recorder after worker-owning subsystems have torn down,
+    // while hints, properties, I/O, and logging remain available for ring-buffer dumps.
+    SDL_QuitFlightRecorder();
 
     SDL_SetObjectsInvalid();
     SDL_AssertionsQuit();
