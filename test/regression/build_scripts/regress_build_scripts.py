@@ -134,7 +134,71 @@ def release_library_paths(tmp: pathlib.Path) -> None:
                     {"INCLUDE": "C:/a/include;C:/b/include;%INCLUDE%", "LIB": "C:/a/lib;C:/b/lib;%LIB%"})
 
 
+def djgpp_dxe_linker_wrapper(tmp: pathlib.Path) -> None:
+    """djgpp-dxe-linker-wrapper.py must safely parse -Wl, flags, missing --/-o, omitted library paths, and -nostdlib."""
+    wrapper = load_build_script("djgpp-dxe-linker-wrapper.py")
+
+    # -Wl, as the first linker flag must advance the loop and split flags without UnboundLocalError or skipping args
+    cmd = wrapper.build_dxe3gen_command([
+        "djgpp-dxe-linker-wrapper.py",
+        "--dxe3gen=/usr/bin/dxe3gen",
+        "--import-library", "libSDL3.dxe.a",
+        "--library-paths", "/djgpp/lib", "/djgpp/i586/lib",
+        "--",
+        "i586-pc-msdosdjgpp-gcc",
+        "-Wl,--whole-archive,-z,now",
+        "-shared", "-fPIC", "-O2",
+        "-I", "/include/dir", "-I/other/inc",
+        "-D", "FOO=1", "-DBAR=2",
+        "-o", "SDL3.dxe",
+        "a.o", "b.o",
+    ])
+    check_equal("full dxe3gen command", cmd, [
+        "/usr/bin/dxe3gen",
+        "-o", "SDL3.dxe",
+        "-U",
+        "-Y", "libSDL3.dxe.a",
+        "-L/djgpp/lib",
+        "-L/djgpp/i586/lib",
+        "--whole-archive", "-z", "now",
+        "a.o", "b.o",
+        "-lgcc",
+    ])
+
+    # Omitting -- and --library-paths must not raise ValueError or TypeError
+    cmd_no_sep = wrapper.build_dxe3gen_command([
+        "djgpp-dxe-linker-wrapper.py",
+        "gcc",
+        "-o", "out.dxe",
+        "foo.o",
+    ])
+    check_equal("command without -- separator", cmd_no_sep, [
+        "dxe3gen", "-o", "out.dxe", "-U", "foo.o", "-lgcc",
+    ])
+
+    # -nostdlib and -nodefaultlibs must suppress appending -lgcc
+    cmd_nostdlib = wrapper.build_dxe3gen_command([
+        "djgpp-dxe-linker-wrapper.py", "--",
+        "gcc", "-nostdlib", "-o", "out.dxe", "foo.o",
+    ])
+    check_equal("command with -nostdlib", cmd_nostdlib, [
+        "dxe3gen", "-o", "out.dxe", "-U", "-nostdlib", "foo.o",
+    ])
+
+    # Missing -o or dangling -o must fail cleanly with return code 2 instead of crashing subprocess.run
+    check_equal("missing -o returns None", wrapper.build_dxe3gen_command([
+        "djgpp-dxe-linker-wrapper.py", "--", "gcc", "foo.o",
+    ]), None)
+    check_equal("dangling -o returns None", wrapper.build_dxe3gen_command([
+        "djgpp-dxe-linker-wrapper.py", "--", "gcc", "foo.o", "-o",
+    ]), None)
+    check_equal("missing -o main rc", wrapper.main([
+        "djgpp-dxe-linker-wrapper.py", "--", "gcc", "foo.o",
+    ]), 2)
+
+
 CASES = {
+    "djgpp_dxe_linker_wrapper": djgpp_dxe_linker_wrapper,
     "gdk_requested_ref": gdk_requested_ref,
     "release_library_paths": release_library_paths,
     "stdlib_usage_in_any_path": stdlib_usage_in_any_path,
