@@ -23,6 +23,9 @@
 #undef HAVE_INDEX
 #undef HAVE_STRRCHR
 #undef HAVE_RINDEX
+#undef HAVE_STRLCAT
+#undef HAVE_WCSLCAT
+#undef HAVE__STRREV
 #include "stdlib/SDL_string.c"
 
 #undef HAVE_CEIL
@@ -137,10 +140,131 @@ static void round_to_nearest(void)
     }
 }
 
+static SDL_malloc_func orig_qsort_malloc;
+static SDL_calloc_func orig_qsort_calloc;
+static SDL_realloc_func orig_qsort_realloc;
+static SDL_free_func orig_qsort_free;
+static int qsort_alloc_count;
+
+static void *SDLCALL count_qsort_malloc(size_t size)
+{
+    ++qsort_alloc_count;
+    return orig_qsort_malloc(size);
+}
+
+static void *SDLCALL count_qsort_calloc(size_t nmemb, size_t size)
+{
+    ++qsort_alloc_count;
+    return orig_qsort_calloc(nmemb, size);
+}
+
+static void *SDLCALL count_qsort_realloc(void *mem, size_t size)
+{
+    ++qsort_alloc_count;
+    return orig_qsort_realloc(mem, size);
+}
+
+static void SDLCALL count_qsort_free(void *mem)
+{
+    orig_qsort_free(mem);
+}
+
+static int SDLCALL cmp_u64_asc(const void *a, const void *b)
+{
+    const Uint64 va = *(const Uint64 *)a;
+    const Uint64 vb = *(const Uint64 *)b;
+    return (va < vb) ? -1 : ((va > vb) ? 1 : 0);
+}
+
+static int SDLCALL cmp_dummy_r(void *ud, const void *a, const void *b)
+{
+    (void)ud;
+    (void)a;
+    (void)b;
+    return 0;
+}
+
+static void strlcat_wcslcat_unterminated(void)
+{
+    char buf[4] = { 'a', 'b', 'c', 'd' };
+    CHECK_INT((int)SDL_strlcat(buf, "xy", sizeof(buf)), 6);
+    CHECK(buf[0] == 'a' && buf[1] == 'b' && buf[2] == 'c' && buf[3] == 'd');
+    CHECK_INT((int)SDL_strlcat(buf, "xyz", 0), 3);
+
+    wchar_t wbuf[4] = { L'a', L'b', L'c', L'd' };
+    CHECK_INT((int)SDL_wcslcat(wbuf, L"xy", 4), 6);
+    CHECK(wbuf[0] == L'a' && wbuf[1] == L'b' && wbuf[2] == L'c' && wbuf[3] == L'd');
+    CHECK_INT((int)SDL_wcslcat(wbuf, L"xyz", 0), 3);
+}
+
+static void strrev_empty_and_single(void)
+{
+    char empty[1] = { '\0' };
+    char single[2] = { 'Z', '\0' };
+    char word[6] = "SDL3!";
+
+    CHECK(SDL_strrev(empty) == empty);
+    CHECK_INT(empty[0], '\0');
+
+    CHECK(SDL_strrev(single) == single);
+    CHECK_INT(single[0], 'Z');
+    CHECK_INT(single[1], '\0');
+
+    CHECK(SDL_strrev(word) == word);
+    CHECK_INT(SDL_strcmp(word, "!3LDS"), 0);
+}
+
+static void strcasecmp_ascii_and_unicode(void)
+{
+    CHECK_INT(SDL_strcasecmp("", ""), 0);
+    CHECK_INT(SDL_strcasecmp("SDL_Hint_Value_123", "sdl_hint_value_123"), 0);
+    CHECK(SDL_strcasecmp("abc", "ABD") < 0);
+    CHECK(SDL_strcasecmp("abd", "ABC") > 0);
+    CHECK(SDL_strcasecmp("ab", "abc") < 0);
+    CHECK(SDL_strcasecmp("abc", "ab") > 0);
+
+    CHECK_INT(SDL_strncasecmp("HelloWorld", "hElLoXYZ", 5), 0);
+    CHECK(SDL_strncasecmp("HelloWorld", "hElLoXYZ", 6) < 0);
+    CHECK_INT(SDL_strncasecmp("abc", "xyz", 0), 0);
+
+    /* Non-ASCII Unicode case folding (U+00DF 'ß' -> "ss", U+00E9 'é' / U+00C9 'É') */
+    CHECK_INT(SDL_strcasecmp("stra\xC3\x9F" "e", "STRASSE"), 0);
+    CHECK_INT(SDL_strcasecmp("caf\xC3\xA9", "CAF\xC3\x89"), 0);
+    CHECK_INT(SDL_strncasecmp("caf\xC3\xA9" "x", "CAF\xC3\x89" "y", 5), 0);
+}
+
+static void qsort_zero_size_and_zero_alloc(void)
+{
+    Uint8 dummy[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    /* size == 0 must return safely without dividing by zero or corrupting memory */
+    SDL_qsort(dummy, 8, 0, cmp_u64_asc);
+    SDL_qsort_r(dummy, 8, 0, cmp_dummy_r, NULL);
+
+    Uint64 vals[64];
+    for (int i = 0; i < 64; ++i) {
+        vals[i] = (Uint64)((i * 37 + 13) % 64);
+    }
+
+    SDL_GetMemoryFunctions(&orig_qsort_malloc, &orig_qsort_calloc, &orig_qsort_realloc, &orig_qsort_free);
+    qsort_alloc_count = 0;
+    SDL_SetMemoryFunctions(count_qsort_malloc, count_qsort_calloc, count_qsort_realloc, count_qsort_free);
+    SDL_qsort(vals, 64, sizeof(vals[0]), cmp_u64_asc);
+    SDL_SetMemoryFunctions(orig_qsort_malloc, orig_qsort_calloc, orig_qsort_realloc, orig_qsort_free);
+
+    CHECK_INT(qsort_alloc_count, 0);
+    for (int i = 0; i < 64; ++i) {
+        CHECK_INT((int)vals[i], i);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "memcmp_unsigned_bytes", memcmp_unsigned_bytes },
     { "strchr_high_bytes", strchr_high_bytes },
     { "round_to_nearest", round_to_nearest },
+    { "strlcat_wcslcat_unterminated", strlcat_wcslcat_unterminated },
+    { "strrev_empty_and_single", strrev_empty_and_single },
+    { "strcasecmp_ascii_and_unicode", strcasecmp_ascii_and_unicode },
+    { "qsort_zero_size_and_zero_alloc", qsort_zero_size_and_zero_alloc },
     { NULL, NULL }
 };
 

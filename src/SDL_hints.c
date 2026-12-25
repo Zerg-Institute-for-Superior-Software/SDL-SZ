@@ -21,6 +21,7 @@
 #include "SDL_internal.h"
 
 #include "SDL_hints_c.h"
+#include "SDL_properties_c.h"
 
 #ifdef SDL_PLATFORM_ANDROID
 #include "core/android/SDL_android.h"
@@ -315,16 +316,14 @@ const char *SDL_GetHint(const char *name)
 
     const SDL_PropertiesID hints = GetHintProperties(false);
     if (hints) {
-        SDL_LockProperties(hints);
-
-        SDL_Hint *hint = (SDL_Hint *)SDL_GetPointerProperty(hints, name, NULL);
+        void *lock_handle = NULL;
+        SDL_Hint *hint = (SDL_Hint *)SDL_LockAndGetPointerProperty(hints, name, &lock_handle);
         if (hint) {
             if (!result || hint->priority == SDL_HINT_OVERRIDE) {
                 result = SDL_GetPersistentString(hint->value);
             }
         }
-
-        SDL_UnlockProperties(hints);
+        SDL_UnlockPropertiesHandle(lock_handle);
     }
 
     return result;

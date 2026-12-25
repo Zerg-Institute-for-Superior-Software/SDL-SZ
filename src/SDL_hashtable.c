@@ -98,10 +98,71 @@ SDL_HashTable *SDL_CreateHashTable(int estimated_capacity, bool threadsafe, SDL_
     return table;
 }
 
+static SDL_INLINE Uint32 hash_string_inline(const char *str)
+{
+    const unsigned char *s = (const unsigned char *)str;
+    Uint32 hash = 5381;
+    unsigned char c;
+    while ((c = *s++) != 0) {
+        hash = ((hash << 5) + hash) ^ (Uint32)c;
+    }
+    return hash;
+}
+
+static SDL_INLINE Uint32 hash_pointer_inline(const void *key)
+{
+    uintptr_t v = (uintptr_t)key;
+#if SIZE_MAX > 0xFFFFFFFFu
+    v ^= v >> 33;
+    v *= (uintptr_t)0xff51afd7ed558ccdULL;
+    v ^= v >> 33;
+    v *= (uintptr_t)0xc4ceb9fe1a85ec53ULL;
+    v ^= v >> 33;
+    return (Uint32)v;
+#else
+    Uint32 x = (Uint32)v;
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return x;
+#endif
+}
+
 static SDL_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void *key)
 {
     const Uint32 BitMixer = 0x9E3779B1u;
-    return table->hash(table->userdata, key) * BitMixer;
+    Uint32 h;
+    if (table->hash == SDL_HashID) {
+        h = (Uint32)(uintptr_t)key;
+    } else if (table->hash == SDL_HashString) {
+        h = hash_string_inline((const char *)key);
+    } else if (table->hash == SDL_HashPointer) {
+        h = hash_pointer_inline(key);
+    } else {
+        h = table->hash(table->userdata, key);
+    }
+    return h * BitMixer;
+}
+
+static SDL_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const void *b)
+{
+    if (ht->keymatch == SDL_KeyMatchID || ht->keymatch == SDL_KeyMatchPointer) {
+        return (a == b);
+    }
+    if (ht->keymatch == SDL_KeyMatchString) {
+        if (a == b) {
+            return true;
+        }
+        if (!a || !b) {
+            return false;
+        }
+        const char *sa = (const char *)a;
+        const char *sb = (const char *)b;
+        return (sa[0] == sb[0]) && (SDL_strcmp(sa, sb) == 0);
+    }
+    return ht->keymatch(ht->userdata, a, b);
 }
 
 static SDL_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Uint32 num_buckets)
@@ -114,7 +175,7 @@ static SDL_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Ui
     return actual_idx - zero_idx;
 }
 
-static SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 hash, Uint32 *i, Uint32 *probe_len)
+static SDL_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 hash, Uint32 *i, Uint32 *probe_len)
 {
     Uint32 hash_mask = ht->hash_mask;
     Uint32 max_probe_len = ht->max_probe_len;
@@ -129,7 +190,7 @@ static SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 
             return NULL;
         }
 
-        if (item_hash == hash && ht->keymatch(ht->userdata, item->key, key)) {
+        if (item_hash == hash && keys_match(ht, item->key, key)) {
             return item;
         }
 
@@ -148,7 +209,7 @@ static SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 
     }
 }
 
-static SDL_HashItem *find_first_item(const SDL_HashTable *ht, const void *key, Uint32 hash)
+static SDL_INLINE SDL_HashItem *find_first_item(const SDL_HashTable *ht, const void *key, Uint32 hash)
 {
     Uint32 i = hash & ht->hash_mask;
     Uint32 probe_len = 0;
@@ -278,15 +339,17 @@ static bool resize(SDL_HashTable *ht, Uint32 new_size)
 static bool maybe_resize(SDL_HashTable *ht)
 {
     const Uint32 capacity = ht->hash_mask + 1;
-
-    if (capacity >= MAX_HASHTABLE_SIZE) {
-        return false;
-    }
-
     const Uint32 max_load_factor = 217; // range: 0-255; 217 is roughly 85%
     const Uint32 resize_threshold = (Uint32)((max_load_factor * (Uint64)capacity) >> 8);
 
     if (ht->num_occupied_slots > resize_threshold) {
+        if (capacity >= MAX_HASHTABLE_SIZE) {
+            // Keep at least one empty slot so Robin Hood insertion and backward-shift deletion always terminate.
+            if (ht->num_occupied_slots >= capacity) {
+                return SDL_SetError("Hash table is full");
+            }
+            return true;
+        }
         return resize(ht, capacity * 2);
     }
 
@@ -301,7 +364,9 @@ bool SDL_InsertIntoHashTable(SDL_HashTable *table, const void *key, const void *
 
     bool result = false;
 
-    SDL_LockRWLockForWriting(table->lock);
+    if (table->lock) {
+        SDL_LockRWLockForWriting(table->lock);
+    }
 
     const Uint32 hash = calc_hash(table, key);
     SDL_HashItem *item = find_first_item(table, key, hash);
@@ -345,7 +410,9 @@ bool SDL_InsertIntoHashTable(SDL_HashTable *table, const void *key, const void *
         }
     }
 
-    SDL_UnlockRWLock(table->lock);
+    if (table->lock) {
+        SDL_UnlockRWLock(table->lock);
+    }
     return result;
 }
 
@@ -358,7 +425,9 @@ bool SDL_FindInHashTable(const SDL_HashTable *table, const void *key, const void
         return SDL_InvalidParamError("table");
     }
 
-    SDL_LockRWLockForReading(table->lock);
+    if (table->lock) {
+        SDL_LockRWLockForReading(table->lock);
+    }
 
     bool result = false;
     const Uint32 hash = calc_hash(table, key);
@@ -370,7 +439,9 @@ bool SDL_FindInHashTable(const SDL_HashTable *table, const void *key, const void
         result = true;
     }
 
-    SDL_UnlockRWLock(table->lock);
+    if (table->lock) {
+        SDL_UnlockRWLock(table->lock);
+    }
 
     return result;
 }
@@ -381,7 +452,9 @@ bool SDL_RemoveFromHashTable(SDL_HashTable *table, const void *key)
         return SDL_InvalidParamError("table");
     }
 
-    SDL_LockRWLockForWriting(table->lock);
+    if (table->lock) {
+        SDL_LockRWLockForWriting(table->lock);
+    }
 
     bool result = false;
     const Uint32 hash = calc_hash(table, key);
@@ -391,7 +464,41 @@ bool SDL_RemoveFromHashTable(SDL_HashTable *table, const void *key)
         result = true;
     }
 
-    SDL_UnlockRWLock(table->lock);
+    if (table->lock) {
+        SDL_UnlockRWLock(table->lock);
+    }
+    return result;
+}
+
+bool SDL_RemoveFromHashTableValue(SDL_HashTable *table, const void *key, const void **value)
+{
+    CHECK_PARAM(!table) {
+        if (value) {
+            *value = NULL;
+        }
+        return SDL_InvalidParamError("table");
+    }
+
+    if (table->lock) {
+        SDL_LockRWLockForWriting(table->lock);
+    }
+
+    bool result = false;
+    const Uint32 hash = calc_hash(table, key);
+    SDL_HashItem *item = find_first_item(table, key, hash);
+    if (item) {
+        if (value) {
+            *value = item->value;
+        }
+        delete_item(table, item);
+        result = true;
+    } else if (value) {
+        *value = NULL;
+    }
+
+    if (table->lock) {
+        SDL_UnlockRWLock(table->lock);
+    }
     return result;
 }
 
@@ -404,7 +511,9 @@ bool SDL_IterateHashTable(const SDL_HashTable *table, SDL_HashTableIterateCallba
         return SDL_InvalidParamError("callback");
     }
 
-    SDL_LockRWLockForReading(table->lock);
+    if (table->lock) {
+        SDL_LockRWLockForReading(table->lock);
+    }
     SDL_HashItem *end = table->table + (table->hash_mask + 1);
     Uint32 num_iterated = 0;
 
@@ -418,7 +527,9 @@ bool SDL_IterateHashTable(const SDL_HashTable *table, SDL_HashTableIterateCallba
         }
     }
 
-    SDL_UnlockRWLock(table->lock);
+    if (table->lock) {
+        SDL_UnlockRWLock(table->lock);
+    }
     return true;
 }
 
@@ -429,9 +540,13 @@ int SDL_GetNumHashTableItems(SDL_HashTable *table)
         return 0;
     }
 
-    SDL_LockRWLockForReading(table->lock);
+    if (table->lock) {
+        SDL_LockRWLockForReading(table->lock);
+    }
     const int retval = (int) table->num_occupied_slots;
-    SDL_UnlockRWLock(table->lock);
+    if (table->lock) {
+        SDL_UnlockRWLock(table->lock);
+    }
     return retval;
 }
 
@@ -458,13 +573,18 @@ static void destroy_all(SDL_HashTable *table)
 void SDL_ClearHashTable(SDL_HashTable *table)
 {
     if (table) {
-        SDL_LockRWLockForWriting(table->lock);
+        if (table->lock) {
+            SDL_LockRWLockForWriting(table->lock);
+        }
         {
             destroy_all(table);
             SDL_memset(table->table, 0, sizeof(*table->table) * (table->hash_mask + 1));
             table->num_occupied_slots = 0;
+            table->max_probe_len = 0;
         }
-        SDL_UnlockRWLock(table->lock);
+        if (table->lock) {
+            SDL_UnlockRWLock(table->lock);
+        }
     }
 }
 
@@ -480,20 +600,10 @@ void SDL_DestroyHashTable(SDL_HashTable *table)
     }
 }
 
-// this is djb's xor hashing function.
-static SDL_INLINE Uint32 hash_string_djbxor(const char *str, size_t len)
-{
-    Uint32 hash = 5381;
-    while (len--) {
-        hash = ((hash << 5) + hash) ^ *(str++);
-    }
-    return hash;
-}
-
 Uint32 SDL_HashPointer(void *unused, const void *key)
 {
     (void)unused;
-    return SDL_murmur3_32(&key, sizeof(key), 0);
+    return hash_pointer_inline(key);
 }
 
 bool SDL_KeyMatchPointer(void *unused, const void *a, const void *b)
@@ -502,11 +612,11 @@ bool SDL_KeyMatchPointer(void *unused, const void *a, const void *b)
     return (a == b);
 }
 
+// Single-pass djb's xor hashing function (avoids scanning the string twice via SDL_strlen).
 Uint32 SDL_HashString(void *unused, const void *key)
 {
     (void)unused;
-    const char *str = (const char *)key;
-    return hash_string_djbxor(str, SDL_strlen(str));
+    return hash_string_inline((const char *)key);
 }
 
 bool SDL_KeyMatchString(void *unused, const void *a, const void *b)

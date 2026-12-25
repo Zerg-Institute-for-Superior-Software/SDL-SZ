@@ -12,7 +12,8 @@
 
 /* Tests for property cleanup callbacks that run during SDL_Quit() */
 
-#include <SDL3/SDL.h>
+#include "SDL_internal.h"
+#include "SDL_hashtable.h"
 
 #include "regression.h"
 
@@ -93,9 +94,86 @@ static void quit_cleanup_creates_properties(void)
     CheckNextSession();
 }
 
+typedef struct ConcurrentDestroyCtx
+{
+    SDL_AtomicInt go;
+    SDL_PropertiesID target;
+} ConcurrentDestroyCtx;
+
+static SDL_AtomicInt concurrent_cleanups;
+
+static void SDLCALL CountConcurrentCleanup(void *userdata, void *value)
+{
+    (void)userdata;
+    (void)value;
+    (void)SDL_AddAtomicInt(&concurrent_cleanups, 1);
+}
+
+static int SDLCALL DestroyWorker(void *data)
+{
+    ConcurrentDestroyCtx *ctx = (ConcurrentDestroyCtx *)data;
+    while (!SDL_GetAtomicInt(&ctx->go)) {
+        SDL_CPUPauseInstruction();
+    }
+    SDL_DestroyProperties(ctx->target);
+    return 0;
+}
+
+static void concurrent_destroy_no_double_free(void)
+{
+    REQUIRE(SDL_Init(0));
+    for (int iter = 0; iter < 100; ++iter) {
+        SDL_PropertiesID props = SDL_CreateProperties();
+        REQUIRE(props != 0);
+        SDL_SetAtomicInt(&concurrent_cleanups, 0);
+        REQUIRE(SDL_SetPointerPropertyWithCleanup(props, "item", (void *)(uintptr_t)0x1234, CountConcurrentCleanup, NULL));
+
+        ConcurrentDestroyCtx ctx;
+        SDL_SetAtomicInt(&ctx.go, 0);
+        ctx.target = props;
+
+        SDL_Thread *threads[4];
+        for (int t = 0; t < 4; ++t) {
+            threads[t] = SDL_CreateThread(DestroyWorker, "destroy", &ctx);
+            REQUIRE(threads[t] != NULL);
+        }
+        SDL_SetAtomicInt(&ctx.go, 1);
+        for (int t = 0; t < 4; ++t) {
+            SDL_WaitThread(threads[t], NULL);
+        }
+        CHECK_INT(SDL_GetAtomicInt(&concurrent_cleanups), 1);
+    }
+    SDL_Quit();
+}
+
+static void hashtable_clear_and_remove_value(void)
+{
+    SDL_HashTable *ht = SDL_CreateHashTable(4, true, SDL_HashString, SDL_KeyMatchString, NULL, NULL);
+    REQUIRE(ht != NULL);
+
+    CHECK(SDL_InsertIntoHashTable(ht, "alpha", (const void *)(uintptr_t)11, false));
+    CHECK(SDL_InsertIntoHashTable(ht, "beta", (const void *)(uintptr_t)22, false));
+
+    const void *val = NULL;
+    CHECK(SDL_RemoveFromHashTableValue(ht, "alpha", &val));
+    CHECK(val == (const void *)(uintptr_t)11);
+    CHECK(!SDL_RemoveFromHashTableValue(ht, "alpha", &val));
+    CHECK(val == NULL);
+
+    SDL_ClearHashTable(ht);
+    CHECK_INT(SDL_GetNumHashTableItems(ht), 0);
+    CHECK(SDL_InsertIntoHashTable(ht, "gamma", (const void *)(uintptr_t)33, false));
+    CHECK(SDL_FindInHashTable(ht, "gamma", &val));
+    CHECK(val == (const void *)(uintptr_t)33);
+
+    SDL_DestroyHashTable(ht);
+}
+
 static const RegressionCase cases[] = {
     { "quit_cleanup_logs", quit_cleanup_logs },
     { "quit_cleanup_creates_properties", quit_cleanup_creates_properties },
+    { "concurrent_destroy_no_double_free", concurrent_destroy_no_double_free },
+    { "hashtable_clear_and_remove_value", hashtable_clear_and_remove_value },
     { NULL, NULL }
 };
 

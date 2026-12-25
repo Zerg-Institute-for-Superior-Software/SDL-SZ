@@ -641,6 +641,16 @@ extern void SDL_DestroyHashKey(void *unused, const void *key, const void *value)
  */
 extern void SDL_DestroyHashValue(void *unused, const void *key, const void *value);
 
+/**
+ * Atomically look up and remove an entry from the hash table, returning its value.
+ *
+ * Unlike calling SDL_FindInHashTable followed by SDL_RemoveFromHashTable, this
+ * performs both operations under a single write lock, preventing concurrent
+ * double-removal/double-free races when the caller frees the returned value
+ * outside the hash table lock.
+ */
+extern bool SDL_RemoveFromHashTableValue(SDL_HashTable *table, const void *key, const void **value);
+
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

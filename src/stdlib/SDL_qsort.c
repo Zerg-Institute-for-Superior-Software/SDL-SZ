@@ -529,14 +529,21 @@ static void heap_sort_r(char *base, size_t nmemb, size_t size,
 void SDL_qsort_r(void *base, size_t nmemb, size_t size,
            SDL_CompareCallback_r compare, void *userdata) {
 
+  Uint64 stack_pivot[32];
   char *pivot;
+  bool heap_pivot = false;
 
-  if (nmemb<=1) return;
-  pivot=malloc(size);
-  if (!pivot) {
-    /* There is no way to report an error, so sort without a copy of the pivot. */
-    heap_sort_r(base,nmemb,size,compare,userdata);
-    return;
+  if (nmemb<=1 || size==0) return;
+  if (size <= sizeof(stack_pivot)) {
+    pivot = (char *)stack_pivot;
+  } else {
+    pivot=malloc(size);
+    if (!pivot) {
+      /* There is no way to report an error, so sort without a copy of the pivot. */
+      heap_sort_r(base,nmemb,size,compare,userdata);
+      return;
+    }
+    heap_pivot = true;
   }
   if (((uintptr_t)base|size)&(WORD_BYTES-1))
     qsort_r_nonaligned(base,nmemb,size,compare,userdata,pivot);
@@ -544,7 +551,9 @@ void SDL_qsort_r(void *base, size_t nmemb, size_t size,
     qsort_r_aligned(base,nmemb,size,compare,userdata,pivot);
   else
     qsort_r_words(base,nmemb,compare,userdata,pivot);
-  free(pivot);
+  if (heap_pivot) {
+    free(pivot);
+  }
 }
 
 static int SDLCALL qsort_non_r_bridge(void *userdata, const void *a, const void *b)

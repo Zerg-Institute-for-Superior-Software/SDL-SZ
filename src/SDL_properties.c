@@ -212,15 +212,14 @@ SDL_PropertiesID SDL_CreateProperties(void)
 
     SDL_PropertiesID props = 0;
     while (true) {
-        props = (SDL_GetAtomicU32(&SDL_last_properties_id) + 1);
-        if (props == 0) {
-            continue;
-        } else if (SDL_CompareAndSwapAtomicU32(&SDL_last_properties_id, props - 1, props)) {
-            break;
+        const Uint32 cur = SDL_GetAtomicU32(&SDL_last_properties_id);
+        props = (cur == SDL_MAX_UINT32) ? 1u : (cur + 1u);
+        if (SDL_CompareAndSwapAtomicU32(&SDL_last_properties_id, cur, props)) {
+            if (!SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, NULL)) {
+                break;
+            }
         }
     }
-
-    SDL_assert(!SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, NULL));  // should NOT be in the hash table already.
 
     if (!SDL_InsertIntoHashTable(SDL_properties, (const void *)(uintptr_t)props, properties, false)) {
         SDL_FreeProperties(properties);
@@ -670,7 +669,7 @@ bool SDL_HasProperty(SDL_PropertiesID props, const char *name)
 
 static bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL_Properties **properties)
 {
-    if(!props) {
+    if (!props || !SDL_properties) {
         return false;
     }
     CHECK_PARAM(!name || !*name) {
@@ -689,6 +688,30 @@ static bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL
 static void SDL_CleanupPropertyQuery(SDL_Properties *properties)
 {
     SDL_UnlockMutex(properties->lock);
+}
+
+void *SDL_LockAndGetPointerProperty(SDL_PropertiesID props, const char *name, void **out_handle)
+{
+    SDL_Properties *properties = NULL;
+    if (!SDL_SetupPropertyQuery(props, name, &properties)) {
+        *out_handle = NULL;
+        return NULL;
+    }
+    *out_handle = properties;
+    SDL_Property *property = NULL;
+    if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (property->type == SDL_PROPERTY_TYPE_POINTER) {
+            return property->value.pointer_value;
+        }
+    }
+    return NULL;
+}
+
+void SDL_UnlockPropertiesHandle(void *handle)
+{
+    if (handle) {
+        SDL_CleanupPropertyQuery((SDL_Properties *)handle);
+    }
 }
 
 SDL_PropertyType SDL_GetPropertyType(SDL_PropertiesID props, const char *name)
@@ -975,14 +998,13 @@ bool SDL_DumpProperties(SDL_PropertiesID props)
 
 void SDL_DestroyProperties(SDL_PropertiesID props)
 {
-    if (props) {
+    if (props && SDL_properties) {
         // this can't just use RemoveFromHashTable with SDL_FreeProperties as the destructor, because
         //  other destructors under this might cause us to attempt a recursive lock on SDL_properties,
-        //  which isn't allowed with rwlocks. So manually look it up and remove/free it.
+        //  which isn't allowed with rwlocks. Atomically look up and remove under one write lock so
+        //  concurrent SDL_DestroyProperties() calls cannot double-free.
         SDL_Properties *properties = NULL;
-        if (SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties)) {
-            // Remove it first, so the cleanup functions can't change the group while it's being freed.
-            SDL_RemoveFromHashTable(SDL_properties, (const void *)(uintptr_t)props);
+        if (SDL_RemoveFromHashTableValue(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties)) {
             SDL_FreeProperties(properties);
         }
     }

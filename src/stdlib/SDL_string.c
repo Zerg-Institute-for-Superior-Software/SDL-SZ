@@ -890,7 +890,7 @@ size_t SDL_wcslcat(SDL_INOUT_Z_CAP(maxlen) wchar_t *dst, const wchar_t *src, siz
 #ifdef HAVE_WCSLCAT
     return wcslcat(dst, src, maxlen);
 #else
-    size_t dstlen = SDL_wcslen(dst);
+    size_t dstlen = SDL_wcsnlen(dst, maxlen);
     size_t srclen = SDL_wcslen(src);
     if (dstlen < maxlen) {
         SDL_wcslcpy(dst + dstlen, src, maxlen - dstlen);
@@ -1135,7 +1135,7 @@ size_t SDL_strlcat(SDL_INOUT_Z_CAP(maxlen) char *dst, const char *src, size_t ma
 #ifdef HAVE_STRLCAT
     return strlcat(dst, src, maxlen);
 #else
-    size_t dstlen = SDL_strlen(dst);
+    size_t dstlen = SDL_strnlen(dst, maxlen);
     size_t srclen = SDL_strlen(src);
     if (dstlen < maxlen) {
         SDL_strlcpy(dst + dstlen, src, maxlen - dstlen);
@@ -1171,6 +1171,9 @@ char *SDL_strrev(char *string)
     return _strrev(string);
 #else
     size_t len = SDL_strlen(string);
+    if (len <= 1) {
+        return string;
+    }
     char *a = &string[0];
     char *b = &string[len - 1];
     len /= 2;
@@ -1551,13 +1554,64 @@ int SDL_strncmp(const char *str1, const char *str2, size_t maxlen)
 
 int SDL_strcasecmp(const char *str1, const char *str2)
 {
+    // Fast path for pure ASCII: every byte < 0x80 folds 1:1 identically to SDL_CaseFoldUnicode().
+    while (true) {
+        unsigned char c1 = (unsigned char)*str1;
+        unsigned char c2 = (unsigned char)*str2;
+        if ((c1 | c2) >= 0x80) {
+            break;
+        }
+        if (c1 != c2) {
+            if (c1 >= 'A' && c1 <= 'Z') {
+                c1 += ('a' - 'A');
+            }
+            if (c2 >= 'A' && c2 <= 'Z') {
+                c2 += ('a' - 'A');
+            }
+            if (c1 != c2) {
+                return (c1 < c2) ? -1 : 1;
+            }
+        }
+        if (c1 == '\0') {
+            return 0;
+        }
+        ++str1;
+        ++str2;
+    }
     UNICODE_STRCASECMP(8, 4, 4, (void) str1start, (void) str2start);  // always NULL-terminated, no need to adjust lengths.
 }
 
 int SDL_strncasecmp(const char *str1, const char *str2, size_t maxlen)
 {
     size_t slen1 = maxlen;
-    size_t slen2 = maxlen;
+    while (slen1 > 0) {
+        unsigned char c1 = (unsigned char)*str1;
+        unsigned char c2 = (unsigned char)*str2;
+        if ((c1 | c2) >= 0x80) {
+            break;
+        }
+        if (c1 != c2) {
+            if (c1 >= 'A' && c1 <= 'Z') {
+                c1 += ('a' - 'A');
+            }
+            if (c2 >= 'A' && c2 <= 'Z') {
+                c2 += ('a' - 'A');
+            }
+            if (c1 != c2) {
+                return (c1 < c2) ? -1 : 1;
+            }
+        }
+        if (c1 == '\0') {
+            return 0;
+        }
+        ++str1;
+        ++str2;
+        --slen1;
+    }
+    if (slen1 == 0) {
+        return 0;
+    }
+    size_t slen2 = slen1;
     UNICODE_STRCASECMP(8, slen1, slen2, slen1 -= (size_t) (str1 - ((const char *) str1start)), slen2 -= (size_t) (str2 - ((const char *) str2start)));
 }
 
