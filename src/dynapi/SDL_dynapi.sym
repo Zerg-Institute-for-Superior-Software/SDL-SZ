@@ -1451,6 +1451,13 @@ SDL3_0.0.0 {
     SDL_ReleaseGPUAccelerationStructure;
     SDL_BuildGPUAccelerationStructure;
     SDL_GetGPUAccelerationStructureBindlessHandle;
+    SDL_SetGPUShaderHotReloadEnabled;
+    SDL_IsGPUShaderHotReloadEnabled;
+    SDL_SetGPUShaderHotReloadCompiler;
+    SDL_SetGPUShaderHotReloadEventCallback;
+    SDL_TriggerGPUShaderHotReloadCheck;
+    SDL_PollGPUShaderHotReload;
+    SDL_GetGPUShaderHotReloadStats;
     # extra symbols go here (don't modify this line)
   local: *;
 };

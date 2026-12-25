@@ -21,6 +21,7 @@
 #include "SDL_internal.h"
 #include "SDL_sysgpu.h"
 #include "SDL_gpu_tier2_c.h"
+#include "SDL_gpu_hotreload_c.h"
 #include "../core/SDL_xray_c.h"
 
 /* Normally this macro would use something like SDL_IsObjectValid, but in GPU's
@@ -1002,6 +1003,7 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
         if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, true)) {
             result->validate_feature_vertex_storage_write_disabled = true;
         }
+        SDL_GPU_HotReload_InitDeviceFromProps(result, props);
     } else {
         SDL_DestroyMutex(blit_pipeline_lock);
     }
@@ -1016,6 +1018,7 @@ void SDL_DestroyGPUDevice(SDL_GPUDevice *device)
 {
     CHECK_DEVICE_MAGIC(device, );
 
+    SDL_GPU_HotReload_DestroyDeviceState(device);
     SDL_GPU_Tier2_DestroyDeviceState(device);
     SDL_Mutex *blit_pipeline_lock = device->blit_pipeline_lock;
     device->DestroyDevice(device);
@@ -1301,9 +1304,13 @@ SDL_GPUComputePipeline *SDL_CreateGPUComputePipeline(
         }
     }
 
-    return device->CreateComputePipeline(
+    SDL_GPUComputePipeline *pipeline = device->CreateComputePipeline(
         device->driverData,
         createinfo);
+    if (pipeline && device->hot_reload_state) {
+        SDL_GPU_HotReload_TrackComputePipeline(device, pipeline, createinfo);
+    }
+    return pipeline;
 }
 
 SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
@@ -1437,9 +1444,13 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
         }
     }
 
-    return device->CreateGraphicsPipeline(
+    SDL_GPUGraphicsPipeline *pipeline = device->CreateGraphicsPipeline(
         device->driverData,
         graphicsPipelineCreateInfo);
+    if (pipeline && device->hot_reload_state) {
+        SDL_GPU_HotReload_TrackGraphicsPipeline(device, pipeline, graphicsPipelineCreateInfo);
+    }
+    return pipeline;
 }
 
 SDL_GPUSampler *SDL_CreateGPUSampler(
@@ -1548,9 +1559,13 @@ SDL_GPUShader *SDL_CreateGPUShader2(
         }
     }
 
-    return device->CreateShader(
+    SDL_GPUShader *shader = device->CreateShader(
         device->driverData,
         createinfo);
+    if (shader && device->hot_reload_state) {
+        SDL_GPU_HotReload_TrackShader(device, shader, createinfo);
+    }
+    return shader;
 }
 
 SDL_GPUTexture *SDL_CreateGPUTexture(
@@ -1992,6 +2007,10 @@ void SDL_ReleaseGPUShader(
 
     CHECK_DEVICE_MAGIC(device, );
 
+    if (device->hot_reload_state && SDL_GPU_HotReload_OnReleaseShader(device, shader)) {
+        return;
+    }
+
     device->ReleaseShader(
         device->driverData,
         shader);
@@ -2007,6 +2026,10 @@ void SDL_ReleaseGPUComputePipeline(
 
     CHECK_DEVICE_MAGIC(device, );
 
+    if (device->hot_reload_state && SDL_GPU_HotReload_OnReleaseComputePipeline(device, compute_pipeline)) {
+        return;
+    }
+
     device->ReleaseComputePipeline(
         device->driverData,
         compute_pipeline);
@@ -2021,6 +2044,10 @@ void SDL_ReleaseGPUGraphicsPipeline(
     }
 
     CHECK_DEVICE_MAGIC(device, );
+
+    if (device->hot_reload_state && SDL_GPU_HotReload_OnReleaseGraphicsPipeline(device, graphics_pipeline)) {
+        return;
+    }
 
     device->ReleaseGraphicsPipeline(
         device->driverData,
@@ -2434,6 +2461,10 @@ void SDL_BindGPUGraphicsPipeline(
 
     if (RENDERPASS_DEVICE->debug_mode) {
         CHECK_RENDERPASS
+    }
+
+    if (RENDERPASS_DEVICE->hot_reload_state) {
+        graphics_pipeline = SDL_GPU_HotReload_ResolveGraphicsPipeline(RENDERPASS_DEVICE, graphics_pipeline);
     }
 
     RENDERPASS_DEVICE->BindGraphicsPipeline(
@@ -3189,6 +3220,10 @@ void SDL_BindGPUComputePipeline(
 
     if (COMPUTEPASS_DEVICE->debug_mode) {
         CHECK_COMPUTEPASS
+    }
+
+    if (COMPUTEPASS_DEVICE->hot_reload_state) {
+        compute_pipeline = SDL_GPU_HotReload_ResolveComputePipeline(COMPUTEPASS_DEVICE, compute_pipeline);
     }
 
     COMPUTEPASS_DEVICE->BindComputePipeline(
@@ -4261,6 +4296,9 @@ bool SDL_SubmitGPUCommandBuffer(
     if (device->tier2_state) {
         SDL_GPU_Tier2_PostSubmitCommandBuffer(device, command_buffer, submitted);
     }
+    if (submitted && device->hot_reload_state) {
+        SDL_GPU_HotReload_OnFrameSubmitted(device);
+    }
     return submitted;
 }
 
@@ -4300,6 +4338,9 @@ SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
     if (device->tier2_state) {
         SDL_GPU_Tier2_PostSubmitCommandBuffer(device, command_buffer, fence != NULL);
     }
+    if (fence != NULL && device->hot_reload_state) {
+        SDL_GPU_HotReload_OnFrameSubmitted(device);
+    }
     return fence;
 }
 
@@ -4335,8 +4376,12 @@ bool SDL_WaitForGPUIdle(
 {
     CHECK_DEVICE_MAGIC(device, false);
 
-    return device->Wait(
+    const bool ok = device->Wait(
         device->driverData);
+    if (ok && device->hot_reload_state) {
+        SDL_GPU_HotReload_OnWaitIdle(device);
+    }
+    return ok;
 }
 
 bool SDL_WaitForGPUFences(

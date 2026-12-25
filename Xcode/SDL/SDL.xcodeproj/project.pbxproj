@@ -378,8 +378,10 @@
 		E4F257962C81903800FCEAFC /* SDL_gpu.c in Sources */ = {isa = PBXBuildFile; fileRef = E4F257852C81903800FCEAFC /* SDL_gpu.c */; };
 		00006B010002000200000000 /* SDL_gpu_io.c in Sources */ = {isa = PBXBuildFile; fileRef = 00006B010002000100000000 /* SDL_gpu_io.c */; };
 		0000224694BFBBF1FD9E0000 /* SDL_gpu_tier2.c in Sources */ = {isa = PBXBuildFile; fileRef = 0000C2C2D4396D13EF7F0000 /* SDL_gpu_tier2.c */; };
+		0000835146218D741FE70000 /* SDL_gpu_hotreload.c in Sources */ = {isa = PBXBuildFile; fileRef = 0000A1405709109BCBA30000 /* SDL_gpu_hotreload.c */; };
 		E4F257972C81903800FCEAFC /* SDL_sysgpu.h in Headers */ = {isa = PBXBuildFile; fileRef = E4F257862C81903800FCEAFC /* SDL_sysgpu.h */; };
 		0000B67BE98EF5CFE52B0000 /* SDL_gpu_tier2_c.h in Headers */ = {isa = PBXBuildFile; fileRef = 0000D19BBD4F28ABC9340000 /* SDL_gpu_tier2_c.h */; };
+		00000B2CA55CEA451DCB0000 /* SDL_gpu_hotreload_c.h in Headers */ = {isa = PBXBuildFile; fileRef = 0000CA98CAFFECA1136B0000 /* SDL_gpu_hotreload_c.h */; };
 		E4F257982C81903800FCEAFC /* SDL_gpu_openxr.c in Sources */ = {isa = PBXBuildFile; fileRef = E4F257882C81903800FCEAFC /* SDL_gpu_openxr.c */; };
 		E4F257992C81903800FCEAFC /* SDL_openxrdyn.c in Sources */ = {isa = PBXBuildFile; fileRef = E4F257892C81903800FCEAFC /* SDL_openxrdyn.c */; };
 		E4F7981A2AD8D84800669F54 /* SDL_core_unsupported.c in Sources */ = {isa = PBXBuildFile; fileRef = E4F798192AD8D84800669F54 /* SDL_core_unsupported.c */; };
@@ -486,6 +488,7 @@
 		F3D46AD02D20625800D9CBDF /* SDL_gpu.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46A942D20625800D9CBDF /* SDL_gpu.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		00006B010001000200000000 /* SDL_gpu_io.h in Headers */ = {isa = PBXBuildFile; fileRef = 00006B010001000100000000 /* SDL_gpu_io.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		00003066E79B4A26EE8E0000 /* SDL_gpu_tier2.h in Headers */ = {isa = PBXBuildFile; fileRef = 00006439CE118F8E6CE30000 /* SDL_gpu_tier2.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		00002650BA95AAE1F8360000 /* SDL_gpu_hotreload.h in Headers */ = {isa = PBXBuildFile; fileRef = 00007D2678FC28824BA10000 /* SDL_gpu_hotreload.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AD12D20625800D9CBDF /* SDL_mutex.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46AA82D20625800D9CBDF /* SDL_mutex.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AD22D20625800D9CBDF /* SDL_touch.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46AC52D20625800D9CBDF /* SDL_touch.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AD32D20625800D9CBDF /* SDL_metal.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46AA52D20625800D9CBDF /* SDL_metal.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -990,8 +993,10 @@
 		E4F257852C81903800FCEAFC /* SDL_gpu.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_gpu.c; sourceTree = "<group>"; };
 		00006B010002000100000000 /* SDL_gpu_io.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_gpu_io.c; sourceTree = "<group>"; };
 		0000C2C2D4396D13EF7F0000 /* SDL_gpu_tier2.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_gpu_tier2.c; sourceTree = "<group>"; };
+		0000A1405709109BCBA30000 /* SDL_gpu_hotreload.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_gpu_hotreload.c; sourceTree = "<group>"; };
 		E4F257862C81903800FCEAFC /* SDL_sysgpu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_sysgpu.h; sourceTree = "<group>"; };
 		0000D19BBD4F28ABC9340000 /* SDL_gpu_tier2_c.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_gpu_tier2_c.h; sourceTree = "<group>"; };
+		0000CA98CAFFECA1136B0000 /* SDL_gpu_hotreload_c.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_gpu_hotreload_c.h; sourceTree = "<group>"; };
 		E4F257882C81903800FCEAFC /* SDL_gpu_openxr.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_gpu_openxr.c; sourceTree = "<group>"; };
 		E4F257892C81903800FCEAFC /* SDL_openxrdyn.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_openxrdyn.c; sourceTree = "<group>"; };
 		E4F2578A2C81903800FCEAFC /* SDL_gpu_openxr_c.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_gpu_openxr_c.h; sourceTree = "<group>"; };
@@ -1132,6 +1137,7 @@
 		F3D46A942D20625800D9CBDF /* SDL_gpu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_gpu.h; sourceTree = "<group>"; };
 		00006B010001000100000000 /* SDL_gpu_io.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_gpu_io.h; sourceTree = "<group>"; };
 		00006439CE118F8E6CE30000 /* SDL_gpu_tier2.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_gpu_tier2.h; sourceTree = "<group>"; };
+		00007D2678FC28824BA10000 /* SDL_gpu_hotreload.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_gpu_hotreload.h; sourceTree = "<group>"; };
 		F3D46A952D20625800D9CBDF /* SDL_guid.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_guid.h; sourceTree = "<group>"; };
 		F3D46A962D20625800D9CBDF /* SDL_haptic.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_haptic.h; sourceTree = "<group>"; };
 		F3D46A972D20625800D9CBDF /* SDL_hidapi.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_hidapi.h; sourceTree = "<group>"; };
@@ -1391,6 +1397,7 @@
 				F3D46A942D20625800D9CBDF /* SDL_gpu.h */,
 				00006B010001000100000000 /* SDL_gpu_io.h */,
 				00006439CE118F8E6CE30000 /* SDL_gpu_tier2.h */,
+				00007D2678FC28824BA10000 /* SDL_gpu_hotreload.h */,
 				F3D46A952D20625800D9CBDF /* SDL_guid.h */,
 				F3D46A962D20625800D9CBDF /* SDL_haptic.h */,
 				F3D46A972D20625800D9CBDF /* SDL_hidapi.h */,
@@ -2489,8 +2496,10 @@
 				E4F257852C81903800FCEAFC /* SDL_gpu.c */,
 				00006B010002000100000000 /* SDL_gpu_io.c */,
 				0000C2C2D4396D13EF7F0000 /* SDL_gpu_tier2.c */,
+				0000A1405709109BCBA30000 /* SDL_gpu_hotreload.c */,
 				E4F257862C81903800FCEAFC /* SDL_sysgpu.h */,
 				0000D19BBD4F28ABC9340000 /* SDL_gpu_tier2_c.h */,
+				0000CA98CAFFECA1136B0000 /* SDL_gpu_hotreload_c.h */,
 			);
 			path = gpu;
 			sourceTree = "<group>";
@@ -2717,6 +2726,7 @@
 				F3D46AD02D20625800D9CBDF /* SDL_gpu.h in Headers */,
 				00006B010001000200000000 /* SDL_gpu_io.h in Headers */,
 				00003066E79B4A26EE8E0000 /* SDL_gpu_tier2.h in Headers */,
+				00002650BA95AAE1F8360000 /* SDL_gpu_hotreload.h in Headers */,
 				F3D46AD12D20625800D9CBDF /* SDL_mutex.h in Headers */,
 				F3D46AD22D20625800D9CBDF /* SDL_touch.h in Headers */,
 				F3D46AD32D20625800D9CBDF /* SDL_metal.h in Headers */,
@@ -2861,6 +2871,7 @@
 				A7D8B9FB23E2514400DCD162 /* SDL_render_sw_c.h in Headers */,
 				E4F257972C81903800FCEAFC /* SDL_sysgpu.h in Headers */,
 				0000B67BE98EF5CFE52B0000 /* SDL_gpu_tier2_c.h in Headers */,
+				00000B2CA55CEA451DCB0000 /* SDL_gpu_hotreload_c.h in Headers */,
 				A7D8A98D23E2514000DCD162 /* SDL_sensor_c.h in Headers */,
 				A7D8BA7323E2514400DCD162 /* SDL_shaders_gl.h in Headers */,
 				A7D8BA4F23E2514400DCD162 /* SDL_shaders_gles2.h in Headers */,
@@ -3139,6 +3150,7 @@
 				E4F257962C81903800FCEAFC /* SDL_gpu.c in Sources */,
 				00006B010002000200000000 /* SDL_gpu_io.c in Sources */,
 				0000224694BFBBF1FD9E0000 /* SDL_gpu_tier2.c in Sources */,
+				0000835146218D741FE70000 /* SDL_gpu_hotreload.c in Sources */,
 				F3D60A8328C16A1900788A3A /* SDL_hidapi_wii.c in Sources */,
 				A7D8B9DD23E2514400DCD162 /* SDL_blendpoint.c in Sources */,
 				F3DB66342EA9ACC300568044 /* SDL_rotate.c in Sources */,

@@ -1294,6 +1294,9 @@ struct SDL_GPUDevice
     // Opaque Tier 2 per-device runtime state (lazily created, freed in SDL_DestroyGPUDevice)
     void *tier2_state;
 
+    // Opaque opt-in live shader hot-reload sidecar state (NULL when disabled)
+    void *hot_reload_state;
+
     // Opaque pointer for the Driver
     SDL_GPURenderer *driverData;
 

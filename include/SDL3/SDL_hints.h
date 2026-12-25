@@ -3821,6 +3821,20 @@ extern "C" {
 #define SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY "SDL_SZ_FLIGHT_RECORDER_RING_CAPACITY"
 
 /**
+ * A variable enabling opt-in live shader hot-reloading for `SDL_GPU` dev builds.
+ *
+ * When set to `"1"`, newly created `SDL_GPUDevice` instances start a background
+ * shader/include file watcher and atomically swap dependent graphics/compute
+ * pipelines at safe frame boundaries. Inactive by default (`"0"`) with zero
+ * steady-state overhead.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_SetGPUShaderHotReloadEnabled
+ */
+#define SDL_HINT_SZ_GPU_SHADER_HOT_RELOAD "SDL_SZ_GPU_SHADER_HOT_RELOAD"
+
+/**
  * A variable controlling SDL-SZ default low-latency frame-pacing mode on init.
  *
  * The variable can be set to the following values:
