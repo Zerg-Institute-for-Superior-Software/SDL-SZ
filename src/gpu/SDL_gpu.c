@@ -496,6 +496,7 @@ void SDL_GPU_BlitCommon(
         return; // The error is set already
     }
 
+    SDL_zero(color_target_info);
     color_target_info.load_op = info->load_op;
     color_target_info.clear_color = info->clear_color;
     color_target_info.store_op = SDL_GPU_STOREOP_STORE;
@@ -510,6 +511,9 @@ void SDL_GPU_BlitCommon(
         &color_target_info,
         1,
         NULL);
+    if (!render_pass) {
+        return;
+    }
 
     viewport.x = (float)info->destination.x;
     viewport.y = (float)info->destination.y;
@@ -1469,10 +1473,16 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
         }
     }
 
+    SDL_GPUGraphicsPipelineCreateInfo resolvedCreateInfo = *graphicsPipelineCreateInfo;
+    if (SDL_GetAtomicPointer(&device->hot_reload_state) != NULL) {
+        resolvedCreateInfo.vertex_shader = SDL_GPU_HotReload_ResolveShader(device, resolvedCreateInfo.vertex_shader);
+        resolvedCreateInfo.fragment_shader = SDL_GPU_HotReload_ResolveShader(device, resolvedCreateInfo.fragment_shader);
+    }
+
     SDL_GPUGraphicsPipeline *pipeline = device->CreateGraphicsPipeline(
         device->driverData,
-        graphicsPipelineCreateInfo);
-    if (pipeline && device->hot_reload_state) {
+        &resolvedCreateInfo);
+    if (pipeline && SDL_GetAtomicPointer(&device->hot_reload_state) != NULL) {
         SDL_GPU_HotReload_TrackGraphicsPipeline(device, pipeline, graphicsPipelineCreateInfo);
     }
     return pipeline;
@@ -4044,6 +4054,34 @@ void SDL_BlitGPUTexture(
             SDL_assert_release(!"Blit source/destination regions must have non-zero width, height, and depth");
             failed = true;
         }
+        if (info->source.mip_level >= srcHeader->info.num_levels) {
+            SDL_assert_release(!"Blit source mip_level out of range");
+            failed = true;
+        }
+        if (info->destination.mip_level >= dstHeader->info.num_levels) {
+            SDL_assert_release(!"Blit destination mip_level out of range");
+            failed = true;
+        }
+        {
+            const Uint32 src_depth = (srcHeader->info.type == SDL_GPU_TEXTURETYPE_3D)
+                                         ? SDL_max(1u, srcHeader->info.layer_count_or_depth >> info->source.mip_level)
+                                         : srcHeader->info.layer_count_or_depth;
+            const Uint32 dst_depth = (dstHeader->info.type == SDL_GPU_TEXTURETYPE_3D)
+                                         ? SDL_max(1u, dstHeader->info.layer_count_or_depth >> info->destination.mip_level)
+                                         : dstHeader->info.layer_count_or_depth;
+            if (info->source.layer_or_depth_plane >= src_depth) {
+                SDL_assert_release(!"Blit source layer_or_depth_plane out of range");
+                failed = true;
+            }
+            if (info->destination.layer_or_depth_plane >= dst_depth) {
+                SDL_assert_release(!"Blit destination layer_or_depth_plane out of range");
+                failed = true;
+            }
+        }
+        if (info->cycle && info->load_op == SDL_GPU_LOADOP_LOAD) {
+            SDL_assert_release(!"Blit cannot combine cycle=true with SDL_GPU_LOADOP_LOAD");
+            failed = true;
+        }
 
         if (failed) {
             return;
@@ -4310,22 +4348,22 @@ bool SDL_SubmitGPUCommandBuffer(
     }
 
     SDL_GPUDevice *device = COMMAND_BUFFER_DEVICE;
-    commandBufferHeader->submitted = true;
-
-    if (device->tier2_state && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
+    if (SDL_GetAtomicPointer(&device->tier2_state) != NULL && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
         SDL_GPU_Tier2_OnCancelCommandBuffer(device, command_buffer);
         return false;
     }
+
+    commandBufferHeader->submitted = true;
 
     const Uint64 xray_gpu_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("gpu", "SDL_SubmitGPUCommandBuffer");
     const bool submitted = device->Submit(
         command_buffer);
     SDL_XRAY_TRACE_END_INTERNAL(xray_gpu_tok, "gpu", "SDL_SubmitGPUCommandBuffer");
 
-    if (device->tier2_state) {
+    if (SDL_GetAtomicPointer(&device->tier2_state) != NULL) {
         SDL_GPU_Tier2_PostSubmitCommandBuffer(device, command_buffer, submitted);
     }
-    if (submitted && device->hot_reload_state) {
+    if (submitted && SDL_GetAtomicPointer(&device->hot_reload_state) != NULL) {
         SDL_GPU_HotReload_OnFrameSubmitted(device);
     }
     return submitted;
@@ -4353,12 +4391,12 @@ SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
     }
 
     SDL_GPUDevice *device = COMMAND_BUFFER_DEVICE;
-    commandBufferHeader->submitted = true;
-
-    if (device->tier2_state && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
+    if (SDL_GetAtomicPointer(&device->tier2_state) != NULL && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
         SDL_GPU_Tier2_OnCancelCommandBuffer(device, command_buffer);
         return NULL;
     }
+
+    commandBufferHeader->submitted = true;
 
     const Uint64 xray_gpu_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("gpu", "SDL_SubmitGPUCommandBufferAndAcquireFence");
     SDL_GPUFence *fence = device->SubmitAndAcquireFence(

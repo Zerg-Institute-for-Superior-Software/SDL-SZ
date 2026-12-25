@@ -7,4 +7,5 @@ add_sdl_regression_test(gpu_tier2
         async_queues_and_timeline_semaphores
         mesh_pipeline_and_ray_query_as_validation
         draw_call_scaling_50k_instances_benchmark
+        concurrent_native_timeline_waiters_no_lost_wakeup
 )

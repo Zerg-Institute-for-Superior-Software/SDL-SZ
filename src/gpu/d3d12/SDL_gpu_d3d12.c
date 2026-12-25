@@ -6101,10 +6101,18 @@ static void D3D12_DrawIndexedPrimitivesIndirectCount(
     D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12CountBuffer);
 }
 
+typedef struct D3D12TimelineWaitEvent
+{
+    HANDLE event;
+    Uint64 armedValue;
+    bool inUse;
+    struct D3D12TimelineWaitEvent *next;
+} D3D12TimelineWaitEvent;
+
 typedef struct D3D12NativeTimelineSemaphore
 {
     ID3D12Fence *fence;
-    HANDLE event;
+    D3D12TimelineWaitEvent *waitEvents;
     SDL_Mutex *lock;
 } D3D12NativeTimelineSemaphore;
 
@@ -6186,14 +6194,9 @@ static void *D3D12_CreateNativeTimelineSemaphore(SDL_GPURenderer *driverData, Ui
         SDL_free(sem);
         return NULL;
     }
-    sem->event = CreateEventW(NULL, TRUE, FALSE, NULL);
     sem->lock = SDL_CreateMutex();
-    if (!sem->event || !sem->lock) {
+    if (!sem->lock) {
         ID3D12Fence_Release(sem->fence);
-        if (sem->event) {
-            CloseHandle(sem->event);
-        }
-        SDL_DestroyMutex(sem->lock);
         SDL_free(sem);
         return NULL;
     }
@@ -6207,12 +6210,18 @@ static void D3D12_DestroyNativeTimelineSemaphore(SDL_GPURenderer *driverData, vo
     if (!sem) {
         return;
     }
-    /* Release the fence BEFORE closing the completion event handle */
+    /* Release the fence BEFORE closing any completion event handles */
     if (sem->fence) {
         ID3D12Fence_Release(sem->fence);
     }
-    if (sem->event) {
-        CloseHandle(sem->event);
+    D3D12TimelineWaitEvent *node = sem->waitEvents;
+    while (node) {
+        D3D12TimelineWaitEvent *next = node->next;
+        if (node->event) {
+            CloseHandle(node->event);
+        }
+        SDL_free(node);
+        node = next;
     }
     SDL_DestroyMutex(sem->lock);
     SDL_free(sem);
@@ -6239,7 +6248,7 @@ static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void 
 {
     D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
     (void)driverData;
-    if (!sem || !sem->fence || !sem->event || !sem->lock) {
+    if (!sem || !sem->fence || !sem->lock) {
         return false;
     }
     if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
@@ -6249,39 +6258,89 @@ static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void 
         return false;
     }
 
-    const Uint64 startNs = SDL_GetTicksNS();
-    for (;;) {
-        SDL_LockMutex(sem->lock);
-        if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
-            SDL_UnlockMutex(sem->lock);
-            return true;
-        }
-        ResetEvent(sem->event);
-        const HRESULT hr = ID3D12Fence_SetEventOnCompletion(sem->fence, value, sem->event);
+    /* Acquire a dedicated per-waiter event so concurrent waiters cannot ResetEvent each other
+     * or close an event handle while a timed-out SetEventOnCompletion is still armed. */
+    SDL_LockMutex(sem->lock);
+    Uint64 completed = ID3D12Fence_GetCompletedValue(sem->fence);
+    if (completed >= value) {
         SDL_UnlockMutex(sem->lock);
-        if (FAILED(hr)) {
+        return true;
+    }
+    D3D12TimelineWaitEvent *waitNode = NULL;
+    for (D3D12TimelineWaitEvent *it = sem->waitEvents; it != NULL; it = it->next) {
+        if (!it->inUse && (it->armedValue == 0ULL || completed >= it->armedValue)) {
+            waitNode = it;
+            break;
+        }
+    }
+    if (!waitNode) {
+        waitNode = (D3D12TimelineWaitEvent *)SDL_calloc(1, sizeof(D3D12TimelineWaitEvent));
+        if (!waitNode) {
+            SDL_UnlockMutex(sem->lock);
             return false;
+        }
+        waitNode->event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!waitNode->event) {
+            SDL_free(waitNode);
+            SDL_UnlockMutex(sem->lock);
+            return false;
+        }
+        waitNode->next = sem->waitEvents;
+        sem->waitEvents = waitNode;
+    } else {
+        ResetEvent(waitNode->event);
+    }
+    waitNode->inUse = true;
+    waitNode->armedValue = value;
+    SDL_UnlockMutex(sem->lock);
+
+    const HRESULT hr = ID3D12Fence_SetEventOnCompletion(sem->fence, value, waitNode->event);
+    if (FAILED(hr)) {
+        SDL_LockMutex(sem->lock);
+        waitNode->armedValue = 0ULL;
+        waitNode->inUse = false;
+        SDL_UnlockMutex(sem->lock);
+        return false;
+    }
+
+    const Uint64 startNs = SDL_GetTicksNS();
+    bool satisfied = false;
+    for (;;) {
+        if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
+            satisfied = true;
+            break;
         }
 
         DWORD waitMs = INFINITE;
         if (timeoutNs != SDL_MAX_UINT64) {
             const Uint64 elapsed = SDL_GetTicksNS() - startNs;
             if (elapsed >= timeoutNs) {
-                return ID3D12Fence_GetCompletedValue(sem->fence) >= value;
+                satisfied = (ID3D12Fence_GetCompletedValue(sem->fence) >= value);
+                break;
             }
             const Uint64 remNs = timeoutNs - elapsed;
             const Uint64 ms = (remNs + 999999ULL) / 1000000ULL;
             waitMs = (ms >= (Uint64)0xFFFFFFFEu) ? (DWORD)0xFFFFFFFEu : (DWORD)ms;
         }
 
-        const DWORD wr = WaitForSingleObject(sem->event, waitMs);
+        const DWORD wr = WaitForSingleObject(waitNode->event, waitMs);
         if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
-            return true;
+            satisfied = true;
+            break;
         }
         if (wr == WAIT_TIMEOUT || wr == WAIT_FAILED) {
-            return false;
+            break;
         }
     }
+
+    SDL_LockMutex(sem->lock);
+    if (satisfied || ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
+        waitNode->armedValue = 0ULL;
+        satisfied = true;
+    }
+    waitNode->inUse = false;
+    SDL_UnlockMutex(sem->lock);
+    return satisfied;
 }
 
 static bool D3D12_SubmitNativeTimelineWait(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value)
@@ -8201,11 +8260,15 @@ static void D3D12_INTERNAL_GenerateMipmapSlice(
     Uint32 depthIndex,
     Uint32 depth)
 {
-    D3D12Renderer *renderer = ((D3D12CommandBuffer *)commandBuffer)->renderer;
+    D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
+    D3D12Renderer *renderer = d3d12CommandBuffer->renderer;
     SDL_GPUColorTargetInfo colorTargetInfo;
     SDL_GPUTextureSamplerBinding textureSamplerBinding;
     BlitFragmentUniforms blitFragmentUniforms;
     SDL_GPURenderPass *renderPass;
+    D3D12UniformBuffer *savedFragUBO = d3d12CommandBuffer->fragmentUniformBuffers[0];
+    Uint32 savedDrawOffset = savedFragUBO ? savedFragUBO->drawOffset : 0;
+    bool swappedFragUBO = false;
 
     SDL_zero(colorTargetInfo);
     colorTargetInfo.texture = texture;
@@ -8224,12 +8287,32 @@ static void D3D12_INTERNAL_GenerateMipmapSlice(
     blitFragmentUniforms.mip_level = levelIndex - 1;
     blitFragmentUniforms.layer_or_depth = (depthIndex + 0.5f) / depth;
 
+    if (savedFragUBO && savedFragUBO->writeOffset + 256 >= UNIFORM_BUFFER_SIZE) {
+        d3d12CommandBuffer->fragmentUniformBuffers[0] = NULL;
+        swappedFragUBO = true;
+    }
+
     renderPass = SDL_BeginGPURenderPass(commandBuffer, &colorTargetInfo, 1, NULL);
-    SDL_BindGPUGraphicsPipeline(renderPass, blitPipeline);
-    SDL_BindGPUFragmentSamplers(renderPass, 0, &textureSamplerBinding, 1);
-    SDL_PushGPUFragmentUniformData(commandBuffer, 0, &blitFragmentUniforms, sizeof(blitFragmentUniforms));
-    SDL_DrawGPUPrimitives(renderPass, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(renderPass);
+    if (renderPass) {
+        SDL_BindGPUGraphicsPipeline(renderPass, blitPipeline);
+        SDL_BindGPUFragmentSamplers(renderPass, 0, &textureSamplerBinding, 1);
+        SDL_PushGPUFragmentUniformData(commandBuffer, 0, &blitFragmentUniforms, sizeof(blitFragmentUniforms));
+        SDL_DrawGPUPrimitives(renderPass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(renderPass);
+    }
+
+    if (swappedFragUBO) {
+        D3D12UniformBuffer *blitUBO = d3d12CommandBuffer->fragmentUniformBuffers[0];
+        if (blitUBO && blitUBO->buffer && blitUBO->buffer->mapPointer) {
+            ID3D12Resource_Unmap(blitUBO->buffer->handle, 0, NULL);
+            blitUBO->buffer->mapPointer = NULL;
+        }
+        d3d12CommandBuffer->fragmentUniformBuffers[0] = savedFragUBO;
+        d3d12CommandBuffer->needFragmentUniformBufferBind[0] = true;
+    } else if (savedFragUBO) {
+        savedFragUBO->drawOffset = savedDrawOffset;
+        d3d12CommandBuffer->needFragmentUniformBufferBind[0] = true;
+    }
 }
 
 static void D3D12_GenerateMipmaps(
@@ -8315,6 +8398,14 @@ static void D3D12_Blit(
 {
     D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
     D3D12Renderer *renderer = (D3D12Renderer *)d3d12CommandBuffer->renderer;
+    D3D12UniformBuffer *savedFragUBO = d3d12CommandBuffer->fragmentUniformBuffers[0];
+    Uint32 savedDrawOffset = savedFragUBO ? savedFragUBO->drawOffset : 0;
+    bool swappedFragUBO = false;
+
+    if (savedFragUBO && savedFragUBO->writeOffset + 256 >= UNIFORM_BUFFER_SIZE) {
+        d3d12CommandBuffer->fragmentUniformBuffers[0] = NULL;
+        swappedFragUBO = true;
+    }
 
     SDL_GPU_BlitCommon(
         commandBuffer,
@@ -8330,6 +8421,19 @@ static void D3D12_Blit(
         &renderer->blitPipelines,
         &renderer->blitPipelineCount,
         &renderer->blitPipelineCapacity);
+
+    if (swappedFragUBO) {
+        D3D12UniformBuffer *blitUBO = d3d12CommandBuffer->fragmentUniformBuffers[0];
+        if (blitUBO && blitUBO->buffer && blitUBO->buffer->mapPointer) {
+            ID3D12Resource_Unmap(blitUBO->buffer->handle, 0, NULL);
+            blitUBO->buffer->mapPointer = NULL;
+        }
+        d3d12CommandBuffer->fragmentUniformBuffers[0] = savedFragUBO;
+        d3d12CommandBuffer->needFragmentUniformBufferBind[0] = true;
+    } else if (savedFragUBO) {
+        savedFragUBO->drawOffset = savedDrawOffset;
+        d3d12CommandBuffer->needFragmentUniformBufferBind[0] = true;
+    }
 }
 
 // Submission/Presentation

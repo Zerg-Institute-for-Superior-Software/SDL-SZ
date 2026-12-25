@@ -2242,7 +2242,7 @@ static bool GPUIO_DispatchQueuedRequests(SDL_GPUIOQueue *queue, Uint64 cur_cance
             /* If we already read a multi-chunk uncompressed storage file into comp_buf, stream next chunk */
             if (req->comp_buf != NULL && req->codec == SDL_GPU_COMPRESSION_NONE) {
                 Uint32 chunk_bytes = req->uncompressed_size - req->chunk_done;
-                if (chunk_bytes > queue->staging_slot_size) {
+                if (!req->is_texture && chunk_bytes > queue->staging_slot_size) {
                     chunk_bytes = queue->staging_slot_size;
                 }
                 bool busy = false;
@@ -2973,7 +2973,8 @@ void SDL_DestroyGPUIOQueue(SDL_GPUIOQueue *queue)
     }
 #endif
 
-    /* Drain any in-flight AsyncIO reads so OS/worker threads never write to freed/unmapped memory */
+    /* Drain any in-flight AsyncIO reads belonging to this queue so OS/worker threads
+     * never write to freed/unmapped memory (safe even when asyncio_queue is shared). */
     while (queue->active_asyncio_reads > 0 && queue->asyncio_queue) {
         SDL_AsyncIOOutcome aio;
         if (SDL_WaitAsyncIOResult(queue->asyncio_queue, &aio, 50)) {
@@ -2981,8 +2982,15 @@ void SDL_DestroyGPUIOQueue(SDL_GPUIOQueue *queue)
                 if (queue->pending_asyncio_closes > 0) {
                     queue->pending_asyncio_closes--;
                 }
-            } else if (aio.type == SDL_ASYNCIO_TASK_READ) {
-                if (queue->active_asyncio_reads > 0) {
+            } else if (aio.type == SDL_ASYNCIO_TASK_READ && aio.userdata != NULL) {
+                bool belongs_to_queue = false;
+                for (GPUIO_Request *scan = queue->active_head; scan; scan = scan->next) {
+                    if (scan == (GPUIO_Request *)aio.userdata) {
+                        belongs_to_queue = true;
+                        break;
+                    }
+                }
+                if (belongs_to_queue && queue->active_asyncio_reads > 0) {
                     queue->active_asyncio_reads--;
                 }
             }

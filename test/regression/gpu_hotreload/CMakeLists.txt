@@ -5,4 +5,5 @@ add_sdl_regression_test(gpu_hotreload
         include_dependency_edit_triggers_reload
         deferred_retirement_prevents_uaf_during_active_rendering
         compute_pipeline_hotreload_and_clean_teardown
+        pipeline_created_after_shader_hotreload_uses_active_handle
 )

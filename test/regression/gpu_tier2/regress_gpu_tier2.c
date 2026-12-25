@@ -644,6 +644,84 @@ static void test_draw_call_scaling_50k_instances_benchmark(void)
     SDL_Quit();
 }
 
+typedef struct TimelineWaiterCtx
+{
+    SDL_GPUDevice *dev;
+    SDL_GPUTimelineSemaphore *sem;
+    Uint64 target;
+    Uint64 timeout_ns;
+    SDL_AtomicInt started;
+    SDL_AtomicInt done;
+    bool result;
+} TimelineWaiterCtx;
+
+static int SDLCALL TimelineWaiterThread(void *userdata)
+{
+    TimelineWaiterCtx *ctx = (TimelineWaiterCtx *)userdata;
+    SDL_SetAtomicInt(&ctx->started, 1);
+    ctx->result = SDL_WaitGPUTimelineSemaphore(ctx->dev, ctx->sem, ctx->target, ctx->timeout_ns);
+    SDL_SetAtomicInt(&ctx->done, 1);
+    return 0;
+}
+
+static void test_concurrent_native_timeline_waiters_no_lost_wakeup(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    SDL_GPUDevice *dev = SDL_CreateGPUDevice(
+        SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_DXBC | SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL,
+        false, NULL);
+    if (!dev) {
+        dev = CreateMockGPUDevice(true, false);
+    }
+
+    SDL_GPUTimelineSemaphore *sem = SDL_CreateGPUTimelineSemaphore(dev, 0ULL);
+    REQUIRE(sem != NULL);
+
+    TimelineWaiterCtx w1;
+    TimelineWaiterCtx w2;
+    SDL_zero(w1);
+    SDL_zero(w2);
+    w1.dev = dev;
+    w1.sem = sem;
+    w1.target = 1ULL;
+    w1.timeout_ns = 3000000000ULL;
+    w2.dev = dev;
+    w2.sem = sem;
+    w2.target = 2ULL;
+    w2.timeout_ns = 3000000000ULL;
+
+    SDL_Thread *t1 = SDL_CreateThread(TimelineWaiterThread, "tl_wait1", &w1);
+    SDL_Thread *t2 = SDL_CreateThread(TimelineWaiterThread, "tl_wait2", &w2);
+    REQUIRE(t1 != NULL && t2 != NULL);
+
+    while (!SDL_GetAtomicInt(&w1.started) || !SDL_GetAtomicInt(&w2.started)) {
+        SDL_Delay(1);
+    }
+    /* Let both threads enter the kernel wait concurrently */
+    SDL_Delay(20);
+
+    /* Signal 1: waiter 1 MUST wake up promptly even while waiter 2 is still blocked on 2 */
+    CHECK(SDL_SignalGPUTimelineSemaphore(dev, sem, 1ULL));
+    Uint64 deadline = SDL_GetTicksNS() + 1500000000ULL;
+    while (!SDL_GetAtomicInt(&w1.done) && SDL_GetTicksNS() < deadline) {
+        SDL_Delay(1);
+    }
+    CHECK(SDL_GetAtomicInt(&w1.done) == 1);
+    CHECK(SDL_GetAtomicInt(&w2.done) == 0);
+
+    /* Signal 2: waiter 2 wakes up cleanly */
+    CHECK(SDL_SignalGPUTimelineSemaphore(dev, sem, 2ULL));
+    SDL_WaitThread(t1, NULL);
+    SDL_WaitThread(t2, NULL);
+    CHECK(w1.result);
+    CHECK(w2.result);
+
+    SDL_ReleaseGPUTimelineSemaphore(dev, sem);
+    SDL_DestroyGPUDevice(dev);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "tier2_capability_query_tier1_and_real_device", test_tier2_capability_query_tier1_and_real_device },
     { "bindless_handle_lifecycle_and_debug_validation", test_bindless_handle_lifecycle_and_debug_validation },
@@ -651,6 +729,7 @@ static const RegressionCase cases[] = {
     { "async_queues_and_timeline_semaphores", test_async_queues_and_timeline_semaphores },
     { "mesh_pipeline_and_ray_query_as_validation", test_mesh_pipeline_and_ray_query_as_validation },
     { "draw_call_scaling_50k_instances_benchmark", test_draw_call_scaling_50k_instances_benchmark },
+    { "concurrent_native_timeline_waiters_no_lost_wakeup", test_concurrent_native_timeline_waiters_no_lost_wakeup },
     { NULL, NULL }
 };
 

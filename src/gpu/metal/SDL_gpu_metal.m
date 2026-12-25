@@ -3751,6 +3751,14 @@ static void METAL_Blit(
 {
     MetalCommandBuffer *metalCommandBuffer = (MetalCommandBuffer *)commandBuffer;
     MetalRenderer *renderer = (MetalRenderer *)metalCommandBuffer->renderer;
+    MetalUniformBuffer *savedFragUBO = metalCommandBuffer->fragmentUniformBuffers[0];
+    Uint32 savedDrawOffset = savedFragUBO ? savedFragUBO->drawOffset : 0;
+    bool swappedFragUBO = false;
+
+    if (savedFragUBO && savedFragUBO->writeOffset + 256 >= UNIFORM_BUFFER_SIZE) {
+        metalCommandBuffer->fragmentUniformBuffers[0] = NULL;
+        swappedFragUBO = true;
+    }
 
     SDL_GPU_BlitCommon(
         commandBuffer,
@@ -3766,6 +3774,14 @@ static void METAL_Blit(
         &renderer->blitPipelines,
         &renderer->blitPipelineCount,
         &renderer->blitPipelineCapacity);
+
+    if (swappedFragUBO) {
+        metalCommandBuffer->fragmentUniformBuffers[0] = savedFragUBO;
+        metalCommandBuffer->needFragmentUniformBufferBind[0] = true;
+    } else if (savedFragUBO) {
+        savedFragUBO->drawOffset = savedDrawOffset;
+        metalCommandBuffer->needFragmentUniformBufferBind[0] = true;
+    }
 }
 
 // Compute State

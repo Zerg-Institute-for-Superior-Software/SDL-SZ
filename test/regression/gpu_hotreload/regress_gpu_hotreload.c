@@ -696,11 +696,104 @@ static void test_compute_pipeline_hotreload_and_clean_teardown(void)
     SDL_Quit();
 }
 
+static void test_pipeline_created_after_shader_hotreload_uses_active_handle(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    char *tmp_dir = SDL_CreateTempDirectory();
+    REQUIRE(tmp_dir != NULL);
+    char fs_path[512];
+    SDL_snprintf(fs_path, sizeof(fs_path), "%s/post_reload_frag.hlsl", tmp_dir);
+    WriteTextFile(fs_path, "// VERSION 1\n");
+
+    SDL_GPUDevice *dev = CreateHRMockDevice();
+    HRMockDriver *drv = (HRMockDriver *)dev->driverData;
+    REQUIRE(SDL_SetGPUShaderHotReloadEnabled(dev, true));
+    EventLog evlog;
+    SDL_zero(evlog);
+    REQUIRE(SDL_SetGPUShaderHotReloadCompiler(dev, TestShaderCompiler, NULL));
+    REQUIRE(SDL_SetGPUShaderHotReloadEventCallback(dev, OnHotReloadEvent, &evlog));
+
+    const Uint32 v1 = 1u;
+    SDL_GPUShaderCreateInfo2 vs_ci;
+    SDL_zero(vs_ci);
+    vs_ci.code = (const Uint8 *)&v1;
+    vs_ci.code_size = sizeof(v1);
+    vs_ci.entrypoint = "vs_main";
+    vs_ci.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    vs_ci.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    SDL_GPUShader *vs = SDL_CreateGPUShader2(dev, &vs_ci);
+    REQUIRE(vs != NULL);
+
+    SDL_PropertiesID fs_props = SDL_CreateProperties();
+    SDL_SetStringProperty(fs_props, SDL_PROP_GPU_SHADER_CREATE_SOURCE_PATH_STRING, fs_path);
+    SDL_GPUShaderCreateInfo2 fs_ci = vs_ci;
+    fs_ci.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    fs_ci.entrypoint = "fs_main";
+    fs_ci.props = fs_props;
+    SDL_GPUShader *fs = SDL_CreateGPUShader2(dev, &fs_ci);
+    SDL_DestroyProperties(fs_props);
+    REQUIRE(fs != NULL);
+
+    /* Hot-reload fs BEFORE creating a graphics pipeline with the caller's original fs handle */
+    WriteTextFile(fs_path, "// VERSION 42\n");
+    REQUIRE(WaitForGeneration(dev, &evlog, 1));
+    CHECK_INT(SDL_GetAtomicInt(&evlog.successes), 1);
+
+    /* Original fs handle must still be alive (not freed prematurely) and resolve to VERSION 42 */
+    SDL_GPUColorTargetDescription ctd;
+    SDL_zero(ctd);
+    ctd.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_GPUGraphicsPipelineCreateInfo gpci;
+    SDL_zero(gpci);
+    gpci.vertex_shader = vs;
+    gpci.fragment_shader = fs;
+    gpci.target_info.num_color_targets = 1;
+    gpci.target_info.color_target_descriptions = &ctd;
+    SDL_GPUGraphicsPipeline *pipe = SDL_CreateGPUGraphicsPipeline(dev, &gpci);
+    REQUIRE(pipe != NULL);
+
+    HRTexture rt;
+    SDL_zero(rt);
+    rt.common.info.type = SDL_GPU_TEXTURETYPE_2D;
+    rt.common.info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    rt.common.info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    rt.common.info.width = 64;
+    rt.common.info.height = 64;
+    rt.common.info.layer_count_or_depth = 1;
+    rt.common.info.num_levels = 1;
+    SDL_GPUColorTargetInfo cti;
+    SDL_zero(cti);
+    cti.texture = (SDL_GPUTexture *)&rt;
+
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cb, &cti, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipe);
+    CHECK_INT(drv->last_bound_gfx->fs_version, 42);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cb));
+
+    /* Clean release of pipeline and both caller shader handles must free every backend object without double-free */
+    SDL_ReleaseGPUGraphicsPipeline(dev, pipe);
+    SDL_ReleaseGPUShader(dev, fs);
+    SDL_ReleaseGPUShader(dev, vs);
+    CHECK(SDL_WaitForGPUIdle(dev));
+    CHECK_INT(drv->gfx_released, drv->gfx_created);
+    CHECK_INT(drv->shaders_released, drv->shaders_created);
+
+    SDL_DestroyGPUDevice(dev);
+    SDL_RemovePath(fs_path);
+    SDL_RemovePath(tmp_dir);
+    SDL_free(tmp_dir);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "syntax_error_rollback_fix_and_atomic_swap", test_syntax_error_rollback_fix_and_atomic_swap },
     { "include_dependency_edit_triggers_reload", test_include_dependency_edit_triggers_reload },
     { "deferred_retirement_prevents_uaf_during_active_rendering", test_deferred_retirement_prevents_uaf_during_active_rendering },
     { "compute_pipeline_hotreload_and_clean_teardown", test_compute_pipeline_hotreload_and_clean_teardown },
+    { "pipeline_created_after_shader_hotreload_uses_active_handle", test_pipeline_created_after_shader_hotreload_uses_active_handle },
     { NULL, NULL }
 };
 

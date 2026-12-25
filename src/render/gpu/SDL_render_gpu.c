@@ -102,6 +102,7 @@ typedef struct GPU_RenderData
         SDL_GPUTextureFormat format;
         Uint32 width;
         Uint32 height;
+        bool fresh;
     } backbuffer;
 
     bool pixel_size_changed;
@@ -129,6 +130,15 @@ typedef struct GPU_RenderData
         SDL_Rect scissor;
         bool scissor_enabled;
         bool scissor_was_enabled;
+        SDL_GPUGraphicsPipeline *bound_pipeline;
+        bool viewport_dirty;
+        bool scissor_dirty;
+        bool mvp_valid;
+        float mvp_w;
+        float mvp_h;
+        Uint8 frag_uniform_mode;
+        float bound_simple_color_scale;
+        GPU_AdvancedFragmentShaderUniformData bound_advanced_constants;
     } state;
 
     SDL_GPUSampler *samplers[RENDER_SAMPLER_COUNT];
@@ -209,27 +219,34 @@ static bool CreateBackbuffer(SDL_Renderer *renderer, Uint32 w, Uint32 h)
     data->backbuffer.width = tci.width;
     data->backbuffer.height = tci.height;
     data->backbuffer.format = tci.format;
+    data->backbuffer.fresh = true;
 
     return true;
 }
 
 // This method is called when the window's size changes.
-static void GPU_UpdateForWindowSizeChange(SDL_Renderer *renderer)
+static bool GPU_UpdateForWindowSizeChange(SDL_Renderer *renderer)
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
     int w, h;
 
-    if (SDL_GetWindowSizeInPixels(renderer->window, &w, &h) && w > 0 && h > 0 &&
-        ((Uint32)w != data->backbuffer.width || (Uint32)h != data->backbuffer.height)) {
-        CreateBackbuffer(renderer, w, h);
+    if (!SDL_GetWindowSizeInPixels(renderer->window, &w, &h) || w <= 0 || h <= 0) {
+        return false;
     }
+
+    if ((Uint32)w != data->backbuffer.width || (Uint32)h != data->backbuffer.height) {
+        return CreateBackbuffer(renderer, (Uint32)w, (Uint32)h);
+    }
+
+    return data->backbuffer.texture != NULL;
 }
 
 static void GPU_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event)
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
 
-    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+        event->type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED) {
         data->pixel_size_changed = true;
     }
 }
@@ -1237,18 +1254,34 @@ static SDL_GPURenderPass *RestartRenderPass(GPU_RenderData *data)
     data->state.render_pass = SDL_BeginGPURenderPass(
         data->state.command_buffer, &data->state.color_attachment, 1, NULL);
 
+    if (data->state.render_pass && data->state.color_attachment.texture == data->backbuffer.texture) {
+        data->backbuffer.fresh = false;
+    }
+
     // *** FIXME ***
     // This is busted. We should be able to know which load op to use.
     // LOAD is incorrect behavior most of the time, unless we had to break a render pass.
     // -cosmonaut
     data->state.color_attachment.load_op = SDL_GPU_LOADOP_LOAD;
     data->state.scissor_was_enabled = false;
+    data->state.bound_pipeline = NULL;
+    data->state.viewport_dirty = true;
+    data->state.scissor_dirty = true;
+    data->state.mvp_valid = false;
+    data->state.frag_uniform_mode = 0;
 
     return data->state.render_pass;
 }
 
 static void PushVertexUniforms(GPU_RenderData *data, SDL_RenderCommand *cmd)
 {
+    (void)cmd;
+    if (data->state.mvp_valid &&
+        data->state.mvp_w == data->state.viewport.w &&
+        data->state.mvp_h == data->state.viewport.h) {
+        return;
+    }
+
     GPU_VertexShaderUniformData uniforms;
     SDL_zero(uniforms);
     uniforms.mvp.m[0][0] = 2.0f / data->state.viewport.w;
@@ -1259,6 +1292,9 @@ static void PushVertexUniforms(GPU_RenderData *data, SDL_RenderCommand *cmd)
     uniforms.mvp.m[3][3] = 1.0f;
 
     SDL_PushGPUVertexUniformData(data->state.command_buffer, 0, &uniforms, sizeof(uniforms));
+    data->state.mvp_valid = true;
+    data->state.mvp_w = data->state.viewport.w;
+    data->state.mvp_h = data->state.viewport.h;
 }
 
 static void SetScissor(GPU_RenderData *data, const SDL_Rect *rect)
@@ -1284,21 +1320,27 @@ static void SetScissor(GPU_RenderData *data, const SDL_Rect *rect)
 
 static void SetViewportAndScissor(GPU_RenderData *data)
 {
-    SDL_SetGPUViewport(data->state.render_pass, &data->state.viewport);
+    if (data->state.viewport_dirty) {
+        SDL_SetGPUViewport(data->state.render_pass, &data->state.viewport);
+        data->state.viewport_dirty = false;
+    }
 
-    if (data->state.scissor_enabled) {
-        SDL_Rect r = data->state.scissor;
-        r.x += (int)data->state.viewport.x;
-        r.y += (int)data->state.viewport.y;
-        SetScissor(data, &r);
-        data->state.scissor_was_enabled = true;
-    } else if (data->state.scissor_was_enabled) {
-        SDL_Rect r;
-        r.x = (int)data->state.viewport.x;
-        r.y = (int)data->state.viewport.y;
-        r.w = (int)data->state.viewport.w;
-        r.h = (int)data->state.viewport.h;
-        SetScissor(data, &r);
+    if (data->state.scissor_dirty) {
+        if (data->state.scissor_enabled) {
+            SDL_Rect r = data->state.scissor;
+            r.x += (int)data->state.viewport.x;
+            r.y += (int)data->state.viewport.y;
+            SetScissor(data, &r);
+            data->state.scissor_was_enabled = true;
+        } else if (data->state.scissor_was_enabled) {
+            SDL_Rect r;
+            r.x = (int)data->state.viewport.x;
+            r.y = (int)data->state.viewport.y;
+            r.w = (int)data->state.viewport.w;
+            r.h = (int)data->state.viewport.h;
+            SetScissor(data, &r);
+        }
+        data->state.scissor_dirty = false;
     }
 }
 
@@ -1518,7 +1560,9 @@ static void Draw(
     SDL_GPUPrimitiveType prim)
 {
     if (!data->state.render_pass || data->state.color_attachment.load_op == SDL_GPU_LOADOP_CLEAR) {
-        RestartRenderPass(data);
+        if (!RestartRenderPass(data)) {
+            return;
+        }
     }
 
     SDL_GPURenderPass *pass = data->state.render_pass;
@@ -1590,7 +1634,10 @@ static void Draw(
         return;
     }
 
-    SDL_BindGPUGraphicsPipeline(pass, pipe);
+    if (data->state.bound_pipeline != pipe) {
+        SDL_BindGPUGraphicsPipeline(pass, pipe);
+        data->state.bound_pipeline = pipe;
+    }
 
     Uint32 sampler_slot = 0;
     if (cmd->data.draw.texture) {
@@ -1641,11 +1688,22 @@ static void Draw(
                 SDL_PushGPUFragmentUniformData(data->state.command_buffer, ub->slot_index, ub->data, ub->length);
             }
         }
+        data->state.frag_uniform_mode = 0;
     } else {
         if (f_shader == FRAG_SHADER_TEXTURE_ADVANCED) {
-            SDL_PushGPUFragmentUniformData(data->state.command_buffer, 0, &advanced_constants, sizeof(advanced_constants));
+            if (data->state.frag_uniform_mode != 2 ||
+                SDL_memcmp(&data->state.bound_advanced_constants, &advanced_constants, sizeof(advanced_constants)) != 0) {
+                SDL_PushGPUFragmentUniformData(data->state.command_buffer, 0, &advanced_constants, sizeof(advanced_constants));
+                data->state.bound_advanced_constants = advanced_constants;
+                data->state.frag_uniform_mode = 2;
+            }
         } else {
-            SDL_PushGPUFragmentUniformData(data->state.command_buffer, 0, &simple_constants, sizeof(simple_constants));
+            if (data->state.frag_uniform_mode != 1 ||
+                SDL_memcmp(&data->state.bound_simple_color_scale, &simple_constants.color_scale, sizeof(float)) != 0) {
+                SDL_PushGPUFragmentUniformData(data->state.command_buffer, 0, &simple_constants, sizeof(simple_constants));
+                data->state.bound_simple_color_scale = simple_constants.color_scale;
+                data->state.frag_uniform_mode = 1;
+            }
         }
     }
 
@@ -1719,8 +1777,18 @@ static bool UploadVertices(GPU_RenderData *data, void *vertices, size_t vertsize
     }
 
     if (vertsize > data->vertices.buffer_size) {
+        if (vertsize > SDL_MAX_UINT32) {
+            return SDL_SetError("Vertex buffer size overflow");
+        }
+        size_t new_size = data->vertices.buffer_size ? ((size_t)data->vertices.buffer_size * 2u) : 4096u;
+        if (new_size < vertsize) {
+            new_size = vertsize;
+        }
+        if (new_size > SDL_MAX_UINT32) {
+            new_size = SDL_MAX_UINT32;
+        }
         ReleaseVertexBuffer(data);
-        if (!InitVertexBuffer(data, (Uint32)vertsize)) {
+        if (!InitVertexBuffer(data, (Uint32)new_size)) {
             return false;
         }
     }
@@ -1775,21 +1843,27 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
     }
 
     if (data->pixel_size_changed) {
-        GPU_UpdateForWindowSizeChange(renderer);
-        data->pixel_size_changed = false;
+        if (GPU_UpdateForWindowSizeChange(renderer)) {
+            data->pixel_size_changed = false;
+        }
     }
 
     if (!UploadVertices(data, vertices, vertsize)) {
         return false;
     }
 
-    data->state.color_attachment.load_op = SDL_GPU_LOADOP_LOAD;
-
     if (renderer->target) {
         GPU_TextureData *tdata = renderer->target->internal;
         data->state.color_attachment.texture = tdata->texture;
+        data->state.color_attachment.load_op = SDL_GPU_LOADOP_LOAD;
     } else {
         data->state.color_attachment.texture = data->backbuffer.texture;
+        if (data->backbuffer.fresh) {
+            SDL_zero(data->state.color_attachment.clear_color);
+            data->state.color_attachment.load_op = SDL_GPU_LOADOP_CLEAR;
+        } else {
+            data->state.color_attachment.load_op = SDL_GPU_LOADOP_LOAD;
+        }
     }
 
     if (!data->state.color_attachment.texture) {
@@ -1806,18 +1880,31 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
         case SDL_RENDERCMD_SETVIEWPORT:
         {
             SDL_Rect *viewport = &cmd->data.viewport.rect;
-            data->state.viewport.x = viewport->x;
-            data->state.viewport.y = viewport->y;
-            data->state.viewport.w = viewport->w;
-            data->state.viewport.h = viewport->h;
+            const float vx = (float)viewport->x;
+            const float vy = (float)viewport->y;
+            const float vw = (float)viewport->w;
+            const float vh = (float)viewport->h;
+            if (data->state.viewport.x != vx || data->state.viewport.y != vy ||
+                data->state.viewport.w != vw || data->state.viewport.h != vh) {
+                data->state.viewport.x = vx;
+                data->state.viewport.y = vy;
+                data->state.viewport.w = vw;
+                data->state.viewport.h = vh;
+                data->state.viewport_dirty = true;
+                data->state.scissor_dirty = true;
+            }
             break;
         }
 
         case SDL_RENDERCMD_SETCLIPRECT:
         {
             // This is relative to the viewport, which can still change
-            data->state.scissor = cmd->data.cliprect.rect;
-            data->state.scissor_enabled = cmd->data.cliprect.enabled;
+            if (data->state.scissor_enabled != cmd->data.cliprect.enabled ||
+                SDL_memcmp(&data->state.scissor, &cmd->data.cliprect.rect, sizeof(SDL_Rect)) != 0) {
+                data->state.scissor = cmd->data.cliprect.rect;
+                data->state.scissor_enabled = cmd->data.cliprect.enabled;
+                data->state.scissor_dirty = true;
+            }
             break;
         }
 
@@ -1970,15 +2057,27 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
     SDL_GPUTexture *gpu_tex;
     SDL_PixelFormat pixfmt;
+    int target_w = 0;
+    int target_h = 0;
+
+    if (!data->state.render_target && data->pixel_size_changed) {
+        if (GPU_UpdateForWindowSizeChange(renderer)) {
+            data->pixel_size_changed = false;
+        }
+    }
 
     if (data->state.render_target) {
         SDL_Texture *texture = data->state.render_target;
         GPU_TextureData *texdata = texture->internal;
         gpu_tex = texdata->texture;
         pixfmt = texture->format;
+        target_w = texture->w;
+        target_h = texture->h;
     } else {
         gpu_tex = data->backbuffer.texture;
         pixfmt = SDL_GetPixelFormatFromGPUTextureFormat(data->backbuffer.format);
+        target_w = (int)data->backbuffer.width;
+        target_h = (int)data->backbuffer.height;
 
         if (pixfmt == SDL_PIXELFORMAT_UNKNOWN) {
             SDL_SetError("Unsupported backbuffer format");
@@ -1986,11 +2085,23 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
         }
     }
 
+    if (!gpu_tex) {
+        SDL_SetError("Render target texture is NULL");
+        return NULL;
+    }
+
+    if (!rect || rect->w <= 0 || rect->h <= 0 || rect->x < 0 || rect->y < 0 ||
+        rect->x > target_w - rect->w || rect->y > target_h - rect->h) {
+        SDL_SetError("Read rect is out of bounds");
+        return NULL;
+    }
+
     Uint32 bpp = SDL_BYTESPERPIXEL(pixfmt);
     size_t row_size, image_size;
 
     if (!SDL_size_mul_check_overflow(rect->w, bpp, &row_size) ||
-        !SDL_size_mul_check_overflow(rect->h, row_size, &image_size)) {
+        !SDL_size_mul_check_overflow(rect->h, row_size, &image_size) ||
+        image_size > SDL_MAX_UINT32) {
         SDL_SetError("read size overflow");
         return NULL;
     }
@@ -2018,6 +2129,11 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     }
 
     SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(data->state.command_buffer);
+    if (!pass) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        SDL_DestroySurface(surface);
+        return NULL;
+    }
 
     SDL_GPUTextureRegion src;
     SDL_zero(src);
@@ -2090,8 +2206,8 @@ static bool GPU_RenderPresent(SDL_Renderer *renderer)
             SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Failed to acquire swapchain texture: %s", SDL_GetError());
         }
 
-        if (swapchain != NULL) {
-            if (data->backbuffer.texture) {
+        if (swapchain != NULL && swapchain_texture_width > 0 && swapchain_texture_height > 0) {
+            if (data->backbuffer.texture && data->backbuffer.width > 0 && data->backbuffer.height > 0) {
                 SDL_GPUBlitInfo blit_info;
                 SDL_zero(blit_info);
 

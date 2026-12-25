@@ -41,6 +41,7 @@ typedef struct SDL_BindlessTable
 {
     SDL_BindlessSlot *slots;
     Uint32 capacity;
+    SDL_AtomicU32 active_count;
 } SDL_BindlessTable;
 
 struct SDL_GPUTimelineSemaphore
@@ -107,9 +108,11 @@ static bool InitBindlessTable(SDL_BindlessTable *tbl, Uint32 capacity)
     tbl->slots = (SDL_BindlessSlot *)SDL_calloc(capacity, sizeof(SDL_BindlessSlot));
     if (!tbl->slots) {
         tbl->capacity = 0;
+        SDL_SetAtomicU32(&tbl->active_count, 0u);
         return false;
     }
     tbl->capacity = capacity;
+    SDL_SetAtomicU32(&tbl->active_count, 0u);
     return true;
 }
 
@@ -118,6 +121,7 @@ static void DestroyBindlessTable(SDL_BindlessTable *tbl)
     SDL_free(tbl->slots);
     tbl->slots = NULL;
     tbl->capacity = 0;
+    SDL_SetAtomicU32(&tbl->active_count, 0u);
 }
 
 static SDL_SpinLock g_tier2_state_init_lock = 0;
@@ -231,6 +235,7 @@ static Uint32 AcquireBindlessHandleInternal(SDL_GPUDevice *device, SDL_GPUBindle
             tbl->slots[first_free].occupied = true;
             tbl->slots[first_free].resource = resource;
             tbl->slots[first_free].refcount = 1u;
+            SDL_AddAtomicU32(&tbl->active_count, 1u);
             result = first_free;
         }
     }
@@ -244,10 +249,10 @@ static Uint32 AcquireBindlessHandleInternal(SDL_GPUDevice *device, SDL_GPUBindle
 
 static void ReleaseBindlessHandleInternal(SDL_GPUDevice *device, SDL_GPUBindlessResourceType type, Uint32 handle)
 {
-    if (!device || !device->tier2_state || handle == SDL_GPU_INVALID_BINDLESS_HANDLE) {
+    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state) : NULL;
+    if (!st || handle == SDL_GPU_INVALID_BINDLESS_HANDLE) {
         return;
     }
-    SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)device->tier2_state;
     SDL_LockMutex(st->lock);
     SDL_BindlessTable *tbl = SelectBindlessTable(st, type);
     if (tbl && handle < tbl->capacity) {
@@ -261,6 +266,7 @@ static void ReleaseBindlessHandleInternal(SDL_GPUDevice *device, SDL_GPUBindless
             tbl->slots[handle].occupied = false;
             tbl->slots[handle].resource = NULL;
             tbl->slots[handle].refcount = 0u;
+            SDL_AddAtomicU32(&tbl->active_count, (Uint32)-1);
         }
     }
     SDL_UnlockMutex(st->lock);
@@ -268,13 +274,16 @@ static void ReleaseBindlessHandleInternal(SDL_GPUDevice *device, SDL_GPUBindless
 
 static void InvalidateResourceBindlessHandles(SDL_GPUDevice *device, SDL_GPUBindlessResourceType type, void *resource, const char *label)
 {
-    if (!device || !device->tier2_state || !resource) {
+    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state) : NULL;
+    if (!st || !resource) {
         return;
     }
-    SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)device->tier2_state;
-    SDL_LockMutex(st->lock);
     SDL_BindlessTable *tbl = SelectBindlessTable(st, type);
-    if (tbl && tbl->slots) {
+    if (!tbl || SDL_GetAtomicU32(&tbl->active_count) == 0u) {
+        return;
+    }
+    SDL_LockMutex(st->lock);
+    if (tbl->slots && SDL_GetAtomicU32(&tbl->active_count) > 0u) {
         for (Uint32 i = 0; i < tbl->capacity; ++i) {
             if (tbl->slots[i].occupied && tbl->slots[i].resource == resource) {
                 if (device->debug_mode) {
@@ -285,6 +294,7 @@ static void InvalidateResourceBindlessHandles(SDL_GPUDevice *device, SDL_GPUBind
                 tbl->slots[i].occupied = false;
                 tbl->slots[i].resource = NULL;
                 tbl->slots[i].refcount = 0u;
+                SDL_AddAtomicU32(&tbl->active_count, (Uint32)-1);
             }
         }
     }
@@ -774,7 +784,7 @@ bool SDL_AddGPUCommandBufferSignalSemaphore(SDL_GPUCommandBuffer *command_buffer
 
 bool SDL_GPU_Tier2_PreSubmitCommandBuffer(SDL_GPUDevice *device, SDL_GPUCommandBuffer *command_buffer)
 {
-    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)device->tier2_state : NULL;
+    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state) : NULL;
     if (!st) {
         return true;
     }
@@ -808,7 +818,7 @@ bool SDL_GPU_Tier2_PreSubmitCommandBuffer(SDL_GPUDevice *device, SDL_GPUCommandB
 
 void SDL_GPU_Tier2_PostSubmitCommandBuffer(SDL_GPUDevice *device, SDL_GPUCommandBuffer *command_buffer, bool succeeded)
 {
-    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)device->tier2_state : NULL;
+    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state) : NULL;
     if (!st) {
         return;
     }
@@ -839,7 +849,7 @@ void SDL_GPU_Tier2_PostSubmitCommandBuffer(SDL_GPUDevice *device, SDL_GPUCommand
 
 void SDL_GPU_Tier2_OnCancelCommandBuffer(SDL_GPUDevice *device, SDL_GPUCommandBuffer *command_buffer)
 {
-    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)device->tier2_state : NULL;
+    SDL_GPUTier2DeviceState *st = device ? (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state) : NULL;
     if (!st) {
         return;
     }

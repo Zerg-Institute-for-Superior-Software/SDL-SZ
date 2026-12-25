@@ -1207,6 +1207,9 @@ struct VulkanRenderer
     bool supportsPhysicalDeviceProperties2;
     bool supportsFillModeNonSolid;
     bool supportsMultiDrawIndirect;
+    bool supportsDrawIndirectCount;
+    PFN_vkCmdDrawIndirectCount vkCmdDrawIndirectCountFn;
+    PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCountFn;
 
     VulkanMemoryAllocator *memoryAllocator;
     VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -6160,14 +6163,11 @@ static bool VULKAN_QueryTier2Capabilities(
         capabilities->has_native_bindless_heap = true;
     }
 
+    if (renderer->supportsDrawIndirectCount) {
+        capabilities->features |= SDL_GPU_TIER2_FEATURE_MULTI_DRAW_INDIRECT_COUNT;
+    }
+
     if (renderer->vkGetDeviceProcAddr && renderer->logicalDevice) {
-        PFN_vkCmdDrawIndirectCount drawCountFn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCount");
-        if (!drawCountFn) {
-            drawCountFn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCountKHR");
-        }
-        if (drawCountFn) {
-            capabilities->features |= SDL_GPU_TIER2_FEATURE_MULTI_DRAW_INDIRECT_COUNT;
-        }
         if (renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawMeshTasksEXT") != NULL) {
             capabilities->features |= SDL_GPU_TIER2_FEATURE_MESH_SHADERS;
             capabilities->max_mesh_workgroup_count_x = 65535u;
@@ -6202,21 +6202,14 @@ static void VULKAN_DrawPrimitivesIndirectCount(
         return;
     }
 
-    PFN_vkCmdDrawIndirectCount fn = NULL;
-    if (renderer->vkGetDeviceProcAddr) {
-        fn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCount");
-        if (!fn) {
-            fn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCountKHR");
-        }
-    }
-    if (fn) {
-        fn(vulkanCommandBuffer->commandBuffer,
-           vulkanBuffer->buffer,
-           offset,
-           vulkanCountBuffer->buffer,
-           countBufferOffset,
-           maxDrawCount,
-           stride);
+    if (renderer->vkCmdDrawIndirectCountFn) {
+        renderer->vkCmdDrawIndirectCountFn(vulkanCommandBuffer->commandBuffer,
+                                           vulkanBuffer->buffer,
+                                           offset,
+                                           vulkanCountBuffer->buffer,
+                                           countBufferOffset,
+                                           maxDrawCount,
+                                           stride);
     }
 
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanBuffer);
@@ -6241,21 +6234,14 @@ static void VULKAN_DrawIndexedPrimitivesIndirectCount(
         return;
     }
 
-    PFN_vkCmdDrawIndexedIndirectCount fn = NULL;
-    if (renderer->vkGetDeviceProcAddr) {
-        fn = (PFN_vkCmdDrawIndexedIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndexedIndirectCount");
-        if (!fn) {
-            fn = (PFN_vkCmdDrawIndexedIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndexedIndirectCountKHR");
-        }
-    }
-    if (fn) {
-        fn(vulkanCommandBuffer->commandBuffer,
-           vulkanBuffer->buffer,
-           offset,
-           vulkanCountBuffer->buffer,
-           countBufferOffset,
-           maxDrawCount,
-           stride);
+    if (renderer->vkCmdDrawIndexedIndirectCountFn) {
+        renderer->vkCmdDrawIndexedIndirectCountFn(vulkanCommandBuffer->commandBuffer,
+                                                  vulkanBuffer->buffer,
+                                                  offset,
+                                                  vulkanCountBuffer->buffer,
+                                                  countBufferOffset,
+                                                  maxDrawCount,
+                                                  stride);
     }
 
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanBuffer);
@@ -14677,6 +14663,30 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
                              renderer->logicalDevice,   \
                              #func);
 #include "SDL_gpu_vulkan_vkfuncs.h"
+
+    {
+        bool hasDrawIndirectCount12 = (features->usesCustomVulkanOptions && minor > 1 &&
+                                       features->desiredVulkan12DeviceFeatures.drawIndirectCount == VK_TRUE);
+        bool hasDrawIndirectCountKHR = false;
+        for (i = 0; i < features->additionalDeviceExtensionCount; ++i) {
+            if (features->additionalDeviceExtensionNames[i] &&
+                SDL_strcmp(features->additionalDeviceExtensionNames[i], "VK_KHR_draw_indirect_count") == 0) {
+                hasDrawIndirectCountKHR = true;
+                break;
+            }
+        }
+        if (renderer->vkGetDeviceProcAddr) {
+            if (hasDrawIndirectCount12) {
+                renderer->vkCmdDrawIndirectCountFn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCount");
+                renderer->vkCmdDrawIndexedIndirectCountFn = (PFN_vkCmdDrawIndexedIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndexedIndirectCount");
+            }
+            if ((!renderer->vkCmdDrawIndirectCountFn || !renderer->vkCmdDrawIndexedIndirectCountFn) && hasDrawIndirectCountKHR) {
+                renderer->vkCmdDrawIndirectCountFn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCountKHR");
+                renderer->vkCmdDrawIndexedIndirectCountFn = (PFN_vkCmdDrawIndexedIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndexedIndirectCountKHR");
+            }
+        }
+        renderer->supportsDrawIndirectCount = (renderer->vkCmdDrawIndirectCountFn != NULL && renderer->vkCmdDrawIndexedIndirectCountFn != NULL);
+    }
 
     renderer->vkGetDeviceQueue(
         renderer->logicalDevice,

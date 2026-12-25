@@ -32,6 +32,7 @@ extern void SDL_GPU_HotReload_TrackShader(SDL_GPUDevice *device, SDL_GPUShader *
 extern void SDL_GPU_HotReload_TrackGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline, const SDL_GPUGraphicsPipelineCreateInfo *createinfo);
 extern void SDL_GPU_HotReload_TrackComputePipeline(SDL_GPUDevice *device, SDL_GPUComputePipeline *pipeline, const SDL_GPUComputePipelineCreateInfo *createinfo);
 
+extern SDL_GPUShader *SDL_GPU_HotReload_ResolveShader(SDL_GPUDevice *device, SDL_GPUShader *shader);
 extern SDL_GPUGraphicsPipeline *SDL_GPU_HotReload_ResolveGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline);
 extern SDL_GPUComputePipeline *SDL_GPU_HotReload_ResolveComputePipeline(SDL_GPUDevice *device, SDL_GPUComputePipeline *pipeline);
 

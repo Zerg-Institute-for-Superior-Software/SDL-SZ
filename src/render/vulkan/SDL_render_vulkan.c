@@ -1215,8 +1215,9 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
     if ((result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) &&
         !(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
         return VULKAN_CreateWindowSizeDependentResources(renderer);
-    } else if(result == VK_SUBOPTIMAL_KHR) {
-        // Suboptimal, but we can continue
+    } else if (result == VK_SUBOPTIMAL_KHR) {
+        // Suboptimal, we can still present this image, but schedule swapchain recreation
+        rendererData->recreateSwapchain = true;
     } else if (result != VK_SUCCESS) {
         SET_ERROR_CODE("vkAcquireNextImageKHR()", result);
         return result;
@@ -2632,8 +2633,8 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         rendererData->swapchainSize.height = tempWidth;
     }
 
-    if (rendererData->swapchainSize.width == 0 && rendererData->swapchainSize.height == 0) {
-        // Don't recreate the swapchain if size is (0,0), just fail and continue attempting creation
+    if (rendererData->swapchainSize.width == 0 || rendererData->swapchainSize.height == 0) {
+        // Don't recreate the swapchain if either extent dimension is 0, just fail and continue attempting creation
         return VK_ERROR_OUT_OF_DATE_KHR;
     }
 
@@ -5415,9 +5416,22 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         return SDL_SetError("Device lost and couldn't be recovered");
     }
 
+    if (rendererData->recreateSwapchain && !rendererData->currentCommandBuffer) {
+        if (VULKAN_UpdateForWindowSizeChange(renderer) != VK_SUCCESS) {
+            return false;
+        }
+        rendererData->recreateSwapchain = false;
+    }
+
     if (!rendererData->swapchainImageAcquired) {
         // This frame is lost, but commands that only use textures are submitted with the next one
         return SDL_SetError("There is no swapchain image to present");
+    }
+
+    if (!rendererData->currentCommandBuffer) {
+        if (!VULKAN_EnsureCommandBuffer(rendererData)) {
+            return false;
+        }
     }
 
     if (rendererData->currentCommandBuffer) {
@@ -5472,6 +5486,7 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         }
         result = vkQueueSubmit(rendererData->graphicsQueue, 1, &submitInfo, rendererData->fences[rendererData->currentCommandBufferIndex]);
         if (result != VK_SUCCESS) {
+            rendererData->currentCommandBuffer = VK_NULL_HANDLE;
             if (result == VK_ERROR_DEVICE_LOST) {
                 if (VULKAN_HandleDeviceLost(renderer)) {
                     SDL_SetError("Present failed, device lost");
@@ -5479,6 +5494,15 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
                     // Recovering from device lost failed, error is already set
                 }
             } else {
+                // Fence was reset above before the failed submit; restore a signaled fence so future waits do not deadlock.
+                VkFenceCreateInfo fenceCreateInfo = { 0 };
+                fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+                fenceCreateInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+                VkFence newFence = VK_NULL_HANDLE;
+                if (vkCreateFence(rendererData->device, &fenceCreateInfo, NULL, &newFence) == VK_SUCCESS) {
+                    vkDestroyFence(rendererData->device, rendererData->fences[rendererData->currentCommandBufferIndex], NULL);
+                    rendererData->fences[rendererData->currentCommandBufferIndex] = newFence;
+                }
                 SET_ERROR_CODE("vkQueueSubmit()", result);
             }
             return false;
@@ -5494,6 +5518,9 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         presentInfo.pSwapchains = &rendererData->swapchain;
         presentInfo.pImageIndices = &rendererData->currentSwapchainImageIndex;
         result = vkQueuePresentKHR(rendererData->presentQueue, &presentInfo);
+        if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
+            rendererData->recreateSwapchain = true;
+        }
         const bool presented = (result == VK_SUCCESS) || (result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_ERROR_SURFACE_LOST_KHR) || (result == VK_SUBOPTIMAL_KHR);
         rendererData->swapchainImageAcquired = !presented;
         if (!presented) {

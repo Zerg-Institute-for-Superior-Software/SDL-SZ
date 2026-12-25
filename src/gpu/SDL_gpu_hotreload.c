@@ -374,6 +374,7 @@ static bool RunExternalSidecarCompiler(
     char *argv_storage[32];
     const char *argv[33];
     int argc = 0;
+    bool oom = false;
 
     const char *p = cmd_template;
     while (*p && argc < 31) {
@@ -431,14 +432,14 @@ static bool RunExternalSidecarCompiler(
                 char *dup = SDL_strdup(ftok);
                 if (!dup) {
                     CopyStr(err_buf, err_buf_size, "Out of memory building shader compiler arguments");
-                    argc = -1;
+                    oom = true;
                     break;
                 }
                 argv_storage[argc] = dup;
                 argv[argc] = dup;
                 argc++;
             }
-            if (argc < 0) {
+            if (oom) {
                 break;
             }
             continue;
@@ -446,19 +447,19 @@ static bool RunExternalSidecarCompiler(
         char *dup = SDL_strdup(expanded);
         if (!dup) {
             CopyStr(err_buf, err_buf_size, "Out of memory building shader compiler arguments");
-            argc = -1;
+            oom = true;
             break;
         }
         argv_storage[argc] = dup;
         argv[argc] = dup;
         argc++;
     }
-    if (argc >= 0) {
+    if (!oom) {
         argv[argc] = NULL;
     }
 
     bool ok = false;
-    if (argc > 0) {
+    if (!oom && argc > 0) {
         SDL_PropertiesID pprops = SDL_CreateProperties();
         SDL_SetPointerProperty(pprops, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)argv);
         SDL_SetNumberProperty(pprops, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
@@ -495,11 +496,11 @@ static bool RunExternalSidecarCompiler(
         } else {
             SDL_snprintf(err_buf, err_buf_size, "Failed to launch sidecar compiler: %s", SDL_GetError());
         }
-    } else if (argc == 0) {
+    } else if (!oom && argc == 0) {
         CopyStr(err_buf, err_buf_size, "Empty shader sidecar compile command");
     }
 
-    for (int i = 0; i < (argc > 0 ? argc : 0); ++i) {
+    for (int i = 0; i < argc; ++i) {
         SDL_free(argv_storage[i]);
     }
     SDL_RemovePath(out_path);
@@ -758,13 +759,20 @@ void SDL_GPU_HotReload_InitDeviceFromProps(SDL_GPUDevice *device, SDL_Properties
     }
 }
 
+static SDL_GPUHotReloadState *GetHotReloadState(SDL_GPUDevice *device)
+{
+    return device ? (SDL_GPUHotReloadState *)SDL_GetAtomicPointer(&device->hot_reload_state) : NULL;
+}
+
 void SDL_GPU_HotReload_DestroyDeviceState(SDL_GPUDevice *device)
 {
-    if (!device || !device->hot_reload_state) {
+    if (!device) {
         return;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
-    device->hot_reload_state = NULL;
+    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)SDL_SetAtomicPointer(&device->hot_reload_state, NULL);
+    if (!st) {
+        return;
+    }
 
     SDL_SetAtomicInt(&st->stop_requested, 1);
     SDL_LockMutex(st->lock);
@@ -792,8 +800,13 @@ void SDL_GPU_HotReload_DestroyDeviceState(SDL_GPUDevice *device)
         SDL_TrackedShader *ts = &st->shaders[i];
         if (ts->in_use) {
             SDL_free(ts->pending_bytecode);
-            if (!ts->is_compute && ts->active_handle && (ts->caller_released || ts->active_handle != ts->original_handle)) {
-                DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, ts->active_handle);
+            if (!ts->is_compute) {
+                if (ts->active_handle && (ts->caller_released || ts->active_handle != ts->original_handle)) {
+                    DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, ts->active_handle);
+                }
+                if (ts->caller_released && ts->original_handle && ts->original_handle != ts->active_handle) {
+                    DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, ts->original_handle);
+                }
             }
             SDL_zerop(ts);
         }
@@ -808,12 +821,12 @@ void SDL_GPU_HotReload_DestroyDeviceState(SDL_GPUDevice *device)
 
 void SDL_GPU_HotReload_TrackShader(SDL_GPUDevice *device, SDL_GPUShader *shader, const SDL_GPUShaderCreateInfo2 *createinfo)
 {
-    if (!device || !device->hot_reload_state || !shader || !createinfo) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !shader || !createinfo) {
         return;
     }
     const char *src_path = createinfo->props ? SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_SHADER_CREATE_SOURCE_PATH_STRING, NULL) : NULL;
 
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_SHADERS; ++i) {
         if (!st->shaders[i].in_use) {
@@ -848,10 +861,10 @@ void SDL_GPU_HotReload_TrackShader(SDL_GPUDevice *device, SDL_GPUShader *shader,
 
 void SDL_GPU_HotReload_TrackGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline, const SDL_GPUGraphicsPipelineCreateInfo *createinfo)
 {
-    if (!device || !device->hot_reload_state || !pipeline || !createinfo) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !pipeline || !createinfo) {
         return;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
 
     SDL_LockMutex(st->lock);
     const int vs_idx = FindTrackedShaderByOriginalLocked(st, createinfo->vertex_shader);
@@ -926,7 +939,8 @@ void SDL_GPU_HotReload_TrackGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraph
 
 void SDL_GPU_HotReload_TrackComputePipeline(SDL_GPUDevice *device, SDL_GPUComputePipeline *pipeline, const SDL_GPUComputePipelineCreateInfo *createinfo)
 {
-    if (!device || !device->hot_reload_state || !pipeline || !createinfo || !createinfo->props) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !pipeline || !createinfo || !createinfo->props) {
         return;
     }
     const char *src_path = SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_SHADER_CREATE_SOURCE_PATH_STRING, NULL);
@@ -934,7 +948,6 @@ void SDL_GPU_HotReload_TrackComputePipeline(SDL_GPUDevice *device, SDL_GPUComput
         return;
     }
 
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     int sidx = -1;
     for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_SHADERS; ++i) {
@@ -984,12 +997,28 @@ void SDL_GPU_HotReload_TrackComputePipeline(SDL_GPUDevice *device, SDL_GPUComput
     SDL_UnlockMutex(st->lock);
 }
 
+SDL_GPUShader *SDL_GPU_HotReload_ResolveShader(SDL_GPUDevice *device, SDL_GPUShader *shader)
+{
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !shader) {
+        return shader;
+    }
+    SDL_GPUShader *resolved = shader;
+    SDL_LockMutex(st->lock);
+    const int idx = FindTrackedShaderByOriginalLocked(st, shader);
+    if (idx >= 0 && st->shaders[idx].active_handle) {
+        resolved = st->shaders[idx].active_handle;
+    }
+    SDL_UnlockMutex(st->lock);
+    return resolved;
+}
+
 SDL_GPUGraphicsPipeline *SDL_GPU_HotReload_ResolveGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline)
 {
-    if (!device || !device->hot_reload_state || !pipeline) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !pipeline) {
         return pipeline;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_GPUGraphicsPipeline *resolved = pipeline;
     SDL_LockMutex(st->lock);
     for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_PIPELINES; ++i) {
@@ -1004,10 +1033,10 @@ SDL_GPUGraphicsPipeline *SDL_GPU_HotReload_ResolveGraphicsPipeline(SDL_GPUDevice
 
 SDL_GPUComputePipeline *SDL_GPU_HotReload_ResolveComputePipeline(SDL_GPUDevice *device, SDL_GPUComputePipeline *pipeline)
 {
-    if (!device || !device->hot_reload_state || !pipeline) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !pipeline) {
         return pipeline;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_GPUComputePipeline *resolved = pipeline;
     SDL_LockMutex(st->lock);
     for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_PIPELINES; ++i) {
@@ -1022,17 +1051,21 @@ SDL_GPUComputePipeline *SDL_GPU_HotReload_ResolveComputePipeline(SDL_GPUDevice *
 
 bool SDL_GPU_HotReload_OnReleaseShader(SDL_GPUDevice *device, SDL_GPUShader *shader)
 {
-    if (!device || !device->hot_reload_state || !shader) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !shader) {
         return false;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     bool intercepted = false;
 
     SDL_LockMutex(st->lock);
     const int idx = FindTrackedShaderByOriginalLocked(st, shader);
     if (idx >= 0) {
         SDL_TrackedShader *ts = &st->shaders[idx];
+        const bool had_unreleased_orig = (!ts->caller_released && ts->original_handle && ts->original_handle != ts->active_handle);
         ts->caller_released = true;
+        if (had_unreleased_orig) {
+            DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, ts->original_handle);
+        }
         if (IsShaderReferencedByAnyPipelineLocked(st, shader)) {
             /* Keep live backend shader alive until dependent pipelines are released so future hot-reloads can rebuild! */
             intercepted = true;
@@ -1065,10 +1098,10 @@ static void CleanupOrphanedShadersLocked(SDL_GPUHotReloadState *st)
 
 bool SDL_GPU_HotReload_OnReleaseGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline)
 {
-    if (!device || !device->hot_reload_state || !pipeline) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !pipeline) {
         return false;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     bool intercepted = false;
 
     SDL_LockMutex(st->lock);
@@ -1091,10 +1124,10 @@ bool SDL_GPU_HotReload_OnReleaseGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUG
 
 bool SDL_GPU_HotReload_OnReleaseComputePipeline(SDL_GPUDevice *device, SDL_GPUComputePipeline *pipeline)
 {
-    if (!device || !device->hot_reload_state || !pipeline) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st || !pipeline) {
         return false;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     bool intercepted = false;
 
     SDL_LockMutex(st->lock);
@@ -1120,10 +1153,10 @@ bool SDL_GPU_HotReload_OnReleaseComputePipeline(SDL_GPUDevice *device, SDL_GPUCo
 
 void SDL_GPU_HotReload_OnFrameSubmitted(SDL_GPUDevice *device)
 {
-    if (!device || !device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     st->frame_counter++;
     FlushRetiredResourcesLocked(st, false);
@@ -1134,10 +1167,10 @@ void SDL_GPU_HotReload_OnFrameSubmitted(SDL_GPUDevice *device)
 
 void SDL_GPU_HotReload_OnWaitIdle(SDL_GPUDevice *device)
 {
-    if (!device || !device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     FlushRetiredResourcesLocked(st, true);
     SDL_UnlockMutex(st->lock);
@@ -1156,7 +1189,7 @@ bool SDL_SetGPUShaderHotReloadEnabled(SDL_GPUDevice *device, bool enabled)
         SDL_GPU_HotReload_DestroyDeviceState(device);
         return true;
     }
-    if (device->hot_reload_state) {
+    if (GetHotReloadState(device)) {
         return true;
     }
 
@@ -1174,10 +1207,10 @@ bool SDL_SetGPUShaderHotReloadEnabled(SDL_GPUDevice *device, bool enabled)
         return false;
     }
 
-    device->hot_reload_state = st;
+    SDL_SetAtomicPointer(&device->hot_reload_state, st);
     st->worker_thread = SDL_CreateThread(HotReloadWorkerThread, "SDLGPUHotReload", st);
     if (!st->worker_thread) {
-        device->hot_reload_state = NULL;
+        SDL_SetAtomicPointer(&device->hot_reload_state, NULL);
         SDL_DestroyCondition(st->wake_cond);
         SDL_DestroyMutex(st->lock);
         SDL_free(st);
@@ -1188,7 +1221,7 @@ bool SDL_SetGPUShaderHotReloadEnabled(SDL_GPUDevice *device, bool enabled)
 
 bool SDL_IsGPUShaderHotReloadEnabled(SDL_GPUDevice *device)
 {
-    return (device != NULL && device->hot_reload_state != NULL);
+    return (GetHotReloadState(device) != NULL);
 }
 
 bool SDL_SetGPUShaderHotReloadCompiler(SDL_GPUDevice *device, SDL_GPUShaderCompileCallback compiler, void *userdata)
@@ -1196,10 +1229,10 @@ bool SDL_SetGPUShaderHotReloadCompiler(SDL_GPUDevice *device, SDL_GPUShaderCompi
     if (!device) {
         return SDL_InvalidParamError("device");
     }
-    if (!device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return SDL_SetError("Shader hot-reload is not enabled on this GPU device");
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     st->compiler_cb = compiler;
     st->compiler_userdata = userdata;
@@ -1212,10 +1245,10 @@ bool SDL_SetGPUShaderHotReloadEventCallback(SDL_GPUDevice *device, SDL_GPUShader
     if (!device) {
         return SDL_InvalidParamError("device");
     }
-    if (!device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return SDL_SetError("Shader hot-reload is not enabled on this GPU device");
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     st->event_cb = callback;
     st->event_userdata = userdata;
@@ -1225,10 +1258,10 @@ bool SDL_SetGPUShaderHotReloadEventCallback(SDL_GPUDevice *device, SDL_GPUShader
 
 bool SDL_TriggerGPUShaderHotReloadCheck(SDL_GPUDevice *device)
 {
-    if (!device || !device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return false;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_SetAtomicInt(&st->scan_requested, 1);
     SDL_LockMutex(st->lock);
     SDL_BroadcastCondition(st->wake_cond);
@@ -1238,10 +1271,10 @@ bool SDL_TriggerGPUShaderHotReloadCheck(SDL_GPUDevice *device)
 
 Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
 {
-    if (!device || !device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return 0u;
     }
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     Uint32 total_swapped = 0u;
 
     for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_SHADERS; ++i) {
@@ -1356,7 +1389,8 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                 rebuild_failed = true;
                 CopyStr(rebuild_err, sizeof(rebuild_err), SDL_GetError());
             } else {
-                /* Swap active shader handle & rebuild all dependent graphics pipelines */
+                /* Rebuild all dependent graphics pipelines using new_shader locally BEFORE
+                 * publishing st->shaders[i].active_handle so concurrent release cannot double-free. */
                 SDL_LockMutex(st->lock);
                 if (!st->shaders[i].in_use || st->shaders[i].slot_generation != shader_gen) {
                     SDL_UnlockMutex(st->lock);
@@ -1366,8 +1400,6 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                     SDL_free(bytecode);
                     continue;
                 }
-                SDL_GPUShader *old_shader = st->shaders[i].active_handle;
-                st->shaders[i].active_handle = new_shader;
 
                 for (Uint32 p = 0; p < SDL_HOTRELOAD_MAX_PIPELINES; ++p) {
                     SDL_TrackedPipeline *tp = &st->pipelines[p];
@@ -1382,8 +1414,12 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                     SDL_GPUGraphicsPipelineCreateInfo gpci = tp->gfx_info;
                     const int vs_idx = FindTrackedShaderByOriginalLocked(st, tp->orig_vertex_shader);
                     const int fs_idx = FindTrackedShaderByOriginalLocked(st, tp->orig_fragment_shader);
-                    gpci.vertex_shader = (vs_idx >= 0) ? st->shaders[vs_idx].active_handle : tp->orig_vertex_shader;
-                    gpci.fragment_shader = (fs_idx >= 0) ? st->shaders[fs_idx].active_handle : tp->orig_fragment_shader;
+                    gpci.vertex_shader = (tp->orig_vertex_shader == orig_shader)
+                                             ? new_shader
+                                             : ((vs_idx >= 0) ? st->shaders[vs_idx].active_handle : tp->orig_vertex_shader);
+                    gpci.fragment_shader = (tp->orig_fragment_shader == orig_shader)
+                                               ? new_shader
+                                               : ((fs_idx >= 0) ? st->shaders[fs_idx].active_handle : tp->orig_fragment_shader);
 
                     /* Deep-copy descriptor arrays before unlocking so concurrent pipeline release cannot UAF */
                     SDL_GPUColorTargetDescription *tmp_color = NULL;
@@ -1448,15 +1484,17 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
 
                 if (st->shaders[i].in_use && st->shaders[i].slot_generation == shader_gen) {
                     if (rebuild_failed && swapped_this_shader == 0u) {
-                        /* Roll back shader handle cleanly */
-                        st->shaders[i].active_handle = old_shader;
                         DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, new_shader);
                     } else {
-                        DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, old_shader);
+                        SDL_GPUShader *old_shader = st->shaders[i].active_handle;
+                        st->shaders[i].active_handle = new_shader;
+                        /* Do not destroy original_handle while the caller still owns it */
+                        if (old_shader && (st->shaders[i].caller_released || old_shader != st->shaders[i].original_handle)) {
+                            DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, old_shader);
+                        }
                     }
                 } else {
                     DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, new_shader);
-                    DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, old_shader);
                 }
                 SDL_UnlockMutex(st->lock);
             }
