@@ -195,6 +195,30 @@ static void test_biquad_reverb_limiter_nan_inf_denormal_hardening(void)
         else hostile[i] = 0.5f * SDL_sinf((float)i * 0.1f);
     }
 
+    /* Regression: NaN/Inf inside HRTF spatial params MUST NOT trigger UBSan or emit NaN output */
+    {
+        SDL_AudioHRTFParams bad_hp;
+        SDL_zero(bad_hp);
+        bad_hp.source_pos.x = 2.0f;
+        bad_hp.source_pos.z = -3.0f;
+        bad_hp.listener_forward.x = nan_val;
+        bad_hp.listener_forward.z = -1.0f;
+        bad_hp.listener_up.y = inf_val;
+        bad_hp.ref_distance = nan_val;
+        bad_hp.max_distance = inf_val;
+        bad_hp.rolloff_factor = nan_val;
+        bad_hp.doppler_factor = nan_val;
+        bad_hp.speed_of_sound = nan_val;
+        bad_hp.source_vel.x = inf_val;
+        bad_hp.gain = nan_val;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(hrtf, &bad_hp));
+        float out_bad[128 * 2];
+        CHECK(SDL_ProcessAudioDSPNode(hrtf, hostile, 1, out_bad, 128));
+        for (int i = 0; i < 128 * 2; ++i) {
+            CHECK(!SDL_isnan(out_bad[i]) && !SDL_isinf(out_bad[i]));
+        }
+    }
+
     float out[512 * 2];
     CHECK(SDL_ProcessAudioGraph(g, hostile, 1, out, 512));
 
@@ -373,6 +397,40 @@ static void test_audio_to_haptics_switch2_dualsense_and_virtual_gamepad(void)
 
     SDL_UnbindAudioStreamHaptics(binding);
     SDL_DestroyAudioStream(stream);
+
+    /* 4. Regression: SDL_AUDIO_S16 stream must be normalized properly (not reinterpreted as raw float bytes!) */
+    SDL_AudioSpec s16_spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioStream *s16_stream = SDL_CreateAudioStream(&s16_spec, &s16_spec);
+    REQUIRE(s16_stream != NULL);
+    SDL_AudioHapticsBinding *s16_binding = SDL_BindAudioStreamToGamepad(s16_stream, gp, &cfg);
+    REQUIRE(s16_binding != NULL);
+
+    /* Quiet S16 signal (~0.003 linear < 0.02 threshold) MUST gate to zero instead of saturating to 1.0 */
+    Sint16 quiet_s16[480 * 2];
+    for (int i = 0; i < 480 * 2; ++i) {
+        quiet_s16[i] = 100;
+    }
+    CHECK(SDL_PutAudioStreamData(s16_stream, quiet_s16, (int)sizeof(quiet_s16)));
+    SDL_AudioHapticsFrame quiet_frame;
+    CHECK(SDL_UpdateAudioHapticsBinding(s16_binding, &quiet_frame));
+    CHECK_INT(quiet_frame.rumble_low, 0);
+    CHECK_INT(quiet_frame.rumble_high, 0);
+
+    /* Strong 65 Hz S16 bass sine must match float32 bass envelope closely */
+    Sint16 bass_s16[480 * 2];
+    for (int i = 0; i < 480; ++i) {
+        const float v = 0.9f * SDL_sinf(2.0f * 3.14159265f * 65.0f * (float)i / 48000.0f);
+        bass_s16[i * 2 + 0] = (Sint16)(v * 32767.0f);
+        bass_s16[i * 2 + 1] = (Sint16)(v * 0.1f * 32767.0f);
+    }
+    CHECK(SDL_PutAudioStreamData(s16_stream, bass_s16, (int)sizeof(bass_s16)));
+    SDL_AudioHapticsFrame s16_frame;
+    CHECK(SDL_UpdateAudioHapticsBinding(s16_binding, &s16_frame));
+    CHECK(SDL_fabsf(s16_frame.low_envelope - bass_frame.low_envelope) < 0.02f);
+    CHECK(s16_frame.left_envelope > s16_frame.right_envelope * 3.0f);
+
+    SDL_UnbindAudioStreamHaptics(s16_binding);
+    SDL_DestroyAudioStream(s16_stream);
     SDL_CloseGamepad(gp);
     SDL_DetachVirtualJoystick(jid);
     SDL_Quit();

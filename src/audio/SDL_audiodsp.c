@@ -25,11 +25,17 @@
 #ifdef SDL_SSE2_INTRINSICS
 #include <emmintrin.h>
 #endif
-#ifdef SDL_AVX2_INTRINSICS
+#if defined(SDL_AVX2_INTRINSICS) || defined(SDL_AVX512F_INTRINSICS)
 #include <immintrin.h>
 #endif
 #ifdef SDL_NEON_INTRINSICS
 #include <arm_neon.h>
+#endif
+#if defined(SDL_SVE2_INTRINSICS) && (defined(__ARM_FEATURE_SVE) || defined(SDL_HAS_TARGET_ATTRIBS))
+#ifndef __ARM_FEATURE_SVE
+#include <arm_sve.h>
+#endif
+#define SDL_AUDIODSP_HAS_SVE2 1
 #endif
 
 #define SDL_DSP_HRTF_TAPS          16u
@@ -79,11 +85,14 @@ static SDL_INLINE float SanitizeSample(float x)
 
 static SDL_INLINE float ClampF(float v, float lo, float hi)
 {
+    if (SDL_isnan(v)) {
+        return lo;
+    }
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
 /* ========================================================================= */
-/* Multi-ISA SIMD 16-Tap FIR Dot Product (AVX2 / SSE2 / NEON / Scalar)       */
+/* Multi-ISA SIMD 16-Tap FIR Dot Product (AVX-512/AVX2/SSE2/SVE2/NEON/RVV)   */
 /* ========================================================================= */
 
 static float DotProduct16_Scalar(const float *a, const float *b)
@@ -128,6 +137,14 @@ static float SDL_TARGETING("avx2") DotProduct16_AVX2(const float *a, const float
 }
 #endif
 
+#ifdef SDL_AVX512F_INTRINSICS
+static float SDL_TARGETING("avx512f") DotProduct16_AVX512F(const float *a, const float *b)
+{
+    const __m512 prod = _mm512_mul_ps(_mm512_loadu_ps(a), _mm512_loadu_ps(b));
+    return _mm512_reduce_add_ps(prod);
+}
+#endif
+
 #ifdef SDL_NEON_INTRINSICS
 static float DotProduct16_NEON(const float *a, const float *b)
 {
@@ -141,6 +158,37 @@ static float DotProduct16_NEON(const float *a, const float *b)
 }
 #endif
 
+#ifdef SDL_AUDIODSP_HAS_SVE2
+static float SDL_TARGETING("arch=armv8-a+sve2") DotProduct16_SVE2(const float *a, const float *b)
+{
+    svfloat32_t acc = svdup_n_f32(0.0f);
+    uint64_t i = 0;
+    svbool_t pg = svwhilelt_b32(i, (uint64_t)SDL_DSP_HRTF_TAPS);
+    while (svptest_any(svptrue_b32(), pg)) {
+        acc = svmla_f32_m(pg, acc, svld1_f32(pg, a + i), svld1_f32(pg, b + i));
+        i += svcntw();
+        pg = svwhilelt_b32(i, (uint64_t)SDL_DSP_HRTF_TAPS);
+    }
+    return svaddv_f32(svptrue_b32(), acc);
+}
+#endif
+
+#ifdef SDL_RVV_INTRINSICS
+static float DotProduct16_RVV(const float *a, const float *b)
+{
+    vfloat32m1_t vsum = __riscv_vfmv_s_f_f32m1(0.0f, 1);
+    size_t i = 0;
+    while (i < SDL_DSP_HRTF_TAPS) {
+        const size_t vl = __riscv_vsetvl_e32m4(SDL_DSP_HRTF_TAPS - i);
+        const vfloat32m4_t va = __riscv_vle32_v_f32m4(a + i, vl);
+        const vfloat32m4_t vb = __riscv_vle32_v_f32m4(b + i, vl);
+        vsum = __riscv_vfredusum_vs_f32m4_f32m1(__riscv_vfmul_vv_f32m4(va, vb, vl), vsum, vl);
+        i += vl;
+    }
+    return __riscv_vfmv_f_s_f32m1_f32(vsum);
+}
+#endif
+
 typedef float (*DotProduct16Fn)(const float *a, const float *b);
 
 static DotProduct16Fn SelectDot16Kernel(void)
@@ -148,6 +196,11 @@ static DotProduct16Fn SelectDot16Kernel(void)
     if (SDL_GetAtomicInt(&g_dsp_force_scalar)) {
         return DotProduct16_Scalar;
     }
+#ifdef SDL_AVX512F_INTRINSICS
+    if (SDL_HasAVX512F()) {
+        return DotProduct16_AVX512F;
+    }
+#endif
 #ifdef SDL_AVX2_INTRINSICS
     if (SDL_HasAVX2()) {
         return DotProduct16_AVX2;
@@ -158,9 +211,19 @@ static DotProduct16Fn SelectDot16Kernel(void)
         return DotProduct16_SSE2;
     }
 #endif
+#ifdef SDL_AUDIODSP_HAS_SVE2
+    if (SDL_HasSVE2()) {
+        return DotProduct16_SVE2;
+    }
+#endif
 #ifdef SDL_NEON_INTRINSICS
     if (SDL_HasNEON()) {
         return DotProduct16_NEON;
+    }
+#endif
+#ifdef SDL_RVV_INTRINSICS
+    if (SDL_HasRISCVRVV()) {
+        return DotProduct16_RVV;
     }
 #endif
     return DotProduct16_Scalar;
@@ -310,6 +373,7 @@ struct SDL_AudioGraph
 {
     int sample_rate;
     int channels;
+    SDL_SpinLock writer_lock; /* Serializes control-thread SDL_AddAudioGraphNode; never touched by RT thread */
     SDL_AudioDSPNode *nodes[SDL_DSP_GRAPH_MAX_NODES];
     SDL_AtomicU32 node_count;
     /* Pre-allocated ping-pong scratch buffers for strictly zero-alloc RT processing */
@@ -378,22 +442,26 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
 {
     SDL_zerop(out);
 
-    const float dx = SanitizeSample(p->source_pos.x - p->listener_pos.x);
-    const float dy = SanitizeSample(p->source_pos.y - p->listener_pos.y);
-    const float dz = SanitizeSample(p->source_pos.z - p->listener_pos.z);
-    const float dist = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
+    const float dx = SanitizeSample(SanitizeSample(p->source_pos.x) - SanitizeSample(p->listener_pos.x));
+    const float dy = SanitizeSample(SanitizeSample(p->source_pos.y) - SanitizeSample(p->listener_pos.y));
+    const float dz = SanitizeSample(SanitizeSample(p->source_pos.z) - SanitizeSample(p->listener_pos.z));
+    const float dist = SanitizeSample(SDL_sqrtf(dx * dx + dy * dy + dz * dz));
 
     /* Normalize listener basis (default forward = (0,0,-1), up = (0,1,0)) */
-    float fx = p->listener_forward.x, fy = p->listener_forward.y, fz = p->listener_forward.z;
-    float flen = SDL_sqrtf(fx * fx + fy * fy + fz * fz);
+    float fx = SanitizeSample(p->listener_forward.x);
+    float fy = SanitizeSample(p->listener_forward.y);
+    float fz = SanitizeSample(p->listener_forward.z);
+    float flen = SanitizeSample(SDL_sqrtf(fx * fx + fy * fy + fz * fz));
     if (flen < 1e-5f) {
         fx = 0.0f; fy = 0.0f; fz = -1.0f;
     } else {
         fx /= flen; fy /= flen; fz /= flen;
     }
 
-    float ux = p->listener_up.x, uy = p->listener_up.y, uz = p->listener_up.z;
-    float ulen = SDL_sqrtf(ux * ux + uy * uy + uz * uz);
+    float ux = SanitizeSample(p->listener_up.x);
+    float uy = SanitizeSample(p->listener_up.y);
+    float uz = SanitizeSample(p->listener_up.z);
+    float ulen = SanitizeSample(SDL_sqrtf(ux * ux + uy * uy + uz * uz));
     if (ulen < 1e-5f) {
         ux = 0.0f; uy = 1.0f; uz = 0.0f;
     } else {
@@ -404,7 +472,7 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
     float rx = fy * uz - fz * uy;
     float ry = fz * ux - fx * uz;
     float rz = fx * uy - fy * ux;
-    float rlen = SDL_sqrtf(rx * rx + ry * ry + rz * rz);
+    float rlen = SanitizeSample(SDL_sqrtf(rx * rx + ry * ry + rz * rz));
     if (rlen < 1e-5f) {
         rx = 1.0f; ry = 0.0f; rz = 0.0f;
     } else {
@@ -417,14 +485,18 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
         const float lx = (dx * rx + dy * ry + dz * rz) / dist;
         const float ly = (dx * ux + dy * uy + dz * uz) / dist;
         const float lz = (dx * fx + dy * fy + dz * fz) / dist;
-        azimuth = SDL_atan2f(lx, lz); /* 0 = front, +pi/2 = right, -pi/2 = left */
-        elevation = SDL_asinf(ClampF(ly, -1.0f, 1.0f));
+        azimuth = SanitizeSample(SDL_atan2f(lx, lz)); /* 0 = front, +pi/2 = right, -pi/2 = left */
+        elevation = SanitizeSample(SDL_asinf(ClampF(ly, -1.0f, 1.0f)));
     }
 
     /* Distance attenuation */
-    const float ref_d = (p->ref_distance > 1e-4f) ? p->ref_distance : 1.0f;
-    const float max_d = (p->max_distance > ref_d) ? p->max_distance : 100.0f;
-    const float rolloff = (p->rolloff_factor >= 0.0f) ? p->rolloff_factor : 1.0f;
+    const float raw_ref = SanitizeSample(p->ref_distance);
+    const float raw_max = SanitizeSample(p->max_distance);
+    const bool roll_valid = (!SDL_isnan(p->rolloff_factor) && !SDL_isinf(p->rolloff_factor) && p->rolloff_factor >= 0.0f);
+    const bool gain_valid = (!SDL_isnan(p->gain) && !SDL_isinf(p->gain) && p->gain >= 0.0f);
+    const float ref_d = (raw_ref > 1e-4f) ? raw_ref : 1.0f;
+    const float max_d = (raw_max > ref_d) ? raw_max : (ref_d + 99.0f);
+    const float rolloff = roll_valid ? ClampF(p->rolloff_factor, 0.0f, 32.0f) : 1.0f;
     const float clamped_d = ClampF(dist, ref_d, max_d);
     float atten = 1.0f;
     switch (p->attenuation) {
@@ -442,14 +514,15 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
         atten = 1.0f;
         break;
     }
-    const float master = (p->gain >= 0.0f) ? p->gain : 1.0f;
-    out->attenuation_gain = ClampF(atten, 0.0f, 4.0f) * master;
+    const float master = gain_valid ? ClampF(p->gain, 0.0f, 16.0f) : 1.0f;
+    out->attenuation_gain = ClampF(SanitizeSample(atten), 0.0f, 4.0f) * master;
 
     /* Woodworth spherical head ITD (head radius 0.0875m, c = 343 m/s -> max ~0.66ms) */
-    const float c = (p->speed_of_sound > 10.0f) ? p->speed_of_sound : 343.0f;
+    const float raw_c = SanitizeSample(p->speed_of_sound);
+    const float c = (raw_c > 10.0f) ? ClampF(raw_c, 10.0f, 10000.0f) : 343.0f;
     const float abs_az = SDL_fabsf(azimuth);
     const float itd_sec = (0.0875f / c) * (abs_az + SDL_sinf(abs_az)) * SDL_cosf(elevation);
-    const float itd_samples = ClampF(itd_sec * (float)sample_rate, 0.0f, 64.0f);
+    const float itd_samples = ClampF(SanitizeSample(itd_sec * (float)sample_rate), 0.0f, 64.0f);
     if (azimuth >= 0.0f) {
         /* Sound on right -> left ear delayed */
         out->delay_l_samples = 4.0f + itd_samples;
@@ -462,12 +535,20 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
 
     /* Doppler ratio from relative radial velocity */
     float doppler = 1.0f;
-    if (p->doppler_factor > 0.0f && dist > 1e-4f) {
+    const float raw_doppler = SanitizeSample(p->doppler_factor);
+    if (raw_doppler > 0.0f && dist > 1e-4f) {
+        const float df = ClampF(raw_doppler, 0.0f, 16.0f);
         const float nx = dx / dist, ny = dy / dist, nz = dz / dist;
-        const float vls = (p->listener_vel.x * nx + p->listener_vel.y * ny + p->listener_vel.z * nz) * p->doppler_factor;
-        const float vss = (p->source_vel.x * nx + p->source_vel.y * ny + p->source_vel.z * nz) * p->doppler_factor;
+        const float lvx = SanitizeSample(p->listener_vel.x);
+        const float lvy = SanitizeSample(p->listener_vel.y);
+        const float lvz = SanitizeSample(p->listener_vel.z);
+        const float svx = SanitizeSample(p->source_vel.x);
+        const float svy = SanitizeSample(p->source_vel.y);
+        const float svz = SanitizeSample(p->source_vel.z);
+        const float vls = SanitizeSample((lvx * nx + lvy * ny + lvz * nz) * df);
+        const float vss = SanitizeSample((svx * nx + svy * ny + svz * nz) * df);
         const float denom = ClampF(c + vss, c * 0.25f, c * 4.0f);
-        doppler = ClampF((c + vls) / denom, 0.5f, 2.0f);
+        doppler = ClampF(SanitizeSample((c + vls) / denom), 0.5f, 2.0f);
     }
     out->doppler_ratio = doppler;
 
@@ -991,12 +1072,15 @@ bool SDL_AddAudioGraphNode(SDL_AudioGraph *graph, SDL_AudioDSPNode *node)
         return SDL_SetError("DSP node format (%dHz/%dch) does not match graph (%dHz/%dch)",
                             node->sample_rate, node->channels, graph->sample_rate, graph->channels);
     }
+    SDL_LockSpinlock(&graph->writer_lock);
     const Uint32 cur = SDL_GetAtomicU32(&graph->node_count);
     if (cur >= SDL_DSP_GRAPH_MAX_NODES) {
+        SDL_UnlockSpinlock(&graph->writer_lock);
         return SDL_SetError("SDL_AudioGraph reached maximum node capacity (%u)", (unsigned int)SDL_DSP_GRAPH_MAX_NODES);
     }
     graph->nodes[cur] = node;
     SDL_SetAtomicU32(&graph->node_count, cur + 1u);
+    SDL_UnlockSpinlock(&graph->writer_lock);
     return true;
 }
 
@@ -1049,7 +1133,7 @@ bool SDL_ProcessAudioGraph(SDL_AudioGraph *graph, const float *input, int in_cha
         processed += chunk;
     }
 
-    const float rms = (float)SDL_sqrt(sum_sq / (double)(num_frames * (Uint32)out_ch));
+    const float rms = (float)SDL_sqrt(sum_sq / ((double)num_frames * (double)out_ch));
     Uint32 bits = 0;
     SDL_memcpy(&bits, &rms, sizeof(bits));
     SDL_SetAtomicU32(&graph->rms_bits, bits);
@@ -1112,10 +1196,14 @@ bool SDL_EncodeAudioToHapticsFrame(
     } else {
         SDL_zero(cfg);
     }
-    const float low_hz = (cfg.low_band_hz > 20.0f) ? cfg.low_band_hz : 110.0f;
-    const float high_hz = (cfg.high_band_hz > low_hz) ? cfg.high_band_hz : 300.0f;
-    const float intensity = (cfg.intensity > 0.0f) ? ClampF(cfg.intensity, 0.0f, 4.0f) : 1.0f;
-    const float threshold = ClampF(cfg.threshold > 0.0f ? cfg.threshold : 0.02f, 0.0f, 0.9f);
+    const float raw_low_hz = SanitizeSample(cfg.low_band_hz);
+    const float raw_high_hz = SanitizeSample(cfg.high_band_hz);
+    const float raw_int = SanitizeSample(cfg.intensity);
+    const float raw_thresh = SanitizeSample(cfg.threshold);
+    const float low_hz = (raw_low_hz > 20.0f) ? ClampF(raw_low_hz, 20.0f, 1000.0f) : 110.0f;
+    const float high_hz = (raw_high_hz > low_hz) ? ClampF(raw_high_hz, low_hz + 10.0f, 2000.0f) : 300.0f;
+    const float intensity = (raw_int > 0.0f) ? ClampF(raw_int, 0.0f, 4.0f) : 1.0f;
+    const float threshold = ClampF(raw_thresh > 0.0f ? raw_thresh : 0.02f, 0.0f, 0.9f);
 
     /* One-pole tactile band splitter: sub-bass (< low_hz) + upper tactile (low_hz..high_hz) */
     const float alpha_lo = 1.0f - SDL_expf(-2.0f * SDL_DSP_PI * low_hz / (float)sample_rate);
@@ -1273,16 +1361,63 @@ bool SDL_UpdateAudioHapticsBinding(SDL_AudioHapticsBinding *binding, SDL_AudioHa
     }
     const int ch = (dst_spec.channels > 0 && dst_spec.channels <= SDL_DSP_MAX_CHANNELS) ? dst_spec.channels : 2;
     const int freq = (dst_spec.freq >= 8000) ? dst_spec.freq : 48000;
+    const SDL_AudioFormat fmt = dst_spec.format;
 
-    /* Pull float32 window from stream */
-    const int max_bytes = (int)sizeof(binding->scratch_pcm);
+    int elem_bytes = 0;
+    switch (fmt) {
+    case SDL_AUDIO_F32:
+    case SDL_AUDIO_S32:
+        elem_bytes = 4;
+        break;
+    case SDL_AUDIO_S16:
+        elem_bytes = 2;
+        break;
+    case SDL_AUDIO_S8:
+    case SDL_AUDIO_U8:
+        elem_bytes = 1;
+        break;
+    default:
+        return SDL_SetError("Unsupported audio stream format (0x%x) for Audio-to-Haptics binding", (unsigned int)fmt);
+    }
+
+    const int max_samples = (int)(sizeof(binding->scratch_pcm) / sizeof(binding->scratch_pcm[0]));
+    const int max_frames = max_samples / ch;
+    const int frame_bytes = elem_bytes * ch;
+    const int max_bytes = max_frames * frame_bytes;
     const int got = SDL_GetAudioStreamData(binding->stream, binding->scratch_pcm, max_bytes);
     if (got <= 0) {
         return false;
     }
-    const Uint32 frames = (Uint32)(got / ((int)sizeof(float) * ch));
+    const Uint32 frames = (Uint32)(got / frame_bytes);
     if (frames == 0u) {
         return false;
+    }
+
+    /* Convert integer PCM formats in-place (backwards so wider float writes never clobber unread samples) */
+    const Uint32 total_samples = frames * (Uint32)ch;
+    const Uint8 *raw = (const Uint8 *)binding->scratch_pcm;
+    if (fmt == SDL_AUDIO_S16) {
+        for (Uint32 idx = total_samples; idx > 0u; --idx) {
+            Sint16 s = 0;
+            SDL_memcpy(&s, raw + (size_t)(idx - 1u) * 2u, sizeof(s));
+            binding->scratch_pcm[idx - 1u] = (float)s * (1.0f / 32768.0f);
+        }
+    } else if (fmt == SDL_AUDIO_S32) {
+        for (Uint32 idx = 0; idx < total_samples; ++idx) {
+            Sint32 s = 0;
+            SDL_memcpy(&s, raw + (size_t)idx * 4u, sizeof(s));
+            binding->scratch_pcm[idx] = (float)((double)s * (1.0 / 2147483648.0));
+        }
+    } else if (fmt == SDL_AUDIO_S8) {
+        for (Uint32 idx = total_samples; idx > 0u; --idx) {
+            const Sint8 s = (Sint8)raw[idx - 1u];
+            binding->scratch_pcm[idx - 1u] = (float)s * (1.0f / 128.0f);
+        }
+    } else if (fmt == SDL_AUDIO_U8) {
+        for (Uint32 idx = total_samples; idx > 0u; --idx) {
+            const Uint8 u = raw[idx - 1u];
+            binding->scratch_pcm[idx - 1u] = ((float)u - 128.0f) * (1.0f / 128.0f);
+        }
     }
 
     SDL_AudioHapticsFrame frame;
