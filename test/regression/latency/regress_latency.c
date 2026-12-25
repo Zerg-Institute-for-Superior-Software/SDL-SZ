@@ -139,6 +139,12 @@ static void test_marker_lifecycle_and_percentiles(void)
     CHECK(stats.p95_total_ms >= stats.avg_total_ms * 0.5f);
     CHECK(stats.p99_total_ms >= stats.p95_total_ms);
 
+    /* Regression: duplicate PRESENT_END / OOB PRESENT_END for the same frame_id must not double-count */
+    CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_PRESENT_END, 20));
+    CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END, 20));
+    CHECK(SDL_GetWindowLatencyStats(NULL, &stats));
+    CHECK_INT(stats.total_frames, 20);
+
     SDL_Quit();
 }
 

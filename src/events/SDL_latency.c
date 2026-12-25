@@ -93,9 +93,6 @@ typedef int (*SDL_XeLL_SetSleepMode_fn)(void *ctx, const SDL_XeLL_SleepParams *p
 typedef int (*SDL_XeLL_Sleep_fn)(void *ctx, Uint32 frame_id);
 typedef int (*SDL_XeLL_AddMarkerData_fn)(void *ctx, Uint32 frame_id, Uint32 marker_type);
 
-/* AMD Anti-Lag 2 dynamic interface */
-typedef int (*SDL_AMD_AntiLag2_Update_fn)(void *ctx, bool enable, Uint32 max_fps);
-
 typedef struct SDL_LatencyVendorLibs
 {
     bool probed;
@@ -112,9 +109,6 @@ typedef struct SDL_LatencyVendorLibs
     SDL_XeLL_SetSleepMode_fn xell_set_sleep_mode;
     SDL_XeLL_Sleep_fn xell_sleep;
     SDL_XeLL_AddMarkerData_fn xell_add_marker;
-
-    SDL_SharedObject *amd_so;
-    SDL_AMD_AntiLag2_Update_fn amd_update;
 } SDL_LatencyVendorLibs;
 
 typedef struct SDL_LatencyFrameSlot
@@ -169,10 +163,89 @@ typedef struct SDL_LatencyContext
 } SDL_LatencyContext;
 
 static SDL_SpinLock g_latency_lock = 0;
+static SDL_AtomicInt g_latency_in_flight = { 0 };
 static SDL_LatencyContext g_latency_contexts[SDL_LATENCY_MAX_CONTEXTS];
 static SDL_LatencyVendorLibs g_vendor_libs;
 static void *g_marker_hook = NULL;
 static SDL_WindowID g_latest_active_window_id = 0;
+
+static void WaitForLatencyQuiescence(void)
+{
+    while (SDL_GetAtomicInt(&g_latency_in_flight) > 0) {
+        SDL_DelayNS(100000ULL);
+    }
+}
+
+static bool MapMarkerToNVAPI(SDL_LatencyMarker marker, Uint32 *out_nv_marker)
+{
+    switch (marker) {
+    case SDL_LATENCY_MARKER_SIMULATION_START:
+        *out_nv_marker = 0u;
+        return true;
+    case SDL_LATENCY_MARKER_SIMULATION_END:
+        *out_nv_marker = 1u;
+        return true;
+    case SDL_LATENCY_MARKER_RENDERSUBMIT_START:
+        *out_nv_marker = 2u;
+        return true;
+    case SDL_LATENCY_MARKER_RENDERSUBMIT_END:
+        *out_nv_marker = 3u;
+        return true;
+    case SDL_LATENCY_MARKER_PRESENT_START:
+        *out_nv_marker = 4u;
+        return true;
+    case SDL_LATENCY_MARKER_PRESENT_END:
+        *out_nv_marker = 5u;
+        return true;
+    case SDL_LATENCY_MARKER_INPUT_SAMPLE:
+        *out_nv_marker = 6u;
+        return true;
+    /* NVAPI 7 = TRIGGER_FLASH, 8 = PC_LATENCY_PING; OOB markers start at 9 */
+    case SDL_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_START:
+        *out_nv_marker = 9u;
+        return true;
+    case SDL_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_END:
+        *out_nv_marker = 10u;
+        return true;
+    case SDL_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START:
+        *out_nv_marker = 11u;
+        return true;
+    case SDL_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END:
+        *out_nv_marker = 12u;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool MapMarkerToXeLL(SDL_LatencyMarker marker, Uint32 *out_xell_marker)
+{
+    switch (marker) {
+    case SDL_LATENCY_MARKER_SIMULATION_START:
+        *out_xell_marker = 0u;
+        return true;
+    case SDL_LATENCY_MARKER_SIMULATION_END:
+        *out_xell_marker = 1u;
+        return true;
+    case SDL_LATENCY_MARKER_RENDERSUBMIT_START:
+        *out_xell_marker = 2u;
+        return true;
+    case SDL_LATENCY_MARKER_RENDERSUBMIT_END:
+        *out_xell_marker = 3u;
+        return true;
+    case SDL_LATENCY_MARKER_PRESENT_START:
+        *out_xell_marker = 4u;
+        return true;
+    case SDL_LATENCY_MARKER_PRESENT_END:
+        *out_xell_marker = 5u;
+        return true;
+    case SDL_LATENCY_MARKER_INPUT_SAMPLE:
+        *out_xell_marker = 6u;
+        return true;
+    default:
+        return false;
+    }
+}
 
 /* ========================================================================= */
 /* Lock-Free 8kHz MPMC Raw Input Ring Buffer (Vyukov Bounded Queue)          */
@@ -346,16 +419,9 @@ static void ProbeVendorLibrariesLocked(void)
             g_vendor_libs.xell_add_marker = NULL;
         }
     }
-
-    /* Probe AMD Anti-Lag 2 dynamically */
-    g_vendor_libs.amd_so = SDL_LoadObject("amd_ags_x64.dll");
-    if (g_vendor_libs.amd_so) {
-        g_vendor_libs.amd_update = (SDL_AMD_AntiLag2_Update_fn)SDL_LoadFunction(g_vendor_libs.amd_so, "agsDriverExtensionsDX12_AntiLag2Update");
-        if (!g_vendor_libs.amd_update) {
-            SDL_UnloadObject(g_vendor_libs.amd_so);
-            g_vendor_libs.amd_so = NULL;
-        }
-    }
+    /* Note: AMD AGS agsDriverExtensionsDX12_AntiLag2Update requires an AGSContext*
+     * created via agsInitialize/agsDriverExtensionsDX12_CreateDevice rather than an
+     * externally owned ID3D12Device*; do not invoke it with native_device. */
 #elif defined(SDL_PLATFORM_LINUX)
     /* Probe Intel XeLL shared library on Linux if present */
     g_vendor_libs.xell_so = SDL_LoadObject("libxell.so");
@@ -378,37 +444,61 @@ static void ProbeVendorLibrariesLocked(void)
 #endif
 }
 
-static void UnloadVendorLibrariesLocked(void)
+static void UnloadVendorLibrariesDetached(SDL_LatencyVendorLibs *libs)
 {
-    if (g_vendor_libs.nvapi_initialized && g_vendor_libs.nv_unload) {
-        g_vendor_libs.nv_unload();
+    if (libs->nvapi_initialized && libs->nv_unload) {
+        libs->nv_unload();
     }
-    if (g_vendor_libs.nvapi_so) {
-        SDL_UnloadObject(g_vendor_libs.nvapi_so);
+    if (libs->nvapi_so) {
+        SDL_UnloadObject(libs->nvapi_so);
     }
-    if (g_vendor_libs.xell_so) {
-        SDL_UnloadObject(g_vendor_libs.xell_so);
+    if (libs->xell_so) {
+        SDL_UnloadObject(libs->xell_so);
     }
-    if (g_vendor_libs.amd_so) {
-        SDL_UnloadObject(g_vendor_libs.amd_so);
-    }
-    SDL_zero(g_vendor_libs);
+    SDL_zerop(libs);
 }
 
 /* ========================================================================= */
 /* Per-Window Latency Context Management                                     */
 /* ========================================================================= */
 
-static void CleanupContextResourcesLocked(SDL_LatencyContext *ctx)
+typedef struct DetachedLatencyResources
 {
-    if (ctx->xell_ctx && g_vendor_libs.xell_destroy) {
-        g_vendor_libs.xell_destroy(ctx->xell_ctx);
-        ctx->xell_ctx = NULL;
+    void *xell_ctx;
+    SDL_XeLL_DestroyContext_fn xell_destroy;
+#ifdef SDL_PLATFORM_WINDOWS
+    HANDLE waitable_timer;
+#endif
+} DetachedLatencyResources;
+
+static void DetachContextResourcesLocked(SDL_LatencyContext *ctx, DetachedLatencyResources *out)
+{
+    out->xell_ctx = ctx->xell_ctx;
+    out->xell_destroy = g_vendor_libs.xell_destroy;
+    ctx->xell_ctx = NULL;
+#ifdef SDL_PLATFORM_WINDOWS
+    out->waitable_timer = ctx->waitable_timer;
+    ctx->waitable_timer = NULL;
+#endif
+}
+
+static void DestroyDetachedResources(const DetachedLatencyResources *res)
+{
+    const bool has_any = (res->xell_ctx != NULL)
+#ifdef SDL_PLATFORM_WINDOWS
+                         || (res->waitable_timer != NULL)
+#endif
+        ;
+    if (!has_any) {
+        return;
+    }
+    WaitForLatencyQuiescence();
+    if (res->xell_ctx && res->xell_destroy) {
+        res->xell_destroy(res->xell_ctx);
     }
 #ifdef SDL_PLATFORM_WINDOWS
-    if (ctx->waitable_timer) {
-        CloseHandle(ctx->waitable_timer);
-        ctx->waitable_timer = NULL;
+    if (res->waitable_timer) {
+        CloseHandle(res->waitable_timer);
     }
 #endif
 }
@@ -498,11 +588,12 @@ bool SDL_SetWindowLatencyConfig(SDL_Window *window, const SDL_LatencyConfig *con
         return SDL_SetError("Maximum number of SDL_Window latency contexts (%d) exceeded", SDL_LATENCY_MAX_CONTEXTS);
     }
 
-    /* Tear down previous XeLL context if switching device/mode */
-    if (ctx->xell_ctx && g_vendor_libs.xell_destroy) {
-        g_vendor_libs.xell_destroy(ctx->xell_ctx);
-        ctx->xell_ctx = NULL;
-    }
+    /* Detach previous XeLL context so it can be destroyed safely after in-flight quiescence */
+    DetachedLatencyResources detached;
+    SDL_zero(detached);
+    detached.xell_ctx = ctx->xell_ctx;
+    detached.xell_destroy = g_vendor_libs.xell_destroy;
+    ctx->xell_ctx = NULL;
 
     ctx->config = *config;
     g_latest_active_window_id = window_id;
@@ -510,6 +601,7 @@ bool SDL_SetWindowLatencyConfig(SDL_Window *window, const SDL_LatencyConfig *con
     if (config->mode == SDL_LATENCY_MODE_OFF) {
         ctx->backend = SDL_LATENCY_BACKEND_NONE;
         SDL_UnlockSpinlock(&g_latency_lock);
+        DestroyDetachedResources(&detached);
         return true;
     }
 
@@ -548,14 +640,6 @@ bool SDL_SetWindowLatencyConfig(SDL_Window *window, const SDL_LatencyConfig *con
                 }
             }
         }
-
-        /* 3. Try AMD Anti-Lag 2 */
-        if (ctx->backend == SDL_LATENCY_BACKEND_GENERIC && g_vendor_libs.amd_update) {
-            const Uint32 max_fps = (config->target_interval_us > 0) ? (1000000u / config->target_interval_us) : 0u;
-            if (g_vendor_libs.amd_update(config->native_device, true, max_fps) == 0) {
-                ctx->backend = SDL_LATENCY_BACKEND_AMD_ANTILAG2;
-            }
-        }
     }
 
 #ifdef SDL_PLATFORM_WINDOWS
@@ -568,6 +652,7 @@ bool SDL_SetWindowLatencyConfig(SDL_Window *window, const SDL_LatencyConfig *con
 #endif
 
     SDL_UnlockSpinlock(&g_latency_lock);
+    DestroyDetachedResources(&detached);
     return true;
 }
 
@@ -626,23 +711,23 @@ bool SDL_WaitLatencySleep(SDL_Window *window)
     cfg = ctx->config;
     backend = ctx->backend;
     xell_ctx = ctx->xell_ctx;
+    SDL_NvAPI_D3D_Sleep_fn nv_sleep = g_vendor_libs.nv_sleep;
+    SDL_XeLL_Sleep_fn xell_sleep = g_vendor_libs.xell_sleep;
     last_deadline = ctx->last_frame_deadline_ns;
     ewma_work_ns = ctx->ewma_work_ns;
     frame_seq = ++ctx->next_sleep_frame_id;
 #ifdef SDL_PLATFORM_WINDOWS
     timer_handle = ctx->waitable_timer;
 #endif
+    SDL_AddAtomicInt(&g_latency_in_flight, 1);
     SDL_UnlockSpinlock(&g_latency_lock);
 
     const Uint64 sleep_start_ns = SDL_GetTicksNS();
 
-    if (backend == SDL_LATENCY_BACKEND_NVIDIA_REFLEX && g_vendor_libs.nv_sleep && cfg.native_device) {
-        g_vendor_libs.nv_sleep(cfg.native_device);
-    } else if (backend == SDL_LATENCY_BACKEND_INTEL_XELL && g_vendor_libs.xell_sleep && xell_ctx) {
-        g_vendor_libs.xell_sleep(xell_ctx, (Uint32)frame_seq);
-    } else if (backend == SDL_LATENCY_BACKEND_AMD_ANTILAG2 && g_vendor_libs.amd_update && cfg.native_device) {
-        const Uint32 max_fps = (cfg.target_interval_us > 0) ? (1000000u / cfg.target_interval_us) : 0u;
-        g_vendor_libs.amd_update(cfg.native_device, true, max_fps);
+    if (backend == SDL_LATENCY_BACKEND_NVIDIA_REFLEX && nv_sleep && cfg.native_device) {
+        nv_sleep(cfg.native_device);
+    } else if (backend == SDL_LATENCY_BACKEND_INTEL_XELL && xell_sleep && xell_ctx) {
+        xell_sleep(xell_ctx, (Uint32)frame_seq);
     } else {
         /* Universal OS VRR-aware just-in-time pacing fallback */
         const Uint64 target_interval_ns = ComputeTargetIntervalNS(window, &cfg);
@@ -680,6 +765,7 @@ bool SDL_WaitLatencySleep(SDL_Window *window)
                 }
             }
 
+            SDL_AddAtomicInt(&g_latency_in_flight, -1);
             const Uint64 sleep_end_ns = SDL_GetTicksNS();
             SDL_LockSpinlock(&g_latency_lock);
             ctx = FindOrCreateContextLocked(window_id, false);
@@ -694,6 +780,7 @@ bool SDL_WaitLatencySleep(SDL_Window *window)
         }
     }
 
+    SDL_AddAtomicInt(&g_latency_in_flight, -1);
     const Uint64 sleep_end_ns = SDL_GetTicksNS();
     SDL_LockSpinlock(&g_latency_lock);
     ctx = FindOrCreateContextLocked(window_id, false);
@@ -795,6 +882,8 @@ bool SDL_MarkLatencyEvent(SDL_Window *window, SDL_LatencyMarker marker, Uint64 f
     backend = ctx->backend;
     native_device = ctx->config.native_device;
     xell_ctx = ctx->xell_ctx;
+    SDL_NvAPI_D3D_SetLatencyMarker_fn nv_set_marker = g_vendor_libs.nv_set_marker;
+    SDL_XeLL_AddMarkerData_fn xell_add_marker = g_vendor_libs.xell_add_marker;
 
     SDL_LatencyFrameSlot *slot = &ctx->slots[frame_id % SDL_LATENCY_FRAME_SLOTS];
     if (!slot->valid || slot->frame_id != frame_id) {
@@ -830,23 +919,41 @@ bool SDL_MarkLatencyEvent(SDL_Window *window, SDL_LatencyMarker marker, Uint64 f
     case SDL_LATENCY_MARKER_PRESENT_END:
     case SDL_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END:
         slot->present_end_ns = now_ns;
-        FinalizeFrameReportLocked(ctx, slot);
+        if (!slot->completed) {
+            FinalizeFrameReportLocked(ctx, slot);
+        }
         break;
     default:
         break;
     }
+
+    const bool has_vendor_forward =
+        (backend == SDL_LATENCY_BACKEND_NVIDIA_REFLEX && nv_set_marker && native_device) ||
+        (backend == SDL_LATENCY_BACKEND_INTEL_XELL && xell_add_marker && xell_ctx);
+    if (has_vendor_forward) {
+        SDL_AddAtomicInt(&g_latency_in_flight, 1);
+    }
     SDL_UnlockSpinlock(&g_latency_lock);
 
-    /* Forward to active vendor backend outside spinlock */
-    if (backend == SDL_LATENCY_BACKEND_NVIDIA_REFLEX && g_vendor_libs.nv_set_marker && native_device) {
-        SDL_NV_LATENCY_MARKER_PARAMS_V1 mp;
-        SDL_zero(mp);
-        mp.version = (Uint32)(sizeof(mp) | (1u << 16));
-        mp.frameID = frame_id;
-        mp.markerType = (Uint32)marker;
-        g_vendor_libs.nv_set_marker(native_device, &mp);
-    } else if (backend == SDL_LATENCY_BACKEND_INTEL_XELL && g_vendor_libs.xell_add_marker && xell_ctx) {
-        g_vendor_libs.xell_add_marker(xell_ctx, (Uint32)frame_id, (Uint32)marker);
+    /* Forward to active vendor backend outside spinlock with exact vendor marker mapping */
+    if (has_vendor_forward) {
+        if (backend == SDL_LATENCY_BACKEND_NVIDIA_REFLEX && nv_set_marker && native_device) {
+            Uint32 nv_marker = 0;
+            if (MapMarkerToNVAPI(marker, &nv_marker)) {
+                SDL_NV_LATENCY_MARKER_PARAMS_V1 mp;
+                SDL_zero(mp);
+                mp.version = (Uint32)(sizeof(mp) | (1u << 16));
+                mp.frameID = frame_id;
+                mp.markerType = nv_marker;
+                nv_set_marker(native_device, &mp);
+            }
+        } else if (backend == SDL_LATENCY_BACKEND_INTEL_XELL && xell_add_marker && xell_ctx) {
+            Uint32 xell_marker = 0;
+            if (MapMarkerToXeLL(marker, &xell_marker)) {
+                xell_add_marker(xell_ctx, (Uint32)frame_id, xell_marker);
+            }
+        }
+        SDL_AddAtomicInt(&g_latency_in_flight, -1);
     }
 
     /* Optional internal telemetry subscriber (e.g., SDL-SZ X-Ray trace exporter) */
@@ -966,13 +1073,11 @@ bool SDL_SetRawInputHistoryEnabled(bool enabled, Uint32 capacity)
 {
     SDL_LockSpinlock(&g_raw_input_config_lock);
 
-    /* Quiesce any active lock-free producers/consumers before mutating the ring pointer */
+    /* Detach old ring pointer and disable BEFORE waiting for quiescence so no new reader sees old_ring */
     SDL_SetAtomicInt(&SDL_sz_raw_input_ring_enabled, 0);
+    SDL_RawInputRing *old_ring = (SDL_RawInputRing *)SDL_SetAtomicPointer(&g_raw_input_ring, NULL);
     WaitForRawInputQuiescence();
-
-    SDL_RawInputRing *old_ring = (SDL_RawInputRing *)SDL_GetAtomicPointer(&g_raw_input_ring);
     if (old_ring) {
-        SDL_SetAtomicPointer(&g_raw_input_ring, NULL);
         SDL_free(old_ring);
     }
 
@@ -1294,10 +1399,13 @@ void SDL_LatencyOnWindowDestroyed(SDL_Window *window)
         return;
     }
 
+    DetachedLatencyResources detached;
+    SDL_zero(detached);
+
     SDL_LockSpinlock(&g_latency_lock);
     for (int i = 1; i < SDL_LATENCY_MAX_CONTEXTS; ++i) {
         if (g_latency_contexts[i].in_use && g_latency_contexts[i].window_id == window_id) {
-            CleanupContextResourcesLocked(&g_latency_contexts[i]);
+            DetachContextResourcesLocked(&g_latency_contexts[i], &detached);
             SDL_zero(g_latency_contexts[i]);
             if (g_latest_active_window_id == window_id) {
                 g_latest_active_window_id = 0;
@@ -1306,6 +1414,8 @@ void SDL_LatencyOnWindowDestroyed(SDL_Window *window)
         }
     }
     SDL_UnlockSpinlock(&g_latency_lock);
+
+    DestroyDetachedResources(&detached);
 }
 
 void SDL_QuitLatency(void)
@@ -1313,14 +1423,33 @@ void SDL_QuitLatency(void)
     (void)SDL_SetRawInputHistoryEnabled(false, 0);
     SDL_SetAtomicPointer(&g_marker_hook, NULL);
 
+    DetachedLatencyResources detached[SDL_LATENCY_MAX_CONTEXTS];
+    SDL_zeroa(detached);
+    SDL_LatencyVendorLibs detached_libs;
+    SDL_zero(detached_libs);
+
     SDL_LockSpinlock(&g_latency_lock);
     for (int i = 0; i < SDL_LATENCY_MAX_CONTEXTS; ++i) {
         if (g_latency_contexts[i].in_use) {
-            CleanupContextResourcesLocked(&g_latency_contexts[i]);
+            DetachContextResourcesLocked(&g_latency_contexts[i], &detached[i]);
             SDL_zero(g_latency_contexts[i]);
         }
     }
     g_latest_active_window_id = 0;
-    UnloadVendorLibrariesLocked();
+    detached_libs = g_vendor_libs;
+    SDL_zero(g_vendor_libs);
     SDL_UnlockSpinlock(&g_latency_lock);
+
+    WaitForLatencyQuiescence();
+    for (int i = 0; i < SDL_LATENCY_MAX_CONTEXTS; ++i) {
+        if (detached[i].xell_ctx && detached[i].xell_destroy) {
+            detached[i].xell_destroy(detached[i].xell_ctx);
+        }
+#ifdef SDL_PLATFORM_WINDOWS
+        if (detached[i].waitable_timer) {
+            CloseHandle(detached[i].waitable_timer);
+        }
+#endif
+    }
+    UnloadVendorLibrariesDetached(&detached_libs);
 }
