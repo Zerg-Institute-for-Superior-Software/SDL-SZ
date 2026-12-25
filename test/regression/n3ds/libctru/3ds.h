@@ -112,9 +112,18 @@ typedef struct
 {
     GSPGPU_FramebufferFormat format;
     u8 pixels[GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_TOP * 4];
+    u8 right_pixels[GSP_SCREEN_WIDTH * GSP_SCREEN_HEIGHT_TOP * 4];
 } FakeScreen;
 
 extern FakeScreen fake_screens[2];
+#ifdef FAKE_LIBCTRU_VIDEO
+extern bool fake_is_3d;
+extern int fake_flush_count;
+extern u32 fake_last_flush_size;
+extern int fake_swap_count;
+extern gfxScreen_t fake_last_swap_screen;
+extern bool fake_last_swap_stereo;
+#endif
 
 static inline int fake_bytes_per_pixel(GSPGPU_FramebufferFormat format)
 {
@@ -124,12 +133,41 @@ static inline int fake_bytes_per_pixel(GSPGPU_FramebufferFormat format)
 #define gfxInit(top, bottom, vram) (fake_screens[GFX_TOP].format = (top), fake_screens[GFX_BOTTOM].format = (bottom))
 #define gfxExit()
 
+#ifdef FAKE_LIBCTRU_VIDEO
+static inline void gfxSet3D(bool enable) { fake_is_3d = enable; }
+static inline bool gfxIs3D(void) { return fake_is_3d; }
+#else
+static inline void gfxSet3D(bool enable) { (void)enable; }
+static inline bool gfxIs3D(void) { return false; }
+#endif
+
 #define gfxSetScreenFormat(screen, new_format) (fake_screens[screen].format = (new_format))
 #define gfxGetFramebuffer(screen, side, width, height) \
-    (*(width) = GSP_SCREEN_WIDTH, *(height) = ((screen) == GFX_TOP) ? GSP_SCREEN_HEIGHT_TOP : GSP_SCREEN_HEIGHT_BOTTOM, fake_screens[screen].pixels)
+    (*(width) = GSP_SCREEN_WIDTH, *(height) = ((screen) == GFX_TOP) ? GSP_SCREEN_HEIGHT_TOP : GSP_SCREEN_HEIGHT_BOTTOM, \
+     ((screen) == GFX_TOP && (side) == GFX_RIGHT) ? fake_screens[GFX_TOP].right_pixels : fake_screens[screen].pixels)
 
-static inline Result GSPGPU_FlushDataCache(const void *address, u32 size) { return 0; }
-static inline void gfxScreenSwapBuffers(gfxScreen_t screen, bool has_stereo) {}
+static inline Result GSPGPU_FlushDataCache(const void *address, u32 size)
+{
+    (void)address;
+#ifdef FAKE_LIBCTRU_VIDEO
+    ++fake_flush_count;
+    fake_last_flush_size = size;
+#else
+    (void)size;
+#endif
+    return 0;
+}
+static inline void gfxScreenSwapBuffers(gfxScreen_t screen, bool has_stereo)
+{
+#ifdef FAKE_LIBCTRU_VIDEO
+    ++fake_swap_count;
+    fake_last_swap_screen = screen;
+    fake_last_swap_stereo = has_stereo;
+#else
+    (void)screen;
+    (void)has_stereo;
+#endif
+}
 
 /* The user's input */
 

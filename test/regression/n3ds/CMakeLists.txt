@@ -56,6 +56,7 @@ if(SDL_DUMMYVIDEO)
         SOURCES regress_n3ds_video.c
         CASES
             format_change
+            stereo_3d
             surface_without_memory
             failed_init
     )

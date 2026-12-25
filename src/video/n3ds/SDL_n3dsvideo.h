@@ -29,13 +29,21 @@
 
 struct SDL_VideoData
 {
-    SDL_DisplayID top_display;
+    SDL_DisplayID top_left_display;
+    SDL_DisplayID top_right_display;
     SDL_DisplayID touch_display;
+
+    SDL_PixelFormat top_format;
+
+    // Keep track of whether each stereoscopic eye framebuffer is ready to swap
+    bool top_left_ready;
+    bool top_right_ready;
 };
 
 struct SDL_WindowData
 {
     gfxScreen_t screen; /**< Keeps track of which N3DS screen is targeted */
+    gfx3dSide_t side;   /**< Keeps track of which stereoscopic eye is targeted */
 };
 
 #endif // SDL_n3dsvideo_h_

@@ -15,6 +15,7 @@
 #include "SDL_internal.h"
 
 #define SDL_VIDEO_DRIVER_N3DS 1
+#define FAKE_LIBCTRU_VIDEO    1
 #define N3DS_bootstrap        DUMMY_bootstrap
 
 static bool fail_driver_malloc;
@@ -40,6 +41,12 @@ VideoBootStrap DUMMY_evdev_bootstrap = { "evdev", "unused", NULL, NULL, false };
 #endif
 
 FakeScreen fake_screens[2];
+bool fake_is_3d = false;
+int fake_flush_count = 0;
+u32 fake_last_flush_size = 0;
+int fake_swap_count = 0;
+gfxScreen_t fake_last_swap_screen = GFX_TOP;
+bool fake_last_swap_stereo = false;
 
 void N3DS_SwkbInit(void)
 {
@@ -91,9 +98,10 @@ static SDL_Window *create_window(SDL_DisplayID display)
 }
 
 /* Fills the window with a color and checks that all of it can be seen on the screen */
-static void check_drawing(SDL_Window *window, SDL_Surface *surface, gfxScreen_t screen)
+static void check_drawing_side(SDL_Window *window, SDL_Surface *surface, gfxScreen_t screen, gfx3dSide_t side)
 {
     static int color = 0x10;
+    u8 *target_pixels = (screen == GFX_TOP && side == GFX_RIGHT) ? fake_screens[GFX_TOP].right_pixels : fake_screens[screen].pixels;
     int size, i, wrong = 0;
 
     REQUIRE(surface != NULL);
@@ -105,12 +113,17 @@ static void check_drawing(SDL_Window *window, SDL_Surface *surface, gfxScreen_t 
 
     ++color;
     memset(surface->pixels, color, size);
-    memset(fake_screens[screen].pixels, 0, sizeof(fake_screens[screen].pixels));
+    memset(target_pixels, 0, sizeof(fake_screens[screen].pixels));
     CHECK(SDL_UpdateWindowSurface(window));
     for (i = 0; i < (int)sizeof(fake_screens[screen].pixels); ++i) {
-        wrong += (fake_screens[screen].pixels[i] != ((i < size) ? color : 0));
+        wrong += (target_pixels[i] != ((i < size) ? color : 0));
     }
     CHECK_INT(wrong, 0);
+}
+
+static void check_drawing(SDL_Window *window, SDL_Surface *surface, gfxScreen_t screen)
+{
+    check_drawing_side(window, surface, screen, GFX_LEFT);
 }
 
 /* All modes of a screen have the same size */
@@ -121,32 +134,126 @@ static void format_change(void)
     int count = 0;
     int i, j;
 
+    fake_is_3d = false;
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "n3ds", SDL_HINT_OVERRIDE);
     REQUIRE(SDL_Init(SDL_INIT_VIDEO));
     displays = SDL_GetDisplays(&count);
     REQUIRE(displays != NULL);
-    REQUIRE(count == 2);
-    for (i = 0; i < 2; ++i) {
-        windows[i] = create_window(displays[i]);
-    }
+    REQUIRE(count == 3);
+    windows[0] = create_window(displays[0]); /* top left */
+    windows[1] = create_window(displays[2]); /* bottom */
 
     for (i = 0; i < 2; ++i) {
-        SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(displays[i], &count);
+        SDL_DisplayID disp = (i == 0) ? displays[0] : displays[2];
+        SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(disp, &count);
         SDL_Surface *other_surface = SDL_GetWindowSurface(windows[!i]);
 
         REQUIRE(modes != NULL);
         CHECK_INT(count, 5);
         for (j = 0; j < count; ++j) {
-            printf("%s, %s\n", SDL_GetDisplayName(displays[i]), SDL_GetPixelFormatName(modes[j]->format));
+            printf("%s, %s\n", SDL_GetDisplayName(disp), SDL_GetPixelFormatName(modes[j]->format));
             CHECK(SDL_SetWindowFullscreenMode(windows[i], modes[j]));
             CHECK_INT(SDL_GetWindowPixelFormat(windows[i]), modes[j]->format);
+            fake_last_flush_size = 0;
             check_drawing(windows[i], SDL_GetWindowSurface(windows[i]), (gfxScreen_t)i);
+            CHECK_INT((int)fake_last_flush_size, ((i == 0) ? 400 : 320) * 240 * fake_bytes_per_pixel(fake_screens[i].format));
 
             /* The app can go on with this surface, nothing changed for it */
             check_drawing(windows[!i], other_surface, (gfxScreen_t)!i);
         }
         SDL_free(modes);
     }
+    SDL_free(displays);
+    SDL_Quit();
+}
+
+/* Verify stereoscopic 3D display discovery, bounds, synchronized dual-eye swaps, and teardown */
+static void stereo_3d(void)
+{
+    SDL_DisplayID *displays;
+    SDL_Window *top_left, *top_right, *bottom;
+    SDL_Rect bounds;
+    int count = 0;
+
+    fake_is_3d = false;
+    fake_flush_count = 0;
+    fake_swap_count = 0;
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "n3ds", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    displays = SDL_GetDisplays(&count);
+    REQUIRE(displays != NULL);
+    REQUIRE(count == 3);
+
+    CHECK(SDL_strcmp(SDL_GetDisplayName(displays[0]), "N3DS top screen") == 0);
+    CHECK(SDL_strcmp(SDL_GetDisplayName(displays[1]), "N3DS right screen") == 0);
+    CHECK(SDL_strcmp(SDL_GetDisplayName(displays[2]), "N3DS bottom screen") == 0);
+
+    CHECK(SDL_GetDisplayBounds(displays[0], &bounds));
+    CHECK_INT(bounds.x, 0);
+    CHECK_INT(bounds.y, 0);
+    CHECK_INT(bounds.w, 400);
+    CHECK_INT(bounds.h, 240);
+
+    CHECK(SDL_GetDisplayBounds(displays[1], &bounds));
+    CHECK_INT(bounds.x, 0);
+    CHECK_INT(bounds.y, 480);
+    CHECK_INT(bounds.w, 400);
+    CHECK_INT(bounds.h, 240);
+
+    CHECK(SDL_GetDisplayBounds(displays[2], &bounds));
+    CHECK_INT(bounds.x, 0);
+    CHECK_INT(bounds.y, 240);
+    CHECK_INT(bounds.w, 320);
+    CHECK_INT(bounds.h, 240);
+
+    top_left = create_window(displays[0]);
+    top_right = create_window(displays[1]);
+    bottom = create_window(displays[2]);
+
+    /* 2D mode: left eye swaps with stereo=false, right eye flushes without swapping GFX_TOP */
+    fake_swap_count = 0;
+    check_drawing_side(top_left, SDL_GetWindowSurface(top_left), GFX_TOP, GFX_LEFT);
+    CHECK_INT(fake_swap_count, 1);
+    CHECK_INT(fake_last_swap_screen, GFX_TOP);
+    CHECK(!fake_last_swap_stereo);
+
+    fake_swap_count = 0;
+    check_drawing_side(top_right, SDL_GetWindowSurface(top_right), GFX_TOP, GFX_RIGHT);
+    CHECK_INT(fake_swap_count, 0);
+
+    /* Enable 3D stereoscopy: must wait for BOTH top eyes before swapping GFX_TOP with stereo=true */
+    gfxSet3D(true);
+    fake_flush_count = 0;
+    fake_swap_count = 0;
+
+    check_drawing_side(top_left, SDL_GetWindowSurface(top_left), GFX_TOP, GFX_LEFT);
+    CHECK_INT(fake_swap_count, 0);
+
+    /* Bottom screen still swaps immediately with stereo=false even while 3D is active */
+    check_drawing_side(bottom, SDL_GetWindowSurface(bottom), GFX_BOTTOM, GFX_LEFT);
+    CHECK_INT(fake_swap_count, 1);
+    CHECK_INT(fake_last_swap_screen, GFX_BOTTOM);
+    CHECK(!fake_last_swap_stereo);
+
+    /* Updating right eye completes the stereo pair -> flushes both eyes and performs 1 stereo swap */
+    fake_flush_count = 0;
+    fake_swap_count = 0;
+    check_drawing_side(top_right, SDL_GetWindowSurface(top_right), GFX_TOP, GFX_RIGHT);
+    CHECK_INT(fake_flush_count, 2);
+    CHECK_INT(fake_swap_count, 1);
+    CHECK_INT(fake_last_swap_screen, GFX_TOP);
+    CHECK(fake_last_swap_stereo);
+
+    /* Destroying a ready top-left window clears its stale ready flag */
+    fake_swap_count = 0;
+    check_drawing_side(top_left, SDL_GetWindowSurface(top_left), GFX_TOP, GFX_LEFT);
+    CHECK_INT(fake_swap_count, 0);
+    SDL_DestroyWindow(top_left);
+    check_drawing_side(top_right, SDL_GetWindowSurface(top_right), GFX_TOP, GFX_RIGHT);
+    CHECK_INT(fake_swap_count, 0);
+
+    fake_is_3d = false;
     SDL_free(displays);
     SDL_Quit();
 }
@@ -244,6 +351,7 @@ static void failed_init(void)
 
 static const RegressionCase cases[] = {
     { "format_change", format_change },
+    { "stereo_3d", stereo_3d },
     { "surface_without_memory", surface_without_memory },
     { "failed_init", failed_init },
     { NULL, NULL }
