@@ -15,34 +15,34 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Metric | Count |
 |---|---:|
 | Total upstream items audited | 1,337 |
-| **Resolved by SDL-SZ Engineering Commits** | **62** |
-| Confirmed already resolved in SDL-SZ baseline (`main` + `audit/bugfixes`) | **47** |
+| **Resolved by SDL-SZ Engineering Commits** | **65** |
+| Confirmed already resolved in SDL-SZ baseline (`main` + `audit/bugfixes`) | **64** |
 | — Skipped during initial triage | 8 |
-| — Standalone issues closed as already fixed on codebase audit | 25 |
-| — Backlog epic items resolved (baseline + SDL-SZ commits) | 14 |
+| — Standalone issues closed as already fixed on codebase audit | 27 |
+| — Backlog epic items resolved (baseline + SDL-SZ commits) | 29 |
 | Duplicates, superseded PRs, and invalid/retracted PRs pruned | **21** |
 | — Closed standalone duplicates & obsolete/flawed PRs | 9 |
 | — Consolidated/deduplicated epic items | 12 |
-| **Active Open Standalone GitHub Issues** (all native SDL-SZ M5 workstreams shipped) | **66** |
-| **Active Subsystem Backlog Epics** | **16** (207 open items) |
-| **Total Active Tracked Items** | **273** |
+| **Active Open Standalone GitHub Issues** (all native SDL-SZ M5 workstreams shipped) | **61** |
+| **Active Subsystem Backlog Epics** | **16** (193 open items) |
+| **Total Active Tracked Items** | **254** |
 
 ### Active Priority Breakdown
 
 | Priority | Standalone Issues | Backlog Epic Items | Total Active |
 |---|---:|---:|---:|
 | `critical` | 0 | 0 | **0** |
-| `high` | 37 | 0 | **37** |
-| `medium` | 22 | 150 | **172** |
-| `low` | 7 | 57 | **64** |
+| `high` | 33 | 0 | **33** |
+| `medium` | 21 | 143 | **164** |
+| `low` | 7 | 50 | **57** |
 
 ### Execution Milestones
 
 | Milestone | Open Issues | Focus |
 |---|---:|---|
 | [M1: Security, Safety & Quick-Win Bugfixes](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/1) | 0 | Verified critical/high security, UB, escaping, memory safety, and small self-contained bugfixes ready to ship first. |
-| [M2: Performance, Latency & Diagnostics](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/2) | 16 | Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates. |
-| [M3: Platform Reliability](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/3) | 29 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes. |
+| [M2: Performance, Latency & Diagnostics](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/2) | 15 | Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates. |
+| [M3: Platform Reliability](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/3) | 25 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes. |
 | [M4: Modern APIs & Features](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/4) | 21 | New cross-platform capabilities, external graphics interop, and ecosystem features. |
 | [M5: SDL-SZ Moonshots & Next-Gen Architecture](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/5) | 0 | Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation. |
 
@@ -58,7 +58,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 
 ---
 
-## Shipped in SDL-SZ Engineering Waves (62 Resolved)
+## Shipped in SDL-SZ Engineering Waves (65 Resolved)
 
 Issues resolved directly on SDL-SZ `main` with regression tests and verification receipts:
 
@@ -85,6 +85,8 @@ Issues resolved directly on SDL-SZ `main` with regression tests and verification
 | [#54](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/54) | [#11843](https://github.com/libsdl-org/SDL/issues/11843) | `b16b7e564c` | Fix Win32 `WM_POINTER` `PT_MOUSE` passthrough, `PT_PEN` proximity-out tracking, zero-initialized pen structs, and `tablet_bounds` div-by-zero guards; 6/6 `win_events` tests pass. |
 | [#55](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/55) | [#11725](https://github.com/libsdl-org/SDL/issues/11725) | `5720899ff6` | Clamp Metal scissor rect to active render pass color attachment texture bounds during live window resize. |
 | [#58](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/58) | [#11343](https://github.com/libsdl-org/SDL/issues/11343) | `9a57be3a24` | Convert `SDL_FColor` to clamped `uint32`/`int32` clear values for Vulkan integer render targets and document semantics; `gpu_vulkan_desc/integer_color_target_clears` passes. |
+| [#62](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/62) | [#10031](https://github.com/libsdl-org/SDL/issues/10031) | `0c174624c9` | Handle multiple OpenGL ES contexts cleanly on iOS (`SDL_uikitopengles.m`, `SDL_uikitview.m`). |
+| [#63](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/63) | [#9409](https://github.com/libsdl-org/SDL/issues/9409) | `8eacba12e1`, `7881c6fae2` | Fix Win32 raw input `MsgWaitForMultipleObjects` zero-event busy loop and enable `RIDEV_NOHOTKEYS` when keyboard is grabbed with raw keyboard input enabled. |
 | [#67](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/67) | [#9834](https://github.com/libsdl-org/SDL/pull/9834) + [#9819](https://github.com/libsdl-org/SDL/pull/9819) | `8a82073238`, `37af1db5ad` | Add `SDL_NODISCARD` to resource creation and initialization functions and fix all discarded call sites across `src/` and `test/`; `-DSDL_WERROR=ON` green across all CI targets. |
 | [#76](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/76) | [#15728](https://github.com/libsdl-org/SDL/issues/15728) | `86280f5184` | Add cross-platform `SDL_realpath()` with symlink and Windows NTFS junction/reparse-point resolution plus `testautomation_filesystem` coverage. |
 | [#77](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/77) | [#13775](https://github.com/libsdl-org/SDL/issues/13775) | `a41f67f4de` | Guard Linux D-Bus context lookup and all message allocations against NULL dereferences (`SDL_dbus.c`, `SDL_dbustray.c`). |
@@ -103,6 +105,7 @@ Issues resolved directly on SDL-SZ `main` with regression tests and verification
 | [#102](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/102) | [#16379](https://github.com/libsdl-org/SDL/pull/16379) + [#16047](https://github.com/libsdl-org/SDL/issues/16047) | `305269f0a3` | Add application launcher scancodes/keycodes (`SDL_SCANCODE_AL_CALCULATOR`..`MY_COMPUTER`) with Linux/Windows/XFree86/Android mappings and `keyboard_applicationLauncherKeys` round-trip tests. |
 | [#105](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/105) | [#15680](https://github.com/libsdl-org/SDL/pull/15680) | `954b60cfd0` | Add `SDL_memset2()` and use it in software line and fill routines; `stdlib_memset2And4` passes in `testautomation` and `testautomation-no-simd`. |
 | [#106](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/106) | [#15424](https://github.com/libsdl-org/SDL/pull/15424) | `ea4af0e268` | Extend color-key blit fast paths for matching 2bpp and 4bpp formats; `regression/blit_colorkey` passes across all platforms. |
+| [#108](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/108) | [#15308](https://github.com/libsdl-org/SDL/pull/15308) + [#8620](https://github.com/libsdl-org/SDL/issues/8620) | `968aba07b8` | Refactor ELF `readelf` + Windows import-library SONAME resolution (`elf_read_soname`, `library_soname_from_path`, `FindLibraryAndSONAME` function) fixing 7 CMake edge cases (`+` in SONAMEs, `ERROR_QUIET`/`CMAKE_READELF`, `.a` archives, `PARENT_SCOPE` leak, Windows guards); `regression/cmake_config/soname_resolution` passes on Windows and Linux. |
 | [#110](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/110) | [#15018](https://github.com/libsdl-org/SDL/pull/15018) | `9930b63b48` | Fix printf/scanf format string specifiers and argument casts across 32 `src/` and `test/` files (using clean `unsigned int` locals in `SDL_windowsevents.c`). |
 | [#112](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/112) | [#14244](https://github.com/libsdl-org/SDL/pull/14244) | `1ea29e0546` | Check and propagate errors from `SDL_CreateProperties()` and property setters; `regression/gpu_frontend/create_device_properties_oom` passes. |
 | [#113](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/113) | [#11448](https://github.com/libsdl-org/SDL/pull/11448) | `0ceac9b931` | Notify `ShowScreenKeyboard()` when `SDL_StartTextInputWithProperties()` updates input type while keyboard is shown, call `imm.restartInput()` on Android, guard Vita IME double-open; `regression/video_core/screen_keyboard_updates_text_input_type` (25/25) passes. |
@@ -151,6 +154,8 @@ These upstream `libsdl-org/SDL` issues and PRs are **already resolved** in SDL-S
 | SDL-SZ Issue | Upstream | Proof in SDL-SZ |
 |---|---|---|
 | [#4](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/4) | [#14856](https://github.com/libsdl-org/SDL/issues/14856) | `774728b6ff` + `ba6dacee12`, `ded5df2222`, `c781070515`, `69453daf48`, `98421378e4` (audio disconnect/close UAF fixes) |
+| [#17](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/17) | [#14173](https://github.com/libsdl-org/SDL/issues/14173) | `2a96997e90`, `ea3963f01a` (`VULKAN_HandleWindowRestored`), `69257e31bc`, `ae494fd3c1` + `audit/bugfixes` Vulkan swapchain hardening |
+| [#20](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/20) | [#10279](https://github.com/libsdl-org/SDL/issues/10279) | `73b995fbad`, `ea3963f01a` (destroys swapchain + surface before `SDL_Vulkan_CreateSurface` on resume) + `69257e31bc` |
 | [#48](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/48) | [#12560](https://github.com/libsdl-org/SDL/issues/12560) | `4fcef9074b` (`feholdexcept`/`fesetenv` in `src/audio/SDL_audiotypecvt.c:727-749`) |
 | [#49](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/49) | [#12511](https://github.com/libsdl-org/SDL/issues/12511) | `618eb57519` (PR #14570 `DICalculateUpdateFlags` in `src/haptic/windows/SDL_dinputhaptic.c:1088`) |
 | [#68](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/68) | [#16983](https://github.com/libsdl-org/SDL/pull/16983) | `8eacba12e1` (*Use a single PeekMessage() call to check for raw input*) |
@@ -176,7 +181,7 @@ These upstream `libsdl-org/SDL` issues and PRs are **already resolved** in SDL-S
 | [#140](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/140) | [#10301](https://github.com/libsdl-org/SDL/pull/10301) | `5d693d72f8`, `e0a935d910`, `4f183506f6` (`-Wstrict-prototypes` clean on SDL3) |
 | [#146](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/146) | [#7894](https://github.com/libsdl-org/SDL/pull/7894) | `47fd07bde6` (`src/core/linux/SDL_evdev.c:580-597,693-715` scales `ABS_X`/`ABS_Y` via `EVIOCGABS`) |
 
-Also resolved inside backlog epics: `#11807` (`81e57147f8`), `#15638` (`a20530cf15`, `6ed1de089c`), `#15713` (`189877b1d3`, `c8f0a38cfd`), `#14560` (`9c31e40437`), `#12683` (`99546321e4`), `#10478` (`8e99ec34bb`), `#11227` (`7acf79f31f`), `#16038` (`e70132b654`), `#11932` (`72c621fbf3`), `#16571` (`19c27e503c`), `#14512` (`9f1bcfae37`), `#17038` (`60c9a4360a`), `#16481` (`130326c0ac`), and `#14677` (`3e521acdd8`).
+Also resolved inside backlog epics (29): `#11807` (`81e57147f8`), `#15638` (`a20530cf15`, `6ed1de089c`), `#15713` (`189877b1d3`, `c8f0a38cfd`), `#14560` (`9c31e40437`), `#12683` (`99546321e4`), `#10478` (`8e99ec34bb`), `#11227` (`7acf79f31f`), `#16038` (`e70132b654`), `#11932` (`72c621fbf3`), `#16571` (`19c27e503c`), `#14512` (`9f1bcfae37`), `#17038` (`60c9a4360a`), `#16481` (`130326c0ac`), `#14677` (`3e521acdd8`), `#10849` (SDL 3.6 GPU pass v2 baseline), `#9949` (`12e3060afd`), `#9880` (`6a7fb838f4`), `#15120` (superseded by libusb + `8e6bf7d555`), `#7257` (superseded by CMake `-DSDL_STATIC=ON`), `#10435` (covered by `SDL_EVENT_DROP_BEGIN`/`DROP_COMPLETE`), `#16006` (`8398f723d5`, + latent HID collection OOB fix), `#17046` (`b642ca3086`, Win11 corner rounding property), `#16732` (`f441a22752`, hardened `SDL_ENUM_DEPRECATED`), `#16834` (`c62261c5a0`, hardened Santroller HIDAPI driver), `#9521` (`fb02a6602d`), `#11446` (`08a0ad2a0c`), `#10326` (`8498268aa2`), `#11246` (`c23c137bd2`), and `#11329` (OpenVR removed).
 
 ---
 
@@ -206,7 +211,7 @@ Verified critical/high security, UB, escaping, memory safety, and small self-con
 
 ---
 
-## M2: Performance, Latency & Diagnostics (16)
+## M2: Performance, Latency & Diagnostics (15)
 
 Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates.
 
@@ -221,7 +226,6 @@ Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCAR
 | [#36](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/36) | [#14791](https://github.com/libsdl-org/SDL/issues/14791) | `high` | — | `efficiency`, `robustness` | `gpu` | Eliminate extra frame of VSync latency in SDL_GPU D3D12 and Vulkan backends |
 | [#44](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/44) | [#13001](https://github.com/libsdl-org/SDL/issues/13001) | `high` | — | `efficiency` | `render` | Eliminate 100% CPU thread spin in Vulkan SDL_Renderer with VSync |
 | [#61](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/61) | [#10412](https://github.com/libsdl-org/SDL/issues/10412) | `high` | — | `efficiency` | `input` | Eliminate blocking GameInput and haptic latency in SDL_Init |
-| [#63](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/63) | [#9409](https://github.com/libsdl-org/SDL/issues/9409) | `high` | — | `efficiency`, `robustness` | `input` | Fix Windows raw input MsgWaitForMultipleObjects busy loop and hotkey capture |
 | [#65](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/65) | [#11629](https://github.com/libsdl-org/SDL/pull/11629) | `high` | `needs-design` | `efficiency`, `feature` | `gpu` | Add SDL_GPUPipelineCache for persistent GPU pipeline caching |
 | [#8](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/8) | [#13822](https://github.com/libsdl-org/SDL/pull/13822) + [#13806](https://github.com/libsdl-org/SDL/issues/13806) | `medium` | `needs-design` | `efficiency`, `feature`, `robustness` | `core` | Add relaxed and explicit memory-ordering variants for SDL atomics |
 | [#101](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/101) | [#16494](https://github.com/libsdl-org/SDL/pull/16494) | `medium` | `needs-design` | `efficiency`, `robustness` | `core` | Migrate internal ad-hoc hash tables to generic SDL_hashtable_template.h |
@@ -231,7 +235,7 @@ Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCAR
 
 ---
 
-## M3: Platform Reliability (29)
+## M3: Platform Reliability (25)
 
 High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes.
 
@@ -239,8 +243,6 @@ High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes
 |---|---|---|---|---|---|---|
 | [#2](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/2) | [#16105](https://github.com/libsdl-org/SDL/issues/16105) | `high` | — | `robustness` | `platform-apple` | Fix segfault in Cocoa_HandleMouseEvent during SDL_SetWindowSize on macOS |
 | [#10](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/10) | [#12791](https://github.com/libsdl-org/SDL/issues/12791) | `high` | — | `robustness` | `platform-win32` | Prevent Win11 OpenGL borderless windows from entering exclusive fullscreen |
-| [#17](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/17) | [#14173](https://github.com/libsdl-org/SDL/issues/14173) | `high` | — | `robustness` | `platform-android` | Fix black screen and crash on Android background/foreground with Vulkan renderer |
-| [#20](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/20) | [#10279](https://github.com/libsdl-org/SDL/issues/10279) | `high` | — | `robustness` | `platform-android` | Fix Android SDL_Renderer Vulkan swapchain recreation failure on app resume |
 | [#25](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/25) | [#16141](https://github.com/libsdl-org/SDL/issues/16141) | `high` | — | `robustness` | `platform-win32` | Fix Windows 11 periodic screen flicker and focus loss regression since SDL 3.4.2 |
 | [#26](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/26) | [#16078](https://github.com/libsdl-org/SDL/issues/16078) | `high` | — | `robustness` | `platform-android` | Prevent fatal Android exception in SDL_ShowSimpleMessageBox during SDL_AppQuit |
 | [#27](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/27) | [#15999](https://github.com/libsdl-org/SDL/issues/15999) | `high` | — | `robustness` | `platform-android` | Android: fix window creation race during activity recreation |
@@ -259,10 +261,8 @@ High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes
 | [#56](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/56) | [#11673](https://github.com/libsdl-org/SDL/issues/11673) | `high` | — | `robustness` | `platform-apple` | Fix CFRunLoop PAC crash in SDL_hid_enumerate on macOS 15.2 |
 | [#57](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/57) | [#11552](https://github.com/libsdl-org/SDL/issues/11552) | `high` | — | `robustness` | `gpu` | Fix X11 BadMatch crash in SDL_CreateGPUDevice under prime-run |
 | [#60](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/60) | [#10432](https://github.com/libsdl-org/SDL/issues/10432) | `high` | — | `robustness` | `audio` | Fix macOS CoreAudio -66681 error when reopening replugged recording devices |
-| [#62](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/62) | [#10031](https://github.com/libsdl-org/SDL/issues/10031) | `high` | — | `robustness` | `platform-apple` | Fix multiple OpenGL ES context switching and sharing on iOS |
 | [#6](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/6) | [#10278](https://github.com/libsdl-org/SDL/issues/10278) | `medium` | — | `robustness` | `platform-android` | Fix JNI Modified UTF-8 vs standard UTF-8 conversion in Android backend |
 | [#30](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/30) | [#15284](https://github.com/libsdl-org/SDL/issues/15284) | `medium` | — | `robustness` | `input` | Fix corrupt pen pressure and proximity events with X11 evdev tablet drivers |
-| [#108](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/108) | [#15308](https://github.com/libsdl-org/SDL/pull/15308) + [#8620](https://github.com/libsdl-org/SDL/issues/8620) | `medium` | — | `robustness` | `build` | Use readelf and import libraries to resolve dependency SONAMEs |
 | [#115](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/115) | [#7599](https://github.com/libsdl-org/SDL/pull/7599) | `medium` | — | `robustness` | `input` | Improve Linux evdev device classification heuristics |
 | [#66](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/66) | [#15992](https://github.com/libsdl-org/SDL/pull/15992) | `low` | `needs-design`, `upstream-sdl2` | `robustness` | `platform-apple` | Prevent destroyed Cocoa windows from lingering when runloop stops pumping |
 | [#109](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/109) | [#15251](https://github.com/libsdl-org/SDL/pull/15251) | `low` | `upstream-sdl2` | `feature`, `robustness` | `input` | Track uncommitted IME composition text for CJK reconversion |
@@ -303,50 +303,46 @@ New cross-platform capabilities, external graphics interop, and ecosystem featur
 
 Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation.
 
-*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-62-resolved) above.*
+*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-65-resolved) above.*
 
 ---
 
-## Subsystem Backlog Epics (16 Epics / 207 Active Items)
+## Subsystem Backlog Epics (16 Epics / 193 Active Items)
 
 Remaining medium- and low-priority upstream items are tracked in deduplicated per-subsystem GitHub epic issues:
 
 | SDL-SZ Epic | Subsystem | Active Items | Resolved | Consolidated | Pillars |
 |---|---|---:|---:|---:|---|
-| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | `input` | 35 | 5 | 2 | `feature`, `robustness` |
-| [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | `gpu` | 22 | 2 | 1 | `efficiency`, `feature`, `robustness` |
+| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | `input` | 30 | 10 | 2 | `feature`, `robustness` |
+| [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | `gpu` | 21 | 3 | 1 | `efficiency`, `feature`, `robustness` |
 | [#155](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/155) | `platform-linux` | 19 | 0 | 0 | `efficiency`, `feature`, `robustness` |
-| [#153](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/153) | `platform-win32` | 18 | 2 | 1 | `efficiency`, `feature`, `robustness` |
+| [#153](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/153) | `platform-win32` | 18 | 3 | 1 | `efficiency`, `feature`, `robustness` |
 | [#154](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/154) | `video` | 15 | 2 | 3 | `efficiency`, `feature`, `robustness` |
 | [#156](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/156) | `platform-apple` | 15 | 0 | 0 | `efficiency`, `feature`, `robustness` |
-| [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | `render` | 13 | 1 | 0 | `efficiency`, `feature`, `robustness` |
 | [#159](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/159) | `audio` | 13 | 0 | 0 | `efficiency`, `feature`, `robustness` |
-| [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | `build` | 11 | 2 | 0 | `efficiency`, `feature`, `robustness` |
-| [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | `platform-web` | 10 | 0 | 2 | `efficiency`, `feature`, `robustness` |
+| [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | `render` | 12 | 2 | 0 | `efficiency`, `feature`, `robustness` |
 | [#161](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/161) | `filesystem` | 9 | 0 | 2 | `efficiency`, `feature`, `robustness` |
+| [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | `platform-web` | 8 | 2 | 2 | `efficiency`, `feature`, `robustness` |
 | [#162](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/162) | `platform-android` | 8 | 0 | 1 | `efficiency`, `feature`, `robustness` |
-| [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | `events` | 8 | 0 | 0 | `efficiency`, `feature`, `robustness` |
+| [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | `build` | 7 | 6 | 0 | `efficiency`, `feature`, `robustness` |
+| [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | `events` | 7 | 1 | 0 | `efficiency`, `feature`, `robustness` |
 | [#164](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/164) | `core` | 7 | 0 | 0 | `efficiency`, `feature`, `robustness` |
 | [#165](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/165) | `process` | 2 | 0 | 0 | `feature`, `robustness` |
 | [#166](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/166) | `other` | 2 | 0 | 0 | `feature` |
 
 <details>
-<summary>Complete Appendix: All 207 Active Subsystem Backlog Items</summary>
+<summary>Complete Appendix: All 193 Active Subsystem Backlog Items</summary>
 
 | SDL-SZ Epic | Upstream | Kind | Priority | Pillars | Title |
 |---|---|---|---|---|---|
-| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16834](https://github.com/libsdl-org/SDL/pull/16834) | `open-pr` | `low` | feature | Add HIDAPI driver for Santroller rhythm-game controllers |
-| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16732](https://github.com/libsdl-org/SDL/pull/16732) | `open-pr` | `low` | robustness | Add enum deprecation macro and deprecate SDL_SCANCODE_NONUSHASH |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16697](https://github.com/libsdl-org/SDL/pull/16697) | `open-pr` | `low` | feature | Add auxiliary instrument control bindings for specialized joysticks |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16651](https://github.com/libsdl-org/SDL/pull/16651) | `open-pr` | `low` | feature | Read Santroller and xpad controller subtypes via Linux sysfs |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16433](https://github.com/libsdl-org/SDL/pull/16433) | `open-pr` | `low` | feature | Expose Wii Remote IR pointer input as a mouse via HIDAPI |
-| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16006](https://github.com/libsdl-org/SDL/pull/16006) | `open-pr` | `low` | feature, robustness | Parse Collection-level HID Usage items for gamepad detection |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#15637](https://github.com/libsdl-org/SDL/pull/15637) | `open-pr` | `low` | feature | Extend SDL_GamepadCapSenseType definitions for additional touch surfaces |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#14758](https://github.com/libsdl-org/SDL/pull/14758) | `open-pr` | `low` | feature | Add Linux EV_BTN support for >80-button joysticks |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#14719](https://github.com/libsdl-org/SDL/pull/14719) | `open-pr` | `low` | feature | Add PlayStation Move controller HID support |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#14353](https://github.com/libsdl-org/SDL/pull/14353) | `open-pr` | `low` | feature | Add Cemuhook DSU UDP client joystick driver with motion and touch support |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#10345](https://github.com/libsdl-org/SDL/pull/10345) | `open-pr` | `low` | feature | Add Bluetooth and USB gamepad mappings for Nvidia controller (2019) |
-| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#15120](https://github.com/libsdl-org/SDL/pull/15120) | `rejected-pr` | `low` | robustness, feature | hidapi/switch2: Add native WinUSB support without requiring libusb |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16603](https://github.com/libsdl-org/SDL/issues/16603) | `open-issue` | `medium` | feature | Pass surrounding text and cursor position to IME backends |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#15974](https://github.com/libsdl-org/SDL/issues/15974) | `open-issue` | `medium` | feature | Support trackpad as touch device on Windows and Linux via SDL_HINT_TRACKPAD_IS_TOUCH_ONLY |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#15963](https://github.com/libsdl-org/SDL/issues/15963) | `open-issue` | `medium` | feature | Add Bluetooth support for Nintendo Switch 2 Pro Controller and Joy-Cons |
@@ -360,7 +356,6 @@ Remaining medium- and low-priority upstream items are tracked in deduplicated pe
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#12391](https://github.com/libsdl-org/SDL/issues/12391) | `open-issue` | `medium` | feature | Expose trackpad aspect ratio for SDL_TouchFingerEvent coordinates |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#12249](https://github.com/libsdl-org/SDL/issues/12249) | `open-issue` | `medium` | robustness | Fix DirectInput trigger axis jumping to 50-100% range on Windows |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#11471](https://github.com/libsdl-org/SDL/issues/11471) | `open-issue` | `medium` | robustness | Fix lossy joystick axis scaling causing off-by-one deadband steps near center |
-| [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#11246](https://github.com/libsdl-org/SDL/issues/11246) | `open-issue` | `medium` | robustness | Preserve mouse button state in relative-mode motion events on Wayland |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#10138](https://github.com/libsdl-org/SDL/issues/10138) | `open-issue` | `medium` | feature | Implement SDL_EVENT_TEXT_EDITING_CANDIDATES for fcitx and ibus IMEs |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#5738](https://github.com/libsdl-org/SDL/issues/5738) | `open-issue` | `medium` | robustness | Respect SDL_HINT_TOUCH_MOUSE_EVENTS in SDL_GetGlobalMouseState |
 | [#151](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/151) | [#16986](https://github.com/libsdl-org/SDL/issues/16986) | `open-issue` | `low` | feature | Support evdev sysfs LEDs and battery reporting in Linux joystick backend |
@@ -388,7 +383,6 @@ Remaining medium- and low-priority upstream items are tracked in deduplicated pe
 | [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#11452](https://github.com/libsdl-org/SDL/issues/11452) | `open-issue` | `medium` | feature, efficiency | Add GPU profiler integration hooks and backend handle queries to SDL_GPU |
 | [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#11363](https://github.com/libsdl-org/SDL/issues/11363) | `open-issue` | `medium` | robustness | Prevent SDL_BlitGPUTexture from clobbering fragment uniform slot 0 |
 | [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#10876](https://github.com/libsdl-org/SDL/issues/10876) | `open-issue` | `medium` | feature | Expose underlying native handles via SDL_gpu properties for interop and profiling |
-| [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#10849](https://github.com/libsdl-org/SDL/issues/10849) | `open-issue` | `medium` | feature | Support fragment shader storage buffer writes in SDL_gpu |
 | [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#16380](https://github.com/libsdl-org/SDL/issues/16380) | `open-issue` | `low` | feature | Support configuring primitive restart in SDL_GPU Vulkan backend |
 | [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#14939](https://github.com/libsdl-org/SDL/issues/14939) | `open-issue` | `low` | feature, efficiency | Add ETC1/ETC2 compressed texture format support to SDL_GPU and pixel formats |
 | [#152](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/152) | [#12655](https://github.com/libsdl-org/SDL/issues/12655) | `open-issue` | `low` | feature | Add inline size and element helpers for SDL_GPUVertexElementFormat |
@@ -468,7 +462,6 @@ Remaining medium- and low-priority upstream items are tracked in deduplicated pe
 | [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#12803](https://github.com/libsdl-org/SDL/issues/12803) | `open-issue` | `medium` | efficiency | Use DXGI_SWAP_EFFECT_FLIP_DISCARD on UWP when DXGI 1.4 is available |
 | [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#11102](https://github.com/libsdl-org/SDL/issues/11102) | `open-issue` | `medium` | robustness | Fix stale backbuffer size stretched on resize in gpu and software renderers |
 | [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#9847](https://github.com/libsdl-org/SDL/issues/9847) | `open-issue` | `medium` | efficiency, feature | Add single-channel 8-bit alpha pixel formats for surfaces and renderers |
-| [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#9521](https://github.com/libsdl-org/SDL/issues/9521) | `open-issue` | `medium` | robustness | Invalidate window surface and software framebuffer on pixel format change |
 | [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#6742](https://github.com/libsdl-org/SDL/issues/6742) | `open-issue` | `medium` | feature, efficiency | Support sharing SDL_Texture resources across SDL_Renderer instances |
 | [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#14078](https://github.com/libsdl-org/SDL/issues/14078) | `open-issue` | `low` | efficiency, robustness | Unify D3D12, Metal, and Vulkan 2D renderers onto the SDL_GPU renderer |
 | [#157](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/157) | [#13370](https://github.com/libsdl-org/SDL/issues/13370) | `open-issue` | `low` | feature | Add CLAMP_TO_BORDER texture address mode to SDL_Render backends |
@@ -477,12 +470,8 @@ Remaining medium- and low-priority upstream items are tracked in deduplicated pe
 | [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#15531](https://github.com/libsdl-org/SDL/pull/15531) | `open-pr` | `low` | robustness | Fix CMake detection for static CRT builds without dlopen support |
 | [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#15459](https://github.com/libsdl-org/SDL/pull/15459) | `open-pr` | `low` | feature | Add CMake support for building shared SDL3 DOS DXE modules |
 | [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#15454](https://github.com/libsdl-org/SDL/pull/15454) | `open-pr` | `low` | robustness | Fix CMake X11 include path detection on OmniOS pkgsrc |
-| [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#7257](https://github.com/libsdl-org/SDL/pull/7257) | `rejected-pr` | `low` | efficiency, feature | Add VisualC static library configurations and shared .props refactoring |
 | [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#13021](https://github.com/libsdl-org/SDL/issues/13021) | `open-issue` | `medium` | robustness | Detect gameinput.h availability in CMake before enabling GameInput |
 | [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#11792](https://github.com/libsdl-org/SDL/issues/11792) | `open-issue` | `medium` | efficiency | Make CMake MSVC flag configuration idempotent to prevent spurious full rebuilds |
-| [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#11329](https://github.com/libsdl-org/SDL/issues/11329) | `open-issue` | `medium` | robustness | Remove hard libEGL.so.1 link dependency from libSDL3.so |
-| [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#9949](https://github.com/libsdl-org/SDL/issues/9949) | `open-issue` | `medium` | efficiency | Eliminate slow CMake check_symbol_exists probes during configuration |
-| [#158](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/158) | [#11446](https://github.com/libsdl-org/SDL/issues/11446) | `open-issue` | `low` | robustness | Allow SDL3.xcframework Xcode build to skip uninstalled platform SDKs |
 | [#159](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/159) | [#15731](https://github.com/libsdl-org/SDL/pull/15731) | `open-pr` | `low` | feature | Sync application audio volume with OS mixer via physical device gain APIs |
 | [#159](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/159) | [#16964](https://github.com/libsdl-org/SDL/issues/16964) | `open-issue` | `medium` | robustness, efficiency | Replace per-device pw_thread_loop in PipeWire audio backend |
 | [#159](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/159) | [#16536](https://github.com/libsdl-org/SDL/issues/16536) | `open-issue` | `medium` | efficiency, feature | Add ultra-low-latency ASIO audio backend on Windows |
@@ -501,8 +490,6 @@ Remaining medium- and low-priority upstream items are tracked in deduplicated pe
 | [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#12770](https://github.com/libsdl-org/SDL/issues/12770) | `open-issue` | `medium` | robustness | Fix SDL_GetGlobalMouseState and SDL_GetWindowPosition mismatch on Emscripten |
 | [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#12678](https://github.com/libsdl-org/SDL/issues/12678) | `open-issue` | `medium` | robustness | Fix hidden SDL_Window creation for shared GL contexts on Emscripten |
 | [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#12512](https://github.com/libsdl-org/SDL/issues/12512) | `open-issue` | `medium` | robustness, feature | Support multiple windows and canvases on Emscripten |
-| [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#10326](https://github.com/libsdl-org/SDL/issues/10326) | `open-issue` | `medium` | robustness, efficiency | Guard Emscripten WebGL references when OpenGL and renderers are disabled |
-| [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#9880](https://github.com/libsdl-org/SDL/issues/9880) | `open-issue` | `medium` | robustness | Fix Emscripten TypeError when switching from opengles2 to software renderer |
 | [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#7348](https://github.com/libsdl-org/SDL/issues/7348) | `open-issue` | `medium` | feature, robustness | Emscripten: implement SDL_StartTextInput and on-screen keyboard via hidden input |
 | [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#5260](https://github.com/libsdl-org/SDL/issues/5260) | `open-issue` | `medium` | feature, robustness | Allow configuring target canvas selector in Emscripten video backend |
 | [#160](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/160) | [#11264](https://github.com/libsdl-org/SDL/issues/11264) | `open-issue` | `low` | feature | Support running SDL applications inside an Emscripten Web Worker |
@@ -524,7 +511,6 @@ Remaining medium- and low-priority upstream items are tracked in deduplicated pe
 | [#162](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/162) | [#8887](https://github.com/libsdl-org/SDL/issues/8887) | `open-issue` | `medium` | robustness | Replace deprecated Android Java APIs in SDL Android bindings |
 | [#162](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/162) | [#11404](https://github.com/libsdl-org/SDL/issues/11404) | `open-issue` | `low` | robustness | Replace deprecated ASensorManager_getInstance on Android API 26+ |
 | [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | [#13331](https://github.com/libsdl-org/SDL/pull/13331) | `open-pr` | `low` | feature, robustness | Add FIRST and LAST category boundary aliases to SDL_EventType |
-| [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | [#10435](https://github.com/libsdl-org/SDL/pull/10435) | `open-pr` | `low` | feature | Add SDL_EVENT_DRAG_ENTER and SDL_EVENT_DRAG_EXIT events |
 | [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | [#16655](https://github.com/libsdl-org/SDL/issues/16655) | `open-issue` | `medium` | robustness | Unify KEY_UP and MOUSE_BUTTON_UP emission on window destruction across platforms |
 | [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | [#15850](https://github.com/libsdl-org/SDL/issues/15850) | `open-issue` | `medium` | feature, robustness | Emit an event when switching between desktop and exclusive fullscreen modes |
 | [#163](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/163) | [#12687](https://github.com/libsdl-org/SDL/issues/12687) | `open-issue` | `medium` | efficiency, feature | Emit an event when system power or battery state changes |
