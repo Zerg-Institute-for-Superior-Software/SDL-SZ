@@ -153,7 +153,7 @@ if(HAVE_WAYLAND)
 endif()
 
 check_include_file(signal.h LIBC_HAS_SIGNAL_H)
-check_include_file(libudev.h HAVE_LIBUDEV_H)
+check_include_file(libudev.h HAVE_LIBUDEV_HEADER)
 
 function(add_sdl_test_executable TARGET)
     cmake_parse_arguments(AST "BUILD_DEPENDENT;NONINTERACTIVE;NEEDS_RESOURCES;TESTUTILS;THREADS;MAIN_CALLBACKS;NOTRACKMEM" "NAME83" "DEPENDS;DISABLE_THREADS_ARGS;NONINTERACTIVE_TIMEOUT;NONINTERACTIVE_ARGS;INSTALLED_ARGS;SOURCES" ${ARGN})
@@ -274,7 +274,7 @@ function(add_sdl_test_executable TARGET)
         target_compile_definitions(${TARGET} PRIVATE HAVE_SIGNAL_H)
     endif()
 
-    if(HAVE_LIBUDEV_H)
+    if(HAVE_LIBUDEV_HEADER)
         target_compile_definitions(${TARGET} PRIVATE HAVE_LIBUDEV_H)
     endif()
 
