@@ -116,6 +116,35 @@ static int SDLCALL cmp_u64(const void *a, const void *b)
     return (va < vb) ? -1 : ((va > vb) ? 1 : 0);
 }
 
+static int SDLCALL cmp_i32(const void *a, const void *b)
+{
+    const Sint32 va = *(const Sint32 *)a;
+    const Sint32 vb = *(const Sint32 *)b;
+    return (va < vb) ? -1 : ((va > vb) ? 1 : 0);
+}
+
+static void print_json_string(FILE *fp, const char *s)
+{
+    fputc('"', fp);
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+            if (*p == '"' || *p == '\\') {
+                fputc('\\', fp);
+                fputc((int)*p, fp);
+            } else if (*p == '\n') {
+                fputs("\\n", fp);
+            } else if (*p == '\r') {
+                fputs("\\r", fp);
+            } else if (*p == '\t') {
+                fputs("\\t", fp);
+            } else if (*p >= 0x20) {
+                fputc((int)*p, fp);
+            }
+        }
+    }
+    fputc('"', fp);
+}
+
 /* ------------------------------------------------------------------------- */
 /* 1. Memory / Stdlib Kernels                                                */
 /* ------------------------------------------------------------------------- */
@@ -127,13 +156,13 @@ typedef struct MemBenchState
     size_t size;
 } MemBenchState;
 
-static bool setup_mem_64k(BenchContext *ctx)
+static bool setup_mem_sized(BenchContext *ctx, size_t size)
 {
     MemBenchState *st = (MemBenchState *)SDL_calloc(1, sizeof(MemBenchState));
     if (!st) {
         return false;
     }
-    st->size = 65536u;
+    st->size = size;
     st->src = (Uint8 *)SDL_aligned_alloc(64u, st->size);
     st->dst = (Uint8 *)SDL_aligned_alloc(64u, st->size);
     if (!st->src || !st->dst) {
@@ -145,9 +174,19 @@ static bool setup_mem_64k(BenchContext *ctx)
     SDL_memset(st->src, 0x5A, st->size);
     SDL_memset(st->dst, 0xA5, st->size);
     ctx->state = st;
-    ctx->bytes_per_iter = st->size;
+    ctx->bytes_per_iter = (Uint64)st->size;
     ctx->ops_per_iter = 1;
     return true;
+}
+
+static bool setup_mem_64k(BenchContext *ctx)
+{
+    return setup_mem_sized(ctx, 65536u);
+}
+
+static bool setup_mem_1m(BenchContext *ctx)
+{
+    return setup_mem_sized(ctx, 1024u * 1024u);
 }
 
 static void teardown_mem(BenchContext *ctx)
@@ -168,13 +207,6 @@ static void run_memset_64k(BenchContext *ctx)
     ctx->sink ^= st->dst[st->size - 1u];
 }
 
-static void run_memset2_64k(BenchContext *ctx)
-{
-    MemBenchState *st = (MemBenchState *)ctx->state;
-    SDL_memset2(st->dst, 0xBEEFu, st->size / 2u);
-    ctx->sink ^= st->dst[st->size - 1u];
-}
-
 static void run_memset4_64k(BenchContext *ctx)
 {
     MemBenchState *st = (MemBenchState *)ctx->state;
@@ -187,6 +219,84 @@ static void run_memcpy_64k(BenchContext *ctx)
     MemBenchState *st = (MemBenchState *)ctx->state;
     SDL_memcpy(st->dst, st->src, st->size);
     ctx->sink ^= st->dst[st->size - 1u];
+}
+
+typedef struct QSortBenchState
+{
+    Sint32 *src;
+    Sint32 *work;
+    size_t count;
+} QSortBenchState;
+
+static bool setup_qsort_4096(BenchContext *ctx)
+{
+    QSortBenchState *st = (QSortBenchState *)SDL_calloc(1, sizeof(QSortBenchState));
+    if (!st) {
+        return false;
+    }
+    st->count = 4096u;
+    st->src = (Sint32 *)SDL_malloc(st->count * sizeof(Sint32));
+    st->work = (Sint32 *)SDL_malloc(st->count * sizeof(Sint32));
+    if (!st->src || !st->work) {
+        SDL_free(st->src);
+        SDL_free(st->work);
+        SDL_free(st);
+        return false;
+    }
+    Uint32 rng = 0x13579BDFu;
+    for (size_t i = 0; i < st->count; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        st->src[i] = (Sint32)rng;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)(st->count * sizeof(Sint32));
+    ctx->ops_per_iter = (Uint64)st->count;
+    return true;
+}
+
+static void run_qsort_4096(BenchContext *ctx)
+{
+    QSortBenchState *st = (QSortBenchState *)ctx->state;
+    SDL_memcpy(st->work, st->src, st->count * sizeof(Sint32));
+    SDL_qsort(st->work, st->count, sizeof(Sint32), cmp_i32);
+    ctx->sink ^= (Uint64)(Uint32)st->work[0] ^ (Uint64)(Uint32)st->work[st->count - 1u];
+}
+
+static void teardown_qsort(BenchContext *ctx)
+{
+    QSortBenchState *st = (QSortBenchState *)ctx->state;
+    if (st) {
+        SDL_free(st->src);
+        SDL_free(st->work);
+        SDL_free(st);
+        ctx->state = NULL;
+    }
+}
+
+static bool setup_snprintf_256(BenchContext *ctx)
+{
+    ctx->state = NULL;
+    ctx->bytes_per_iter = 0;
+    ctx->ops_per_iter = 256u;
+    return true;
+}
+
+static void run_snprintf_256(BenchContext *ctx)
+{
+    char buf[128];
+    Uint64 acc = 0;
+    for (int i = 0; i < 256; ++i) {
+        const int n = SDL_snprintf(buf, sizeof(buf),
+                                   "frame=%d dt=%.3fms tag=%s id=0x%08x",
+                                   i * 37, (double)i * 0.0625, "sdl_sz", (unsigned)(i * 2654435761u));
+        acc += (Uint64)(n > 0 ? n : 0) + (Uint64)(unsigned char)buf[0];
+    }
+    ctx->sink ^= acc;
+}
+
+static void teardown_noop(BenchContext *ctx)
+{
+    (void)ctx;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -239,6 +349,32 @@ static void teardown_surface(BenchContext *ctx)
     }
 }
 
+static bool setup_fill_rgb565_256(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = 256;
+    st->h = 256;
+    st->dst = SDL_CreateSurface(st->w, st->h, SDL_PIXELFORMAT_RGB565);
+    if (!st->dst) {
+        SDL_free(st);
+        return false;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->w * (Uint64)st->h * 2u;
+    ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
+    return true;
+}
+
+static void run_surface_fill_rgb565(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_FillSurfaceRect(st->dst, NULL, 0xBEEFu);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
 static bool setup_blit_copy(BenchContext *ctx)
 {
     return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 256, 256, 256, 256);
@@ -259,6 +395,16 @@ static bool setup_scale_nearest(BenchContext *ctx)
     return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 128, 128, 256, 256);
 }
 
+static bool setup_blit_copy_1080p(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 1920, 1080, 1920, 1080);
+}
+
+static bool setup_scale_linear_512(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 256, 256, 512, 512);
+}
+
 static void run_surface_blit(BenchContext *ctx)
 {
     SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
@@ -273,33 +419,59 @@ static void run_surface_scale(BenchContext *ctx)
     ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
 }
 
-static bool setup_yuv_to_rgb(BenchContext *ctx)
+static void run_surface_scale_linear(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_BlitSurfaceScaled(st->src, NULL, st->dst, NULL, SDL_SCALEMODE_LINEAR);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static bool setup_yuv_sized(BenchContext *ctx, int w, int h)
 {
     SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
     if (!st) {
         return false;
     }
-    st->w = 256;
-    st->h = 256;
+    st->w = w;
+    st->h = h;
     st->dst = SDL_CreateSurface(st->w, st->h, SDL_PIXELFORMAT_ARGB8888);
-    st->yuv_buf = (Uint8 *)SDL_malloc((size_t)st->w * (size_t)st->h * 3u / 2u);
+    const size_t yuv_bytes = (size_t)st->w * (size_t)st->h * 3u / 2u;
+    st->yuv_buf = (Uint8 *)SDL_malloc(yuv_bytes);
     if (!st->dst || !st->yuv_buf) {
         SDL_DestroySurface(st->dst);
         SDL_free(st->yuv_buf);
         SDL_free(st);
         return false;
     }
-    SDL_memset(st->yuv_buf, 0x80, (size_t)st->w * (size_t)st->h * 3u / 2u);
+    SDL_memset(st->yuv_buf, 0x80, yuv_bytes);
     ctx->state = st;
     ctx->bytes_per_iter = (Uint64)st->w * (Uint64)st->h * 4u;
     ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
     return true;
 }
 
+static bool setup_yuv_to_rgb(BenchContext *ctx)
+{
+    return setup_yuv_sized(ctx, 256, 256);
+}
+
+static bool setup_nv12_to_rgb_720p(BenchContext *ctx)
+{
+    return setup_yuv_sized(ctx, 1280, 720);
+}
+
 static void run_yuv_to_rgb(BenchContext *ctx)
 {
     SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
     (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_IYUV, st->yuv_buf, st->w,
+                            SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static void run_nv12_to_rgb(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_NV12, st->yuv_buf, st->w,
                             SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch);
     ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
 }
@@ -492,6 +664,44 @@ static void run_audio_resample(BenchContext *ctx)
     ctx->sink ^= (Uint64)got;
 }
 
+static bool setup_audio_convert_s16_to_f32(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)SDL_calloc(1, sizeof(AudioBenchState));
+    if (!st) {
+        return false;
+    }
+    st->samples = 4096; /* 2048 stereo frames */
+    st->src_s16 = (Sint16 *)SDL_aligned_alloc(64u, (size_t)st->samples * sizeof(Sint16));
+    st->dst_f32 = (float *)SDL_aligned_alloc(64u, (size_t)st->samples * sizeof(float));
+    SDL_AudioSpec src_spec = { SDL_AUDIO_S16, 2, 48000 };
+    SDL_AudioSpec dst_spec = { SDL_AUDIO_F32, 2, 48000 };
+    st->stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+    if (!st->src_s16 || !st->dst_f32 || !st->stream) {
+        SDL_DestroyAudioStream(st->stream);
+        SDL_aligned_free(st->src_s16);
+        SDL_aligned_free(st->dst_f32);
+        SDL_free(st);
+        return false;
+    }
+    for (int i = 0; i < st->samples; ++i) {
+        st->src_s16[i] = (Sint16)((i * 137) - 16384);
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->samples * sizeof(float);
+    ctx->ops_per_iter = (Uint64)st->samples;
+    return true;
+}
+
+static void run_audio_convert_s16_to_f32(BenchContext *ctx)
+{
+    AudioBenchState *st = (AudioBenchState *)ctx->state;
+    const int in_bytes = (int)((size_t)st->samples * sizeof(Sint16));
+    const int out_bytes = (int)((size_t)st->samples * sizeof(float));
+    (void)SDL_PutAudioStreamData(st->stream, st->src_s16, in_bytes);
+    const int got = SDL_GetAudioStreamData(st->stream, st->dst_f32, out_bytes);
+    ctx->sink ^= (Uint64)got;
+}
+
 static void teardown_audio(BenchContext *ctx)
 {
     AudioBenchState *st = (AudioBenchState *)ctx->state;
@@ -573,19 +783,27 @@ static void teardown_render_batch(BenchContext *ctx)
 
 static const BenchCase g_cases[] = {
     { "memset_64k", "memory", setup_mem_64k, run_memset_64k, teardown_mem, 200 },
-    { "memset2_64k", "memory", setup_mem_64k, run_memset2_64k, teardown_mem, 200 },
     { "memset4_64k", "memory", setup_mem_64k, run_memset4_64k, teardown_mem, 200 },
     { "memcpy_64k", "memory", setup_mem_64k, run_memcpy_64k, teardown_mem, 200 },
+    { "memset4_1m", "memory", setup_mem_1m, run_memset4_64k, teardown_mem, 100 },
+    { "memcpy_1m", "memory", setup_mem_1m, run_memcpy_64k, teardown_mem, 100 },
+    { "surface_fill_rgb565_256", "surface", setup_fill_rgb565_256, run_surface_fill_rgb565, teardown_surface, 200 },
     { "surface_blit_copy_256", "surface", setup_blit_copy, run_surface_blit, teardown_surface, 100 },
+    { "surface_blit_copy_1080p", "surface", setup_blit_copy_1080p, run_surface_blit, teardown_surface, 40 },
     { "surface_blit_swizzle_256", "surface", setup_blit_swizzle, run_surface_blit, teardown_surface, 100 },
     { "surface_blit_alpha_256", "surface", setup_blit_alpha, run_surface_blit, teardown_surface, 100 },
     { "surface_scale_nearest_256", "surface", setup_scale_nearest, run_surface_scale, teardown_surface, 100 },
+    { "surface_scale_linear_512", "surface", setup_scale_linear_512, run_surface_scale_linear, teardown_surface, 60 },
     { "surface_yuv_to_rgb_256", "surface", setup_yuv_to_rgb, run_yuv_to_rgb, teardown_surface, 100 },
-    { "properties_hash_lookup_1024", "hashtable", setup_properties_lookup, run_properties_lookup, teardown_properties_lookup, 100 },
-    { "events_push_poll_512", "events", setup_events, run_events, teardown_events, 100 },
+    { "surface_nv12_to_rgb_720p", "surface", setup_nv12_to_rgb_720p, run_nv12_to_rgb, teardown_surface, 50 },
+    { "render_software_batch_64", "render", setup_render_batch, run_render_batch, teardown_render_batch, 80 },
     { "audio_mix_f32_4096", "audio", setup_audio_mix, run_audio_mix, teardown_audio, 200 },
+    { "audio_convert_s16_f32_4096", "audio", setup_audio_convert_s16_to_f32, run_audio_convert_s16_to_f32, teardown_audio, 150 },
     { "audio_resample_44k_to_48k", "audio", setup_audio_resample, run_audio_resample, teardown_audio, 100 },
-    { "render_software_batch_64", "render", setup_render_batch, run_render_batch, teardown_render_batch, 80 }
+    { "events_push_poll_512", "events", setup_events, run_events, teardown_events, 100 },
+    { "properties_hash_lookup_1024", "hashtable", setup_properties_lookup, run_properties_lookup, teardown_properties_lookup, 100 },
+    { "qsort_4096_i32", "stdlib", setup_qsort_4096, run_qsort_4096, teardown_qsort, 60 },
+    { "snprintf_format_256", "stdlib", setup_snprintf_256, run_snprintf_256, teardown_noop, 100 }
 };
 
 static bool execute_bench(const BenchCase *bc, int iters_override, int warmup, bool quick, BenchResult *out)
@@ -726,7 +944,21 @@ int main(int argc, char **argv)
     }
 
     if (json) {
-        fprintf(stdout, "{\n  \"benchmarks\": [\n");
+        const int ver = SDL_GetVersion();
+        fprintf(stdout, "{\n  \"meta\": {\n");
+        fprintf(stdout, "    \"sdl_version\": \"%d.%d.%d\",\n",
+                SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver));
+        fprintf(stdout, "    \"sdl_revision\": ");
+        print_json_string(stdout, SDL_GetRevision());
+        fprintf(stdout, ",\n    \"platform\": ");
+        print_json_string(stdout, SDL_GetPlatform());
+        fprintf(stdout, ",\n    \"cpu_cores\": %d,\n", SDL_GetNumLogicalCPUCores());
+        fprintf(stdout, "    \"simd\": {\"sse2\": %s, \"avx2\": %s, \"avx512f\": %s, \"neon\": %s}\n",
+                SDL_HasSSE2() ? "true" : "false",
+                SDL_HasAVX2() ? "true" : "false",
+                SDL_HasAVX512F() ? "true" : "false",
+                SDL_HasNEON() ? "true" : "false");
+        fprintf(stdout, "  },\n  \"benchmarks\": [\n");
         for (size_t i = 0; i < ran; ++i) {
             const BenchResult *r = &results[i];
             fprintf(stdout,

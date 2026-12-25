@@ -41,6 +41,24 @@ ctest --test-dir build -R "regression/<subsystem>" --output-on-failure
 
 Where supported by your platform/toolchain, also test with `-DSDL_ASAN=ON` / `-DSDL_UBSAN=ON`.
 
+## Upstream Benchmarking & README Graph Policy
+
+Tracking verifiable, apples-to-apples performance against upstream `libsdl-org/SDL` (`upstream/main`) is a **standing engineering responsibility for all agents** working on SDL-SZ:
+
+1. **When to Run Upstream Comparisons**:
+   - Whenever you ship performance optimizations, SIMD kernels, allocator/lock-contention reductions, hot-path refactors, or substantial multi-subsystem rounds, run the head-to-head A/B benchmark runner:
+     ```bash
+     python test/bench/compare_upstream.py --update-readme
+     ```
+   - Use `--fetch` when refreshing against the latest `upstream/main` commit, or `--rounds N` (default `5` ABBA-interleaved rounds) for extra statistical precision.
+2. **Keep `test/bench/sdl_bench.c` 100% Upstream-Compatible**:
+   - Only call standard public `<SDL3/SDL.h>` APIs inside [test/bench/sdl_bench.c](test/bench/sdl_bench.c) so the exact same harness compiles and links cleanly against both SDL-SZ `main` and `upstream/main` with identical `Release` flags.
+   - When optimizing a hot path not yet covered by `sdl_bench.c`, add a deterministic, zero-leak, public-API benchmark case to `sdl_bench.c` before measuring.
+3. **Refresh the Embedded GitHub README Graph Honestly**:
+   - `compare_upstream.py --update-readme` writes dual-theme GitHub-native SVGs ([docs/benchmarks/sdl_sz_vs_upstream_dark.svg](docs/benchmarks/sdl_sz_vs_upstream_dark.svg) and [docs/benchmarks/sdl_sz_vs_upstream_light.svg](docs/benchmarks/sdl_sz_vs_upstream_light.svg)), the full table ([docs/benchmarks/RESULTS.md](docs/benchmarks/RESULTS.md)), the JSON receipt ([docs/benchmarks/latest.json](docs/benchmarks/latest.json)), and updates the `<!-- BENCHMARKS:START --> ... <!-- BENCHMARKS:END -->` block in [README.md](README.md).
+   - Report honest numbers — never hide regressions or cherry-pick benchmarks. If a change regresses a hot path, investigate and fix it before shipping.
+   - Keep temporary upstream worktrees and scratch builds strictly inside `.agents/temp/` (gitignored).
+
 ## Code Style & Licensing
 
 - Follow the repository `.clang-format` and `.editorconfig` conventions.
