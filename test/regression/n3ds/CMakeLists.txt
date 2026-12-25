@@ -13,6 +13,15 @@ function(add_n3ds_regression_test NAME)
     )
 endfunction()
 
+add_n3ds_regression_test(locale
+    SOURCES
+        regress_n3ds_locale.c
+        "${SDL3_SOURCE_DIR}/src/locale/n3ds/SDL_syslocale.c"
+    DEFINITIONS FAKE_LIBCTRU_CUSTOM_CFGU=1
+    CASES
+        country_override_and_bounds
+)
+
 add_n3ds_regression_test(mutex
     SOURCES
         regress_n3ds_mutex.c

@@ -25,33 +25,37 @@
 #include <3ds.h>
 
 // Used when the CFGU fails to work.
-#define BAD_LOCALE 255
-
-static u8 GetLocaleIndex(void);
-
 bool SDL_SYS_GetPreferredLocales(char *buf, size_t buflen)
 {
     // The 3DS only supports these 12 languages, only one can be active at a time
     static const char AVAILABLE_LOCALES[][6] = { "ja_JP", "en_US", "fr_FR", "de_DE",
                                                  "it_IT", "es_ES", "zh_CN", "ko_KR",
                                                  "nl_NL", "pt_PT", "ru_RU", "zh_TW" };
-    const u8 current_locale = GetLocaleIndex();
-    if ((current_locale == BAD_LOCALE) || (current_locale >= SDL_arraysize(AVAILABLE_LOCALES))) {
+    CFG_CountryInfo info;
+    char locale[6];
+    char str[3] = { 0, 0, 0 };
+    u8 language = 0;
+
+    if (R_FAILED(cfguInit())) {
+        return SDL_SetError("Could not obtain system locale");
+    }
+    if (R_FAILED(CFGU_GetSystemLanguage(&language)) || (language >= SDL_arraysize(AVAILABLE_LOCALES))) {
+        cfguExit();
         return SDL_SetError("Could not obtain system locale");
     }
 
-    SDL_strlcpy(buf, AVAILABLE_LOCALES[current_locale], buflen);
-    return true;
-}
+    SDL_strlcpy(locale, AVAILABLE_LOCALES[language], sizeof(locale));
 
-static u8 GetLocaleIndex(void)
-{
-    u8 current_locale;
-    Result result;
-    if (R_FAILED(cfguInit())) {
-        return BAD_LOCALE;
+    // Optionally get more detailed country info if available
+    if (R_SUCCEEDED(CFGU_GetSystemCountryInfo(&info))) {
+        if (R_SUCCEEDED(CFGU_GetCountryCodeString(info.country, str)) &&
+            (str[0] != '\0') && (str[1] != '\0')) {
+            locale[3] = str[0];
+            locale[4] = str[1];
+        }
     }
-    result = CFGU_GetSystemLanguage(&current_locale);
+
     cfguExit();
-    return R_SUCCEEDED(result) ? current_locale : BAD_LOCALE;
+    SDL_strlcpy(buf, locale, buflen);
+    return true;
 }
