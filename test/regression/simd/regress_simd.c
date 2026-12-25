@@ -35,7 +35,9 @@
 #ifdef SDL_PLATFORM_WINDOWS
 #include <windows.h>
 #else
+#include <errno.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -1030,14 +1032,43 @@ static bool spawn_audio_worker(const char *mask, const char *out_path)
     SDL_Process *proc = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     SDL_DestroyEnvironment(env);
-    if (!proc) {
-        return false;
+    if (proc) {
+        int exitcode = -1;
+        const bool waited = SDL_WaitProcess(proc, true, &exitcode);
+        SDL_DestroyProcess(proc);
+        if (waited && (exitcode != 127)) {
+            return (exitcode == 0);
+        }
     }
 
-    int exitcode = -1;
-    const bool waited = SDL_WaitProcess(proc, true, &exitcode);
-    SDL_DestroyProcess(proc);
-    return waited && (exitcode == 0);
+#ifndef SDL_PLATFORM_WINDOWS
+    /* Fallback for cross-architecture user-mode emulators (e.g. qemu-aarch64 without
+     * binfmt_misc) where execve(g_self_exe) fails with ENOEXEC: fork() before audio init
+     * yields a clean single-threaded child process for scalar reference generation. */
+    {
+        const pid_t pid = fork();
+        if (pid == 0) {
+            SDL_SetHint(SDL_HINT_CPU_FEATURE_MASK, mask ? mask : "");
+            SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+            SDL_QuitCPUInfo();
+            size_t len = 0;
+            Uint8 *buf = run_audio_simd_vectors(&len);
+            const bool ok = (buf != NULL && len > 0 && SDL_SaveFile(out_path, buf, len));
+            SDL_free(buf);
+            _exit(ok ? 0 : 1);
+        }
+        if (pid > 0) {
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0) {
+                if (errno != EINTR) {
+                    return false;
+                }
+            }
+            return WIFEXITED(status) && (WEXITSTATUS(status) == 0);
+        }
+    }
+#endif
+    return false;
 }
 
 static void audio_convert_and_resample_guard_pages(void)
