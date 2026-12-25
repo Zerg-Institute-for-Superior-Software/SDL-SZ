@@ -15,7 +15,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Metric | Count |
 |---|---:|
 | Total upstream items audited | 1,337 |
-| **Resolved by SDL-SZ Engineering Commits (Closed)** | **52** |
+| **Resolved by SDL-SZ Engineering Commits** | **62** |
 | Confirmed already resolved in SDL-SZ baseline (`main` + `audit/bugfixes`) | **47** |
 | — Skipped during initial triage | 8 |
 | — Standalone issues closed as already fixed on codebase audit | 25 |
@@ -23,17 +23,17 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Duplicates, superseded PRs, and invalid/retracted PRs pruned | **21** |
 | — Closed standalone duplicates & obsolete/flawed PRs | 9 |
 | — Consolidated/deduplicated epic items | 12 |
-| **Active Open Standalone GitHub Issues** (incl. native SDL-SZ workstreams) | **76** |
+| **Active Open Standalone GitHub Issues** (all native SDL-SZ M5 workstreams shipped) | **66** |
 | **Active Subsystem Backlog Epics** | **16** (207 open items) |
-| **Total Active Tracked Items** | **283** |
+| **Total Active Tracked Items** | **273** |
 
 ### Active Priority Breakdown
 
 | Priority | Standalone Issues | Backlog Epic Items | Total Active |
 |---|---:|---:|---:|
 | `critical` | 0 | 0 | **0** |
-| `high` | 45 | 0 | **45** |
-| `medium` | 24 | 150 | **174** |
+| `high` | 37 | 0 | **37** |
+| `medium` | 22 | 150 | **172** |
 | `low` | 7 | 57 | **64** |
 
 ### Execution Milestones
@@ -44,7 +44,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | [M2: Performance, Latency & Diagnostics](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/2) | 16 | Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates. |
 | [M3: Platform Reliability](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/3) | 29 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes. |
 | [M4: Modern APIs & Features](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/4) | 21 | New cross-platform capabilities, external graphics interop, and ecosystem features. |
-| [M5: SDL-SZ Moonshots & Next-Gen Architecture](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/5) | 10 | Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation. |
+| [M5: SDL-SZ Moonshots & Next-Gen Architecture](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/5) | 0 | Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation. |
 
 ### Upstream Milestones Snapshot (`libsdl-org/SDL` at Fork Time)
 
@@ -58,7 +58,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 
 ---
 
-## Shipped in SDL-SZ Engineering Waves (52 Resolved)
+## Shipped in SDL-SZ Engineering Waves (62 Resolved)
 
 Issues resolved directly on SDL-SZ `main` with regression tests and verification receipts:
 
@@ -116,6 +116,16 @@ Issues resolved directly on SDL-SZ `main` with regression tests and verification
 | [#144](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/144) | [#8347](https://github.com/libsdl-org/SDL/pull/8347) | `6744b58df7` | Balance `testautomation_audio` refcounts (`--iterations 260` passes with 0 leaks), preserve `SDL_HINT_AUDIO_DRIVER`, close all audio handles, and add `eventsSetUp`/`eventsTearDown`. |
 | [#167](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/167) | [#17039](https://github.com/libsdl-org/SDL/issues/17039) | `15ea31c18d` | Fix unaligned UBSan accesses in AVX2/SSE4.1/NEON pixel swizzle & colorkey blitters and dispatch directly; 181/181 `surface` tests + 7/7 Clang UBSan pass. |
 | [#168](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/168) | *SDL-SZ Native* | `3b3139a8d6`..`4a74afa60c` | Add `SDL_UBSAN`/`SDL_TSAN` CMake options and `.github/workflows/sdl-sz-gates.yml` (hygiene, Linux/Windows/macOS regression matrix, Linux/macOS Clang ASan+UBSan gates) and bring both `SDL-SZ Gates` and `Build (All)` to 100% green on `main`. |
+| [#286](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/286) | *SDL-SZ Native* | `6958168578` | Add zero-copy NVMe-to-VRAM `SDL_GPUIOQueue` streaming pipeline with LZ4/GDeflate codecs, DirectStorage/Metal IO hooks, and `SDL_AsyncIO` staging ring; 12/12 `regression/gpu_io/*` tests pass. |
+| [#287](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/287) | *SDL-SZ Native* | `aa00f794bc`, `37e7bde461` | Add opt-in `SDL_GPU` Tier 2 bindless descriptor tables, `MDI-count` indirect draws, async compute/transfer queues with timeline semaphores, mesh shaders, and inline ray-query acceleration structures; 6/6 `regression/gpu_tier2/*` tests pass. |
+| [#288](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/288) | *SDL-SZ Native* | `d1a03bb533`, `bcbca54cd6` | Add opt-in live shader hot-reload sidecar with off-lock watcher I/O, slot-generation validation, and deferred pipeline retirement; 4/4 `regression/gpu_hotreload/*` tests pass. |
+| [#289](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/289) | *SDL-SZ Native* | `63a84787bf` | Add `SDL_FlightRecorder` deterministic clock, event, PRNG, and `SDL_AsyncIO` record/replay engine with hardened `.sdlrec` v1 format and ring-buffer crash autodump; 5/5 `regression/flightrecorder/*` tests pass. |
+| [#290](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/290) | *SDL-SZ Native* | `0ef9d9d564`, `03883722ea` | Add cross-vendor low-latency frame-pacing markers (Reflex/Anti-Lag 2/XeLL/software fallback) and lock-free 8kHz raw input ring buffer; 5/5 `regression/latency/*` tests pass. |
+| [#291](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/291) | *SDL-SZ Native* | `6497f8b011`, `65d685462f`, `43953cafb5` | Add zero-overhead SDL-SZ X-Ray diagnostic overlay (`-DSDL_SZ_XRAY=ON/OFF`) and Chrome JSON/Perfetto/Tracy trace exporter; 5/5 `regression/xray/*` tests pass. |
+| [#292](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/292) | *SDL-SZ Native* | `4f08d2b2df`, `6a2e1a8405` | Add lock-free zero-alloc SIMD 3D binaural HRTF DSP graph (AVX-512/AVX2/SSE2/SVE2/NEON/RVV 16-tap FIR) and Audio-to-Haptics bridge (DualSense/Switch 2/Core Haptics); 4/4 `regression/audiodsp/*` tests pass (incl. live ARM64 SVE2 under `qemu-aarch64 -cpu max`). |
+| [#293](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/293) | *SDL-SZ Native* | `68f82d0b70` | Add 8 structure-aware fuzzers (`fuzz/*` + nightly libFuzzer workflow), OS guard-page differential SIMD verifier (`regression/simd/*`), 6 zero-alloc hot-path gates (`regression/zero_alloc/*`), and `sdl_bench` microbenchmark suite (`bench/sdl_bench_smoke`). |
+| [#294](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/294) | *SDL-SZ Native* | `aa0ef29904` | Add capability-based jailed `SDL_Storage`, per-subsystem memory budgets, and sandboxed subprocess BMP/WAV asset decoders; 10/10 `regression/security_sandbox/*` tests pass. |
+| [#295](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/295) | *SDL-SZ Native* | `d1b88fe510`, `7846d5850e`, `e46e10d474`, `0768e05c99` | Add opt-in local-only Automation/AI-Agent IPC bridge (`-DSDL_SZ_AUTOMATION_BRIDGE=ON`, Windows Named Pipes / POSIX `AF_UNIX` `0600`), multi-ISA SIMD runtime dispatch (AVX-512/AVX10/SVE2/SME/RVV), generated C++23/Rust/Zig bindings (`gen-bindings.py --check`), and CI gates; 3/3 `regression/automation/*`, `cpp23_header_smoke`, 7/7 `regression/simd/*`, and 4/4 `regression/audiodsp/*` pass (incl. live ARM64 `SVE2/SME` QEMU). |
 
 ---
 
@@ -170,14 +180,11 @@ Also resolved inside backlog epics: `#11807` (`81e57147f8`), `#15638` (`a20530cf
 
 ---
 
-## Security & Memory-Safety Priority Queue (2)
+## Security & Memory-Safety Priority Queue (0)
 
 Strictly scoped to verified or active command-escaping, undefined behavior, untrusted-input parsing, symlink/temp-file hardening, and sanitizer/CI security gates.
 
-| SDL-SZ Issue | Upstream | Priority | Status | Subsystem | Title |
-|---|---|---|---|---|---|
-| [#293](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/293) | *SDL-SZ Native* | `high` | `needs-design` | `build` | ci: Build continuous fuzzing suite, guard-page differential SIMD verifier, and zero-alloc/microbenchmark CI gates |
-| [#294](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/294) | *SDL-SZ Native* | `high` | `needs-design` | `filesystem` | filesystem: Add capability-based jailed SDL_Storage, per-subsystem memory budgets, and sandboxed subprocess asset decoding |
+*All security & memory-safety priority queue issues have been resolved!*
 
 ---
 
@@ -292,22 +299,11 @@ New cross-platform capabilities, external graphics interop, and ecosystem featur
 
 ---
 
-## M5: SDL-SZ Moonshots & Next-Gen Architecture (10)
+## M5: SDL-SZ Moonshots & Next-Gen Architecture (0)
 
 Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation.
 
-| SDL-SZ Issue | Upstream | Priority | Status | Pillars | Subsystem | Title |
-|---|---|---|---|---|---|---|
-| [#286](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/286) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `feature` | `gpu` | gpu: Add zero-copy NVMe-to-VRAM streaming pipeline (DirectStorage / Metal IO / io_uring + GPU decompression) |
-| [#287](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/287) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `feature` | `gpu` | gpu: Add opt-in SDL_GPU Tier 2 for bindless resources, async compute/transfer queues, mesh shaders, and inline ray queries |
-| [#289](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/289) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `feature`, `robustness` | `core` | core: Add SDL_FlightRecorder deterministic input, clock, and async-event record/replay engine |
-| [#290](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/290) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `feature` | `events` | events: Add cross-vendor low-latency frame-pacing markers (Reflex/Anti-Lag 2/XeLL) and lock-free 8kHz input ring buffer |
-| [#291](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/291) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `feature`, `robustness` | `core` | core: Add zero-overhead SDL-SZ X-Ray diagnostic overlay and Perfetto/Tracy trace exporter |
-| [#293](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/293) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `robustness`, `security` | `build` | ci: Build continuous fuzzing suite, guard-page differential SIMD verifier, and zero-alloc/microbenchmark CI gates |
-| [#294](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/294) | *SDL-SZ Native* | `high` | `needs-design` | `feature`, `robustness`, `security` | `filesystem` | filesystem: Add capability-based jailed SDL_Storage, per-subsystem memory budgets, and sandboxed subprocess asset decoding |
-| [#295](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/295) | *SDL-SZ Native* | `high` | `needs-design` | `efficiency`, `feature`, `robustness` | `other` | core: Add opt-in headless Automation/AI-Agent IPC bridge, AVX-512/SVE2/RVV runtime dispatch, and generated C++23/Rust/Zig bindings |
-| [#288](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/288) | *SDL-SZ Native* | `medium` | `needs-design` | `efficiency`, `feature` | `gpu` | gpu: Add opt-in live shader hot-reload sidecar for zero-restart pipeline swapping in dev builds |
-| [#292](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/292) | *SDL-SZ Native* | `medium` | `needs-design` | `efficiency`, `feature` | `audio` | audio: Add lock-free SIMD 3D binaural HRTF audio DSP graph and Audio-to-Haptics bridge (DualSense / Switch 2 / Core Haptics) |
+*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-62-resolved) above.*
 
 ---
 
