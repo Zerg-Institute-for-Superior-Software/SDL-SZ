@@ -344,6 +344,18 @@ static void WIN_CheckAsyncMouseRelease(Uint64 timestamp, SDL_WindowData *data)
     data->mouse_button_flags = (WPARAM)-1;
 }
 
+static bool WIN_WindowHasFocus(HWND hwnd)
+{
+    if (GetForegroundWindow() == hwnd) {
+        return true;
+    }
+    const HWND focus = GetFocus();
+    if (focus && (focus == hwnd || IsChild(hwnd, focus))) {
+        return true;
+    }
+    return false;
+}
+
 static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
 {
     SDL_WindowData *data = window->internal;
@@ -356,7 +368,16 @@ static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
     }
 
     bool had_focus = (focus == window);
-    bool has_focus = (GetForegroundWindow() == hwnd);
+    bool has_focus;
+    if (expect_focus) {
+        has_focus = WIN_WindowHasFocus(hwnd);
+    } else {
+        const HWND foreground = GetForegroundWindow();
+        const HWND win_focus = GetFocus();
+        const bool child_still_focused = (win_focus && (win_focus == hwnd || IsChild(hwnd, win_focus)) &&
+                                          foreground && foreground == GetAncestor(hwnd, GA_ROOT));
+        has_focus = (foreground == hwnd) || child_still_focused;
+    }
 
     if (had_focus == has_focus || has_focus != expect_focus) {
         return;
@@ -423,6 +444,30 @@ static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
         WIN_UnclipCursorForWindow(window);
 
         data->in_window_deactivation = false;
+    }
+}
+
+static void WIN_EnsureKeyboardFocusForInput(SDL_WindowData *data, bool require_os_focus)
+{
+    if (!data || !data->window || data->in_window_deactivation) {
+        return;
+    }
+    if (data->window->flags & (SDL_WINDOW_NOT_FOCUSABLE | SDL_WINDOW_MINIMIZED)) {
+        return;
+    }
+    if (SDL_GetKeyboardFocus() != NULL) {
+        return;
+    }
+    const bool os_has_focus = WIN_WindowHasFocus(data->hwnd);
+    if (require_os_focus && !os_has_focus) {
+        return;
+    }
+    if (os_has_focus) {
+        const DWORD msgPos = GetMessagePos();
+        POINT pos = { GET_X_LPARAM(msgPos), GET_Y_LPARAM(msgPos) };
+        WIN_UpdateFocus(data->window, true, &pos);
+    } else {
+        SDL_SetKeyboardFocus(data->window->keyboard_focus ? data->window->keyboard_focus : data->window);
     }
 }
 #endif // !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
@@ -1467,6 +1512,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             parent = parent->parent;
         }
+        WIN_EnsureKeyboardFocusForInput(data, true);
     } break;
 
     case WM_SETFOCUS:
@@ -1701,6 +1747,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_XBUTTONDOWN:
     case WM_XBUTTONDBLCLK:
     {
+        WIN_EnsureKeyboardFocusForInput(data, true);
         /* SDL_Mouse *mouse = SDL_GetMouse(); */
         if (!data->videodata->raw_mouse_enabled) {
             if (GetMouseMessageSource((ULONG)GetMessageExtraInfo()) == SDL_MOUSE_EVENT_SOURCE_MOUSE &&
@@ -1799,6 +1846,9 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
 
         if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+            WIN_EnsureKeyboardFocusForInput(data, false);
+#endif
             if (!IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
                 SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, rawcode, code, true);
@@ -1826,6 +1876,9 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         const bool *keyboardState = SDL_GetKeyboardState(NULL);
 
         if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+            WIN_EnsureKeyboardFocusForInput(data, true);
+#endif
             if (IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
                 SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, rawcode, code, true);

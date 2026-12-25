@@ -357,6 +357,50 @@ static void pointer_pen_and_mouse_handling(void)
     SDL_Quit();
 }
 
+static void keyboard_focus_resync_nonzero_windowid(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(0, &window);
+    SDL_WindowID win_id = SDL_GetWindowID(window);
+    SDL_Event event;
+    bool got_keydown = false;
+    bool got_keyup = false;
+    LPARAM lparam_a = (LPARAM)(MapVirtualKey('A', MAPVK_VK_TO_VSC) << 16) | 1;
+
+    REQUIRE(win_id != 0);
+
+    /* Simulate lost SDL keyboard focus while Windows still dispatches WM_KEYDOWN to this HWND. */
+    SDL_SetKeyboardFocus(NULL);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SendMessage(hwnd, WM_KEYDOWN, 'A', lparam_a);
+    CHECK(SDL_GetKeyboardFocus() == window);
+    SendMessage(hwnd, WM_KEYUP, 'A', lparam_a | (LPARAM)0xC0000000);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_A) {
+            got_keydown = true;
+            CHECK_INT((int)event.key.windowID, (int)win_id);
+        } else if (event.type == SDL_EVENT_KEY_UP && event.key.scancode == SDL_SCANCODE_A) {
+            got_keyup = true;
+            CHECK_INT((int)event.key.windowID, (int)win_id);
+        }
+    }
+    CHECK(got_keydown);
+    CHECK(got_keyup);
+
+    /* A non-focusable window must not steal keyboard focus on synthetic WM_KEYDOWN. */
+    SDL_SetKeyboardFocus(NULL);
+    window->flags |= SDL_WINDOW_NOT_FOCUSABLE;
+    SendMessage(hwnd, WM_KEYDOWN, 'A', lparam_a);
+    CHECK(SDL_GetKeyboardFocus() == NULL);
+    SendMessage(hwnd, WM_KEYUP, 'A', lparam_a | (LPARAM)0xC0000000);
+    window->flags &= ~SDL_WINDOW_NOT_FOCUSABLE;
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
@@ -364,6 +408,7 @@ static const RegressionCase cases[] = {
     { "borderless_maximize_minmaxinfo", borderless_maximize_minmaxinfo },
     { "borderless_nccalcsize_maximize", borderless_nccalcsize_maximize },
     { "pointer_pen_and_mouse_handling", pointer_pen_and_mouse_handling },
+    { "keyboard_focus_resync_nonzero_windowid", keyboard_focus_resync_nonzero_windowid },
     { NULL, NULL }
 };
 

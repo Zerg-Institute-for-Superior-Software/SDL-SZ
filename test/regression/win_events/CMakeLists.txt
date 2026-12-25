@@ -8,6 +8,7 @@ if(WIN32)
             borderless_maximize_minmaxinfo
             borderless_nccalcsize_maximize
             pointer_pen_and_mouse_handling
+            keyboard_focus_resync_nonzero_windowid
     )
     target_include_directories(regress_win_events SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
 
