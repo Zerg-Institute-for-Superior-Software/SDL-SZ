@@ -45,8 +45,12 @@ typedef struct X11_PenHandle
 {
     SDL_PenID pen;
     bool is_eraser;
+    bool has_wacom_proximity;
+    bool in_proximity;
     int x11_deviceid;
     int valuator_for_axis[SDL_PEN_AXIS_COUNT];
+    bool axis_is_relative[SDL_PEN_AXIS_COUNT];
+    double axis_accum[SDL_PEN_AXIS_COUNT];
     float slider_bias;      // shift value to add to PEN_AXIS_SLIDER (before normalisation)
     float rotation_bias;    // rotation to add to PEN_AXIS_ROTATION  (after normalisation)
     float axis_min[SDL_PEN_AXIS_COUNT];
@@ -55,9 +59,15 @@ typedef struct X11_PenHandle
 
 // Converts XINPUT2 valuators into pen axis information, including normalisation.
 // An event doesn't need to have all valuators, axis_present tells for which axes it had one.
-extern void X11_PenAxesFromValuators(const X11_PenHandle *pen,
+extern void X11_PenAxesFromValuators(X11_PenHandle *pen,
                                      const double *input_values, const unsigned char *mask, int mask_len,
                                      float axis_values[SDL_PEN_AXIS_COUNT], bool axis_present[SDL_PEN_AXIS_COUNT]);
+
+// Update pen valuator ranges/indices when XI_DeviceChanged reports updated classes.
+extern void X11_UpdatePenFromDeviceChanged(SDL_VideoDevice *_this, int deviceid, XIAnyClassInfo **classes, int num_classes);
+
+// Ensure proximity state for non-Wacom (e.g. evdev) pens that lack Wacom Serial IDs.
+extern void X11_EnsurePenProximity(X11_PenHandle *pen, SDL_Window *window, bool in_proximity);
 
 // Add a pen (if this function's further checks validate it).
 extern X11_PenHandle *X11_MaybeAddPenByDeviceID(SDL_VideoDevice *_this, int deviceid);

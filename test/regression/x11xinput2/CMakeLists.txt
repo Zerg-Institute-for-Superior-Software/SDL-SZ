@@ -11,4 +11,5 @@ add_sdl_regression_test(x11xinput2
         pen_proximity_window
         pen_eraser_tool_type
         pen_properties_are_freed
+        pen_evdev_pressure_and_proximity
 )

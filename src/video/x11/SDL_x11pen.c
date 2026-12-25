@@ -214,33 +214,43 @@ X11_PenHandle *X11_FindPenByDeviceID(int deviceid)
     return (X11_PenHandle *) data.handle;
 }
 
-static X11_PenHandle *X11_MaybeAddPen(SDL_VideoDevice *_this, const XIDeviceInfo *dev)
+static bool X11_PenIsFinite(double value)
 {
-    SDL_VideoData *data = _this->internal;
-    SDL_PenCapabilityFlags capabilities = 0;
-    X11_PenHandle *handle = NULL;
+    return !SDL_isnan(value) && !SDL_isinf(value);
+}
 
-    if ((dev->use != XISlavePointer && (dev->use != XIFloatingSlave)) || dev->enabled == 0 || !X11_XInput2DeviceIsPen(_this, dev)) {
-        return NULL;  // Only track physical devices that are enabled and look like pens
-    } else if ((handle = X11_FindPenByDeviceID(dev->deviceid)) != NULL) {
-        return handle;  // already have this pen, skip it.
-    } else if ((handle = SDL_calloc(1, sizeof(*handle))) == NULL) {
-        return NULL;  // oh well.
-    }
+static bool X11_PenIsFiniteF(float value)
+{
+    return !SDL_isnanf(value) && !SDL_isinff(value);
+}
+
+static SDL_PenCapabilityFlags X11_PopulatePenValuators(SDL_VideoDevice *_this, X11_PenHandle *handle,
+                                                       XIAnyClassInfo **classes, int num_classes,
+                                                       int *out_total_buttons)
+{
+    const SDL_VideoData *data = _this->internal;
+    SDL_PenCapabilityFlags capabilities = 0;
+    int total_buttons = 0;
 
     for (int i = 0; i < SDL_arraysize(handle->valuator_for_axis); i++) {
-        handle->valuator_for_axis[i] = SDL_X11_PEN_AXIS_VALUATOR_MISSING;  // until proven otherwise
+        handle->valuator_for_axis[i] = SDL_X11_PEN_AXIS_VALUATOR_MISSING;
+        handle->axis_is_relative[i] = false;
+        handle->axis_accum[i] = 0.0;
+        handle->axis_min[i] = 0.0f;
+        handle->axis_max[i] = 0.0f;
     }
 
-    int total_buttons = 0;
-    for (int i = 0; i < dev->num_classes; i++) {
-        const XIAnyClassInfo *classinfo = dev->classes[i];
+    for (int i = 0; i < num_classes; i++) {
+        const XIAnyClassInfo *classinfo = classes[i];
+        if (!classinfo) {
+            continue;
+        }
         if (classinfo->type == XIButtonClass) {
             const XIButtonClassInfo *button_classinfo = (const XIButtonClassInfo *)classinfo;
             total_buttons += button_classinfo->num_buttons;
         } else if (classinfo->type == XIValuatorClass) {
             const XIValuatorClassInfo *val_classinfo = (const XIValuatorClassInfo *)classinfo;
-            const Sint8 valuator_nr = val_classinfo->number;
+            const int valuator_nr = val_classinfo->number;
             const Atom vname = val_classinfo->label;
             const float min = (float)val_classinfo->min;
             const float max = (float)val_classinfo->max;
@@ -263,11 +273,35 @@ static X11_PenHandle *X11_MaybeAddPen(SDL_VideoDevice *_this, const XIDeviceInfo
             if (use_this_axis) {
                 capabilities |= SDL_GetPenCapabilityFromAxis(axis);
                 handle->valuator_for_axis[axis] = valuator_nr;
-                handle->axis_min[axis] = min;
-                handle->axis_max[axis] = max;
+                handle->axis_min[axis] = X11_PenIsFiniteF(min) ? min : 0.0f;
+                handle->axis_max[axis] = X11_PenIsFiniteF(max) ? max : 0.0f;
+                handle->axis_is_relative[axis] = (val_classinfo->mode == XIModeRelative);
+                handle->axis_accum[axis] = X11_PenIsFinite(val_classinfo->value) ? val_classinfo->value : (double)handle->axis_min[axis];
             }
         }
     }
+
+    if (out_total_buttons) {
+        *out_total_buttons = total_buttons;
+    }
+    return capabilities;
+}
+
+static X11_PenHandle *X11_MaybeAddPen(SDL_VideoDevice *_this, const XIDeviceInfo *dev)
+{
+    SDL_PenCapabilityFlags capabilities = 0;
+    X11_PenHandle *handle = NULL;
+
+    if ((dev->use != XISlavePointer && (dev->use != XIFloatingSlave)) || dev->enabled == 0 || !X11_XInput2DeviceIsPen(_this, dev)) {
+        return NULL;  // Only track physical devices that are enabled and look like pens
+    } else if ((handle = X11_FindPenByDeviceID(dev->deviceid)) != NULL) {
+        return handle;  // already have this pen, skip it.
+    } else if ((handle = SDL_calloc(1, sizeof(*handle))) == NULL) {
+        return NULL;  // oh well.
+    }
+
+    int total_buttons = 0;
+    capabilities = X11_PopulatePenValuators(_this, handle, dev->classes, dev->num_classes, &total_buttons);
 
     // We have a pen if and only if the device measures pressure.
     // We checked this in X11_XInput2DeviceIsPen, so just assert it here.
@@ -293,9 +327,13 @@ static X11_PenHandle *X11_MaybeAddPen(SDL_VideoDevice *_this, const XIDeviceInfo
     handle->x11_deviceid = dev->deviceid;
 
     bool in_proximity = false;
-    if (!X11_XInput2PenIsInProximity(_this, dev->deviceid, &in_proximity)) {
-        in_proximity = true;  // just say it's in proximity if we can't detect this state.
+    handle->has_wacom_proximity = X11_XInput2PenIsInProximity(_this, dev->deviceid, &in_proximity);
+    if (!handle->has_wacom_proximity) {
+        /* Drivers without Wacom Serial IDs (such as xf86-input-evdev) do not expose an
+         * initial proximity property; start out of proximity until actual pen input arrives. */
+        in_proximity = false;
     }
+    handle->in_proximity = in_proximity;
 
     handle->pen = SDL_AddPenDevice(0, dev->name, NULL, &peninfo, handle, in_proximity);
     if (!handle->pen) {
@@ -304,6 +342,25 @@ static X11_PenHandle *X11_MaybeAddPen(SDL_VideoDevice *_this, const XIDeviceInfo
     }
 
     return handle;
+}
+
+void X11_UpdatePenFromDeviceChanged(SDL_VideoDevice *_this, int deviceid, XIAnyClassInfo **classes, int num_classes)
+{
+    X11_PenHandle *handle = X11_FindPenByDeviceID(deviceid);
+    if (handle && classes && num_classes > 0) {
+        X11_PopulatePenValuators(_this, handle, classes, num_classes, NULL);
+    }
+}
+
+void X11_EnsurePenProximity(X11_PenHandle *pen, SDL_Window *window, bool in_proximity)
+{
+    if (!pen || pen->has_wacom_proximity) {
+        return;
+    }
+    if (pen->in_proximity != in_proximity) {
+        pen->in_proximity = in_proximity;
+        SDL_SendPenProximity(0, pen->pen, window, in_proximity, in_proximity);
+    }
 }
 
 X11_PenHandle *X11_MaybeAddPenByDeviceID(SDL_VideoDevice *_this, int deviceid)
@@ -338,6 +395,8 @@ void X11_NotifyPenProximityChange(SDL_VideoDevice *_this, SDL_Window *window, in
     bool in_proximity;
     X11_PenHandle *pen = X11_FindPenByDeviceID(deviceid);
     if (pen && X11_XInput2PenIsInProximity(_this, deviceid, &in_proximity)) {
+        pen->has_wacom_proximity = true;
+        pen->in_proximity = in_proximity;
         SDL_SendPenProximity(0, pen->pen, window, in_proximity, in_proximity);
     }
 }
@@ -392,65 +451,84 @@ static void X11_XInput2NormalizePenAxes(const X11_PenHandle *pen, float *coords)
             continue;
         }
 
-        float value = coords[axis];
+        const float raw_value = coords[axis];
+        if (!X11_PenIsFiniteF(raw_value)) {
+            coords[axis] = 0.0f;
+            continue;
+        }
+
+        float value = raw_value;
         const float min = pen->axis_min[axis];
         const float max = pen->axis_max[axis];
+
+        if (axis == SDL_PEN_AXIS_XTILT || axis == SDL_PEN_AXIS_YTILT) {
+            // the drivers already report degrees, use them as they are.
+            coords[axis] = SDL_clamp(raw_value, -90.0f, 90.0f);
+            continue;
+        }
 
         if (axis == SDL_PEN_AXIS_SLIDER) {
             value += pen->slider_bias;
         }
 
-        // min ... 0 ... max
-        if (min < 0.0) {
-            // Normalise so that 0 remains 0.0
-            if (value < 0) {
-                value = value / (-min);
-            } else {
-                if (max == 0.0f) {
-                    value = 0.0f;
-                } else {
-                    value = value / max;
-                }
-            }
-        } else {
-            // 0 ... min ... max
-            // including 0.0 = min
-            if (max == 0.0f) {
+        if (axis == SDL_PEN_AXIS_PRESSURE || axis == SDL_PEN_AXIS_DISTANCE || axis == SDL_PEN_AXIS_SLIDER) {
+            const float span = max - min;
+            if (!(span > 0.0f) || !X11_PenIsFiniteF(span)) {
                 value = 0.0f;
             } else {
-                value = (value - min) / max;
+                value = (value - min) / span;
+                if (!X11_PenIsFiniteF(value)) {
+                    value = 0.0f;
+                } else {
+                    value = SDL_clamp(value, 0.0f, 1.0f);
+                }
+            }
+        } else if (min < 0.0f) {
+            // Normalise signed range min ... 0 ... max so that 0 remains 0.0
+            if (value < 0.0f) {
+                value = value / (-min);
+            } else if (max > 0.0f) {
+                value = value / max;
+            } else {
+                value = 0.0f;
+            }
+            if (!X11_PenIsFiniteF(value)) {
+                value = 0.0f;
+            } else {
+                value = SDL_clamp(value, -1.0f, 1.0f);
+            }
+        } else {
+            const float span = max - min;
+            if (!(span > 0.0f) || !X11_PenIsFiniteF(span)) {
+                value = 0.0f;
+            } else {
+                value = (value - min) / span;
+                if (!X11_PenIsFiniteF(value)) {
+                    value = 0.0f;
+                } else {
+                    value = SDL_clamp(value, 0.0f, 1.0f);
+                }
             }
         }
 
-        switch (axis) {
-            case SDL_PEN_AXIS_XTILT:
-            case SDL_PEN_AXIS_YTILT:
-                // the drivers already report degrees, use them as they are.
-                value = SDL_clamp(coords[axis], -90.0f, 90.0f);
-                break;
+        if (axis == SDL_PEN_AXIS_ROTATION) {
+            // normalised to -1..1, so let's convert to degrees
+            value *= 180.0f;
+            value += pen->rotation_bias;
 
-            case SDL_PEN_AXIS_ROTATION:
-                // normalised to -1..1, so let's convert to degrees
-                value *= 180.0f;
-                value += pen->rotation_bias;
-
-                // handle simple over/underflow
-                if (value >= 180.0f) {
-                    value -= 360.0f;
-                } else if (value < -180.0f) {
-                    value += 360.0f;
-                }
-                break;
-
-            default:
-                break;
+            // handle simple over/underflow
+            if (value >= 180.0f) {
+                value -= 360.0f;
+            } else if (value < -180.0f) {
+                value += 360.0f;
+            }
         }
 
         coords[axis] = value;
     }
 }
 
-void X11_PenAxesFromValuators(const X11_PenHandle *pen,
+void X11_PenAxesFromValuators(X11_PenHandle *pen,
                               const double *input_values, const unsigned char *mask, int mask_len,
                               float axis_values[SDL_PEN_AXIS_COUNT], bool axis_present[SDL_PEN_AXIS_COUNT])
 {
@@ -463,10 +541,20 @@ void X11_PenAxesFromValuators(const X11_PenHandle *pen,
         if (!XIMaskIsSet(mask, valuator)) {
             continue;
         }
-        const float value = (float)*input_values++;  // there are only values for the valuators in the mask.
+        const double raw = *input_values++;  // there are only values for the valuators in the mask.
         for (int i = 0; i < SDL_PEN_AXIS_COUNT; i++) {
             if (pen->valuator_for_axis[i] == valuator) {
-                axis_values[i] = value;
+                if (pen->axis_is_relative[i]) {
+                    if (X11_PenIsFinite(raw)) {
+                        pen->axis_accum[i] += raw;
+                        if (pen->axis_max[i] > pen->axis_min[i]) {
+                            pen->axis_accum[i] = SDL_clamp(pen->axis_accum[i], (double)pen->axis_min[i], (double)pen->axis_max[i]);
+                        }
+                    }
+                    axis_values[i] = (float)pen->axis_accum[i];
+                } else {
+                    axis_values[i] = (float)raw;
+                }
                 axis_present[i] = true;
             }
         }

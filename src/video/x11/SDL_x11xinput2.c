@@ -680,6 +680,7 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
         if (devinfo) {
             xinput2_update_device_info(devinfo, dcev->classes, dcev->num_classes);
         }
+        X11_UpdatePenFromDeviceChanged(_this, dcev->sourceid, dcev->classes, dcev->num_classes);
     } break;
 
     case XI_PropertyEvent:
@@ -795,6 +796,9 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
             }
             // Only report button event; if there was also pen movement / pressure changes, we expect an XI_Motion event first anyway.
             SDL_Window *window = xinput2_get_sdlwindow(videodata, xev->event);
+            if (down) {
+                X11_EnsurePenProximity(pen, window, true);
+            }
             if (button == 1) { // button 1 is the pen tip
                 SDL_SendPenTouch(0, pen->pen, window, pen->is_eraser, down);
             } else {
@@ -842,7 +846,25 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
 
     case XI_Enter:
     {
+        const XIEnterEvent *xev = (const XIEnterEvent *)cookie->data;
         xinput2_reset_device_valuators();
+        if (xev && xev->deviceid == xev->sourceid) {
+            X11_PenHandle *pen = X11_FindPenByDeviceID(xev->sourceid);
+            if (pen) {
+                X11_EnsurePenProximity(pen, xinput2_get_sdlwindow(videodata, xev->event), true);
+            }
+        }
+    } break;
+
+    case XI_Leave:
+    {
+        const XILeaveEvent *xev = (const XILeaveEvent *)cookie->data;
+        if (xev && xev->deviceid == xev->sourceid && xev->detail != XINotifyInferior) {
+            X11_PenHandle *pen = X11_FindPenByDeviceID(xev->sourceid);
+            if (pen) {
+                X11_EnsurePenProximity(pen, xinput2_get_sdlwindow(videodata, xev->event), false);
+            }
+        }
     } break;
 
     /* Register to receive XI_Motion (which deactivates MotionNotify), so that we can distinguish
@@ -867,6 +889,7 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
             }
 
             SDL_Window *window = xinput2_get_sdlwindow(videodata, xev->event);
+            X11_EnsurePenProximity(pen, window, true);
             SDL_SendPenMotion(0, pen->pen, window, (float) xev->event_x, (float) xev->event_y);
 
             float axes[SDL_PEN_AXIS_COUNT];

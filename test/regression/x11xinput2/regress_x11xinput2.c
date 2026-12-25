@@ -566,6 +566,121 @@ static void pen_properties_are_freed(void)
     QuitXInput2();
 }
 
+static void pen_evdev_pressure_and_proximity(void)
+{
+    X11_PenHandle *pen;
+    SDL_Event event;
+    int prox_in = 0;
+    int prox_out = 0;
+    XILeaveEvent leave_ev;
+    XIDeviceChangedEvent dc_ev;
+    XIValuatorClassInfo new_val;
+    XIAnyClassInfo *new_classes[1];
+    double vals[5];
+    Property saved_serial = pen_properties[0];
+
+    /* Simulate an evdev pen driver that has NO "Wacom Serial IDs" property */
+    pen_properties[0].name = None;
+
+    StartXInput2();
+    pen = X11_MaybeAddPenByDeviceID(&x11_device, PEN_DEVICE);
+    REQUIRE(pen != NULL);
+    CHECK(!pen->has_wacom_proximity);
+    CHECK(!pen->in_proximity);
+
+    /* Plugging an evdev tablet must NOT immediately emit proximity-in */
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_PROXIMITY_IN) {
+            ++prox_in;
+        }
+    }
+    CHECK_INT(prox_in, 0);
+
+    /* Non-zero min > 0 must normalize with (value - min) / (max - min) */
+    pen->axis_min[SDL_PEN_AXIS_PRESSURE] = 100.0f;
+    pen->axis_max[SDL_PEN_AXIS_PRESSURE] = 1100.0f;
+    vals[0] = 600.0;
+    MovePen(0x04, vals);
+    CHECK(pen->in_proximity);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(SDL_fabsf(axis_events[SDL_PEN_AXIS_PRESSURE].value - 0.5f) < 0.001f);
+
+    /* Degenerate range (max <= min) and non-finite/negative raw values must never emit Inf/NaN/<0/>1 */
+    pen->axis_min[SDL_PEN_AXIS_PRESSURE] = 0.0f;
+    pen->axis_max[SDL_PEN_AXIS_PRESSURE] = -1.0f;
+    vals[0] = 512.0;
+    MovePen(0x04, vals);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.0f);
+
+    pen->axis_min[SDL_PEN_AXIS_PRESSURE] = 0.0f;
+    pen->axis_max[SDL_PEN_AXIS_PRESSURE] = 8192.0f;
+    vals[0] = 99999.0;
+    MovePen(0x04, vals);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 1.0f);
+
+    vals[0] = -1.0;
+    MovePen(0x04, vals);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.0f);
+
+    vals[0] = 4096.0;
+    MovePen(0x04, vals);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(SDL_fabsf(axis_events[SDL_PEN_AXIS_PRESSURE].value - 0.5f) < 0.001f);
+
+    vals[0] = SDL_strtod("inf", NULL); /* +Inf without UBSan float-div-by-zero */
+    MovePen(0x04, vals);
+    CHECK_INT(axis_events[SDL_PEN_AXIS_PRESSURE].count, 1);
+    CHECK(!SDL_isnanf(axis_events[SDL_PEN_AXIS_PRESSURE].value) && !SDL_isinff(axis_events[SDL_PEN_AXIS_PRESSURE].value));
+    CHECK(axis_events[SDL_PEN_AXIS_PRESSURE].value == 0.0f);
+
+    /* Relative pressure valuator via XI_DeviceChanged must accumulate instead of emitting negative spikes */
+    SDL_zero(new_val);
+    new_val.type = XIValuatorClass;
+    new_val.sourceid = PEN_DEVICE;
+    new_val.number = 2;
+    new_val.label = ATOM_ABS_PRESSURE;
+    new_val.min = 0.0;
+    new_val.max = 1000.0;
+    new_val.value = 0.0;
+    new_val.mode = XIModeRelative;
+    new_classes[0] = (XIAnyClassInfo *)&new_val;
+    SDL_zero(dc_ev);
+    dc_ev.deviceid = MASTER_POINTER;
+    dc_ev.sourceid = PEN_DEVICE;
+    dc_ev.num_classes = 1;
+    dc_ev.classes = new_classes;
+    SendXIEvent(XI_DeviceChanged, &dc_ev);
+
+    vals[0] = 500.0;
+    MovePen(0x04, vals);
+    CHECK(SDL_fabsf(axis_events[SDL_PEN_AXIS_PRESSURE].value - 0.5f) < 0.001f);
+    vals[0] = -100.0;
+    MovePen(0x04, vals);
+    CHECK(SDL_fabsf(axis_events[SDL_PEN_AXIS_PRESSURE].value - 0.4f) < 0.001f);
+
+    /* XI_Leave must emit proximity-out for non-Wacom pens */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_zero(leave_ev);
+    leave_ev.deviceid = PEN_DEVICE;
+    leave_ev.sourceid = PEN_DEVICE;
+    leave_ev.event = KNOWN_WINDOW;
+    leave_ev.detail = XINotifyNormal;
+    SendXIEvent(XI_Leave, &leave_ev);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+            ++prox_out;
+        }
+    }
+    CHECK_INT(prox_out, 1);
+    CHECK(!pen->in_proximity);
+
+    QuitXInput2();
+    pen_properties[0] = saved_serial;
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
     { "pen_tilt_in_degrees", pen_tilt_in_degrees },
@@ -573,6 +688,7 @@ static const RegressionCase cases[] = {
     { "pen_proximity_window", pen_proximity_window },
     { "pen_eraser_tool_type", pen_eraser_tool_type },
     { "pen_properties_are_freed", pen_properties_are_freed },
+    { "pen_evdev_pressure_and_proximity", pen_evdev_pressure_and_proximity },
     { NULL, NULL }
 };
 
