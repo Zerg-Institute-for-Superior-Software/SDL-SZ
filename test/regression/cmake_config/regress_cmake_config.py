@@ -177,9 +177,60 @@ message(STATUS "SONAME_RESOLUTION_OK")
     check_equal("SONAME_RESOLUTION_OK present", "SONAME_RESOLUTION_OK" in proc.stdout, True)
 
 
+def shared_library_availability(tmp: pathlib.Path) -> None:
+    """Verify TARGET_SUPPORTS_SHARED_LIBS detection preserves static-only cross-toolchain overrides."""
+    top_cmake = (pathlib.Path(__file__).resolve().parents[3] / "CMakeLists.txt").read_text(encoding="utf-8")
+    m = re.search(
+        r"(get_cmake_property\(SDL_SHARED_AVAILABLE TARGET_SUPPORTS_SHARED_LIBS\).*?if\(VITA OR PSP OR PS2 OR N3DS OR RISCOS OR NGAGE\)\r?\n\s*set\(SDL_SHARED_AVAILABLE OFF\)\r?\nendif\(\))",
+        top_cmake,
+        re.S,
+    )
+    check_equal("CMakeLists.txt contains TARGET_SUPPORTS_SHARED_LIBS block", m is not None, True)
+    if not m:
+        return
+    snippet = m.group(1)
+
+    def run_case(name: str, setup_cmake: str, expected_shared: bool) -> None:
+        script = tmp / f"test_shared_{name}.cmake"
+        script.write_text(
+            f"""\
+cmake_minimum_required(VERSION 3.16)
+{setup_cmake}
+{snippet}
+if(SDL_SHARED_AVAILABLE)
+  message(STATUS "SHARED_RESULT: ON")
+else()
+  message(STATUS "SHARED_RESULT: OFF")
+endif()
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [os.environ["REGRESSION_CMAKE"], "-P", str(script)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        print(f"[{name}]\n{proc.stdout}")
+        if proc.stderr:
+            print(proc.stderr, file=sys.stderr)
+        check_equal(f"{name} exit code", proc.returncode, 0)
+        want = "SHARED_RESULT: ON" if expected_shared else "SHARED_RESULT: OFF"
+        check_equal(f"{name} expected {want}", want in proc.stdout, True)
+
+    run_case("prop_true", "set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)", True)
+    run_case("prop_false", "set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)", False)
+    run_case("prop_unset", "", True)
+    run_case("override_emscripten", "set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)\nset(EMSCRIPTEN ON)", False)
+    run_case("override_n3ds", "set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)\nset(N3DS ON)", False)
+    run_case("override_riscos", "set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)\nset(RISCOS ON)", False)
+
+
 CASES = {
     "framework_components": framework_components,
     "soname_resolution": soname_resolution,
+    "shared_library_availability": shared_library_availability,
 }
 
 

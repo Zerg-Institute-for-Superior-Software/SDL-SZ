@@ -200,7 +200,10 @@ endif()
 set(SDL_SHARED_DEFAULT ON)
 set(SDL_STATIC_DEFAULT ON)
 
-set(SDL_SHARED_AVAILABLE ON)
+get_cmake_property(SDL_SHARED_AVAILABLE TARGET_SUPPORTS_SHARED_LIBS)
+if(SDL_SHARED_AVAILABLE STREQUAL "NOTFOUND")
+  set(SDL_SHARED_AVAILABLE ON)
+endif()
 set(SDL_STATIC_AVAILABLE ON)
 
 # All these *_DEFAULT vars will default to ON if not specified,
@@ -219,12 +222,16 @@ if(DOS)
   endif()
 
   find_program(DJGPP_DXE3GEN_BIN NAMES dxe3gen)
-  if(NOT EXISTS "${DJGPP_DXE3GEN_BIN}")
+  if(EXISTS "${DJGPP_DXE3GEN_BIN}")
+    set(SDL_SHARED_AVAILABLE ON)
+  else()
     message(STATUS "Disabling shared library support: dxe3gen not found")
     set(SDL_SHARED_AVAILABLE OFF)
   endif()
 endif()
 
+# Preserve explicit static-only overrides for cross-toolchains that leave
+# TARGET_SUPPORTS_SHARED_LIBS unset or TRUE despite not supporting shared libs.
 if(VITA OR PSP OR PS2 OR N3DS OR RISCOS OR NGAGE)
   set(SDL_SHARED_AVAILABLE OFF)
 endif()

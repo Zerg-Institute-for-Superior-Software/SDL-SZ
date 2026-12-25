@@ -7,4 +7,5 @@ add_sdl_regression_script(cmake_config
     CASES
         framework_components
         soname_resolution
+        shared_library_availability
 )
