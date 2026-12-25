@@ -4078,10 +4078,6 @@ void SDL_BlitGPUTexture(
                 failed = true;
             }
         }
-        if (info->cycle && info->load_op == SDL_GPU_LOADOP_LOAD) {
-            SDL_assert_release(!"Blit cannot combine cycle=true with SDL_GPU_LOADOP_LOAD");
-            failed = true;
-        }
 
         if (failed) {
             return;
