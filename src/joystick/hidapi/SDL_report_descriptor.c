@@ -27,6 +27,8 @@
 
 // More than any real device has. The descriptor comes from the device, so we can't trust it.
 #define MAX_INPUT_FIELDS 4096
+#define MAX_COLLECTIONS  4096
+#define MAX_LOCAL_USAGES 4096
 #define MAX_REPORT_BITS  (16384 * 8)
 
 typedef enum
@@ -111,6 +113,9 @@ typedef struct
     int collection_depth;
     DescriptorGlobalState global;
     DescriptorLocalState local;
+    int collection_maxcount;
+    int collection_count;
+    DescriptorCollection *collections;
     int field_maxcount;
     int field_count;
     int field_offset;
@@ -221,9 +226,12 @@ static void ResetLocalState(DescriptorContext *ctx)
 
 static bool AddUsage(DescriptorContext *ctx, Uint32 usage)
 {
+    if (ctx->local.usage_count >= MAX_LOCAL_USAGES) {
+        return SDL_SetError("Invalid descriptor");
+    }
     if (ctx->local.usage_count == ctx->local.usage_maxcount) {
         int usage_maxcount = ctx->local.usage_maxcount + 4;
-        Uint32 *usages = (Uint32 *)SDL_realloc(ctx->local.usages, usage_maxcount * sizeof(*usages));
+        Uint32 *usages = (Uint32 *)SDL_realloc(ctx->local.usages, (size_t)usage_maxcount * sizeof(*usages));
         if (!usages) {
             return false;
         }
@@ -235,6 +243,33 @@ static bool AddUsage(DescriptorContext *ctx, Uint32 usage)
         usage |= (ctx->global.usage_page << 16);
     }
     ctx->local.usages[ctx->local.usage_count++] = usage;
+    return true;
+}
+
+static bool AddCollection(DescriptorContext *ctx, Uint8 type)
+{
+    if (ctx->collection_count >= MAX_COLLECTIONS) {
+        return SDL_SetError("Invalid descriptor");
+    }
+    if (ctx->collection_count == ctx->collection_maxcount) {
+        int collection_maxcount = ctx->collection_maxcount + 4;
+        DescriptorCollection *collections = (DescriptorCollection *)SDL_realloc(ctx->collections, (size_t)collection_maxcount * sizeof(*collections));
+        if (!collections) {
+            return false;
+        }
+        ctx->collections = collections;
+        ctx->collection_maxcount = collection_maxcount;
+    }
+
+    // The Usage applied to a collection is the first Usage local item that
+    // precedes the Collection main item, per the HID Usage Tables spec.
+    Uint32 usage = (ctx->local.usage_count > 0) ? ctx->local.usages[0] : 0;
+
+    DescriptorCollection *collection = &ctx->collections[ctx->collection_count++];
+    collection->usage = usage;
+    collection->type = type;
+
+    DebugDescriptor(ctx, "Adding report %d collection 0x%.8x type 0x%.8x", (Uint8)ctx->global.report_id, collection->usage, collection->type);
     return true;
 }
 
@@ -326,8 +361,10 @@ static bool ParseMainItem(DescriptorContext *ctx, int tag, size_t size, const Ui
         DebugMainTag(ctx, "MainTagFeature", flags);
         break;
     case MainTagCollection:
+    {
+        Uint8 collection_type = (Uint8)ReadValue(data, size);
         DebugDescriptor(ctx, "MainTagCollection");
-        switch (*data) {
+        switch (collection_type) {
         case 0x00:
             DebugDescriptor(ctx, "Physical");
             break;
@@ -352,8 +389,12 @@ static bool ParseMainItem(DescriptorContext *ctx, int tag, size_t size, const Ui
         default:
             break;
         }
+        if (!AddCollection(ctx, collection_type)) {
+            return false;
+        }
         ++ctx->collection_depth;
         break;
+    }
     case MainTagEndCollection:
         if (ctx->collection_depth > 0) {
             --ctx->collection_depth;
@@ -486,7 +527,7 @@ static bool ParseDescriptor(DescriptorContext *ctx, const Uint8 *descriptor, siz
         int type = ((data >> 2) & 0x3);
         int tag = (data >> 4);
 
-        if ((here + size) > (descriptor + descriptor_size)) {
+        if (size > (size_t)((descriptor + descriptor_size) - here)) {
             return SDL_SetError("Invalid descriptor");
         }
 
@@ -522,6 +563,7 @@ static bool ParseDescriptor(DescriptorContext *ctx, const Uint8 *descriptor, siz
 static void CleanupContext(DescriptorContext *ctx)
 {
     SDL_free(ctx->local.usages);
+    SDL_free(ctx->collections);
     SDL_free(ctx->fields);
 }
 
@@ -536,6 +578,9 @@ SDL_ReportDescriptor *SDL_ParseReportDescriptor(const Uint8 *descriptor, size_t 
             result->field_count = ctx.field_count;
             result->fields = ctx.fields;
             ctx.fields = NULL;
+            result->collection_count = ctx.collection_count;
+            result->collections = ctx.collections;
+            ctx.collections = NULL;
         }
     }
     CleanupContext(&ctx);
@@ -558,10 +603,27 @@ bool SDL_DescriptorHasUsage(SDL_ReportDescriptor *descriptor, Uint16 usage_page,
     return false;
 }
 
+bool SDL_DescriptorHasCollectionUsage(SDL_ReportDescriptor *descriptor, Uint16 usage_page, Uint16 usage, Uint8 type)
+{
+    if (!descriptor) {
+        return false;
+    }
+
+    Uint32 full_usage = (((Uint32)usage_page << 16) | usage);
+    for (int i = 0; i < descriptor->collection_count; ++i) {
+        if (descriptor->collections[i].usage == full_usage &&
+            descriptor->collections[i].type == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SDL_DestroyDescriptor(SDL_ReportDescriptor *descriptor)
 {
     if (descriptor) {
         SDL_free(descriptor->fields);
+        SDL_free(descriptor->collections);
         SDL_free(descriptor);
     }
 }

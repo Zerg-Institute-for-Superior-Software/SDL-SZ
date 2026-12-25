@@ -260,11 +260,92 @@ static void field_bounds(void)
     CHECK(!SDL_ReadReportData(bytes, sizeof(bytes), 0, 40, &value));
 }
 
+static void collection_usages(void)
+{
+    static const Uint8 gamepad_with_physical[] = {
+        0x05, 0x01, /* Usage Page (Generic Desktop) */
+        0x09, 0x05, /* Usage (Game Pad) */
+        0xa1, 0x01, /* Collection (Application) */
+        0x09, 0x01, /*   Usage (Pointer) */
+        0xa1, 0x00, /*   Collection (Physical) */
+        0x09, 0x30, /*     Usage (X) */
+        0x75, 0x08, /*     Report Size (8) */
+        0x95, 0x01, /*     Report Count (1) */
+        0x81, 0x02, /*     Input (Variable) */
+        0xc0,       /*   End Collection */
+        0xc0        /* End Collection */
+    };
+    SDL_ReportDescriptor *descriptor;
+
+    CHECK(!SDL_DescriptorHasCollectionUsage(NULL, 0x01, 0x05, 0x01));
+
+    descriptor = ParseWithLimit(gamepad_with_physical, sizeof(gamepad_with_physical));
+    CHECK(!allocated_too_much);
+    REQUIRE(descriptor != NULL);
+    CHECK_INT(descriptor->collection_count, 2);
+    CHECK(SDL_DescriptorHasCollectionUsage(descriptor, 0x01, 0x05, 0x01));
+    CHECK(SDL_DescriptorHasCollectionUsage(descriptor, 0x01, 0x01, 0x00));
+    CHECK(!SDL_DescriptorHasCollectionUsage(descriptor, 0x01, 0x05, 0x00));
+    CHECK(!SDL_DescriptorHasCollectionUsage(descriptor, 0x01, 0x04, 0x01));
+    CHECK(!SDL_DescriptorHasCollectionUsage(descriptor, 0x01, 0x02, 0x01));
+    SDL_DestroyDescriptor(descriptor);
+}
+
+static void truncated_collection_bounds(void)
+{
+    /* Exact 1-byte heap allocation: MainTagCollection with size == 0 (0xA0).
+     * Previously caused a 1-byte heap-buffer-overflow reading *data.
+     */
+    Uint8 *one_byte = (Uint8 *)SDL_malloc(1);
+    SDL_ReportDescriptor *descriptor;
+    Uint8 *many_collections;
+    size_t many_size = (size_t)(MAX_COLLECTIONS + 8);
+    size_t i;
+
+    REQUIRE(one_byte != NULL);
+    one_byte[0] = 0xa0;
+    descriptor = ParseWithLimit(one_byte, 1);
+    CHECK(!allocated_too_much);
+    REQUIRE(descriptor != NULL);
+    CHECK_INT(descriptor->collection_count, 1);
+    CHECK_INT(descriptor->collections[0].usage, 0);
+    CHECK_INT(descriptor->collections[0].type, 0);
+    SDL_DestroyDescriptor(descriptor);
+    SDL_free(one_byte);
+
+    /* Usage preceding a zero-length Collection (implicit Physical type 0) */
+    Uint8 *preceded = (Uint8 *)SDL_malloc(5);
+    REQUIRE(preceded != NULL);
+    preceded[0] = 0x05;
+    preceded[1] = 0x01;
+    preceded[2] = 0x09;
+    preceded[3] = 0x05;
+    preceded[4] = 0xa0;
+    descriptor = ParseWithLimit(preceded, 5);
+    CHECK(!allocated_too_much);
+    REQUIRE(descriptor != NULL);
+    CHECK(SDL_DescriptorHasCollectionUsage(descriptor, 0x01, 0x05, 0x00));
+    SDL_DestroyDescriptor(descriptor);
+    SDL_free(preceded);
+
+    /* Excessive collection count must fail cleanly instead of unbounded growth */
+    many_collections = (Uint8 *)SDL_malloc(many_size);
+    REQUIRE(many_collections != NULL);
+    for (i = 0; i < many_size; ++i) {
+        many_collections[i] = 0xa0;
+    }
+    CHECK(ParseWithLimit(many_collections, many_size) == NULL);
+    CHECK(!allocated_too_much);
+    SDL_free(many_collections);
+}
+
 static const RegressionCase cases[] = {
     { "huge_usage_range", huge_usage_range },
     { "huge_reports", huge_reports },
     { "field_sizes", field_sizes },
     { "field_bounds", field_bounds },
+    { "collection_usages", collection_usages },
+    { "truncated_collection_bounds", truncated_collection_bounds },
     { NULL, NULL }
 };
 

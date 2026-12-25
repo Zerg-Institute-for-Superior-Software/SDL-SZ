@@ -5,4 +5,6 @@ add_sdl_regression_test(hid_descriptor
         huge_reports
         field_sizes
         field_bounds
+        collection_usages
+        truncated_collection_bounds
 )

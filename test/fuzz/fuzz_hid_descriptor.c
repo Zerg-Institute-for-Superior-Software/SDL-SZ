@@ -61,10 +61,17 @@ int LLVMFuzzerTestOneInput(const Uint8 *data, size_t size)
             (void)SDL_DescriptorHasUsage(desc, page, usage);
             (void)SDL_ReadReportData(data, size, desc->fields[i].bit_offset, desc->fields[i].bit_size, &extracted);
         }
+        /* Exercise collection usage queries */
+        for (int i = 0; i < desc->collection_count && i < 16; ++i) {
+            const Uint16 page = (Uint16)(desc->collections[i].usage >> 16);
+            const Uint16 usage = (Uint16)(desc->collections[i].usage & 0xFFFFu);
+            (void)SDL_DescriptorHasCollectionUsage(desc, page, usage, desc->collections[i].type);
+        }
         if (size >= 4u) {
             const Uint16 probe_page = (Uint16)(((Uint16)data[0] << 8) | data[1]);
             const Uint16 probe_usage = (Uint16)(((Uint16)data[2] << 8) | data[3]);
             (void)SDL_DescriptorHasUsage(desc, probe_page, probe_usage);
+            (void)SDL_DescriptorHasCollectionUsage(desc, probe_page, probe_usage, data[0]);
         }
         SDL_DestroyDescriptor(desc);
     }
