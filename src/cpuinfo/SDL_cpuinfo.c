@@ -270,6 +270,7 @@ done:
 static int CPU_CPUIDFeatures[4];
 static int CPU_CPUIDMaxFunction = 0;
 static bool CPU_OSSavesYMM = false;
+static bool CPU_OSSavesOpmask = false;
 static bool CPU_OSSavesZMM = false;
 
 static void CPU_calcCPUIDFeatures(void)
@@ -310,6 +311,7 @@ static void CPU_calcCPUIDFeatures(void)
                         }
 #endif
                     CPU_OSSavesYMM = ((a & 6) == 6) ? true : false;
+                    CPU_OSSavesOpmask = (CPU_OSSavesYMM && ((a & 0x20) == 0x20)) ? true : false;
                     CPU_OSSavesZMM = (CPU_OSSavesYMM && ((a & 0xe0) == 0xe0)) ? true : false;
                 }
             }
@@ -656,22 +658,22 @@ CPU_haveAVX512F(void)
 {
     return 0;
 }
-inline int
+static inline int
 CPU_haveAVX512BW(void)
 {
     return 0;
 }
-inline int
+static inline int
 CPU_haveAVX512VL(void)
 {
     return 0;
 }
-inline int
+static inline int
 CPU_haveAVX512VBMI(void)
 {
     return 0;
 }
-inline int
+static inline int
 CPU_haveAVX10(void)
 {
     return 0;
@@ -735,7 +737,7 @@ static int CPU_haveAVX512VBMI(void)
 
 static int CPU_haveAVX10(void)
 {
-    if (CPU_OSSavesYMM && (CPU_CPUIDMaxFunction >= 7)) {
+    if (CPU_OSSavesOpmask && (CPU_CPUIDMaxFunction >= 7)) {
         int a, b, c, d;
         (void)a;
         (void)b;

@@ -219,6 +219,7 @@ using UniqueGPUDevice = UniqueHandle<SDL_GPUDevice, &SDL_DestroyGPUDevice>;
 using UniqueAudioStream = UniqueHandle<SDL_AudioStream, &SDL_DestroyAudioStream>;
 using UniqueAudioDSPNode = UniqueHandle<SDL_AudioDSPNode, &SDL_DestroyAudioDSPNode>;
 using UniqueAudioGraph = UniqueHandle<SDL_AudioGraph, &SDL_DestroyAudioGraph>;
+using UniqueAudioHapticsBinding = UniqueHandle<SDL_AudioHapticsBinding, &SDL_UnbindAudioStreamHaptics>;
 using UniqueGamepad = UniqueHandle<SDL_Gamepad, &SDL_CloseGamepad>;
 using UniqueJoystick = UniqueHandle<SDL_Joystick, &SDL_CloseJoystick>;
 using UniqueHaptic = UniqueHandle<SDL_Haptic, &SDL_CloseHaptic>;
@@ -232,6 +233,55 @@ using UniqueSemaphore = UniqueHandle<SDL_Semaphore, &SDL_DestroySemaphore>;
 using UniqueEnvironment = UniqueHandle<SDL_Environment, &SDL_DestroyEnvironment>;
 using UniqueAsyncIOQueue = UniqueHandle<SDL_AsyncIOQueue, &SDL_DestroyAsyncIOQueue>;
 using UniqueTray = UniqueHandle<SDL_Tray, &SDL_DestroyTray>;
+
+inline constexpr SDL_InitFlags kInitEvents = SDL_INIT_EVENTS;
+inline constexpr SDL_InitFlags kInitVideo = SDL_INIT_VIDEO;
+inline constexpr SDL_InitFlags kInitAudio = SDL_INIT_AUDIO;
+inline constexpr SDL_InitFlags kInitGamepad = SDL_INIT_GAMEPAD;
+
+[[nodiscard]] inline Result<void> init(SDL_InitFlags flags) noexcept
+{
+    return SDL_Init(flags) ? Result<void>{} : last_error();
+}
+inline void quit() noexcept { SDL_Quit(); }
+
+class ScopedInit
+{
+public:
+    ScopedInit() noexcept = default;
+    ~ScopedInit() noexcept
+    {
+        if (initialized_) {
+            SDL_Quit();
+        }
+    }
+    ScopedInit(const ScopedInit &) = delete;
+    ScopedInit &operator=(const ScopedInit &) = delete;
+    ScopedInit(ScopedInit &&other) noexcept : initialized_(std::exchange(other.initialized_, false)) {}
+    ScopedInit &operator=(ScopedInit &&other) noexcept
+    {
+        if (this != &other) {
+            if (initialized_) {
+                SDL_Quit();
+            }
+            initialized_ = std::exchange(other.initialized_, false);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static Result<ScopedInit> create(SDL_InitFlags flags) noexcept
+    {
+        if (!SDL_Init(flags)) {
+            return last_error();
+        }
+        ScopedInit s;
+        s.initialized_ = true;
+        return s;
+    }
+
+private:
+    bool initialized_ = false;
+};
 
 namespace cpu
 {
@@ -359,8 +409,62 @@ namespace audiodsp
         SDL_SetError("null graph");
         return last_error();
     }
+    if (in_channels <= 0) {
+        SDL_SetError("in_channels must be positive");
+        return last_error();
+    }
+    const std::size_t frames = static_cast<std::size_t>(num_frames);
+    const std::size_t in_ch = static_cast<std::size_t>(in_channels);
+    if (frames > 0u && (in_ch > input.size() / frames || output.size() < frames)) {
+        SDL_SetError("input or output span too small for num_frames");
+        return last_error();
+    }
     return SDL_ProcessAudioGraph(graph, input.data(), in_channels, output.data(), num_frames) ? Result<void>{} : last_error();
 }
+
+class AudioGraph
+{
+public:
+    AudioGraph() noexcept = default;
+    AudioGraph(UniqueAudioGraph handle, int output_channels) noexcept
+        : handle_(std::move(handle)), output_channels_(output_channels) {}
+
+    [[nodiscard]] static Result<AudioGraph> create(int sample_rate, int output_channels) noexcept
+    {
+        auto g = create_graph(sample_rate, output_channels);
+        if (!g) {
+            return last_error();
+        }
+        return AudioGraph(std::move(*g), output_channels);
+    }
+
+    [[nodiscard]] SDL_AudioGraph *get() const noexcept { return handle_.get(); }
+    [[nodiscard]] int output_channels() const noexcept { return output_channels_; }
+
+    [[nodiscard]] Result<void> process(std::span<const float> input, int in_channels, std::span<float> output, Uint32 num_frames) noexcept
+    {
+        if (!handle_) {
+            SDL_SetError("null graph");
+            return last_error();
+        }
+        if (in_channels <= 0 || output_channels_ <= 0) {
+            SDL_SetError("channels must be positive");
+            return last_error();
+        }
+        const std::size_t frames = static_cast<std::size_t>(num_frames);
+        const std::size_t in_ch = static_cast<std::size_t>(in_channels);
+        const std::size_t out_ch = static_cast<std::size_t>(output_channels_);
+        if (frames > 0u && (in_ch > input.size() / frames || out_ch > output.size() / frames)) {
+            SDL_SetError("input or output span too small for num_frames * channels");
+            return last_error();
+        }
+        return SDL_ProcessAudioGraph(handle_.get(), input.data(), in_channels, output.data(), num_frames) ? Result<void>{} : last_error();
+    }
+
+private:
+    UniqueAudioGraph handle_{};
+    int output_channels_ = 0;
+};
 } // namespace audiodsp
 
 namespace automation

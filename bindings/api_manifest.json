@@ -8,7 +8,7 @@
     "total_enums": 120,
     "total_structs": 212,
     "opaque_handles": 49,
-    "raii_handle_aliases": 24
+    "raii_handle_aliases": 25
   },
   "sdl_sz_hints": {
     "SDL_HINT_SZ_AUTOMATION_ENDPOINT": "SDL_SZ_AUTOMATION_ENDPOINT",
@@ -76,6 +76,11 @@
       "alias": "UniqueAudioGraph",
       "c_type": "SDL_AudioGraph",
       "deleter": "SDL_DestroyAudioGraph"
+    },
+    {
+      "alias": "UniqueAudioHapticsBinding",
+      "c_type": "SDL_AudioHapticsBinding",
+      "deleter": "SDL_UnbindAudioStreamHaptics"
     },
     {
       "alias": "UniqueGamepad",

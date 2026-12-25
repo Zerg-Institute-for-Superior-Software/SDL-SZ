@@ -5,7 +5,7 @@ const std = @import("std");
 pub const total_api_count: usize = 1477;
 pub const native_api_count: usize = 142;
 
-pub const Error = error{SdlError};
+pub const Error = error{ SdlError, InvalidBufferLength };
 
 pub const SDL_HINT_SZ_AUTOMATION_ENDPOINT: [:0]const u8 = "SDL_SZ_AUTOMATION_ENDPOINT";
 pub const SDL_HINT_SZ_AUTOMATION_TOKEN: [:0]const u8 = "SDL_SZ_AUTOMATION_TOKEN";
@@ -100,7 +100,7 @@ pub extern "c" fn SDL_RegisterAutomationRenderer(renderer: ?*SDL_Renderer) bool;
 pub extern "c" fn SDL_RegisterAutomationSurface(surface: ?*SDL_Surface) bool;
 pub extern "c" fn SDL_RegisterAutomationCaptureCallback(callback: ?*const anyopaque, userdata: ?*anyopaque) bool;
 pub extern "c" fn SDL_PumpAutomationRequests() c_int;
-pub extern "c" fn SDL_ExecuteAutomationCommand(auth_token: ?[*:0]const u8, request_json: ?[*:0]const u8, response_json_out: ?*?*anyopaque) bool;
+pub extern "c" fn SDL_ExecuteAutomationCommand(auth_token: ?[*:0]const u8, request_json: ?[*:0]const u8, response_json_out: ?*?[*:0]u8) bool;
 pub extern "c" fn SDL_GetNumLogicalCPUCores() c_int;
 pub extern "c" fn SDL_HasSSE2() bool;
 pub extern "c" fn SDL_HasSSE41() bool;
@@ -156,12 +156,12 @@ pub extern "c" fn SDL_GPUIOQueueSupportsCodec(queue: ?*SDL_GPUIOQueue, codec: c_
 pub extern "c" fn SDL_CompressGPUIOData(codec: c_int, src: ?*const anyopaque, src_size: usize, dst: ?*anyopaque, dst_capacity: usize, out_compressed_size: ?*usize) bool;
 pub extern "c" fn SDL_DecompressGPUIOData(codec: c_int, src: ?*const anyopaque, src_size: usize, dst: ?*anyopaque, dst_size: usize, out_decompressed_size: ?*usize) bool;
 pub extern "c" fn SDL_GetGPUTier2Capabilities(device: ?*SDL_GPUDevice, capabilities: ?*anyopaque) bool;
-pub extern "c" fn SDL_AcquireGPUTextureBindlessHandle(device: ?*SDL_GPUDevice, texture: ?*SDL_GPUTexture) c_int;
-pub extern "c" fn SDL_ReleaseGPUTextureBindlessHandle(device: ?*SDL_GPUDevice, handle: c_int) void;
-pub extern "c" fn SDL_AcquireGPUBufferBindlessHandle(device: ?*SDL_GPUDevice, buffer: ?*SDL_GPUBuffer) c_int;
-pub extern "c" fn SDL_ReleaseGPUBufferBindlessHandle(device: ?*SDL_GPUDevice, handle: c_int) void;
-pub extern "c" fn SDL_AcquireGPUSamplerBindlessHandle(device: ?*SDL_GPUDevice, sampler: ?*SDL_GPUSampler) c_int;
-pub extern "c" fn SDL_ReleaseGPUSamplerBindlessHandle(device: ?*SDL_GPUDevice, handle: c_int) void;
+pub extern "c" fn SDL_AcquireGPUTextureBindlessHandle(device: ?*SDL_GPUDevice, texture: ?*SDL_GPUTexture) u32;
+pub extern "c" fn SDL_ReleaseGPUTextureBindlessHandle(device: ?*SDL_GPUDevice, handle: u32) void;
+pub extern "c" fn SDL_AcquireGPUBufferBindlessHandle(device: ?*SDL_GPUDevice, buffer: ?*SDL_GPUBuffer) u32;
+pub extern "c" fn SDL_ReleaseGPUBufferBindlessHandle(device: ?*SDL_GPUDevice, handle: u32) void;
+pub extern "c" fn SDL_AcquireGPUSamplerBindlessHandle(device: ?*SDL_GPUDevice, sampler: ?*SDL_GPUSampler) u32;
+pub extern "c" fn SDL_ReleaseGPUSamplerBindlessHandle(device: ?*SDL_GPUDevice, handle: u32) void;
 pub extern "c" fn SDL_IsGPUBindlessHandleValid(device: ?*SDL_GPUDevice, @"type": c_int, handle: u32) bool;
 pub extern "c" fn SDL_DrawGPUPrimitivesIndirectCount(render_pass: ?*SDL_GPURenderPass, buffer: ?*SDL_GPUBuffer, offset: u32, count_buffer: ?*SDL_GPUBuffer, count_buffer_offset: u32, max_draw_count: u32, stride: u32) void;
 pub extern "c" fn SDL_DrawGPUIndexedPrimitivesIndirectCount(render_pass: ?*SDL_GPURenderPass, buffer: ?*SDL_GPUBuffer, offset: u32, count_buffer: ?*SDL_GPUBuffer, count_buffer_offset: u32, max_draw_count: u32, stride: u32) void;
@@ -182,7 +182,7 @@ pub extern "c" fn SDL_GetGPUAccelerationStructureBuildSizes(device: ?*SDL_GPUDev
 pub extern "c" fn SDL_CreateGPUAccelerationStructure(device: ?*SDL_GPUDevice, createinfo: ?*const anyopaque) ?*SDL_GPUAccelerationStructure;
 pub extern "c" fn SDL_ReleaseGPUAccelerationStructure(device: ?*SDL_GPUDevice, acceleration_structure: ?*SDL_GPUAccelerationStructure) void;
 pub extern "c" fn SDL_BuildGPUAccelerationStructure(command_buffer: ?*SDL_GPUCommandBuffer, build_info: ?*const anyopaque) bool;
-pub extern "c" fn SDL_GetGPUAccelerationStructureBindlessHandle(device: ?*SDL_GPUDevice, acceleration_structure: ?*SDL_GPUAccelerationStructure) c_int;
+pub extern "c" fn SDL_GetGPUAccelerationStructureBindlessHandle(device: ?*SDL_GPUDevice, acceleration_structure: ?*SDL_GPUAccelerationStructure) u32;
 pub extern "c" fn SDL_Init(flags: u32) bool;
 pub extern "c" fn SDL_Quit() void;
 pub extern "c" fn SDL_SetWindowLatencyConfig(window: ?*SDL_Window, config: ?*const anyopaque) bool;
@@ -219,8 +219,8 @@ pub extern "c" fn SDL_GetSubsystemMemoryStats(subsystem: c_int, stats: ?*anyopaq
 pub extern "c" fn SDL_TryReserveSubsystemMemory(subsystem: c_int, bytes: u64) bool;
 pub extern "c" fn SDL_ReleaseSubsystemMemory(subsystem: c_int, bytes: u64) void;
 pub extern "c" fn SDL_LoadBMPSandboxed_IO(src: ?*SDL_IOStream, closeio: bool, config: ?*const anyopaque) ?*SDL_Surface;
-pub extern "c" fn SDL_LoadWAVSandboxed_IO(src: ?*SDL_IOStream, closeio: bool, spec: ?*anyopaque, audio_buf: ?*?*anyopaque, audio_len: ?*u32, config: ?*const anyopaque) bool;
-pub extern "c" fn SDL_RunSandboxDecoderWorker(argc: c_int, argv: ?*?*anyopaque, out_exit_code: ?*c_int) bool;
+pub extern "c" fn SDL_LoadWAVSandboxed_IO(src: ?*SDL_IOStream, closeio: bool, spec: ?*anyopaque, audio_buf: ?*?[*]u8, audio_len: ?*u32, config: ?*const anyopaque) bool;
+pub extern "c" fn SDL_RunSandboxDecoderWorker(argc: c_int, argv: ?*?[*:0]u8, out_exit_code: ?*c_int) bool;
 pub extern "c" fn SDL_free(mem: ?*anyopaque) void;
 pub extern "c" fn SDL_CloseStorage(storage: ?*SDL_Storage) bool;
 pub extern "c" fn SDL_CreateSurface(width: c_int, height: c_int, format: u32) ?*SDL_Surface;
@@ -279,18 +279,29 @@ pub const Properties = struct {
 };
 
 pub const AudioGraph = struct {
-    ptr: *SDL_AudioGraph,
+    ptr: ?*SDL_AudioGraph,
+    output_channels: usize,
 
     pub fn init(sample_rate: c_int, output_channels: c_int) Error!AudioGraph {
+        if (output_channels <= 0) return Error.InvalidBufferLength;
         const p = SDL_CreateAudioGraph(sample_rate, output_channels) orelse return Error.SdlError;
-        return .{ .ptr = p };
+        return .{ .ptr = p, .output_channels = @intCast(output_channels) };
     }
 
     pub fn deinit(self: *AudioGraph) void {
-        SDL_DestroyAudioGraph(self.ptr);
+        if (self.ptr) |p| {
+            SDL_DestroyAudioGraph(p);
+            self.ptr = null;
+        }
     }
 
     pub fn process(self: *AudioGraph, input: []const f32, in_channels: c_int, out_samples: []f32, num_frames: u32) Error!void {
-        if (!SDL_ProcessAudioGraph(self.ptr, input.ptr, in_channels, out_samples.ptr, num_frames)) return Error.SdlError;
+        const p = self.ptr orelse return Error.SdlError;
+        if (in_channels <= 0) return Error.InvalidBufferLength;
+        const frames: usize = @intCast(num_frames);
+        const needed_in = std.math.mul(usize, frames, @intCast(in_channels)) catch return Error.InvalidBufferLength;
+        const needed_out = std.math.mul(usize, frames, self.output_channels) catch return Error.InvalidBufferLength;
+        if (input.len < needed_in or out_samples.len < needed_out) return Error.InvalidBufferLength;
+        if (!SDL_ProcessAudioGraph(p, input.ptr, in_channels, out_samples.ptr, num_frames)) return Error.SdlError;
     }
 };

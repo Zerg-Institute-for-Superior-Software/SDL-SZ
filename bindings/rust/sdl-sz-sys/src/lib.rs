@@ -213,12 +213,12 @@ extern "C" {
     pub fn SDL_CompressGPUIOData(codec: c_int, src: *const c_void, src_size: usize, dst: *mut c_void, dst_capacity: usize, out_compressed_size: *mut usize) -> bool;
     pub fn SDL_DecompressGPUIOData(codec: c_int, src: *const c_void, src_size: usize, dst: *mut c_void, dst_size: usize, out_decompressed_size: *mut usize) -> bool;
     pub fn SDL_GetGPUTier2Capabilities(device: *mut SDL_GPUDevice, capabilities: *mut c_void) -> bool;
-    pub fn SDL_AcquireGPUTextureBindlessHandle(device: *mut SDL_GPUDevice, texture: *mut SDL_GPUTexture) -> c_int;
-    pub fn SDL_ReleaseGPUTextureBindlessHandle(device: *mut SDL_GPUDevice, handle: c_int);
-    pub fn SDL_AcquireGPUBufferBindlessHandle(device: *mut SDL_GPUDevice, buffer: *mut SDL_GPUBuffer) -> c_int;
-    pub fn SDL_ReleaseGPUBufferBindlessHandle(device: *mut SDL_GPUDevice, handle: c_int);
-    pub fn SDL_AcquireGPUSamplerBindlessHandle(device: *mut SDL_GPUDevice, sampler: *mut SDL_GPUSampler) -> c_int;
-    pub fn SDL_ReleaseGPUSamplerBindlessHandle(device: *mut SDL_GPUDevice, handle: c_int);
+    pub fn SDL_AcquireGPUTextureBindlessHandle(device: *mut SDL_GPUDevice, texture: *mut SDL_GPUTexture) -> u32;
+    pub fn SDL_ReleaseGPUTextureBindlessHandle(device: *mut SDL_GPUDevice, handle: u32);
+    pub fn SDL_AcquireGPUBufferBindlessHandle(device: *mut SDL_GPUDevice, buffer: *mut SDL_GPUBuffer) -> u32;
+    pub fn SDL_ReleaseGPUBufferBindlessHandle(device: *mut SDL_GPUDevice, handle: u32);
+    pub fn SDL_AcquireGPUSamplerBindlessHandle(device: *mut SDL_GPUDevice, sampler: *mut SDL_GPUSampler) -> u32;
+    pub fn SDL_ReleaseGPUSamplerBindlessHandle(device: *mut SDL_GPUDevice, handle: u32);
     pub fn SDL_IsGPUBindlessHandleValid(device: *mut SDL_GPUDevice, r#type: c_int, handle: u32) -> bool;
     pub fn SDL_DrawGPUPrimitivesIndirectCount(render_pass: *mut SDL_GPURenderPass, buffer: *mut SDL_GPUBuffer, offset: u32, count_buffer: *mut SDL_GPUBuffer, count_buffer_offset: u32, max_draw_count: u32, stride: u32);
     pub fn SDL_DrawGPUIndexedPrimitivesIndirectCount(render_pass: *mut SDL_GPURenderPass, buffer: *mut SDL_GPUBuffer, offset: u32, count_buffer: *mut SDL_GPUBuffer, count_buffer_offset: u32, max_draw_count: u32, stride: u32);
@@ -239,7 +239,7 @@ extern "C" {
     pub fn SDL_CreateGPUAccelerationStructure(device: *mut SDL_GPUDevice, createinfo: *const c_void) -> *mut SDL_GPUAccelerationStructure;
     pub fn SDL_ReleaseGPUAccelerationStructure(device: *mut SDL_GPUDevice, acceleration_structure: *mut SDL_GPUAccelerationStructure);
     pub fn SDL_BuildGPUAccelerationStructure(command_buffer: *mut SDL_GPUCommandBuffer, build_info: *const c_void) -> bool;
-    pub fn SDL_GetGPUAccelerationStructureBindlessHandle(device: *mut SDL_GPUDevice, acceleration_structure: *mut SDL_GPUAccelerationStructure) -> c_int;
+    pub fn SDL_GetGPUAccelerationStructureBindlessHandle(device: *mut SDL_GPUDevice, acceleration_structure: *mut SDL_GPUAccelerationStructure) -> u32;
     #[must_use]
     pub fn SDL_Init(flags: u32) -> bool;
     pub fn SDL_Quit();

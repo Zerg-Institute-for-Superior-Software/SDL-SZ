@@ -187,6 +187,7 @@ typedef struct AutomationBridgeState
     /* Main-thread marshaling slot */
     bool req_in_flight;
     bool req_done;
+    Uint64 req_seq;
     AutomationMainReqKind req_kind;
     bool req_capture_rgba; /* false = PNG, true = raw RGBA */
     char *req_response_json;
@@ -329,6 +330,11 @@ static bool automation_validate_local_endpoint(const char *endpoint)
     if (len >= sizeof(dummy.sun_path)) {
         return false;
     }
+    /* Require an absolute local filesystem path with no parent traversal or host:port schemes */
+    if (endpoint[0] != '/' || SDL_strstr(endpoint, "/../") != NULL ||
+        (len >= 3u && SDL_strcmp(endpoint + len - 3u, "/..") == 0)) {
+        return false;
+    }
     return true;
 #else
     return true;
@@ -448,7 +454,8 @@ static void jbuf_append_i64(JsonBuf *jb, Sint64 v)
     char tmp[32];
     const int n = SDL_snprintf(tmp, sizeof(tmp), "%" SDL_PRIs64, v);
     if (n > 0) {
-        jbuf_append_raw(jb, tmp, (size_t)n);
+        const size_t wlen = ((size_t)n < sizeof(tmp) - 1u) ? (size_t)n : (sizeof(tmp) - 1u);
+        jbuf_append_raw(jb, tmp, wlen);
     }
 }
 
@@ -457,7 +464,8 @@ static void jbuf_append_u64(JsonBuf *jb, Uint64 v)
     char tmp[32];
     const int n = SDL_snprintf(tmp, sizeof(tmp), "%" SDL_PRIu64, v);
     if (n > 0) {
-        jbuf_append_raw(jb, tmp, (size_t)n);
+        const size_t wlen = ((size_t)n < sizeof(tmp) - 1u) ? (size_t)n : (sizeof(tmp) - 1u);
+        jbuf_append_raw(jb, tmp, wlen);
     }
 }
 
@@ -468,9 +476,12 @@ static void jbuf_append_double(JsonBuf *jb, double v)
         return;
     }
     char tmp[64];
-    const int n = SDL_snprintf(tmp, sizeof(tmp), "%.6f", v);
+    const int n = (SDL_fabs(v) < 1e15)
+        ? SDL_snprintf(tmp, sizeof(tmp), "%.6f", v)
+        : SDL_snprintf(tmp, sizeof(tmp), "%.9g", v);
     if (n > 0) {
-        jbuf_append_raw(jb, tmp, (size_t)n);
+        const size_t wlen = ((size_t)n < sizeof(tmp) - 1u) ? (size_t)n : (sizeof(tmp) - 1u);
+        jbuf_append_raw(jb, tmp, wlen);
     }
 }
 
@@ -647,6 +658,11 @@ static const char *json_find_field(const char *json, const char *key)
     return NULL;
 }
 
+static bool json_is_delim(char c)
+{
+    return (c == '\0' || c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n');
+}
+
 static bool json_get_string(const char *json, const char *key, char *out, size_t cap)
 {
     const char *v = json_find_field(json, key);
@@ -655,6 +671,7 @@ static bool json_get_string(const char *json, const char *key, char *out, size_t
     }
     ++v;
     size_t pos = 0;
+    bool truncated = false;
     while (*v && *v != '"') {
         char c = *v++;
         if (c == '\\') {
@@ -674,10 +691,12 @@ static bool json_get_string(const char *json, const char *key, char *out, size_t
         }
         if (pos + 1u < cap) {
             out[pos++] = c;
+        } else {
+            truncated = true;
         }
     }
     out[pos] = '\0';
-    return (*v == '"');
+    return (*v == '"') && !truncated;
 }
 
 static bool json_get_int64(const char *json, const char *key, Sint64 *out)
@@ -722,19 +741,19 @@ static bool json_get_bool(const char *json, const char *key, bool *out)
     if (!v || !out) {
         return false;
     }
-    if (SDL_strncmp(v, "true", 4u) == 0) {
+    if (SDL_strncmp(v, "true", 4u) == 0 && json_is_delim(v[4])) {
         *out = true;
         return true;
     }
-    if (SDL_strncmp(v, "false", 5u) == 0) {
+    if (SDL_strncmp(v, "false", 5u) == 0 && json_is_delim(v[5])) {
         *out = false;
         return true;
     }
-    if (*v == '1') {
+    if (*v == '1' && json_is_delim(v[1])) {
         *out = true;
         return true;
     }
-    if (*v == '0') {
+    if (*v == '0' && json_is_delim(v[1])) {
         *out = false;
         return true;
     }
@@ -1045,6 +1064,7 @@ static char *automation_dispatch_main_thread(AutomationMainReqKind kind, bool ra
 
     g_auto.req_in_flight = true;
     g_auto.req_done = false;
+    const Uint64 my_seq = ++g_auto.req_seq;
     g_auto.req_kind = kind;
     g_auto.req_capture_rgba = raw_rgba;
     g_auto.req_response_json = NULL;
@@ -1060,11 +1080,12 @@ static char *automation_dispatch_main_thread(AutomationMainReqKind kind, bool ra
     }
 
     char *resp = NULL;
-    if (g_auto.req_done) {
+    if (g_auto.req_done && g_auto.req_seq == my_seq) {
         resp = g_auto.req_response_json;
         g_auto.req_response_json = NULL;
     } else {
-        /* Cancelled / timed out before main thread pumped */
+        /* Cancelled / timed out before main thread pumped; advance seq so late main-thread completion is discarded */
+        ++g_auto.req_seq;
         if (SDL_GetAtomicInt(&SDL_sz_automation_pending_requests) > 0) {
             SDL_AddAtomicInt(&SDL_sz_automation_pending_requests, -1);
         }
@@ -1354,6 +1375,8 @@ static void automation_win_serve_client(HANDLE pipe)
         size_t pos = 0;
         bool got_line = false;
         bool overflow = false;
+        bool has_nul = false;
+        Uint32 idle_ticks = 0;
 
         while (SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
             char ch = 0;
@@ -1374,13 +1397,18 @@ static void automation_win_serve_client(HANDLE pipe)
                         ok = GetOverlappedResult(pipe, &ov, &nread, FALSE);
                     } else if (wr == WAIT_TIMEOUT) {
                         CancelIo(pipe);
-                        CloseHandle(ov.hEvent);
-                        if (pos == 0) {
-                            continue;
+                        ok = GetOverlappedResult(pipe, &ov, &nread, TRUE);
+                        if (!ok || nread == 0) {
+                            CloseHandle(ov.hEvent);
+                            idle_ticks++;
+                            if ((pos == 0 && idle_ticks < 120u) || (pos > 0 && idle_ticks < 20u)) {
+                                continue;
+                            }
+                            goto done;
                         }
-                        goto done;
                     } else {
                         CancelIo(pipe);
+                        (void)GetOverlappedResult(pipe, &ov, &nread, TRUE);
                         CloseHandle(ov.hEvent);
                         goto done;
                     }
@@ -1392,6 +1420,11 @@ static void automation_win_serve_client(HANDLE pipe)
                     got_line = true;
                 }
                 break;
+            }
+            idle_ticks = 0;
+            if (ch == '\0') {
+                has_nul = true;
+                continue;
             }
             if (ch == '\n') {
                 got_line = true;
@@ -1412,7 +1445,8 @@ static void automation_win_serve_client(HANDLE pipe)
         line[pos] = '\0';
 
         char *resp = overflow ? automation_make_error_json("request_too_large")
-                              : automation_handle_request_line(NULL, line);
+                              : (has_nul ? automation_make_error_json("invalid_request")
+                                         : automation_handle_request_line(NULL, line));
         if (resp) {
             const size_t rlen = SDL_strlen(resp);
             char *wire = (char *)SDL_malloc(rlen + 2u);
@@ -1427,8 +1461,12 @@ static void automation_win_serve_client(HANDLE pipe)
                 if (wov.hEvent) {
                     if (!WriteFile(pipe, wire, (DWORD)(rlen + 1u), &written, &wov)) {
                         if (GetLastError() == ERROR_IO_PENDING) {
-                            (void)WaitForSingleObject(wov.hEvent, 2000);
-                            (void)GetOverlappedResult(pipe, &wov, &written, FALSE);
+                            HANDLE wwaits[2] = { wov.hEvent, g_auto.stop_event };
+                            const DWORD wwr = WaitForMultipleObjects(2, wwaits, FALSE, 2000);
+                            if (wwr != WAIT_OBJECT_0) {
+                                CancelIo(pipe);
+                            }
+                            (void)GetOverlappedResult(pipe, &wov, &written, TRUE);
                         }
                     }
                     CloseHandle(wov.hEvent);
@@ -1481,7 +1519,9 @@ static int SDLCALL automation_ipc_thread_fn(void *data)
                     DWORD dummy = 0;
                     connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE);
                 } else {
+                    DWORD dummy = 0;
                     CancelIo(pipe);
+                    (void)GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                 }
             }
         }
@@ -1499,8 +1539,36 @@ static int SDLCALL automation_ipc_thread_fn(void *data)
 
 #elif !defined(SDL_PLATFORM_EMSCRIPTEN)
 
+static bool automation_posix_send_all(int cfd, const char *buf, size_t len)
+{
+#ifdef MSG_NOSIGNAL
+    const int send_flags = MSG_NOSIGNAL;
+#else
+    const int send_flags = 0;
+#endif
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t w = send(cfd, buf + sent, len - sent, send_flags);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (w == 0) {
+            return false;
+        }
+        sent += (size_t)w;
+    }
+    return true;
+}
+
 static void automation_posix_serve_client(int cfd)
 {
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    (void)setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     char *line = (char *)SDL_malloc(AUTOMATION_MAX_LINE_BYTES + 1u);
     if (!line) {
         return;
@@ -1513,6 +1581,8 @@ static void automation_posix_serve_client(int cfd)
         size_t pos = 0;
         bool got_line = false;
         bool overflow = false;
+        bool has_nul = false;
+        Uint64 last_activity_ms = SDL_GetTicks();
 
         while (SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
             struct pollfd pfd;
@@ -1521,6 +1591,10 @@ static void automation_posix_serve_client(int cfd)
             pfd.revents = 0;
             const int pr = poll(&pfd, 1, 50);
             if (pr == 0) {
+                const Uint64 elapsed = SDL_GetTicks() - last_activity_ms;
+                if ((pos == 0 && elapsed > 30000u) || (pos > 0 && elapsed > 5000u)) {
+                    goto done;
+                }
                 continue;
             }
             if (pr < 0) {
@@ -1531,11 +1605,19 @@ static void automation_posix_serve_client(int cfd)
             }
             char ch = 0;
             const ssize_t n = read(cfd, &ch, 1);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
             if (n <= 0) {
                 if (pos > 0) {
                     got_line = true;
                 }
                 break;
+            }
+            last_activity_ms = SDL_GetTicks();
+            if (ch == '\0') {
+                has_nul = true;
+                continue;
             }
             if (ch == '\n') {
                 got_line = true;
@@ -1556,21 +1638,17 @@ static void automation_posix_serve_client(int cfd)
         line[pos] = '\0';
 
         char *resp = overflow ? automation_make_error_json("request_too_large")
-                              : automation_handle_request_line(NULL, line);
+                              : (has_nul ? automation_make_error_json("invalid_request")
+                                         : automation_handle_request_line(NULL, line));
         if (resp) {
             const size_t rlen = SDL_strlen(resp);
-            size_t sent = 0;
-            while (sent < rlen) {
-                const ssize_t w = write(cfd, resp + sent, rlen - sent);
-                if (w <= 0) {
-                    break;
-                }
-                sent += (size_t)w;
-            }
             const char nl = '\n';
-            const ssize_t wn = write(cfd, &nl, 1);
-            (void)wn;
+            const bool ok_send = automation_posix_send_all(cfd, resp, rlen) &&
+                                 automation_posix_send_all(cfd, &nl, 1u);
             SDL_free(resp);
+            if (!ok_send) {
+                break;
+            }
         }
     }
 
@@ -1695,6 +1773,7 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
     addr.sun_family = AF_UNIX;
     SDL_strlcpy(addr.sun_path, g_auto.endpoint, sizeof(addr.sun_path));
     (void)unlink(g_auto.endpoint);
+    (void)fchmod(fd, 0600);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         SDL_UnlockMutex(g_auto.lock);
@@ -1906,6 +1985,7 @@ int SDL_PumpAutomationRequests(void)
     if (g_auto.req_in_flight && !g_auto.req_done && g_auto.req_kind != AUTO_REQ_NONE) {
         const AutomationMainReqKind kind = g_auto.req_kind;
         const bool raw_rgba = g_auto.req_capture_rgba;
+        const Uint64 seq = g_auto.req_seq;
         SDL_UnlockMutex(g_auto.req_lock);
 
         char *resp = (kind == AUTO_REQ_INTROSPECT)
@@ -1913,7 +1993,7 @@ int SDL_PumpAutomationRequests(void)
                          : automation_exec_capture_main(raw_rgba);
 
         SDL_LockMutex(g_auto.req_lock);
-        if (g_auto.req_in_flight && !g_auto.req_done) {
+        if (g_auto.req_in_flight && !g_auto.req_done && g_auto.req_seq == seq) {
             g_auto.req_response_json = resp;
             g_auto.req_done = true;
             if (SDL_GetAtomicInt(&SDL_sz_automation_pending_requests) > 0) {

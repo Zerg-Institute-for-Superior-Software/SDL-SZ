@@ -149,6 +149,7 @@ CURATED_RAII_PAIRS: List[Tuple[str, str, str]] = [
     ("UniqueAudioStream", "SDL_AudioStream", "SDL_DestroyAudioStream"),
     ("UniqueAudioDSPNode", "SDL_AudioDSPNode", "SDL_DestroyAudioDSPNode"),
     ("UniqueAudioGraph", "SDL_AudioGraph", "SDL_DestroyAudioGraph"),
+    ("UniqueAudioHapticsBinding", "SDL_AudioHapticsBinding", "SDL_UnbindAudioStreamHaptics"),
     ("UniqueGamepad", "SDL_Gamepad", "SDL_CloseGamepad"),
     ("UniqueJoystick", "SDL_Joystick", "SDL_CloseJoystick"),
     ("UniqueHaptic", "SDL_Haptic", "SDL_CloseHaptic"),
@@ -285,14 +286,20 @@ FUNC_RE = re.compile(
 OPAQUE_STRUCT_RE = re.compile(r"typedef\s+struct\s+(SDL_\w+)\s+\1\s*;")
 DEF_STRUCT_RE = re.compile(r"typedef\s+struct\s+(?:SDL_\w+\s*)?\{[^}]*\}\s*(SDL_\w+)\s*;", flags=re.S)
 ENUM_RE = re.compile(r"typedef\s+enum\s+(?:SDL_\w+\s*)?\{(?P<body>[^}]*)\}\s*(?P<name>SDL_\w+)\s*;", flags=re.S)
+SCALAR_TYPEDEF_RE = re.compile(
+    r"typedef\s+(Uint8|Uint16|Uint32|Uint64|Sint8|Sint16|Sint32|Sint64|int|unsigned\s+int|size_t|float|double|bool)\s+(SDL_\w+)\s*;"
+)
 HINT_RE = re.compile(r'#define\s+(SDL_HINT_SZ_\w+)\s+"([^"]+)"')
 
 
-def parse_headers(include_dir: pathlib.Path) -> Tuple[List[FunctionDecl], List[EnumDecl], List[StructDecl], Dict[str, str]]:
+def parse_headers(
+    include_dir: pathlib.Path,
+) -> Tuple[List[FunctionDecl], List[EnumDecl], List[StructDecl], Dict[str, str], Dict[str, str]]:
     functions: List[FunctionDecl] = []
     enums: List[EnumDecl] = []
     structs: Dict[str, StructDecl] = {}
     hints: Dict[str, str] = {}
+    scalar_typedefs: Dict[str, str] = {}
     seen_funcs = set()
 
     for hdr in sorted(include_dir.glob("SDL*.h")):
@@ -304,6 +311,11 @@ def parse_headers(include_dir: pathlib.Path) -> Tuple[List[FunctionDecl], List[E
 
         cleaned = strip_comments_and_wiki(raw)
         is_native_hdr = hdr.name in NATIVE_SZ_HEADERS
+
+        for m in SCALAR_TYPEDEF_RE.finditer(cleaned):
+            base_t = clean_ws(m.group(1))
+            alias_t = m.group(2)
+            scalar_typedefs[alias_t] = base_t
 
         for m in OPAQUE_STRUCT_RE.finditer(cleaned):
             sname = m.group(1)
@@ -352,7 +364,7 @@ def parse_headers(include_dir: pathlib.Path) -> Tuple[List[FunctionDecl], List[E
                 )
             )
 
-    return functions, enums, sorted(structs.values(), key=lambda s: s.name), dict(sorted(hints.items()))
+    return functions, enums, sorted(structs.values(), key=lambda s: s.name), dict(sorted(hints.items())), scalar_typedefs
 
 
 # ---------------------------------------------------------------------------
@@ -394,11 +406,14 @@ C_TO_RUST_SCALAR = {
     "SDL_GPUTextureUsageFlags": "u32",
     "SDL_FlightRecorderFlags": "u32",
     "SDL_XRayFlags": "u32",
-    "SDL_GPUBindlessHandle": "u32",
-    "SDL_GPUTextureBindlessHandle": "u32",
-    "SDL_GPUBufferBindlessHandle": "u32",
-    "SDL_GPUSamplerBindlessHandle": "u32",
-    "SDL_GPUAccelerationStructureBindlessHandle": "u32",
+    "SDL_GPUTextureHandle": "u32",
+    "SDL_GPUBufferHandle": "u32",
+    "SDL_GPUSamplerHandle": "u32",
+    "SDL_GPUAccelerationStructureHandle": "u32",
+    "SDL_GPUTier2FeatureFlags": "u64",
+    "SDL_GPUASBuildFlags": "u32",
+    "SDL_GPUIOFlags": "u32",
+    "SDL_Time": "i64",
     "SDL_GPUQueueType": "c_int",
     "SDL_GPUIndexElementSize": "c_int",
     "SDL_GPUBindlessResourceType": "c_int",
@@ -436,7 +451,7 @@ def zig_ident(name: str) -> str:
     return f"@\"{name}\"" if name in ZIG_KEYWORDS else name
 
 
-def c_type_to_rust(ctype: str, known_opaque: set, is_return: bool = False) -> str:
+def c_type_to_rust(ctype: str, known_opaque: set, scalar_map: Dict[str, str], is_return: bool = False) -> str:
     t = clean_ws(ctype).replace("struct ", "")
     if is_return and t == "void":
         return "()"
@@ -446,21 +461,21 @@ def c_type_to_rust(ctype: str, known_opaque: set, is_return: bool = False) -> st
     ptrs = t.count("*")
     if ptrs >= 2:
         base = clean_ws(t.replace("*", "").replace("const", ""))
-        inner = C_TO_RUST_SCALAR.get(base, base if base in known_opaque else "c_void")
+        inner = scalar_map.get(base, base if base in known_opaque else "c_void")
         return f"*mut *mut {inner}"
     if ptrs == 1:
         is_const = "const " in t or t.startswith("const ")
         base = clean_ws(t.replace("*", "").replace("const", ""))
-        if base in C_TO_RUST_SCALAR:
-            inner = C_TO_RUST_SCALAR[base]
+        if base in scalar_map:
+            inner = scalar_map[base]
         elif base in known_opaque:
             inner = base
         else:
             inner = "c_void"
         return f"*const {inner}" if is_const else f"*mut {inner}"
     base = clean_ws(t.replace("const", ""))
-    if base in C_TO_RUST_SCALAR:
-        return C_TO_RUST_SCALAR[base]
+    if base in scalar_map:
+        return scalar_map[base]
     if base.startswith("SDL_"):
         return "c_int"
     return "c_int"
@@ -500,11 +515,14 @@ C_TO_ZIG_SCALAR = {
     "SDL_GPUTextureUsageFlags": "u32",
     "SDL_FlightRecorderFlags": "u32",
     "SDL_XRayFlags": "u32",
-    "SDL_GPUBindlessHandle": "u32",
-    "SDL_GPUTextureBindlessHandle": "u32",
-    "SDL_GPUBufferBindlessHandle": "u32",
-    "SDL_GPUSamplerBindlessHandle": "u32",
-    "SDL_GPUAccelerationStructureBindlessHandle": "u32",
+    "SDL_GPUTextureHandle": "u32",
+    "SDL_GPUBufferHandle": "u32",
+    "SDL_GPUSamplerHandle": "u32",
+    "SDL_GPUAccelerationStructureHandle": "u32",
+    "SDL_GPUTier2FeatureFlags": "u64",
+    "SDL_GPUASBuildFlags": "u32",
+    "SDL_GPUIOFlags": "u32",
+    "SDL_Time": "i64",
     "SDL_GPUQueueType": "c_int",
     "SDL_GPUIndexElementSize": "c_int",
     "SDL_GPUBindlessResourceType": "c_int",
@@ -531,7 +549,7 @@ C_TO_ZIG_SCALAR = {
 }
 
 
-def c_type_to_zig(ctype: str, known_opaque: set, is_return: bool = False) -> str:
+def c_type_to_zig(ctype: str, known_opaque: set, scalar_map: Dict[str, str], is_return: bool = False) -> str:
     t = clean_ws(ctype).replace("struct ", "")
     if is_return and t == "void":
         return "void"
@@ -539,6 +557,11 @@ def c_type_to_zig(ctype: str, known_opaque: set, is_return: bool = False) -> str
         return "?*const anyopaque"
     ptrs = t.count("*")
     if ptrs >= 2:
+        base = clean_ws(t.replace("*", "").replace("const", ""))
+        if base == "char":
+            return "?*?[*:0]u8"
+        if base == "Uint8" or base == "unsigned char":
+            return "?*?[*]u8"
         return "?*?*anyopaque"
     if ptrs == 1:
         is_const = "const " in t or t.startswith("const ")
@@ -549,13 +572,13 @@ def c_type_to_zig(ctype: str, known_opaque: set, is_return: bool = False) -> str
             return "?*const anyopaque" if is_const else "?*anyopaque"
         if base in known_opaque:
             return f"?*const {base}" if is_const else f"?*{base}"
-        if base in C_TO_ZIG_SCALAR:
-            inner = C_TO_ZIG_SCALAR[base]
+        if base in scalar_map:
+            inner = scalar_map[base]
             return f"?*const {inner}" if is_const else f"?*{inner}"
         return "?*const anyopaque" if is_const else "?*anyopaque"
     base = clean_ws(t.replace("const", ""))
-    if base in C_TO_ZIG_SCALAR:
-        return C_TO_ZIG_SCALAR[base]
+    if base in scalar_map:
+        return scalar_map[base]
     return "c_int"
 
 
@@ -799,6 +822,55 @@ private:
 
 {raii_lines}
 
+inline constexpr SDL_InitFlags kInitEvents = SDL_INIT_EVENTS;
+inline constexpr SDL_InitFlags kInitVideo = SDL_INIT_VIDEO;
+inline constexpr SDL_InitFlags kInitAudio = SDL_INIT_AUDIO;
+inline constexpr SDL_InitFlags kInitGamepad = SDL_INIT_GAMEPAD;
+
+[[nodiscard]] inline Result<void> init(SDL_InitFlags flags) noexcept
+{{
+    return SDL_Init(flags) ? Result<void>{{}} : last_error();
+}}
+inline void quit() noexcept {{ SDL_Quit(); }}
+
+class ScopedInit
+{{
+public:
+    ScopedInit() noexcept = default;
+    ~ScopedInit() noexcept
+    {{
+        if (initialized_) {{
+            SDL_Quit();
+        }}
+    }}
+    ScopedInit(const ScopedInit &) = delete;
+    ScopedInit &operator=(const ScopedInit &) = delete;
+    ScopedInit(ScopedInit &&other) noexcept : initialized_(std::exchange(other.initialized_, false)) {{}}
+    ScopedInit &operator=(ScopedInit &&other) noexcept
+    {{
+        if (this != &other) {{
+            if (initialized_) {{
+                SDL_Quit();
+            }}
+            initialized_ = std::exchange(other.initialized_, false);
+        }}
+        return *this;
+    }}
+
+    [[nodiscard]] static Result<ScopedInit> create(SDL_InitFlags flags) noexcept
+    {{
+        if (!SDL_Init(flags)) {{
+            return last_error();
+        }}
+        ScopedInit s;
+        s.initialized_ = true;
+        return s;
+    }}
+
+private:
+    bool initialized_ = false;
+}};
+
 namespace cpu
 {{
 [[nodiscard]] inline std::string_view simd_backend() noexcept
@@ -925,8 +997,62 @@ namespace audiodsp
         SDL_SetError("null graph");
         return last_error();
     }}
+    if (in_channels <= 0) {{
+        SDL_SetError("in_channels must be positive");
+        return last_error();
+    }}
+    const std::size_t frames = static_cast<std::size_t>(num_frames);
+    const std::size_t in_ch = static_cast<std::size_t>(in_channels);
+    if (frames > 0u && (in_ch > input.size() / frames || output.size() < frames)) {{
+        SDL_SetError("input or output span too small for num_frames");
+        return last_error();
+    }}
     return SDL_ProcessAudioGraph(graph, input.data(), in_channels, output.data(), num_frames) ? Result<void>{{}} : last_error();
 }}
+
+class AudioGraph
+{{
+public:
+    AudioGraph() noexcept = default;
+    AudioGraph(UniqueAudioGraph handle, int output_channels) noexcept
+        : handle_(std::move(handle)), output_channels_(output_channels) {{}}
+
+    [[nodiscard]] static Result<AudioGraph> create(int sample_rate, int output_channels) noexcept
+    {{
+        auto g = create_graph(sample_rate, output_channels);
+        if (!g) {{
+            return last_error();
+        }}
+        return AudioGraph(std::move(*g), output_channels);
+    }}
+
+    [[nodiscard]] SDL_AudioGraph *get() const noexcept {{ return handle_.get(); }}
+    [[nodiscard]] int output_channels() const noexcept {{ return output_channels_; }}
+
+    [[nodiscard]] Result<void> process(std::span<const float> input, int in_channels, std::span<float> output, Uint32 num_frames) noexcept
+    {{
+        if (!handle_) {{
+            SDL_SetError("null graph");
+            return last_error();
+        }}
+        if (in_channels <= 0 || output_channels_ <= 0) {{
+            SDL_SetError("channels must be positive");
+            return last_error();
+        }}
+        const std::size_t frames = static_cast<std::size_t>(num_frames);
+        const std::size_t in_ch = static_cast<std::size_t>(in_channels);
+        const std::size_t out_ch = static_cast<std::size_t>(output_channels_);
+        if (frames > 0u && (in_ch > input.size() / frames || out_ch > output.size() / frames)) {{
+            SDL_SetError("input or output span too small for num_frames * channels");
+            return last_error();
+        }}
+        return SDL_ProcessAudioGraph(handle_.get(), input.data(), in_channels, output.data(), num_frames) ? Result<void>{{}} : last_error();
+    }}
+
+private:
+    UniqueAudioGraph handle_{{}};
+    int output_channels_ = 0;
+}};
 }} // namespace audiodsp
 
 namespace automation
@@ -1064,10 +1190,15 @@ def emit_rust_sys_lib(
     functions: List[FunctionDecl],
     structs: List[StructDecl],
     hints: Dict[str, str],
+    scalar_typedefs: Dict[str, str],
 ) -> str:
     selected = [f for f in functions if (f.is_native_sz or f.name in CORE_FFI_FUNCS) and not f.is_variadic]
     opaque_names = sorted({s.name for s in structs if s.opaque})
     known_opaque = set(opaque_names)
+    scalar_map = dict(C_TO_RUST_SCALAR)
+    for alias, base in scalar_typedefs.items():
+        if alias not in scalar_map and base in C_TO_RUST_SCALAR:
+            scalar_map[alias] = C_TO_RUST_SCALAR[base]
 
     lines = [
         "// Auto-generated by build-scripts/gen-bindings.py — DO NOT EDIT MANUALLY.",
@@ -1095,9 +1226,9 @@ def emit_rust_sys_lib(
         rparams = []
         for idx, p in enumerate(f.params):
             pname = rust_ident(p.name if p.name else f"arg{idx}")
-            ptype = c_type_to_rust(p.c_type, known_opaque, is_return=False)
+            ptype = c_type_to_rust(p.c_type, known_opaque, scalar_map, is_return=False)
             rparams.append(f"{pname}: {ptype}")
-        ret = c_type_to_rust(f.return_type, known_opaque, is_return=True)
+        ret = c_type_to_rust(f.return_type, known_opaque, scalar_map, is_return=True)
         ret_sig = "" if ret == "()" else f" -> {ret}"
         if f.nodiscard:
             lines.append("    #[must_use]")
@@ -1218,15 +1349,22 @@ impl Drop for Properties {
 
 pub struct AudioGraph {
     ptr: *mut sys::SDL_AudioGraph,
+    output_channels: usize,
 }
 
 impl AudioGraph {
     pub fn new(sample_rate: i32, output_channels: i32) -> Result<Self> {
+        if output_channels <= 0 {
+            return Err(Error("output_channels must be positive".to_string()));
+        }
         let ptr = unsafe { sys::SDL_CreateAudioGraph(sample_rate, output_channels) };
         if ptr.is_null() {
             Err(last_error())
         } else {
-            Ok(Self { ptr })
+            Ok(Self {
+                ptr,
+                output_channels: output_channels as usize,
+            })
         }
     }
 
@@ -1234,7 +1372,27 @@ impl AudioGraph {
         self.ptr
     }
 
+    pub fn output_channels(&self) -> usize {
+        self.output_channels
+    }
+
     pub fn process(&mut self, input: &[f32], in_channels: i32, out_interleaved: &mut [f32], num_frames: u32) -> Result<()> {
+        if in_channels <= 0 {
+            return Err(Error("in_channels must be positive".to_string()));
+        }
+        let frames = num_frames as usize;
+        let needed_in = frames
+            .checked_mul(in_channels as usize)
+            .ok_or_else(|| Error("input sample count overflow".to_string()))?;
+        let needed_out = frames
+            .checked_mul(self.output_channels)
+            .ok_or_else(|| Error("output sample count overflow".to_string()))?;
+        if input.len() < needed_in {
+            return Err(Error("input slice shorter than num_frames * in_channels".to_string()));
+        }
+        if out_interleaved.len() < needed_out {
+            return Err(Error("output slice shorter than num_frames * output_channels".to_string()));
+        }
         let ok = unsafe {
             sys::SDL_ProcessAudioGraph(
                 self.ptr,
@@ -1320,10 +1478,15 @@ def emit_zig_bindings(
     functions: List[FunctionDecl],
     structs: List[StructDecl],
     hints: Dict[str, str],
+    scalar_typedefs: Dict[str, str],
 ) -> str:
     selected = [f for f in functions if (f.is_native_sz or f.name in CORE_FFI_FUNCS) and not f.is_variadic]
     opaque_names = sorted({s.name for s in structs if s.opaque})
     known_opaque = set(opaque_names)
+    scalar_map = dict(C_TO_ZIG_SCALAR)
+    for alias, base in scalar_typedefs.items():
+        if alias not in scalar_map and base in C_TO_ZIG_SCALAR:
+            scalar_map[alias] = C_TO_ZIG_SCALAR[base]
 
     lines = [
         "// Auto-generated by build-scripts/gen-bindings.py — DO NOT EDIT MANUALLY.",
@@ -1333,7 +1496,7 @@ def emit_zig_bindings(
         f"pub const total_api_count: usize = {len(functions)};",
         f"pub const native_api_count: usize = {sum(1 for f in functions if f.is_native_sz)};",
         "",
-        "pub const Error = error{SdlError};",
+        "pub const Error = error{ SdlError, InvalidBufferLength };",
         "",
     ]
 
@@ -1349,9 +1512,9 @@ def emit_zig_bindings(
         zparams = []
         for idx, p in enumerate(f.params):
             pname = zig_ident(p.name if p.name else f"arg{idx}")
-            ptype = c_type_to_zig(p.c_type, known_opaque, is_return=False)
+            ptype = c_type_to_zig(p.c_type, known_opaque, scalar_map, is_return=False)
             zparams.append(f"{pname}: {ptype}")
-        ret = c_type_to_zig(f.return_type, known_opaque, is_return=True)
+        ret = c_type_to_zig(f.return_type, known_opaque, scalar_map, is_return=True)
         lines.append(f'pub extern "c" fn {f.name}({", ".join(zparams)}) {ret};')
 
     lines.append("")
@@ -1388,19 +1551,30 @@ pub const Properties = struct {
 };
 
 pub const AudioGraph = struct {
-    ptr: *SDL_AudioGraph,
+    ptr: ?*SDL_AudioGraph,
+    output_channels: usize,
 
     pub fn init(sample_rate: c_int, output_channels: c_int) Error!AudioGraph {
+        if (output_channels <= 0) return Error.InvalidBufferLength;
         const p = SDL_CreateAudioGraph(sample_rate, output_channels) orelse return Error.SdlError;
-        return .{ .ptr = p };
+        return .{ .ptr = p, .output_channels = @intCast(output_channels) };
     }
 
     pub fn deinit(self: *AudioGraph) void {
-        SDL_DestroyAudioGraph(self.ptr);
+        if (self.ptr) |p| {
+            SDL_DestroyAudioGraph(p);
+            self.ptr = null;
+        }
     }
 
     pub fn process(self: *AudioGraph, input: []const f32, in_channels: c_int, out_samples: []f32, num_frames: u32) Error!void {
-        if (!SDL_ProcessAudioGraph(self.ptr, input.ptr, in_channels, out_samples.ptr, num_frames)) return Error.SdlError;
+        const p = self.ptr orelse return Error.SdlError;
+        if (in_channels <= 0) return Error.InvalidBufferLength;
+        const frames: usize = @intCast(num_frames);
+        const needed_in = std.math.mul(usize, frames, @intCast(in_channels)) catch return Error.InvalidBufferLength;
+        const needed_out = std.math.mul(usize, frames, self.output_channels) catch return Error.InvalidBufferLength;
+        if (input.len < needed_in or out_samples.len < needed_out) return Error.InvalidBufferLength;
+        if (!SDL_ProcessAudioGraph(p, input.ptr, in_channels, out_samples.ptr, num_frames)) return Error.SdlError;
     }
 };
 """
@@ -1409,16 +1583,16 @@ pub const AudioGraph = struct {
 
 
 def build_artifacts(include_dir: pathlib.Path) -> Dict[pathlib.Path, str]:
-    functions, enums, structs, hints = parse_headers(include_dir)
+    functions, enums, structs, hints, scalar_typedefs = parse_headers(include_dir)
     return {
         pathlib.Path("api_manifest.json"): emit_manifest(functions, enums, structs, hints),
         pathlib.Path("cpp23/sdl_sz.hpp"): emit_cpp23_header(functions),
         pathlib.Path("cpp23/sdl.sz.cppm"): emit_cpp23_module(functions),
         pathlib.Path("rust/sdl-sz-sys/Cargo.toml"): emit_rust_sys_cargo(),
-        pathlib.Path("rust/sdl-sz-sys/src/lib.rs"): emit_rust_sys_lib(functions, structs, hints),
+        pathlib.Path("rust/sdl-sz-sys/src/lib.rs"): emit_rust_sys_lib(functions, structs, hints, scalar_typedefs),
         pathlib.Path("rust/sdl-sz/Cargo.toml"): emit_rust_safe_cargo(),
         pathlib.Path("rust/sdl-sz/src/lib.rs"): emit_rust_safe_lib(),
-        pathlib.Path("zig/sdl_sz.zig"): emit_zig_bindings(functions, structs, hints),
+        pathlib.Path("zig/sdl_sz.zig"): emit_zig_bindings(functions, structs, hints, scalar_typedefs),
     }
 
 

@@ -1419,15 +1419,28 @@ static void simd_dispatch_kernels_guard_pages(void)
 
             for (size_t ti = 0; ti < num_tiers; ++ti) {
                 set_simd_mask(tiers[ti].mask);
-                GuardBuf db;
-                guard_buf_alloc(&db, bytes, GUARD_EDGE_RIGHT, 0, 0x5A);
-                SDL_memset4(db.ptr, pat, n);
-                CHECK(guard_buf_check_poison(&db));
-                if (bytes > 0) {
-                    CHECK(SDL_memcmp(db.ptr, ref_buf.ptr, bytes) == 0);
+                for (int pass = 0; pass < 2; ++pass) {
+                    const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                    const size_t align = (pass == 0) ? 0u : ((ci * 7u + ti * 3u + 1u) % 64u);
+                    GuardBuf db;
+                    guard_buf_alloc(&db, bytes, edge, align, 0x5A);
+                    SDL_SIMDDispatch_Memset4((Uint32 *)(void *)db.ptr, pat, n);
+                    CHECK(guard_buf_check_poison(&db));
+                    if (bytes > 0) {
+                        CHECK(SDL_memcmp(db.ptr, ref_buf.ptr, bytes) == 0);
+                    }
+                    CHECK_INT(SDL_crc32(0u, db.ptr, bytes), exp_crc);
+                    /* Also verify public SDL_memset4 wrapper on aligned & unaligned addresses */
+                    if (bytes > 0) {
+                        SDL_memset(db.ptr, 0, bytes);
+                    }
+                    SDL_memset4(db.ptr, pat, n);
+                    CHECK(guard_buf_check_poison(&db));
+                    if (bytes > 0) {
+                        CHECK(SDL_memcmp(db.ptr, ref_buf.ptr, bytes) == 0);
+                    }
+                    guard_buf_free(&db);
                 }
-                CHECK_INT(SDL_crc32(0u, db.ptr, bytes), exp_crc);
-                guard_buf_free(&db);
             }
             guard_buf_free(&ref_buf);
         }

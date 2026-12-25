@@ -90,15 +90,22 @@ impl Drop for Properties {
 
 pub struct AudioGraph {
     ptr: *mut sys::SDL_AudioGraph,
+    output_channels: usize,
 }
 
 impl AudioGraph {
     pub fn new(sample_rate: i32, output_channels: i32) -> Result<Self> {
+        if output_channels <= 0 {
+            return Err(Error("output_channels must be positive".to_string()));
+        }
         let ptr = unsafe { sys::SDL_CreateAudioGraph(sample_rate, output_channels) };
         if ptr.is_null() {
             Err(last_error())
         } else {
-            Ok(Self { ptr })
+            Ok(Self {
+                ptr,
+                output_channels: output_channels as usize,
+            })
         }
     }
 
@@ -106,7 +113,27 @@ impl AudioGraph {
         self.ptr
     }
 
+    pub fn output_channels(&self) -> usize {
+        self.output_channels
+    }
+
     pub fn process(&mut self, input: &[f32], in_channels: i32, out_interleaved: &mut [f32], num_frames: u32) -> Result<()> {
+        if in_channels <= 0 {
+            return Err(Error("in_channels must be positive".to_string()));
+        }
+        let frames = num_frames as usize;
+        let needed_in = frames
+            .checked_mul(in_channels as usize)
+            .ok_or_else(|| Error("input sample count overflow".to_string()))?;
+        let needed_out = frames
+            .checked_mul(self.output_channels)
+            .ok_or_else(|| Error("output sample count overflow".to_string()))?;
+        if input.len() < needed_in {
+            return Err(Error("input slice shorter than num_frames * in_channels".to_string()));
+        }
+        if out_interleaved.len() < needed_out {
+            return Err(Error("output slice shorter than num_frames * output_channels".to_string()));
+        }
         let ok = unsafe {
             sys::SDL_ProcessAudioGraph(
                 self.ptr,

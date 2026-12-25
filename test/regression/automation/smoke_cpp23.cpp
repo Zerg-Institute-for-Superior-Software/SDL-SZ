@@ -29,7 +29,8 @@ int main()
     static_assert(sdl::sz::kTotalApiCount >= 1000u);
     static_assert(sdl::sz::kNativeApiCount >= 100u);
 
-    if (!SDL_Init(SDL_INIT_EVENTS)) {
+    auto init_guard = sdl::sz::ScopedInit::create(sdl::sz::kInitEvents);
+    if (!init_guard) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
@@ -65,48 +66,58 @@ int main()
         }
     }
 
-    /* 3. X-Ray std::expected + RAII ScopedTrace */
+    /* 3. X-Ray std::expected + RAII ScopedTrace (tolerates -DSDL_SZ_XRAY=OFF compile-out) */
     {
         auto en = sdl::sz::xray::enable(SDL_XRAY_FLAG_ALL);
-        if (!en) {
-            std::fprintf(stderr, "xray::enable failed\n");
-            SDL_Quit();
+        if (en) {
+            {
+                sdl::sz::xray::ScopedTrace trace("bindings", "cpp23_smoke");
+                sdl::sz::xray::mark_frame();
+            }
+            auto st = sdl::sz::xray::stats();
+            if (!st || st->frame_number < 1u) {
+                std::fprintf(stderr, "xray::stats failed\n");
+                return 1;
+            }
+            sdl::sz::xray::disable();
+        } else if (en.error().find("disabled at compile time") == std::string_view::npos) {
+            std::fprintf(stderr, "xray::enable failed unexpectedly\n");
             return 1;
         }
-        {
-            sdl::sz::xray::ScopedTrace trace("bindings", "cpp23_smoke");
-            sdl::sz::xray::mark_frame();
-        }
-        auto st = sdl::sz::xray::stats();
-        if (!st || st->frame_number < 1u) {
-            std::fprintf(stderr, "xray::stats failed\n");
-            SDL_Quit();
-            return 1;
-        }
-        sdl::sz::xray::disable();
     }
 
-    /* 4. AudioDSP Graph + std::span */
+    /* 4. AudioDSP Graph + std::span + bounds validation */
     {
-        auto graph = sdl::sz::audiodsp::create_graph(48000, 2);
+        auto graph = sdl::sz::audiodsp::AudioGraph::create(48000, 2);
         auto node = sdl::sz::audiodsp::create_node(SDL_AUDIO_DSP_LIMITER, 48000, 2);
         if (!graph || !node) {
             std::fprintf(stderr, "audiodsp creation failed\n");
-            SDL_Quit();
             return 1;
         }
         if (!SDL_AddAudioGraphNode(graph->get(), node->get())) {
             std::fprintf(stderr, "SDL_AddAudioGraphNode failed\n");
-            SDL_Quit();
             return 1;
         }
         std::array<float, 64> in{};
         std::array<float, 64> out{};
         in.fill(0.25f);
-        auto res = sdl::sz::audiodsp::process_graph(graph->get(), in, 2, out, 32u);
+        auto res = graph->process(in, 2, out, 32u);
         if (!res) {
-            std::fprintf(stderr, "process_graph failed\n");
-            SDL_Quit();
+            std::fprintf(stderr, "AudioGraph::process failed\n");
+            return 1;
+        }
+        /* Regression: undersized input or output spans MUST be rejected before FFI call */
+        std::array<float, 8> tiny{};
+        if (graph->process(tiny, 2, out, 32u)) {
+            std::fprintf(stderr, "AudioGraph::process accepted undersized input\n");
+            return 1;
+        }
+        if (graph->process(in, 2, tiny, 32u)) {
+            std::fprintf(stderr, "AudioGraph::process accepted undersized output\n");
+            return 1;
+        }
+        if (sdl::sz::audiodsp::process_graph(graph->get(), tiny, 2, out, 32u)) {
+            std::fprintf(stderr, "process_graph accepted undersized input\n");
             return 1;
         }
     }
@@ -115,7 +126,5 @@ int main()
     (void)sdl::sz::flight_recorder::mode();
     (void)sdl::sz::automation::is_compiled_in();
     (void)sdl::sz::automation::is_active();
-
-    SDL_Quit();
     return 0;
 }

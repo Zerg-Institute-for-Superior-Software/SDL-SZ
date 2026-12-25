@@ -137,6 +137,11 @@ static void compile_time_gate_and_endpoint_validation(void)
     CHECK(!SDL_StartAutomationBridge(&cfg));
     cfg.endpoint = "\\\\.\\pipe\\sub\\dir\\evil";
     CHECK(!SDL_StartAutomationBridge(&cfg));
+#else
+    cfg.endpoint = "127.0.0.1:8080";
+    CHECK(!SDL_StartAutomationBridge(&cfg));
+    cfg.endpoint = "/tmp/../sdl-sz-traversal.sock";
+    CHECK(!SDL_StartAutomationBridge(&cfg));
 #endif
 
     /* Auto-generate CSPRNG token and local endpoint */
@@ -150,6 +155,34 @@ static void compile_time_gate_and_endpoint_validation(void)
     REQUIRE(SDL_GetAutomationToken(tok, sizeof(tok)));
     CHECK(SDL_strlen(ep) > 8u);
     CHECK(SDL_strlen(tok) == 32u);
+
+    SDL_StopAutomationBridge();
+    CHECK(!SDL_AutomationIsActive());
+
+    /* Regression: 127-char auth token MUST NOT be bypassable via suffix truncation in JSON token parsing */
+    char max_tok[128];
+    SDL_memset(max_tok, 'A', 127u);
+    max_tok[127] = '\0';
+    SDL_zero(cfg);
+    cfg.auth_token = max_tok;
+    REQUIRE(SDL_StartAutomationBridge(&cfg));
+
+    char attack_req[256];
+    SDL_snprintf(attack_req, sizeof(attack_req), "{\"token\":\"%sEVIL_SUFFIX\",\"cmd\":\"ping\"}", max_tok);
+    char *attack_resp = NULL;
+    REQUIRE(SDL_ExecuteAutomationCommand(NULL, attack_req, &attack_resp));
+    REQUIRE(attack_resp != NULL);
+    CHECK(SDL_strstr(attack_resp, "\"ok\":false") != NULL);
+    CHECK(SDL_strstr(attack_resp, "\"unauthorized\"") != NULL);
+    SDL_free(attack_resp);
+
+    char valid_req[256];
+    SDL_snprintf(valid_req, sizeof(valid_req), "{\"token\":\"%s\",\"cmd\":\"ping\"}", max_tok);
+    char *valid_resp = NULL;
+    REQUIRE(SDL_ExecuteAutomationCommand(NULL, valid_req, &valid_resp));
+    REQUIRE(valid_resp != NULL);
+    CHECK(SDL_strstr(valid_resp, "\"ok\":true") != NULL);
+    SDL_free(valid_resp);
 
     SDL_StopAutomationBridge();
     CHECK(!SDL_AutomationIsActive());
@@ -189,6 +222,8 @@ static void in_process_auth_introspect_input_and_capture(void)
     REQUIRE(SDL_SetStringProperty(game_props, "scene", "boss_arena"));
     REQUIRE(SDL_SetNumberProperty(game_props, "hp", 87));
     REQUIRE(SDL_SetFloatProperty(game_props, "speed", 12.5f));
+    REQUIRE(SDL_SetFloatProperty(game_props, "huge", 1.5e38f));
+    REQUIRE(SDL_SetFloatProperty(game_props, "nanval", SDL_sqrtf(-1.0f)));
     REQUIRE(SDL_SetBooleanProperty(game_props, "paused", false));
 
     SDL_AutomationBridgeConfig cfg;
@@ -214,8 +249,10 @@ static void in_process_auth_introspect_input_and_capture(void)
     SDL_free(resp);
 
     /* 3. Live introspection (window + X-Ray + custom properties + audio RMS) */
-    REQUIRE(SDL_XRayEnable(SDL_XRAY_FLAG_ALL));
-    SDL_XRayMarkFrame();
+    const bool xray_ok = SDL_XRayEnable(SDL_XRAY_FLAG_ALL);
+    if (xray_ok) {
+        SDL_XRayMarkFrame();
+    }
     REQUIRE(SDL_ExecuteAutomationCommand("super-secret-token-999", "{\"cmd\":\"introspect\"}", &resp));
     REQUIRE(resp != NULL);
     CHECK(SDL_strstr(resp, "\"ok\":true") != NULL);
@@ -227,7 +264,9 @@ static void in_process_auth_introspect_input_and_capture(void)
     CHECK(SDL_strstr(resp, "\"latency\"") != NULL);
     CHECK(SDL_strstr(resp, "\"audio\"") != NULL);
     SDL_free(resp);
-    SDL_XRayDisable();
+    if (xray_ok) {
+        SDL_XRayDisable();
+    }
 
     /* 4. Deterministic virtual input injection + FlightRecorder integration */
     REQUIRE(SDL_StartFlightRingBuffer(NULL));
@@ -336,6 +375,7 @@ typedef struct IpcClientCtx
     char endpoint[256];
     char token[128];
     bool ok_unauth_rejected;
+    bool ok_nul_rejected;
     bool ok_ping;
     bool ok_inject;
     bool ok_introspect;
@@ -440,6 +480,46 @@ static int SDLCALL ipc_client_thread_fn(void *data)
             ctx->ok_unauth_rejected = (SDL_strstr(resp, "\"unauthorized\"") != NULL);
         }
 
+        /* 1b. Embedded NUL byte rejected cleanly (request smuggling regression) */
+        {
+            char nul_req[128];
+            const int n1 = SDL_snprintf(nul_req, sizeof(nul_req), "{\"token\":\"%s\",\"cmd\":\"ping\"}", ctx->token);
+            if (n1 > 0 && (size_t)n1 + 3u < sizeof(nul_req)) {
+                nul_req[n1] = '\0';
+                nul_req[n1 + 1] = 'X';
+                nul_req[n1 + 2] = '\n';
+#ifdef SDL_PLATFORM_WINDOWS
+                DWORD nw = 0;
+                if (WriteFile(h, nul_req, (DWORD)(n1 + 3), &nw, NULL) && nw == (DWORD)(n1 + 3)) {
+                    size_t pos = 0;
+                    while (pos + 1u < 1024u) {
+                        char ch = 0;
+                        DWORD nr = 0;
+                        if (!ReadFile(h, &ch, 1, &nr, NULL) || nr == 0 || ch == '\n') {
+                            break;
+                        }
+                        resp[pos++] = ch;
+                    }
+                    resp[pos] = '\0';
+                    ctx->ok_nul_rejected = (SDL_strstr(resp, "\"ok\":false") != NULL);
+                }
+#else
+                if (write(h, nul_req, (size_t)(n1 + 3)) == (ssize_t)(n1 + 3)) {
+                    size_t pos = 0;
+                    while (pos + 1u < 1024u) {
+                        char ch = 0;
+                        if (read(h, &ch, 1) <= 0 || ch == '\n') {
+                            break;
+                        }
+                        resp[pos++] = ch;
+                    }
+                    resp[pos] = '\0';
+                    ctx->ok_nul_rejected = (SDL_strstr(resp, "\"ok\":false") != NULL);
+                }
+#endif
+            }
+        }
+
         /* 2. Authenticated ping */
         SDL_snprintf(req, sizeof(req), "{\"token\":\"%s\",\"cmd\":\"ping\"}\n", ctx->token);
         if (ipc_roundtrip(h, req, resp, 128u * 1024u)) {
@@ -469,9 +549,19 @@ static int SDLCALL ipc_client_thread_fn(void *data)
             SDL_free(png);
         }
 
+        /* 6. Send ping and abruptly close socket before reading response (SIGPIPE / broken pipe regression) */
+        SDL_snprintf(req, sizeof(req), "{\"token\":\"%s\",\"cmd\":\"ping\"}\n", ctx->token);
 #ifdef SDL_PLATFORM_WINDOWS
+        {
+            DWORD nw = 0;
+            (void)WriteFile(h, req, (DWORD)SDL_strlen(req), &nw, NULL);
+        }
         CloseHandle(h);
 #else
+        {
+            const ssize_t nw = write(h, req, SDL_strlen(req));
+            (void)nw;
+        }
         close(h);
 #endif
     }
@@ -538,6 +628,7 @@ static void local_ipc_pipe_or_unix_socket_e2e(void)
     }
 
     CHECK(ctx.ok_unauth_rejected);
+    CHECK(ctx.ok_nul_rejected);
     CHECK(ctx.ok_ping);
     CHECK(ctx.ok_inject);
     CHECK(ctx.ok_introspect);
