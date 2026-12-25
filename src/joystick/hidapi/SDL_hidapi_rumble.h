@@ -18,6 +18,9 @@
      misrepresented as being the original software.
   3. This notice may not be removed or altered from any source distribution.
 */
+#ifndef SDL_hidapi_rumble_h_
+#define SDL_hidapi_rumble_h_
+
 #include "SDL_internal.h"
 
 #ifdef SDL_JOYSTICK_HIDAPI
@@ -40,3 +43,5 @@ int SDL_HIDAPI_SendRumble(SDL_HIDAPI_Device *device, const Uint8 *data, int size
 void SDL_HIDAPI_QuitRumble(void);
 
 #endif // SDL_JOYSTICK_HIDAPI
+
+#endif // SDL_hidapi_rumble_h_
