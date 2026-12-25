@@ -8,4 +8,5 @@ add_sdl_regression_test(simd
         yuv_to_rgb_guard_pages
         audio_convert_and_resample_guard_pages
         checksum_and_hash_guard_pages
+        simd_dispatch_kernels_guard_pages
 )

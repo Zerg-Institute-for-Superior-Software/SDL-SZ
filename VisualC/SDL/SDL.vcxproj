@@ -428,6 +428,7 @@
     <ClInclude Include="..\..\include\SDL3\SDL_version.h" />
     <ClInclude Include="..\..\include\SDL3\SDL_video.h" />
     <ClInclude Include="..\..\include\SDL3\SDL_xray.h" />
+    <ClInclude Include="..\..\include\SDL3\SDL_automation.h" />
     <ClInclude Include="..\..\include\SDL3\SDL_vulkan.h" />
     <ClInclude Include="..\..\src\audio\directsound\SDL_directsound.h" />
     <ClInclude Include="..\..\src\audio\disk\SDL_diskaudio.h" />
@@ -447,6 +448,7 @@
     <ClInclude Include="..\..\src\core\SDL_flightrecorder_c.h" />
     <ClInclude Include="..\..\src\core\SDL_sandbox_c.h" />
     <ClInclude Include="..\..\src\core\SDL_xray_c.h" />
+    <ClInclude Include="..\..\src\core\SDL_automation_c.h" />
     <ClInclude Include="..\..\src\core\windows\gameinput\gameinput.h" />
     <ClInclude Include="..\..\src\core\windows\SDL_directx.h" />
     <ClInclude Include="..\..\src\core\windows\SDL_gameinput.h" />
@@ -680,6 +682,7 @@
     <ClInclude Include="..\..\src\sensor\windows\SDL_windowssensor.h" />
     <ClInclude Include="..\..\src\stdlib\SDL_casefolding.h" />
     <ClInclude Include="..\..\src\stdlib\SDL_getenv_c.h" />
+    <ClInclude Include="..\..\src\stdlib\SDL_simd_dispatch_c.h" />
     <ClInclude Include="..\..\src\stdlib\SDL_sysstdlib.h" />
     <ClInclude Include="..\..\src\stdlib\SDL_vacopy.h" />
     <ClInclude Include="..\..\src\storage\SDL_sysstorage.h" />
@@ -795,6 +798,7 @@
     <ClCompile Include="..\..\src\core\SDL_flightrecorder.c" />
     <ClCompile Include="..\..\src\core\SDL_sandbox.c" />
     <ClCompile Include="..\..\src\core\SDL_xray.c" />
+    <ClCompile Include="..\..\src\core\SDL_automation.c" />
     <ClCompile Include="..\..\src\core\windows\gameinput\gameinput.cpp">
       <PrecompiledHeaderOutputFile>$(IntDir)$(TargetName)_cpp.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
@@ -937,6 +941,7 @@
     <ClCompile Include="..\..\src\stdlib\SDL_memcpy.c" />
     <ClCompile Include="..\..\src\stdlib\SDL_memmove.c" />
     <ClCompile Include="..\..\src\stdlib\SDL_memset.c" />
+    <ClCompile Include="..\..\src\stdlib\SDL_simd_dispatch.c" />
     <ClCompile Include="..\..\src\stdlib\SDL_mslibc.c" />
     <ClCompile Include="..\..\src\stdlib\SDL_murmur3.c" />
     <ClCompile Include="..\..\src\stdlib\SDL_qsort.c" />

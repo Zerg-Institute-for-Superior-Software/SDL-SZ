@@ -19,6 +19,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 #include "SDL_internal.h"
+#include "SDL_simd_dispatch_c.h"
 
 
 #ifdef SDL_memset
@@ -162,68 +163,7 @@ void *SDL_memset4(void *dst, Uint32 val, size_t dwords)
         : "memory");
 #else
     Uint32 *p = SDL_static_cast(Uint32 *, dst);
-#if defined(SDL_SSE2_INTRINSICS) && (defined(__SSE2__) || defined(_M_AMD64) || defined(_M_X64))
-    if (dwords >= 4) {
-        while (((uintptr_t)p & 15) != 0) {
-            *p++ = val;
-            --dwords;
-        }
-        const __m128i v = _mm_set1_epi32((int)val);
-        while (dwords >= 16) {
-            _mm_store_si128((__m128i *)(p + 0), v);
-            _mm_store_si128((__m128i *)(p + 4), v);
-            _mm_store_si128((__m128i *)(p + 8), v);
-            _mm_store_si128((__m128i *)(p + 12), v);
-            p += 16;
-            dwords -= 16;
-        }
-        while (dwords >= 4) {
-            _mm_store_si128((__m128i *)p, v);
-            p += 4;
-            dwords -= 4;
-        }
-    }
-    while (dwords--) {
-        *p++ = val;
-    }
-#elif defined(SDL_NEON_INTRINSICS) && (defined(__aarch64__) || defined(_M_ARM64))
-    if (dwords >= 4) {
-        const uint32x4_t v = vdupq_n_u32(val);
-        while (dwords >= 16) {
-            vst1q_u32(p + 0, v);
-            vst1q_u32(p + 4, v);
-            vst1q_u32(p + 8, v);
-            vst1q_u32(p + 12, v);
-            p += 16;
-            dwords -= 16;
-        }
-        while (dwords >= 4) {
-            vst1q_u32(p, v);
-            p += 4;
-            dwords -= 4;
-        }
-    }
-    while (dwords--) {
-        *p++ = val;
-    }
-#else
-    if (((uintptr_t)p & 4) != 0) {
-        *p++ = val;
-        --dwords;
-    }
-    if (dwords >= 2) {
-        const Uint64 val8 = ((Uint64)val << 32) | (Uint64)val;
-        const size_t qwords = dwords >> 1;
-        Uint64 *p8 = SDL_static_cast(Uint64 *, (void *)p);
-        for (size_t i = 0; i < qwords; ++i) {
-            p8[i] = val8;
-        }
-        p += qwords << 1;
-    }
-    if (dwords & 1) {
-        *p = val;
-    }
-#endif
+    SDL_SIMDDispatch_Memset4(p, val, dwords);
 #endif
     return dst;
 }

@@ -37,6 +37,7 @@
 #include <SDL3/SDL_atomic.h>
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_audiodsp.h>
+#include <SDL3/SDL_automation.h>
 #include <SDL3/SDL_bits.h>
 #include <SDL3/SDL_blendmode.h>
 #include <SDL3/SDL_camera.h>

@@ -226,6 +226,15 @@
  * \sa SDL_AVX2_INTRINSICS
  */
 #define SDL_AVX512F_INTRINSICS 1
+
+/**
+ * Defined if (and only if) the compiler supports RISC-V Vector 1.0 intrinsics.
+ *
+ * If this macro is defined, SDL will have already included `<riscv_vector.h>`.
+ *
+ * \since This macro is available since SDL-SZ 3.6.0.
+ */
+#define SDL_RVV_INTRINSICS 1
 #endif
 
 /* Need to do this here because intrin.h has C++ code in it */
@@ -401,6 +410,11 @@ _m_prefetch(void *__P)
 #  define SDL_LASX_INTRINSICS 1
 #  include <lasxintrin.h>
 # endif
+#endif
+
+#if defined(__riscv) && defined(__riscv_vector) && !defined(SDL_DISABLE_RVV)
+# define SDL_RVV_INTRINSICS 1
+# include <riscv_vector.h>
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)

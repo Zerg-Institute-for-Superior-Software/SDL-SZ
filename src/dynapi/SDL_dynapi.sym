@@ -1475,6 +1475,25 @@ SDL3_0.0.0 {
     SDL_BindAudioStreamToHaptic;
     SDL_UpdateAudioHapticsBinding;
     SDL_UnbindAudioStreamHaptics;
+    SDL_AutomationIsCompiledIn;
+    SDL_StartAutomationBridge;
+    SDL_StopAutomationBridge;
+    SDL_AutomationIsActive;
+    SDL_GetAutomationEndpoint;
+    SDL_GetAutomationToken;
+    SDL_RegisterAutomationState;
+    SDL_RegisterAutomationRenderer;
+    SDL_RegisterAutomationSurface;
+    SDL_RegisterAutomationCaptureCallback;
+    SDL_PumpAutomationRequests;
+    SDL_ExecuteAutomationCommand;
+    SDL_HasAVX512BW;
+    SDL_HasAVX512VL;
+    SDL_HasAVX512VBMI;
+    SDL_HasAVX10;
+    SDL_HasARMSME;
+    SDL_HasRISCVRVV;
+    SDL_GetSIMDDispatchBackend;
     # extra symbols go here (don't modify this line)
   local: *;
 };

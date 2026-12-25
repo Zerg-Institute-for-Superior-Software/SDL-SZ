@@ -31,6 +31,7 @@
 #include "../timer/SDL_timer_c.h"
 #include "../core/SDL_flightrecorder_c.h"
 #include "../core/SDL_xray_c.h"
+#include "../core/SDL_automation_c.h"
 #include "../core/linux/SDL_udev.h"
 #ifndef SDL_JOYSTICK_DISABLED
 #include "../joystick/SDL_joystick_c.h"
@@ -1814,6 +1815,7 @@ static void SDL_PumpEventsInternal(bool push_sentinel)
 
     // Run any pending main thread callbacks
     SDL_RunMainThreadCallbacks();
+    SDL_AutomationPumpPendingIfNeeded();
 
     if (SDL_FlightRecorder_IsReplayingEvents()) {
         // Deterministic replay suppresses live OS input noise and injects the next recorded batch.

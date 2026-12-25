@@ -513,6 +513,9 @@
     <ClInclude Include="..\..\include\SDL3\SDL_xray.h">
       <Filter>API Headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\include\SDL3\SDL_automation.h">
+      <Filter>API Headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\SDL3\SDL_vulkan.h">
       <Filter>API Headers</Filter>
     </ClInclude>
@@ -1053,6 +1056,9 @@
     <ClInclude Include="..\..\src\core\SDL_xray_c.h">
       <Filter>core</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\core\SDL_automation_c.h">
+      <Filter>core</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\SDL3\SDL_storage.h">
       <Filter>API Headers</Filter>
     </ClInclude>
@@ -1225,6 +1231,9 @@
       <Filter>stdlib</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\stdlib\SDL_getenv_c.h">
+      <Filter>stdlib</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\stdlib\SDL_simd_dispatch_c.h">
       <Filter>stdlib</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\stdlib\SDL_vacopy.h">
@@ -1508,6 +1517,9 @@
       <Filter>core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\core\SDL_xray.c">
+      <Filter>core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\core\SDL_automation.c">
       <Filter>core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\core\windows\SDL_gameinput.cpp">
@@ -1922,6 +1934,9 @@
       <Filter>stdlib</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\stdlib\SDL_memset.c">
+      <Filter>stdlib</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\stdlib\SDL_simd_dispatch.c">
       <Filter>stdlib</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\stdlib\SDL_murmur3.c">

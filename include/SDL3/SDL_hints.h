@@ -3950,6 +3950,36 @@ extern "C" {
 #define SDL_HINT_SZ_TRACE_FORMAT "SDL_SZ_TRACE_FORMAT"
 
 /**
+ * Local IPC endpoint for the opt-in SDL-SZ Automation & AI-Agent Bridge.
+ *
+ * Only honored when SDL-SZ is compiled with `-DSDL_SZ_AUTOMATION_BRIDGE=ON`
+ * AND `SDL_HINT_SZ_AUTOMATION_TOKEN` is also set to a non-empty secret token.
+ * Must be a local-only endpoint (`\\.\pipe\<name>` on Windows, or a filesystem
+ * path for an `AF_UNIX` Unix domain socket on POSIX). Network/TCP endpoints
+ * are never supported.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_AUTOMATION_TOKEN
+ * \sa SDL_StartAutomationBridge
+ */
+#define SDL_HINT_SZ_AUTOMATION_ENDPOINT "SDL_SZ_AUTOMATION_ENDPOINT"
+
+/**
+ * Required per-session authentication token for the opt-in SDL-SZ Automation
+ * & AI-Agent Bridge.
+ *
+ * Only honored when SDL-SZ is compiled with `-DSDL_SZ_AUTOMATION_BRIDGE=ON`.
+ * Every IPC request must supply this exact token (verified in constant time).
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HINT_SZ_AUTOMATION_ENDPOINT
+ * \sa SDL_StartAutomationBridge
+ */
+#define SDL_HINT_SZ_AUTOMATION_TOKEN "SDL_SZ_AUTOMATION_TOKEN"
+
+/**
  * A variable controlling the spacing between the on-screen keyboard and text
  * input areas.
  *

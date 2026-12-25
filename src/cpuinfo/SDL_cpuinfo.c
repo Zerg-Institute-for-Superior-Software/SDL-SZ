@@ -22,6 +22,7 @@
 #include "SDL_internal.h"
 
 #include "SDL_cpuinfo_c.h"
+#include "../stdlib/SDL_simd_dispatch_c.h"
 
 #if defined(SDL_PLATFORM_WINDOWS)
 #include "../core/windows/SDL_windows.h"
@@ -115,9 +116,15 @@
 #define CPU_HAS_NEON     (1 << 9)
 #define CPU_HAS_AVX512F  (1 << 10)
 #define CPU_HAS_ARM_SIMD (1 << 11)
-#define CPU_HAS_LSX      (1 << 12)
-#define CPU_HAS_LASX     (1 << 13)
-#define CPU_HAS_SVE2     (1 << 14)
+#define CPU_HAS_LSX        (1u << 12)
+#define CPU_HAS_LASX       (1u << 13)
+#define CPU_HAS_SVE2       (1u << 14)
+#define CPU_HAS_AVX512BW   (1u << 15)
+#define CPU_HAS_AVX512VL   (1u << 16)
+#define CPU_HAS_AVX512VBMI (1u << 17)
+#define CPU_HAS_AVX10      (1u << 18)
+#define CPU_HAS_ARM_SME    (1u << 19)
+#define CPU_HAS_RISCV_RVV  (1u << 20)
 
 #define CPU_CFG2      0x2
 #define CPU_CFG2_LSX  (1 << 6)
@@ -207,30 +214,28 @@ done:
 }
 
 #if (defined(__GNUC__) || defined(__llvm__)) && defined(__i386__)
-#define cpuid(func, a, b, c, d)               \
+#define cpuid_ex(func, subfunc, a, b, c, d)   \
     __asm__ __volatile__(                     \
         "        movl %%ebx, %%esi  \n"       \
-        "        xorl %%ecx, %%ecx  \n"       \
         "        cpuid              \n"       \
         "        xchgl %%ebx, %%esi \n"       \
         : "=a"(a), "=&S"(b), "=c"(c), "=d"(d) \
-        : "a"(func)                           \
+        : "a"(func), "c"(subfunc)             \
         : "cc")
 #elif (defined(__GNUC__) || defined(__llvm__)) && defined(__x86_64__) && !defined(__arm64ec__)
-#define cpuid(func, a, b, c, d)               \
+#define cpuid_ex(func, subfunc, a, b, c, d)   \
     __asm__ __volatile__(                     \
         "        movq %%rbx, %%rsi  \n"       \
-        "        xorl %%ecx, %%ecx  \n"       \
         "        cpuid              \n"       \
         "        xchgq %%rbx, %%rsi \n"       \
         : "=a"(a), "=&S"(b), "=c"(c), "=d"(d) \
-        : "a"(func)                           \
+        : "a"(func), "c"(subfunc)             \
         : "cc")
 #elif defined(_MSC_VER) && defined(_M_IX86)
-#define cpuid(func, a, b, c, d) \
+#define cpuid_ex(func, subfunc, a, b, c, d) \
     __asm { \
         __asm mov eax, func \
-        __asm xor ecx, ecx \
+        __asm mov ecx, subfunc \
         __asm cpuid \
         __asm mov a, eax \
         __asm mov b, ebx \
@@ -239,25 +244,28 @@ done:
     }
 #elif (defined(_MSC_VER) && defined(_M_X64))
 // Use __cpuidex instead of __cpuid because ICL does not clear ecx register
-#define cpuid(func, a, b, c, d)      \
-    {                                \
-        int CPUInfo[4];              \
-        __cpuidex(CPUInfo, func, 0); \
-        a = CPUInfo[0];              \
-        b = CPUInfo[1];              \
-        c = CPUInfo[2];              \
-        d = CPUInfo[3];              \
+#define cpuid_ex(func, subfunc, a, b, c, d)     \
+    {                                           \
+        int CPUInfo[4];                         \
+        __cpuidex(CPUInfo, (func), (subfunc));  \
+        a = CPUInfo[0];                         \
+        b = CPUInfo[1];                         \
+        c = CPUInfo[2];                         \
+        d = CPUInfo[3];                         \
     }
 #else
-#define cpuid(func, a, b, c, d) \
-    do {                        \
-        a = b = c = d = 0;      \
-        (void)a;                \
-        (void)b;                \
-        (void)c;                \
-        (void)d;                \
+#define cpuid_ex(func, subfunc, a, b, c, d) \
+    do {                                    \
+        (void)(func);                       \
+        (void)(subfunc);                    \
+        a = b = c = d = 0;                  \
+        (void)a;                            \
+        (void)b;                            \
+        (void)c;                            \
+        (void)d;                            \
     } while (0)
 #endif
+#define cpuid(func, a, b, c, d) cpuid_ex(func, 0, a, b, c, d)
 
 static int CPU_CPUIDFeatures[4];
 static int CPU_CPUIDMaxFunction = 0;
@@ -511,6 +519,9 @@ static int CPU_haveNEON(void)
 #ifndef HWCAP2_SVE2
 #define HWCAP2_SVE2 (1 << 1)
 #endif
+#ifndef HWCAP2_SME
+#define HWCAP2_SME (1UL << 23)
+#endif
 
 static int CPU_haveSVE2(void)
 {
@@ -518,6 +529,35 @@ static int CPU_haveSVE2(void)
     ((defined(SDL_PLATFORM_LINUX) && defined(HAVE_GETAUXVAL)) || defined(SDL_PLATFORM_ANDROID))
     return ((getauxval(AT_HWCAP2) & HWCAP2_SVE2) == HWCAP2_SVE2)
         && ((getauxval(AT_HWCAP) & HWCAP_SVE) == HWCAP_SVE);
+#else
+    return 0;
+#endif
+}
+
+static int CPU_haveARMSME(void)
+{
+#if defined(__aarch64__) && defined(SDL_PLATFORM_APPLE) && defined(HAVE_SYSCTLBYNAME)
+    int has_sme = 0;
+    size_t len = sizeof(has_sme);
+    if (sysctlbyname("hw.optional.arm.FEAT_SME", &has_sme, &len, NULL, 0) == 0 && has_sme != 0) {
+        return 1;
+    }
+    return 0;
+#elif defined(__aarch64__) && \
+    ((defined(SDL_PLATFORM_LINUX) && defined(HAVE_GETAUXVAL)) || defined(SDL_PLATFORM_ANDROID))
+    return (getauxval(AT_HWCAP2) & HWCAP2_SME) == HWCAP2_SME;
+#else
+    return 0;
+#endif
+}
+
+static int CPU_haveRISCVRVV(void)
+{
+#if defined(__riscv) && defined(SDL_PLATFORM_LINUX) && defined(HAVE_GETAUXVAL)
+    /* Linux RISC-V AT_HWCAP bit ('V' - 'A') = bit 21 denotes Vector Extension */
+    return (getauxval(AT_HWCAP) & (1UL << ('V' - 'A'))) != 0;
+#elif defined(__riscv) && defined(__riscv_vector)
+    return 1;
 #else
     return 0;
 #endif
@@ -616,6 +656,26 @@ CPU_haveAVX512F(void)
 {
     return 0;
 }
+inline int
+CPU_haveAVX512BW(void)
+{
+    return 0;
+}
+inline int
+CPU_haveAVX512VL(void)
+{
+    return 0;
+}
+inline int
+CPU_haveAVX512VBMI(void)
+{
+    return 0;
+}
+inline int
+CPU_haveAVX10(void)
+{
+    return 0;
+}
 #else
 static int CPU_haveAVX512F(void)
 {
@@ -627,6 +687,71 @@ static int CPU_haveAVX512F(void)
         (void)d; // compiler warnings...
         cpuid(7, a, b, c, d);
         return b & 0x00010000;
+    }
+    return 0;
+}
+
+static int CPU_haveAVX512BW(void)
+{
+    if (CPU_OSSavesZMM && (CPU_CPUIDMaxFunction >= 7)) {
+        int a, b, c, d;
+        (void)a;
+        (void)b;
+        (void)c;
+        (void)d;
+        cpuid(7, a, b, c, d);
+        return ((Uint32)b & 0x40000000u) != 0;
+    }
+    return 0;
+}
+
+static int CPU_haveAVX512VL(void)
+{
+    if (CPU_OSSavesZMM && (CPU_CPUIDMaxFunction >= 7)) {
+        int a, b, c, d;
+        (void)a;
+        (void)b;
+        (void)c;
+        (void)d;
+        cpuid(7, a, b, c, d);
+        return ((Uint32)b & 0x80000000u) != 0;
+    }
+    return 0;
+}
+
+static int CPU_haveAVX512VBMI(void)
+{
+    if (CPU_OSSavesZMM && (CPU_CPUIDMaxFunction >= 7)) {
+        int a, b, c, d;
+        (void)a;
+        (void)b;
+        (void)c;
+        (void)d;
+        cpuid(7, a, b, c, d);
+        return ((Uint32)c & 0x00000002u) != 0;
+    }
+    return 0;
+}
+
+static int CPU_haveAVX10(void)
+{
+    if (CPU_OSSavesYMM && (CPU_CPUIDMaxFunction >= 7)) {
+        int a, b, c, d;
+        (void)a;
+        (void)b;
+        (void)c;
+        (void)d;
+        cpuid_ex(7, 0, a, b, c, d);
+        if (a >= 1) {
+            cpuid_ex(7, 1, a, b, c, d);
+            if (((Uint32)d & 0x00080000u) != 0) {
+                if (CPU_CPUIDMaxFunction >= 0x24) {
+                    cpuid_ex(0x24, 0, a, b, c, d);
+                    return ((Uint32)b & 0xFFu) >= 1u;
+                }
+                return 1;
+            }
+        }
     }
     return 0;
 }
@@ -974,6 +1099,14 @@ static Uint32 SDLCALL SDL_CPUFeatureMaskFromHint(void)
                 spot_mask = CPU_HAS_AVX2;
             } else if (ref_string_equals("avx512f", spot, end)) {
                 spot_mask = CPU_HAS_AVX512F;
+            } else if (ref_string_equals("avx512bw", spot, end)) {
+                spot_mask = CPU_HAS_AVX512BW;
+            } else if (ref_string_equals("avx512vl", spot, end)) {
+                spot_mask = CPU_HAS_AVX512VL;
+            } else if (ref_string_equals("avx512vbmi", spot, end)) {
+                spot_mask = CPU_HAS_AVX512VBMI;
+            } else if (ref_string_equals("avx10", spot, end)) {
+                spot_mask = CPU_HAS_AVX10;
             } else if (ref_string_equals("arm-simd", spot, end)) {
                 spot_mask = CPU_HAS_ARM_SIMD;
             } else if (ref_string_equals("neon", spot, end)) {
@@ -984,6 +1117,10 @@ static Uint32 SDLCALL SDL_CPUFeatureMaskFromHint(void)
                 spot_mask = CPU_HAS_LASX;
             } else if (ref_string_equals("sve2", spot, end)) {
                 spot_mask = CPU_HAS_SVE2;
+            } else if (ref_string_equals("sme", spot, end)) {
+                spot_mask = CPU_HAS_ARM_SME;
+            } else if (ref_string_equals("rvv", spot, end)) {
+                spot_mask = CPU_HAS_RISCV_RVV;
             } else {
                 // Ignore unknown/incorrect cpu feature(s)
                 continue;
@@ -1047,6 +1184,22 @@ static Uint32 SDL_GetCPUFeatures(void)
             features |= CPU_HAS_AVX512F;
             alignment = SDL_max(alignment, 64);
         }
+        if (CPU_haveAVX512BW()) {
+            features |= CPU_HAS_AVX512BW;
+            alignment = SDL_max(alignment, 64);
+        }
+        if (CPU_haveAVX512VL()) {
+            features |= CPU_HAS_AVX512VL;
+            alignment = SDL_max(alignment, 64);
+        }
+        if (CPU_haveAVX512VBMI()) {
+            features |= CPU_HAS_AVX512VBMI;
+            alignment = SDL_max(alignment, 64);
+        }
+        if (CPU_haveAVX10()) {
+            features |= CPU_HAS_AVX10;
+            alignment = SDL_max(alignment, 64);
+        }
         if (CPU_haveARMSIMD()) {
             features |= CPU_HAS_ARM_SIMD;
             alignment = SDL_max(alignment, 16);
@@ -1067,6 +1220,14 @@ static Uint32 SDL_GetCPUFeatures(void)
             features |= CPU_HAS_SVE2;
             alignment = SDL_max(alignment, 16);
         }
+        if (CPU_haveARMSME()) {
+            features |= CPU_HAS_ARM_SME;
+            alignment = SDL_max(alignment, 64);
+        }
+        if (CPU_haveRISCVRVV()) {
+            features |= CPU_HAS_RISCV_RVV;
+            alignment = SDL_max(alignment, 32);
+        }
         features &= SDL_CPUFeatureMaskFromHint();
 
         // Other threads may be here at the same time, so only store the final values.
@@ -1079,6 +1240,7 @@ static Uint32 SDL_GetCPUFeatures(void)
 
 void SDL_QuitCPUInfo(void) {
     SDL_SetAtomicU32(&SDL_CPUFeatures, SDL_CPUFEATURES_RESET_VALUE);
+    SDL_QuitSIMDDispatch();
 }
 
 #define CPU_FEATURE_AVAILABLE(f) ((SDL_GetCPUFeatures() & (f)) ? true : false)
@@ -1133,6 +1295,26 @@ bool SDL_HasAVX512F(void)
     return CPU_FEATURE_AVAILABLE(CPU_HAS_AVX512F);
 }
 
+bool SDL_HasAVX512BW(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_AVX512BW);
+}
+
+bool SDL_HasAVX512VL(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_AVX512VL);
+}
+
+bool SDL_HasAVX512VBMI(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_AVX512VBMI);
+}
+
+bool SDL_HasAVX10(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_AVX10);
+}
+
 bool SDL_HasARMSIMD(void)
 {
     return CPU_FEATURE_AVAILABLE(CPU_HAS_ARM_SIMD);
@@ -1156,6 +1338,16 @@ bool SDL_HasLASX(void)
 bool SDL_HasSVE2(void)
 {
     return CPU_FEATURE_AVAILABLE(CPU_HAS_SVE2);
+}
+
+bool SDL_HasARMSME(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_ARM_SME);
+}
+
+bool SDL_HasRISCVRVV(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_RISCV_RVV);
 }
 
 static int SDL_SystemRAM = 0;

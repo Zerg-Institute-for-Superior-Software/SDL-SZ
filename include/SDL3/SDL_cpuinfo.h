@@ -252,6 +252,80 @@ extern SDL_DECLSPEC bool SDLCALL SDL_HasAVX2(void);
 extern SDL_DECLSPEC bool SDLCALL SDL_HasAVX512F(void);
 
 /**
+ * Determine whether the CPU has AVX-512BW (byte and word) features.
+ *
+ * This always returns false on CPUs that aren't using x86/x86-64 instruction
+ * sets or when the OS does not save ZMM register state.
+ *
+ * \returns true if the CPU has AVX-512BW features or false if not.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HasAVX512F
+ * \sa SDL_HasAVX512VL
+ * \sa SDL_HasAVX512VBMI
+ * \sa SDL_HasAVX10
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_HasAVX512BW(void);
+
+/**
+ * Determine whether the CPU has AVX-512VL (vector length extensions) features.
+ *
+ * This always returns false on CPUs that aren't using x86/x86-64 instruction
+ * sets or when the OS does not save ZMM register state.
+ *
+ * \returns true if the CPU has AVX-512VL features or false if not.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HasAVX512F
+ * \sa SDL_HasAVX512BW
+ * \sa SDL_HasAVX512VBMI
+ * \sa SDL_HasAVX10
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_HasAVX512VL(void);
+
+/**
+ * Determine whether the CPU has AVX-512VBMI (vector byte manipulation) features.
+ *
+ * This always returns false on CPUs that aren't using x86/x86-64 instruction
+ * sets or when the OS does not save ZMM register state.
+ *
+ * \returns true if the CPU has AVX-512VBMI features or false if not.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HasAVX512F
+ * \sa SDL_HasAVX512BW
+ * \sa SDL_HasAVX512VL
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_HasAVX512VBMI(void);
+
+/**
+ * Determine whether the CPU has Intel AVX10 converged vector ISA features.
+ *
+ * This always returns false on CPUs that aren't using x86/x86-64 instruction
+ * sets or when the OS does not save extended vector register state.
+ *
+ * \returns true if the CPU has AVX10 features or false if not.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HasAVX512F
+ * \sa SDL_HasAVX512BW
+ * \sa SDL_HasAVX512VL
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_HasAVX10(void);
+
+/**
  * Determine whether the CPU has ARM SIMD (ARMv6) features.
  *
  * This is different from ARM NEON, which is a different instruction set.
@@ -292,6 +366,50 @@ extern SDL_DECLSPEC bool SDLCALL SDL_HasNEON(void);
  * \since This function is available since SDL 3.6.0.
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_HasSVE2(void);
+
+/**
+ * Determine whether the CPU has ARM SME (Scalable Matrix Extension) features.
+ *
+ * This always returns false on CPUs that aren't using ARM64 instruction sets.
+ *
+ * \returns true if the CPU has ARM SME features or false if not.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_HasNEON
+ * \sa SDL_HasSVE2
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_HasARMSME(void);
+
+/**
+ * Determine whether the CPU has RISC-V Vector Extension (RVV 1.0) features.
+ *
+ * This always returns false on CPUs that aren't using RISC-V instruction sets.
+ *
+ * \returns true if the CPU has RISC-V RVV features or false if not.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_HasRISCVRVV(void);
+
+/**
+ * Return the name of the active SDL-SZ runtime SIMD dispatch backend.
+ *
+ * Examples include `"AVX-512"`, `"AVX2"`, `"SSE4.1"`, `"SSE2"`, `"SVE2"`,
+ * `"NEON"`, `"RVV-1.0"`, and `"Scalar"`. The returned string reflects the
+ * effective feature mask (including `SDL_HINT_CPU_FEATURE_MASK`).
+ *
+ * \returns a static UTF-8 string identifying the active SIMD dispatch tier.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
+extern SDL_DECLSPEC const char * SDLCALL SDL_GetSIMDDispatchBackend(void);
 
 /**
  * Determine whether the CPU has LSX (LOONGARCH SIMD) features.

@@ -1,0 +1,2356 @@
+{
+  "schema_version": 1,
+  "generator": "build-scripts/gen-bindings.py",
+  "summary": {
+    "total_functions": 1477,
+    "native_sdl_sz_functions": 142,
+    "nodiscard_functions": 63,
+    "total_enums": 120,
+    "total_structs": 212,
+    "opaque_handles": 49,
+    "raii_handle_aliases": 24
+  },
+  "sdl_sz_hints": {
+    "SDL_HINT_SZ_AUTOMATION_ENDPOINT": "SDL_SZ_AUTOMATION_ENDPOINT",
+    "SDL_HINT_SZ_AUTOMATION_TOKEN": "SDL_SZ_AUTOMATION_TOKEN",
+    "SDL_HINT_SZ_FLIGHT_RECORDER_MODE": "SDL_SZ_FLIGHT_RECORDER_MODE",
+    "SDL_HINT_SZ_FLIGHT_RECORDER_PATH": "SDL_SZ_FLIGHT_RECORDER_PATH",
+    "SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY": "SDL_SZ_FLIGHT_RECORDER_RING_CAPACITY",
+    "SDL_HINT_SZ_GPU_SHADER_HOT_RELOAD": "SDL_SZ_GPU_SHADER_HOT_RELOAD",
+    "SDL_HINT_SZ_LATENCY_MODE": "SDL_SZ_LATENCY_MODE",
+    "SDL_HINT_SZ_RAW_INPUT_RING_CAPACITY": "SDL_SZ_RAW_INPUT_RING_CAPACITY",
+    "SDL_HINT_SZ_SANDBOX_DECODERS": "SDL_SZ_SANDBOX_DECODERS",
+    "SDL_HINT_SZ_SANDBOX_HELPER_PATH": "SDL_SZ_SANDBOX_HELPER_PATH",
+    "SDL_HINT_SZ_TRACE_EXPORT": "SDL_SZ_TRACE_EXPORT",
+    "SDL_HINT_SZ_TRACE_FORMAT": "SDL_SZ_TRACE_FORMAT",
+    "SDL_HINT_SZ_XRAY_HOTKEY": "SDL_SZ_XRAY_HOTKEY",
+    "SDL_HINT_SZ_XRAY_OVERLAY": "SDL_SZ_XRAY_OVERLAY"
+  },
+  "raii_pairs": [
+    {
+      "alias": "UniqueWindow",
+      "c_type": "SDL_Window",
+      "deleter": "SDL_DestroyWindow"
+    },
+    {
+      "alias": "UniqueRenderer",
+      "c_type": "SDL_Renderer",
+      "deleter": "SDL_DestroyRenderer"
+    },
+    {
+      "alias": "UniqueSurface",
+      "c_type": "SDL_Surface",
+      "deleter": "SDL_DestroySurface"
+    },
+    {
+      "alias": "UniqueTexture",
+      "c_type": "SDL_Texture",
+      "deleter": "SDL_DestroyTexture"
+    },
+    {
+      "alias": "UniquePalette",
+      "c_type": "SDL_Palette",
+      "deleter": "SDL_DestroyPalette"
+    },
+    {
+      "alias": "UniqueCursor",
+      "c_type": "SDL_Cursor",
+      "deleter": "SDL_DestroyCursor"
+    },
+    {
+      "alias": "UniqueGPUDevice",
+      "c_type": "SDL_GPUDevice",
+      "deleter": "SDL_DestroyGPUDevice"
+    },
+    {
+      "alias": "UniqueAudioStream",
+      "c_type": "SDL_AudioStream",
+      "deleter": "SDL_DestroyAudioStream"
+    },
+    {
+      "alias": "UniqueAudioDSPNode",
+      "c_type": "SDL_AudioDSPNode",
+      "deleter": "SDL_DestroyAudioDSPNode"
+    },
+    {
+      "alias": "UniqueAudioGraph",
+      "c_type": "SDL_AudioGraph",
+      "deleter": "SDL_DestroyAudioGraph"
+    },
+    {
+      "alias": "UniqueGamepad",
+      "c_type": "SDL_Gamepad",
+      "deleter": "SDL_CloseGamepad"
+    },
+    {
+      "alias": "UniqueJoystick",
+      "c_type": "SDL_Joystick",
+      "deleter": "SDL_CloseJoystick"
+    },
+    {
+      "alias": "UniqueHaptic",
+      "c_type": "SDL_Haptic",
+      "deleter": "SDL_CloseHaptic"
+    },
+    {
+      "alias": "UniqueSensor",
+      "c_type": "SDL_Sensor",
+      "deleter": "SDL_CloseSensor"
+    },
+    {
+      "alias": "UniqueCamera",
+      "c_type": "SDL_Camera",
+      "deleter": "SDL_CloseCamera"
+    },
+    {
+      "alias": "UniqueProcess",
+      "c_type": "SDL_Process",
+      "deleter": "SDL_DestroyProcess"
+    },
+    {
+      "alias": "UniqueMutex",
+      "c_type": "SDL_Mutex",
+      "deleter": "SDL_DestroyMutex"
+    },
+    {
+      "alias": "UniqueCondition",
+      "c_type": "SDL_Condition",
+      "deleter": "SDL_DestroyCondition"
+    },
+    {
+      "alias": "UniqueRWLock",
+      "c_type": "SDL_RWLock",
+      "deleter": "SDL_DestroyRWLock"
+    },
+    {
+      "alias": "UniqueSemaphore",
+      "c_type": "SDL_Semaphore",
+      "deleter": "SDL_DestroySemaphore"
+    },
+    {
+      "alias": "UniqueEnvironment",
+      "c_type": "SDL_Environment",
+      "deleter": "SDL_DestroyEnvironment"
+    },
+    {
+      "alias": "UniqueAsyncIOQueue",
+      "c_type": "SDL_AsyncIOQueue",
+      "deleter": "SDL_DestroyAsyncIOQueue"
+    },
+    {
+      "alias": "UniqueTray",
+      "c_type": "SDL_Tray",
+      "deleter": "SDL_DestroyTray"
+    }
+  ],
+  "native_sdl_sz_functions": [
+    {
+      "name": "SDL_CreateAudioDSPNode",
+      "header": "SDL_audiodsp.h",
+      "return_type": "SDL_AudioDSPNode *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "type",
+          "type": "SDL_AudioDSPNodeType"
+        },
+        {
+          "name": "sample_rate",
+          "type": "int"
+        },
+        {
+          "name": "channels",
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DestroyAudioDSPNode",
+      "header": "SDL_audiodsp.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetAudioDSPNodeHRTFParams",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        },
+        {
+          "name": "params",
+          "type": "const SDL_AudioHRTFParams *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetAudioDSPNodeBiquadParams",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        },
+        {
+          "name": "params",
+          "type": "const SDL_AudioBiquadParams *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetAudioDSPNodeReverbParams",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        },
+        {
+          "name": "params",
+          "type": "const SDL_AudioReverbParams *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetAudioDSPNodeLimiterParams",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        },
+        {
+          "name": "params",
+          "type": "const SDL_AudioLimiterParams *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ProcessAudioDSPNode",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        },
+        {
+          "name": "input",
+          "type": "const float *"
+        },
+        {
+          "name": "in_channels",
+          "type": "int"
+        },
+        {
+          "name": "output",
+          "type": "float *"
+        },
+        {
+          "name": "num_frames",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CreateAudioGraph",
+      "header": "SDL_audiodsp.h",
+      "return_type": "SDL_AudioGraph *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "sample_rate",
+          "type": "int"
+        },
+        {
+          "name": "channels",
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DestroyAudioGraph",
+      "header": "SDL_audiodsp.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "graph",
+          "type": "SDL_AudioGraph *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AddAudioGraphNode",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "graph",
+          "type": "SDL_AudioGraph *"
+        },
+        {
+          "name": "node",
+          "type": "SDL_AudioDSPNode *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ProcessAudioGraph",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "graph",
+          "type": "SDL_AudioGraph *"
+        },
+        {
+          "name": "input",
+          "type": "const float *"
+        },
+        {
+          "name": "in_channels",
+          "type": "int"
+        },
+        {
+          "name": "output",
+          "type": "float *"
+        },
+        {
+          "name": "num_frames",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetAudioGraphRMS",
+      "header": "SDL_audiodsp.h",
+      "return_type": "float",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "graph",
+          "type": "SDL_AudioGraph *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_EncodeAudioToHapticsFrame",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "pcm",
+          "type": "const float *"
+        },
+        {
+          "name": "num_frames",
+          "type": "Uint32"
+        },
+        {
+          "name": "channels",
+          "type": "int"
+        },
+        {
+          "name": "sample_rate",
+          "type": "int"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_AudioHapticsConfig *"
+        },
+        {
+          "name": "out_frame",
+          "type": "SDL_AudioHapticsFrame *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_BindAudioStreamToGamepad",
+      "header": "SDL_audiodsp.h",
+      "return_type": "SDL_AudioHapticsBinding *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "stream",
+          "type": "SDL_AudioStream *"
+        },
+        {
+          "name": "gamepad",
+          "type": "SDL_Gamepad *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_AudioHapticsConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_BindAudioStreamToHaptic",
+      "header": "SDL_audiodsp.h",
+      "return_type": "SDL_AudioHapticsBinding *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "stream",
+          "type": "SDL_AudioStream *"
+        },
+        {
+          "name": "haptic",
+          "type": "SDL_Haptic *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_AudioHapticsConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_UpdateAudioHapticsBinding",
+      "header": "SDL_audiodsp.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "binding",
+          "type": "SDL_AudioHapticsBinding *"
+        },
+        {
+          "name": "out_frame",
+          "type": "SDL_AudioHapticsFrame *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_UnbindAudioStreamHaptics",
+      "header": "SDL_audiodsp.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "binding",
+          "type": "SDL_AudioHapticsBinding *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AutomationIsCompiledIn",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_StartAutomationBridge",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "config",
+          "type": "const SDL_AutomationBridgeConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StopAutomationBridge",
+      "header": "SDL_automation.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_AutomationIsActive",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_GetAutomationEndpoint",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "buf",
+          "type": "char *"
+        },
+        {
+          "name": "maxlen",
+          "type": "size_t"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetAutomationToken",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "buf",
+          "type": "char *"
+        },
+        {
+          "name": "maxlen",
+          "type": "size_t"
+        }
+      ]
+    },
+    {
+      "name": "SDL_RegisterAutomationState",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "namespace_name",
+          "type": "const char *"
+        },
+        {
+          "name": "props",
+          "type": "SDL_PropertiesID"
+        }
+      ]
+    },
+    {
+      "name": "SDL_RegisterAutomationRenderer",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "renderer",
+          "type": "SDL_Renderer *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_RegisterAutomationSurface",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "surface",
+          "type": "SDL_Surface *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_RegisterAutomationCaptureCallback",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "callback",
+          "type": "SDL_AutomationCaptureCallback"
+        },
+        {
+          "name": "userdata",
+          "type": "void *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_PumpAutomationRequests",
+      "header": "SDL_automation.h",
+      "return_type": "int",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_ExecuteAutomationCommand",
+      "header": "SDL_automation.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "auth_token",
+          "type": "const char *"
+        },
+        {
+          "name": "request_json",
+          "type": "const char *"
+        },
+        {
+          "name": "response_json_out",
+          "type": "char **"
+        }
+      ]
+    },
+    {
+      "name": "SDL_HasAVX512BW",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_HasAVX512VL",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_HasAVX512VBMI",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_HasAVX10",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_HasARMSME",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_HasRISCVRVV",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_GetSIMDDispatchBackend",
+      "header": "SDL_cpuinfo.h",
+      "return_type": "const char *",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_StartFlightRecording",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_FlightRecorderConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StartFlightRecordingIO",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "dst",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "closeio",
+          "type": "bool"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_FlightRecorderConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StartFlightRingBuffer",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "config",
+          "type": "const SDL_FlightRecorderConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DumpFlightRecorderRingBuffer",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DumpFlightRecorderRingBufferIO",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "dst",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "closeio",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StartFlightReplay",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_FlightRecorderConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StartFlightReplayIO",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "src",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "closeio",
+          "type": "bool"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_FlightRecorderConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StopFlightRecorder",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_GetFlightRecorderMode",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "SDL_FlightRecorderMode",
+      "nodiscard": true,
+      "params": []
+    },
+    {
+      "name": "SDL_GetFlightRecorderStats",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "stats",
+          "type": "SDL_FlightRecorderStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_StepFlightRecorderFrame",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_AddFlightRecorderMarker",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "label",
+          "type": "const char *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AddFlightRecorderStateHash",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "hash",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetFlightRecorderDivergenceCallback",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "callback",
+          "type": "SDL_FlightRecorderDivergenceCallback"
+        },
+        {
+          "name": "userdata",
+          "type": "void *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ValidateFlightRecording",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *"
+        },
+        {
+          "name": "out_stats",
+          "type": "SDL_FlightRecorderStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ValidateFlightRecordingIO",
+      "header": "SDL_flightrecorder.h",
+      "return_type": "bool",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "src",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "closeio",
+          "type": "bool"
+        },
+        {
+          "name": "out_stats",
+          "type": "SDL_FlightRecorderStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetGPUShaderHotReloadEnabled",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SDL_IsGPUShaderHotReloadEnabled",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetGPUShaderHotReloadCompiler",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "compiler",
+          "type": "SDL_GPUShaderCompileCallback"
+        },
+        {
+          "name": "userdata",
+          "type": "void *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetGPUShaderHotReloadEventCallback",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "callback",
+          "type": "SDL_GPUShaderHotReloadEventCallback"
+        },
+        {
+          "name": "userdata",
+          "type": "void *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TriggerGPUShaderHotReloadCheck",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_PollGPUShaderHotReload",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "Uint32",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUShaderHotReloadStats",
+      "header": "SDL_gpu_hotreload.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "stats",
+          "type": "SDL_GPUHotReloadStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CreateGPUIOQueue",
+      "header": "SDL_gpu_io.h",
+      "return_type": "SDL_GPUIOQueue *",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "createinfo",
+          "type": "const SDL_GPUIOQueueCreateInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DestroyGPUIOQueue",
+      "header": "SDL_gpu_io.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_LoadFileToGPUBufferAsync",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        },
+        {
+          "name": "info",
+          "type": "const SDL_GPUBufferLoadInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_LoadFileToGPUTextureAsync",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        },
+        {
+          "name": "info",
+          "type": "const SDL_GPUTextureLoadInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SubmitGPUIOQueue",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUIOOutcome",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        },
+        {
+          "name": "outcome",
+          "type": "SDL_GPUIOOutcome *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_WaitGPUIOOutcome",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        },
+        {
+          "name": "outcome",
+          "type": "SDL_GPUIOOutcome *"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "Sint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CancelGPUIOQueue",
+      "header": "SDL_gpu_io.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUIOQueueStats",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        },
+        {
+          "name": "stats",
+          "type": "SDL_GPUIOQueueStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUIOQueueBackend",
+      "header": "SDL_gpu_io.h",
+      "return_type": "SDL_GPUIOBackendType",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GPUIOQueueSupportsCodec",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "queue",
+          "type": "SDL_GPUIOQueue *"
+        },
+        {
+          "name": "codec",
+          "type": "SDL_GPUCompressionCodec"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CompressGPUIOData",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "codec",
+          "type": "SDL_GPUCompressionCodec"
+        },
+        {
+          "name": "src",
+          "type": "const void *"
+        },
+        {
+          "name": "src_size",
+          "type": "size_t"
+        },
+        {
+          "name": "dst",
+          "type": "void *"
+        },
+        {
+          "name": "dst_capacity",
+          "type": "size_t"
+        },
+        {
+          "name": "out_compressed_size",
+          "type": "size_t *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DecompressGPUIOData",
+      "header": "SDL_gpu_io.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "codec",
+          "type": "SDL_GPUCompressionCodec"
+        },
+        {
+          "name": "src",
+          "type": "const void *"
+        },
+        {
+          "name": "src_size",
+          "type": "size_t"
+        },
+        {
+          "name": "dst",
+          "type": "void *"
+        },
+        {
+          "name": "dst_size",
+          "type": "size_t"
+        },
+        {
+          "name": "out_decompressed_size",
+          "type": "size_t *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUTier2Capabilities",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "capabilities",
+          "type": "SDL_GPUTier2Capabilities *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AcquireGPUTextureBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUTextureHandle",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "texture",
+          "type": "SDL_GPUTexture *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseGPUTextureBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "handle",
+          "type": "SDL_GPUTextureHandle"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AcquireGPUBufferBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUBufferHandle",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "buffer",
+          "type": "SDL_GPUBuffer *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseGPUBufferBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "handle",
+          "type": "SDL_GPUBufferHandle"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AcquireGPUSamplerBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUSamplerHandle",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "sampler",
+          "type": "SDL_GPUSampler *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseGPUSamplerBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "handle",
+          "type": "SDL_GPUSamplerHandle"
+        }
+      ]
+    },
+    {
+      "name": "SDL_IsGPUBindlessHandleValid",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "type",
+          "type": "SDL_GPUBindlessResourceType"
+        },
+        {
+          "name": "handle",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DrawGPUPrimitivesIndirectCount",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "render_pass",
+          "type": "SDL_GPURenderPass *"
+        },
+        {
+          "name": "buffer",
+          "type": "SDL_GPUBuffer *"
+        },
+        {
+          "name": "offset",
+          "type": "Uint32"
+        },
+        {
+          "name": "count_buffer",
+          "type": "SDL_GPUBuffer *"
+        },
+        {
+          "name": "count_buffer_offset",
+          "type": "Uint32"
+        },
+        {
+          "name": "max_draw_count",
+          "type": "Uint32"
+        },
+        {
+          "name": "stride",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DrawGPUIndexedPrimitivesIndirectCount",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "render_pass",
+          "type": "SDL_GPURenderPass *"
+        },
+        {
+          "name": "buffer",
+          "type": "SDL_GPUBuffer *"
+        },
+        {
+          "name": "offset",
+          "type": "Uint32"
+        },
+        {
+          "name": "count_buffer",
+          "type": "SDL_GPUBuffer *"
+        },
+        {
+          "name": "count_buffer_offset",
+          "type": "Uint32"
+        },
+        {
+          "name": "max_draw_count",
+          "type": "Uint32"
+        },
+        {
+          "name": "stride",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AcquireGPUCommandBufferOnQueue",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUCommandBuffer *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "queue_type",
+          "type": "SDL_GPUQueueType"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CreateGPUTimelineSemaphore",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUTimelineSemaphore *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "initial_value",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseGPUTimelineSemaphore",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "semaphore",
+          "type": "SDL_GPUTimelineSemaphore *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUTimelineSemaphoreValue",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "Uint64",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "semaphore",
+          "type": "SDL_GPUTimelineSemaphore *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SignalGPUTimelineSemaphore",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "semaphore",
+          "type": "SDL_GPUTimelineSemaphore *"
+        },
+        {
+          "name": "value",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_WaitGPUTimelineSemaphore",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "semaphore",
+          "type": "SDL_GPUTimelineSemaphore *"
+        },
+        {
+          "name": "value",
+          "type": "Uint64"
+        },
+        {
+          "name": "timeout_ns",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AddGPUCommandBufferWaitSemaphore",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "command_buffer",
+          "type": "SDL_GPUCommandBuffer *"
+        },
+        {
+          "name": "semaphore",
+          "type": "SDL_GPUTimelineSemaphore *"
+        },
+        {
+          "name": "wait_value",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AddGPUCommandBufferSignalSemaphore",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "command_buffer",
+          "type": "SDL_GPUCommandBuffer *"
+        },
+        {
+          "name": "semaphore",
+          "type": "SDL_GPUTimelineSemaphore *"
+        },
+        {
+          "name": "signal_value",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CreateGPUMeshPipeline",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUMeshPipeline *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "createinfo",
+          "type": "const SDL_GPUMeshPipelineCreateInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseGPUMeshPipeline",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "pipeline",
+          "type": "SDL_GPUMeshPipeline *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_BindGPUMeshPipeline",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "render_pass",
+          "type": "SDL_GPURenderPass *"
+        },
+        {
+          "name": "pipeline",
+          "type": "SDL_GPUMeshPipeline *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DrawGPUMeshTasks",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "render_pass",
+          "type": "SDL_GPURenderPass *"
+        },
+        {
+          "name": "groupcount_x",
+          "type": "Uint32"
+        },
+        {
+          "name": "groupcount_y",
+          "type": "Uint32"
+        },
+        {
+          "name": "groupcount_z",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_DrawGPUMeshTasksIndirect",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "render_pass",
+          "type": "SDL_GPURenderPass *"
+        },
+        {
+          "name": "buffer",
+          "type": "SDL_GPUBuffer *"
+        },
+        {
+          "name": "offset",
+          "type": "Uint32"
+        },
+        {
+          "name": "draw_count",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUAccelerationStructureBuildSizes",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "build_info",
+          "type": "const SDL_GPUAccelerationStructureBuildInfo *"
+        },
+        {
+          "name": "sizes_out",
+          "type": "SDL_GPUAccelerationStructureBuildSizesInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_CreateGPUAccelerationStructure",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUAccelerationStructure *",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "createinfo",
+          "type": "const SDL_GPUAccelerationStructureCreateInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseGPUAccelerationStructure",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "acceleration_structure",
+          "type": "SDL_GPUAccelerationStructure *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_BuildGPUAccelerationStructure",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "command_buffer",
+          "type": "SDL_GPUCommandBuffer *"
+        },
+        {
+          "name": "build_info",
+          "type": "const SDL_GPUAccelerationStructureBuildInfo *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetGPUAccelerationStructureBindlessHandle",
+      "header": "SDL_gpu_tier2.h",
+      "return_type": "SDL_GPUAccelerationStructureHandle",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "device",
+          "type": "SDL_GPUDevice *"
+        },
+        {
+          "name": "acceleration_structure",
+          "type": "SDL_GPUAccelerationStructure *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetWindowLatencyConfig",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_LatencyConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetWindowLatencyConfig",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        },
+        {
+          "name": "config",
+          "type": "SDL_LatencyConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetWindowLatencyBackend",
+      "header": "SDL_latency.h",
+      "return_type": "SDL_LatencyBackend",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_WaitLatencySleep",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_MarkLatencyEvent",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        },
+        {
+          "name": "marker",
+          "type": "SDL_LatencyMarker"
+        },
+        {
+          "name": "frame_id",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetWindowLatencyReport",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        },
+        {
+          "name": "report",
+          "type": "SDL_LatencyFrameReport *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetWindowLatencyStats",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        },
+        {
+          "name": "stats",
+          "type": "SDL_LatencyStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetRawInputHistoryEnabled",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "name": "capacity",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_IsRawInputHistoryEnabled",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_PushRawInputPacket",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "packet",
+          "type": "const SDL_RawInputPacket *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReadRawInputHistory",
+      "header": "SDL_latency.h",
+      "return_type": "Uint32",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "out_packets",
+          "type": "SDL_RawInputPacket *"
+        },
+        {
+          "name": "max_packets",
+          "type": "Uint32"
+        }
+      ]
+    },
+    {
+      "name": "SDL_FlushRawInputHistory",
+      "header": "SDL_latency.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_GetRawInputHistoryStats",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "stats",
+          "type": "SDL_RawInputStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_OpenJailedStorage",
+      "header": "SDL_sandbox.h",
+      "return_type": "SDL_Storage *",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "root_path",
+          "type": "const char *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_JailedStorageConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetJailedStorageStats",
+      "header": "SDL_sandbox.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "storage",
+          "type": "SDL_Storage *"
+        },
+        {
+          "name": "stats",
+          "type": "SDL_JailedStorageStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_SetSubsystemMemoryBudget",
+      "header": "SDL_sandbox.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "subsystem",
+          "type": "SDL_MemorySubsystem"
+        },
+        {
+          "name": "max_bytes",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetSubsystemMemoryBudget",
+      "header": "SDL_sandbox.h",
+      "return_type": "Uint64",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "subsystem",
+          "type": "SDL_MemorySubsystem"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetSubsystemMemoryUsage",
+      "header": "SDL_sandbox.h",
+      "return_type": "Uint64",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "subsystem",
+          "type": "SDL_MemorySubsystem"
+        }
+      ]
+    },
+    {
+      "name": "SDL_GetSubsystemMemoryStats",
+      "header": "SDL_sandbox.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "subsystem",
+          "type": "SDL_MemorySubsystem"
+        },
+        {
+          "name": "stats",
+          "type": "SDL_SubsystemMemoryStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TryReserveSubsystemMemory",
+      "header": "SDL_sandbox.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "subsystem",
+          "type": "SDL_MemorySubsystem"
+        },
+        {
+          "name": "bytes",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ReleaseSubsystemMemory",
+      "header": "SDL_sandbox.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "subsystem",
+          "type": "SDL_MemorySubsystem"
+        },
+        {
+          "name": "bytes",
+          "type": "Uint64"
+        }
+      ]
+    },
+    {
+      "name": "SDL_LoadBMPSandboxed_IO",
+      "header": "SDL_sandbox.h",
+      "return_type": "SDL_Surface *",
+      "nodiscard": true,
+      "params": [
+        {
+          "name": "src",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "closeio",
+          "type": "bool"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_SandboxDecodeConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_LoadWAVSandboxed_IO",
+      "header": "SDL_sandbox.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "src",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "closeio",
+          "type": "bool"
+        },
+        {
+          "name": "spec",
+          "type": "SDL_AudioSpec *"
+        },
+        {
+          "name": "audio_buf",
+          "type": "Uint8 **"
+        },
+        {
+          "name": "audio_len",
+          "type": "Uint32 *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_SandboxDecodeConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_RunSandboxDecoderWorker",
+      "header": "SDL_sandbox.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "argc",
+          "type": "int"
+        },
+        {
+          "name": "argv",
+          "type": "char *const *"
+        },
+        {
+          "name": "out_exit_code",
+          "type": "int *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayEnable",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "flags",
+          "type": "SDL_XRayFlags"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayDisable",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_XRayGetFlags",
+      "header": "SDL_xray.h",
+      "return_type": "SDL_XRayFlags",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_XRaySetOverlayVisible",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "visible",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayIsOverlayVisible",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_XRaySetBannerMessage",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "message",
+          "type": "const char *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayMarkFrame",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": []
+    },
+    {
+      "name": "SDL_XRayRecordGPUPassTiming",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "pass_name",
+          "type": "const char *"
+        },
+        {
+          "name": "duration_ms",
+          "type": "float"
+        },
+        {
+          "name": "stalled",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayRecordAudioStats",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "queued_bytes",
+          "type": "Uint32"
+        },
+        {
+          "name": "xrun_occurred",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayGetStats",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "stats",
+          "type": "SDL_XRayFrameStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayRenderOverlay",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "renderer",
+          "type": "SDL_Renderer *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_XRayRenderOverlayToSurface",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "surface",
+          "type": "SDL_Surface *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TraceZoneBegin",
+      "header": "SDL_xray.h",
+      "return_type": "Uint64",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "category",
+          "type": "const char *"
+        },
+        {
+          "name": "name",
+          "type": "const char *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TraceZoneEnd",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "zone_token",
+          "type": "Uint64"
+        },
+        {
+          "name": "category",
+          "type": "const char *"
+        },
+        {
+          "name": "name",
+          "type": "const char *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TraceInstantEvent",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "category",
+          "type": "const char *"
+        },
+        {
+          "name": "name",
+          "type": "const char *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TraceCounter",
+      "header": "SDL_xray.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "name": "value",
+          "type": "double"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TraceExportToIO",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "dst",
+          "type": "SDL_IOStream *"
+        },
+        {
+          "name": "format",
+          "type": "SDL_XRayTraceFormat"
+        },
+        {
+          "name": "reset_buffer",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "SDL_TraceExportToFile",
+      "header": "SDL_xray.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *"
+        },
+        {
+          "name": "format",
+          "type": "SDL_XRayTraceFormat"
+        },
+        {
+          "name": "reset_buffer",
+          "type": "bool"
+        }
+      ]
+    }
+  ]
+}
