@@ -43,6 +43,9 @@ typedef struct FakeEndpoint
     SDL_AtomicInt activated;   /* successful calls of IMMDevice::Activate() */
     SDL_AtomicInt started;     /* calls of IAudioClient::Start() */
     SDL_AtomicInt rendered;    /* played buffers */
+    SDL_AtomicInt max_padding; /* high-water mark of queued playback frames */
+    SDL_AtomicInt underruns;   /* engine periods ticked with insufficient queued playback frames */
+    SDL_AtomicInt pause_engine; /* when non-zero, engine thread does not advance or signal playback event */
 } FakeEndpoint;
 
 /* Functions of the test that run at the start of a call into the fake, on the thread of the caller. Set them before SDL_Init(). */

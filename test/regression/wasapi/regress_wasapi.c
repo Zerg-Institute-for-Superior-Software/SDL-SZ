@@ -691,6 +691,36 @@ static void recording_fails_after_wait(void)
     QuitAudio();
 }
 
+static void playback_prefills_two_periods(void)
+{
+    FakeEndpoint *speakers = FakeAddEndpoint(eRender, L"Speakers");
+    SDL_AudioStream *stream;
+
+    /* Pause the fake hardware engine so no WASAPI event can fire yet.
+       Before the fix, WASAPI_WaitDevice blocked in WaitForSingleObjectEx() before
+       checking IAudioClient_GetCurrentPadding(), leaving 0 buffers queued until
+       the first hardware tick (and only 1 buffer queued after it). With the fix,
+       WASAPI_WaitDevice checks padding first and immediately prefills both periods
+       (2 * 480 = 960 frames) before ever waiting on the event handle. */
+    SDL_SetAtomicInt(&speakers->pause_engine, 1);
+    InitAudio();
+    stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL, NULL, NULL);
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_ResumeAudioStreamDevice(stream));
+
+    WAIT_FOR(SDL_GetAtomicInt(&speakers->rendered) >= 2);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->rendered), 2);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->max_padding), 960);
+
+    /* Unpause the engine and verify steady double-buffered playback with zero underruns */
+    SDL_SetAtomicInt(&speakers->pause_engine, 0);
+    WAIT_FOR(SDL_GetAtomicInt(&speakers->rendered) >= 6);
+    CHECK_INT(SDL_GetAtomicInt(&speakers->underruns), 0);
+
+    SDL_DestroyAudioStream(stream);
+    QuitAudio();
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
@@ -700,6 +730,7 @@ static const RegressionCase cases[] = {
     { "fatal_device_error", fatal_device_error },
     { "quit_during_recovery", quit_during_recovery },
     { "recording_fails_after_wait", recording_fails_after_wait },
+    { "playback_prefills_two_periods", playback_prefills_two_periods },
     { NULL, NULL }
 };
 

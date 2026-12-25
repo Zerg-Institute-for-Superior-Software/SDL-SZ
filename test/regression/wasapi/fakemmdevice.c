@@ -45,6 +45,7 @@ typedef struct FakeClient
     HANDLE event;
     LONG running;
     LONG has_packet;
+    LONG playback_padding;
     BYTE *buffer;
     struct FakeClient *next;
 } FakeClient;
@@ -127,7 +128,7 @@ static HRESULT STDMETHODCALLTYPE Render_GetBuffer(IAudioRenderClient *iface, UIN
     *data = NULL;
     if (FAILED(result)) {
         return result;
-    } else if (frames > BUFFER_FRAMES) {
+    } else if (frames > BUFFER_FRAMES || (UINT32)InterlockedCompareExchange(&client->playback_padding, 0, 0) + frames > BUFFER_FRAMES) {
         return AUDCLNT_E_BUFFER_TOO_LARGE;
     }
     *data = client->buffer;
@@ -140,6 +141,13 @@ static HRESULT STDMETHODCALLTYPE Render_ReleaseBuffer(IAudioRenderClient *iface,
     const HRESULT result = GetClientState(client);
 
     if (SUCCEEDED(result)) {
+        const LONG new_padding = InterlockedExchangeAdd(&client->playback_padding, (LONG)frames) + (LONG)frames;
+        for (;;) {
+            const int prev = SDL_GetAtomicInt(&client->endpoint->max_padding);
+            if (new_padding <= prev || SDL_CompareAndSwapAtomicInt(&client->endpoint->max_padding, prev, (int)new_padding)) {
+                break;
+            }
+        }
         SDL_AddAtomicInt(&client->endpoint->rendered, 1);
     }
     return result;
@@ -260,7 +268,12 @@ static HRESULT STDMETHODCALLTYPE Client_GetCurrentPadding(IAudioClient *iface, U
     if (fake_hooks.get_current_padding) {
         fake_hooks.get_current_padding(client->endpoint);
     }
-    *frames = InterlockedCompareExchange(&client->has_packet, 0, 0) && (client->endpoint->flow == eCapture) ? PERIOD_FRAMES : 0;
+    if (client->endpoint->flow == eCapture) {
+        *frames = InterlockedCompareExchange(&client->has_packet, 0, 0) ? PERIOD_FRAMES : 0;
+    } else {
+        const LONG pad = InterlockedCompareExchange(&client->playback_padding, 0, 0);
+        *frames = (pad > 0) ? (UINT32)pad : 0;
+    }
     return GetClientState(client);
 }
 
@@ -388,6 +401,20 @@ static DWORD WINAPI AudioEngineThread(LPVOID data)
         AcquireSRWLockExclusive(&clients_lock);
         for (client = clients; client; client = client->next) {
             if (client->event && InterlockedCompareExchange(&client->running, 0, 0)) {
+                if (client->endpoint->flow == eRender && SDL_GetAtomicInt(&client->endpoint->pause_engine)) {
+                    continue;
+                }
+                if (client->endpoint->flow == eRender) {
+                    LONG prev;
+                    LONG next;
+                    do {
+                        prev = InterlockedCompareExchange(&client->playback_padding, 0, 0);
+                        next = (prev > PERIOD_FRAMES) ? (prev - PERIOD_FRAMES) : 0;
+                    } while (InterlockedCompareExchange(&client->playback_padding, next, prev) != prev);
+                    if (prev < PERIOD_FRAMES && SDL_GetAtomicInt(&client->endpoint->rendered) > 0) {
+                        SDL_AddAtomicInt(&client->endpoint->underruns, 1);
+                    }
+                }
                 InterlockedExchange(&client->has_packet, 1);
                 SetEvent(client->event);
             }

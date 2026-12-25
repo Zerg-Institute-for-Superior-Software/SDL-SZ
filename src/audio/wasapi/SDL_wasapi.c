@@ -655,11 +655,12 @@ static bool WASAPI_WaitDevice(SDL_AudioDevice *device)
         if (device->recording) {
             // Recording devices should return immediately if there is any data available
             UINT32 padding = 0;
-            if (!WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding))) {
-                //SDL_Log("WASAPI EVENT! padding=%u maxpadding=%u", (unsigned int)padding, (unsigned int)maxpadding);
-                if (padding > 0) {
-                    break;
-                }
+            if (WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding))) {
+                continue;
+            }
+            //SDL_Log("WASAPI EVENT! padding=%u", (unsigned int)padding);
+            if (padding > 0) {
+                break;
             }
 
             switch (WaitForSingleObjectEx(device->hidden->event, 200, FALSE)) {
@@ -673,17 +674,28 @@ static bool WASAPI_WaitDevice(SDL_AudioDevice *device)
                 return false;
             }
         } else {
-            DWORD waitResult = WaitForSingleObjectEx(device->hidden->event, 200, FALSE);
-            if (waitResult == WAIT_OBJECT_0) {
-                UINT32 padding = 0;
-                if (!WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding))) {
-                    //SDL_Log("WASAPI EVENT! padding=%u maxpadding=%u", (unsigned int)padding, (unsigned int)maxpadding);
-                    if (padding <= (UINT32)device->sample_frames) {
-                        break;
-                    }
-                }
-            } else if (waitResult != WAIT_TIMEOUT) {
-                //SDL_Log("WASAPI FAILED EVENT!");*/
+            /* Check current padding BEFORE waiting on the event handle so playback
+               prefills up to two periods on startup and refills immediately whenever
+               there is room for another full period (preventing single-buffer underruns
+               and brief silence dropouts under load). */
+            UINT32 padding = 0;
+            if (WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding))) {
+                continue;
+            }
+
+            const UINT32 sample_frames = (UINT32)device->sample_frames;
+            const UINT32 buffer_frames = device->hidden->buffer_frames;
+            const UINT32 maxpadding = (buffer_frames > 0)
+                                          ? ((buffer_frames > sample_frames) ? SDL_min(buffer_frames - sample_frames, sample_frames) : 0)
+                                          : sample_frames;
+            //SDL_Log("WASAPI EVENT! padding=%u maxpadding=%u", (unsigned int)padding, (unsigned int)maxpadding);
+            if (padding <= maxpadding) {
+                break;
+            }
+
+            const DWORD waitResult = WaitForSingleObjectEx(device->hidden->event, 200, FALSE);
+            if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_TIMEOUT) {
+                //SDL_Log("WASAPI FAILED EVENT!");
                 IAudioClient_Stop(device->hidden->client);
                 return false;
             }
@@ -955,6 +967,7 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
     // The device lock might not be held, and we can't wait for it here, so the thread that waits for us updates the device.
     SDL_copyp(&device->hidden->newspec, &newspec);
     device->hidden->new_sample_frames = new_sample_frames;
+    device->hidden->buffer_frames = bufsize;
     device->hidden->framesize = SDL_AUDIO_FRAMESIZE(newspec);
 
     if (device->recording) {
@@ -1024,11 +1037,12 @@ static void WASAPI_ThreadInit(SDL_AudioDevice *device)
         device->hidden->coinitialized = true;
     }
 
-    // Set this thread to very high "Pro Audio" priority.
+    // Set this thread to very high "Pro Audio" priority, falling back if MMCSS is unavailable or fails.
     if (pAvSetMmThreadCharacteristicsW) {
         DWORD idx = 0;
         device->hidden->task = pAvSetMmThreadCharacteristicsW(L"Pro Audio", &idx);
-    } else {
+    }
+    if (!device->hidden->task) {
         SDL_SetCurrentThreadPriority(device->recording ? SDL_THREAD_PRIORITY_HIGH : SDL_THREAD_PRIORITY_TIME_CRITICAL);
     }
 }
