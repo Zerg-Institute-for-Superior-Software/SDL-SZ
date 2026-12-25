@@ -384,7 +384,9 @@
 		0000F116A703000200000000 /* SDL_flightrecorder.c in Sources */ = {isa = PBXBuildFile; fileRef = 0000F116A703000100000000 /* SDL_flightrecorder.c */; };
 		0000F116A702000200000000 /* SDL_flightrecorder_c.h in Headers */ = {isa = PBXBuildFile; fileRef = 0000F116A702000100000000 /* SDL_flightrecorder_c.h */; };
 		00005A0B0003000200000000 /* SDL_sandbox.c in Sources */ = {isa = PBXBuildFile; fileRef = 00005A0B0003000100000000 /* SDL_sandbox.c */; };
+		0000864F84B540EF316E0000 /* SDL_xray.c in Sources */ = {isa = PBXBuildFile; fileRef = 000058F756264F4A623D0000 /* SDL_xray.c */; };
 		00005A0B0002000200000000 /* SDL_sandbox_c.h in Headers */ = {isa = PBXBuildFile; fileRef = 00005A0B0002000100000000 /* SDL_sandbox_c.h */; };
+		000070EF1D968A9761830000 /* SDL_xray_c.h in Headers */ = {isa = PBXBuildFile; fileRef = 0000816BA3E222FAECF70000 /* SDL_xray_c.h */; };
 		E4F7981C2AD8D85500669F54 /* SDL_dynapi_unsupported.h in Headers */ = {isa = PBXBuildFile; fileRef = E4F7981B2AD8D85500669F54 /* SDL_dynapi_unsupported.h */; };
 		E4F7981E2AD8D86A00669F54 /* SDL_render_unsupported.c in Sources */ = {isa = PBXBuildFile; fileRef = E4F7981D2AD8D86A00669F54 /* SDL_render_unsupported.c */; };
 		E4F798202AD8D87F00669F54 /* SDL_video_unsupported.c in Sources */ = {isa = PBXBuildFile; fileRef = E4F7981F2AD8D87F00669F54 /* SDL_video_unsupported.c */; };
@@ -515,6 +517,7 @@
 		F3D46AF02D20625800D9CBDF /* SDL_power.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46AB62D20625800D9CBDF /* SDL_power.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AF12D20625800D9CBDF /* SDL_copying.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46A8B2D20625800D9CBDF /* SDL_copying.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AF22D20625800D9CBDF /* SDL_video.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46AC82D20625800D9CBDF /* SDL_video.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		000097F53864BBE19A1A0000 /* SDL_xray.h in Headers */ = {isa = PBXBuildFile; fileRef = 0000780375A32EA4BA850000 /* SDL_xray.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AF32D20625800D9CBDF /* SDL_misc.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46AA62D20625800D9CBDF /* SDL_misc.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AF42D20625800D9CBDF /* SDL_error.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46A902D20625800D9CBDF /* SDL_error.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		F3D46AF52D20625800D9CBDF /* SDL.h in Headers */ = {isa = PBXBuildFile; fileRef = F3D46A802D20625800D9CBDF /* SDL.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -992,7 +995,9 @@
 		0000F116A703000100000000 /* SDL_flightrecorder.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_flightrecorder.c; sourceTree = "<group>"; };
 		0000F116A702000100000000 /* SDL_flightrecorder_c.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_flightrecorder_c.h; sourceTree = "<group>"; };
 		00005A0B0003000100000000 /* SDL_sandbox.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_sandbox.c; sourceTree = "<group>"; };
+		000058F756264F4A623D0000 /* SDL_xray.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_xray.c; sourceTree = "<group>"; };
 		00005A0B0002000100000000 /* SDL_sandbox_c.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_sandbox_c.h; sourceTree = "<group>"; };
+		0000816BA3E222FAECF70000 /* SDL_xray_c.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_xray_c.h; sourceTree = "<group>"; };
 		E4F7981B2AD8D85500669F54 /* SDL_dynapi_unsupported.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SDL_dynapi_unsupported.h; sourceTree = "<group>"; };
 		E4F7981D2AD8D86A00669F54 /* SDL_render_unsupported.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_render_unsupported.c; sourceTree = "<group>"; };
 		E4F7981F2AD8D87F00669F54 /* SDL_video_unsupported.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_video_unsupported.c; sourceTree = "<group>"; };
@@ -1174,6 +1179,7 @@
 		F3D46AC62D20625800D9CBDF /* SDL_tray.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_tray.h; sourceTree = "<group>"; };
 		F3D46AC72D20625800D9CBDF /* SDL_version.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_version.h; sourceTree = "<group>"; };
 		F3D46AC82D20625800D9CBDF /* SDL_video.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_video.h; sourceTree = "<group>"; };
+		0000780375A32EA4BA850000 /* SDL_xray.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_xray.h; sourceTree = "<group>"; };
 		F3D46AC92D20625800D9CBDF /* SDL_vulkan.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SDL_vulkan.h; sourceTree = "<group>"; };
 		F3D60A8228C16A1800788A3A /* SDL_hidapi_wii.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = SDL_hidapi_wii.c; sourceTree = "<group>"; };
 		F3D8BDFA2D6D2C7000B22FA1 /* SDL_eventwatch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SDL_eventwatch.c; sourceTree = "<group>"; };
@@ -1431,6 +1437,7 @@
 				F3D46AC62D20625800D9CBDF /* SDL_tray.h */,
 				F3D46AC72D20625800D9CBDF /* SDL_version.h */,
 				F3D46AC82D20625800D9CBDF /* SDL_video.h */,
+				0000780375A32EA4BA850000 /* SDL_xray.h */,
 				F3D46AC92D20625800D9CBDF /* SDL_vulkan.h */,
 			);
 			name = "Public Headers";
@@ -2544,7 +2551,9 @@
 				0000F116A703000100000000 /* SDL_flightrecorder.c */,
 				0000F116A702000100000000 /* SDL_flightrecorder_c.h */,
 				00005A0B0003000100000000 /* SDL_sandbox.c */,
+				000058F756264F4A623D0000 /* SDL_xray.c */,
 				00005A0B0002000100000000 /* SDL_sandbox_c.h */,
+				0000816BA3E222FAECF70000 /* SDL_xray_c.h */,
 			);
 			path = core;
 			sourceTree = "<group>";
@@ -2735,6 +2744,7 @@
 				F3D46AF02D20625800D9CBDF /* SDL_power.h in Headers */,
 				F3D46AF12D20625800D9CBDF /* SDL_copying.h in Headers */,
 				F3D46AF22D20625800D9CBDF /* SDL_video.h in Headers */,
+				000097F53864BBE19A1A0000 /* SDL_xray.h in Headers */,
 				F3D46AF32D20625800D9CBDF /* SDL_misc.h in Headers */,
 				F3D46AF42D20625800D9CBDF /* SDL_error.h in Headers */,
 				F34C4F7730C31E9200902E2A /* SDL_macos.h in Headers */,
@@ -2774,6 +2784,7 @@
 				0000F116A702000200000000 /* SDL_flightrecorder_c.h in Headers */,
 				00005A0B0001000200000000 /* SDL_sandbox.h in Headers */,
 				00005A0B0002000200000000 /* SDL_sandbox_c.h in Headers */,
+				000070EF1D968A9761830000 /* SDL_xray_c.h in Headers */,
 				F3681E812B7AA6240002C6FD /* SDL_cocoashape.h in Headers */,
 				A7D8AF0023E2514100DCD162 /* SDL_cocoavideo.h in Headers */,
 				A7D8AEE823E2514100DCD162 /* SDL_cocoavulkan.h in Headers */,
@@ -3218,6 +3229,7 @@
 				E4F7981A2AD8D84800669F54 /* SDL_core_unsupported.c in Sources */,
 				0000F116A703000200000000 /* SDL_flightrecorder.c in Sources */,
 				00005A0B0003000200000000 /* SDL_sandbox.c in Sources */,
+				0000864F84B540EF316E0000 /* SDL_xray.c in Sources */,
 				A7D8A96923E2514000DCD162 /* SDL_dummysensor.c in Sources */,
 				A7D8B95C23E2514400DCD162 /* SDL_string.c in Sources */,
 				A7D8BA7F23E2514400DCD162 /* SDL_render_gl.c in Sources */,

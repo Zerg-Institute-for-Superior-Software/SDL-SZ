@@ -22,6 +22,7 @@
 
 #include "SDL_audio_c.h"
 #include "SDL_sysaudio.h"
+#include "../core/SDL_xray_c.h"
 #include "../thread/SDL_systhread.h"
 
 // Available audio drivers
@@ -1451,6 +1452,11 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                 SDL_memset(device_buffer, device->silence_value, buffer_size);  // just supply silence to the device before we die.
             } else if (br < buffer_size) {
                 SDL_memset(device_buffer + br, device->silence_value, buffer_size - br);  // silence whatever we didn't write to.
+                if (SDL_XRAY_IS_ENABLED() && !SDL_GetAtomicInt(&logdev->paused)) {
+                    SDL_XRayRecordAudioStats((Uint32)(br > 0 ? br : 0), true);
+                }
+            } else if (SDL_XRAY_IS_ENABLED()) {
+                SDL_XRayRecordAudioStats((Uint32)br, false);
             }
         } else {  // need to actually mix (or silence the buffer)
             float *final_mix_buffer = (float *) ((device->spec.format == SDL_AUDIO_F32) ? device_buffer : device->mix_buffer);

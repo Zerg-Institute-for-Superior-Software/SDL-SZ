@@ -1405,6 +1405,24 @@ SDL3_0.0.0 {
     SDL_ReadRawInputHistory;
     SDL_FlushRawInputHistory;
     SDL_GetRawInputHistoryStats;
+    SDL_XRayEnable;
+    SDL_XRayDisable;
+    SDL_XRayGetFlags;
+    SDL_XRaySetOverlayVisible;
+    SDL_XRayIsOverlayVisible;
+    SDL_XRaySetBannerMessage;
+    SDL_XRayMarkFrame;
+    SDL_XRayRecordGPUPassTiming;
+    SDL_XRayRecordAudioStats;
+    SDL_XRayGetStats;
+    SDL_XRayRenderOverlay;
+    SDL_XRayRenderOverlayToSurface;
+    SDL_TraceZoneBegin;
+    SDL_TraceZoneEnd;
+    SDL_TraceInstantEvent;
+    SDL_TraceCounter;
+    SDL_TraceExportToIO;
+    SDL_TraceExportToFile;
     # extra symbols go here (don't modify this line)
   local: *;
 };

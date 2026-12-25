@@ -424,6 +424,7 @@
     <ClInclude Include="..\..\include\SDL3\SDL_tray.h" />
     <ClInclude Include="..\..\include\SDL3\SDL_version.h" />
     <ClInclude Include="..\..\include\SDL3\SDL_video.h" />
+    <ClInclude Include="..\..\include\SDL3\SDL_xray.h" />
     <ClInclude Include="..\..\include\SDL3\SDL_vulkan.h" />
     <ClInclude Include="..\..\src\audio\directsound\SDL_directsound.h" />
     <ClInclude Include="..\..\src\audio\disk\SDL_diskaudio.h" />
@@ -441,6 +442,7 @@
     <ClInclude Include="..\..\src\core\SDL_core_unsupported.h" />
     <ClInclude Include="..\..\src\core\SDL_flightrecorder_c.h" />
     <ClInclude Include="..\..\src\core\SDL_sandbox_c.h" />
+    <ClInclude Include="..\..\src\core\SDL_xray_c.h" />
     <ClInclude Include="..\..\src\core\windows\gameinput\gameinput.h" />
     <ClInclude Include="..\..\src\core\windows\SDL_directx.h" />
     <ClInclude Include="..\..\src\core\windows\SDL_gameinput.h" />
@@ -783,6 +785,7 @@
     <ClCompile Include="..\..\src\core\SDL_core_unsupported.c" />
     <ClCompile Include="..\..\src\core\SDL_flightrecorder.c" />
     <ClCompile Include="..\..\src\core\SDL_sandbox.c" />
+    <ClCompile Include="..\..\src\core\SDL_xray.c" />
     <ClCompile Include="..\..\src\core\windows\gameinput\gameinput.cpp">
       <PrecompiledHeaderOutputFile>$(IntDir)$(TargetName)_cpp.pch</PrecompiledHeaderOutputFile>
     </ClCompile>

@@ -30,6 +30,7 @@
 #include "../camera/SDL_camera_c.h"
 #include "../timer/SDL_timer_c.h"
 #include "../core/SDL_flightrecorder_c.h"
+#include "../core/SDL_xray_c.h"
 #include "../core/linux/SDL_udev.h"
 #ifndef SDL_JOYSTICK_DISABLED
 #include "../joystick/SDL_joystick_c.h"
@@ -1803,6 +1804,7 @@ static void SDL_PumpEventsInternal(bool push_sentinel)
 {
     // This should only be called on the main thread, check in debug builds
     SDL_assert(SDL_IsMainThread());
+    const Uint64 xray_pump_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("events", "SDL_PumpEvents");
 
     // Free any temporary memory from old events
     SDL_FreeTemporaryMemory();
@@ -1852,6 +1854,7 @@ static void SDL_PumpEventsInternal(bool push_sentinel)
         sentinel.common.timestamp = 0;
         SDL_PushEvent(&sentinel);
     }
+    SDL_XRAY_TRACE_END_INTERNAL(xray_pump_tok, "events", "SDL_PumpEvents");
 }
 
 void SDL_PumpEvents(void)
@@ -2183,6 +2186,10 @@ bool SDL_PushEvent(SDL_Event *event)
 {
     if (!event->common.timestamp) {
         event->common.timestamp = SDL_GetTicksNS_Raw();
+    }
+
+    if (event->type == SDL_EVENT_KEY_DOWN) {
+        SDL_XRAY_ON_KEY_EVENT(event->key.scancode, event->key.mod, true);
     }
 
     if (!SDL_CallEventWatchers(event)) {

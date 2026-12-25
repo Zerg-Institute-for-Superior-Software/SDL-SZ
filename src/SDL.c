@@ -43,6 +43,7 @@
 #include "audio/SDL_sysaudio.h"
 #include "camera/SDL_camera_c.h"
 #include "core/SDL_flightrecorder_c.h"
+#include "core/SDL_xray_c.h"
 #include "cpuinfo/SDL_cpuinfo_c.h"
 #include "events/SDL_events_c.h"
 #include "events/SDL_latency_c.h"
@@ -348,6 +349,7 @@ void SDL_InitMainThread(void)
     SDL_CreateEventLock();
     SDL_InitFlightRecorderFromHints();
     SDL_InitLatency();
+    SDL_InitXRayFromHints();
 
     if (!done_info) {
         const char *value;
@@ -768,6 +770,7 @@ void SDL_Quit(void)
     SDL_bInMainQuit = true;
 
     SDL_QuitFlightRecorder();
+    SDL_QuitXRay();
     SDL_QuitLatency();
 
     // Quit all subsystems

@@ -3888,6 +3888,54 @@ extern "C" {
 #define SDL_HINT_SZ_SANDBOX_HELPER_PATH "SDL_SZ_SANDBOX_HELPER_PATH"
 
 /**
+ * A variable controlling automatic activation of the SDL-SZ X-Ray diagnostic
+ * HUD overlay on SDL initialization.
+ *
+ * The variable can be set to:
+ * - "0": Disabled. (default)
+ * - "1": Enable X-Ray diagnostic HUD overlay and live frame/GPU/audio/alloc telemetry.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_XRayEnable
+ */
+#define SDL_HINT_SZ_XRAY_OVERLAY "SDL_SZ_XRAY_OVERLAY"
+
+/**
+ * A variable specifying the keyboard hotkey that toggles visibility of the
+ * SDL-SZ X-Ray diagnostic HUD overlay (e.g., "F12", "F11", "Shift+F12").
+ *
+ * Defaults to "F12" when X-Ray is enabled.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ */
+#define SDL_HINT_SZ_XRAY_HOTKEY "SDL_SZ_XRAY_HOTKEY"
+
+/**
+ * A file path enabling SDL-SZ's lock-free trace recorder and automatic export
+ * on `SDL_Quit()`.
+ *
+ * Extension selects output format automatically when `SDL_HINT_SZ_TRACE_FORMAT`
+ * is unset: `.perfetto` / `.pftrace` emits native Perfetto protobuf, `.tracy`
+ * emits Tracy binary stream, and `.json` emits Chrome `trace_event` JSON.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_TraceExportToFile
+ */
+#define SDL_HINT_SZ_TRACE_EXPORT "SDL_SZ_TRACE_EXPORT"
+
+/**
+ * Explicit wire format override for `SDL_HINT_SZ_TRACE_EXPORT` ("auto",
+ * "json", "perfetto", or "tracy").
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ */
+#define SDL_HINT_SZ_TRACE_FORMAT "SDL_SZ_TRACE_FORMAT"
+
+/**
  * A variable controlling the spacing between the on-screen keyboard and text
  * input areas.
  *

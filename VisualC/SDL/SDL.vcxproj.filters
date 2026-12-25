@@ -501,6 +501,9 @@
     <ClInclude Include="..\..\include\SDL3\SDL_video.h">
       <Filter>API Headers</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\include\SDL3\SDL_xray.h">
+      <Filter>API Headers</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\SDL3\SDL_vulkan.h">
       <Filter>API Headers</Filter>
     </ClInclude>
@@ -1029,6 +1032,9 @@
     <ClInclude Include="..\..\src\core\SDL_sandbox_c.h">
       <Filter>core</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\core\SDL_xray_c.h">
+      <Filter>core</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\SDL3\SDL_storage.h">
       <Filter>API Headers</Filter>
     </ClInclude>
@@ -1478,6 +1484,9 @@
       <Filter>core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\core\SDL_sandbox.c">
+      <Filter>core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\core\SDL_xray.c">
       <Filter>core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\core\windows\SDL_gameinput.cpp">

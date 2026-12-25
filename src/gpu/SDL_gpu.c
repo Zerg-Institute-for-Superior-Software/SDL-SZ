@@ -20,6 +20,7 @@
 */
 #include "SDL_internal.h"
 #include "SDL_sysgpu.h"
+#include "../core/SDL_xray_c.h"
 
 /* Normally this macro would use something like SDL_IsObjectValid, but in GPU's
  * case we can prioritize performance and be more trusting of application
@@ -4222,8 +4223,11 @@ bool SDL_SubmitGPUCommandBuffer(
 
     commandBufferHeader->submitted = true;
 
-    return COMMAND_BUFFER_DEVICE->Submit(
+    const Uint64 xray_gpu_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("gpu", "SDL_SubmitGPUCommandBuffer");
+    const bool submitted = COMMAND_BUFFER_DEVICE->Submit(
         command_buffer);
+    SDL_XRAY_TRACE_END_INTERNAL(xray_gpu_tok, "gpu", "SDL_SubmitGPUCommandBuffer");
+    return submitted;
 }
 
 SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
@@ -4249,8 +4253,11 @@ SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
 
     commandBufferHeader->submitted = true;
 
-    return COMMAND_BUFFER_DEVICE->SubmitAndAcquireFence(
+    const Uint64 xray_gpu_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("gpu", "SDL_SubmitGPUCommandBufferAndAcquireFence");
+    SDL_GPUFence *fence = COMMAND_BUFFER_DEVICE->SubmitAndAcquireFence(
         command_buffer);
+    SDL_XRAY_TRACE_END_INTERNAL(xray_gpu_tok, "gpu", "SDL_SubmitGPUCommandBufferAndAcquireFence");
+    return fence;
 }
 
 bool SDL_CancelGPUCommandBuffer(

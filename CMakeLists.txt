@@ -444,6 +444,7 @@ dep_option(SDL_EXAMPLES_LINK_SHARED "link examples to shared SDL library" "${SDL
 set_option(SDL_FUZZERS            "Build the continuous fuzzing suite under test/fuzz" OFF)
 set_option(SDL_FUZZERS_LIBFUZZER  "Link fuzz targets with Clang -fsanitize=fuzzer instead of the standalone corpus runner" OFF)
 set_option(SDL_BENCHMARKS         "Build the microbenchmark suite under test/bench" OFF)
+set_option(SDL_SZ_XRAY            "Enable SDL-SZ X-Ray diagnostic overlay and Perfetto/Tracy trace exporter" ON)
 
 if(VITA)
   set_option(VIDEO_VITA_PIB  "Build with PSVita piglet gles2 support" OFF)
@@ -582,6 +583,9 @@ endif()
 
 # General includes
 sdl_compile_definitions(PRIVATE "USING_GENERATED_CONFIG_H")
+if(NOT SDL_SZ_XRAY)
+  sdl_compile_definitions(PRIVATE "SDL_SZ_XRAY_DISABLED=1")
+endif()
 sdl_include_directories(
   PRIVATE
     "${SDL3_BINARY_DIR}/include-config-$<LOWER_CASE:$<CONFIG>>/build_config"

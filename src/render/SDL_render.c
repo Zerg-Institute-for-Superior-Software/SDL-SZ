@@ -26,6 +26,7 @@
 #include "SDL_render_debug_font.h"
 #include "software/SDL_render_sw_c.h"
 #include "../events/SDL_windowevents_c.h"
+#include "../core/SDL_xray_c.h"
 #include "../gpu/SDL_sysgpu.h"
 #include "../video/SDL_pixels_c.h"
 #include "../video/SDL_video_c.h"
@@ -6227,6 +6228,9 @@ bool SDL_RenderPresent(SDL_Renderer *renderer)
         SDL_RenderApplyWindowShape(renderer);
     }
 
+    SDL_XRAY_ON_RENDER_PRESENT(renderer);
+    const Uint64 xray_present_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("render", "SDL_RenderPresent");
+
     FlushRenderCommands(renderer); // time to send everything to the GPU!
 
 #if DONT_DRAW_WHILE_HIDDEN
@@ -6238,6 +6242,8 @@ bool SDL_RenderPresent(SDL_Renderer *renderer)
     if (!renderer->RenderPresent(renderer)) {
         presented = false;
     }
+
+    SDL_XRAY_TRACE_END_INTERNAL(xray_present_tok, "render", "SDL_RenderPresent");
 
     if (renderer->simulate_vsync ||
         (!presented && renderer->wanted_vsync)) {

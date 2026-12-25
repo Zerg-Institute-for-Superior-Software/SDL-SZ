@@ -19,6 +19,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 #include "SDL_internal.h"
+#include "../core/SDL_xray_c.h"
 
 /* This file contains portable memory management functions for SDL */
 
@@ -6570,6 +6571,7 @@ void *SDL_malloc(size_t size)
     mem = s_mem.malloc_func(size);
     if (mem) {
         INCREMENT_ALLOCATION_COUNT();
+        SDL_XRAY_ON_ALLOC(size);
     } else {
         SDL_OutOfMemory();
     }
@@ -6589,6 +6591,7 @@ void *SDL_calloc(size_t nmemb, size_t size)
     mem = s_mem.calloc_func(nmemb, size);
     if (mem) {
         INCREMENT_ALLOCATION_COUNT();
+        SDL_XRAY_ON_ALLOC(nmemb * size);
     } else {
         SDL_OutOfMemory();
     }
@@ -6607,6 +6610,9 @@ void *SDL_realloc(void *ptr, size_t size)
     mem = s_mem.realloc_func(ptr, size);
     if (mem && !ptr) {
         INCREMENT_ALLOCATION_COUNT();
+        SDL_XRAY_ON_ALLOC(size);
+    } else if (mem) {
+        SDL_XRAY_ON_ALLOC(size);
     } else if (!mem) {
         SDL_OutOfMemory();
     }
@@ -6622,4 +6628,5 @@ void SDL_free(void *ptr)
 
     s_mem.free_func(ptr);
     DECREMENT_ALLOCATION_COUNT();
+    SDL_XRAY_ON_FREE();
 }
