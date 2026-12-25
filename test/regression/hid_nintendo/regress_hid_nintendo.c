@@ -1079,6 +1079,13 @@ static void switch2_hd_rumble_effect(void)
     CHECK(SDL_memcmp(&snapshot[0x02], expected_right, 5) == 0);
 
     SDL_CloseGamepad(gamepad);
+    /* Closing while HD rumble is active must flush a zero-amplitude stop packet */
+    CHECK(WaitForValue(&switch2_rumble_writes, 2));
+    SDL_LockSpinlock(&switch2_rumble_lock);
+    SDL_memcpy(snapshot, switch2_last_rumble, sizeof(snapshot));
+    SDL_UnlockSpinlock(&switch2_rumble_lock);
+    CHECK_INT((int)DecodeSwitch2HDRumbleAmpSum(&snapshot[0x02]), 0);
+
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     FakeHid_Unplug(&joycon_r.hid);
 
@@ -1091,6 +1098,159 @@ static void switch2_hd_rumble_effect(void)
     SDL_CloseGamepad(gamepad);
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     FakeHid_Unplug(&gamecube.hid);
+}
+
+static SDL_SpinLock switch2_pair_rumble_lock;
+static Uint8 switch2_pair_last_rumble[2][64];
+static SDL_AtomicInt switch2_pair_rumble_writes[2];
+
+static void HandleSwitch2PairRumbleWrite(FakeHidDevice *device, const Uint8 *data, int size)
+{
+    const int idx = (device->product_id == FAKESWITCH2_JOYCON_RIGHT) ? 1 : 0;
+    SDL_LockSpinlock(&switch2_pair_rumble_lock);
+    if (size > 0) {
+        SDL_memcpy(switch2_pair_last_rumble[idx], data, SDL_min(size, (int)sizeof(switch2_pair_last_rumble[idx])));
+    }
+    SDL_UnlockSpinlock(&switch2_pair_rumble_lock);
+    SDL_AddAtomicInt(&switch2_pair_rumble_writes[idx], 1);
+}
+
+/* Paired Switch 2 Joy-Con (L)+(R): asymmetric routing, single-sided silence without
+   polling spam, invalid-packet preservation while active, and stop-on-close flush. */
+static void switch2_hd_rumble_combined_and_close(void)
+{
+    static FakeSwitch2 left, right;
+    SDL_Gamepad *gamepad;
+    Switch2HDRumbleTestPacket packet;
+    Switch2HDRumbleTestPacket bad_packet;
+    Uint8 expected_left[5];
+    Uint8 expected_right[5];
+    Uint8 snap_l[64];
+    Uint8 snap_r[64];
+    const Uint16 max_amp = 29000 >> 6;
+
+    SDL_zero(left);
+    SDL_zero(right);
+    SDL_zeroa(switch2_pair_last_rumble);
+    SDL_SetAtomicInt(&switch2_pair_rumble_writes[0], 0);
+    SDL_SetAtomicInt(&switch2_pair_rumble_writes[1], 0);
+    left.hid.HandleWrite = HandleSwitch2PairRumbleWrite;
+    right.hid.HandleWrite = HandleSwitch2PairRumbleWrite;
+
+    FakeSwitch2_Plug(&left, FAKESWITCH2_JOYCON_LEFT);
+    FakeSwitch2_Plug(&right, FAKESWITCH2_JOYCON_RIGHT);
+    InitJoysticks();
+    gamepad = SDL_OpenGamepad(WaitForJoystick(FAKESWITCH_PAIR_PATH));
+    REQUIRE(gamepad != NULL);
+
+    /* 1. Asymmetric L+R HD rumble routes rgucLeft -> L and rgucRight -> R */
+    SDL_zero(packet);
+    packet.ucPacketType = 0x02;
+    EncodeSwitch2TestHDRumble(0x187, 0x3ff, 0x112, 0x100, packet.rgucLeft);
+    EncodeSwitch2TestHDRumble(0x210, 0x080, 0x099, 0x3ff, packet.rgucRight);
+    EncodeSwitch2TestHDRumble(0x187, max_amp, 0x112, 0x100, expected_left);
+    EncodeSwitch2TestHDRumble(0x210, 0x080, 0x099, max_amp, expected_right);
+
+    CHECK(SDL_SendGamepadEffect(gamepad, &packet, (int)sizeof(packet)));
+    FakeSwitch2_SendReport(&left);
+    FakeSwitch2_SendReport(&right);
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 1));
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[1], 1));
+
+    SDL_LockSpinlock(&switch2_pair_rumble_lock);
+    SDL_memcpy(snap_l, switch2_pair_last_rumble[0], sizeof(snap_l));
+    SDL_memcpy(snap_r, switch2_pair_last_rumble[1], sizeof(snap_r));
+    SDL_UnlockSpinlock(&switch2_pair_rumble_lock);
+    CHECK_INT(snap_l[0x00], 0x01);
+    CHECK_INT(snap_r[0x00], 0x01);
+    CHECK(SDL_memcmp(&snap_l[0x02], expected_left, 5) == 0);
+    CHECK(SDL_memcmp(&snap_r[0x02], expected_right, 5) == 0);
+
+    /* 2. Invalid packet while HD rumble is active must fail and leave active rumble intact */
+    SDL_zero(bad_packet);
+    bad_packet.ucPacketType = 0x01;
+    CHECK(!SDL_SendGamepadEffect(gamepad, &bad_packet, (int)sizeof(bad_packet)));
+    SDL_Delay(35);
+    FakeSwitch2_SendReport(&left);
+    FakeSwitch2_SendReport(&right);
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 2));
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[1], 2));
+
+    SDL_LockSpinlock(&switch2_pair_rumble_lock);
+    SDL_memcpy(snap_l, switch2_pair_last_rumble[0], sizeof(snap_l));
+    SDL_memcpy(snap_r, switch2_pair_last_rumble[1], sizeof(snap_r));
+    SDL_UnlockSpinlock(&switch2_pair_rumble_lock);
+    CHECK(SDL_memcmp(&snap_l[0x02], expected_left, 5) == 0);
+    CHECK(SDL_memcmp(&snap_r[0x02], expected_right, 5) == 0);
+
+    /* 3. Single-sided HD rumble (Left active, Right zero): Right sends one stop packet
+       and stops polling while Left continues and SDL_RumbleGamepad(0,0,0) still stops Left */
+    SDL_zero(packet);
+    packet.ucPacketType = 0x02;
+    EncodeSwitch2TestHDRumble(0x187, 0x100, 0x112, 0x100, packet.rgucLeft);
+    CHECK(SDL_SendGamepadEffect(gamepad, &packet, (int)sizeof(packet)));
+    SDL_Delay(35);
+    FakeSwitch2_SendReport(&left);
+    FakeSwitch2_SendReport(&right);
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 3));
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[1], 3));
+
+    SDL_LockSpinlock(&switch2_pair_rumble_lock);
+    SDL_memcpy(snap_r, switch2_pair_last_rumble[1], sizeof(snap_r));
+    SDL_UnlockSpinlock(&switch2_pair_rumble_lock);
+    CHECK_INT((int)DecodeSwitch2HDRumbleAmpSum(&snap_r[0x02]), 0);
+
+    /* Subsequent tick: Left continues rumbling, silent Right must NOT spam extra packets */
+    SDL_Delay(35);
+    FakeSwitch2_SendReport(&left);
+    FakeSwitch2_SendReport(&right);
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 4));
+    SDL_Delay(20);
+    CHECK_INT(SDL_GetAtomicInt(&switch2_pair_rumble_writes[1]), 3);
+
+    /* SDL_RumbleGamepad(0,0,0) must still stop Left (joystick->rumble_effect_active remained true) */
+    SDL_Delay(35);
+    CHECK(SDL_RumbleGamepad(gamepad, 0, 0, 0));
+    FakeSwitch2_SendReport(&left);
+    FakeSwitch2_SendReport(&right);
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 5));
+    SDL_LockSpinlock(&switch2_pair_rumble_lock);
+    SDL_memcpy(snap_l, switch2_pair_last_rumble[0], sizeof(snap_l));
+    SDL_UnlockSpinlock(&switch2_pair_rumble_lock);
+    CHECK_INT((int)DecodeSwitch2HDRumbleAmpSum(&snap_l[0x02]), 0);
+
+    /* 4. Closing while both sides have active HD rumble flushes zero stop packets to both */
+    SDL_zero(packet);
+    packet.ucPacketType = 0x02;
+    EncodeSwitch2TestHDRumble(0x187, 0x100, 0x112, 0x100, packet.rgucLeft);
+    EncodeSwitch2TestHDRumble(0x210, 0x080, 0x099, 0x100, packet.rgucRight);
+    CHECK(SDL_SendGamepadEffect(gamepad, &packet, (int)sizeof(packet)));
+    SDL_Delay(35);
+    FakeSwitch2_SendReport(&left);
+    FakeSwitch2_SendReport(&right);
+    SDL_UpdateGamepads();
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 6));
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[1], 4));
+
+    SDL_CloseGamepad(gamepad);
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[0], 7));
+    CHECK(WaitForValue(&switch2_pair_rumble_writes[1], 5));
+
+    SDL_LockSpinlock(&switch2_pair_rumble_lock);
+    SDL_memcpy(snap_l, switch2_pair_last_rumble[0], sizeof(snap_l));
+    SDL_memcpy(snap_r, switch2_pair_last_rumble[1], sizeof(snap_r));
+    SDL_UnlockSpinlock(&switch2_pair_rumble_lock);
+    CHECK_INT((int)DecodeSwitch2HDRumbleAmpSum(&snap_l[0x02]), 0);
+    CHECK_INT((int)DecodeSwitch2HDRumbleAmpSum(&snap_r[0x02]), 0);
+
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    FakeHid_Unplug(&left.hid);
+    FakeHid_Unplug(&right.hid);
 }
 
 #define SWITCH2_CASE(name) { #name, name }
@@ -1406,6 +1566,7 @@ static const RegressionCase cases[] = {
     SWITCH2_CASE(switch2_sensor_timestamps),
     SWITCH2_CASE(switch2_held_while_opening),
     SWITCH2_CASE(switch2_hd_rumble_effect),
+    SWITCH2_CASE(switch2_hd_rumble_combined_and_close),
     { "wii_change_extension", wii_change_extension },
     { "wii_idle_before_opening", wii_idle_before_opening },
     { "wii_interrupted_connection", wii_interrupted_connection },

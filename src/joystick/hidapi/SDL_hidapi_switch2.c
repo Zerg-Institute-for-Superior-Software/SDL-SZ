@@ -751,18 +751,30 @@ static bool HIDAPI_DriverSwitch2_SendJoystickEffect(SDL_HIDAPI_Device *device, S
             return SDL_SetError("Unknown Nintendo Switch 2 effect type");
         }
 
-        bool active = ClampHDRumble(packet->rgucLeft, ctx->rumble_effect_left);
-        if (ClampHDRumble(packet->rgucRight, ctx->rumble_effect_right)) {
-            active = true;
+        bool left_active = ClampHDRumble(packet->rgucLeft, ctx->rumble_effect_left);
+        bool right_active = ClampHDRumble(packet->rgucRight, ctx->rumble_effect_right);
+        bool device_active;
+        bool joystick_active;
+        bool was_active = (ctx->rumble_effect || ctx->rumble_lo_amp || ctx->rumble_hi_amp);
+
+        if (device->product_id == USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT) {
+            device_active = left_active;
+        } else if (device->product_id == USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT) {
+            device_active = right_active;
+        } else {
+            device_active = (left_active || right_active);
         }
+        joystick_active = device->parent ? (left_active || right_active) : device_active;
 
         // This overrides any internal rumble
-        ctx->rumble_effect = active;
+        ctx->rumble_effect = device_active;
         ctx->rumble_lo_amp = 0;
         ctx->rumble_hi_amp = 0;
-        ctx->rumble_updated = true;
+        if (device_active || was_active) {
+            ctx->rumble_updated = true;
+        }
         if (joystick) {
-            joystick->rumble_effect_active = active;
+            joystick->rumble_effect_active = joystick_active;
             joystick->low_frequency_rumble = 0;
             joystick->high_frequency_rumble = 0;
             joystick->rumble_expiration = 0;
@@ -1909,7 +1921,16 @@ static void HIDAPI_DriverSwitch2_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Jo
     SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_SWITCH_PLAYER_LED,
                            SDL_PlayerLEDHintChanged, ctx);
 
-    ctx->rumble_effect = false;
+    if (ctx->rumble_effect || ctx->rumble_updated) {
+        ctx->rumble_effect = false;
+        ctx->rumble_lo_amp = 0;
+        ctx->rumble_hi_amp = 0;
+        ctx->rumble_updated = true;
+        ctx->rumble_timestamp = 0;
+        if (device->dev) {
+            UpdateRumble(ctx);
+        }
+    }
     ctx->joystick = NULL;
 }
 

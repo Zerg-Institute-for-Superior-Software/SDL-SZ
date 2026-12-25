@@ -204,6 +204,11 @@ void FakeSwitch2_SendReport(FakeSwitch2 *controller)
             SetStick(2048, 2048, &report[14]);
         }
         break;
+    case FAKESWITCH2_REPORT_JOYCON_LEFT:
+        SDL_memcpy(&report[3], controller->buttons, sizeof(controller->buttons));
+        SetStick(controller->stick_x, controller->stick_y, &report[6]);
+        SetMotion(controller, &report[15]);
+        break;
     case FAKESWITCH2_REPORT_JOYCON_RIGHT:
         SDL_memcpy(&report[3], controller->buttons, sizeof(controller->buttons));
         SetStick(controller->stick_x, controller->stick_y, &report[6]);
