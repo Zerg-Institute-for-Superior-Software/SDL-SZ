@@ -38,6 +38,9 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef HAVE_MMAP
+#include <sys/mman.h>
+#endif
 
 #ifdef SDL_PLATFORM_ANDROID
 #include "../../core/android/SDL_android.h"
@@ -861,5 +864,151 @@ char *SDL_SYS_CreateTempDirectory(void)
     path[prefix_len + SDL_TEMP_NAME_CHARS + 1] = '\0';
     return path;
 }
+
+#ifdef HAVE_MMAP
+struct SDL_MemoryMappedFile
+{
+    void *map_addr;
+    size_t map_size;
+    const void *addr;
+    size_t size;
+};
+
+SDL_MemoryMappedFile *SDL_SYS_MemoryMapFile(const char *file, size_t offset)
+{
+    int open_flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    open_flags |= O_CLOEXEC;
+#endif
+    const int fd = open(file, open_flags);
+    if (fd < 0) {
+        SDL_SetError("Can't open file: %s", strerror(errno));
+        return NULL;
+    }
+#ifndef O_CLOEXEC
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+
+    struct stat statbuf;
+    if (fstat(fd, &statbuf) != 0) {
+        const int err = errno;
+        close(fd);
+        SDL_SetError("Can't stat file: %s", strerror(err));
+        return NULL;
+    }
+
+    if (!S_ISREG(statbuf.st_mode)) {
+        close(fd);
+        SDL_SetError("Can't memory map non-regular file");
+        return NULL;
+    }
+
+    if (statbuf.st_size <= 0) {
+        close(fd);
+        SDL_SetError("Can't memory map empty file");
+        return NULL;
+    }
+
+    const Uint64 file_size = (Uint64)statbuf.st_size;
+    if ((Uint64)offset >= file_size) {
+        close(fd);
+        SDL_SetError("Offset out of range");
+        return NULL;
+    }
+
+    const long page_size_l = sysconf(_SC_PAGESIZE);
+    const size_t page_size = (page_size_l > 0) ? (size_t)page_size_l : 4096;
+    const size_t offset_delta = offset % page_size;
+    const Uint64 aligned_offset = (Uint64)(offset - offset_delta);
+    const off_t off_val = (off_t)aligned_offset;
+    if (off_val < 0 || (Uint64)off_val != aligned_offset) {
+        close(fd);
+        SDL_SetError("Offset overflows platform off_t");
+        return NULL;
+    }
+
+    const Uint64 map_len_u64 = file_size - aligned_offset;
+    if (map_len_u64 == 0 || map_len_u64 > (Uint64)SDL_SIZE_MAX) {
+        close(fd);
+        SDL_SetError("Mapped region exceeds addressable size");
+        return NULL;
+    }
+
+    const size_t map_size = (size_t)map_len_u64;
+    const size_t view_size = map_size - offset_delta;
+
+    SDL_MemoryMappedFile *mmfile = (SDL_MemoryMappedFile *)SDL_calloc(1, sizeof(*mmfile));
+    if (!mmfile) {
+        close(fd);
+        return NULL;
+    }
+
+    void *map_addr = mmap(NULL, map_size, PROT_READ, MAP_PRIVATE, fd, off_val);
+    const int mmap_errno = (map_addr == MAP_FAILED) ? errno : 0;
+    close(fd);
+
+    if (map_addr == MAP_FAILED) {
+        SDL_free(mmfile);
+        SDL_SetError("Can't mmap file: %s", strerror(mmap_errno));
+        return NULL;
+    }
+
+    mmfile->map_addr = map_addr;
+    mmfile->map_size = map_size;
+    mmfile->addr = (const Uint8 *)map_addr + offset_delta;
+    mmfile->size = view_size;
+    return mmfile;
+}
+
+bool SDL_SYS_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile)
+{
+    bool ok = true;
+    if (!mmfile->map_addr) {
+        SDL_SetError("Invalid memory mapped file");
+        ok = false;
+    } else if (munmap(mmfile->map_addr, mmfile->map_size) != 0) {
+        SDL_SetError("Can't munmap file: %s", strerror(errno));
+        ok = false;
+    }
+    SDL_free(mmfile);
+    return ok;
+}
+
+const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize)
+{
+    if (!mmfile->addr) {
+        SDL_SetError("Invalid memory mapped file");
+        return NULL;
+    }
+    if (datasize) {
+        *datasize = mmfile->size;
+    }
+    return mmfile->addr;
+}
+#else
+SDL_MemoryMappedFile *SDL_SYS_MemoryMapFile(const char *file, size_t offset)
+{
+    (void)file;
+    (void)offset;
+    SDL_Unsupported();
+    return NULL;
+}
+
+bool SDL_SYS_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile)
+{
+    (void)mmfile;
+    return SDL_Unsupported();
+}
+
+const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize)
+{
+    (void)mmfile;
+    if (datasize) {
+        *datasize = 0;
+    }
+    SDL_Unsupported();
+    return NULL;
+}
+#endif // HAVE_MMAP
 
 #endif // SDL_FSOPS_POSIX

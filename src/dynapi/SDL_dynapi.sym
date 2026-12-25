@@ -1497,6 +1497,9 @@ SDL3_0.0.0 {
     SDL_SetPreferredSystemTheme;
     SDL_GetCurrentProcessId;
     SDL_GetCurrentProcessName;
+    SDL_MemoryMapFile;
+    SDL_UnmapMemoryFile;
+    SDL_GetMemoryMappedData;
     # extra symbols go here (don't modify this line)
   local: *;
 };

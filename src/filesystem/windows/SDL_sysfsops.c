@@ -718,5 +718,144 @@ char *SDL_SYS_CreateTempDirectory(void)
     return retval;
 }
 
+struct SDL_MemoryMappedFile
+{
+    void *map_addr;
+    const void *addr;
+    size_t size;
+};
+
+SDL_MemoryMappedFile *SDL_SYS_MemoryMapFile(const char *file, size_t offset)
+{
+    WCHAR *wpath = WIN_UTF8ToStringW(file);
+    if (!wpath) {
+        return NULL;
+    }
+
+    HANDLE file_handle = CreateFileW(
+        wpath,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    SDL_free(wpath);
+
+    if (file_handle == INVALID_HANDLE_VALUE) {
+        WIN_SetError("Can't open file");
+        return NULL;
+    }
+
+    if (GetFileType(file_handle) != FILE_TYPE_DISK) {
+        CloseHandle(file_handle);
+        SDL_SetError("Can't memory map non-regular file");
+        return NULL;
+    }
+
+    LARGE_INTEGER file_size_li;
+    if (!GetFileSizeEx(file_handle, &file_size_li)) {
+        const DWORD err = GetLastError();
+        CloseHandle(file_handle);
+        SetLastError(err);
+        WIN_SetError("Can't query file size");
+        return NULL;
+    }
+
+    if (file_size_li.QuadPart <= 0) {
+        CloseHandle(file_handle);
+        SDL_SetError("Can't memory map empty file");
+        return NULL;
+    }
+
+    const Uint64 file_size = (Uint64)file_size_li.QuadPart;
+    if ((Uint64)offset >= file_size) {
+        CloseHandle(file_handle);
+        SDL_SetError("Offset out of range");
+        return NULL;
+    }
+
+    SYSTEM_INFO sysinfo;
+    GetSystemInfo(&sysinfo);
+    const size_t granularity = (sysinfo.dwAllocationGranularity > 0) ? (size_t)sysinfo.dwAllocationGranularity : 65536;
+    const size_t offset_delta = offset % granularity;
+    const Uint64 aligned_offset = (Uint64)(offset - offset_delta);
+    const Uint64 map_len_u64 = file_size - aligned_offset;
+    if (map_len_u64 == 0 || map_len_u64 > (Uint64)SDL_SIZE_MAX) {
+        CloseHandle(file_handle);
+        SDL_SetError("Mapped region exceeds addressable size");
+        return NULL;
+    }
+
+    const size_t map_size = (size_t)map_len_u64;
+    const size_t view_size = map_size - offset_delta;
+
+    SDL_MemoryMappedFile *mmfile = (SDL_MemoryMappedFile *)SDL_calloc(1, sizeof(*mmfile));
+    if (!mmfile) {
+        CloseHandle(file_handle);
+        return NULL;
+    }
+
+    HANDLE map_handle = CreateFileMappingW(file_handle, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!map_handle) {
+        const DWORD err = GetLastError();
+        CloseHandle(file_handle);
+        SDL_free(mmfile);
+        SetLastError(err);
+        WIN_SetError("Can't create file mapping");
+        return NULL;
+    }
+
+    void *map_addr = MapViewOfFile(
+        map_handle,
+        FILE_MAP_READ,
+        (DWORD)(aligned_offset >> 32),
+        (DWORD)(aligned_offset & 0xFFFFFFFFu),
+        map_size);
+    const DWORD map_err = map_addr ? ERROR_SUCCESS : GetLastError();
+
+    // Mapped views hold internal references to the section and file objects, so handles can be closed immediately.
+    CloseHandle(map_handle);
+    CloseHandle(file_handle);
+
+    if (!map_addr) {
+        SDL_free(mmfile);
+        SetLastError(map_err);
+        WIN_SetError("Can't map view of file");
+        return NULL;
+    }
+
+    mmfile->map_addr = map_addr;
+    mmfile->addr = (const Uint8 *)map_addr + offset_delta;
+    mmfile->size = view_size;
+    return mmfile;
+}
+
+bool SDL_SYS_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile)
+{
+    bool ok = true;
+    if (!mmfile->map_addr) {
+        SDL_SetError("Invalid memory mapped file");
+        ok = false;
+    } else if (!UnmapViewOfFile(mmfile->map_addr)) {
+        WIN_SetError("Can't unmap view of file");
+        ok = false;
+    }
+    SDL_free(mmfile);
+    return ok;
+}
+
+const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize)
+{
+    if (!mmfile->addr) {
+        SDL_SetError("Invalid memory mapped file");
+        return NULL;
+    }
+    if (datasize) {
+        *datasize = mmfile->size;
+    }
+    return mmfile->addr;
+}
+
 #endif // SDL_FSOPS_WINDOWS
 

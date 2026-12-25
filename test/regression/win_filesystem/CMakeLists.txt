@@ -15,4 +15,5 @@ add_sdl_regression_test(win_filesystem
         create_directory_junction
         glob_junction_cycle
         user_folder_leak
+        memory_map_file
 )

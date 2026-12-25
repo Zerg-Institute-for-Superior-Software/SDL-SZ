@@ -1523,3 +1523,6 @@
 #define SDL_SetPreferredSystemTheme SDL_SetPreferredSystemTheme_REAL
 #define SDL_GetCurrentProcessId SDL_GetCurrentProcessId_REAL
 #define SDL_GetCurrentProcessName SDL_GetCurrentProcessName_REAL
+#define SDL_MemoryMapFile SDL_MemoryMapFile_REAL
+#define SDL_UnmapMemoryFile SDL_UnmapMemoryFile_REAL
+#define SDL_GetMemoryMappedData SDL_GetMemoryMappedData_REAL

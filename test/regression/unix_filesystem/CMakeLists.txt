@@ -7,4 +7,5 @@ add_sdl_regression_test(unix_filesystem
     CASES
         relative_xdg_paths
         user_folder_out_of_memory
+        memory_map_file
 )

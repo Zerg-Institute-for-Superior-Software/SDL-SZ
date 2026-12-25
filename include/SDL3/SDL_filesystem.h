@@ -722,6 +722,92 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_CreateTempFile(void
  */
 SDL_NODISCARD extern SDL_DECLSPEC char * SDLCALL SDL_CreateTempDirectory(void);
 
+/**
+ * An opaque handle representing a read-only memory-mapped file.
+ *
+ * \since This datatype is available since SDL 3.6.0.
+ *
+ * \sa SDL_MemoryMapFile
+ * \sa SDL_GetMemoryMappedData
+ * \sa SDL_UnmapMemoryFile
+ */
+typedef struct SDL_MemoryMappedFile SDL_MemoryMappedFile;
+
+/**
+ * Memory map a regular file for read-only access starting at an optional byte
+ * offset.
+ *
+ * Rather than eagerly reading the entire file into heap memory, the operating
+ * system maps the file's contents into the process's virtual address space and
+ * pages bytes in on demand. Arbitrary byte offsets smaller than the file size
+ * are supported; SDL internally aligns the OS mapping to the platform's page
+ * or allocation granularity and returns a view starting at `offset`.
+ *
+ * Empty (0-byte) files and non-regular files (such as directories, pipes, or
+ * devices) cannot be memory-mapped and will fail.
+ *
+ * Call SDL_GetMemoryMappedData() to obtain a read-only pointer to the mapped
+ * bytes and SDL_UnmapMemoryFile() to release the mapping when finished.
+ *
+ * \param file the UTF-8 path of the file to map.
+ * \param offset the byte offset within the file where the mapped view should
+ *               begin (must be strictly less than the file size).
+ * \returns a new SDL_MemoryMappedFile handle on success, or NULL on failure;
+ *          call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetMemoryMappedData
+ * \sa SDL_UnmapMemoryFile
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_MemoryMappedFile * SDLCALL SDL_MemoryMapFile(const char *file, size_t offset);
+
+/**
+ * Unmap and free a previously memory-mapped file.
+ *
+ * Any pointers previously obtained from SDL_GetMemoryMappedData() for `mmfile`
+ * become invalid once this function returns.
+ *
+ * \param mmfile the memory-mapped file handle to unmap.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety Do not call this concurrently with accesses to `mmfile` or its
+ *               mapped data.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_MemoryMapFile
+ * \sa SDL_GetMemoryMappedData
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile);
+
+/**
+ * Get the read-only data pointer and byte length of a memory-mapped file.
+ *
+ * The returned pointer points to read-only memory owned by `mmfile` and
+ * remains valid until SDL_UnmapMemoryFile() is called. Writing through the
+ * returned pointer results in undefined behavior (typically a segmentation
+ * fault or access violation).
+ *
+ * \param mmfile the memory-mapped file handle to query.
+ * \param datasize if non-NULL, receives the number of mapped bytes (or 0 on
+ *                 failure).
+ * \returns a read-only pointer to the mapped bytes on success, or NULL on
+ *          failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread while
+ *               `mmfile` remains valid.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_MemoryMapFile
+ * \sa SDL_UnmapMemoryFile
+ */
+extern SDL_DECLSPEC const void * SDLCALL SDL_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize);
+
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus
 }

@@ -75,6 +75,7 @@
 #cmakedefine HAVE_GETENV 1
 #cmakedefine HAVE_GETHOSTNAME 1
 #cmakedefine HAVE_LSTAT 1
+#cmakedefine HAVE_MMAP 1
 #cmakedefine HAVE_REALPATH 1
 #cmakedefine HAVE_SETENV 1
 #cmakedefine HAVE_PUTENV 1

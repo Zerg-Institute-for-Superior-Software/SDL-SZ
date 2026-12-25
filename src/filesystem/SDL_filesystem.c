@@ -675,6 +675,35 @@ char *SDL_CreateTempDirectory(void)
     return SDL_SYS_CreateTempDirectory();
 }
 
+SDL_MemoryMappedFile *SDL_MemoryMapFile(const char *file, size_t offset)
+{
+    CHECK_PARAM(!file || !*file) {
+        SDL_InvalidParamError("file");
+        return NULL;
+    }
+    return SDL_SYS_MemoryMapFile(file, offset);
+}
+
+bool SDL_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile)
+{
+    CHECK_PARAM(!mmfile) {
+        return SDL_InvalidParamError("mmfile");
+    }
+    return SDL_SYS_UnmapMemoryFile(mmfile);
+}
+
+const void *SDL_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize)
+{
+    if (datasize) {
+        *datasize = 0;
+    }
+    CHECK_PARAM(!mmfile) {
+        SDL_InvalidParamError("mmfile");
+        return NULL;
+    }
+    return SDL_SYS_GetMemoryMappedData(mmfile, datasize);
+}
+
 void SDL_InitFilesystem(void)
 {
 }

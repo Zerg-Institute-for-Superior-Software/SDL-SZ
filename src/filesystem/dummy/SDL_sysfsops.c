@@ -85,5 +85,29 @@ char *SDL_SYS_CreateTempDirectory(void)
     return NULL;
 }
 
+SDL_MemoryMappedFile *SDL_SYS_MemoryMapFile(const char *file, size_t offset)
+{
+    (void)file;
+    (void)offset;
+    SDL_Unsupported();
+    return NULL;
+}
+
+bool SDL_SYS_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile)
+{
+    (void)mmfile;
+    return SDL_Unsupported();
+}
+
+const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize)
+{
+    (void)mmfile;
+    if (datasize) {
+        *datasize = 0;
+    }
+    SDL_Unsupported();
+    return NULL;
+}
+
 #endif // SDL_FSOPS_DUMMY
 

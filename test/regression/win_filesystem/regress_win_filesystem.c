@@ -670,6 +670,105 @@ static void user_folder_leak(void)
     CoRevokeMallocSpy();
 }
 
+static void memory_map_file(void)
+{
+    const size_t total_size = 140000; /* Spans >2x 64KB Win32 allocation granularity */
+    char *dir = SDL_CreateTempDirectory();
+    char *file_path = NULL;
+    char *utf8_path = NULL;
+    char *empty_path = NULL;
+    Uint8 *payload = NULL;
+    SDL_MemoryMappedFile *mm = NULL;
+    const Uint8 *data = NULL;
+    size_t sz = 999;
+    size_t i;
+
+    REQUIRE(dir != NULL);
+    REQUIRE(SDL_asprintf(&file_path, "%smmap_data.bin", dir) >= 0);
+    REQUIRE(SDL_asprintf(&utf8_path, "%smmap_caf\xC3\xA9.bin", dir) >= 0);
+    REQUIRE(SDL_asprintf(&empty_path, "%smmap_empty.bin", dir) >= 0);
+
+    payload = (Uint8 *)SDL_malloc(total_size);
+    REQUIRE(payload != NULL);
+    for (i = 0; i < total_size; ++i) {
+        payload[i] = (Uint8)((i * 37 + 11) & 0xFF);
+    }
+
+    REQUIRE(SDL_SaveFile(file_path, payload, total_size));
+    REQUIRE(SDL_SaveFile(utf8_path, payload, 256));
+    REQUIRE(SDL_SaveFile(empty_path, "", 0));
+
+    /* Full file mapping at offset 0 */
+    mm = SDL_MemoryMapFile(file_path, 0);
+    REQUIRE(mm != NULL);
+    data = (const Uint8 *)SDL_GetMemoryMappedData(mm, &sz);
+    REQUIRE(data != NULL);
+    CHECK(sz == total_size);
+    CHECK(SDL_memcmp(data, payload, total_size) == 0);
+    CHECK(SDL_UnmapMemoryFile(mm));
+
+    /* Arbitrary unaligned offset within first granularity window */
+    mm = SDL_MemoryMapFile(file_path, 13);
+    REQUIRE(mm != NULL);
+    data = (const Uint8 *)SDL_GetMemoryMappedData(mm, &sz);
+    REQUIRE(data != NULL);
+    CHECK(sz == total_size - 13);
+    CHECK(SDL_memcmp(data, payload + 13, total_size - 13) == 0);
+    CHECK(SDL_UnmapMemoryFile(mm));
+
+    /* Arbitrary unaligned offset crossing >64KB allocation granularity */
+    mm = SDL_MemoryMapFile(file_path, 70001);
+    REQUIRE(mm != NULL);
+    data = (const Uint8 *)SDL_GetMemoryMappedData(mm, &sz);
+    REQUIRE(data != NULL);
+    CHECK(sz == total_size - 70001);
+    CHECK(SDL_memcmp(data, payload + 70001, total_size - 70001) == 0);
+    CHECK(SDL_UnmapMemoryFile(mm));
+
+    /* Exact final byte */
+    mm = SDL_MemoryMapFile(file_path, total_size - 1);
+    REQUIRE(mm != NULL);
+    data = (const Uint8 *)SDL_GetMemoryMappedData(mm, &sz);
+    REQUIRE(data != NULL);
+    CHECK(sz == 1);
+    CHECK_INT(data[0], payload[total_size - 1]);
+    CHECK(SDL_UnmapMemoryFile(mm));
+
+    /* UTF-8 non-ASCII path */
+    mm = SDL_MemoryMapFile(utf8_path, 5);
+    REQUIRE(mm != NULL);
+    data = (const Uint8 *)SDL_GetMemoryMappedData(mm, &sz);
+    REQUIRE(data != NULL);
+    CHECK(sz == 251);
+    CHECK(SDL_memcmp(data, payload + 5, 251) == 0);
+    CHECK(SDL_UnmapMemoryFile(mm));
+
+    /* Error cases */
+    CHECK(SDL_MemoryMapFile(NULL, 0) == NULL);
+    CHECK(SDL_MemoryMapFile("", 0) == NULL);
+    CHECK(SDL_MemoryMapFile(file_path, total_size) == NULL);
+    CHECK(SDL_MemoryMapFile(file_path, total_size + 100) == NULL);
+    CHECK(SDL_MemoryMapFile(empty_path, 0) == NULL);
+    CHECK(SDL_MemoryMapFile(dir, 0) == NULL);
+
+    sz = 12345;
+    CHECK(SDL_GetMemoryMappedData(NULL, &sz) == NULL);
+    CHECK(sz == 0);
+    CHECK(!SDL_UnmapMemoryFile(NULL));
+
+    /* Verify no open handles remain by removing all created files and directory */
+    CHECK(SDL_RemovePath(file_path));
+    CHECK(SDL_RemovePath(utf8_path));
+    CHECK(SDL_RemovePath(empty_path));
+    CHECK(SDL_RemovePath(dir));
+
+    SDL_free(payload);
+    SDL_free(empty_path);
+    SDL_free(utf8_path);
+    SDL_free(file_path);
+    SDL_free(dir);
+}
+
 static const RegressionCase cases[] = {
     { "create_missing_parents", create_missing_parents },
     { "enumerate_root", enumerate_root },
@@ -681,6 +780,7 @@ static const RegressionCase cases[] = {
     { "create_directory_junction", create_directory_junction },
     { "glob_junction_cycle", glob_junction_cycle },
     { "user_folder_leak", user_folder_leak },
+    { "memory_map_file", memory_map_file },
     { NULL, NULL }
 };
 

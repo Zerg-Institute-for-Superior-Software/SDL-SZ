@@ -40,6 +40,9 @@ extern bool SDL_SYS_GetPathInfo(const char *path, SDL_PathInfo *info);
 extern bool SDL_SYS_GetPathInfoWithOptions(const char *path, SDL_PathInfo *info, bool follow_symlinks);
 extern SDL_IOStream *SDL_SYS_CreateSafeTempFile(void);
 extern char *SDL_SYS_CreateTempDirectory(void);
+extern SDL_MemoryMappedFile *SDL_SYS_MemoryMapFile(const char *file, size_t offset);
+extern bool SDL_SYS_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile);
+extern const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize);
 
 #if defined(SDL_FSOPS_POSIX) || defined(SDL_FSOPS_WINDOWS)
 #define HAVE_DIRECTORY_ID
