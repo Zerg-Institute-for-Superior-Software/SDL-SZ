@@ -187,6 +187,9 @@ extern bool SDL_IsMouse(Uint16 vendor, Uint16 product);
 // A mouse has been added to the system
 extern void SDL_AddMouse(SDL_MouseID mouseID, const char *name);
 
+// A mouse has been added whose motion events retain its own mouseID even outside relative mode
+extern void SDL_AddIndependentMouse(SDL_MouseID mouseID, const char *name);
+
 // A mouse has been removed from the system
 extern void SDL_RemoveMouse(SDL_MouseID mouseID);
 

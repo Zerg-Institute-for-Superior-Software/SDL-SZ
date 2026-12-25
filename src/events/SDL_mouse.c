@@ -38,6 +38,8 @@
 static SDL_Mouse SDL_mouse;
 static int SDL_mouse_count;
 static SDL_MouseID *SDL_mice;
+static int SDL_independent_mouse_count;
+static SDL_MouseID *SDL_independent_mice;
 static SDL_HashTable *SDL_mouse_names;
 static bool SDL_mouse_initialized;
 
@@ -326,6 +328,16 @@ static int SDL_GetMouseIndex(SDL_MouseID mouseID)
     return -1;
 }
 
+static bool SDL_IsIndependentMouse(SDL_MouseID mouseID)
+{
+    for (int i = 0; i < SDL_independent_mouse_count; ++i) {
+        if (mouseID == SDL_independent_mice[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SDL_AddMouse(SDL_MouseID mouseID, const char *name)
 {
     int mouse_index = SDL_GetMouseIndex(mouseID);
@@ -359,6 +371,22 @@ void SDL_AddMouse(SDL_MouseID mouseID, const char *name)
     SDL_PushEvent(&event);
 }
 
+void SDL_AddIndependentMouse(SDL_MouseID mouseID, const char *name)
+{
+    SDL_AddMouse(mouseID, name);
+    if (SDL_GetMouseIndex(mouseID) < 0 || SDL_IsIndependentMouse(mouseID)) {
+        return;
+    }
+
+    SDL_MouseID *indep = (SDL_MouseID *)SDL_realloc(SDL_independent_mice, (SDL_independent_mouse_count + 1) * sizeof(*indep));
+    if (!indep) {
+        return;
+    }
+    indep[SDL_independent_mouse_count] = mouseID;
+    SDL_independent_mice = indep;
+    ++SDL_independent_mouse_count;
+}
+
 void SDL_RemoveMouse(SDL_MouseID mouseID)
 {
     int mouse_index = SDL_GetMouseIndex(mouseID);
@@ -371,6 +399,16 @@ void SDL_RemoveMouse(SDL_MouseID mouseID)
         SDL_memmove(&SDL_mice[mouse_index], &SDL_mice[mouse_index + 1], (SDL_mouse_count - mouse_index - 1) * sizeof(SDL_mice[mouse_index]));
     }
     --SDL_mouse_count;
+
+    for (int i = 0; i < SDL_independent_mouse_count; ++i) {
+        if (SDL_independent_mice[i] == mouseID) {
+            if (i != SDL_independent_mouse_count - 1) {
+                SDL_memmove(&SDL_independent_mice[i], &SDL_independent_mice[i + 1], (SDL_independent_mouse_count - i - 1) * sizeof(SDL_independent_mice[i]));
+            }
+            --SDL_independent_mouse_count;
+            break;
+        }
+    }
 
     // Remove any mouse input sources for this mouseID
     SDL_Mouse *mouse = SDL_GetMouse();
@@ -910,7 +948,7 @@ static void SDL_PrivateSendMouseMotion(Uint64 timestamp, SDL_Window *window, SDL
 
     // Post the event, if desired
     if (SDL_EventEnabled(SDL_EVENT_MOUSE_MOTION)) {
-        if ((!mouse->relative_mode || mouse->warp_emulation_active) && mouseID != SDL_TOUCH_MOUSEID && mouseID != SDL_PEN_MOUSEID) {
+        if ((!mouse->relative_mode || mouse->warp_emulation_active) && mouseID != SDL_TOUCH_MOUSEID && mouseID != SDL_PEN_MOUSEID && !SDL_IsIndependentMouse(mouseID)) {
             // We're not in relative mode, so all mouse events are global mouse events
             mouseID = SDL_GLOBAL_MOUSE_ID;
         }
@@ -1298,6 +1336,9 @@ void SDL_QuitMouse(void)
     }
     SDL_free(SDL_mice);
     SDL_mice = NULL;
+    SDL_free(SDL_independent_mice);
+    SDL_independent_mice = NULL;
+    SDL_independent_mouse_count = 0;
 
     SDL_DestroyHashTable(SDL_mouse_names);
     SDL_mouse_names = NULL;

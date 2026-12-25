@@ -23,6 +23,7 @@
 #ifdef SDL_JOYSTICK_HIDAPI
 
 #include "../../SDL_hints_c.h"
+#include "../../events/SDL_mouse_c.h"
 #include "../SDL_sysjoystick.h"
 #include "SDL_hidapijoystick_c.h"
 #include "SDL_hidapi_rumble.h"
@@ -51,6 +52,12 @@
 #define WII_MOTIONPLUS_MODE_STANDARD 0x04
 #define WII_MOTIONPLUS_MODE_NUNCHUK  0x05
 #define WII_MOTIONPLUS_MODE_GAMEPAD  0x07
+
+#define WII_IR_X_MAX               1023
+#define WII_IR_Y_MAX               767
+#define WII_IR_SENSITIVITY_MIN     1
+#define WII_IR_SENSITIVITY_DEFAULT 3
+#define WII_IR_SENSITIVITY_MAX     5
 
 typedef enum
 {
@@ -122,9 +129,11 @@ typedef struct
 {
     Uint8 rgucBaseButtons[2];
     Uint8 rgucAccelerometer[3];
+    Uint8 rgucIR[10];
     Uint8 rgucExtension[21];
     bool hasBaseButtons;
     bool hasAccelerometer;
+    bool hasIR;
     Uint8 ucNExtensionBytes;
 } WiiButtonData;
 
@@ -155,6 +164,15 @@ typedef struct
     Uint64 m_ulLastStatus;
     Uint64 m_ulNextMotionPlusCheck;
     bool m_bDisconnected;
+    bool m_bIREnabled;
+    SDL_AtomicInt m_IRHint;
+    int m_iIRSensitivity;
+    SDL_AtomicInt m_IRSensitivityHint;
+    SDL_MouseID m_irMouseID;
+    bool m_bIRPointValid[2];
+    SDL_Point m_IRLastPoints[2];
+    bool m_bIRHasLastPosition;
+    float m_fLastPosition[2];
 
     StickCalibrationData m_StickCalibrationData[6];
 } SDL_DriverWii_Context;
@@ -558,15 +576,15 @@ static EWiiInputReportIDs GetButtonPacketType(SDL_DriverWii_Context *ctx)
     case k_eWiiExtensionControllerType_Nunchuk:
     case k_eWiiExtensionControllerType_Gamepad:
         if (ctx->m_bReportSensors) {
-            return k_eWiiInputReportIDs_ButtonData5;
+            return ctx->m_bIREnabled ? k_eWiiInputReportIDs_ButtonData7 : k_eWiiInputReportIDs_ButtonData5;
         } else {
-            return k_eWiiInputReportIDs_ButtonData2;
+            return ctx->m_bIREnabled ? k_eWiiInputReportIDs_ButtonData6 : k_eWiiInputReportIDs_ButtonData2;
         }
     default:
         if (ctx->m_bReportSensors) {
-            return k_eWiiInputReportIDs_ButtonData5;
+            return ctx->m_bIREnabled ? k_eWiiInputReportIDs_ButtonData7 : k_eWiiInputReportIDs_ButtonData5;
         } else {
-            return k_eWiiInputReportIDs_ButtonData0;
+            return ctx->m_bIREnabled ? k_eWiiInputReportIDs_ButtonData6 : k_eWiiInputReportIDs_ButtonData0;
         }
     }
 }
@@ -590,6 +608,145 @@ static bool RequestButtonPacketType(SDL_DriverWii_Context *ctx, EWiiInputReportI
 static void ResetButtonPacketType(SDL_DriverWii_Context *ctx)
 {
     RequestButtonPacketType(ctx, GetButtonPacketType(ctx));
+}
+
+static const Uint8 IR_SENSITIVITY_BLOCK_1_PRESETS[5][9] = {
+    { 0x02, 0x00, 0x00, 0x71, 0x01, 0x00, 0x64, 0x00, 0xFE },
+    { 0x02, 0x00, 0x00, 0x71, 0x01, 0x00, 0x96, 0x00, 0xB4 },
+    { 0x02, 0x00, 0x00, 0x71, 0x01, 0x00, 0xAA, 0x00, 0x64 },
+    { 0x02, 0x00, 0x00, 0x71, 0x01, 0x00, 0xC8, 0x00, 0x36 },
+    { 0x07, 0x00, 0x00, 0x71, 0x01, 0x00, 0x72, 0x00, 0x20 }
+};
+
+static const Uint8 IR_SENSITIVITY_BLOCK_2_PRESETS[5][2] = {
+    { 0xFD, 0x05 },
+    { 0xB3, 0x04 },
+    { 0x63, 0x03 },
+    { 0x35, 0x03 },
+    { 0x1F, 0x03 }
+};
+
+static int ParseIRSensitivityHint(const char *hint)
+{
+    if (!hint || !*hint) {
+        return WII_IR_SENSITIVITY_DEFAULT;
+    }
+    return SDL_clamp(SDL_atoi(hint), WII_IR_SENSITIVITY_MIN, WII_IR_SENSITIVITY_MAX);
+}
+
+// IR initialization per https://wiibrew.org/wiki/Wiimote#IR_Camera
+static void IRSetup(SDL_DriverWii_Context *ctx)
+{
+    const Uint8 value = 0x08;
+    const Uint8 mode_number = 1; // Basic Mode (10 IR bytes)
+    const int preset_idx = SDL_clamp(ctx->m_iIRSensitivity, WII_IR_SENSITIVITY_MIN, WII_IR_SENSITIVITY_MAX) - 1;
+    const Uint8 *sensitivity_block1 = IR_SENSITIVITY_BLOCK_1_PRESETS[preset_idx];
+    const Uint8 *sensitivity_block2 = IR_SENSITIVITY_BLOCK_2_PRESETS[preset_idx];
+    Uint8 data[2];
+
+    if (!ctx->m_bIREnabled || ctx->m_eExtensionControllerType == k_eWiiExtensionControllerType_WiiUPro) {
+        return;
+    }
+
+    data[0] = k_eWiiOutputReportIDs_IRCameraEnable;
+    data[1] = 0x04 | (Uint8)ctx->m_bRumbleActive;
+    WriteOutput(ctx, data, sizeof(data), true);
+
+    data[0] = k_eWiiOutputReportIDs_IRCameraEnable2;
+    data[1] = 0x04 | (Uint8)ctx->m_bRumbleActive;
+    WriteOutput(ctx, data, sizeof(data), true);
+
+    WriteRegister(ctx, 0xB00030, &value, sizeof(value), true);
+    WriteRegister(ctx, 0xB00000, sensitivity_block1, sizeof(IR_SENSITIVITY_BLOCK_1_PRESETS[0]), true);
+    WriteRegister(ctx, 0xB0001A, sensitivity_block2, sizeof(IR_SENSITIVITY_BLOCK_2_PRESETS[0]), true);
+    WriteRegister(ctx, 0xB00033, &mode_number, sizeof(mode_number), true);
+    WriteRegister(ctx, 0xB00030, &value, sizeof(value), true);
+    ResetButtonPacketType(ctx);
+}
+
+static void IRTeardown(SDL_DriverWii_Context *ctx)
+{
+    Uint8 data[2];
+
+    ctx->m_bIRPointValid[0] = false;
+    ctx->m_bIRPointValid[1] = false;
+    ctx->m_bIRHasLastPosition = false;
+
+    if (ctx->m_eExtensionControllerType == k_eWiiExtensionControllerType_WiiUPro) {
+        return;
+    }
+
+    data[0] = k_eWiiOutputReportIDs_IRCameraEnable;
+    data[1] = (Uint8)ctx->m_bRumbleActive;
+    WriteOutput(ctx, data, sizeof(data), false);
+
+    data[0] = k_eWiiOutputReportIDs_IRCameraEnable2;
+    data[1] = (Uint8)ctx->m_bRumbleActive;
+    WriteOutput(ctx, data, sizeof(data), false);
+
+    ResetButtonPacketType(ctx);
+}
+
+static void ApplyIRHints(SDL_DriverWii_Context *ctx)
+{
+    const bool bIREnabled = (SDL_GetAtomicInt(&ctx->m_IRHint) != 0);
+    const int iIRSensitivity = SDL_clamp(SDL_GetAtomicInt(&ctx->m_IRSensitivityHint), WII_IR_SENSITIVITY_MIN, WII_IR_SENSITIVITY_MAX);
+
+    if (!ctx->joystick || ctx->m_eExtensionControllerType == k_eWiiExtensionControllerType_WiiUPro) {
+        return;
+    }
+
+    if (bIREnabled != ctx->m_bIREnabled) {
+        ctx->m_bIREnabled = bIREnabled;
+        ctx->m_iIRSensitivity = iIRSensitivity;
+        if (bIREnabled) {
+            ctx->m_bIRPointValid[0] = false;
+            ctx->m_bIRPointValid[1] = false;
+            ctx->m_bIRHasLastPosition = false;
+            if (!ctx->m_irMouseID) {
+                ctx->m_irMouseID = (SDL_MouseID)SDL_GetNextObjectID();
+                SDL_AddIndependentMouse(ctx->m_irMouseID, "Nintendo Wii Remote");
+            }
+            IRSetup(ctx);
+        } else {
+            if (ctx->m_irMouseID) {
+                SDL_RemoveMouse(ctx->m_irMouseID);
+                ctx->m_irMouseID = 0;
+            }
+            IRTeardown(ctx);
+        }
+    } else if (ctx->m_bIREnabled && iIRSensitivity != ctx->m_iIRSensitivity) {
+        ctx->m_iIRSensitivity = iIRSensitivity;
+        IRSetup(ctx);
+    }
+}
+
+static void SDLCALL SDL_IRHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)userdata;
+    (void)name;
+    (void)oldValue;
+
+    SDL_SetAtomicInt(&ctx->m_IRHint, SDL_GetStringBoolean(hint, false) ? 1 : 0);
+
+    if (SDL_TryLockJoysticks()) {
+        ApplyIRHints(ctx);
+        SDL_UnlockJoysticks();
+    }
+}
+
+static void SDLCALL SDL_IRSensitivityHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+{
+    SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)userdata;
+    (void)name;
+    (void)oldValue;
+
+    SDL_SetAtomicInt(&ctx->m_IRSensitivityHint, ParseIRSensitivityHint(hint));
+
+    if (SDL_TryLockJoysticks()) {
+        ApplyIRHints(ctx);
+        SDL_UnlockJoysticks();
+    }
 }
 
 static void InitStickCalibrationData(SDL_DriverWii_Context *ctx)
@@ -816,6 +973,18 @@ static bool HIDAPI_DriverWii_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
 
     SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_PLAYER_LED,
                         SDL_PlayerLEDHintChanged, ctx);
+
+    ctx->m_bIREnabled = false;
+    ctx->m_iIRSensitivity = WII_IR_SENSITIVITY_DEFAULT;
+    ctx->m_irMouseID = 0;
+    ctx->m_bIRPointValid[0] = false;
+    ctx->m_bIRPointValid[1] = false;
+    ctx->m_bIRHasLastPosition = false;
+    SDL_SetAtomicInt(&ctx->m_IRHint, SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_WII_IR, false) ? 1 : 0);
+    SDL_SetAtomicInt(&ctx->m_IRSensitivityHint, ParseIRSensitivityHint(SDL_GetHint(SDL_HINT_JOYSTICK_HIDAPI_WII_IR_SENSITIVITY)));
+    SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_IR, SDL_IRHintChanged, ctx);
+    SDL_AddHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_IR_SENSITIVITY, SDL_IRSensitivityHintChanged, ctx);
+    ApplyIRHints(ctx);
 
     // Initialize the joystick capabilities
     if (ctx->m_eExtensionControllerType == k_eWiiExtensionControllerType_WiiUPro) {
@@ -1287,6 +1456,71 @@ static void HandleWiiRemoteAccelData(SDL_DriverWii_Context *ctx, SDL_Joystick *j
     SDL_SendJoystickSensor(ctx->timestamp, joystick, SDL_SENSOR_ACCEL, ctx->timestamp, values, 3);
 }
 
+static Uint16 UnpackWiiIR10(Uint8 low, Uint8 high_byte, Uint8 shift)
+{
+    return (Uint16)(low | (((Uint16)((high_byte >> shift) & 0x03)) << 8));
+}
+
+// Pointing calculation per https://wiibrew.org/wiki/Wiimote/Pointing#Pointing_position
+static void HandleWiiRemoteIRData(SDL_DriverWii_Context *ctx, const WiiButtonData *data)
+{
+    SDL_Point points[2];
+    float middle_x;
+    float middle_y;
+    float position_x;
+    float position_y;
+    int i;
+
+    if (!data->hasIR || !ctx->m_bIREnabled || !ctx->m_irMouseID) {
+        return;
+    }
+
+    points[0].x = (int)UnpackWiiIR10(data->rgucIR[0], data->rgucIR[2], 4);
+    points[0].y = (int)UnpackWiiIR10(data->rgucIR[1], data->rgucIR[2], 6);
+    points[1].x = (int)UnpackWiiIR10(data->rgucIR[3], data->rgucIR[2], 0);
+    points[1].y = (int)UnpackWiiIR10(data->rgucIR[4], data->rgucIR[2], 2);
+
+    for (i = 0; i < 2; ++i) {
+        if (points[i].x >= 0 && points[i].x < WII_IR_X_MAX &&
+            points[i].y >= 0 && points[i].y < WII_IR_Y_MAX) {
+            ctx->m_IRLastPoints[i] = points[i];
+            ctx->m_bIRPointValid[i] = true;
+        }
+    }
+
+    if (ctx->m_bIRPointValid[0] && ctx->m_bIRPointValid[1]) {
+        middle_x = (ctx->m_IRLastPoints[0].x + ctx->m_IRLastPoints[1].x) * 0.5f;
+        middle_y = (ctx->m_IRLastPoints[0].y + ctx->m_IRLastPoints[1].y) * 0.5f;
+    } else if (ctx->m_bIRPointValid[0]) {
+        middle_x = (float)ctx->m_IRLastPoints[0].x;
+        middle_y = (float)ctx->m_IRLastPoints[0].y;
+    } else if (ctx->m_bIRPointValid[1]) {
+        middle_x = (float)ctx->m_IRLastPoints[1].x;
+        middle_y = (float)ctx->m_IRLastPoints[1].y;
+    } else {
+        return;
+    }
+
+    position_x = 1.0f - (middle_x / (float)WII_IR_X_MAX);
+    position_y = middle_y / (float)WII_IR_Y_MAX;
+
+    if (!ctx->m_bIRHasLastPosition) {
+        ctx->m_fLastPosition[0] = position_x;
+        ctx->m_fLastPosition[1] = position_y;
+        ctx->m_bIRHasLastPosition = true;
+        return;
+    }
+
+    const float dx = (position_x - ctx->m_fLastPosition[0]) * (float)WII_IR_X_MAX;
+    const float dy = (position_y - ctx->m_fLastPosition[1]) * (float)WII_IR_Y_MAX;
+    ctx->m_fLastPosition[0] = position_x;
+    ctx->m_fLastPosition[1] = position_y;
+
+    if (dx != 0.0f || dy != 0.0f) {
+        SDL_SendMouseMotion(ctx->timestamp, NULL, ctx->m_irMouseID, true, dx, dy);
+    }
+}
+
 static void HandleButtonData(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick, WiiButtonData *data)
 {
     Uint8 hat = 0;
@@ -1323,6 +1557,7 @@ static void HandleButtonData(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick,
     }
 
     HandleWiiRemoteButtonData(ctx, joystick, &hat, data);
+    HandleWiiRemoteIRData(ctx, data);
     switch (ctx->m_eExtensionControllerType) {
     case k_eWiiExtensionControllerType_Nunchuk:
         HandleNunchuckButtonData(ctx, joystick, data);
@@ -1350,6 +1585,12 @@ static void GetAccelerometer(WiiButtonData *dst, const Uint8 *src)
 {
     SDL_memcpy(dst->rgucAccelerometer, src, 3);
     dst->hasAccelerometer = true;
+}
+
+static void GetIR(WiiButtonData *dst, const Uint8 *src)
+{
+    SDL_memcpy(dst->rgucIR, src, sizeof(dst->rgucIR));
+    dst->hasIR = true;
 }
 
 static void GetExtensionData(WiiButtonData *dst, const Uint8 *src, int size)
@@ -1470,10 +1711,13 @@ static void HandleButtonPacket(SDL_DriverWii_Context *ctx, SDL_Joystick *joystic
     // FIXME: This should see if the data format is compatible rather than equal
     if (eExpectedReport != ctx->m_rgucReadBuffer[0]) {
         SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "HIDAPI Wii: Resetting report mode to %d", (int)eExpectedReport);
-        RequestButtonPacketType(ctx, eExpectedReport);
+        if (ctx->m_bIREnabled) {
+            IRSetup(ctx);
+        } else {
+            RequestButtonPacketType(ctx, eExpectedReport);
+        }
     }
 
-    // IR camera data is not supported
     SDL_zero(data);
     switch (ctx->m_rgucReadBuffer[0]) {
     case k_eWiiInputReportIDs_ButtonData0: // 30 BB BB
@@ -1499,10 +1743,13 @@ static void HandleButtonPacket(SDL_DriverWii_Context *ctx, SDL_Joystick *joystic
         break;
     case k_eWiiInputReportIDs_ButtonData6: // 36 BB BB II II II II II II II II II II EE EE EE EE EE EE EE EE EE
         GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetIR(&data, ctx->m_rgucReadBuffer + 3);
         GetExtensionData(&data, ctx->m_rgucReadBuffer + 13, 9);
         break;
     case k_eWiiInputReportIDs_ButtonData7: // 37 BB BB AA AA AA II II II II II II II II II II EE EE EE EE EE EE
         GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
+        GetIR(&data, ctx->m_rgucReadBuffer + 6);
         GetExtensionData(&data, ctx->m_rgucReadBuffer + 16, 6);
         break;
     case k_eWiiInputReportIDs_ButtonDataD: // 3d EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
@@ -1578,6 +1825,7 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
 
     if (joystick) {
         ApplyPlayerLEDHint(ctx);
+        ApplyIRHints(ctx);
 
         // These checks aren't needed on the Wii U Pro Controller
         if (ctx->m_eExtensionControllerType != k_eWiiExtensionControllerType_WiiUPro) {
@@ -1619,9 +1867,23 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
 static void HIDAPI_DriverWii_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
     SDL_DriverWii_Context *ctx = (SDL_DriverWii_Context *)device->context;
+    (void)joystick;
 
     SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_PLAYER_LED,
-                        SDL_PlayerLEDHintChanged, ctx);
+                           SDL_PlayerLEDHintChanged, ctx);
+    SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_IR,
+                           SDL_IRHintChanged, ctx);
+    SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_HIDAPI_WII_IR_SENSITIVITY,
+                           SDL_IRSensitivityHintChanged, ctx);
+
+    if (ctx->m_irMouseID) {
+        SDL_RemoveMouse(ctx->m_irMouseID);
+        ctx->m_irMouseID = 0;
+    }
+    if (ctx->m_bIREnabled) {
+        ctx->m_bIREnabled = false;
+        IRTeardown(ctx);
+    }
 
     ctx->m_bReportSensors = false;
     ctx->joystick = NULL;
