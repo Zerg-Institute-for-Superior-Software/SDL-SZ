@@ -182,5 +182,9 @@ docs/output
 SDL.tag
 doxygen_warn.txt
 
+# Generated Rust binding build artifacts
+bindings/rust/*/target/
+bindings/rust/*/Cargo.lock
+
 # Agentic temporary work files
 .agents/temp/

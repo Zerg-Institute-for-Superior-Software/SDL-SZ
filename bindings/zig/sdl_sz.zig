@@ -78,13 +78,13 @@ pub extern "c" fn SDL_SetAudioDSPNodeHRTFParams(node: ?*SDL_AudioDSPNode, params
 pub extern "c" fn SDL_SetAudioDSPNodeBiquadParams(node: ?*SDL_AudioDSPNode, params: ?*const anyopaque) bool;
 pub extern "c" fn SDL_SetAudioDSPNodeReverbParams(node: ?*SDL_AudioDSPNode, params: ?*const anyopaque) bool;
 pub extern "c" fn SDL_SetAudioDSPNodeLimiterParams(node: ?*SDL_AudioDSPNode, params: ?*const anyopaque) bool;
-pub extern "c" fn SDL_ProcessAudioDSPNode(node: ?*SDL_AudioDSPNode, input: ?*const f32, in_channels: c_int, output: ?*f32, num_frames: u32) bool;
+pub extern "c" fn SDL_ProcessAudioDSPNode(node: ?*SDL_AudioDSPNode, input: [*c]const f32, in_channels: c_int, output: [*c]f32, num_frames: u32) bool;
 pub extern "c" fn SDL_CreateAudioGraph(sample_rate: c_int, channels: c_int) ?*SDL_AudioGraph;
 pub extern "c" fn SDL_DestroyAudioGraph(graph: ?*SDL_AudioGraph) void;
 pub extern "c" fn SDL_AddAudioGraphNode(graph: ?*SDL_AudioGraph, node: ?*SDL_AudioDSPNode) bool;
-pub extern "c" fn SDL_ProcessAudioGraph(graph: ?*SDL_AudioGraph, input: ?*const f32, in_channels: c_int, output: ?*f32, num_frames: u32) bool;
+pub extern "c" fn SDL_ProcessAudioGraph(graph: ?*SDL_AudioGraph, input: [*c]const f32, in_channels: c_int, output: [*c]f32, num_frames: u32) bool;
 pub extern "c" fn SDL_GetAudioGraphRMS(graph: ?*SDL_AudioGraph) f32;
-pub extern "c" fn SDL_EncodeAudioToHapticsFrame(pcm: ?*const f32, num_frames: u32, channels: c_int, sample_rate: c_int, config: ?*const anyopaque, out_frame: ?*anyopaque) bool;
+pub extern "c" fn SDL_EncodeAudioToHapticsFrame(pcm: [*c]const f32, num_frames: u32, channels: c_int, sample_rate: c_int, config: ?*const anyopaque, out_frame: ?*anyopaque) bool;
 pub extern "c" fn SDL_BindAudioStreamToGamepad(stream: ?*SDL_AudioStream, gamepad: ?*SDL_Gamepad, config: ?*const anyopaque) ?*SDL_AudioHapticsBinding;
 pub extern "c" fn SDL_BindAudioStreamToHaptic(stream: ?*SDL_AudioStream, haptic: ?*SDL_Haptic, config: ?*const anyopaque) ?*SDL_AudioHapticsBinding;
 pub extern "c" fn SDL_UpdateAudioHapticsBinding(binding: ?*SDL_AudioHapticsBinding, out_frame: ?*anyopaque) bool;
@@ -153,8 +153,8 @@ pub extern "c" fn SDL_CancelGPUIOQueue(queue: ?*SDL_GPUIOQueue) void;
 pub extern "c" fn SDL_GetGPUIOQueueStats(queue: ?*SDL_GPUIOQueue, stats: ?*anyopaque) bool;
 pub extern "c" fn SDL_GetGPUIOQueueBackend(queue: ?*SDL_GPUIOQueue) c_int;
 pub extern "c" fn SDL_GPUIOQueueSupportsCodec(queue: ?*SDL_GPUIOQueue, codec: c_int) bool;
-pub extern "c" fn SDL_CompressGPUIOData(codec: c_int, src: ?*const anyopaque, src_size: usize, dst: ?*anyopaque, dst_capacity: usize, out_compressed_size: ?*usize) bool;
-pub extern "c" fn SDL_DecompressGPUIOData(codec: c_int, src: ?*const anyopaque, src_size: usize, dst: ?*anyopaque, dst_size: usize, out_decompressed_size: ?*usize) bool;
+pub extern "c" fn SDL_CompressGPUIOData(codec: c_int, src: ?*const anyopaque, src_size: usize, dst: ?*anyopaque, dst_capacity: usize, out_compressed_size: [*c]usize) bool;
+pub extern "c" fn SDL_DecompressGPUIOData(codec: c_int, src: ?*const anyopaque, src_size: usize, dst: ?*anyopaque, dst_size: usize, out_decompressed_size: [*c]usize) bool;
 pub extern "c" fn SDL_GetGPUTier2Capabilities(device: ?*SDL_GPUDevice, capabilities: ?*anyopaque) bool;
 pub extern "c" fn SDL_AcquireGPUTextureBindlessHandle(device: ?*SDL_GPUDevice, texture: ?*SDL_GPUTexture) u32;
 pub extern "c" fn SDL_ReleaseGPUTextureBindlessHandle(device: ?*SDL_GPUDevice, handle: u32) void;
@@ -219,8 +219,8 @@ pub extern "c" fn SDL_GetSubsystemMemoryStats(subsystem: c_int, stats: ?*anyopaq
 pub extern "c" fn SDL_TryReserveSubsystemMemory(subsystem: c_int, bytes: u64) bool;
 pub extern "c" fn SDL_ReleaseSubsystemMemory(subsystem: c_int, bytes: u64) void;
 pub extern "c" fn SDL_LoadBMPSandboxed_IO(src: ?*SDL_IOStream, closeio: bool, config: ?*const anyopaque) ?*SDL_Surface;
-pub extern "c" fn SDL_LoadWAVSandboxed_IO(src: ?*SDL_IOStream, closeio: bool, spec: ?*anyopaque, audio_buf: ?*?[*]u8, audio_len: ?*u32, config: ?*const anyopaque) bool;
-pub extern "c" fn SDL_RunSandboxDecoderWorker(argc: c_int, argv: ?*?[*:0]u8, out_exit_code: ?*c_int) bool;
+pub extern "c" fn SDL_LoadWAVSandboxed_IO(src: ?*SDL_IOStream, closeio: bool, spec: ?*anyopaque, audio_buf: ?*?[*]u8, audio_len: [*c]u32, config: ?*const anyopaque) bool;
+pub extern "c" fn SDL_RunSandboxDecoderWorker(argc: c_int, argv: ?*?[*:0]u8, out_exit_code: [*c]c_int) bool;
 pub extern "c" fn SDL_free(mem: ?*anyopaque) void;
 pub extern "c" fn SDL_CloseStorage(storage: ?*SDL_Storage) bool;
 pub extern "c" fn SDL_CreateSurface(width: c_int, height: c_int, format: u32) ?*SDL_Surface;
@@ -302,6 +302,8 @@ pub const AudioGraph = struct {
         const needed_in = std.math.mul(usize, frames, @intCast(in_channels)) catch return Error.InvalidBufferLength;
         const needed_out = std.math.mul(usize, frames, self.output_channels) catch return Error.InvalidBufferLength;
         if (input.len < needed_in or out_samples.len < needed_out) return Error.InvalidBufferLength;
-        if (!SDL_ProcessAudioGraph(p, input.ptr, in_channels, out_samples.ptr, num_frames)) return Error.SdlError;
+        const in_ptr: [*c]const f32 = if (needed_in > 0) input.ptr else null;
+        const out_ptr: [*c]f32 = if (needed_out > 0) out_samples.ptr else null;
+        if (!SDL_ProcessAudioGraph(p, in_ptr, in_channels, out_ptr, num_frames)) return Error.SdlError;
     }
 };

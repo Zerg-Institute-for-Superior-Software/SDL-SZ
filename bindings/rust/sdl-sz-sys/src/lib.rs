@@ -2,7 +2,7 @@
 // Licensed under the zlib license (see LICENSE.txt).
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
 
-use core::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_ushort, c_void};
+use core::ffi::{c_char, c_int, c_void};
 
 pub const SDL_SZ_TOTAL_API_COUNT: usize = 1477;
 pub const SDL_SZ_NATIVE_API_COUNT: usize = 142;
