@@ -8,7 +8,10 @@
 # sysctlbyname, isinf/isnan float macro behavior) are intentionally NOT
 # preseeded so CMake probes them accurately on every OS and libc.
 
-if(NOT COMMAND SDL_Preseed_CMakeCache AND (LINUX OR APPLE OR FREEBSD OR NETBSD OR OPENBSD OR SOLARIS OR ANDROID))
+if(NOT COMMAND SDL_Preseed_CMakeCache
+   AND (LINUX OR APPLE OR FREEBSD OR NETBSD OR OPENBSD OR SOLARIS OR ANDROID)
+   AND NOT (ANDROID AND ((DEFINED ANDROID_PLATFORM_LEVEL AND ANDROID_PLATFORM_LEVEL LESS 21)
+                         OR (DEFINED ANDROID_NATIVE_API_LEVEL AND ANDROID_NATIVE_API_LEVEL LESS 21))))
   function(SDL_Preseed_CMakeCache)
     # Guaranteed C99 / POSIX.1-2008 headers
     set(LIBC_HAS_FLOAT_H                               "1"   CACHE INTERNAL "Have include float.h")
@@ -118,16 +121,17 @@ if(NOT COMMAND SDL_Preseed_CMakeCache AND (LINUX OR APPLE OR FREEBSD OR NETBSD O
     set(LIBC_HAS__LTOA                                 ""    CACHE INTERNAL "Have symbol _ltoa")
     set(LIBC_HAS_SQR                                   ""    CACHE INTERNAL "Have symbol sqr")
 
-    # Guaranteed POSIX.1-2008 system interfaces
-    set(HAVE_GETHOSTNAME                               "1"   CACHE INTERNAL "Have symbol gethostname")
-    set(HAVE_GMTIME_R                                  "1"   CACHE INTERNAL "Have symbol gmtime_r")
-    set(HAVE_LOCALTIME_R                               "1"   CACHE INTERNAL "Have symbol localtime_r")
-    set(HAVE_LSTAT                                     "1"   CACHE INTERNAL "Have symbol lstat")
-    set(HAVE_NANOSLEEP                                 "1"   CACHE INTERNAL "Have symbol nanosleep")
-    set(HAVE_POLL                                      "1"   CACHE INTERNAL "Have symbol poll")
-    set(HAVE_REALPATH                                  "1"   CACHE INTERNAL "Have symbol realpath")
-    set(HAVE_SETJMP                                    "1"   CACHE INTERNAL "Have symbol setjmp")
-    set(HAVE_SIGACTION                                 "1"   CACHE INTERNAL "Have symbol sigaction")
-    set(HAVE_SYSCONF                                   "1"   CACHE INTERNAL "Have symbol sysconf")
+    # Guaranteed POSIX.1-2008 system interfaces (only probed by CMakeLists.txt when SDL_LIBC is ON)
+    if(SDL_LIBC)
+      set(HAVE_GETHOSTNAME                               "1"   CACHE INTERNAL "Have symbol gethostname")
+      set(HAVE_GMTIME_R                                  "1"   CACHE INTERNAL "Have symbol gmtime_r")
+      set(HAVE_LOCALTIME_R                               "1"   CACHE INTERNAL "Have symbol localtime_r")
+      set(HAVE_LSTAT                                     "1"   CACHE INTERNAL "Have symbol lstat")
+      set(HAVE_NANOSLEEP                                 "1"   CACHE INTERNAL "Have symbol nanosleep")
+      set(HAVE_REALPATH                                  "1"   CACHE INTERNAL "Have symbol realpath")
+      set(HAVE_SETJMP                                    "1"   CACHE INTERNAL "Have symbol setjmp")
+      set(HAVE_SIGACTION                                 "1"   CACHE INTERNAL "Have symbol sigaction")
+      set(HAVE_SYSCONF                                   "1"   CACHE INTERNAL "Have symbol sysconf")
+    endif()
   endfunction()
 endif()
