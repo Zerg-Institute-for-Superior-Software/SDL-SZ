@@ -294,13 +294,18 @@ static bool FakeGetProductInfo(const char *path, struct input_id *id, int *devic
 #define SDL_EVDEV_GuessDeviceClassFromFD(fd) FakeGuessDeviceClass(fd)
 
 #ifdef SDL_USE_LIBUDEV
-#define SDL_UDEV_Init()                 false
+#define SDL_UDEV_Init()                           false
 #define SDL_UDEV_Quit()
-#define SDL_UDEV_GetProductInfo         FakeGetProductInfo
-#define SDL_UDEV_GetProductSerial(path) NULL
+#define SDL_UDEV_GetProductInfo                   FakeGetProductInfo
+#define SDL_UDEV_GetProductSerial(path)           NULL
+#define SDL_UDEV_GetJoystickType(path, type, sig) false
 #endif
 
 #include "joystick/linux/SDL_sysjoystick.c"
+
+#ifdef SDL_USE_LIBUDEV
+#undef SDL_UDEV_GetJoystickType
+#endif
 
 #undef open
 #undef close
@@ -1150,6 +1155,77 @@ static void add_device_out_of_memory(void)
 #endif
 }
 
+static void usb_descriptor_subtype_parser(void)
+{
+#ifdef SDL_USE_LIBUDEV
+    Uint8 jtype = 0;
+    Uint8 sig = 0;
+
+    /* Valid xpad descriptor on interface 0 alt 0, subtype 0x06 (guitar) */
+    const Uint8 xpad_desc[] = {
+        9, 0x04, 0, 0, 2, 0xFF, 0x5D, 0x01, 0,
+        17, 0x21, 0x00, 0x01, 0x06, 0x25, 0x81, 0x14, 0x00, 0x00, 0x00, 0x00, 0x13, 0x02, 0x08, 0x00, 0x00
+    };
+    CHECK(SDL_UDEV_ParseUSBJoystickDescriptor(xpad_desc, sizeof(xpad_desc), 0, 0, true, false, &jtype, &sig));
+    CHECK_INT(jtype, 0x06);
+    CHECK_INT(sig, 'k');
+
+    /* High-bit subtype (>= 0x80) must not sign-extend */
+    const Uint8 xpad_highbit[] = {
+        9, 0x04, 0, 0, 2, 0xFF, 0x5D, 0x01, 0,
+        9, 0x21, 0x00, 0x01, 0xF5, 0x00, 0x00, 0x00, 0x00
+    };
+    jtype = 0;
+    sig = 0;
+    CHECK(SDL_UDEV_ParseUSBJoystickDescriptor(xpad_highbit, sizeof(xpad_highbit), 0, 0, true, false, &jtype, &sig));
+    CHECK_INT(jtype, 0xF5);
+    CHECK_INT(sig, 'k');
+
+    /* Santroller 2: non-matching 0xFF descriptor before real "SANT" descriptor must not desync parser */
+    const Uint8 sant_desc[] = {
+        9, 0x04, 1, 0, 1, 0x03, 0x00, 0x00, 0,
+        6, 0xFF, 'N', 'O', 'P', 'E',
+        9, 0xFF, 'S', 'A', 'N', 'T', 0x01, 0x0A, 0x00
+    };
+    jtype = 0;
+    sig = 0;
+    CHECK(SDL_UDEV_ParseUSBJoystickDescriptor(sant_desc, sizeof(sant_desc), 1, 0, false, true, &jtype, &sig));
+    CHECK_INT(jtype, 0x0A);
+    CHECK_INT(sig, 's');
+
+    /* Cross-interface isolation: interface 0 has no vendor desc; interface 1 has SANT -> querying iface 0 must fail */
+    const Uint8 multi_iface[] = {
+        9, 0x04, 0, 0, 1, 0x03, 0x00, 0x00, 0,
+        9, 0x04, 1, 0, 1, 0x03, 0x00, 0x00, 0,
+        9, 0xFF, 'S', 'A', 'N', 'T', 0x01, 0x04, 0x00
+    };
+    CHECK(!SDL_UDEV_ParseUSBJoystickDescriptor(multi_iface, sizeof(multi_iface), 0, 0, false, true, &jtype, &sig));
+    CHECK(SDL_UDEV_ParseUSBJoystickDescriptor(multi_iface, sizeof(multi_iface), 1, 0, false, true, &jtype, &sig));
+    CHECK_INT(jtype, 0x04);
+    CHECK_INT(sig, 's');
+
+    /* Malformed bLength == 0 and bLength == 1 must terminate immediately without infinite loop */
+    const Uint8 zero_len[] = { 0, 0x04, 0, 0, 0, 0, 0, 0, 0 };
+    const Uint8 one_len[] = { 1, 0x21, 0, 0, 0, 0 };
+    CHECK(!SDL_UDEV_ParseUSBJoystickDescriptor(zero_len, sizeof(zero_len), 0, 0, true, true, &jtype, &sig));
+    CHECK(!SDL_UDEV_ParseUSBJoystickDescriptor(one_len, sizeof(one_len), 0, 0, true, true, &jtype, &sig));
+
+    /* Truncated vendor descriptors (shorter than declared bLength or shorter than subtype offset) must fail cleanly */
+    const Uint8 trunc_xpad[] = {
+        9, 0x04, 0, 0, 2, 0xFF, 0x5D, 0x01, 0,
+        4, 0x21, 0x00, 0x01
+    };
+    const Uint8 overlen_sant[] = {
+        9, 0x04, 0, 0, 1, 0x03, 0x00, 0x00, 0,
+        20, 0xFF, 'S', 'A', 'N', 'T', 0x01, 0x02
+    };
+    CHECK(!SDL_UDEV_ParseUSBJoystickDescriptor(trunc_xpad, sizeof(trunc_xpad), 0, 0, true, false, &jtype, &sig));
+    CHECK(!SDL_UDEV_ParseUSBJoystickDescriptor(overlen_sant, sizeof(overlen_sant), 0, 0, false, true, &jtype, &sig));
+#else
+    SKIP("SDL is built without libudev");
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "mapping_check_without_device", mapping_check_without_device },
     { "mapping_check_out_of_memory", mapping_check_out_of_memory },
@@ -1172,6 +1248,7 @@ static const RegressionCase cases[] = {
     { "open_out_of_memory", open_out_of_memory },
     { "open_out_of_memory_classic", open_out_of_memory_classic },
     { "add_device_out_of_memory", add_device_out_of_memory },
+    { "usb_descriptor_subtype_parser", usb_descriptor_subtype_parser },
     { NULL, NULL }
 };
 

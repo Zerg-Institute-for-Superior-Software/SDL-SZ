@@ -27,4 +27,5 @@ add_sdl_regression_test(joystick_linux
         open_out_of_memory
         open_out_of_memory_classic
         add_device_out_of_memory
+        usb_descriptor_subtype_parser
 )

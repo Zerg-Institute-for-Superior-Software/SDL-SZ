@@ -96,6 +96,8 @@ extern void SDL_UDEV_Quit(void);
 extern void SDL_UDEV_Poll(void);
 extern bool SDL_UDEV_Scan(void);
 extern bool SDL_UDEV_GetProductInfo(const char *device_path, struct input_id *inpid, int *class, char **driver);
+extern bool SDL_UDEV_ParseUSBJoystickDescriptor(const Uint8 *data, size_t len, int iface_number, int alt_setting, bool is_xpad, bool is_santroller2, Uint8 *joystick_type, Uint8 *signature);
+extern bool SDL_UDEV_GetJoystickType(const char *device_path, Uint8 *joystick_type, Uint8 *signature);
 extern char *SDL_UDEV_GetProductSerial(const char *device_path);
 extern bool SDL_UDEV_AddCallback(SDL_UDEV_Callback cb);
 extern void SDL_UDEV_DelCallback(SDL_UDEV_Callback cb);

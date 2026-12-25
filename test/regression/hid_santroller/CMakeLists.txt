@@ -9,4 +9,5 @@ add_sdl_regression_test(hid_santroller
         new_format_unaligned_le
         gh_guitar_whammy_bounds
         old_handlers_ubsan_clean
+        guid_signature_subtype_decoding
 )

@@ -256,12 +256,41 @@ static void old_handlers_ubsan_clean(void)
     }
 }
 
+static void guid_signature_subtype_decoding(void)
+{
+    SDL_GUID guid;
+
+    /* Santroller signature 's' must be recognized and decoded via SDL_GetJoystickGUIDDriverSignature */
+    guid = SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_USB, 0x1209, 0x2883, 0x0100, NULL, "Santroller", 's', SDL_SANTROLLER_SUBTYPE_GUITAR_HERO_GUITAR);
+    CHECK(SDL_IsJoystickSantroller(guid));
+    CHECK(!SDL_IsJoystickXpad360(guid));
+    CHECK(!SDL_IsJoystickXInput(guid));
+    CHECK_INT(SDL_GetJoystickTypeForSantrollerSubType(guid.data[15]), SDL_JOYSTICK_TYPE_GUITAR);
+
+    /* Wired Xbox 360 xpad signature 'k' must be recognized and decoded cleanly */
+    guid = SDL_CreateJoystickGUID(SDL_HARDWARE_BUS_USB, 0x045e, 0x028e, 0x0114, NULL, "Xbox 360", 'k', SDL_XINPUT_SUBTYPE_DRUMS);
+    CHECK(SDL_IsJoystickXpad360(guid));
+    CHECK(!SDL_IsJoystickSantroller(guid));
+    CHECK(!SDL_IsJoystickXInput(guid));
+    CHECK_INT(SDL_GetJoystickTypeForXInputSubType(guid.data[15]), SDL_JOYSTICK_TYPE_DRUM_KIT);
+
+    /* Name-only GUID whose 11-byte name places 's' or 'k' at byte 14 must NOT false-positive */
+    guid = SDL_CreateJoystickGUIDForName("1234567890s");
+    CHECK(!SDL_IsJoystickSantroller(guid));
+    CHECK(!SDL_IsJoystickXpad360(guid));
+
+    guid = SDL_CreateJoystickGUIDForName("1234567890k");
+    CHECK(!SDL_IsJoystickSantroller(guid));
+    CHECK(!SDL_IsJoystickXpad360(guid));
+}
+
 #else
 
 static void truncated_packets_all_handlers(void) { SKIP("HIDAPI Santroller driver not enabled"); }
 static void new_format_unaligned_le(void) { SKIP("HIDAPI Santroller driver not enabled"); }
 static void gh_guitar_whammy_bounds(void) { SKIP("HIDAPI Santroller driver not enabled"); }
 static void old_handlers_ubsan_clean(void) { SKIP("HIDAPI Santroller driver not enabled"); }
+static void guid_signature_subtype_decoding(void) { SKIP("HIDAPI Santroller driver not enabled"); }
 
 #endif /* SDL_JOYSTICK_HIDAPI_SANTROLLER */
 
@@ -270,6 +299,7 @@ static const RegressionCase cases[] = {
     { "new_format_unaligned_le", new_format_unaligned_le },
     { "gh_guitar_whammy_bounds", gh_guitar_whammy_bounds },
     { "old_handlers_ubsan_clean", old_handlers_ubsan_clean },
+    { "guid_signature_subtype_decoding", guid_signature_subtype_decoding },
     { NULL, NULL }
 };
 

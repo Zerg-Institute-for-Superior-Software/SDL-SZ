@@ -346,7 +346,19 @@ static bool IsJoystick(const char *path, dev_t devnum, int *fd, char **name_retu
     *vendor_return = inpid.vendor;
     *product_return = inpid.product;
     *version_return = inpid.version;
+#ifdef SDL_USE_LIBUDEV
+    {
+        Uint8 joystick_type = 0;
+        Uint8 signature = 0;
+        if (SDL_UDEV_GetJoystickType(path, &joystick_type, &signature)) {
+            *guid = SDL_CreateJoystickGUID(inpid.bustype, inpid.vendor, inpid.product, inpid.version, NULL, product_string, signature, joystick_type);
+        } else {
+            *guid = SDL_CreateJoystickGUID(inpid.bustype, inpid.vendor, inpid.product, inpid.version, NULL, product_string, 0, 0);
+        }
+    }
+#else
     *guid = SDL_CreateJoystickGUID(inpid.bustype, inpid.vendor, inpid.product, inpid.version, NULL, product_string, 0, 0);
+#endif
     return true;
 
 error:

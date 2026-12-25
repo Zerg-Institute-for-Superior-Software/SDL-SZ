@@ -30,8 +30,12 @@
 
 #ifdef SDL_USE_LIBUDEV
 
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/input.h>
+#include <linux/usb/ch9.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "SDL_evdev_capabilities.h"
 #include "../unix/SDL_poll.h"
@@ -386,6 +390,206 @@ char *SDL_UDEV_GetProductSerial(const char *device_path)
     _this->syms.udev_device_unref(dev);
 
     return result;
+}
+
+bool SDL_UDEV_ParseUSBJoystickDescriptor(const Uint8 *data, size_t len, int iface_number, int alt_setting, bool is_xpad, bool is_santroller2, Uint8 *joystick_type, Uint8 *signature)
+{
+    bool found_iface = false;
+    size_t offset = 0;
+
+    SDL_COMPILE_TIME_ASSERT(usb_iface_num_offset, offsetof(struct usb_interface_descriptor, bInterfaceNumber) == 2);
+    SDL_COMPILE_TIME_ASSERT(usb_iface_alt_offset, offsetof(struct usb_interface_descriptor, bAlternateSetting) == 3);
+
+    if (!data || !joystick_type || !signature) {
+        return false;
+    }
+
+    while (offset + 2 <= len) {
+        Uint8 desc_len = data[offset];
+        Uint8 desc_type = data[offset + 1];
+
+        // Guard against malformed zero/1-byte or truncated descriptors
+        if (desc_len < 2 || desc_len > len - offset) {
+            break;
+        }
+
+        if (desc_type == USB_DT_INTERFACE) {
+            if (desc_len >= sizeof(struct usb_interface_descriptor)) {
+                int cur_iface = (int)data[offset + 2];
+                int cur_alt = (int)data[offset + 3];
+                found_iface = (cur_iface == iface_number && cur_alt == alt_setting);
+            } else {
+                found_iface = false;
+            }
+        } else if (found_iface) {
+            // Look for the XInput vendor descriptor (type 0x21, subtype at byte 4)
+            if (is_xpad && desc_type == 0x21 && desc_len >= 5) {
+                *joystick_type = data[offset + 4];
+                *signature = 'k';
+                return true;
+            }
+            // Look for the Santroller 2 vendor descriptor (type 0xFF, "SANT" at bytes 2..5, subtype at byte 7)
+            if (is_santroller2 && desc_type == 0xFF && desc_len >= 8 &&
+                SDL_memcmp(data + offset + 2, "SANT", 4) == 0) {
+                *joystick_type = data[offset + 7];
+                *signature = 's';
+                return true;
+            }
+        }
+
+        offset += desc_len;
+    }
+
+    return false;
+}
+
+bool SDL_UDEV_GetJoystickType(const char *device_path, Uint8 *joystick_type, Uint8 *signature)
+{
+    enum { MAX_USB_DESCRIPTORS_SIZE = 65536 };
+    struct stat statbuf;
+    char type;
+    struct udev_device *dev;
+    struct udev_device *usb_iface_dev = NULL;
+    const char *val;
+    int iface_number = -1;
+    int alt_setting = -1;
+    bool found = false;
+    bool santroller2 = false;
+    bool xpad = false;
+
+    if (!_this || !_this->udev || !device_path || !joystick_type || !signature) {
+        return false;
+    }
+
+    if (stat(device_path, &statbuf) < 0) {
+        return false;
+    }
+
+    if (S_ISBLK(statbuf.st_mode)) {
+        type = 'b';
+    } else if (S_ISCHR(statbuf.st_mode)) {
+        type = 'c';
+    } else {
+        return false;
+    }
+
+    dev = _this->syms.udev_device_new_from_devnum(_this->udev, type, statbuf.st_rdev);
+    if (!dev) {
+        return false;
+    }
+
+    usb_iface_dev = _this->syms.udev_device_get_parent_with_subsystem_devtype(dev, "usb", "usb_interface");
+    if (usb_iface_dev) {
+        val = _this->syms.udev_device_get_sysattr_value(usb_iface_dev, "bInterfaceNumber");
+        if (val) {
+            iface_number = (int)SDL_strtol(val, NULL, 16);
+        }
+        val = _this->syms.udev_device_get_sysattr_value(usb_iface_dev, "bAlternateSetting");
+        if (val) {
+            alt_setting = (int)SDL_strtol(val, NULL, 16);
+        }
+    } else {
+        val = _this->syms.udev_device_get_property_value(dev, "ID_BUS");
+        if (val && SDL_strcmp(val, "bluetooth") == 0) {
+            struct udev_device *input_dev = _this->syms.udev_device_get_parent_with_subsystem_devtype(dev, "input", NULL);
+            if (input_dev) {
+                val = _this->syms.udev_device_get_sysattr_value(input_dev, "id/vendor");
+                if (val && SDL_strcmp(val, "1209") == 0) {
+                    val = _this->syms.udev_device_get_sysattr_value(input_dev, "id/product");
+                    if (val && (SDL_strcmp(val, "2883") == 0 || SDL_strcmp(val, "2882") == 0)) {
+                        // Santroller bluetooth devices encode the device subtype in the high byte of id/version
+                        val = _this->syms.udev_device_get_sysattr_value(input_dev, "id/version");
+                        if (val) {
+                            *joystick_type = (Uint8)(((Uint16)SDL_strtol(val, NULL, 16)) >> 8);
+                            *signature = 's';
+                            found = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!found) {
+        val = _this->syms.udev_device_get_driver(dev);
+        if (!val) {
+            val = _this->syms.udev_device_get_property_value(dev, "ID_USB_DRIVER");
+        }
+        if (usb_iface_dev && val && (SDL_strcmp(val, "xpad") == 0 || SDL_strcmp(val, "xpad-noone") == 0)) {
+            // Look for a wired XInput interface (class 0xFF, subclass 0x5D, protocol 0x01)
+            val = _this->syms.udev_device_get_sysattr_value(usb_iface_dev, "bInterfaceClass");
+            if (val && SDL_strcmp(val, "ff") == 0) {
+                val = _this->syms.udev_device_get_sysattr_value(usb_iface_dev, "bInterfaceSubClass");
+                if (val && SDL_strcmp(val, "5d") == 0) {
+                    val = _this->syms.udev_device_get_sysattr_value(usb_iface_dev, "bInterfaceProtocol");
+                    if (val && SDL_strcmp(val, "01") == 0) {
+                        xpad = true;
+                    }
+                }
+            }
+        } else if (val && SDL_strcmp(val, "usbhid") == 0) {
+            // Look for a Santroller interface
+            val = _this->syms.udev_device_get_property_value(dev, "ID_VENDOR_ID");
+            if (val && SDL_strcmp(val, "1209") == 0) {
+                val = _this->syms.udev_device_get_property_value(dev, "ID_MODEL_ID");
+                if (val && SDL_strcmp(val, "2883") == 0) {
+                    // Santroller 2 devices act like a hub and expose per-interface vendor descriptors
+                    santroller2 = true;
+                } else if (val && SDL_strcmp(val, "2882") == 0) {
+                    // Santroller 1 devices encode the device subtype in the high byte of ID_REVISION
+                    val = _this->syms.udev_device_get_property_value(dev, "ID_REVISION");
+                    if (val) {
+                        *joystick_type = (Uint8)(((Uint16)SDL_strtol(val, NULL, 16)) >> 8);
+                        *signature = 's';
+                        found = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if ((xpad || santroller2) && iface_number >= 0 && alt_setting >= 0) {
+        struct udev_device *usb_dev = _this->syms.udev_device_get_parent_with_subsystem_devtype(dev, "usb", "usb_device");
+        if (usb_dev) {
+            const char *syspath = _this->syms.udev_device_get_syspath(usb_dev);
+            if (syspath) {
+                char *descriptors_path = NULL;
+                if (SDL_asprintf(&descriptors_path, "%s/descriptors", syspath) >= 0 && descriptors_path) {
+                    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+                    flags |= O_CLOEXEC;
+#endif
+                    int desc_fd = open(descriptors_path, flags);
+                    SDL_free(descriptors_path);
+                    if (desc_fd >= 0) {
+                        Uint8 *desc_buf = (Uint8 *)SDL_malloc(MAX_USB_DESCRIPTORS_SIZE);
+                        if (desc_buf) {
+                            size_t total_read = 0;
+                            while (total_read < MAX_USB_DESCRIPTORS_SIZE) {
+                                ssize_t n = read(desc_fd, desc_buf + total_read, MAX_USB_DESCRIPTORS_SIZE - total_read);
+                                if (n > 0) {
+                                    total_read += (size_t)n;
+                                } else if (n == 0) {
+                                    break;
+                                } else if (errno != EINTR) {
+                                    total_read = 0;
+                                    break;
+                                }
+                            }
+                            if (total_read > 0) {
+                                found = SDL_UDEV_ParseUSBJoystickDescriptor(desc_buf, total_read, iface_number, alt_setting, xpad, santroller2, joystick_type, signature);
+                            }
+                            SDL_free(desc_buf);
+                        }
+                        close(desc_fd);
+                    }
+                }
+            }
+        }
+    }
+
+    _this->syms.udev_device_unref(dev);
+    return found;
 }
 
 static void SDL_UDEV_UnloadLibrary(void)
