@@ -16,4 +16,5 @@ add_sdl_regression_test(gpu_frontend
         negative_scissor
         resource_usage_validation
         create_device_properties_oom
+        dual_source_blending_validation
 )

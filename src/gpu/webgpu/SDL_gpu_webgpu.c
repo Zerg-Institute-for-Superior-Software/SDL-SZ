@@ -483,6 +483,10 @@ static WGPUBlendFactor SDLToWebGPU_BlendFactor[] = {
     [SDL_GPU_BLENDFACTOR_CONSTANT_COLOR] = WGPUBlendFactor_Constant,
     [SDL_GPU_BLENDFACTOR_ONE_MINUS_CONSTANT_COLOR] = WGPUBlendFactor_OneMinusConstant,
     [SDL_GPU_BLENDFACTOR_SRC_ALPHA_SATURATE] = WGPUBlendFactor_SrcAlphaSaturated,
+    [SDL_GPU_BLENDFACTOR_SRC1_COLOR] = WGPUBlendFactor_Src1,
+    [SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_COLOR] = WGPUBlendFactor_OneMinusSrc1,
+    [SDL_GPU_BLENDFACTOR_SRC1_ALPHA] = WGPUBlendFactor_Src1Alpha,
+    [SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA] = WGPUBlendFactor_OneMinusSrc1Alpha,
 };
 SDL_COMPILE_TIME_ASSERT(SDLToWebGPU_BlendFactor, SDL_arraysize(SDLToWebGPU_BlendFactor) == SDL_GPU_BLENDFACTOR_MAX_ENUM_VALUE);
 
@@ -743,6 +747,7 @@ typedef struct WebGPURenderer
     bool destroyingSelf;
     bool preferLowPower;
     bool clipDistance;
+    bool dualSourceBlending;
 } WebGPURenderer;
 
 // TODO: Ooooh, I hate the windowing stuff in this backend.
@@ -1668,11 +1673,11 @@ static void WEBGPU_INTERNAL_QueueBindGroupForRelease(WebGPURenderer *renderer, W
 }
 
 // This returns false if any of the required features are unsupported.
-static bool WEBGPU_INTERNAL_GetSupportedFeatures(WGPUAdapter adapter, WGPUFeatureName **_features, Uint32 *_numFeatures, bool clipDistances, bool debugMode)
+static bool WEBGPU_INTERNAL_GetSupportedFeatures(WGPUAdapter adapter, WGPUFeatureName **_features, Uint32 *_numFeatures, bool clipDistances, bool dualSourceBlending, bool debugMode)
 {
     WGPUFeatureName *features = NULL;
 
-    Uint32 featureCapacity = SDL_arraysize(WEBGPU_INTERNAL_RequiredFeatures) + SDL_arraysize(WEBGPU_INTERNAL_OptionalFeatures) + 1;
+    Uint32 featureCapacity = SDL_arraysize(WEBGPU_INTERNAL_RequiredFeatures) + SDL_arraysize(WEBGPU_INTERNAL_OptionalFeatures) + 2;
     Uint32 numFeatures = 0;
 
     // We won't bother allocating a features array if _features is NULL
@@ -1687,6 +1692,17 @@ static bool WEBGPU_INTERNAL_GetSupportedFeatures(WGPUAdapter adapter, WGPUFeatur
             }
         } else {
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "WebGPU adapter does not support required feature \"%s\"!", WEBGPU_FeatureNameToString(WGPUFeatureName_ClipDistances));
+            goto unsupported;
+        }
+    }
+
+    if (dualSourceBlending) {
+        if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) {
+            if (features) {
+                features[numFeatures++] = WGPUFeatureName_DualSourceBlending;
+            }
+        } else {
+            SDL_LogError(SDL_LOG_CATEGORY_GPU, "WebGPU adapter does not support required feature \"%s\"!", WEBGPU_FeatureNameToString(WGPUFeatureName_DualSourceBlending));
             goto unsupported;
         }
     }
@@ -1765,7 +1781,7 @@ static void WEBGPU_INTERNAL_RequestDevice(WebGPURenderer *renderer)
     WGPUFeatureName *features = NULL;
     Uint32 numFeatures = 0;
 
-    if (!WEBGPU_INTERNAL_GetSupportedFeatures(renderer->adapter, &features, &numFeatures, renderer->clipDistance, renderer->debugMode)) {
+    if (!WEBGPU_INTERNAL_GetSupportedFeatures(renderer->adapter, &features, &numFeatures, renderer->clipDistance, renderer->dualSourceBlending, renderer->debugMode)) {
         SDL_assert_release(!"WebGPU adapter does not support all required features!");
         return;
     }
@@ -6629,6 +6645,7 @@ static bool WEBGPU_PrepareDriver(SDL_VideoDevice *this, SDL_PropertiesID props)
     WGPUAdapter adapter = NULL;
 
     bool clipDistances = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+    bool dualSourceBlending = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, false);
     bool debugMode = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
     bool preferLowPower = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, false);
 
@@ -6655,7 +6672,7 @@ static bool WEBGPU_PrepareDriver(SDL_VideoDevice *this, SDL_PropertiesID props)
         goto fail;
     }
 
-    if (!WEBGPU_INTERNAL_GetSupportedFeatures(adapter, NULL, NULL, clipDistances, debugMode)) {
+    if (!WEBGPU_INTERNAL_GetSupportedFeatures(adapter, NULL, NULL, clipDistances, dualSourceBlending, debugMode)) {
         goto fail;
     }
 
@@ -6690,6 +6707,7 @@ static SDL_GPUDevice *WEBGPU_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->debugMode = debugMode;
     renderer->preferLowPower = preferLowPower;
     renderer->clipDistance = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+    renderer->dualSourceBlending = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, false);
     renderer->bindGroupsExpireAfter = bindGroupsExpireAfter;
     renderer->pseudoMapBufferSizeThreshold = pseudoMapThreshold;
     renderer->maxFramesInFlight = 2; // Default

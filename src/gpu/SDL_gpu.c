@@ -30,6 +30,19 @@
  * about disposing the device and its resources.
  * -flibit
  */
+static bool IsDualSourceBlendFactor(SDL_GPUBlendFactor factor)
+{
+    switch (factor) {
+    case SDL_GPU_BLENDFACTOR_SRC1_COLOR:
+    case SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_COLOR:
+    case SDL_GPU_BLENDFACTOR_SRC1_ALPHA:
+    case SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA:
+        return true;
+    default:
+        return false;
+    }
+}
+
 #define CHECK_DEVICE_MAGIC(device, retval)  \
     CHECK_PARAM(device == NULL) {           \
         SDL_SetError("Invalid GPU device"); \
@@ -1003,6 +1016,9 @@ SDL_GPUDevice *SDL_CreateGPUDeviceWithProperties(SDL_PropertiesID props)
         if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, true)) {
             result->validate_feature_vertex_storage_write_disabled = true;
         }
+        if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, false)) {
+            result->validate_feature_dual_source_blending_disabled = true;
+        }
         SDL_GPU_HotReload_InitDeviceFromProps(result, props);
     } else {
         SDL_DestroyMutex(blit_pipeline_lock);
@@ -1355,6 +1371,15 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
                 CHECK_BLENDFACTOR_ENUM_INVALID(blend_state->src_alpha_blendfactor, NULL);
                 CHECK_BLENDFACTOR_ENUM_INVALID(blend_state->dst_alpha_blendfactor, NULL);
                 CHECK_BLENDOP_ENUM_INVALID(blend_state->alpha_blend_op, NULL);
+
+                if (device->validate_feature_dual_source_blending_disabled &&
+                    (IsDualSourceBlendFactor(blend_state->src_color_blendfactor) ||
+                     IsDualSourceBlendFactor(blend_state->dst_color_blendfactor) ||
+                     IsDualSourceBlendFactor(blend_state->src_alpha_blendfactor) ||
+                     IsDualSourceBlendFactor(blend_state->dst_alpha_blendfactor))) {
+                    SDL_assert_release(!"Dual-source blend factors require FEATURE_DUAL_SOURCE_BLENDING!");
+                    return NULL;
+                }
 
                 // TODO: validate that format support blending?
             }

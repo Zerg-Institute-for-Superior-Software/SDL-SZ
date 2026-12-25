@@ -185,7 +185,7 @@ typedef struct BlitPipelineCacheEntry
 #define SDL_GPU_COMPAREOP_MAX_ENUM_VALUE            (SDL_GPU_COMPAREOP_ALWAYS + 1)
 #define SDL_GPU_STENCILOP_MAX_ENUM_VALUE            (SDL_GPU_STENCILOP_DECREMENT_AND_WRAP + 1)
 #define SDL_GPU_BLENDOP_MAX_ENUM_VALUE              (SDL_GPU_BLENDOP_MAX + 1)
-#define SDL_GPU_BLENDFACTOR_MAX_ENUM_VALUE          (SDL_GPU_BLENDFACTOR_SRC_ALPHA_SATURATE + 1)
+#define SDL_GPU_BLENDFACTOR_MAX_ENUM_VALUE          (SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA + 1)
 #define SDL_GPU_SWAPCHAINCOMPOSITION_MAX_ENUM_VALUE (SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084 + 1)
 #define SDL_GPU_PRESENTMODE_MAX_ENUM_VALUE          (SDL_GPU_PRESENTMODE_MAILBOX + 1)
 
@@ -1315,6 +1315,7 @@ struct SDL_GPUDevice
     bool validate_feature_depth_clamp_disabled;
     bool validate_feature_anisotropy_disabled;
     bool validate_feature_vertex_storage_write_disabled;
+    bool validate_feature_dual_source_blending_disabled;
 };
 
 #define ASSIGN_DRIVER_FUNC(func, name) \

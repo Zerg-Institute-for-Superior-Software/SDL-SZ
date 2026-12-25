@@ -28,6 +28,7 @@
 #include "../../video/SDL_yuv_c.h"
 #include "../SDL_d3dmath.h"
 #include "../SDL_sysrender.h"
+#include "../../gpu/SDL_sysgpu.h"
 #include "SDL_gpu_util.h"
 #include "SDL_pipeline_gpu.h"
 #include "SDL_shaders_gpu.h"
@@ -233,8 +234,22 @@ static void GPU_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event
     }
 }
 
+static bool GPU_IsDualSourceBlendFactor(SDL_BlendFactor factor)
+{
+    switch (factor) {
+    case SDL_BLENDFACTOR_SRC1_COLOR:
+    case SDL_BLENDFACTOR_ONE_MINUS_SRC1_COLOR:
+    case SDL_BLENDFACTOR_SRC1_ALPHA:
+    case SDL_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool GPU_SupportsBlendMode(SDL_Renderer *renderer, SDL_BlendMode blendMode)
 {
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
     SDL_BlendFactor srcColorFactor = SDL_GetBlendModeSrcColorFactor(blendMode);
     SDL_BlendFactor srcAlphaFactor = SDL_GetBlendModeSrcAlphaFactor(blendMode);
     SDL_BlendOperation colorOperation = SDL_GetBlendModeColorOperation(blendMode);
@@ -248,6 +263,14 @@ static bool GPU_SupportsBlendMode(SDL_Renderer *renderer, SDL_BlendMode blendMod
         GPU_ConvertBlendFactor(dstColorFactor) == SDL_GPU_BLENDFACTOR_INVALID ||
         GPU_ConvertBlendFactor(dstAlphaFactor) == SDL_GPU_BLENDFACTOR_INVALID ||
         GPU_ConvertBlendOperation(alphaOperation) == SDL_GPU_BLENDOP_INVALID) {
+        return false;
+    }
+
+    if (data && data->device && data->device->validate_feature_dual_source_blending_disabled &&
+        (GPU_IsDualSourceBlendFactor(srcColorFactor) ||
+         GPU_IsDualSourceBlendFactor(srcAlphaFactor) ||
+         GPU_IsDualSourceBlendFactor(dstColorFactor) ||
+         GPU_IsDualSourceBlendFactor(dstAlphaFactor))) {
         return false;
     }
 
@@ -2359,6 +2382,9 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
         }
         if (!SDL_HasProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN)) {
             SDL_SetBooleanProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, false);
+        }
+        if (!SDL_HasProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN)) {
+            SDL_SetBooleanProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, false);
         }
         // These properties allow using the renderer on more macOS devices.
         if (!SDL_HasProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN)) {

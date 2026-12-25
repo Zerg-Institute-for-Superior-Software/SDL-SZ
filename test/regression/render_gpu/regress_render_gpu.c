@@ -798,6 +798,40 @@ static void streaming_update_reuses_transfer_buffer(void)
     DestroyRenderer(renderer);
 }
 
+static void dual_source_blend_mode(void)
+{
+    const SDL_BlendMode dual_mode = SDL_ComposeCustomBlendMode(
+        SDL_BLENDFACTOR_ONE,
+        SDL_BLENDFACTOR_ONE_MINUS_SRC1_COLOR,
+        SDL_BLENDOPERATION_ADD,
+        SDL_BLENDFACTOR_ONE,
+        SDL_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA,
+        SDL_BLENDOPERATION_ADD);
+    SDL_Renderer *renderer;
+    SDL_PropertiesID props;
+
+    /* Default GPU renderer leaves dual-source blending disabled, so SRC1 custom blend modes are rejected */
+    renderer = CreateRenderer();
+    CHECK(!SDL_SetRenderDrawBlendMode(renderer, dual_mode));
+    DestroyRenderer(renderer);
+
+    /* Enabling FEATURE_DUAL_SOURCE_BLENDING on the GPU renderer allows SRC1 custom blend modes */
+    SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan");
+    FakeRender_Init();
+    window = SDL_CreateWindow("dual_source", 64, 64, 0);
+    REQUIRE(window != NULL);
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, "gpu");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, true);
+    renderer = SDL_CreateRendererWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(renderer != NULL);
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, dual_mode));
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -812,6 +846,7 @@ static const RegressionCase cases[] = {
     { "streaming_texture_zero_copy", streaming_texture_zero_copy },
     { "flush_submits_command_buffer", flush_submits_command_buffer },
     { "streaming_update_reuses_transfer_buffer", streaming_update_reuses_transfer_buffer },
+    { "dual_source_blend_mode", dual_source_blend_mode },
     { NULL, NULL }
 };
 

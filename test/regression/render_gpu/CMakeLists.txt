@@ -14,4 +14,5 @@ add_sdl_regression_test(render_gpu
         streaming_texture_zero_copy
         flush_submits_command_buffer
         streaming_update_reuses_transfer_buffer
+        dual_source_blend_mode
 )

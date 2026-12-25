@@ -32,6 +32,8 @@ add_sdl_regression_test(gpu_webgpu
         vertex_storage_write
         clip_distances
         missing_clip_distances
+        dual_source_blending
+        missing_dual_source_blending
         reclaim_after_idle
         reclaim_after_fence
         reclaim_after_submission

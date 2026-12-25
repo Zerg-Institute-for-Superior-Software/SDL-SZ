@@ -1607,6 +1607,92 @@ static void create_device_properties_oom(void)
     SDL_Quit();
 }
 
+static void dual_source_blending_validation(void)
+{
+    static const SDL_GPUBlendFactor dual_factors[] = {
+        SDL_GPU_BLENDFACTOR_SRC1_COLOR,
+        SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_COLOR,
+        SDL_GPU_BLENDFACTOR_SRC1_ALPHA,
+        SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA
+    };
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_GPUColorTargetDescription desc;
+    SDL_GPUGraphicsPipelineCreateInfo gpci;
+    SDL_GPUGraphicsPipeline *pipe;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    SDL_zero(desc);
+    desc.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    desc.blend_state.enable_blend = true;
+    desc.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    desc.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_zero(gpci);
+    gpci.vertex_shader = (SDL_GPUShader *)&driver.vertex_shader;
+    gpci.fragment_shader = BLIT_SHADER(SDL_GPU_TEXTURETYPE_2D);
+    gpci.target_info.color_target_descriptions = &desc;
+    gpci.target_info.num_color_targets = 1;
+
+    /* Default device has FEATURE_DUAL_SOURCE_BLENDING disabled: all 4 SRC1 factors must assert & fail */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, DRIVER_NAME);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+    SDL_SetAtomicInt(&driver.num_pipelines, 0);
+
+    for (size_t i = 0; i < SDL_arraysize(dual_factors); ++i) {
+        desc.blend_state.src_color_blendfactor = dual_factors[i];
+        desc.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        desc.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        desc.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+        assertion_count = 0;
+        CHECK(SDL_CreateGPUGraphicsPipeline(device, &gpci) == NULL);
+        CHECK_INT(assertion_count, 1);
+
+        desc.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        desc.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+        desc.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        desc.blend_state.dst_alpha_blendfactor = dual_factors[i];
+        assertion_count = 0;
+        CHECK(SDL_CreateGPUGraphicsPipeline(device, &gpci) == NULL);
+        CHECK_INT(assertion_count, 1);
+    }
+    SDL_DestroyGPUDevice(device);
+
+    /* Enabling FEATURE_DUAL_SOURCE_BLENDING must accept all 4 SRC1 factors and still reject out-of-range enums */
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+    SDL_SetAtomicInt(&driver.num_pipelines, 0);
+
+    for (size_t i = 0; i < SDL_arraysize(dual_factors); ++i) {
+        desc.blend_state.src_color_blendfactor = dual_factors[i];
+        desc.blend_state.dst_color_blendfactor = dual_factors[(i + 1) % SDL_arraysize(dual_factors)];
+        desc.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC1_ALPHA;
+        desc.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA;
+        assertion_count = 0;
+        pipe = SDL_CreateGPUGraphicsPipeline(device, &gpci);
+        REQUIRE(pipe != NULL);
+        CHECK_INT(assertion_count, 0);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipe);
+    }
+
+    desc.blend_state.src_color_blendfactor = (SDL_GPUBlendFactor)(SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA + 1);
+    assertion_count = 0;
+    CHECK(SDL_CreateGPUGraphicsPipeline(device, &gpci) == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyProperties(props);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -1619,6 +1705,7 @@ static const RegressionCase cases[] = {
     { "negative_scissor", negative_scissor },
     { "resource_usage_validation", resource_usage_validation },
     { "create_device_properties_oom", create_device_properties_oom },
+    { "dual_source_blending_validation", dual_source_blending_validation },
     { NULL, NULL }
 };
 

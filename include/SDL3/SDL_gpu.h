@@ -1320,7 +1320,11 @@ typedef enum SDL_GPUBlendFactor
     SDL_GPU_BLENDFACTOR_ONE_MINUS_DST_ALPHA,       /**< 1 - destination alpha */
     SDL_GPU_BLENDFACTOR_CONSTANT_COLOR,            /**< blend constant */
     SDL_GPU_BLENDFACTOR_ONE_MINUS_CONSTANT_COLOR,  /**< 1 - blend constant */
-    SDL_GPU_BLENDFACTOR_SRC_ALPHA_SATURATE         /**< min(source alpha, 1 - destination alpha) */
+    SDL_GPU_BLENDFACTOR_SRC_ALPHA_SATURATE,        /**< min(source alpha, 1 - destination alpha) */
+    SDL_GPU_BLENDFACTOR_SRC1_COLOR,                /**< second source color */
+    SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_COLOR,      /**< 1 - second source color */
+    SDL_GPU_BLENDFACTOR_SRC1_ALPHA,                /**< second source alpha */
+    SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA       /**< 1 - second source alpha */
 } SDL_GPUBlendFactor;
 
 /**
@@ -2551,6 +2555,14 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDevice(
  *   read-write vertex storage bindings and textures must not be used in
  *   SDL_BeginGPURenderPass2. Disabling optional features allows the
  *   application to run on some older Android devices. Defaults to true.
+ * - `SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN`: Enable
+ *   Vulkan device feature dualSrcBlend and WebGPU feature DualSourceBlending.
+ *   If disabled, dual-source blend factors (`SDL_GPU_BLENDFACTOR_SRC1_COLOR`,
+ *   `SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_COLOR`,
+ *   `SDL_GPU_BLENDFACTOR_SRC1_ALPHA`,
+ *   `SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA`) must not be used. Disabling
+ *   optional features allows the application to run on some older Android
+ *   devices. Defaults to false.
  *
  * These are the current shader format properties:
  *
@@ -2644,6 +2656,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDeviceWit
 #define SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN "SDL.gpu.device.create.feature.indirect_draw_first_instance"
 #define SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN                   "SDL.gpu.device.create.feature.anisotropy"
 #define SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN   "SDL.gpu.device.create.feature.vertex_stage_storage_write"
+#define SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN         "SDL.gpu.device.create.feature.dual_source_blending"
 #define SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN                      "SDL.gpu.device.create.shaders.private"
 #define SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN                        "SDL.gpu.device.create.shaders.spirv"
 #define SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN                         "SDL.gpu.device.create.shaders.dxbc"

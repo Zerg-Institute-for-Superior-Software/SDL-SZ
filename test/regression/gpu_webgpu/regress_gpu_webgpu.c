@@ -963,6 +963,62 @@ static void missing_clip_distances(void)
     SDL_DestroyProperties(props);
 }
 
+static void dual_source_blending(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUDevice *device;
+    SDL_GPUShader *vertex_shader;
+    SDL_GPUShader *fragment_shader;
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUGraphicsPipeline *pipeline;
+
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, true);
+    CHECK(WebGPUDriver.PrepareDriver(NULL, props));
+    device = CreateDeviceWithProperties(props);
+    CHECK(FakeDeviceHasFeature(((WebGPURenderer *)device->driverData)->device, WGPUFeatureName_DualSourceBlending));
+
+    vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, NULL);
+    fragment_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, NULL);
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    target.blend_state.enable_blend = true;
+    target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC1_COLOR;
+    target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_COLOR;
+    target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC1_ALPHA;
+    target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC1_ALPHA;
+    target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_zero(info);
+    info.vertex_shader = vertex_shader;
+    info.fragment_shader = fragment_shader;
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.target_info.num_color_targets = 1;
+    info.target_info.color_target_descriptions = &target;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUShader(device, vertex_shader);
+    SDL_ReleaseGPUShader(device, fragment_shader);
+    DestroyDevice(device);
+    SDL_DestroyProperties(props);
+}
+
+static void missing_dual_source_blending(void)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+
+    FakeWebGPU_RemoveFeature(WGPUFeatureName_DualSourceBlending);
+    CHECK(WebGPUDriver.PrepareDriver(NULL, props));
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DUAL_SOURCE_BLENDING_BOOLEAN, true);
+    CHECK(!WebGPUDriver.PrepareDriver(NULL, props));
+    CHECK_INT(FakeWebGPU_CountObjects(), 0);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_DestroyProperties(props);
+}
+
 /* A buffer for query results that is full of 0xEE */
 static SDL_GPUBuffer *CreateQueryBuffer(SDL_GPUDevice *device, Uint32 size)
 {
@@ -3960,6 +4016,8 @@ static const RegressionCase cases[] = {
     { "vertex_storage_write", vertex_storage_write },
     { "clip_distances", clip_distances },
     { "missing_clip_distances", missing_clip_distances },
+    { "dual_source_blending", dual_source_blending },
+    { "missing_dual_source_blending", missing_dual_source_blending },
     { "reclaim_after_idle", reclaim_after_idle },
     { "reclaim_after_fence", reclaim_after_fence },
     { "reclaim_after_submission", reclaim_after_submission },
