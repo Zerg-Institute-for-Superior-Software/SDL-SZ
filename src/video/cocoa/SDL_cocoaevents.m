@@ -357,7 +357,11 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
         } else
 #endif
         {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            // Deprecated in macOS 14.0; still needed when running on earlier macOS versions.
             [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
         }
     }
 
