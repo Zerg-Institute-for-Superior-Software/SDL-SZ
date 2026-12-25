@@ -5,6 +5,7 @@ add_sdl_regression_test(automation
         compile_time_gate_and_endpoint_validation
         in_process_auth_introspect_input_and_capture
         local_ipc_pipe_or_unix_socket_e2e
+        reentrant_capture_and_large_ipc_response
 )
 
 # Smoke-compile and execute the auto-generated C++23 bindings header when a C++23 compiler is available.

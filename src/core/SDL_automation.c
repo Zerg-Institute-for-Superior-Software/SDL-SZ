@@ -186,6 +186,7 @@ typedef struct AutomationBridgeState
 
     /* Main-thread marshaling slot */
     bool req_in_flight;
+    bool req_executing;
     bool req_done;
     Uint64 req_seq;
     AutomationMainReqKind req_kind;
@@ -198,29 +199,50 @@ typedef struct AutomationBridgeState
 #elif !defined(SDL_PLATFORM_EMSCRIPTEN)
     int listen_fd;
     bool unlinked_socket;
+    char auto_socket_dir[AUTOMATION_MAX_ENDPOINT];
 #endif
 } AutomationBridgeState;
 
 static AutomationBridgeState g_auto;
 static SDL_InitState g_auto_init;
+static SDL_AtomicInt g_auto_in_flight = { 0 };
+static SDL_AtomicInt g_auto_ready = { 0 };
+
+static bool automation_enter_in_flight(void)
+{
+    SDL_AddAtomicInt(&g_auto_in_flight, 1);
+    if (SDL_GetAtomicInt(&g_auto_ready) == 0) {
+        SDL_AddAtomicInt(&g_auto_in_flight, -1);
+        return false;
+    }
+    return true;
+}
+
+static void automation_leave_in_flight(void)
+{
+    SDL_AddAtomicInt(&g_auto_in_flight, -1);
+}
 
 static bool automation_ensure_locks(void)
 {
     if (SDL_ShouldInit(&g_auto_init)) {
         SDL_zero(g_auto);
-#ifndef SDL_PLATFORM_WINDOWS
-#ifndef SDL_PLATFORM_EMSCRIPTEN
+#ifdef SDL_PLATFORM_WINDOWS
+        g_auto.pipe_handle = INVALID_HANDLE_VALUE;
+#elif !defined(SDL_PLATFORM_EMSCRIPTEN)
         g_auto.listen_fd = -1;
-#endif
 #endif
         g_auto.lock = SDL_CreateMutex();
         g_auto.req_lock = SDL_CreateMutex();
         g_auto.req_cond = SDL_CreateCondition();
         const bool ok = (g_auto.lock != NULL && g_auto.req_lock != NULL && g_auto.req_cond != NULL);
+        if (ok) {
+            SDL_SetAtomicInt(&g_auto_ready, 1);
+        }
         SDL_SetInitialized(&g_auto_init, ok);
         return ok;
     }
-    return true;
+    return (SDL_GetAtomicInt(&g_auto_ready) != 0);
 }
 
 /* ========================================================================= */
@@ -965,8 +987,28 @@ static char *automation_exec_capture_main(bool raw_rgba)
         }
         const size_t row_bytes = (size_t)w * 4u;
         const size_t total_bytes = row_bytes * (size_t)h;
+        if (SDL_MUSTLOCK(rgba) && !SDL_LockSurface(rgba)) {
+            if (rgba != snap) {
+                SDL_DestroySurface(rgba);
+            }
+            SDL_DestroySurface(snap);
+            return automation_make_error_json("surface_lock_failed");
+        }
+        if (!rgba->pixels || rgba->pitch < 0 || (size_t)rgba->pitch < row_bytes) {
+            if (SDL_MUSTLOCK(rgba)) {
+                SDL_UnlockSurface(rgba);
+            }
+            if (rgba != snap) {
+                SDL_DestroySurface(rgba);
+            }
+            SDL_DestroySurface(snap);
+            return automation_make_error_json("invalid_surface_layout");
+        }
         Uint8 *packed = (Uint8 *)SDL_malloc(total_bytes);
         if (!packed) {
+            if (SDL_MUSTLOCK(rgba)) {
+                SDL_UnlockSurface(rgba);
+            }
             if (rgba != snap) {
                 SDL_DestroySurface(rgba);
             }
@@ -977,6 +1019,9 @@ static char *automation_exec_capture_main(bool raw_rgba)
             SDL_memcpy(packed + (size_t)y * row_bytes,
                        (const Uint8 *)rgba->pixels + (size_t)y * (size_t)rgba->pitch,
                        row_bytes);
+        }
+        if (SDL_MUSTLOCK(rgba)) {
+            SDL_UnlockSurface(rgba);
         }
         JsonBuf jb;
         jbuf_init(&jb, 256u + ((total_bytes + 2u) / 3u) * 4u);
@@ -1361,12 +1406,118 @@ static char *automation_handle_request_line(const char *override_token, const ch
 
 #ifdef SDL_PLATFORM_WINDOWS
 
+static HANDLE automation_win_create_pipe(const char *endpoint)
+{
+    HANDLE hToken = NULL;
+    PTOKEN_USER pTokenUser = NULL;
+    PACL pAcl = NULL;
+    SECURITY_DESCRIPTOR sd;
+    SECURITY_ATTRIBUTES sa;
+    LPSECURITY_ATTRIBUTES pSa = NULL;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+        DWORD needed = 0;
+        (void)GetTokenInformation(hToken, TokenUser, NULL, 0, &needed);
+        if (needed > 0) {
+            pTokenUser = (PTOKEN_USER)SDL_malloc(needed);
+            if (pTokenUser && GetTokenInformation(hToken, TokenUser, pTokenUser, needed, &needed) && pTokenUser->User.Sid) {
+                const DWORD sid_len = GetLengthSid(pTokenUser->User.Sid);
+                const DWORD acl_size = (DWORD)(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sid_len);
+                pAcl = (PACL)SDL_malloc(acl_size);
+                if (pAcl &&
+                    InitializeAcl(pAcl, acl_size, ACL_REVISION) &&
+                    AddAccessAllowedAce(pAcl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE | FILE_ALL_ACCESS, pTokenUser->User.Sid) &&
+                    InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+                    SetSecurityDescriptorDacl(&sd, TRUE, pAcl, FALSE)) {
+                    SDL_zero(sa);
+                    sa.nLength = sizeof(sa);
+                    sa.lpSecurityDescriptor = &sd;
+                    sa.bInheritHandle = FALSE;
+                    pSa = &sa;
+                }
+            }
+        }
+        CloseHandle(hToken);
+    }
+
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    if (pSa) {
+        pipe = CreateNamedPipeA(
+            endpoint,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            65536,
+            65536,
+            0,
+            pSa);
+    }
+
+    SDL_free(pAcl);
+    SDL_free(pTokenUser);
+    return pipe;
+}
+
+static bool automation_win_write_all(HANDLE pipe, HANDLE io_ev, const char *buf, size_t len)
+{
+    size_t sent = 0;
+    const Uint64 deadline_ns = SDL_GetTicksNS() + SDL_MS_TO_NS(5000);
+    while (sent < len) {
+        if (SDL_GetAtomicInt(&g_auto.stop_requested) != 0) {
+            return false;
+        }
+        const size_t rem = len - sent;
+        const DWORD chunk = (rem > 65536u) ? 65536u : (DWORD)rem;
+        DWORD written = 0;
+        OVERLAPPED wov;
+        SDL_zero(wov);
+        ResetEvent(io_ev);
+        wov.hEvent = io_ev;
+        BOOL ok = WriteFile(pipe, buf + sent, chunk, &written, &wov);
+        if (!ok) {
+            if (GetLastError() == ERROR_IO_PENDING) {
+                const Uint64 now_ns = SDL_GetTicksNS();
+                if (now_ns >= deadline_ns) {
+                    CancelIo(pipe);
+                    (void)GetOverlappedResult(pipe, &wov, &written, TRUE);
+                    return false;
+                }
+                const Uint64 rem_ms = (deadline_ns - now_ns + 999999ULL) / 1000000ULL;
+                const DWORD wait_ms = (rem_ms > 5000u) ? 5000u : (DWORD)rem_ms;
+                HANDLE wwaits[2] = { io_ev, g_auto.stop_event };
+                const DWORD wwr = WaitForMultipleObjects(2, wwaits, FALSE, wait_ms);
+                if (wwr == WAIT_OBJECT_0) {
+                    ok = GetOverlappedResult(pipe, &wov, &written, FALSE);
+                } else {
+                    CancelIo(pipe);
+                    (void)GetOverlappedResult(pipe, &wov, &written, TRUE);
+                    return false;
+                }
+            }
+        }
+        if (!ok || written == 0) {
+            return false;
+        }
+        sent += (size_t)written;
+    }
+    return true;
+}
+
 static void automation_win_serve_client(HANDLE pipe)
 {
     char *line = (char *)SDL_malloc(AUTOMATION_MAX_LINE_BYTES + 1u);
     if (!line) {
         return;
     }
+    HANDLE io_ev = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!io_ev) {
+        SDL_free(line);
+        return;
+    }
+
+    char rxbuf[4096];
+    size_t rx_pos = 0;
+    size_t rx_len = 0;
 
     for (;;) {
         if (SDL_GetAtomicInt(&g_auto.stop_requested) != 0) {
@@ -1379,63 +1530,68 @@ static void automation_win_serve_client(HANDLE pipe)
         Uint32 idle_ticks = 0;
 
         while (SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
-            char ch = 0;
-            DWORD nread = 0;
-            OVERLAPPED ov;
-            SDL_zero(ov);
-            ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
-            if (!ov.hEvent) {
-                goto done;
-            }
-            BOOL ok = ReadFile(pipe, &ch, 1, &nread, &ov);
-            if (!ok) {
-                const DWORD err = GetLastError();
-                if (err == ERROR_IO_PENDING) {
-                    HANDLE waits[2] = { ov.hEvent, g_auto.stop_event };
-                    const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 250);
-                    if (wr == WAIT_OBJECT_0) {
-                        ok = GetOverlappedResult(pipe, &ov, &nread, FALSE);
-                    } else if (wr == WAIT_TIMEOUT) {
-                        CancelIo(pipe);
-                        ok = GetOverlappedResult(pipe, &ov, &nread, TRUE);
-                        if (!ok || nread == 0) {
-                            CloseHandle(ov.hEvent);
-                            idle_ticks++;
-                            if ((pos == 0 && idle_ticks < 120u) || (pos > 0 && idle_ticks < 20u)) {
-                                continue;
+            if (rx_pos >= rx_len) {
+                DWORD nread = 0;
+                OVERLAPPED ov;
+                SDL_zero(ov);
+                ResetEvent(io_ev);
+                ov.hEvent = io_ev;
+                BOOL ok = ReadFile(pipe, rxbuf, (DWORD)sizeof(rxbuf), &nread, &ov);
+                if (!ok) {
+                    const DWORD err = GetLastError();
+                    if (err == ERROR_IO_PENDING) {
+                        HANDLE waits[2] = { io_ev, g_auto.stop_event };
+                        const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 250);
+                        if (wr == WAIT_OBJECT_0) {
+                            ok = GetOverlappedResult(pipe, &ov, &nread, FALSE);
+                        } else if (wr == WAIT_TIMEOUT) {
+                            CancelIo(pipe);
+                            ok = GetOverlappedResult(pipe, &ov, &nread, TRUE);
+                            if (!ok || nread == 0) {
+                                idle_ticks++;
+                                if ((pos == 0 && idle_ticks < 120u) || (pos > 0 && idle_ticks < 20u)) {
+                                    continue;
+                                }
+                                goto done;
                             }
+                        } else {
+                            CancelIo(pipe);
+                            (void)GetOverlappedResult(pipe, &ov, &nread, TRUE);
                             goto done;
                         }
+                    }
+                }
+                if (!ok || nread == 0) {
+                    if (pos > 0) {
+                        got_line = true;
+                    }
+                    break;
+                }
+                rx_pos = 0;
+                rx_len = (size_t)nread;
+                idle_ticks = 0;
+            }
+
+            while (rx_pos < rx_len) {
+                const char ch = rxbuf[rx_pos++];
+                if (ch == '\0') {
+                    has_nul = true;
+                    continue;
+                }
+                if (ch == '\n') {
+                    got_line = true;
+                    break;
+                }
+                if (ch != '\r') {
+                    if (pos < AUTOMATION_MAX_LINE_BYTES) {
+                        line[pos++] = ch;
                     } else {
-                        CancelIo(pipe);
-                        (void)GetOverlappedResult(pipe, &ov, &nread, TRUE);
-                        CloseHandle(ov.hEvent);
-                        goto done;
+                        overflow = true;
                     }
                 }
             }
-            CloseHandle(ov.hEvent);
-            if (!ok || nread == 0) {
-                if (pos > 0) {
-                    got_line = true;
-                }
+            if (got_line) {
                 break;
-            }
-            idle_ticks = 0;
-            if (ch == '\0') {
-                has_nul = true;
-                continue;
-            }
-            if (ch == '\n') {
-                got_line = true;
-                break;
-            }
-            if (ch != '\r') {
-                if (pos < AUTOMATION_MAX_LINE_BYTES) {
-                    line[pos++] = ch;
-                } else {
-                    overflow = true;
-                }
             }
         }
 
@@ -1449,63 +1605,39 @@ static void automation_win_serve_client(HANDLE pipe)
                                          : automation_handle_request_line(NULL, line));
         if (resp) {
             const size_t rlen = SDL_strlen(resp);
-            char *wire = (char *)SDL_malloc(rlen + 2u);
-            if (wire) {
-                SDL_memcpy(wire, resp, rlen);
-                wire[rlen] = '\n';
-                wire[rlen + 1u] = '\0';
-                DWORD written = 0;
-                OVERLAPPED wov;
-                SDL_zero(wov);
-                wov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
-                if (wov.hEvent) {
-                    if (!WriteFile(pipe, wire, (DWORD)(rlen + 1u), &written, &wov)) {
-                        if (GetLastError() == ERROR_IO_PENDING) {
-                            HANDLE wwaits[2] = { wov.hEvent, g_auto.stop_event };
-                            const DWORD wwr = WaitForMultipleObjects(2, wwaits, FALSE, 2000);
-                            if (wwr != WAIT_OBJECT_0) {
-                                CancelIo(pipe);
-                            }
-                            (void)GetOverlappedResult(pipe, &wov, &written, TRUE);
-                        }
-                    }
-                    CloseHandle(wov.hEvent);
-                }
-                SDL_free(wire);
-            }
+            const char nl = '\n';
+            const bool wrote_ok = automation_win_write_all(pipe, io_ev, resp, rlen) &&
+                                  automation_win_write_all(pipe, io_ev, &nl, 1u);
             SDL_free(resp);
+            if (!wrote_ok) {
+                break;
+            }
         }
     }
 
 done:
+    CloseHandle(io_ev);
     SDL_free(line);
 }
 
 static int SDLCALL automation_ipc_thread_fn(void *data)
 {
     (void)data;
-    while (SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
-        HANDLE pipe = CreateNamedPipeA(
-            g_auto.endpoint,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            65536,
-            65536,
-            0,
-            NULL);
-        if (pipe == INVALID_HANDLE_VALUE) {
-            SDL_Delay(20);
-            continue;
-        }
+    HANDLE pipe = g_auto.pipe_handle;
+    if (pipe == INVALID_HANDLE_VALUE || pipe == NULL) {
+        return 0;
+    }
 
+    HANDLE conn_ev = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!conn_ev) {
+        return 0;
+    }
+
+    while (SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
         OVERLAPPED ov;
         SDL_zero(ov);
-        ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
-        if (!ov.hEvent) {
-            CloseHandle(pipe);
-            break;
-        }
+        ResetEvent(conn_ev);
+        ov.hEvent = conn_ev;
 
         BOOL connected = ConnectNamedPipe(pipe, &ov);
         if (!connected) {
@@ -1513,7 +1645,7 @@ static int SDLCALL automation_ipc_thread_fn(void *data)
             if (err == ERROR_PIPE_CONNECTED) {
                 connected = TRUE;
             } else if (err == ERROR_IO_PENDING) {
-                HANDLE waits[2] = { ov.hEvent, g_auto.stop_event };
+                HANDLE waits[2] = { conn_ev, g_auto.stop_event };
                 const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                 if (wr == WAIT_OBJECT_0) {
                     DWORD dummy = 0;
@@ -1523,17 +1655,22 @@ static int SDLCALL automation_ipc_thread_fn(void *data)
                     CancelIo(pipe);
                     (void)GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                 }
+            } else {
+                SDL_Delay(20);
+                continue;
             }
         }
-        CloseHandle(ov.hEvent);
 
         if (connected && SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
             automation_win_serve_client(pipe);
             FlushFileBuffers(pipe);
+        }
+        if (connected) {
             DisconnectNamedPipe(pipe);
         }
-        CloseHandle(pipe);
     }
+
+    CloseHandle(conn_ev);
     return 0;
 }
 
@@ -1547,10 +1684,28 @@ static bool automation_posix_send_all(int cfd, const char *buf, size_t len)
     const int send_flags = 0;
 #endif
     size_t sent = 0;
+    const Uint64 deadline_ns = SDL_GetTicksNS() + SDL_MS_TO_NS(5000);
     while (sent < len) {
+        if (SDL_GetAtomicInt(&g_auto.stop_requested) != 0) {
+            return false;
+        }
         const ssize_t w = send(cfd, buf + sent, len - sent, send_flags);
         if (w < 0) {
             if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (SDL_GetTicksNS() >= deadline_ns) {
+                    return false;
+                }
+                struct pollfd pfd;
+                pfd.fd = cfd;
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                const int pr = poll(&pfd, 1, 50);
+                if (pr < 0 && errno != EINTR) {
+                    return false;
+                }
                 continue;
             }
             return false;
@@ -1569,10 +1724,21 @@ static void automation_posix_serve_client(int cfd)
     int one = 1;
     (void)setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
+    {
+        const int fl = fcntl(cfd, F_GETFL, 0);
+        if (fl >= 0) {
+            (void)fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+        }
+    }
+
     char *line = (char *)SDL_malloc(AUTOMATION_MAX_LINE_BYTES + 1u);
     if (!line) {
         return;
     }
+
+    char rxbuf[4096];
+    size_t rx_pos = 0;
+    size_t rx_len = 0;
 
     for (;;) {
         if (SDL_GetAtomicInt(&g_auto.stop_requested) != 0) {
@@ -1585,50 +1751,63 @@ static void automation_posix_serve_client(int cfd)
         Uint64 last_activity_ms = SDL_GetTicks();
 
         while (SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
-            struct pollfd pfd;
-            pfd.fd = cfd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            const int pr = poll(&pfd, 1, 50);
-            if (pr == 0) {
-                const Uint64 elapsed = SDL_GetTicks() - last_activity_ms;
-                if ((pos == 0 && elapsed > 30000u) || (pos > 0 && elapsed > 5000u)) {
-                    goto done;
-                }
-                continue;
-            }
-            if (pr < 0) {
-                if (errno == EINTR) {
+            if (rx_pos >= rx_len) {
+                struct pollfd pfd;
+                pfd.fd = cfd;
+                pfd.events = POLLIN;
+                pfd.revents = 0;
+                const int pr = poll(&pfd, 1, 50);
+                if (pr == 0) {
+                    const Uint64 elapsed = SDL_GetTicks() - last_activity_ms;
+                    if ((pos == 0 && elapsed > 30000u) || (pos > 0 && elapsed > 5000u)) {
+                        goto done;
+                    }
                     continue;
                 }
-                goto done;
+                if (pr < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    goto done;
+                }
+                const ssize_t n = read(cfd, rxbuf, sizeof(rxbuf));
+                if (n < 0) {
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                        continue;
+                    }
+                    goto done;
+                }
+                if (n == 0) {
+                    if (pos > 0) {
+                        got_line = true;
+                    }
+                    break;
+                }
+                rx_pos = 0;
+                rx_len = (size_t)n;
+                last_activity_ms = SDL_GetTicks();
             }
-            char ch = 0;
-            const ssize_t n = read(cfd, &ch, 1);
-            if (n < 0 && errno == EINTR) {
-                continue;
-            }
-            if (n <= 0) {
-                if (pos > 0) {
+
+            while (rx_pos < rx_len) {
+                const char ch = rxbuf[rx_pos++];
+                if (ch == '\0') {
+                    has_nul = true;
+                    continue;
+                }
+                if (ch == '\n') {
                     got_line = true;
+                    break;
                 }
-                break;
-            }
-            last_activity_ms = SDL_GetTicks();
-            if (ch == '\0') {
-                has_nul = true;
-                continue;
-            }
-            if (ch == '\n') {
-                got_line = true;
-                break;
-            }
-            if (ch != '\r') {
-                if (pos < AUTOMATION_MAX_LINE_BYTES) {
-                    line[pos++] = ch;
-                } else {
-                    overflow = true;
+                if (ch != '\r') {
+                    if (pos < AUTOMATION_MAX_LINE_BYTES) {
+                        line[pos++] = ch;
+                    } else {
+                        overflow = true;
+                    }
                 }
+            }
+            if (got_line) {
+                break;
             }
         }
 
@@ -1732,6 +1911,11 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
     /* Validate or auto-generate local-only IPC endpoint */
     char ep_buf[AUTOMATION_MAX_ENDPOINT];
     SDL_zeroa(ep_buf);
+    bool created_auto_dir = false;
+#if !defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_EMSCRIPTEN)
+    char auto_dir_buf[AUTOMATION_MAX_ENDPOINT];
+    SDL_zeroa(auto_dir_buf);
+#endif
     if (config->endpoint && config->endpoint[0]) {
         SDL_strlcpy(ep_buf, config->endpoint, sizeof(ep_buf));
     } else {
@@ -1741,12 +1925,26 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
         automation_hex_encode(rnd, sizeof(rnd), rhex, sizeof(rhex));
 #ifdef SDL_PLATFORM_WINDOWS
         SDL_snprintf(ep_buf, sizeof(ep_buf), "\\\\.\\pipe\\sdl-sz-auto-%lu-%s", (unsigned long)GetCurrentProcessId(), rhex);
+#elif !defined(SDL_PLATFORM_EMSCRIPTEN)
+        SDL_snprintf(auto_dir_buf, sizeof(auto_dir_buf), "/tmp/sdl-sz-auto-%d-%s", (int)getpid(), rhex);
+        if (mkdir(auto_dir_buf, 0700) != 0) {
+            SDL_UnlockMutex(g_auto.lock);
+            return SDL_SetError("Failed to create private AF_UNIX directory at %s", auto_dir_buf);
+        }
+        created_auto_dir = true;
+        SDL_snprintf(ep_buf, sizeof(ep_buf), "%s/auto.sock", auto_dir_buf);
 #else
         SDL_snprintf(ep_buf, sizeof(ep_buf), "/tmp/sdl-sz-auto-%d-%s.sock", (int)getpid(), rhex);
 #endif
     }
+    (void)created_auto_dir;
 
     if (!automation_validate_local_endpoint(ep_buf)) {
+#if !defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_EMSCRIPTEN)
+        if (created_auto_dir) {
+            (void)rmdir(auto_dir_buf);
+        }
+#endif
         SDL_UnlockMutex(g_auto.lock);
         return SDL_SetError("Automation endpoint must be a valid local Named Pipe (\\\\.\\pipe\\...) or AF_UNIX socket path");
     }
@@ -1762,20 +1960,52 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
         SDL_UnlockMutex(g_auto.lock);
         return SDL_SetError("Failed to create automation stop event");
     }
+    g_auto.pipe_handle = automation_win_create_pipe(g_auto.endpoint);
+    if (g_auto.pipe_handle == INVALID_HANDLE_VALUE) {
+        CloseHandle(g_auto.stop_event);
+        g_auto.stop_event = NULL;
+        SDL_UnlockMutex(g_auto.lock);
+        return SDL_SetError("Failed to create exclusive owner-only Named Pipe at %s", g_auto.endpoint);
+    }
 #elif !defined(SDL_PLATFORM_EMSCRIPTEN)
     const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
+        if (created_auto_dir) {
+            (void)rmdir(auto_dir_buf);
+        }
         SDL_UnlockMutex(g_auto.lock);
         return SDL_SetError("Failed to create AF_UNIX socket");
     }
     struct sockaddr_un addr;
     SDL_zero(addr);
     addr.sun_family = AF_UNIX;
+    if (SDL_strlen(g_auto.endpoint) >= sizeof(addr.sun_path)) {
+        close(fd);
+        if (created_auto_dir) {
+            (void)rmdir(auto_dir_buf);
+        }
+        SDL_UnlockMutex(g_auto.lock);
+        return SDL_SetError("AF_UNIX socket path exceeds sun_path limit");
+    }
     SDL_strlcpy(addr.sun_path, g_auto.endpoint, sizeof(addr.sun_path));
-    (void)unlink(g_auto.endpoint);
+    if (!created_auto_dir) {
+        struct stat lst;
+        if (lstat(g_auto.endpoint, &lst) == 0) {
+            if (S_ISSOCK(lst.st_mode)) {
+                (void)unlink(g_auto.endpoint);
+            } else {
+                close(fd);
+                SDL_UnlockMutex(g_auto.lock);
+                return SDL_SetError("Refusing to overwrite non-socket file at %s", g_auto.endpoint);
+            }
+        }
+    }
     (void)fchmod(fd, 0600);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
+        if (created_auto_dir) {
+            (void)rmdir(auto_dir_buf);
+        }
         SDL_UnlockMutex(g_auto.lock);
         return SDL_SetError("Failed to bind AF_UNIX socket at %s", g_auto.endpoint);
     }
@@ -1783,11 +2013,15 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
     if (listen(fd, 4) != 0) {
         close(fd);
         (void)unlink(g_auto.endpoint);
+        if (created_auto_dir) {
+            (void)rmdir(auto_dir_buf);
+        }
         SDL_UnlockMutex(g_auto.lock);
         return SDL_SetError("Failed to listen on AF_UNIX socket");
     }
     g_auto.listen_fd = fd;
     g_auto.unlinked_socket = false;
+    SDL_strlcpy(g_auto.auto_socket_dir, created_auto_dir ? auto_dir_buf : "", sizeof(g_auto.auto_socket_dir));
 #endif
 
     SDL_SetAtomicInt(&g_auto.active, 1);
@@ -1795,12 +2029,20 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
     if (!g_auto.ipc_thread) {
         SDL_SetAtomicInt(&g_auto.active, 0);
 #ifdef SDL_PLATFORM_WINDOWS
+        if (g_auto.pipe_handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(g_auto.pipe_handle);
+            g_auto.pipe_handle = INVALID_HANDLE_VALUE;
+        }
         CloseHandle(g_auto.stop_event);
         g_auto.stop_event = NULL;
 #elif !defined(SDL_PLATFORM_EMSCRIPTEN)
         close(g_auto.listen_fd);
         g_auto.listen_fd = -1;
         (void)unlink(g_auto.endpoint);
+        if (g_auto.auto_socket_dir[0]) {
+            (void)rmdir(g_auto.auto_socket_dir);
+            g_auto.auto_socket_dir[0] = '\0';
+        }
 #endif
         SDL_UnlockMutex(g_auto.lock);
         return false;
@@ -1812,7 +2054,7 @@ bool SDL_StartAutomationBridge(const SDL_AutomationBridgeConfig *config)
 
 void SDL_StopAutomationBridge(void)
 {
-    if (!g_auto.lock) {
+    if (!automation_enter_in_flight()) {
         return;
     }
 
@@ -1820,6 +2062,7 @@ void SDL_StopAutomationBridge(void)
     SDL_LockMutex(g_auto.lock);
     if (SDL_GetAtomicInt(&g_auto.active) == 0 && !g_auto.ipc_thread) {
         SDL_UnlockMutex(g_auto.lock);
+        automation_leave_in_flight();
         return;
     }
     SDL_SetAtomicInt(&g_auto.stop_requested, 1);
@@ -1843,6 +2086,10 @@ void SDL_StopAutomationBridge(void)
 
     SDL_LockMutex(g_auto.lock);
 #ifdef SDL_PLATFORM_WINDOWS
+    if (g_auto.pipe_handle != INVALID_HANDLE_VALUE && g_auto.pipe_handle != NULL) {
+        CloseHandle(g_auto.pipe_handle);
+        g_auto.pipe_handle = INVALID_HANDLE_VALUE;
+    }
     if (g_auto.stop_event) {
         CloseHandle(g_auto.stop_event);
         g_auto.stop_event = NULL;
@@ -1856,12 +2103,17 @@ void SDL_StopAutomationBridge(void)
         (void)unlink(g_auto.endpoint);
         g_auto.unlinked_socket = true;
     }
+    if (g_auto.auto_socket_dir[0]) {
+        (void)rmdir(g_auto.auto_socket_dir);
+        g_auto.auto_socket_dir[0] = '\0';
+    }
 #endif
     SDL_SetAtomicInt(&g_auto.active, 0);
     SDL_SetAtomicInt(&SDL_sz_automation_pending_requests, 0);
     SDL_zeroa(g_auto.token);
     SDL_zeroa(g_auto.endpoint);
     SDL_UnlockMutex(g_auto.lock);
+    automation_leave_in_flight();
 }
 
 bool SDL_AutomationIsActive(void)
@@ -1874,13 +2126,19 @@ bool SDL_GetAutomationEndpoint(char *buf, size_t maxlen)
     if (!buf || maxlen == 0) {
         return SDL_InvalidParamError("buf");
     }
-    if (!g_auto.lock || SDL_GetAtomicInt(&g_auto.active) == 0) {
+    if (!automation_enter_in_flight()) {
+        buf[0] = '\0';
+        return SDL_SetError("SDL-SZ Automation Bridge is not active");
+    }
+    if (SDL_GetAtomicInt(&g_auto.active) == 0) {
+        automation_leave_in_flight();
         buf[0] = '\0';
         return SDL_SetError("SDL-SZ Automation Bridge is not active");
     }
     SDL_LockMutex(g_auto.lock);
     SDL_strlcpy(buf, g_auto.endpoint, maxlen);
     SDL_UnlockMutex(g_auto.lock);
+    automation_leave_in_flight();
     return true;
 }
 
@@ -1889,13 +2147,19 @@ bool SDL_GetAutomationToken(char *buf, size_t maxlen)
     if (!buf || maxlen == 0) {
         return SDL_InvalidParamError("buf");
     }
-    if (!g_auto.lock || SDL_GetAtomicInt(&g_auto.active) == 0) {
+    if (!automation_enter_in_flight()) {
+        buf[0] = '\0';
+        return SDL_SetError("SDL-SZ Automation Bridge is not active");
+    }
+    if (SDL_GetAtomicInt(&g_auto.active) == 0) {
+        automation_leave_in_flight();
         buf[0] = '\0';
         return SDL_SetError("SDL-SZ Automation Bridge is not active");
     }
     SDL_LockMutex(g_auto.lock);
     SDL_strlcpy(buf, g_auto.token, maxlen);
     SDL_UnlockMutex(g_auto.lock);
+    automation_leave_in_flight();
     return true;
 }
 
@@ -1976,16 +2240,20 @@ bool SDL_RegisterAutomationCaptureCallback(SDL_AutomationCaptureCallback callbac
 
 int SDL_PumpAutomationRequests(void)
 {
-    if (!g_auto.req_lock || SDL_GetAtomicInt(&SDL_sz_automation_pending_requests) <= 0) {
+    if (SDL_GetAtomicInt(&SDL_sz_automation_pending_requests) <= 0) {
+        return 0;
+    }
+    if (!automation_enter_in_flight()) {
         return 0;
     }
 
     int serviced = 0;
     SDL_LockMutex(g_auto.req_lock);
-    if (g_auto.req_in_flight && !g_auto.req_done && g_auto.req_kind != AUTO_REQ_NONE) {
+    if (g_auto.req_in_flight && !g_auto.req_executing && !g_auto.req_done && g_auto.req_kind != AUTO_REQ_NONE) {
         const AutomationMainReqKind kind = g_auto.req_kind;
         const bool raw_rgba = g_auto.req_capture_rgba;
         const Uint64 seq = g_auto.req_seq;
+        g_auto.req_executing = true;
         SDL_UnlockMutex(g_auto.req_lock);
 
         char *resp = (kind == AUTO_REQ_INTROSPECT)
@@ -1993,6 +2261,7 @@ int SDL_PumpAutomationRequests(void)
                          : automation_exec_capture_main(raw_rgba);
 
         SDL_LockMutex(g_auto.req_lock);
+        g_auto.req_executing = false;
         if (g_auto.req_in_flight && !g_auto.req_done && g_auto.req_seq == seq) {
             g_auto.req_response_json = resp;
             g_auto.req_done = true;
@@ -2006,6 +2275,7 @@ int SDL_PumpAutomationRequests(void)
         }
     }
     SDL_UnlockMutex(g_auto.req_lock);
+    automation_leave_in_flight();
     return serviced;
 }
 
@@ -2015,10 +2285,15 @@ bool SDL_ExecuteAutomationCommand(const char *auth_token, const char *request_js
         return SDL_InvalidParamError(!request_json ? "request_json" : "response_json_out");
     }
     *response_json_out = NULL;
-    if (!g_auto.lock || SDL_GetAtomicInt(&g_auto.active) == 0) {
+    if (!automation_enter_in_flight()) {
+        return SDL_SetError("SDL-SZ Automation Bridge is not active");
+    }
+    if (SDL_GetAtomicInt(&g_auto.active) == 0) {
+        automation_leave_in_flight();
         return SDL_SetError("SDL-SZ Automation Bridge is not active");
     }
     char *resp = automation_handle_request_line(auth_token, request_json);
+    automation_leave_in_flight();
     if (!resp) {
         return SDL_OutOfMemory();
     }
@@ -2043,6 +2318,10 @@ void SDL_QuitAutomation(void)
 {
     SDL_StopAutomationBridge();
     if (SDL_ShouldQuit(&g_auto_init)) {
+        SDL_SetAtomicInt(&g_auto_ready, 0);
+        while (SDL_GetAtomicInt(&g_auto_in_flight) > 0) {
+            SDL_CPUPauseInstruction();
+        }
         if (g_auto.lock) {
             SDL_LockMutex(g_auto.lock);
             g_auto.capture_renderer = NULL;

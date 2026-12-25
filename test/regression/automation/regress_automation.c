@@ -646,10 +646,205 @@ static void local_ipc_pipe_or_unix_socket_e2e(void)
     SDL_Quit();
 }
 
+typedef struct ReentrantCaptureCtx
+{
+    SDL_Surface *surf;
+    int calls;
+} ReentrantCaptureCtx;
+
+static SDL_Surface *SDLCALL reentrant_capture_cb(void *userdata)
+{
+    ReentrantCaptureCtx *rc = (ReentrantCaptureCtx *)userdata;
+    rc->calls++;
+    /* Calling SDL_PumpEvents() inside the capture callback previously triggered
+     * infinite recursive re-entry into SDL_PumpAutomationRequests(). */
+    SDL_PumpEvents();
+    return rc->surf ? SDL_DuplicateSurface(rc->surf) : NULL;
+}
+
+typedef struct LargeIpcClientCtx
+{
+    char endpoint[256];
+    char token[128];
+    SDL_AtomicInt done;
+    bool ok_large_rgba;
+    bool ok_second_client;
+} LargeIpcClientCtx;
+
+static bool send_and_read_large_line(const char *endpoint, const char *req, char *out_buf, size_t out_cap, size_t *out_len)
+{
+    *out_len = 0;
+#ifdef SDL_PLATFORM_WINDOWS
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 40; ++i) {
+        h = CreateFileA(endpoint, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        SDL_Delay(15);
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD nw = 0;
+    const BOOL wok = WriteFile(h, req, (DWORD)SDL_strlen(req), &nw, NULL);
+    if (!wok || nw != (DWORD)SDL_strlen(req)) {
+        CloseHandle(h);
+        return false;
+    }
+    size_t pos = 0;
+    while (pos + 1u < out_cap) {
+        char chunk[4096];
+        DWORD nr = 0;
+        if (!ReadFile(h, chunk, (DWORD)SDL_min(sizeof(chunk), out_cap - 1u - pos), &nr, NULL) || nr == 0) {
+            break;
+        }
+        bool got_nl = false;
+        for (DWORD i = 0; i < nr; ++i) {
+            if (chunk[i] == '\n') {
+                got_nl = true;
+                break;
+            }
+            out_buf[pos++] = chunk[i];
+        }
+        if (got_nl) {
+            break;
+        }
+    }
+    CloseHandle(h);
+    out_buf[pos] = '\0';
+    *out_len = pos;
+    return pos > 0;
+#else
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+    struct sockaddr_un addr;
+    SDL_zero(addr);
+    addr.sun_family = AF_UNIX;
+    SDL_strlcpy(addr.sun_path, endpoint, sizeof(addr.sun_path));
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return false;
+    }
+    const size_t rlen = SDL_strlen(req);
+    size_t sent = 0;
+    while (sent < rlen) {
+        const ssize_t w = write(fd, req + sent, rlen - sent);
+        if (w <= 0) {
+            close(fd);
+            return false;
+        }
+        sent += (size_t)w;
+    }
+    size_t pos = 0;
+    while (pos + 1u < out_cap) {
+        char chunk[4096];
+        const ssize_t n = read(fd, chunk, SDL_min(sizeof(chunk), out_cap - 1u - pos));
+        if (n <= 0) {
+            break;
+        }
+        bool got_nl = false;
+        for (ssize_t i = 0; i < n; ++i) {
+            if (chunk[i] == '\n') {
+                got_nl = true;
+                break;
+            }
+            out_buf[pos++] = chunk[i];
+        }
+        if (got_nl) {
+            break;
+        }
+    }
+    close(fd);
+    out_buf[pos] = '\0';
+    *out_len = pos;
+    return pos > 0;
+#endif
+}
+
+static int SDLCALL large_ipc_client_thread_fn(void *userdata)
+{
+    LargeIpcClientCtx *ctx = (LargeIpcClientCtx *)userdata;
+    const size_t cap = 512u * 1024u;
+    char *resp = (char *)SDL_malloc(cap);
+    if (resp) {
+        char req[512];
+        size_t rlen = 0;
+
+        /* 1. Request a 192x192 raw RGBA capture (~147 KB raw -> ~196 KB base64 > 64 KB Win32 pipe buffer!) */
+        SDL_snprintf(req, sizeof(req), "{\"token\":\"%s\",\"cmd\":\"capture_frame\",\"format\":\"rgba\"}\n", ctx->token);
+        if (send_and_read_large_line(ctx->endpoint, req, resp, cap, &rlen)) {
+            size_t decoded_len = 0;
+            Uint8 *decoded = decode_base64_field(resp, &decoded_len);
+            if (decoded && decoded_len == 192u * 192u * 4u && SDL_strstr(resp, "\"ok\":true") != NULL) {
+                ctx->ok_large_rgba = (decoded[0] == 0x5Au && decoded[decoded_len - 1u] == 0x5Au);
+            }
+            SDL_free(decoded);
+        }
+
+        /* 2. Connect a second sequential client to verify DisconnectNamedPipe reuse without squatting window */
+        SDL_snprintf(req, sizeof(req), "{\"token\":\"%s\",\"cmd\":\"ping\"}\n", ctx->token);
+        if (send_and_read_large_line(ctx->endpoint, req, resp, cap, &rlen)) {
+            ctx->ok_second_client = (SDL_strstr(resp, "\"ok\":true") != NULL);
+        }
+        SDL_free(resp);
+    }
+    SDL_SetAtomicInt(&ctx->done, 1);
+    return 0;
+}
+
+static void reentrant_capture_and_large_ipc_response(void)
+{
+    if (!SDL_AutomationIsCompiledIn()) {
+        SKIP("Automation bridge compiled out (-DSDL_SZ_AUTOMATION_BRIDGE=OFF)");
+    }
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS));
+    SDL_Surface *surf = SDL_CreateSurface(192, 192, SDL_PIXELFORMAT_RGBA32);
+    REQUIRE(surf != NULL);
+    SDL_memset(surf->pixels, 0x5A, (size_t)surf->pitch * (size_t)surf->h);
+
+    ReentrantCaptureCtx rctx;
+    rctx.surf = surf;
+    rctx.calls = 0;
+
+    SDL_AutomationBridgeConfig cfg;
+    SDL_zero(cfg);
+    cfg.auto_generate_token = true;
+    REQUIRE(SDL_StartAutomationBridge(&cfg));
+    REQUIRE(SDL_RegisterAutomationCaptureCallback(reentrant_capture_cb, &rctx));
+
+    LargeIpcClientCtx cctx;
+    SDL_zero(cctx);
+    REQUIRE(SDL_GetAutomationEndpoint(cctx.endpoint, sizeof(cctx.endpoint)));
+    REQUIRE(SDL_GetAutomationToken(cctx.token, sizeof(cctx.token)));
+
+    SDL_Thread *client = SDL_CreateThread(large_ipc_client_thread_fn, "LargeIPCClient", &cctx);
+    REQUIRE(client != NULL);
+
+    const Uint64 deadline = SDL_GetTicks() + 6000u;
+    while (SDL_GetAtomicInt(&cctx.done) == 0 && SDL_GetTicks() < deadline) {
+        SDL_PumpEvents();
+        SDL_Delay(2);
+    }
+    SDL_WaitThread(client, NULL);
+
+    CHECK(cctx.ok_large_rgba);
+    CHECK(cctx.ok_second_client);
+    CHECK_INT(rctx.calls, 1);
+
+    SDL_StopAutomationBridge();
+    SDL_DestroySurface(surf);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "compile_time_gate_and_endpoint_validation", compile_time_gate_and_endpoint_validation },
     { "in_process_auth_introspect_input_and_capture", in_process_auth_introspect_input_and_capture },
     { "local_ipc_pipe_or_unix_socket_e2e", local_ipc_pipe_or_unix_socket_e2e },
+    { "reentrant_capture_and_large_ipc_response", reentrant_capture_and_large_ipc_response },
     { NULL, NULL }
 };
 
