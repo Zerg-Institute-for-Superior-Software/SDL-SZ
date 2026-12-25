@@ -584,6 +584,42 @@ static void CALLBACK GAMEINPUT_InternalJoystickDeviceCallback(
 
 static void GAMEINPUT_JoystickQuit(void);
 
+typedef struct GAMEINPUT_InitThreadData
+{
+    GameInputKind kind;
+    HRESULT hr;
+} GAMEINPUT_InitThreadData;
+
+static SDL_Thread *g_GameInputInitThread = NULL;
+static SDL_Semaphore *g_GameInputInitDone = NULL;
+static GAMEINPUT_InitThreadData g_GameInputInitData;
+
+static int SDLCALL GAMEINPUT_RegisterDeviceCallbackThread(void *userdata)
+{
+    GAMEINPUT_InitThreadData *init_data = (GAMEINPUT_InitThreadData *)userdata;
+    GameInputCallbackToken token = 0;
+
+    init_data->hr = g_pGameInput->RegisterDeviceCallback(NULL,
+                                                         init_data->kind,
+#if GAMEINPUT_API_VERSION < 4
+                                                         GameInputDeviceConnected,
+                                                         GameInputAsyncEnumeration,
+#endif
+                                                         NULL,
+                                                         GAMEINPUT_InternalJoystickDeviceCallback,
+                                                         &token);
+    if (SUCCEEDED(init_data->hr)) {
+        SDL_LockSpinlock(&g_GameInputDevicesLock);
+        g_GameInputCallbackToken = token;
+        SDL_UnlockSpinlock(&g_GameInputDevicesLock);
+    }
+
+    if (g_GameInputInitDone) {
+        SDL_SignalSemaphore(g_GameInputInitDone);
+    }
+    return 0;
+}
+
 static bool GAMEINPUT_IsRawGameInputEnabled(void)
 {
 #if GAMEINPUT_API_VERSION >= 4
@@ -595,8 +631,6 @@ static bool GAMEINPUT_IsRawGameInputEnabled(void)
 
 static bool GAMEINPUT_JoystickInit(void)
 {
-    HRESULT hr;
-
     if (!SDL_GetHintBoolean(SDL_HINT_JOYSTICK_GAMEINPUT, SDL_GAMEINPUT_DEFAULT) && !GAMEINPUT_IsRawGameInputEnabled()) {
         return true;
     }
@@ -623,24 +657,52 @@ static bool GAMEINPUT_JoystickInit(void)
     }
 #endif
 
-    hr = g_pGameInput->RegisterDeviceCallback(NULL,
-                                           kind,
-#if GAMEINPUT_API_VERSION < 4
-                                           GameInputDeviceConnected,
-                                           GameInputBlockingEnumeration,
-#endif
-                                           NULL,
-                                           GAMEINPUT_InternalJoystickDeviceCallback,
-                                           &g_GameInputCallbackToken);
-    if (FAILED(hr)) {
-        GAMEINPUT_JoystickQuit();
-        return WIN_SetErrorFromHRESULT("IGameInput::RegisterDeviceCallback", hr);
-    }
-
     // Calculate the relative offset between SDL timestamps and GameInput timestamps
     Uint64 now = SDL_GetTicksNS();
     uint64_t timestampUS = g_pGameInput->GetCurrentTimestamp();
     g_GameInputTimestampOffset = (SDL_NS_TO_US(now) - timestampUS);
+
+    /* RegisterDeviceCallback can stall for 600-1000ms during Windows GameInput service startup.
+     * Run it on a helper thread with a brief grace wait so fast runtimes enumerate synchronously
+     * while slow service startup never blocks SDL_Init(). */
+    g_GameInputInitData.kind = kind;
+    g_GameInputInitData.hr = S_OK;
+    g_GameInputInitDone = SDL_CreateSemaphore(0);
+    if (g_GameInputInitDone) {
+        g_GameInputInitThread = SDL_CreateThread(GAMEINPUT_RegisterDeviceCallbackThread, "SDLGameInputInit", &g_GameInputInitData);
+    }
+
+    if (g_GameInputInitThread) {
+        if (SDL_WaitSemaphoreTimeout(g_GameInputInitDone, 10)) {
+            SDL_WaitThread(g_GameInputInitThread, NULL);
+            g_GameInputInitThread = NULL;
+            SDL_DestroySemaphore(g_GameInputInitDone);
+            g_GameInputInitDone = NULL;
+            if (FAILED(g_GameInputInitData.hr)) {
+                HRESULT hr = g_GameInputInitData.hr;
+                GAMEINPUT_JoystickQuit();
+                return WIN_SetErrorFromHRESULT("IGameInput::RegisterDeviceCallback", hr);
+            }
+        }
+    } else {
+        if (g_GameInputInitDone) {
+            SDL_DestroySemaphore(g_GameInputInitDone);
+            g_GameInputInitDone = NULL;
+        }
+        HRESULT hr = g_pGameInput->RegisterDeviceCallback(NULL,
+                                                          kind,
+#if GAMEINPUT_API_VERSION < 4
+                                                          GameInputDeviceConnected,
+                                                          GameInputAsyncEnumeration,
+#endif
+                                                          NULL,
+                                                          GAMEINPUT_InternalJoystickDeviceCallback,
+                                                          &g_GameInputCallbackToken);
+        if (FAILED(hr)) {
+            GAMEINPUT_JoystickQuit();
+            return WIN_SetErrorFromHRESULT("IGameInput::RegisterDeviceCallback", hr);
+        }
+    }
 
     return true;
 }
@@ -1201,15 +1263,28 @@ static void GAMEINPUT_JoystickClose(SDL_Joystick *joystick)
 
 static void GAMEINPUT_JoystickQuit(void)
 {
+    if (g_GameInputInitThread) {
+        SDL_WaitThread(g_GameInputInitThread, NULL);
+        g_GameInputInitThread = NULL;
+    }
+    if (g_GameInputInitDone) {
+        SDL_DestroySemaphore(g_GameInputInitDone);
+        g_GameInputInitDone = NULL;
+    }
+
     if (g_pGameInput) {
         // free the callback
-        if (g_GameInputCallbackToken) {
+        SDL_LockSpinlock(&g_GameInputDevicesLock);
+        GameInputCallbackToken token = g_GameInputCallbackToken;
+        g_GameInputCallbackToken = 0;
+        SDL_UnlockSpinlock(&g_GameInputDevicesLock);
+
+        if (token) {
 #if GAMEINPUT_API_VERSION >= 4
-            g_pGameInput->UnregisterCallback(g_GameInputCallbackToken);
+            g_pGameInput->UnregisterCallback(token);
 #else
-            g_pGameInput->UnregisterCallback(g_GameInputCallbackToken, 10000);
+            g_pGameInput->UnregisterCallback(token, 10000);
 #endif
-            g_GameInputCallbackToken = 0;
         }
 
         // free the list

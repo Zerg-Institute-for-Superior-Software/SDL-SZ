@@ -10,4 +10,5 @@ add_sdl_regression_test(win_gameinput
         guitar_pickup_selector
         unplug_while_removing
         raw_scancode_of_released_keys
+        slow_register_callback_does_not_block_init
 )

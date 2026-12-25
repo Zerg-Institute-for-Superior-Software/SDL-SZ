@@ -18,6 +18,7 @@ if(SDL_HAPTIC_LINUX)
             full_object_table
             long_name
             skip_non_ff_devices
+            udev_skips_redundant_event_probe
     )
 endif()
 

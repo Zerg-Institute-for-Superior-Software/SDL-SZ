@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "core/linux/SDL_evdev.h"
+#include "core/linux/SDL_evdev_capabilities.h"
 #include "core/linux/SDL_udev.h"
 
 #define MAX_DEVICES 2
@@ -47,10 +48,14 @@ typedef struct FakeDevice
 static FakeDevice devices[MAX_DEVICES];
 static size_t sysfs_read_offset[MAX_DEVICES];
 
+static int total_open_calls;
+static int total_stat_calls;
+
 static int FakeOpen(const char *path)
 {
     int i;
 
+    ++total_open_calls;
     for (i = 0; i < MAX_DEVICES; ++i) {
         if (devices[i].path && strcmp(devices[i].path, path) == 0) {
             ++devices[i].num_open;
@@ -100,6 +105,7 @@ static ssize_t FakeRead(int fd, void *buf, size_t count)
 static int FakeStatPath(const char *path, struct stat *sb)
 {
     int i;
+    ++total_stat_calls;
     for (i = 0; i < MAX_DEVICES; ++i) {
         if (devices[i].path && strcmp(devices[i].path, path) == 0) {
             memset(sb, 0, sizeof(*sb));
@@ -197,10 +203,11 @@ static bool FakeWriteEvent(int fd, const struct input_event *event)
 
 #ifdef SDL_USE_LIBUDEV
 static SDL_UDEV_Callback udev_callback;
+static bool fake_udev_enabled = true;
 
 static bool FakeUdevInit(void)
 {
-    return true;
+    return fake_udev_enabled;
 }
 
 static void FakeUdevQuit(void)
@@ -218,9 +225,23 @@ static void FakeUdevDelCallback(SDL_UDEV_Callback callback)
     udev_callback = NULL;
 }
 
+static void FakeUdevScan(void)
+{
+    int i;
+    if (!udev_callback) {
+        return;
+    }
+    for (i = 0; i < MAX_DEVICES; ++i) {
+        if (devices[i].path) {
+            const int dev_class = (devices[i].first_button == BTN_MOUSE) ? SDL_UDEV_DEVICE_MOUSE : SDL_UDEV_DEVICE_JOYSTICK;
+            udev_callback(SDL_UDEV_DEVICEADDED, dev_class, devices[i].path);
+        }
+    }
+}
+
 #define SDL_UDEV_Init        FakeUdevInit
 #define SDL_UDEV_Quit        FakeUdevQuit
-#define SDL_UDEV_Scan()      /* The devices have been found already */
+#define SDL_UDEV_Scan        FakeUdevScan
 #define SDL_UDEV_AddCallback FakeUdevAddCallback
 #define SDL_UDEV_DelCallback FakeUdevDelCallback
 #endif /* SDL_USE_LIBUDEV */
@@ -737,6 +758,33 @@ static void skip_non_ff_devices(void)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
 }
 
+/* When libudev is active, SDL_SYS_HapticInit must not redundantly probe /dev/input/event0..31.
+ * When libudev is unavailable, it must cleanly fall back to probing /dev/input/event*. */
+static void udev_skips_redundant_event_probe(void)
+{
+#ifdef SDL_USE_LIBUDEV
+    /* With 0 devices plugged and udev active, zero /dev/input/event* probes should occur */
+    fake_udev_enabled = true;
+    total_open_calls = 0;
+    total_stat_calls = 0;
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    CHECK_INT(UpdateHaptics(), 0);
+    CHECK_INT(total_open_calls, 0);
+    CHECK_INT(total_stat_calls, 0);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+
+    /* With udev unavailable, fallback loop discovers plugged devices */
+    fake_udev_enabled = false;
+    PlugWheel(0);
+    total_open_calls = 0;
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_HAPTIC));
+    CHECK_INT(UpdateHaptics(), 1);
+    CHECK(total_open_calls >= MAX_HAPTICS);
+    SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+    fake_udev_enabled = true;
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "close_one_of_two_devices", close_one_of_two_devices },
     { "unplug_device", unplug_device },
@@ -749,6 +797,7 @@ static const RegressionCase cases[] = {
     { "full_object_table", full_object_table },
     { "long_name", long_name },
     { "skip_non_ff_devices", skip_non_ff_devices },
+    { "udev_skips_redundant_event_probe", udev_skips_redundant_event_probe },
     { NULL, NULL }
 };
 

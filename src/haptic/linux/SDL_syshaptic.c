@@ -78,6 +78,9 @@ struct haptic_hweffect
 static SDL_hapticlist_item *SDL_hapticlist = NULL;
 static SDL_hapticlist_item *SDL_hapticlist_tail = NULL;
 static int numhaptics = 0;
+#ifdef SDL_USE_LIBUDEV
+static bool haptic_udev_active = false;
+#endif
 
 #define EV_TEST(ev, f)              \
     if (test_bit((ev), features)) { \
@@ -144,33 +147,32 @@ static bool EV_IsMouse(int fd)
  */
 bool SDL_SYS_HapticInit(void)
 {
+#ifdef SDL_USE_LIBUDEV
+    if (SDL_GetSandbox() == SDL_SANDBOX_NONE && SDL_UDEV_Init()) {
+        if (!SDL_UDEV_AddCallback(haptic_udev_callback)) {
+            SDL_UDEV_Quit();
+            return SDL_SetError("Could not setup haptic <-> udev callback");
+        }
+        haptic_udev_active = true;
+        // Let udev enumerate haptic-capable input devices without redundantly probing /dev/input/event0..31.
+        SDL_UDEV_Scan();
+        return true;
+    }
+#endif // SDL_USE_LIBUDEV
+
     const char joydev_pattern[] = "/dev/input/event%d";
     char path[PATH_MAX];
     int i, j;
 
     /*
-     * Limit amount of checks to MAX_HAPTICS since we may or may not have
-     * permission to some or all devices.
+     * Fallback scan when libudev is unavailable or disabled in a sandbox:
+     * limit checks to MAX_HAPTICS since we may or may not have permission.
      */
     i = 0;
     for (j = 0; j < MAX_HAPTICS; ++j) {
         (void)SDL_snprintf(path, PATH_MAX, joydev_pattern, i++);
         MaybeAddDevice(path);
     }
-
-#ifdef SDL_USE_LIBUDEV
-    if (!SDL_UDEV_Init()) {
-        return SDL_SetError("Could not initialize UDEV");
-    }
-
-    if (!SDL_UDEV_AddCallback(haptic_udev_callback)) {
-        SDL_UDEV_Quit();
-        return SDL_SetError("Could not setup haptic <-> udev callback");
-    }
-
-    // Force a scan to build the initial device list
-    SDL_UDEV_Scan();
-#endif // SDL_USE_LIBUDEV
 
     return true;
 }
@@ -217,7 +219,7 @@ static void haptic_udev_callback(SDL_UDEV_deviceevent udev_type, int udev_class,
 
     switch (udev_type) {
     case SDL_UDEV_DEVICEADDED:
-        if (!(udev_class & SDL_UDEV_DEVICE_JOYSTICK)) {
+        if (!(udev_class & (SDL_UDEV_DEVICE_JOYSTICK | SDL_UDEV_DEVICE_MOUSE))) {
             return;
         }
         SDL_LockJoysticks();
@@ -702,8 +704,11 @@ void SDL_SYS_HapticQuit(void)
     }
 
 #ifdef SDL_USE_LIBUDEV
-    SDL_UDEV_DelCallback(haptic_udev_callback);
-    SDL_UDEV_Quit();
+    if (haptic_udev_active) {
+        SDL_UDEV_DelCallback(haptic_udev_callback);
+        SDL_UDEV_Quit();
+        haptic_udev_active = false;
+    }
 #endif // SDL_USE_LIBUDEV
 
     numhaptics = 0;

@@ -199,6 +199,7 @@ struct FakeGameInput : public IGameInput
     FAKE_IUNKNOWN
     GameInputDeviceCallback device_callback;
     void *device_callback_context;
+    Uint32 register_delay_ms;
 
     IFACEMETHOD_(uint64_t, GetCurrentTimestamp)() { return SDL_NS_TO_US(SDL_GetTicksNS()); }
     IFACEMETHOD(GetCurrentReading)(GameInputKind, IGameInputDevice *, IGameInputReading **reading)
@@ -212,6 +213,9 @@ struct FakeGameInput : public IGameInput
     IFACEMETHOD(RegisterReadingCallback)(IGameInputDevice *, GameInputKind, void *, GameInputReadingCallback, GameInputCallbackToken *) UNEXPECTED
     IFACEMETHOD(RegisterDeviceCallback)(IGameInputDevice *, GameInputKind, void *context, GameInputDeviceCallback callback, GameInputCallbackToken *token)
     {
+        if (register_delay_ms > 0) {
+            SDL_Delay(register_delay_ms);
+        }
         device_callback = callback;
         device_callback_context = context;
         *token = 1;
@@ -471,6 +475,48 @@ static void raw_scancode_of_released_keys(void)
     SDL_Quit();
 }
 
+static void slow_register_callback_does_not_block_init(void)
+{
+    Uint64 start, elapsed_ms;
+    SDL_JoystickID *joysticks = NULL;
+    int count = 0;
+    int tries;
+
+    fake_num_devices = 0;
+    AddDevice(GameInputKindRawDeviceReport, USB_VENDOR_MADCATZ, USB_PRODUCT_MADCATZ_XB1_STRATOCASTER_GUITAR);
+    fake_gameinput.register_delay_ms = 200;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+    SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+
+    start = SDL_GetTicks();
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK));
+    elapsed_ms = SDL_GetTicks() - start;
+    /* Init must return quickly instead of stalling for the full 200ms GameInput RPC */
+    CHECK(elapsed_ms < 120);
+
+    /* Wait for background registration to deliver the device via hotplug update */
+    for (tries = 0; tries < 100; ++tries) {
+        SDL_UpdateJoysticks();
+        joysticks = SDL_GetJoysticks(&count);
+        if (count > 0) {
+            break;
+        }
+        SDL_free(joysticks);
+        joysticks = NULL;
+        SDL_Delay(10);
+    }
+    REQUIRE(count == 1);
+    SDL_free(joysticks);
+
+    fake_gameinput.register_delay_ms = 0;
+    SDL_Quit();
+    CheckAllReleased();
+    fake_num_devices = 0;
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -478,6 +524,7 @@ int main(int argc, char *argv[])
         { "guitar_pickup_selector", guitar_pickup_selector },
         { "unplug_while_removing", unplug_while_removing },
         { "raw_scancode_of_released_keys", raw_scancode_of_released_keys },
+        { "slow_register_callback_does_not_block_init", slow_register_callback_does_not_block_init },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

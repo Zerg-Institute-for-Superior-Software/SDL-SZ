@@ -271,7 +271,7 @@ bool WIN_InitGameInput(SDL_VideoDevice *_this)
                                                   (GameInputKindMouse | GameInputKindKeyboard),
 #if GAMEINPUT_API_VERSION < 4
                                                   GameInputDeviceConnected,
-                                                  GameInputBlockingEnumeration,
+                                                  GameInputAsyncEnumeration,
 #endif
                                                   data,
                                                   GAMEINPUT_InternalDeviceCallback,
