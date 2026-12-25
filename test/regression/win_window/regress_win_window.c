@@ -1308,6 +1308,109 @@ static void text_input_in_popup_menu(void)
     SDL_Quit();
 }
 
+static int recorded_corner_calls;
+static DWM_WINDOW_CORNER_PREFERENCE recorded_corner_pref;
+static HWND recorded_corner_hwnd;
+
+static HRESULT WINAPI FakeDwmSetWindowAttribute(HWND hwnd, DWORD dwAttribute, LPCVOID pvAttribute, DWORD cbAttribute)
+{
+    if (dwAttribute == DWMWA_WINDOW_CORNER_PREFERENCE && pvAttribute && cbAttribute == sizeof(DWM_WINDOW_CORNER_PREFERENCE)) {
+        ++recorded_corner_calls;
+        recorded_corner_hwnd = hwnd;
+        recorded_corner_pref = *(const DWM_WINDOW_CORNER_PREFERENCE *)pvAttribute;
+    }
+    return S_OK;
+}
+
+static void win32_corner_preference(void)
+{
+    SDL_VideoDevice *video;
+    SDL_PropertiesID props;
+    SDL_Window *window;
+    HWND external_hwnd;
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    video = InitVideo();
+    video->internal->DwmSetWindowAttribute = FakeDwmSetWindowAttribute;
+
+    /* 1. Custom preference DWMWCP_ROUNDSMALL (3) applies on creation and survives SDL_RecreateWindow */
+    recorded_corner_calls = 0;
+    recorded_corner_pref = DWMWCP_DEFAULT;
+    recorded_corner_hwnd = NULL;
+    props = SDL_CreateProperties();
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_HIDDEN));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 200));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 100));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_CORNER_PREFERENCE_NUMBER, DWMWCP_ROUNDSMALL));
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(window != NULL);
+    CHECK_INT(window->internal->corner_preference, DWMWCP_ROUNDSMALL);
+    if (WIN_IsWindows11OrGreater()) {
+        CHECK_INT(recorded_corner_calls, 1);
+        CHECK(recorded_corner_hwnd == window->internal->hwnd);
+        CHECK_INT(recorded_corner_pref, DWMWCP_ROUNDSMALL);
+    }
+
+    /* SDL_RecreateWindow must preserve corner_preference */
+    recorded_corner_calls = 0;
+    REQUIRE(SDL_RecreateWindow(window, SDL_WINDOW_HIDDEN));
+    CHECK_INT(window->internal->corner_preference, DWMWCP_ROUNDSMALL);
+    if (WIN_IsWindows11OrGreater()) {
+        CHECK_INT(recorded_corner_calls, 1);
+        CHECK_INT(recorded_corner_pref, DWMWCP_ROUNDSMALL);
+    }
+
+    /* Entering fullscreen disables rounding, exiting restores DWMWCP_ROUNDSMALL instead of DWMWCP_DEFAULT */
+    REQUIRE(SDL_ShowWindow(window));
+    recorded_corner_calls = 0;
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    SDL_SyncWindow(window);
+    if (WIN_IsWindows11OrGreater()) {
+        CHECK(recorded_corner_calls >= 1);
+        CHECK_INT(recorded_corner_pref, DWMWCP_DONOTROUND);
+    }
+    recorded_corner_calls = 0;
+    REQUIRE(SDL_SetWindowFullscreen(window, false));
+    SDL_SyncWindow(window);
+    if (WIN_IsWindows11OrGreater()) {
+        CHECK(recorded_corner_calls >= 1);
+        CHECK_INT(recorded_corner_pref, DWMWCP_ROUNDSMALL);
+    }
+    SDL_DestroyWindow(window);
+
+    /* 2. Out-of-range value clamps to DWMWCP_DEFAULT (0) */
+    recorded_corner_calls = 0;
+    props = SDL_CreateProperties();
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_WINDOW_HIDDEN));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 200));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 100));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_CORNER_PREFERENCE_NUMBER, 99));
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(window != NULL);
+    CHECK_INT(window->internal->corner_preference, DWMWCP_DEFAULT);
+    CHECK_INT(recorded_corner_calls, 0);
+    SDL_DestroyWindow(window);
+
+    /* 3. External HWND ignores SDL_PROP_WINDOW_CREATE_WIN32_CORNER_PREFERENCE_NUMBER */
+    external_hwnd = CreateWindowW(L"STATIC", L"ext", WS_POPUP, 0, 0, 100, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    REQUIRE(external_hwnd != NULL);
+    recorded_corner_calls = 0;
+    props = SDL_CreateProperties();
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, external_hwnd));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_CORNER_PREFERENCE_NUMBER, DWMWCP_DONOTROUND));
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(window != NULL);
+    CHECK_INT(window->internal->corner_preference, DWMWCP_DEFAULT);
+    CHECK_INT(recorded_corner_calls, 0);
+    SDL_DestroyWindow(window);
+    DestroyWindow(external_hwnd);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1325,6 +1428,7 @@ static const RegressionCase cases[] = {
     { "focusable_external_window", focusable_external_window },
     { "unfocusable_popup_while_inactive", unfocusable_popup_while_inactive },
     { "text_input_in_popup_menu", text_input_in_popup_menu },
+    { "win32_corner_preference", win32_corner_preference },
     { NULL, NULL }
 };
 
