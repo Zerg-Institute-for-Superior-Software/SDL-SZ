@@ -2760,14 +2760,22 @@ static bool METAL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
 
         // We special case visionOS to do the right thing, but the correct solution is to have all of the OSes check the supportsFamily
 #if defined(SDL_PLATFORM_VISIONOS)
-        if ([mtldevice supportsFamily:MTLGPUFamilyApple10]) {
-            maxtexsize = 32768;
-        } else if ([mtldevice supportsFamily:MTLGPUFamilyApple3]) {
-            maxtexsize = 16384;
-        } else if ([mtldevice supportsFamily:MTLGPUFamilyApple1]) {
-            maxtexsize = 8192;
-        } else {
-            maxtexsize = 4096;
+        maxtexsize = 0;
+#if defined(__VISION_OS_VERSION_MAX_ALLOWED) && __VISION_OS_VERSION_MAX_ALLOWED >= 260000
+        if (@available(visionOS 26.0, *)) {
+            if ([mtldevice supportsFamily:MTLGPUFamilyApple10]) {
+                maxtexsize = 32768;
+            }
+        }
+#endif
+        if (maxtexsize == 0) {
+            if ([mtldevice supportsFamily:MTLGPUFamilyApple3]) {
+                maxtexsize = 16384;
+            } else if ([mtldevice supportsFamily:MTLGPUFamilyApple1]) {
+                maxtexsize = 8192;
+            } else {
+                maxtexsize = 4096;
+            }
         }
 #elif defined(SDL_PLATFORM_MACOS) || TARGET_OS_MACCATALYST
         maxtexsize = 16384;
