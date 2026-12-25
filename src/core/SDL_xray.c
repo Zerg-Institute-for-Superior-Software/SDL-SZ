@@ -672,7 +672,8 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
     y += 11.0f;
 
     SDL_snprintf(line, sizeof(line), "MEM SURF:%" SDL_PRIu64 "KB GPU:%" SDL_PRIu64 "KB STALL:%u",
-                 st.surface_memory_bytes / 1024ULL, st.gpu_memory_bytes / 1024ULL,
+                 (Uint64)(st.surface_memory_bytes / SDL_UINT64_C(1024)),
+                 (Uint64)(st.gpu_memory_bytes / SDL_UINT64_C(1024)),
                  (unsigned int)st.gpu_stall_warnings);
     (void)SDL_RenderDebugText(renderer, panel_x + 6.0f, y, line);
     y += 13.0f;
