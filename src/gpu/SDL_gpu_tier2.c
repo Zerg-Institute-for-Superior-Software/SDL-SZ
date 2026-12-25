@@ -120,13 +120,16 @@ static void DestroyBindlessTable(SDL_BindlessTable *tbl)
     tbl->capacity = 0;
 }
 
+static SDL_SpinLock g_tier2_state_init_lock = 0;
+
 static SDL_GPUTier2DeviceState *GetOrCreateTier2State(SDL_GPUDevice *device)
 {
     if (!device) {
         return NULL;
     }
-    if (device->tier2_state) {
-        return (SDL_GPUTier2DeviceState *)device->tier2_state;
+    SDL_GPUTier2DeviceState *existing = (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state);
+    if (existing) {
+        return existing;
     }
 
     SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)SDL_calloc(1, sizeof(SDL_GPUTier2DeviceState));
@@ -150,17 +153,34 @@ static SDL_GPUTier2DeviceState *GetOrCreateTier2State(SDL_GPUDevice *device)
         return NULL;
     }
 
-    device->tier2_state = st;
+    SDL_LockSpinlock(&g_tier2_state_init_lock);
+    existing = (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state);
+    if (existing) {
+        SDL_UnlockSpinlock(&g_tier2_state_init_lock);
+        DestroyBindlessTable(&st->textures);
+        DestroyBindlessTable(&st->buffers);
+        DestroyBindlessTable(&st->samplers);
+        DestroyBindlessTable(&st->accel_structs);
+        SDL_DestroyMutex(st->lock);
+        SDL_free(st);
+        return existing;
+    }
+    SDL_SetAtomicPointer(&device->tier2_state, st);
+    SDL_UnlockSpinlock(&g_tier2_state_init_lock);
     return st;
 }
 
 void SDL_GPU_Tier2_DestroyDeviceState(SDL_GPUDevice *device)
 {
-    if (!device || !device->tier2_state) {
+    if (!device) {
         return;
     }
-    SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)device->tier2_state;
-    device->tier2_state = NULL;
+    SDL_LockSpinlock(&g_tier2_state_init_lock);
+    SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)SDL_SetAtomicPointer(&device->tier2_state, NULL);
+    SDL_UnlockSpinlock(&g_tier2_state_init_lock);
+    if (!st) {
+        return;
+    }
     DestroyBindlessTable(&st->textures);
     DestroyBindlessTable(&st->buffers);
     DestroyBindlessTable(&st->samplers);
@@ -605,7 +625,15 @@ bool SDL_SignalGPUTimelineSemaphore(SDL_GPUDevice *device, SDL_GPUTimelineSemaph
         return SDL_InvalidParamError(!device ? "device" : "semaphore");
     }
 
+    Uint64 native_val = 0ULL;
+    if (semaphore->native_handle && device->GetNativeTimelineSemaphoreValue) {
+        native_val = device->GetNativeTimelineSemaphoreValue(device->driverData, semaphore->native_handle);
+    }
+
     SDL_LockMutex(semaphore->lock);
+    if (native_val > semaphore->value) {
+        semaphore->value = native_val;
+    }
     if (value < semaphore->value) {
         SDL_UnlockMutex(semaphore->lock);
         return SDL_SetError("Timeline semaphore value must be monotonically non-decreasing (requested %" SDL_PRIu64 " < current %" SDL_PRIu64 ")", value, semaphore->value);
@@ -872,6 +900,12 @@ void SDL_BindGPUMeshPipeline(SDL_GPURenderPass *render_pass, SDL_GPUMeshPipeline
         SDL_InvalidParamError(!rp ? "render_pass" : "pipeline");
         return;
     }
+    CommandBufferCommonHeader *cb = (CommandBufferCommonHeader *)rp->command_buffer;
+    if (cb && cb->device && cb->device->debug_mode && !rp->in_progress) {
+        SDL_SetError("SDL_BindGPUMeshPipeline called outside an active render pass");
+        return;
+    }
+    rp->graphics_pipeline = NULL;
     rp->mesh_pipeline = pipeline;
 }
 
@@ -957,6 +991,10 @@ bool SDL_GetGPUAccelerationStructureBuildSizes(
     if (!device || !build_info || !sizes_out) {
         return SDL_InvalidParamError(!device ? "device" : (!build_info ? "build_info" : "sizes_out"));
     }
+    if (build_info->type != SDL_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL &&
+        build_info->type != SDL_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL) {
+        return SDL_InvalidParamError("build_info->type");
+    }
     if (build_info->num_geometries == 0u || !build_info->geometries) {
         return SDL_InvalidParamError("build_info->geometries");
     }
@@ -1006,6 +1044,11 @@ SDL_GPUAccelerationStructure *SDL_CreateGPUAccelerationStructure(
 {
     if (!device || !createinfo) {
         SDL_InvalidParamError(!device ? "device" : "createinfo");
+        return NULL;
+    }
+    if (createinfo->type != SDL_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL &&
+        createinfo->type != SDL_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL) {
+        SDL_InvalidParamError("createinfo->type");
         return NULL;
     }
     if (!createinfo->buffer || createinfo->size == 0ULL) {

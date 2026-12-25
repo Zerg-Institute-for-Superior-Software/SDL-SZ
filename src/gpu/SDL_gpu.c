@@ -2081,6 +2081,7 @@ SDL_GPUCommandBuffer *SDL_AcquireGPUCommandBuffer(
     if (device->debug_mode) {
         commandBufferHeader->render_pass.in_progress = false;
         commandBufferHeader->render_pass.graphics_pipeline = NULL;
+        commandBufferHeader->render_pass.mesh_pipeline = NULL;
         commandBufferHeader->compute_pass.in_progress = false;
         commandBufferHeader->compute_pass.compute_pipeline = NULL;
         commandBufferHeader->copy_pass.in_progress = false;
@@ -2473,6 +2474,7 @@ void SDL_BindGPUGraphicsPipeline(
 
     if (RENDERPASS_DEVICE->debug_mode) {
         RENDERPASS_BOUND_PIPELINE = graphics_pipeline;
+        ((RenderPass *)render_pass)->mesh_pipeline = NULL;
     }
 }
 
@@ -3096,6 +3098,7 @@ void SDL_EndGPURenderPass(
         commandBufferCommonHeader->render_pass.num_color_targets = 0;
         commandBufferCommonHeader->render_pass.depth_stencil_target = NULL;
         commandBufferCommonHeader->render_pass.graphics_pipeline = NULL;
+        commandBufferCommonHeader->render_pass.mesh_pipeline = NULL;
         SDL_zeroa(commandBufferCommonHeader->render_pass.vertex_sampler_bound);
         SDL_zeroa(commandBufferCommonHeader->render_pass.vertex_storage_texture_bound);
         SDL_zeroa(commandBufferCommonHeader->render_pass.vertex_storage_buffer_bound);
@@ -4285,6 +4288,7 @@ bool SDL_SubmitGPUCommandBuffer(
     commandBufferHeader->submitted = true;
 
     if (device->tier2_state && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
+        SDL_GPU_Tier2_OnCancelCommandBuffer(device, command_buffer);
         return false;
     }
 
@@ -4327,6 +4331,7 @@ SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
     commandBufferHeader->submitted = true;
 
     if (device->tier2_state && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
+        SDL_GPU_Tier2_OnCancelCommandBuffer(device, command_buffer);
         return NULL;
     }
 

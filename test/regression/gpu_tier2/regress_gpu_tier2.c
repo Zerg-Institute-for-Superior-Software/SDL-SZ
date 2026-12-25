@@ -281,10 +281,14 @@ static void test_tier2_capability_query_tier1_and_real_device(void)
         CHECK(real_caps.max_bindless_textures >= 4096u);
         CHECK(real_caps.acceleration_structure_scratch_alignment == 256u);
 
-        /* Exercise real native timeline semaphore on the live GPU device (e.g. D3D12 ID3D12Fence) */
+        /* Exercise real native timeline semaphore on the live GPU device (e.g. D3D12 ID3D12Fence),
+         * including timeout-then-lower-signal-then-wait-higher (regression for shared auto-reset event bug) */
         SDL_GPUTimelineSemaphore *real_sem = SDL_CreateGPUTimelineSemaphore(real_dev, 5ULL);
         REQUIRE(real_sem != NULL);
         CHECK_INT((Sint64)SDL_GetGPUTimelineSemaphoreValue(real_dev, real_sem), 5);
+        CHECK(!SDL_WaitGPUTimelineSemaphore(real_dev, real_sem, 7ULL, 5000000ULL)); /* times out at 5ms */
+        CHECK(SDL_SignalGPUTimelineSemaphore(real_dev, real_sem, 7ULL));            /* signals the earlier timed-out value */
+        CHECK(!SDL_WaitGPUTimelineSemaphore(real_dev, real_sem, 10ULL, 5000000ULL)); /* MUST NOT return spurious early true! */
         CHECK(SDL_SignalGPUTimelineSemaphore(real_dev, real_sem, 10ULL));
         CHECK(SDL_WaitGPUTimelineSemaphore(real_dev, real_sem, 10ULL, 100000000ULL));
         CHECK_INT((Sint64)SDL_GetGPUTimelineSemaphoreValue(real_dev, real_sem), 10);
@@ -507,6 +511,13 @@ static void test_mesh_pipeline_and_ray_query_as_validation(void)
     CHECK_INT(st->last_mesh_x, 64);
     CHECK_INT(st->draw_mesh_tasks_indirect_calls, 1);
     SDL_EndGPURenderPass(rp);
+
+    /* Regression: mesh_pipeline MUST be reset after SDL_EndGPURenderPass so next pass rejects draw without bind */
+    SDL_GPURenderPass *rp2 = SDL_BeginGPURenderPass(cb, &cti, 1, NULL);
+    REQUIRE(rp2 != NULL);
+    SDL_DrawGPUMeshTasks(rp2, 4, 1, 1);
+    CHECK_INT(st->draw_mesh_tasks_calls, 1); /* Must NOT have incremented without re-binding mesh pipeline */
+    SDL_EndGPURenderPass(rp2);
 
     /* BLAS + TLAS Inline Ray Query Acceleration Structure sizing, alignment, and update validation */
     SDL_GPUAccelerationStructureGeometryInfo tri_geom;

@@ -227,41 +227,127 @@ typedef struct SDL_GPUAccelerationStructureBuildInfo
 /* Tier 2 Public Functions                                                   */
 /* ========================================================================= */
 
+/**
+ * Query opt-in Tier 2 GPU capabilities supported by a GPU device.
+ *
+ * \param device a GPU context.
+ * \param capabilities a pointer filled in with Tier 2 capability flags and limits.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetGPUTier2Capabilities(
     SDL_GPUDevice *device,
     SDL_GPUTier2Capabilities *capabilities);
 
 /* Bindless Resource Heap API */
+
+/**
+ * Acquire a stable bindless descriptor handle for a GPU texture.
+ *
+ * \param device a GPU context.
+ * \param texture the GPU texture to register in the bindless heap.
+ * \returns a valid bindless texture handle, or SDL_GPU_INVALID_BINDLESS_HANDLE on failure.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUTextureHandle SDLCALL SDL_AcquireGPUTextureBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUTexture *texture);
 
+/**
+ * Release a reference to a bindless texture handle.
+ *
+ * \param device a GPU context.
+ * \param handle the bindless texture handle to release.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUTextureBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUTextureHandle handle);
 
+/**
+ * Acquire a stable bindless descriptor handle for a GPU buffer.
+ *
+ * \param device a GPU context.
+ * \param buffer the GPU buffer to register in the bindless heap.
+ * \returns a valid bindless buffer handle, or SDL_GPU_INVALID_BINDLESS_HANDLE on failure.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUBufferHandle SDLCALL SDL_AcquireGPUBufferBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUBuffer *buffer);
 
+/**
+ * Release a reference to a bindless buffer handle.
+ *
+ * \param device a GPU context.
+ * \param handle the bindless buffer handle to release.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUBufferBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUBufferHandle handle);
 
+/**
+ * Acquire a stable bindless descriptor handle for a GPU sampler.
+ *
+ * \param device a GPU context.
+ * \param sampler the GPU sampler to register in the bindless heap.
+ * \returns a valid bindless sampler handle, or SDL_GPU_INVALID_BINDLESS_HANDLE on failure.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUSamplerHandle SDLCALL SDL_AcquireGPUSamplerBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUSampler *sampler);
 
+/**
+ * Release a reference to a bindless sampler handle.
+ *
+ * \param device a GPU context.
+ * \param handle the bindless sampler handle to release.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUSamplerBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUSamplerHandle handle);
 
+/**
+ * Check whether a bindless resource handle is currently valid and live.
+ *
+ * \param device a GPU context.
+ * \param type the bindless resource table category.
+ * \param handle the bindless descriptor index to validate.
+ * \returns true if the handle refers to a live registered resource, false otherwise.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_IsGPUBindlessHandleValid(
     SDL_GPUDevice *device,
     SDL_GPUBindlessResourceType type,
     Uint32 handle);
 
 /* Multi-Draw Indirect Count API */
+
+/**
+ * Draw non-indexed primitives using a GPU-driven indirect draw count buffer.
+ *
+ * \param render_pass a render pass handle.
+ * \param buffer a buffer containing indirect draw commands.
+ * \param offset the byte offset into the indirect draw buffer.
+ * \param count_buffer a buffer containing a 32-bit unsigned draw count.
+ * \param count_buffer_offset the 4-byte-aligned byte offset into `count_buffer`.
+ * \param max_draw_count the maximum number of draws to execute.
+ * \param stride the byte stride between indirect draw commands (0 for tightly packed).
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUPrimitivesIndirectCount(
     SDL_GPURenderPass *render_pass,
     SDL_GPUBuffer *buffer,
@@ -271,6 +357,19 @@ extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUPrimitivesIndirectCount(
     Uint32 max_draw_count,
     Uint32 stride);
 
+/**
+ * Draw indexed primitives using a GPU-driven indirect draw count buffer.
+ *
+ * \param render_pass a render pass handle.
+ * \param buffer a buffer containing indexed indirect draw commands.
+ * \param offset the byte offset into the indirect draw buffer.
+ * \param count_buffer a buffer containing a 32-bit unsigned draw count.
+ * \param count_buffer_offset the 4-byte-aligned byte offset into `count_buffer`.
+ * \param max_draw_count the maximum number of draws to execute.
+ * \param stride the byte stride between indexed indirect draw commands (0 for tightly packed).
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUIndexedPrimitivesIndirectCount(
     SDL_GPURenderPass *render_pass,
     SDL_GPUBuffer *buffer,
@@ -281,62 +380,191 @@ extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUIndexedPrimitivesIndirectCount(
     Uint32 stride);
 
 /* Async Compute / Dedicated Transfer Queues & Timeline Semaphores API */
+
+/**
+ * Acquire a command buffer targeting a specific GPU queue family.
+ *
+ * \param device a GPU context.
+ * \param queue_type the desired queue family (graphics, async compute, or transfer).
+ * \returns a command buffer handle, or NULL on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUCommandBuffer *SDLCALL SDL_AcquireGPUCommandBufferOnQueue(
     SDL_GPUDevice *device,
     SDL_GPUQueueType queue_type);
 
+/**
+ * Create a monotonic 64-bit GPU timeline semaphore.
+ *
+ * \param device a GPU context.
+ * \param initial_value the initial counter value of the timeline semaphore.
+ * \returns a timeline semaphore handle, or NULL on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUTimelineSemaphore *SDLCALL SDL_CreateGPUTimelineSemaphore(
     SDL_GPUDevice *device,
     Uint64 initial_value);
 
+/**
+ * Destroy a GPU timeline semaphore.
+ *
+ * \param device a GPU context.
+ * \param semaphore the timeline semaphore to destroy.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUTimelineSemaphore(
     SDL_GPUDevice *device,
     SDL_GPUTimelineSemaphore *semaphore);
 
+/**
+ * Query the current completed counter value of a GPU timeline semaphore.
+ *
+ * \param device a GPU context.
+ * \param semaphore the timeline semaphore to query.
+ * \returns the current completed 64-bit timeline value.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC Uint64 SDLCALL SDL_GetGPUTimelineSemaphoreValue(
     SDL_GPUDevice *device,
     SDL_GPUTimelineSemaphore *semaphore);
 
+/**
+ * Signal a GPU timeline semaphore from the host to a monotonically non-decreasing value.
+ *
+ * \param device a GPU context.
+ * \param semaphore the timeline semaphore to signal.
+ * \param value the target monotonic 64-bit value.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_SignalGPUTimelineSemaphore(
     SDL_GPUDevice *device,
     SDL_GPUTimelineSemaphore *semaphore,
     Uint64 value);
 
+/**
+ * Wait on the host until a GPU timeline semaphore reaches at least `value`.
+ *
+ * \param device a GPU context.
+ * \param semaphore the timeline semaphore to wait on.
+ * \param value the target 64-bit value to wait for.
+ * \param timeout_ns maximum wait duration in nanoseconds (0 to poll, SDL_MAX_UINT64 to wait indefinitely).
+ * \returns true if the semaphore reached `value`, or false on timeout or error.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_WaitGPUTimelineSemaphore(
     SDL_GPUDevice *device,
     SDL_GPUTimelineSemaphore *semaphore,
     Uint64 value,
     Uint64 timeout_ns);
 
+/**
+ * Attach a timeline semaphore wait dependency to a command buffer before submission.
+ *
+ * \param command_buffer a command buffer handle.
+ * \param semaphore the timeline semaphore to wait on.
+ * \param wait_value the timeline value that must be reached before execution.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_AddGPUCommandBufferWaitSemaphore(
     SDL_GPUCommandBuffer *command_buffer,
     SDL_GPUTimelineSemaphore *semaphore,
     Uint64 wait_value);
 
+/**
+ * Attach a timeline semaphore signal operation to a command buffer upon submission.
+ *
+ * \param command_buffer a command buffer handle.
+ * \param semaphore the timeline semaphore to signal.
+ * \param signal_value the timeline value to signal upon completion.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_AddGPUCommandBufferSignalSemaphore(
     SDL_GPUCommandBuffer *command_buffer,
     SDL_GPUTimelineSemaphore *semaphore,
     Uint64 signal_value);
 
 /* Mesh & Task Shader Pipeline API */
+
+/**
+ * Create a Mesh/Task shader graphics pipeline.
+ *
+ * \param device a GPU context.
+ * \param createinfo a struct describing the mesh, optional task, and fragment shader stages.
+ * \returns a mesh pipeline handle, or NULL on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUMeshPipeline *SDLCALL SDL_CreateGPUMeshPipeline(
     SDL_GPUDevice *device,
     const SDL_GPUMeshPipelineCreateInfo *createinfo);
 
+/**
+ * Destroy a Mesh/Task shader graphics pipeline.
+ *
+ * \param device a GPU context.
+ * \param pipeline the mesh pipeline to release.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUMeshPipeline(
     SDL_GPUDevice *device,
     SDL_GPUMeshPipeline *pipeline);
 
+/**
+ * Bind a Mesh/Task shader pipeline within an active render pass.
+ *
+ * \param render_pass a render pass handle.
+ * \param pipeline the mesh pipeline to bind.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_BindGPUMeshPipeline(
     SDL_GPURenderPass *render_pass,
     SDL_GPUMeshPipeline *pipeline);
 
+/**
+ * Dispatch mesh/task shader workgroups within an active render pass.
+ *
+ * \param render_pass a render pass handle.
+ * \param groupcount_x the number of workgroups along X.
+ * \param groupcount_y the number of workgroups along Y.
+ * \param groupcount_z the number of workgroups along Z.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUMeshTasks(
     SDL_GPURenderPass *render_pass,
     Uint32 groupcount_x,
     Uint32 groupcount_y,
     Uint32 groupcount_z);
 
+/**
+ * Dispatch mesh/task shader workgroups indirectly from a GPU buffer.
+ *
+ * \param render_pass a render pass handle.
+ * \param buffer a buffer containing indirect mesh task dispatch commands.
+ * \param offset the byte offset into `buffer`.
+ * \param draw_count the number of indirect dispatches to execute.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUMeshTasksIndirect(
     SDL_GPURenderPass *render_pass,
     SDL_GPUBuffer *buffer,
@@ -344,23 +572,72 @@ extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUMeshTasksIndirect(
     Uint32 draw_count);
 
 /* Inline Ray Queries (BLAS / TLAS Acceleration Structure) API */
+
+/**
+ * Compute required buffer and scratch sizes for building or updating an acceleration structure.
+ *
+ * \param device a GPU context.
+ * \param build_info geometry and build flag description.
+ * \param sizes_out a pointer filled in with aligned AS and scratch byte sizes.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetGPUAccelerationStructureBuildSizes(
     SDL_GPUDevice *device,
     const SDL_GPUAccelerationStructureBuildInfo *build_info,
     SDL_GPUAccelerationStructureBuildSizesInfo *sizes_out);
 
+/**
+ * Create a BLAS or TLAS acceleration structure backed by a GPU buffer slice.
+ *
+ * \param device a GPU context.
+ * \param createinfo a struct specifying the AS type, flags, backing buffer, offset, and size.
+ * \returns an acceleration structure handle, or NULL on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUAccelerationStructure *SDLCALL SDL_CreateGPUAccelerationStructure(
     SDL_GPUDevice *device,
     const SDL_GPUAccelerationStructureCreateInfo *createinfo);
 
+/**
+ * Destroy an acceleration structure and invalidate any associated bindless handle.
+ *
+ * \param device a GPU context.
+ * \param acceleration_structure the acceleration structure to release.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUAccelerationStructure(
     SDL_GPUDevice *device,
     SDL_GPUAccelerationStructure *acceleration_structure);
 
+/**
+ * Record an acceleration structure build or in-place update on a command buffer.
+ *
+ * \param command_buffer a graphics or compute command buffer handle.
+ * \param build_info destination AS, scratch buffer, and geometry/instance inputs.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC bool SDLCALL SDL_BuildGPUAccelerationStructure(
     SDL_GPUCommandBuffer *command_buffer,
     const SDL_GPUAccelerationStructureBuildInfo *build_info);
 
+/**
+ * Acquire a bindless descriptor handle for an acceleration structure for inline ray queries.
+ *
+ * \param device a GPU context.
+ * \param acceleration_structure the acceleration structure to register.
+ * \returns a valid bindless AS handle, or SDL_GPU_INVALID_BINDLESS_HANDLE on failure.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
 extern SDL_DECLSPEC SDL_GPUAccelerationStructureHandle SDLCALL SDL_GetGPUAccelerationStructureBindlessHandle(
     SDL_GPUDevice *device,
     SDL_GPUAccelerationStructure *acceleration_structure);

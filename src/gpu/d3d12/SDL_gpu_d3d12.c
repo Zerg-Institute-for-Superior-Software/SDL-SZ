@@ -957,6 +957,13 @@ struct D3D12Renderer
     ID3D12CommandSignature *indirectDrawCommandSignature;
     ID3D12CommandSignature *indirectIndexedDrawCommandSignature;
     ID3D12CommandSignature *indirectDispatchCommandSignature;
+    SDL_SpinLock customIndirectSigLock;
+    struct {
+        Uint32 stride;
+        bool indexed;
+        ID3D12CommandSignature *sig;
+    } customIndirectSigs[16];
+    Uint32 customIndirectSigCount;
 
     // Blit
     SDL_GPUShader *blitVertexShader;
@@ -1782,6 +1789,13 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
         ID3D12CommandSignature_Release(renderer->indirectDispatchCommandSignature);
         renderer->indirectDispatchCommandSignature = NULL;
     }
+    for (Uint32 i = 0; i < renderer->customIndirectSigCount; i += 1) {
+        if (renderer->customIndirectSigs[i].sig) {
+            ID3D12CommandSignature_Release(renderer->customIndirectSigs[i].sig);
+            renderer->customIndirectSigs[i].sig = NULL;
+        }
+    }
+    renderer->customIndirectSigCount = 0;
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     if (renderer->commandQueue) {
         ID3D12CommandQueue_Release(renderer->commandQueue);
@@ -5944,6 +5958,71 @@ static void D3D12_DrawIndexedPrimitivesIndirect(
     D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12Buffer);
 }
 
+static ID3D12CommandSignature *D3D12_INTERNAL_GetOrCreateIndirectSignature(
+    D3D12Renderer *renderer,
+    Uint32 stride,
+    bool indexed)
+{
+    const Uint32 defaultStride = indexed ? (Uint32)sizeof(SDL_GPUIndexedIndirectDrawCommand) : (Uint32)sizeof(SDL_GPUIndirectDrawCommand);
+    if (stride == 0u || stride == defaultStride) {
+        return indexed ? renderer->indirectIndexedDrawCommandSignature : renderer->indirectDrawCommandSignature;
+    }
+
+    SDL_LockSpinlock(&renderer->customIndirectSigLock);
+    for (Uint32 i = 0; i < renderer->customIndirectSigCount; ++i) {
+        if (renderer->customIndirectSigs[i].stride == stride && renderer->customIndirectSigs[i].indexed == indexed) {
+            ID3D12CommandSignature *cached = renderer->customIndirectSigs[i].sig;
+            SDL_UnlockSpinlock(&renderer->customIndirectSigLock);
+            return cached;
+        }
+    }
+    SDL_UnlockSpinlock(&renderer->customIndirectSigLock);
+
+    D3D12_INDIRECT_ARGUMENT_DESC argDesc;
+    SDL_zero(argDesc);
+    argDesc.Type = indexed ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+
+    D3D12_COMMAND_SIGNATURE_DESC sigDesc;
+    SDL_zero(sigDesc);
+    sigDesc.ByteStride = stride;
+    sigDesc.NumArgumentDescs = 1;
+    sigDesc.pArgumentDescs = &argDesc;
+
+    ID3D12CommandSignature *newSig = NULL;
+    HRESULT res = ID3D12Device_CreateCommandSignature(
+        renderer->device,
+        &sigDesc,
+        NULL,
+        D3D_GUID(D3D_IID_ID3D12CommandSignature),
+        (void **)&newSig);
+    if (FAILED(res) || !newSig) {
+        D3D12_INTERNAL_SetError(renderer, "Could not create custom-stride indirect draw command signature", res);
+        return NULL;
+    }
+
+    SDL_LockSpinlock(&renderer->customIndirectSigLock);
+    for (Uint32 i = 0; i < renderer->customIndirectSigCount; ++i) {
+        if (renderer->customIndirectSigs[i].stride == stride && renderer->customIndirectSigs[i].indexed == indexed) {
+            ID3D12CommandSignature *cached = renderer->customIndirectSigs[i].sig;
+            SDL_UnlockSpinlock(&renderer->customIndirectSigLock);
+            ID3D12CommandSignature_Release(newSig);
+            return cached;
+        }
+    }
+    if (renderer->customIndirectSigCount < SDL_arraysize(renderer->customIndirectSigs)) {
+        const Uint32 idx = renderer->customIndirectSigCount++;
+        renderer->customIndirectSigs[idx].stride = stride;
+        renderer->customIndirectSigs[idx].indexed = indexed;
+        renderer->customIndirectSigs[idx].sig = newSig;
+        SDL_UnlockSpinlock(&renderer->customIndirectSigLock);
+        return newSig;
+    }
+    SDL_UnlockSpinlock(&renderer->customIndirectSigLock);
+    ID3D12CommandSignature_Release(newSig);
+    SDL_SetError("Exceeded maximum cached custom-stride D3D12 indirect command signatures");
+    return NULL;
+}
+
 static void D3D12_DrawPrimitivesIndirectCount(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUBuffer *buffer,
@@ -5956,15 +6035,19 @@ static void D3D12_DrawPrimitivesIndirectCount(
     D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
     D3D12Buffer *d3d12Buffer = ((D3D12BufferContainer *)buffer)->activeBuffer;
     D3D12Buffer *d3d12CountBuffer = ((D3D12BufferContainer *)countBuffer)->activeBuffer;
-    (void)stride;
 
     if (!D3D12_INTERNAL_BindGraphicsResources(d3d12CommandBuffer)) {
         return;
     }
 
+    ID3D12CommandSignature *sig = D3D12_INTERNAL_GetOrCreateIndirectSignature(d3d12CommandBuffer->renderer, stride, false);
+    if (!sig) {
+        return;
+    }
+
     ID3D12GraphicsCommandList_ExecuteIndirect(
         d3d12CommandBuffer->graphicsCommandList,
-        d3d12CommandBuffer->renderer->indirectDrawCommandSignature,
+        sig,
         maxDrawCount,
         d3d12Buffer->handle,
         offset,
@@ -5987,15 +6070,19 @@ static void D3D12_DrawIndexedPrimitivesIndirectCount(
     D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
     D3D12Buffer *d3d12Buffer = ((D3D12BufferContainer *)buffer)->activeBuffer;
     D3D12Buffer *d3d12CountBuffer = ((D3D12BufferContainer *)countBuffer)->activeBuffer;
-    (void)stride;
 
     if (!D3D12_INTERNAL_BindGraphicsResources(d3d12CommandBuffer)) {
         return;
     }
 
+    ID3D12CommandSignature *sig = D3D12_INTERNAL_GetOrCreateIndirectSignature(d3d12CommandBuffer->renderer, stride, true);
+    if (!sig) {
+        return;
+    }
+
     ID3D12GraphicsCommandList_ExecuteIndirect(
         d3d12CommandBuffer->graphicsCommandList,
-        d3d12CommandBuffer->renderer->indirectIndexedDrawCommandSignature,
+        sig,
         maxDrawCount,
         d3d12Buffer->handle,
         offset,
@@ -6010,6 +6097,7 @@ typedef struct D3D12NativeTimelineSemaphore
 {
     ID3D12Fence *fence;
     HANDLE event;
+    SDL_Mutex *lock;
 } D3D12NativeTimelineSemaphore;
 
 static bool D3D12_QueryTier2Capabilities(
@@ -6090,9 +6178,14 @@ static void *D3D12_CreateNativeTimelineSemaphore(SDL_GPURenderer *driverData, Ui
         SDL_free(sem);
         return NULL;
     }
-    sem->event = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!sem->event) {
+    sem->event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    sem->lock = SDL_CreateMutex();
+    if (!sem->event || !sem->lock) {
         ID3D12Fence_Release(sem->fence);
+        if (sem->event) {
+            CloseHandle(sem->event);
+        }
+        SDL_DestroyMutex(sem->lock);
         SDL_free(sem);
         return NULL;
     }
@@ -6106,12 +6199,14 @@ static void D3D12_DestroyNativeTimelineSemaphore(SDL_GPURenderer *driverData, vo
     if (!sem) {
         return;
     }
-    if (sem->event) {
-        CloseHandle(sem->event);
-    }
+    /* Release the fence BEFORE closing the completion event handle */
     if (sem->fence) {
         ID3D12Fence_Release(sem->fence);
     }
+    if (sem->event) {
+        CloseHandle(sem->event);
+    }
+    SDL_DestroyMutex(sem->lock);
     SDL_free(sem);
 }
 
@@ -6136,7 +6231,7 @@ static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void 
 {
     D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
     (void)driverData;
-    if (!sem || !sem->fence) {
+    if (!sem || !sem->fence || !sem->event || !sem->lock) {
         return false;
     }
     if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
@@ -6145,15 +6240,40 @@ static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void 
     if (timeoutNs == 0ULL) {
         return false;
     }
-    if (FAILED(ID3D12Fence_SetEventOnCompletion(sem->fence, value, sem->event))) {
-        return false;
+
+    const Uint64 startNs = SDL_GetTicksNS();
+    for (;;) {
+        SDL_LockMutex(sem->lock);
+        if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
+            SDL_UnlockMutex(sem->lock);
+            return true;
+        }
+        ResetEvent(sem->event);
+        const HRESULT hr = ID3D12Fence_SetEventOnCompletion(sem->fence, value, sem->event);
+        SDL_UnlockMutex(sem->lock);
+        if (FAILED(hr)) {
+            return false;
+        }
+
+        DWORD waitMs = INFINITE;
+        if (timeoutNs != SDL_MAX_UINT64) {
+            const Uint64 elapsed = SDL_GetTicksNS() - startNs;
+            if (elapsed >= timeoutNs) {
+                return ID3D12Fence_GetCompletedValue(sem->fence) >= value;
+            }
+            const Uint64 remNs = timeoutNs - elapsed;
+            const Uint64 ms = (remNs + 999999ULL) / 1000000ULL;
+            waitMs = (ms >= (Uint64)0xFFFFFFFEu) ? (DWORD)0xFFFFFFFEu : (DWORD)ms;
+        }
+
+        const DWORD wr = WaitForSingleObject(sem->event, waitMs);
+        if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
+            return true;
+        }
+        if (wr == WAIT_TIMEOUT || wr == WAIT_FAILED) {
+            return false;
+        }
     }
-    DWORD waitMs = INFINITE;
-    if (timeoutNs != SDL_MAX_UINT64) {
-        const Uint64 ms = (timeoutNs + 999999ULL) / 1000000ULL;
-        waitMs = (ms >= (Uint64)0xFFFFFFFEu) ? (DWORD)0xFFFFFFFEu : (DWORD)ms;
-    }
-    return WaitForSingleObject(sem->event, waitMs) == WAIT_OBJECT_0;
 }
 
 static bool D3D12_SubmitNativeTimelineWait(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value)
