@@ -1,0 +1,442 @@
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+
+#include "SDL_internal.h"
+#include "regression.h"
+
+/* Counting allocator to enforce zero heap allocations on hot paths */
+static SDL_malloc_func g_orig_malloc = NULL;
+static SDL_calloc_func g_orig_calloc = NULL;
+static SDL_realloc_func g_orig_realloc = NULL;
+static SDL_free_func g_orig_free = NULL;
+static SDL_AtomicInt g_alloc_armed;
+static SDL_AtomicInt g_alloc_count;
+
+static void *SDLCALL count_malloc(size_t size)
+{
+    if (SDL_GetAtomicInt(&g_alloc_armed)) {
+        SDL_AddAtomicInt(&g_alloc_count, 1);
+    }
+    return g_orig_malloc(size);
+}
+
+static void *SDLCALL count_calloc(size_t n, size_t size)
+{
+    if (SDL_GetAtomicInt(&g_alloc_armed)) {
+        SDL_AddAtomicInt(&g_alloc_count, 1);
+    }
+    return g_orig_calloc(n, size);
+}
+
+static void *SDLCALL count_realloc(void *ptr, size_t size)
+{
+    if (SDL_GetAtomicInt(&g_alloc_armed)) {
+        SDL_AddAtomicInt(&g_alloc_count, 1);
+    }
+    return g_orig_realloc(ptr, size);
+}
+
+static void SDLCALL count_free(void *ptr)
+{
+    g_orig_free(ptr);
+}
+
+static void install_counting_allocator(void)
+{
+    SDL_GetOriginalMemoryFunctions(&g_orig_malloc, &g_orig_calloc, &g_orig_realloc, &g_orig_free);
+    SDL_SetAtomicInt(&g_alloc_armed, 0);
+    SDL_SetAtomicInt(&g_alloc_count, 0);
+    SDL_SetMemoryFunctions(count_malloc, count_calloc, count_realloc, count_free);
+}
+
+static void test_marker_lifecycle_and_percentiles(void)
+{
+    install_counting_allocator();
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    /* Invalid parameter checks */
+    CHECK(!SDL_SetWindowLatencyConfig(NULL, NULL));
+    CHECK(!SDL_GetWindowLatencyConfig(NULL, NULL));
+    CHECK(!SDL_GetWindowLatencyReport(NULL, NULL));
+    CHECK(!SDL_GetWindowLatencyStats(NULL, NULL));
+    CHECK(!SDL_MarkLatencyEvent(NULL, (SDL_LatencyMarker)999, 1));
+
+    SDL_LatencyConfig cfg;
+    SDL_zero(cfg);
+    cfg.mode = SDL_LATENCY_MODE_ON;
+    cfg.target_interval_us = 0; /* uncapped */
+    cfg.enable_vrr_headroom = true;
+    cfg.prefer_vendor_sdk = false;
+    REQUIRE(SDL_SetWindowLatencyConfig(NULL, &cfg));
+    CHECK_INT(SDL_GetWindowLatencyBackend(NULL), SDL_LATENCY_BACKEND_GENERIC);
+
+    SDL_LatencyConfig readback;
+    SDL_zero(readback);
+    CHECK(SDL_GetWindowLatencyConfig(NULL, &readback));
+    CHECK_INT(readback.mode, SDL_LATENCY_MODE_ON);
+    CHECK(readback.enable_vrr_headroom == true);
+
+    /* Arm zero-alloc check around hot marker & stats path */
+    SDL_SetAtomicInt(&g_alloc_count, 0);
+    SDL_SetAtomicInt(&g_alloc_armed, 1);
+
+    for (Uint64 frame = 1; frame <= 20; ++frame) {
+        CHECK(SDL_WaitLatencySleep(NULL));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_INPUT_SAMPLE, frame));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_SIMULATION_START, frame));
+        SDL_DelayNS(150000ULL);
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_SIMULATION_END, frame));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_RENDERSUBMIT_START, frame));
+        SDL_DelayNS(100000ULL);
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_RENDERSUBMIT_END, frame));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_PRESENT_START, frame));
+        SDL_DelayNS(50000ULL);
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_PRESENT_END, frame));
+    }
+
+    SDL_LatencyFrameReport rep;
+    SDL_zero(rep);
+    CHECK(SDL_GetWindowLatencyReport(NULL, &rep));
+
+    SDL_LatencyStats stats;
+    SDL_zero(stats);
+    CHECK(SDL_GetWindowLatencyStats(NULL, &stats));
+
+    SDL_SetAtomicInt(&g_alloc_armed, 0);
+    CHECK_INT(SDL_GetAtomicInt(&g_alloc_count), 0);
+
+    CHECK_INT(rep.frame_id, 20);
+    CHECK(rep.sim_ms > 0.0f);
+    CHECK(rep.render_submit_ms > 0.0f);
+    CHECK(rep.present_ms >= 0.0f);
+    CHECK(rep.total_cpu_to_present_ms >= rep.sim_ms);
+    CHECK(rep.input_to_present_ms >= rep.total_cpu_to_present_ms);
+
+    CHECK_INT(stats.total_frames, 20);
+    CHECK_INT(stats.last_frame_id, 20);
+    CHECK_INT(stats.active_backend, SDL_LATENCY_BACKEND_GENERIC);
+    CHECK_INT(stats.active_mode, SDL_LATENCY_MODE_ON);
+    CHECK(stats.avg_sim_ms > 0.0f);
+    CHECK(stats.avg_total_ms > 0.0f);
+    CHECK(stats.p95_total_ms >= stats.avg_total_ms * 0.5f);
+    CHECK(stats.p99_total_ms >= stats.p95_total_ms);
+
+    SDL_Quit();
+}
+
+static void test_wait_latency_sleep_pacing_and_vrr(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    /* OFF mode must be a near-instant no-op */
+    SDL_LatencyConfig off_cfg;
+    SDL_zero(off_cfg);
+    off_cfg.mode = SDL_LATENCY_MODE_OFF;
+    REQUIRE(SDL_SetWindowLatencyConfig(NULL, &off_cfg));
+    CHECK_INT(SDL_GetWindowLatencyBackend(NULL), SDL_LATENCY_BACKEND_NONE);
+    const Uint64 off_t0 = SDL_GetTicksNS();
+    CHECK(SDL_WaitLatencySleep(NULL));
+    const Uint64 off_dt = SDL_GetTicksNS() - off_t0;
+    CHECK(off_dt < 5000000ULL);
+
+    /* Paced mode at 200 Hz (5000 us) with VRR headroom (~4850 us) across 4 frames */
+    SDL_LatencyConfig paced;
+    SDL_zero(paced);
+    paced.mode = SDL_LATENCY_MODE_ON_BOOST;
+    paced.target_interval_us = 5000u;
+    paced.enable_vrr_headroom = true;
+    paced.prefer_vendor_sdk = false;
+    REQUIRE(SDL_SetWindowLatencyConfig(NULL, &paced));
+
+    const Uint64 t0 = SDL_GetTicksNS();
+    for (Uint64 f = 1; f <= 4; ++f) {
+        CHECK(SDL_WaitLatencySleep(NULL));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_SIMULATION_START, f));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_SIMULATION_END, f));
+        CHECK(SDL_MarkLatencyEvent(NULL, SDL_LATENCY_MARKER_PRESENT_END, f));
+    }
+    const Uint64 elapsed_ns = SDL_GetTicksNS() - t0;
+    CHECK(elapsed_ns >= 14000000ULL);
+    CHECK(elapsed_ns < 500000000ULL);
+
+    SDL_LatencyStats stats;
+    CHECK(SDL_GetWindowLatencyStats(NULL, &stats));
+    CHECK(stats.last_sleep_ns > 0);
+    CHECK_INT(stats.active_mode, SDL_LATENCY_MODE_ON_BOOST);
+
+    SDL_Quit();
+}
+
+static void test_raw_input_ring_fifo_wrap_and_drop(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    /* Disabled by default */
+    CHECK(!SDL_IsRawInputHistoryEnabled());
+    SDL_RawInputPacket dummy;
+    SDL_zero(dummy);
+    dummy.type = SDL_RAW_INPUT_MOUSE_MOTION;
+    CHECK(!SDL_PushRawInputPacket(&dummy));
+    CHECK_INT(SDL_ReadRawInputHistory(&dummy, 1), 0);
+
+    /* Enable with minimum power-of-two capacity 64 */
+    REQUIRE(SDL_SetRawInputHistoryEnabled(true, 64));
+    CHECK(SDL_IsRawInputHistoryEnabled());
+
+    /* Fill past capacity: first 64 succeed, extra 16 drop cleanly without blocking */
+    Uint32 pushed = 0, dropped = 0;
+    for (Uint32 i = 0; i < 80; ++i) {
+        SDL_RawInputPacket p;
+        SDL_zero(p);
+        p.timestamp_ns = 1000000ULL + (Uint64)i * 125000ULL;
+        p.type = SDL_RAW_INPUT_MOUSE_MOTION;
+        p.device_id = 7u;
+        p.flags = SDL_RAW_INPUT_FLAG_RELATIVE | SDL_RAW_INPUT_FLAG_SYNTHETIC;
+        p.dx = (float)i;
+        p.dy = (float)(-(Sint32)i);
+        p.raw_x = (Sint32)i;
+        p.raw_y = -(Sint32)i;
+        if (SDL_PushRawInputPacket(&p)) {
+            pushed++;
+        } else {
+            dropped++;
+        }
+    }
+    CHECK_INT(pushed, 64);
+    CHECK_INT(dropped, 16);
+
+    SDL_RawInputStats st;
+    CHECK(SDL_GetRawInputHistoryStats(&st));
+    CHECK(st.enabled);
+    CHECK_INT(st.capacity, 64);
+    CHECK_INT(st.pending_count, 64);
+    CHECK_INT(st.total_pushed, 64);
+    CHECK_INT(st.total_dropped, 16);
+
+    /* Drain half, verify exact FIFO order and sequence monotonicity, then wrap around */
+    SDL_RawInputPacket batch[64];
+    Uint32 n1 = SDL_ReadRawInputHistory(batch, 32);
+    CHECK_INT(n1, 32);
+    for (Uint32 i = 0; i < 32; ++i) {
+        CHECK_INT(batch[i].raw_x, (Sint32)i);
+        CHECK_INT(batch[i].raw_y, -(Sint32)i);
+        CHECK_INT(batch[i].sequence, (Uint64)i + 1ULL);
+    }
+
+    /* Push 32 more to force wraparound past slot 63 -> 0..31 */
+    for (Uint32 i = 100; i < 132; ++i) {
+        SDL_RawInputPacket p;
+        SDL_zero(p);
+        p.type = SDL_RAW_INPUT_MOUSE_MOTION;
+        p.raw_x = (Sint32)i;
+        CHECK(SDL_PushRawInputPacket(&p));
+    }
+
+    /* Drain remaining 64: 32..63 followed by 100..131 */
+    Uint32 n2 = SDL_ReadRawInputHistory(batch, 64);
+    CHECK_INT(n2, 64);
+    for (Uint32 i = 0; i < 32; ++i) {
+        CHECK_INT(batch[i].raw_x, (Sint32)(32u + i));
+    }
+    for (Uint32 i = 0; i < 32; ++i) {
+        CHECK_INT(batch[32u + i].raw_x, (Sint32)(100u + i));
+    }
+
+    /* Flush test */
+    CHECK(SDL_PushRawInputPacket(&dummy));
+    SDL_FlushRawInputHistory();
+    CHECK_INT(SDL_ReadRawInputHistory(batch, 64), 0);
+
+    CHECK(SDL_SetRawInputHistoryEnabled(false, 0));
+    CHECK(!SDL_IsRawInputHistoryEnabled());
+
+    SDL_Quit();
+}
+
+typedef struct RawProducerArgs
+{
+    Uint32 producer_id;
+    Uint32 count;
+    SDL_AtomicInt *ready_count;
+    SDL_AtomicInt *start_gate;
+    SDL_AtomicInt *pushed_total;
+} RawProducerArgs;
+
+static int SDLCALL raw_producer_thread(void *userdata)
+{
+    RawProducerArgs *args = (RawProducerArgs *)userdata;
+    /* Signal thread startup & TLS init complete before zero-alloc gate arms */
+    SDL_AddAtomicInt(args->ready_count, 1);
+    while (SDL_GetAtomicInt(args->start_gate) == 0) {
+        SDL_CPUPauseInstruction();
+    }
+
+    for (Uint32 i = 0; i < args->count; ++i) {
+        SDL_RawInputPacket pkt;
+        SDL_zero(pkt);
+        pkt.type = SDL_RAW_INPUT_MOUSE_MOTION;
+        pkt.device_id = args->producer_id;
+        pkt.flags = SDL_RAW_INPUT_FLAG_RELATIVE | SDL_RAW_INPUT_FLAG_SYNTHETIC;
+        pkt.dx = 1.0f;
+        pkt.dy = -1.0f;
+        pkt.raw_x = (Sint32)i;
+        pkt.raw_y = (Sint32)args->producer_id;
+        while (!SDL_PushRawInputPacket(&pkt)) {
+            SDL_CPUPauseInstruction();
+        }
+        SDL_AddAtomicInt(args->pushed_total, 1);
+    }
+    return 0;
+}
+
+static void test_raw_input_ring_8khz_multithread_zero_alloc(void)
+{
+    install_counting_allocator();
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    /* Allocate 8192-slot lock-free ring BEFORE arming zero-alloc gate */
+    REQUIRE(SDL_SetRawInputHistoryEnabled(true, 8192));
+
+    enum { NUM_PRODUCERS = 4, PACKETS_PER_PRODUCER = 4000 };
+    const Uint32 expected_total = NUM_PRODUCERS * PACKETS_PER_PRODUCER;
+    SDL_AtomicInt ready_count;
+    SDL_AtomicInt start_gate;
+    SDL_AtomicInt pushed_total;
+    SDL_SetAtomicInt(&ready_count, 0);
+    SDL_SetAtomicInt(&start_gate, 0);
+    SDL_SetAtomicInt(&pushed_total, 0);
+
+    RawProducerArgs args[NUM_PRODUCERS];
+    SDL_Thread *threads[NUM_PRODUCERS];
+    for (int i = 0; i < NUM_PRODUCERS; ++i) {
+        args[i].producer_id = (Uint32)(i + 1);
+        args[i].count = PACKETS_PER_PRODUCER;
+        args[i].ready_count = &ready_count;
+        args[i].start_gate = &start_gate;
+        args[i].pushed_total = &pushed_total;
+        threads[i] = SDL_CreateThread(raw_producer_thread, "RawProd", &args[i]);
+        REQUIRE(threads[i] != NULL);
+    }
+
+    while (SDL_GetAtomicInt(&ready_count) < NUM_PRODUCERS) {
+        SDL_Delay(1);
+    }
+
+    /* Arm zero-alloc check strictly around the concurrent 16k lock-free push + drain hot loop */
+    SDL_SetAtomicInt(&g_alloc_count, 0);
+    SDL_SetAtomicInt(&g_alloc_armed, 1);
+    SDL_SetAtomicInt(&start_gate, 1);
+
+    const Uint64 t0 = SDL_GetTicksNS();
+    SDL_RawInputPacket batch[256];
+    Uint32 received = 0;
+    Uint32 per_producer_counts[NUM_PRODUCERS];
+    SDL_zero(per_producer_counts);
+
+    while (received < expected_total) {
+        const Uint32 n = SDL_ReadRawInputHistory(batch, 256);
+        for (Uint32 i = 0; i < n; ++i) {
+            CHECK_INT(batch[i].type, SDL_RAW_INPUT_MOUSE_MOTION);
+            CHECK(batch[i].device_id >= 1 && batch[i].device_id <= NUM_PRODUCERS);
+            CHECK(batch[i].timestamp_ns > 0);
+            per_producer_counts[batch[i].device_id - 1]++;
+        }
+        received += n;
+        if (n == 0) {
+            SDL_CPUPauseInstruction();
+        }
+    }
+    const Uint64 elapsed_ns = SDL_GetTicksNS() - t0;
+
+    SDL_SetAtomicInt(&g_alloc_armed, 0);
+    const int alloc_hits = SDL_GetAtomicInt(&g_alloc_count);
+
+    for (int i = 0; i < NUM_PRODUCERS; ++i) {
+        SDL_WaitThread(threads[i], NULL);
+        CHECK_INT(per_producer_counts[i], PACKETS_PER_PRODUCER);
+    }
+
+    CHECK_INT(alloc_hits, 0);
+    CHECK_INT(received, expected_total);
+    CHECK(elapsed_ns < 1500000000ULL);
+
+    SDL_RawInputStats st;
+    CHECK(SDL_GetRawInputHistoryStats(&st));
+    CHECK_INT(st.total_pushed, expected_total);
+    CHECK_INT(st.total_read, expected_total);
+    CHECK_INT(st.pending_count, 0);
+
+    SDL_Quit();
+}
+
+static void test_hint_auto_enable_and_window_cleanup(void)
+{
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    SDL_SetHint(SDL_HINT_SZ_LATENCY_MODE, "boost");
+    SDL_SetHint(SDL_HINT_SZ_RAW_INPUT_RING_CAPACITY, "256");
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS));
+
+    CHECK_INT(SDL_GetWindowLatencyBackend(NULL), SDL_LATENCY_BACKEND_GENERIC);
+    CHECK(SDL_IsRawInputHistoryEnabled());
+
+    SDL_RawInputStats st;
+    CHECK(SDL_GetRawInputHistoryStats(&st));
+    CHECK_INT(st.capacity, 256);
+
+    /* Per-window latency context + clean destroy */
+    SDL_Window *win = SDL_CreateWindow("LatencyTest", 320, 240, 0);
+    REQUIRE(win != NULL);
+
+    SDL_LatencyConfig wcfg;
+    SDL_zero(wcfg);
+    wcfg.mode = SDL_LATENCY_MODE_ON;
+    wcfg.target_interval_us = 0;
+    CHECK(SDL_SetWindowLatencyConfig(win, &wcfg));
+    CHECK_INT(SDL_GetWindowLatencyBackend(win), SDL_LATENCY_BACKEND_GENERIC);
+    CHECK(SDL_MarkLatencyEvent(win, SDL_LATENCY_MARKER_SIMULATION_START, 1));
+    CHECK(SDL_MarkLatencyEvent(win, SDL_LATENCY_MARKER_PRESENT_END, 1));
+
+    SDL_LatencyFrameReport wrep;
+    CHECK(SDL_GetWindowLatencyReport(win, &wrep));
+    CHECK_INT(wrep.frame_id, 1);
+
+    SDL_DestroyWindow(win);
+
+    SDL_ResetHint(SDL_HINT_SZ_LATENCY_MODE);
+    SDL_ResetHint(SDL_HINT_SZ_RAW_INPUT_RING_CAPACITY);
+    SDL_Quit();
+    CHECK(!SDL_IsRawInputHistoryEnabled());
+}
+
+static const RegressionCase cases[] = {
+    { "marker_lifecycle_and_percentiles", test_marker_lifecycle_and_percentiles },
+    { "wait_latency_sleep_pacing_and_vrr", test_wait_latency_sleep_pacing_and_vrr },
+    { "raw_input_ring_fifo_wrap_and_drop", test_raw_input_ring_fifo_wrap_and_drop },
+    { "raw_input_ring_8khz_multithread_zero_alloc", test_raw_input_ring_8khz_multithread_zero_alloc },
+    { "hint_auto_enable_and_window_cleanup", test_hint_auto_enable_and_window_cleanup },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}

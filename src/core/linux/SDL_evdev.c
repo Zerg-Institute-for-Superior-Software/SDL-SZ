@@ -43,6 +43,7 @@
 #include <linux/input.h>
 
 #include "../../events/SDL_events_c.h"
+#include "../../events/SDL_latency_c.h"
 #include "../../events/SDL_scancode_tables_c.h"
 #include "../../core/linux/SDL_evdev_capabilities.h"
 #include "../../core/linux/SDL_udev.h"
@@ -451,6 +452,7 @@ void SDL_EVDEV_Poll(void)
                     if (event->code >= BTN_MOUSE && event->code < BTN_MOUSE + SDL_arraysize(EVDEV_MouseButtons)) {
                         Uint64 timestamp = SDL_EVDEV_GetEventTimestamp(event);
                         mouse_button = event->code - BTN_MOUSE;
+                        SDL_LatencyPushRawMouseButton(timestamp, (Uint32)item->fd, EVDEV_MouseButtons[mouse_button], (event->value != 0));
                         SDL_SendMouseButton(timestamp, mouse->focus, (SDL_MouseID)item->fd, EVDEV_MouseButtons[mouse_button], (event->value != 0));
                         break;
                     }
@@ -476,8 +478,10 @@ void SDL_EVDEV_Poll(void)
                         Uint64 timestamp = SDL_EVDEV_GetEventTimestamp(event);
                         scancode = SDL_EVDEV_translate_keycode(event->code);
                         if (event->value == 0) {
+                            SDL_LatencyPushRawKey(timestamp, (Uint32)item->fd, (Uint32)scancode, false);
                             SDL_SendKeyboardKey(timestamp, (SDL_KeyboardID)item->fd, event->code, scancode, false);
                         } else if (event->value == 1 || event->value == 2 /* key repeated */) {
+                            SDL_LatencyPushRawKey(timestamp, (Uint32)item->fd, (Uint32)scancode, true);
                             SDL_SendKeyboardKey(timestamp, (SDL_KeyboardID)item->fd, event->code, scancode, true);
                         }
                         SDL_EVDEV_kbd_keycode(_this->kbd, event->code, event->value);
@@ -585,6 +589,7 @@ void SDL_EVDEV_Poll(void)
                         if (item->relative_mouse) {
                             if (item->mouse_x != 0 || item->mouse_y != 0) {
                                 Uint64 timestamp = SDL_EVDEV_GetEventTimestamp(event);
+                                SDL_LatencyPushRawMouseMotion(timestamp, (Uint32)item->fd, true, (float)item->mouse_x, (float)item->mouse_y, item->mouse_x, item->mouse_y);
                                 SDL_SendMouseMotion(timestamp, mouse->focus, (SDL_MouseID)item->fd, item->relative_mouse, (float)item->mouse_x, (float)item->mouse_y);
                                 item->mouse_x = item->mouse_y = 0;
                             }

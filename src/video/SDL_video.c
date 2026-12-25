@@ -31,6 +31,7 @@
 #include "SDL_rect_c.h"
 #include "SDL_video_c.h"
 #include "../events/SDL_events_c.h"
+#include "../events/SDL_latency_c.h"
 #include "../SDL_hints_c.h"
 #include "../SDL_properties_c.h"
 #include "../timer/SDL_timer_c.h"
@@ -4840,6 +4841,7 @@ void SDL_DestroyWindow(SDL_Window *window)
     CHECK_WINDOW_MAGIC(window,);
 
     window->is_destroying = true;
+    SDL_LatencyOnWindowDestroyed(window);
 
     // Destroy any child windows of this window
     while (window->first_child) {

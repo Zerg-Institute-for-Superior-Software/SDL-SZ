@@ -24,6 +24,7 @@
 
 #include "SDL_windowsvideo.h"
 #include "../../events/SDL_events_c.h"
+#include "../../events/SDL_latency_c.h"
 #include "../../events/SDL_touch_c.h"
 #include "../../events/scancodes_windows.h"
 #include "../../main/SDL_main_callbacks.h"
@@ -636,6 +637,7 @@ static void WIN_HandleRawMouseInput(Uint64 timestamp, SDL_VideoData *data, HANDL
 
     if (haveMotion && !windowdata->in_modal_loop) {
         if (!isAbsolute) {
+            SDL_LatencyPushRawMouseMotion(timestamp, mouseID, true, (float)dx, (float)dy, dx, dy);
             SDL_SendMouseMotion(timestamp, window, mouseID, true, (float)dx, (float)dy);
         } else {
             /* This is absolute motion, either using a tablet or mouse over RDP
@@ -744,6 +746,7 @@ static void WIN_HandleRawMouseInput(Uint64 timestamp, SDL_VideoData *data, HANDL
                     continue;
                 }
 
+                SDL_LatencyPushRawMouseButton(timestamp, mouseID, button, down);
                 SDL_SendMouseButton(timestamp, window, mouseID, button, down);
             }
         }
@@ -755,10 +758,12 @@ static void WIN_HandleRawMouseInput(Uint64 timestamp, SDL_VideoData *data, HANDL
             if (rawmouse->usButtonFlags & RI_MOUSE_WHEEL) {
                 SHORT amount = (SHORT)rawmouse->usButtonData;
                 float fAmount = (float)amount / WHEEL_DELTA;
+                SDL_LatencyPushRawMouseWheel(timestamp, mouseID, 0.0f, fAmount);
                 SDL_SendMouseWheel(timestamp, window, mouseID, 0.0f, fAmount, SDL_MOUSEWHEEL_NORMAL);
             } else if (rawmouse->usButtonFlags & RI_MOUSE_HWHEEL) {
                 SHORT amount = (SHORT)rawmouse->usButtonData;
                 float fAmount = (float)amount / WHEEL_DELTA;
+                SDL_LatencyPushRawMouseWheel(timestamp, mouseID, fAmount, 0.0f);
                 SDL_SendMouseWheel(timestamp, window, mouseID, fAmount, 0.0f, SDL_MOUSEWHEEL_NORMAL);
             }
         }
@@ -851,6 +856,7 @@ static void WIN_HandleRawKeyboardInput(Uint64 timestamp, SDL_VideoData *data, HA
         }
     }
 
+    SDL_LatencyPushRawKey(timestamp, keyboardID, (Uint32)code, down);
     SDL_SendKeyboardKey(timestamp, keyboardID, rawcode, code, down);
     if (down && (tap || IsReleaseOnlyKey(code))) {
         SDL_SendKeyboardKey(timestamp, keyboardID, rawcode, code, false);

@@ -3821,6 +3821,39 @@ extern "C" {
 #define SDL_HINT_SZ_FLIGHT_RECORDER_RING_CAPACITY "SDL_SZ_FLIGHT_RECORDER_RING_CAPACITY"
 
 /**
+ * A variable controlling SDL-SZ default low-latency frame-pacing mode on init.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "off" / "0": Disabled. (default)
+ * - "on" / "1": Enable low-latency pacing on the default latency context.
+ * - "boost" / "2": Enable low-latency pacing with vendor boost hint.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_SetWindowLatencyConfig
+ */
+#define SDL_HINT_SZ_LATENCY_MODE "SDL_SZ_LATENCY_MODE"
+
+/**
+ * A variable specifying the power-of-two capacity of SDL-SZ's lock-free 8kHz
+ * high-frequency raw input ring buffer to enable automatically on init.
+ *
+ * Setting this to a positive integer (e.g. "8192") enables the lock-free raw
+ * input history ring buffer automatically when SDL initializes.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ *
+ * \sa SDL_SetRawInputHistoryEnabled
+ * \sa SDL_ReadRawInputHistory
+ */
+#define SDL_HINT_SZ_RAW_INPUT_RING_CAPACITY "SDL_SZ_RAW_INPUT_RING_CAPACITY"
+
+/**
  * A variable controlling whether built-in asset loaders (`SDL_LoadBMP_IO`,
  * `SDL_LoadWAV_IO`) automatically route through sandboxed decoding.
  *
