@@ -45,6 +45,7 @@ typedef struct SDL_TrackedShader
     bool in_use;
     bool caller_released;
     bool is_compute;
+    Uint64 slot_generation;
     SDL_GPUShader *original_handle;
     SDL_GPUShader *active_handle;
 
@@ -73,6 +74,7 @@ typedef struct SDL_TrackedPipeline
 {
     bool in_use;
     bool is_compute;
+    Uint64 slot_generation;
     void *original_handle;
     void *active_handle;
 
@@ -124,6 +126,7 @@ typedef struct SDL_GPUHotReloadState
 
     Uint64 frame_counter;
     Uint64 reload_generation;
+    Uint64 next_slot_generation;
     Uint64 successful_swaps;
     Uint64 failed_compiles;
     char last_error[256];
@@ -399,14 +402,60 @@ static bool RunExternalSidecarCompiler(
 
         char expanded[512];
         ExpandPlaceholderToken(raw_tok, req, out_path, expanded, sizeof(expanded));
-        if (expanded[0] == '\0' && SDL_strcmp(raw_tok, "{flags}") == 0) {
+        if (SDL_strcmp(raw_tok, "{flags}") == 0) {
+            /* Split {flags} on whitespace (respecting quoted segments) into separate argv[] entries */
+            const char *fp = expanded;
+            while (*fp && argc < 31) {
+                while (*fp == ' ' || *fp == '\t') {
+                    ++fp;
+                }
+                if (!*fp) {
+                    break;
+                }
+                char ftok[256];
+                size_t flen = 0;
+                if (*fp == '"') {
+                    ++fp;
+                    while (*fp && *fp != '"' && flen + 1 < sizeof(ftok)) {
+                        ftok[flen++] = *fp++;
+                    }
+                    if (*fp == '"') {
+                        ++fp;
+                    }
+                } else {
+                    while (*fp && *fp != ' ' && *fp != '\t' && flen + 1 < sizeof(ftok)) {
+                        ftok[flen++] = *fp++;
+                    }
+                }
+                ftok[flen] = '\0';
+                char *dup = SDL_strdup(ftok);
+                if (!dup) {
+                    CopyStr(err_buf, err_buf_size, "Out of memory building shader compiler arguments");
+                    argc = -1;
+                    break;
+                }
+                argv_storage[argc] = dup;
+                argv[argc] = dup;
+                argc++;
+            }
+            if (argc < 0) {
+                break;
+            }
             continue;
         }
-        argv_storage[argc] = SDL_strdup(expanded);
-        argv[argc] = argv_storage[argc];
+        char *dup = SDL_strdup(expanded);
+        if (!dup) {
+            CopyStr(err_buf, err_buf_size, "Out of memory building shader compiler arguments");
+            argc = -1;
+            break;
+        }
+        argv_storage[argc] = dup;
+        argv[argc] = dup;
         argc++;
     }
-    argv[argc] = NULL;
+    if (argc >= 0) {
+        argv[argc] = NULL;
+    }
 
     bool ok = false;
     if (argc > 0) {
@@ -446,11 +495,11 @@ static bool RunExternalSidecarCompiler(
         } else {
             SDL_snprintf(err_buf, err_buf_size, "Failed to launch sidecar compiler: %s", SDL_GetError());
         }
-    } else {
+    } else if (argc == 0) {
         CopyStr(err_buf, err_buf_size, "Empty shader sidecar compile command");
     }
 
-    for (int i = 0; i < argc; ++i) {
+    for (int i = 0; i < (argc > 0 ? argc : 0); ++i) {
         SDL_free(argv_storage[i]);
     }
     SDL_RemovePath(out_path);
@@ -466,6 +515,7 @@ static bool RunExternalSidecarCompiler(
 typedef struct CompileJob
 {
     int shader_index;
+    Uint64 slot_generation;
     SDL_GPUShaderHotReloadRequest req;
     char source_path[512];
     char entrypoint[128];
@@ -477,6 +527,10 @@ typedef struct CompileJob
 static int SDLCALL HotReloadWorkerThread(void *userdata)
 {
     SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)userdata;
+    SDL_TrackedShader *snap = (SDL_TrackedShader *)SDL_malloc(sizeof(SDL_TrackedShader));
+    if (!snap) {
+        return 1;
+    }
 
     while (SDL_GetAtomicInt(&st->stop_requested) == 0) {
         CompileJob job;
@@ -484,36 +538,57 @@ static int SDLCALL HotReloadWorkerThread(void *userdata)
         SDL_GPUShaderCompileCallback compiler_cb = NULL;
         void *compiler_ud = NULL;
 
-        SDL_LockMutex(st->lock);
-        compiler_cb = st->compiler_cb;
-        compiler_ud = st->compiler_userdata;
+        /* Perform ALL filesystem stat/read/hash I/O strictly outside st->lock so render thread binds never stall */
+        for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_SHADERS && SDL_GetAtomicInt(&st->stop_requested) == 0; ++i) {
+            bool candidate = false;
 
-        for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_SHADERS; ++i) {
+            SDL_LockMutex(st->lock);
+            compiler_cb = st->compiler_cb;
+            compiler_ud = st->compiler_userdata;
             SDL_TrackedShader *ts = &st->shaders[i];
-            if (!ts->in_use || ts->source_path[0] == '\0' || ts->has_pending_result) {
+            if (ts->in_use && ts->source_path[0] != '\0' && !ts->has_pending_result) {
+                *snap = *ts;
+                snap->pending_bytecode = NULL;
+                candidate = true;
+            }
+            SDL_UnlockMutex(st->lock);
+
+            if (!candidate) {
                 continue;
             }
-            if (HasShaderDependencyChanged(ts)) {
-                RefreshShaderDependencies(ts);
-                SDL_zero(job);
-                job.shader_index = (int)i;
-                CopyStr(job.source_path, sizeof(job.source_path), ts->source_path);
-                CopyStr(job.entrypoint, sizeof(job.entrypoint), ts->entrypoint);
-                CopyStr(job.compile_command, sizeof(job.compile_command), ts->compile_command);
-                CopyStr(job.compile_flags, sizeof(job.compile_flags), ts->compile_flags);
-                CopyStr(job.include_dir, sizeof(job.include_dir), ts->include_dir);
-                job.req.source_path = job.source_path;
-                job.req.entrypoint = job.entrypoint;
-                job.req.compile_flags = job.compile_flags[0] ? job.compile_flags : NULL;
-                job.req.include_dir = job.include_dir[0] ? job.include_dir : NULL;
-                job.req.format = ts->is_compute ? ts->compute_info.format : ts->shader_info.format;
-                job.req.stage = ts->is_compute ? SDL_GPU_SHADERSTAGE_VERTEX : ts->shader_info.stage;
-                job.req.is_compute = ts->is_compute;
-                have_job = true;
-                break;
+
+            if (HasShaderDependencyChanged(snap)) {
+                RefreshShaderDependencies(snap);
+
+                SDL_LockMutex(st->lock);
+                ts = &st->shaders[i];
+                if (ts->in_use && ts->slot_generation == snap->slot_generation && !ts->has_pending_result) {
+                    SDL_memcpy(ts->deps, snap->deps, sizeof(ts->deps));
+                    ts->dep_count = snap->dep_count;
+
+                    SDL_zero(job);
+                    job.shader_index = (int)i;
+                    job.slot_generation = ts->slot_generation;
+                    CopyStr(job.source_path, sizeof(job.source_path), ts->source_path);
+                    CopyStr(job.entrypoint, sizeof(job.entrypoint), ts->entrypoint);
+                    CopyStr(job.compile_command, sizeof(job.compile_command), ts->compile_command);
+                    CopyStr(job.compile_flags, sizeof(job.compile_flags), ts->compile_flags);
+                    CopyStr(job.include_dir, sizeof(job.include_dir), ts->include_dir);
+                    job.req.source_path = job.source_path;
+                    job.req.entrypoint = job.entrypoint;
+                    job.req.compile_flags = job.compile_flags[0] ? job.compile_flags : NULL;
+                    job.req.include_dir = job.include_dir[0] ? job.include_dir : NULL;
+                    job.req.format = ts->is_compute ? ts->compute_info.format : ts->shader_info.format;
+                    job.req.stage = ts->is_compute ? SDL_GPU_SHADERSTAGE_VERTEX : ts->shader_info.stage;
+                    job.req.is_compute = ts->is_compute;
+                    have_job = true;
+                }
+                SDL_UnlockMutex(st->lock);
+                if (have_job) {
+                    break;
+                }
             }
         }
-        SDL_UnlockMutex(st->lock);
 
         if (have_job) {
             Uint8 *new_bytecode = NULL;
@@ -553,7 +628,7 @@ static int SDLCALL HotReloadWorkerThread(void *userdata)
 
             SDL_LockMutex(st->lock);
             SDL_TrackedShader *ts = &st->shaders[job.shader_index];
-            if (ts->in_use) {
+            if (ts->in_use && ts->slot_generation == job.slot_generation) {
                 SDL_free(ts->pending_bytecode);
                 ts->pending_bytecode = new_bytecode;
                 ts->pending_bytecode_size = new_size;
@@ -575,6 +650,7 @@ static int SDLCALL HotReloadWorkerThread(void *userdata)
         SDL_UnlockMutex(st->lock);
     }
 
+    SDL_free(snap);
     return 0;
 }
 
@@ -745,6 +821,7 @@ void SDL_GPU_HotReload_TrackShader(SDL_GPUDevice *device, SDL_GPUShader *shader,
             SDL_zerop(ts);
             ts->in_use = true;
             ts->is_compute = false;
+            ts->slot_generation = ++st->next_slot_generation;
             ts->original_handle = shader;
             ts->active_handle = shader;
             ts->shader_info = *createinfo;
@@ -792,37 +869,54 @@ void SDL_GPU_HotReload_TrackGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraph
             SDL_zerop(tp);
             tp->in_use = true;
             tp->is_compute = false;
+            tp->slot_generation = ++st->next_slot_generation;
             tp->original_handle = pipeline;
             tp->active_handle = pipeline;
             tp->orig_vertex_shader = createinfo->vertex_shader;
             tp->orig_fragment_shader = createinfo->fragment_shader;
             tp->gfx_info = *createinfo;
             tp->gfx_info.props = 0;
+            tp->gfx_info.target_info.color_target_descriptions = NULL;
+            tp->gfx_info.vertex_input_state.vertex_buffer_descriptions = NULL;
+            tp->gfx_info.vertex_input_state.vertex_attributes = NULL;
             tp->compute_shader_index = -1;
 
+            bool alloc_ok = true;
             if (createinfo->target_info.num_color_targets > 0 && createinfo->target_info.color_target_descriptions) {
                 const size_t n = (size_t)createinfo->target_info.num_color_targets;
                 tp->color_descs = (SDL_GPUColorTargetDescription *)SDL_malloc(n * sizeof(SDL_GPUColorTargetDescription));
                 if (tp->color_descs) {
                     SDL_memcpy(tp->color_descs, createinfo->target_info.color_target_descriptions, n * sizeof(SDL_GPUColorTargetDescription));
                     tp->gfx_info.target_info.color_target_descriptions = tp->color_descs;
+                } else {
+                    alloc_ok = false;
                 }
             }
-            if (createinfo->vertex_input_state.num_vertex_buffers > 0 && createinfo->vertex_input_state.vertex_buffer_descriptions) {
+            if (alloc_ok && createinfo->vertex_input_state.num_vertex_buffers > 0 && createinfo->vertex_input_state.vertex_buffer_descriptions) {
                 const size_t n = (size_t)createinfo->vertex_input_state.num_vertex_buffers;
                 tp->vb_descs = (SDL_GPUVertexBufferDescription *)SDL_malloc(n * sizeof(SDL_GPUVertexBufferDescription));
                 if (tp->vb_descs) {
                     SDL_memcpy(tp->vb_descs, createinfo->vertex_input_state.vertex_buffer_descriptions, n * sizeof(SDL_GPUVertexBufferDescription));
                     tp->gfx_info.vertex_input_state.vertex_buffer_descriptions = tp->vb_descs;
+                } else {
+                    alloc_ok = false;
                 }
             }
-            if (createinfo->vertex_input_state.num_vertex_attributes > 0 && createinfo->vertex_input_state.vertex_attributes) {
+            if (alloc_ok && createinfo->vertex_input_state.num_vertex_attributes > 0 && createinfo->vertex_input_state.vertex_attributes) {
                 const size_t n = (size_t)createinfo->vertex_input_state.num_vertex_attributes;
                 tp->va_descs = (SDL_GPUVertexAttribute *)SDL_malloc(n * sizeof(SDL_GPUVertexAttribute));
                 if (tp->va_descs) {
                     SDL_memcpy(tp->va_descs, createinfo->vertex_input_state.vertex_attributes, n * sizeof(SDL_GPUVertexAttribute));
                     tp->gfx_info.vertex_input_state.vertex_attributes = tp->va_descs;
+                } else {
+                    alloc_ok = false;
                 }
+            }
+            if (!alloc_ok) {
+                SDL_free(tp->color_descs);
+                SDL_free(tp->vb_descs);
+                SDL_free(tp->va_descs);
+                SDL_zerop(tp);
             }
             break;
         }
@@ -862,6 +956,7 @@ void SDL_GPU_HotReload_TrackComputePipeline(SDL_GPUDevice *device, SDL_GPUComput
         SDL_zerop(ts);
         ts->in_use = true;
         ts->is_compute = true;
+        ts->slot_generation = ++st->next_slot_generation;
         ts->compute_info = *createinfo;
         ts->compute_info.code = NULL;
         ts->compute_info.code_size = 0;
@@ -881,6 +976,7 @@ void SDL_GPU_HotReload_TrackComputePipeline(SDL_GPUDevice *device, SDL_GPUComput
         SDL_zerop(tp);
         tp->in_use = true;
         tp->is_compute = true;
+        tp->slot_generation = ++st->next_slot_generation;
         tp->original_handle = pipeline;
         tp->active_handle = pipeline;
         tp->compute_shader_index = sidx;
@@ -1152,10 +1248,12 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
         bool has_pending = false;
         bool compile_ok = false;
         bool is_compute = false;
+        Uint64 shader_gen = 0;
         Uint8 *bytecode = NULL;
         size_t bytecode_size = 0;
         char err_msg[256];
         char src_path[512];
+        char entry_copy[128];
         SDL_GPUShaderCreateInfo2 sinfo;
         SDL_GPUComputePipelineCreateInfo cinfo;
         SDL_GPUShader *orig_shader = NULL;
@@ -1168,12 +1266,16 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
             has_pending = true;
             compile_ok = ts->pending_compile_ok;
             is_compute = ts->is_compute;
+            shader_gen = ts->slot_generation;
             bytecode = ts->pending_bytecode;
             bytecode_size = ts->pending_bytecode_size;
             CopyStr(err_msg, sizeof(err_msg), ts->pending_error);
             CopyStr(src_path, sizeof(src_path), ts->source_path);
+            CopyStr(entry_copy, sizeof(entry_copy), ts->entrypoint);
             sinfo = ts->shader_info;
             cinfo = ts->compute_info;
+            sinfo.entrypoint = entry_copy;
+            cinfo.entrypoint = entry_copy;
             orig_shader = ts->original_handle;
             ev_cb = st->event_cb;
             ev_ud = st->event_userdata;
@@ -1230,16 +1332,21 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                 CopyStr(rebuild_err, sizeof(rebuild_err), SDL_GetError());
             } else {
                 SDL_LockMutex(st->lock);
-                for (Uint32 p = 0; p < SDL_HOTRELOAD_MAX_PIPELINES; ++p) {
-                    SDL_TrackedPipeline *tp = &st->pipelines[p];
-                    if (tp->in_use && tp->is_compute && tp->compute_shader_index == (int)i) {
-                        void *old_cp = tp->active_handle;
-                        tp->active_handle = new_cp;
-                        DeferRetireResourceLocked(st, SDL_RETIRED_COMPUTE_PIPELINE, old_cp);
-                        swapped_this_shader++;
+                if (st->shaders[i].in_use && st->shaders[i].slot_generation == shader_gen) {
+                    for (Uint32 p = 0; p < SDL_HOTRELOAD_MAX_PIPELINES; ++p) {
+                        SDL_TrackedPipeline *tp = &st->pipelines[p];
+                        if (tp->in_use && tp->is_compute && tp->compute_shader_index == (int)i) {
+                            void *old_cp = tp->active_handle;
+                            tp->active_handle = new_cp;
+                            DeferRetireResourceLocked(st, SDL_RETIRED_COMPUTE_PIPELINE, old_cp);
+                            swapped_this_shader++;
+                        }
                     }
                 }
                 SDL_UnlockMutex(st->lock);
+                if (swapped_this_shader == 0u && device->ReleaseComputePipeline) {
+                    device->ReleaseComputePipeline(device->driverData, new_cp);
+                }
             }
         } else {
             sinfo.code = bytecode;
@@ -1251,6 +1358,14 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
             } else {
                 /* Swap active shader handle & rebuild all dependent graphics pipelines */
                 SDL_LockMutex(st->lock);
+                if (!st->shaders[i].in_use || st->shaders[i].slot_generation != shader_gen) {
+                    SDL_UnlockMutex(st->lock);
+                    if (device->ReleaseShader) {
+                        device->ReleaseShader(device->driverData, new_shader);
+                    }
+                    SDL_free(bytecode);
+                    continue;
+                }
                 SDL_GPUShader *old_shader = st->shaders[i].active_handle;
                 st->shaders[i].active_handle = new_shader;
 
@@ -1263,18 +1378,59 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                         continue;
                     }
 
-                    /* Resolve current active VS and FS handles */
+                    const Uint64 pipe_gen = tp->slot_generation;
                     SDL_GPUGraphicsPipelineCreateInfo gpci = tp->gfx_info;
                     const int vs_idx = FindTrackedShaderByOriginalLocked(st, tp->orig_vertex_shader);
                     const int fs_idx = FindTrackedShaderByOriginalLocked(st, tp->orig_fragment_shader);
                     gpci.vertex_shader = (vs_idx >= 0) ? st->shaders[vs_idx].active_handle : tp->orig_vertex_shader;
                     gpci.fragment_shader = (fs_idx >= 0) ? st->shaders[fs_idx].active_handle : tp->orig_fragment_shader;
 
+                    /* Deep-copy descriptor arrays before unlocking so concurrent pipeline release cannot UAF */
+                    SDL_GPUColorTargetDescription *tmp_color = NULL;
+                    SDL_GPUVertexBufferDescription *tmp_vb = NULL;
+                    SDL_GPUVertexAttribute *tmp_va = NULL;
+                    bool copy_ok = true;
+                    if (gpci.target_info.num_color_targets > 0 && tp->color_descs) {
+                        const size_t sz = (size_t)gpci.target_info.num_color_targets * sizeof(SDL_GPUColorTargetDescription);
+                        tmp_color = (SDL_GPUColorTargetDescription *)SDL_malloc(sz);
+                        if (tmp_color) {
+                            SDL_memcpy(tmp_color, tp->color_descs, sz);
+                            gpci.target_info.color_target_descriptions = tmp_color;
+                        } else {
+                            copy_ok = false;
+                        }
+                    }
+                    if (copy_ok && gpci.vertex_input_state.num_vertex_buffers > 0 && tp->vb_descs) {
+                        const size_t sz = (size_t)gpci.vertex_input_state.num_vertex_buffers * sizeof(SDL_GPUVertexBufferDescription);
+                        tmp_vb = (SDL_GPUVertexBufferDescription *)SDL_malloc(sz);
+                        if (tmp_vb) {
+                            SDL_memcpy(tmp_vb, tp->vb_descs, sz);
+                            gpci.vertex_input_state.vertex_buffer_descriptions = tmp_vb;
+                        } else {
+                            copy_ok = false;
+                        }
+                    }
+                    if (copy_ok && gpci.vertex_input_state.num_vertex_attributes > 0 && tp->va_descs) {
+                        const size_t sz = (size_t)gpci.vertex_input_state.num_vertex_attributes * sizeof(SDL_GPUVertexAttribute);
+                        tmp_va = (SDL_GPUVertexAttribute *)SDL_malloc(sz);
+                        if (tmp_va) {
+                            SDL_memcpy(tmp_va, tp->va_descs, sz);
+                            gpci.vertex_input_state.vertex_attributes = tmp_va;
+                        } else {
+                            copy_ok = false;
+                        }
+                    }
+
                     SDL_UnlockMutex(st->lock);
-                    SDL_GPUGraphicsPipeline *new_gp = device->CreateGraphicsPipeline ? device->CreateGraphicsPipeline(device->driverData, &gpci) : NULL;
+                    SDL_GPUGraphicsPipeline *new_gp = (copy_ok && device->CreateGraphicsPipeline)
+                                                          ? device->CreateGraphicsPipeline(device->driverData, &gpci)
+                                                          : NULL;
+                    SDL_free(tmp_color);
+                    SDL_free(tmp_vb);
+                    SDL_free(tmp_va);
                     SDL_LockMutex(st->lock);
 
-                    if (new_gp && tp->in_use) {
+                    if (new_gp && tp->in_use && tp->slot_generation == pipe_gen) {
                         void *old_gp = tp->active_handle;
                         tp->active_handle = new_gp;
                         DeferRetireResourceLocked(st, SDL_RETIRED_GRAPHICS_PIPELINE, old_gp);
@@ -1283,16 +1439,23 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                         if (new_gp && device->ReleaseGraphicsPipeline) {
                             device->ReleaseGraphicsPipeline(device->driverData, new_gp);
                         }
-                        rebuild_failed = true;
-                        CopyStr(rebuild_err, sizeof(rebuild_err), SDL_GetError());
+                        if (!copy_ok || (tp->in_use && tp->slot_generation == pipe_gen)) {
+                            rebuild_failed = true;
+                            CopyStr(rebuild_err, sizeof(rebuild_err), copy_ok ? SDL_GetError() : "Out of memory copying pipeline descriptors");
+                        }
                     }
                 }
 
-                if (rebuild_failed && swapped_this_shader == 0u) {
-                    /* Roll back shader handle cleanly */
-                    st->shaders[i].active_handle = old_shader;
-                    DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, new_shader);
+                if (st->shaders[i].in_use && st->shaders[i].slot_generation == shader_gen) {
+                    if (rebuild_failed && swapped_this_shader == 0u) {
+                        /* Roll back shader handle cleanly */
+                        st->shaders[i].active_handle = old_shader;
+                        DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, new_shader);
+                    } else {
+                        DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, old_shader);
+                    }
                 } else {
+                    DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, new_shader);
                     DeferRetireResourceLocked(st, SDL_RETIRED_SHADER, old_shader);
                 }
                 SDL_UnlockMutex(st->lock);

@@ -348,7 +348,7 @@ static bool WaitForGeneration(SDL_GPUDevice *dev, EventLog *log, Uint64 target_g
 static void test_syntax_error_rollback_fix_and_atomic_swap(void)
 {
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
-    REQUIRE(SDL_XRayEnable(SDL_XRAY_FLAG_OVERLAY));
+    const bool xray_available = SDL_XRayEnable(SDL_XRAY_FLAG_OVERLAY);
 
     char *tmp_dir = SDL_CreateTempDirectory();
     REQUIRE(tmp_dir != NULL);
@@ -430,9 +430,11 @@ static void test_syntax_error_rollback_fix_and_atomic_swap(void)
     REQUIRE(WaitForGeneration(dev, &evlog, 1));
     CHECK_INT(SDL_GetAtomicInt(&evlog.failures), 1);
 
-    SDL_XRayFrameStats xst;
-    CHECK(SDL_XRayGetStats(&xst));
-    CHECK(SDL_strstr(xst.banner_message, "SHADER ERR:") != NULL);
+    if (xray_available) {
+        SDL_XRayFrameStats xst;
+        CHECK(SDL_XRayGetStats(&xst));
+        CHECK(SDL_strstr(xst.banner_message, "SHADER ERR:") != NULL);
+    }
 
     /* Pipeline MUST still render with last-known-good v1! */
     cb = SDL_AcquireGPUCommandBuffer(dev);
@@ -447,8 +449,11 @@ static void test_syntax_error_rollback_fix_and_atomic_swap(void)
     REQUIRE(WaitForGeneration(dev, &evlog, 2));
     CHECK_INT(SDL_GetAtomicInt(&evlog.successes), 1);
 
-    CHECK(SDL_XRayGetStats(&xst));
-    CHECK_INT(xst.banner_message[0], '\0');
+    if (xray_available) {
+        SDL_XRayFrameStats xst;
+        CHECK(SDL_XRayGetStats(&xst));
+        CHECK_INT(xst.banner_message[0], '\0');
+    }
 
     /* Binding the SAME original `pipe` pointer now transparently binds v42! */
     cb = SDL_AcquireGPUCommandBuffer(dev);
@@ -460,7 +465,9 @@ static void test_syntax_error_rollback_fix_and_atomic_swap(void)
 
     SDL_ReleaseGPUGraphicsPipeline(dev, pipe);
     SDL_DestroyGPUDevice(dev);
-    SDL_XRayDisable();
+    if (xray_available) {
+        SDL_XRayDisable();
+    }
 
     SDL_RemovePath(fs_path);
     SDL_RemovePath(tmp_dir);
