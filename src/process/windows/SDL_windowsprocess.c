@@ -706,4 +706,29 @@ void SDL_SYS_DestroyProcess(SDL_Process *process)
     SDL_free(data);
 }
 
+int SDL_SYS_GetCurrentProcessId(void)
+{
+    return (int)GetCurrentProcessId();
+}
+
+char *SDL_SYS_GetCurrentProcessName(void)
+{
+    char *path = WIN_GetModulePath(NULL);
+    if (!path) {
+        return NULL;
+    }
+
+    const char *slash = SDL_strrchr(path, '\\');
+    const char *fslash = SDL_strrchr(path, '/');
+    const char *sep = (fslash && (!slash || fslash > slash)) ? fslash : slash;
+    if (sep && sep[1] != '\0') {
+        const size_t slen = SDL_strlen(sep + 1) + 1;
+        SDL_memmove(path, sep + 1, slen);
+        char *shrunk = (char *)SDL_realloc(path, slen);
+        return shrunk ? shrunk : path;
+    }
+
+    return path;
+}
+
 #endif // SDL_PROCESS_WINDOWS

@@ -19,6 +19,7 @@ add_sdl_regression_test(process_posix
         pipe_failure
         destroy_running_process
         wait_background_zombie
+        current_process_id_and_name
 )
 
 # The same for platforms that don't have pipe2()

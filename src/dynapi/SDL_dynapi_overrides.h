@@ -1521,3 +1521,5 @@
 #define SDL_HasRISCVRVV SDL_HasRISCVRVV_REAL
 #define SDL_GetSIMDDispatchBackend SDL_GetSIMDDispatchBackend_REAL
 #define SDL_SetPreferredSystemTheme SDL_SetPreferredSystemTheme_REAL
+#define SDL_GetCurrentProcessId SDL_GetCurrentProcessId_REAL
+#define SDL_GetCurrentProcessName SDL_GetCurrentProcessName_REAL

@@ -826,6 +826,78 @@ static void batch_caret_env_var(void)
     SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "REGRESS_CARET^");
 }
 
+typedef struct
+{
+    int expected_pid;
+    const char *expected_name;
+    SDL_AtomicInt failures;
+} CurrentProcessThreadCtx;
+
+static int SDLCALL CurrentProcessWorker(void *userdata)
+{
+    CurrentProcessThreadCtx *ctx = (CurrentProcessThreadCtx *)userdata;
+    int i;
+    for (i = 0; i < 64; ++i) {
+        const int pid = SDL_GetCurrentProcessId();
+        const char *name = SDL_GetCurrentProcessName();
+        if (pid != ctx->expected_pid || !name || name != ctx->expected_name) {
+            SDL_AddAtomicInt(&ctx->failures, 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void current_process_id_and_name(void)
+{
+    const int os_pid = (int)GetCurrentProcessId();
+    const int pid = SDL_GetCurrentProcessId();
+    const char *name1;
+    const char *name2;
+    const char *name3;
+    CurrentProcessThreadCtx ctx;
+    SDL_Thread *threads[4];
+    int i;
+
+    CHECK_INT(pid, os_pid);
+    CHECK(pid > 0);
+
+    name1 = SDL_GetCurrentProcessName();
+    REQUIRE(name1 != NULL);
+    CHECK(name1[0] != '\0');
+    CHECK(SDL_strchr(name1, '\\') == NULL);
+    CHECK(SDL_strchr(name1, '/') == NULL);
+    CHECK(SDL_strstr(name1, "regress_win_process") != NULL);
+
+    name2 = SDL_GetCurrentProcessName();
+    CHECK(name2 == name1);
+
+    /* Stress concurrent thread-safe initialization after a clean SDL_Quit() reset. */
+    SDL_Quit();
+
+    ctx.expected_pid = os_pid;
+    ctx.expected_name = SDL_GetCurrentProcessName();
+    REQUIRE(ctx.expected_name != NULL);
+    SDL_SetAtomicInt(&ctx.failures, 0);
+
+    for (i = 0; i < SDL_arraysize(threads); ++i) {
+        threads[i] = SDL_CreateThread(CurrentProcessWorker, "proc_worker", &ctx);
+        REQUIRE(threads[i] != NULL);
+    }
+    for (i = 0; i < SDL_arraysize(threads); ++i) {
+        int status = -1;
+        SDL_WaitThread(threads[i], &status);
+        CHECK_INT(status, 0);
+    }
+    CHECK_INT(SDL_GetAtomicInt(&ctx.failures), 0);
+
+    SDL_Quit();
+    name3 = SDL_GetCurrentProcessName();
+    REQUIRE(name3 != NULL);
+    CHECK(SDL_strstr(name3, "regress_win_process") != NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
@@ -843,6 +915,7 @@ static const RegressionCase cases[] = {
     { "background_exit_code", background_exit_code },
     { "out_of_memory", out_of_memory },
     { "streams_out_of_memory", streams_out_of_memory },
+    { "current_process_id_and_name", current_process_id_and_name },
     { NULL, NULL }
 };
 

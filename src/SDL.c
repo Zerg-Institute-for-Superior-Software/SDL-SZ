@@ -54,6 +54,7 @@
 #include "joystick/SDL_gamepad_c.h"
 #include "joystick/SDL_joystick_c.h"
 #include "notification/SDL_notification_c.h"
+#include "process/SDL_process_c.h"
 #include "render/SDL_sysrender.h"
 #include "sensor/SDL_sensor_c.h"
 #include "stdlib/SDL_getenv_c.h"
@@ -347,6 +348,7 @@ void SDL_InitMainThread(void)
     SDL_InitEnvironment();
     SDL_InitTicks();
     SDL_InitFilesystem();
+    SDL_InitProcessManagement();
     SDL_CreateEventLock();
     SDL_InitFlightRecorderFromHints();
     SDL_InitLatency();
@@ -371,6 +373,7 @@ void SDL_InitMainThread(void)
 static void SDL_QuitMainThread(void)
 {
     SDL_DestroyEventLock();
+    SDL_QuitProcessManagement();
     SDL_QuitFilesystem();
     SDL_QuitTicks();
     SDL_QuitEnvironment();

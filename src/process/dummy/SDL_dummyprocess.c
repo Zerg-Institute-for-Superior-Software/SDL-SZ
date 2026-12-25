@@ -45,4 +45,16 @@ void SDL_SYS_DestroyProcess(SDL_Process *process)
     return;
 }
 
+int SDL_SYS_GetCurrentProcessId(void)
+{
+    SDL_Unsupported();
+    return -1;
+}
+
+char *SDL_SYS_GetCurrentProcessName(void)
+{
+    SDL_Unsupported();
+    return NULL;
+}
+
 #endif // SDL_PROCESS_DUMMY

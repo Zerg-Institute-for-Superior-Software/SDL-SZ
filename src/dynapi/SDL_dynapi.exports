@@ -1494,3 +1494,5 @@ _SDL_HasARMSME
 _SDL_HasRISCVRVV
 _SDL_GetSIMDDispatchBackend
 _SDL_SetPreferredSystemTheme
+_SDL_GetCurrentProcessId
+_SDL_GetCurrentProcessName

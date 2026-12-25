@@ -20,6 +20,7 @@
 */
 #include "SDL_internal.h"
 
+#include "SDL_process_c.h"
 #include "SDL_sysprocess.h"
 
 
@@ -218,4 +219,40 @@ void SDL_DestroyProcess(SDL_Process *process)
     SDL_SYS_DestroyProcess(process);
     SDL_DestroyProperties(process->props);
     SDL_free(process);
+}
+
+static SDL_InitState current_process_name_init;
+static char *cached_current_process_name = NULL;
+
+int SDL_GetCurrentProcessId(void)
+{
+    return SDL_SYS_GetCurrentProcessId();
+}
+
+const char *SDL_GetCurrentProcessName(void)
+{
+    if (SDL_ShouldInit(&current_process_name_init)) {
+        char *name = SDL_SYS_GetCurrentProcessName();
+        if (!name) {
+            SDL_SetInitialized(&current_process_name_init, false);
+            return NULL;
+        }
+        cached_current_process_name = name;
+        SDL_SetInitialized(&current_process_name_init, true);
+    }
+
+    return cached_current_process_name;
+}
+
+void SDL_InitProcessManagement(void)
+{
+}
+
+void SDL_QuitProcessManagement(void)
+{
+    if (SDL_ShouldQuit(&current_process_name_init)) {
+        SDL_free(cached_current_process_name);
+        cached_current_process_name = NULL;
+        SDL_SetInitialized(&current_process_name_init, false);
+    }
 }

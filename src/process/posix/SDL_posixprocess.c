@@ -750,4 +750,86 @@ void SDL_SYS_DestroyProcess(SDL_Process *process)
     ReapDestroyedProcesses();
 }
 
+int SDL_SYS_GetCurrentProcessId(void)
+{
+    return (int)getpid();
+}
+
+char *SDL_SYS_GetCurrentProcessName(void)
+{
+#if defined(SDL_PLATFORM_APPLE) || defined(SDL_PLATFORM_FREEBSD) || defined(SDL_PLATFORM_NETBSD) || defined(SDL_PLATFORM_OPENBSD) || defined(SDL_PLATFORM_DRAGONFLY)
+    const char *name = getprogname();
+    if (!name || !*name) {
+        SDL_SetError("Unable to get current process name");
+        return NULL;
+    }
+    return SDL_strdup(name);
+#elif defined(SDL_PLATFORM_LINUX)
+    // Prefer /proc/self/exe (portable across glibc, musl, and Android) and strip to basename.
+    size_t buflen = 256;
+    char *buf = NULL;
+
+    while (buflen <= 65536) {
+        char *ptr = (char *)SDL_realloc(buf, buflen);
+        if (!ptr) {
+            SDL_free(buf);
+            return NULL;
+        }
+        buf = ptr;
+
+        const ssize_t len = readlink("/proc/self/exe", buf, buflen - 1);
+        if (len < 0) {
+            SDL_free(buf);
+            buf = NULL;
+            break;
+        }
+        if ((size_t)len < buflen - 1) {
+            buf[len] = '\0';
+            const char *slash = SDL_strrchr(buf, '/');
+            if (slash && slash[1] != '\0') {
+                const size_t slen = SDL_strlen(slash + 1) + 1;
+                SDL_memmove(buf, slash + 1, slen);
+                char *shrunk = (char *)SDL_realloc(buf, slen);
+                return shrunk ? shrunk : buf;
+            }
+            return buf;
+        }
+        buflen *= 2;
+    }
+    SDL_free(buf);
+
+    // Fallback to /proc/self/comm when /proc/self/exe is restricted.
+    {
+        int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        const int fd = open("/proc/self/comm", flags);
+        if (fd >= 0) {
+            char comm[256];
+            ssize_t nread;
+            do {
+                nread = read(fd, comm, sizeof(comm) - 1);
+            } while (nread < 0 && errno == EINTR);
+            close(fd);
+            if (nread > 0) {
+                while (nread > 0 && (comm[nread - 1] == '\n' || comm[nread - 1] == '\r')) {
+                    --nread;
+                }
+                comm[nread] = '\0';
+                if (nread > 0) {
+                    return SDL_strdup(comm);
+                }
+            }
+        }
+    }
+
+    SDL_SetError("Unable to get current process name");
+    return NULL;
+#else
+    SDL_Unsupported();
+    return NULL;
+#endif
+}
+
 #endif // SDL_PROCESS_POSIX

@@ -983,6 +983,79 @@ static void wait_background_zombie(void)
 #endif
 }
 
+typedef struct
+{
+    int expected_pid;
+    SDL_AtomicInt failures;
+} PosixCurrentProcessThreadCtx;
+
+static int SDLCALL PosixCurrentProcessWorker(void *userdata)
+{
+    PosixCurrentProcessThreadCtx *ctx = (PosixCurrentProcessThreadCtx *)userdata;
+    const char *first_name = NULL;
+    int i;
+    for (i = 0; i < 64; ++i) {
+        const int pid = SDL_GetCurrentProcessId();
+        const char *name = SDL_GetCurrentProcessName();
+        if (pid != ctx->expected_pid || !name || name[0] == '\0') {
+            SDL_AddAtomicInt(&ctx->failures, 1);
+            return 1;
+        }
+        if (!first_name) {
+            first_name = name;
+        } else if (name != first_name) {
+            SDL_AddAtomicInt(&ctx->failures, 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void current_process_id_and_name(void)
+{
+    const int os_pid = (int)getpid();
+    const int pid = SDL_GetCurrentProcessId();
+    const char *name1;
+    const char *name2;
+    const char *name3;
+    PosixCurrentProcessThreadCtx ctx;
+    SDL_Thread *threads[4];
+    int i;
+
+    CHECK_INT(pid, os_pid);
+    CHECK(pid > 0);
+
+    name1 = SDL_GetCurrentProcessName();
+    REQUIRE(name1 != NULL);
+    CHECK(name1[0] != '\0');
+    CHECK(SDL_strchr(name1, '/') == NULL);
+    CHECK(SDL_strstr(name1, "regress_process_posix") != NULL);
+
+    name2 = SDL_GetCurrentProcessName();
+    CHECK(name2 == name1);
+
+    /* Reset cached process name via SDL_Quit() and stress concurrent cold-init across threads. */
+    SDL_Quit();
+
+    ctx.expected_pid = os_pid;
+    SDL_SetAtomicInt(&ctx.failures, 0);
+    for (i = 0; i < SDL_arraysize(threads); ++i) {
+        threads[i] = SDL_CreateThread(PosixCurrentProcessWorker, "posix_proc_worker", &ctx);
+        REQUIRE(threads[i] != NULL);
+    }
+    for (i = 0; i < SDL_arraysize(threads); ++i) {
+        int status = -1;
+        SDL_WaitThread(threads[i], &status);
+        CHECK_INT(status, 0);
+    }
+    CHECK_INT(SDL_GetAtomicInt(&ctx.failures), 0);
+
+    name3 = SDL_GetCurrentProcessName();
+    REQUIRE(name3 != NULL);
+    CHECK(SDL_strstr(name3, "regress_process_posix") != NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -998,6 +1071,7 @@ static const RegressionCase cases[] = {
     { "pipe_failure", pipe_failure },
     { "destroy_running_process", destroy_running_process },
     { "wait_background_zombie", wait_background_zombie },
+    { "current_process_id_and_name", current_process_id_and_name },
     { NULL, NULL }
 };
 

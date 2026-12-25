@@ -441,6 +441,43 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitProcess(SDL_Process *process, bool bloc
  */
 extern SDL_DECLSPEC void SDLCALL SDL_DestroyProcess(SDL_Process *process);
 
+/**
+ * Get the current process ID.
+ *
+ * This returns the operating system process identifier for the calling
+ * process (e.g., `getpid()` on POSIX platforms and `GetCurrentProcessId()` on
+ * Windows).
+ *
+ * \returns the PID of the current process, or -1 if unsupported on this
+ *          platform; call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetCurrentProcessName
+ */
+extern SDL_DECLSPEC int SDLCALL SDL_GetCurrentProcessId(void);
+
+/**
+ * Get the current process name.
+ *
+ * This returns the UTF-8 name of the current process executable (for example,
+ * `"myapp.exe"` on Windows or `"myapp"` on Unix). The returned string is
+ * cached by SDL for the lifetime of the SDL session (until SDL_Quit()) and
+ * must not be freed by the caller.
+ *
+ * \returns the UTF-8 name of the current process, or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetCurrentProcessId
+ */
+extern SDL_DECLSPEC const char * SDLCALL SDL_GetCurrentProcessName(void);
+
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus
 }
