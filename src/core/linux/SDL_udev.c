@@ -254,11 +254,54 @@ bool SDL_UDEV_Scan(void)
     return true;
 }
 
+static void input_dev_get_product_info(struct udev_device *dev, struct udev_device *pdev, struct input_id *inpid)
+{
+    const char *val = NULL;
+    struct udev_device *id_dev = pdev ? pdev : dev;
+
+    if (!inpid) {
+        return;
+    }
+
+    val = _this->syms.udev_device_get_sysattr_value(id_dev, "id/bustype");
+    if (!val && id_dev != dev) {
+        val = _this->syms.udev_device_get_sysattr_value(dev, "id/bustype");
+    }
+    if (val) {
+        inpid->bustype = (Uint16)SDL_strtol(val, NULL, 16);
+    }
+
+    val = _this->syms.udev_device_get_property_value(dev, "ID_VENDOR_ID");
+    if (!val) {
+        val = _this->syms.udev_device_get_sysattr_value(id_dev, "id/vendor");
+    }
+    if (val) {
+        inpid->vendor = (Uint16)SDL_strtol(val, NULL, 16);
+    }
+
+    val = _this->syms.udev_device_get_property_value(dev, "ID_MODEL_ID");
+    if (!val) {
+        val = _this->syms.udev_device_get_sysattr_value(id_dev, "id/product");
+    }
+    if (val) {
+        inpid->product = (Uint16)SDL_strtol(val, NULL, 16);
+    }
+
+    val = _this->syms.udev_device_get_property_value(dev, "ID_REVISION");
+    if (!val) {
+        val = _this->syms.udev_device_get_sysattr_value(id_dev, "id/version");
+    }
+    if (val) {
+        inpid->version = (Uint16)SDL_strtol(val, NULL, 16);
+    }
+}
+
 bool SDL_UDEV_GetProductInfo(const char *device_path, struct input_id *inpid, int *class, char **driver)
 {
     struct stat statbuf;
     char type;
     struct udev_device *dev;
+    struct udev_device *pdev;
     const char *val;
     int class_temp;
 
@@ -283,20 +326,8 @@ bool SDL_UDEV_GetProductInfo(const char *device_path, struct input_id *inpid, in
         return false;
     }
 
-    val = _this->syms.udev_device_get_property_value(dev, "ID_VENDOR_ID");
-    if (val) {
-        inpid->vendor = (Uint16)SDL_strtol(val, NULL, 16);
-    }
-
-    val = _this->syms.udev_device_get_property_value(dev, "ID_MODEL_ID");
-    if (val) {
-        inpid->product = (Uint16)SDL_strtol(val, NULL, 16);
-    }
-
-    val = _this->syms.udev_device_get_property_value(dev, "ID_REVISION");
-    if (val) {
-        inpid->version = (Uint16)SDL_strtol(val, NULL, 16);
-    }
+    pdev = _this->syms.udev_device_get_parent_with_subsystem_devtype(dev, "input", NULL);
+    input_dev_get_product_info(dev, pdev, inpid);
 
     if (driver) {
         val = _this->syms.udev_device_get_driver(dev);
@@ -436,6 +467,7 @@ static void get_caps(struct udev_device *dev, struct udev_device *pdev, const ch
 static int guess_device_class(struct udev_device *dev)
 {
     struct udev_device *pdev;
+    struct input_id inpid;
     unsigned long bitmask_props[NBITS(INPUT_PROP_MAX)];
     unsigned long bitmask_ev[NBITS(EV_MAX)];
     unsigned long bitmask_abs[NBITS(ABS_MAX)];
@@ -452,13 +484,19 @@ static int guess_device_class(struct udev_device *dev)
         return 0;
     }
 
+    SDL_zero(inpid);
+    input_dev_get_product_info(dev, pdev, &inpid);
     get_caps(dev, pdev, "properties", bitmask_props, SDL_arraysize(bitmask_props));
     get_caps(dev, pdev, "capabilities/ev", bitmask_ev, SDL_arraysize(bitmask_ev));
     get_caps(dev, pdev, "capabilities/abs", bitmask_abs, SDL_arraysize(bitmask_abs));
     get_caps(dev, pdev, "capabilities/rel", bitmask_rel, SDL_arraysize(bitmask_rel));
     get_caps(dev, pdev, "capabilities/key", bitmask_key, SDL_arraysize(bitmask_key));
 
-    return SDL_EVDEV_GuessDeviceClass(&bitmask_props[0],
+    return SDL_EVDEV_GuessDeviceClass(inpid.bustype,
+                                      inpid.vendor,
+                                      inpid.product,
+                                      inpid.version,
+                                      &bitmask_props[0],
                                       &bitmask_ev[0],
                                       &bitmask_abs[0],
                                       &bitmask_key[0],
