@@ -5944,6 +5944,238 @@ static void D3D12_DrawIndexedPrimitivesIndirect(
     D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12Buffer);
 }
 
+static void D3D12_DrawPrimitivesIndirectCount(
+    SDL_GPUCommandBuffer *commandBuffer,
+    SDL_GPUBuffer *buffer,
+    Uint32 offset,
+    SDL_GPUBuffer *countBuffer,
+    Uint32 countBufferOffset,
+    Uint32 maxDrawCount,
+    Uint32 stride)
+{
+    D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
+    D3D12Buffer *d3d12Buffer = ((D3D12BufferContainer *)buffer)->activeBuffer;
+    D3D12Buffer *d3d12CountBuffer = ((D3D12BufferContainer *)countBuffer)->activeBuffer;
+    (void)stride;
+
+    if (!D3D12_INTERNAL_BindGraphicsResources(d3d12CommandBuffer)) {
+        return;
+    }
+
+    ID3D12GraphicsCommandList_ExecuteIndirect(
+        d3d12CommandBuffer->graphicsCommandList,
+        d3d12CommandBuffer->renderer->indirectDrawCommandSignature,
+        maxDrawCount,
+        d3d12Buffer->handle,
+        offset,
+        d3d12CountBuffer->handle,
+        countBufferOffset);
+
+    D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12Buffer);
+    D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12CountBuffer);
+}
+
+static void D3D12_DrawIndexedPrimitivesIndirectCount(
+    SDL_GPUCommandBuffer *commandBuffer,
+    SDL_GPUBuffer *buffer,
+    Uint32 offset,
+    SDL_GPUBuffer *countBuffer,
+    Uint32 countBufferOffset,
+    Uint32 maxDrawCount,
+    Uint32 stride)
+{
+    D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
+    D3D12Buffer *d3d12Buffer = ((D3D12BufferContainer *)buffer)->activeBuffer;
+    D3D12Buffer *d3d12CountBuffer = ((D3D12BufferContainer *)countBuffer)->activeBuffer;
+    (void)stride;
+
+    if (!D3D12_INTERNAL_BindGraphicsResources(d3d12CommandBuffer)) {
+        return;
+    }
+
+    ID3D12GraphicsCommandList_ExecuteIndirect(
+        d3d12CommandBuffer->graphicsCommandList,
+        d3d12CommandBuffer->renderer->indirectIndexedDrawCommandSignature,
+        maxDrawCount,
+        d3d12Buffer->handle,
+        offset,
+        d3d12CountBuffer->handle,
+        countBufferOffset);
+
+    D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12Buffer);
+    D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, d3d12CountBuffer);
+}
+
+typedef struct D3D12NativeTimelineSemaphore
+{
+    ID3D12Fence *fence;
+    HANDLE event;
+} D3D12NativeTimelineSemaphore;
+
+static bool D3D12_QueryTier2Capabilities(
+    SDL_GPURenderer *driverData,
+    SDL_GPUTier2Capabilities *capabilities)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    if (!renderer || !renderer->device || !capabilities) {
+        return false;
+    }
+
+    capabilities->features =
+        SDL_GPU_TIER2_FEATURE_MULTI_DRAW_INDIRECT_COUNT |
+        SDL_GPU_TIER2_FEATURE_TIMELINE_SEMAPHORES |
+        SDL_GPU_TIER2_FEATURE_ASYNC_COMPUTE_QUEUE |
+        SDL_GPU_TIER2_FEATURE_DEDICATED_TRANSFER_QUEUE;
+    capabilities->max_bindless_textures = 4096u;
+    capabilities->max_bindless_buffers = 4096u;
+    capabilities->max_bindless_samplers = 512u;
+    capabilities->acceleration_structure_scratch_alignment = 256u;
+    capabilities->has_native_async_compute = true;
+    capabilities->has_native_dedicated_transfer = true;
+
+    /* Probe Shader Model 6.6 for native ResourceDescriptorHeap / SamplerDescriptorHeap bindless */
+    D3D12_FEATURE_DATA_SHADER_MODEL sm;
+    sm.HighestShaderModel = (D3D_SHADER_MODEL)0x66;
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(renderer->device, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) &&
+        (Uint32)sm.HighestShaderModel >= 0x66u) {
+        capabilities->features |= SDL_GPU_TIER2_FEATURE_BINDLESS_RESOURCES;
+        capabilities->has_native_bindless_heap = true;
+    }
+
+    /* Probe D3D12_FEATURE_D3D12_OPTIONS7 (enum 32) for Mesh Shader Tier 1 */
+    struct {
+        UINT MeshShaderTier;
+        UINT SamplerFeedbackTier;
+    } opts7;
+    SDL_zero(opts7);
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(renderer->device, (D3D12_FEATURE)32, &opts7, sizeof(opts7))) &&
+        opts7.MeshShaderTier >= 10u) {
+        capabilities->features |= SDL_GPU_TIER2_FEATURE_MESH_SHADERS;
+        capabilities->max_mesh_workgroup_count_x = 65535u;
+        capabilities->max_mesh_workgroup_count_y = 65535u;
+        capabilities->max_mesh_workgroup_count_z = 65535u;
+        capabilities->max_mesh_output_vertices = 256u;
+        capabilities->max_mesh_output_primitives = 256u;
+    }
+
+    /* Probe D3D12_FEATURE_D3D12_OPTIONS5 (enum 27) for Raytracing Tier 1.1 (inline RayQuery) */
+    struct {
+        BOOL SRVOnlyTiledResourceTier3;
+        UINT RenderPassesTier;
+        UINT RaytracingTier;
+    } opts5;
+    SDL_zero(opts5);
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(renderer->device, (D3D12_FEATURE)27, &opts5, sizeof(opts5))) &&
+        opts5.RaytracingTier >= 11u) {
+        capabilities->features |= SDL_GPU_TIER2_FEATURE_INLINE_RAY_QUERIES;
+    }
+
+    return true;
+}
+
+static void *D3D12_CreateNativeTimelineSemaphore(SDL_GPURenderer *driverData, Uint64 initialValue)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)SDL_calloc(1, sizeof(D3D12NativeTimelineSemaphore));
+    if (!sem) {
+        return NULL;
+    }
+    HRESULT res = ID3D12Device_CreateFence(
+        renderer->device,
+        initialValue,
+        D3D12_FENCE_FLAG_NONE,
+        D3D_GUID(D3D_IID_ID3D12Fence),
+        (void **)&sem->fence);
+    if (FAILED(res) || !sem->fence) {
+        SDL_free(sem);
+        return NULL;
+    }
+    sem->event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!sem->event) {
+        ID3D12Fence_Release(sem->fence);
+        SDL_free(sem);
+        return NULL;
+    }
+    return sem;
+}
+
+static void D3D12_DestroyNativeTimelineSemaphore(SDL_GPURenderer *driverData, void *nativeSemaphore)
+{
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
+    (void)driverData;
+    if (!sem) {
+        return;
+    }
+    if (sem->event) {
+        CloseHandle(sem->event);
+    }
+    if (sem->fence) {
+        ID3D12Fence_Release(sem->fence);
+    }
+    SDL_free(sem);
+}
+
+static Uint64 D3D12_GetNativeTimelineSemaphoreValue(SDL_GPURenderer *driverData, void *nativeSemaphore)
+{
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
+    (void)driverData;
+    return (sem && sem->fence) ? (Uint64)ID3D12Fence_GetCompletedValue(sem->fence) : 0ULL;
+}
+
+static bool D3D12_SignalNativeTimelineSemaphore(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value)
+{
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
+    (void)driverData;
+    if (!sem || !sem->fence) {
+        return false;
+    }
+    return SUCCEEDED(ID3D12Fence_Signal(sem->fence, value));
+}
+
+static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value, Uint64 timeoutNs)
+{
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
+    (void)driverData;
+    if (!sem || !sem->fence) {
+        return false;
+    }
+    if (ID3D12Fence_GetCompletedValue(sem->fence) >= value) {
+        return true;
+    }
+    if (timeoutNs == 0ULL) {
+        return false;
+    }
+    if (FAILED(ID3D12Fence_SetEventOnCompletion(sem->fence, value, sem->event))) {
+        return false;
+    }
+    DWORD waitMs = INFINITE;
+    if (timeoutNs != SDL_MAX_UINT64) {
+        const Uint64 ms = (timeoutNs + 999999ULL) / 1000000ULL;
+        waitMs = (ms >= (Uint64)0xFFFFFFFEu) ? (DWORD)0xFFFFFFFEu : (DWORD)ms;
+    }
+    return WaitForSingleObject(sem->event, waitMs) == WAIT_OBJECT_0;
+}
+
+static bool D3D12_SubmitNativeTimelineWait(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
+    if (!renderer || !renderer->commandQueue || !sem || !sem->fence) {
+        return false;
+    }
+    return SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, sem->fence, value));
+}
+
+static bool D3D12_SubmitNativeTimelineSignal(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12NativeTimelineSemaphore *sem = (D3D12NativeTimelineSemaphore *)nativeSemaphore;
+    if (!renderer || !renderer->commandQueue || !sem || !sem->fence) {
+        return false;
+    }
+    return SUCCEEDED(ID3D12CommandQueue_Signal(renderer->commandQueue, sem->fence, value));
+}
+
 static void D3D12_BeginOcclusionQuery(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUOcclusionQueryType type,
@@ -12199,6 +12431,16 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
     }
 
     ASSIGN_DRIVER(D3D12)
+    result->QueryTier2Capabilities = D3D12_QueryTier2Capabilities;
+    result->DrawPrimitivesIndirectCount = D3D12_DrawPrimitivesIndirectCount;
+    result->DrawIndexedPrimitivesIndirectCount = D3D12_DrawIndexedPrimitivesIndirectCount;
+    result->CreateNativeTimelineSemaphore = D3D12_CreateNativeTimelineSemaphore;
+    result->DestroyNativeTimelineSemaphore = D3D12_DestroyNativeTimelineSemaphore;
+    result->GetNativeTimelineSemaphoreValue = D3D12_GetNativeTimelineSemaphoreValue;
+    result->SignalNativeTimelineSemaphore = D3D12_SignalNativeTimelineSemaphore;
+    result->WaitNativeTimelineSemaphore = D3D12_WaitNativeTimelineSemaphore;
+    result->SubmitNativeTimelineWait = D3D12_SubmitNativeTimelineWait;
+    result->SubmitNativeTimelineSignal = D3D12_SubmitNativeTimelineSignal;
 #if defined(_WIN32) && !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     result->CreateNativeGPUIOQueue = D3D12_CreateNativeGPUIOQueue;
     result->DestroyNativeGPUIOQueue = D3D12_DestroyNativeGPUIOQueue;

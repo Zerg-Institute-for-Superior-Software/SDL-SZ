@@ -6130,6 +6130,134 @@ static void VULKAN_DrawIndexedPrimitivesIndirect(
     VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanBuffer);
 }
 
+static bool VULKAN_QueryTier2Capabilities(
+    SDL_GPURenderer *driverData,
+    SDL_GPUTier2Capabilities *capabilities)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    if (!renderer || !capabilities) {
+        return false;
+    }
+
+    VkPhysicalDeviceProperties props;
+    SDL_zero(props);
+    if (renderer->vkGetPhysicalDeviceProperties && renderer->physicalDevice) {
+        renderer->vkGetPhysicalDeviceProperties(renderer->physicalDevice, &props);
+    }
+
+    capabilities->features = SDL_GPU_TIER2_FEATURE_TIMELINE_SEMAPHORES;
+    capabilities->max_bindless_textures = 4096u;
+    capabilities->max_bindless_buffers = 4096u;
+    capabilities->max_bindless_samplers = 512u;
+    capabilities->acceleration_structure_scratch_alignment = 256u;
+
+    if (props.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+        capabilities->features |= SDL_GPU_TIER2_FEATURE_BINDLESS_RESOURCES;
+        capabilities->has_native_bindless_heap = true;
+    }
+
+    if (renderer->vkGetDeviceProcAddr && renderer->logicalDevice) {
+        PFN_vkCmdDrawIndirectCount drawCountFn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCount");
+        if (!drawCountFn) {
+            drawCountFn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCountKHR");
+        }
+        if (drawCountFn) {
+            capabilities->features |= SDL_GPU_TIER2_FEATURE_MULTI_DRAW_INDIRECT_COUNT;
+        }
+        if (renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawMeshTasksEXT") != NULL) {
+            capabilities->features |= SDL_GPU_TIER2_FEATURE_MESH_SHADERS;
+            capabilities->max_mesh_workgroup_count_x = 65535u;
+            capabilities->max_mesh_workgroup_count_y = 65535u;
+            capabilities->max_mesh_workgroup_count_z = 65535u;
+            capabilities->max_mesh_output_vertices = 256u;
+            capabilities->max_mesh_output_primitives = 256u;
+        }
+        if (renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdBuildAccelerationStructuresKHR") != NULL) {
+            capabilities->features |= SDL_GPU_TIER2_FEATURE_INLINE_RAY_QUERIES;
+        }
+    }
+
+    return true;
+}
+
+static void VULKAN_DrawPrimitivesIndirectCount(
+    SDL_GPUCommandBuffer *commandBuffer,
+    SDL_GPUBuffer *buffer,
+    Uint32 offset,
+    SDL_GPUBuffer *countBuffer,
+    Uint32 countBufferOffset,
+    Uint32 maxDrawCount,
+    Uint32 stride)
+{
+    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    VulkanBuffer *vulkanBuffer = ((VulkanBufferContainer *)buffer)->activeBuffer;
+    VulkanBuffer *vulkanCountBuffer = ((VulkanBufferContainer *)countBuffer)->activeBuffer;
+
+    if (!VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
+
+    PFN_vkCmdDrawIndirectCount fn = NULL;
+    if (renderer->vkGetDeviceProcAddr) {
+        fn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCount");
+        if (!fn) {
+            fn = (PFN_vkCmdDrawIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndirectCountKHR");
+        }
+    }
+    if (fn) {
+        fn(vulkanCommandBuffer->commandBuffer,
+           vulkanBuffer->buffer,
+           offset,
+           vulkanCountBuffer->buffer,
+           countBufferOffset,
+           maxDrawCount,
+           stride);
+    }
+
+    VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanBuffer);
+    VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanCountBuffer);
+}
+
+static void VULKAN_DrawIndexedPrimitivesIndirectCount(
+    SDL_GPUCommandBuffer *commandBuffer,
+    SDL_GPUBuffer *buffer,
+    Uint32 offset,
+    SDL_GPUBuffer *countBuffer,
+    Uint32 countBufferOffset,
+    Uint32 maxDrawCount,
+    Uint32 stride)
+{
+    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    VulkanBuffer *vulkanBuffer = ((VulkanBufferContainer *)buffer)->activeBuffer;
+    VulkanBuffer *vulkanCountBuffer = ((VulkanBufferContainer *)countBuffer)->activeBuffer;
+
+    if (!VULKAN_INTERNAL_BindGraphicsDescriptorSets(renderer, vulkanCommandBuffer)) {
+        return;
+    }
+
+    PFN_vkCmdDrawIndexedIndirectCount fn = NULL;
+    if (renderer->vkGetDeviceProcAddr) {
+        fn = (PFN_vkCmdDrawIndexedIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndexedIndirectCount");
+        if (!fn) {
+            fn = (PFN_vkCmdDrawIndexedIndirectCount)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkCmdDrawIndexedIndirectCountKHR");
+        }
+    }
+    if (fn) {
+        fn(vulkanCommandBuffer->commandBuffer,
+           vulkanBuffer->buffer,
+           offset,
+           vulkanCountBuffer->buffer,
+           countBufferOffset,
+           maxDrawCount,
+           stride);
+    }
+
+    VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanBuffer);
+    VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vulkanCountBuffer);
+}
+
 // Debug Naming
 
 static void VULKAN_INTERNAL_SetBufferName(
@@ -15357,6 +15485,9 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     }
 
     ASSIGN_DRIVER(VULKAN)
+    result->QueryTier2Capabilities = VULKAN_QueryTier2Capabilities;
+    result->DrawPrimitivesIndirectCount = VULKAN_DrawPrimitivesIndirectCount;
+    result->DrawIndexedPrimitivesIndirectCount = VULKAN_DrawIndexedPrimitivesIndirectCount;
 
     result->driverData = (SDL_GPURenderer *)renderer;
     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;

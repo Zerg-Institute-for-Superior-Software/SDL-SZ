@@ -74,6 +74,7 @@ typedef struct RenderPass
     SDL_GPUTexture *depth_stencil_target;
 
     SDL_GPUGraphicsPipeline *graphics_pipeline;
+    SDL_GPUMeshPipeline *mesh_pipeline;
 
     bool vertex_sampler_bound[MAX_TEXTURE_SAMPLERS_PER_STAGE];
     bool vertex_storage_texture_bound[MAX_STORAGE_TEXTURES_PER_STAGE];
@@ -100,6 +101,7 @@ typedef struct CommandBufferCommonHeader
     bool submitted;
     // used to avoid tripping assert on GenerateMipmaps
     bool ignore_render_pass_texture_validation;
+    SDL_GPUQueueType queue_type;
 } CommandBufferCommonHeader;
 
 typedef struct TextureCommonHeader
@@ -1220,6 +1222,77 @@ struct SDL_GPUDevice
         Uint32 expected_uncompressed_size,
         char *errbuf,
         size_t errbuf_size);
+
+    // Optional SDL_GPU Tier 2 Native Backend Hooks (Bindless / MDI Count / Timeline / Mesh / RayQuery)
+    bool (*QueryTier2Capabilities)(
+        SDL_GPURenderer *driverData,
+        SDL_GPUTier2Capabilities *capabilities);
+
+    void (*DrawPrimitivesIndirectCount)(
+        SDL_GPUCommandBuffer *commandBuffer,
+        SDL_GPUBuffer *buffer,
+        Uint32 offset,
+        SDL_GPUBuffer *countBuffer,
+        Uint32 countBufferOffset,
+        Uint32 maxDrawCount,
+        Uint32 stride);
+
+    void (*DrawIndexedPrimitivesIndirectCount)(
+        SDL_GPUCommandBuffer *commandBuffer,
+        SDL_GPUBuffer *buffer,
+        Uint32 offset,
+        SDL_GPUBuffer *countBuffer,
+        Uint32 countBufferOffset,
+        Uint32 maxDrawCount,
+        Uint32 stride);
+
+    void *(*CreateNativeTimelineSemaphore)(
+        SDL_GPURenderer *driverData,
+        Uint64 initialValue);
+
+    void (*DestroyNativeTimelineSemaphore)(
+        SDL_GPURenderer *driverData,
+        void *nativeSemaphore);
+
+    Uint64 (*GetNativeTimelineSemaphoreValue)(
+        SDL_GPURenderer *driverData,
+        void *nativeSemaphore);
+
+    bool (*SignalNativeTimelineSemaphore)(
+        SDL_GPURenderer *driverData,
+        void *nativeSemaphore,
+        Uint64 value);
+
+    bool (*WaitNativeTimelineSemaphore)(
+        SDL_GPURenderer *driverData,
+        void *nativeSemaphore,
+        Uint64 value,
+        Uint64 timeoutNs);
+
+    bool (*SubmitNativeTimelineWait)(
+        SDL_GPURenderer *driverData,
+        void *nativeSemaphore,
+        Uint64 value);
+
+    bool (*SubmitNativeTimelineSignal)(
+        SDL_GPURenderer *driverData,
+        void *nativeSemaphore,
+        Uint64 value);
+
+    void (*DrawMeshTasks)(
+        SDL_GPUCommandBuffer *commandBuffer,
+        Uint32 groupcountX,
+        Uint32 groupcountY,
+        Uint32 groupcountZ);
+
+    void (*DrawMeshTasksIndirect)(
+        SDL_GPUCommandBuffer *commandBuffer,
+        SDL_GPUBuffer *buffer,
+        Uint32 offset,
+        Uint32 drawCount);
+
+    // Opaque Tier 2 per-device runtime state (lazily created, freed in SDL_DestroyGPUDevice)
+    void *tier2_state;
 
     // Opaque pointer for the Driver
     SDL_GPURenderer *driverData;

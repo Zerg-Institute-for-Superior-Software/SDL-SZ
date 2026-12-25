@@ -20,6 +20,7 @@
 */
 #include "SDL_internal.h"
 #include "SDL_sysgpu.h"
+#include "SDL_gpu_tier2_c.h"
 #include "../core/SDL_xray_c.h"
 
 /* Normally this macro would use something like SDL_IsObjectValid, but in GPU's
@@ -1015,6 +1016,7 @@ void SDL_DestroyGPUDevice(SDL_GPUDevice *device)
 {
     CHECK_DEVICE_MAGIC(device, );
 
+    SDL_GPU_Tier2_DestroyDeviceState(device);
     SDL_Mutex *blit_pipeline_lock = device->blit_pipeline_lock;
     device->DestroyDevice(device);
     SDL_DestroyMutex(blit_pipeline_lock);
@@ -1918,6 +1920,10 @@ void SDL_ReleaseGPUTexture(
 
     CHECK_DEVICE_MAGIC(device, );
 
+    if (device->tier2_state) {
+        SDL_GPU_Tier2_OnTextureReleased(device, texture);
+    }
+
     device->ReleaseTexture(
         device->driverData,
         texture);
@@ -1933,6 +1939,10 @@ void SDL_ReleaseGPUSampler(
 
     CHECK_DEVICE_MAGIC(device, );
 
+    if (device->tier2_state) {
+        SDL_GPU_Tier2_OnSamplerReleased(device, sampler);
+    }
+
     device->ReleaseSampler(
         device->driverData,
         sampler);
@@ -1947,6 +1957,10 @@ void SDL_ReleaseGPUBuffer(
     }
 
     CHECK_DEVICE_MAGIC(device, );
+
+    if (device->tier2_state) {
+        SDL_GPU_Tier2_OnBufferReleased(device, buffer);
+    }
 
     device->ReleaseBuffer(
         device->driverData,
@@ -2031,6 +2045,7 @@ SDL_GPUCommandBuffer *SDL_AcquireGPUCommandBuffer(
     }
 
     commandBufferHeader = (CommandBufferCommonHeader *)command_buffer;
+    commandBufferHeader->queue_type = SDL_GPU_QUEUE_GRAPHICS;
     commandBufferHeader->device = device;
     commandBufferHeader->render_pass.command_buffer = command_buffer;
     commandBufferHeader->compute_pass.command_buffer = command_buffer;
@@ -2368,6 +2383,11 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
         render_pass_info);
 
     commandBufferHeader = (CommandBufferCommonHeader *)command_buffer;
+
+    if (commandBufferHeader->queue_type != SDL_GPU_QUEUE_GRAPHICS) {
+        SDL_SetError("Render passes are only valid on SDL_GPU_QUEUE_GRAPHICS command buffers");
+        return NULL;
+    }
 
     if (COMMAND_BUFFER_DEVICE->debug_mode) {
         commandBufferHeader->render_pass.in_progress = true;
@@ -3133,6 +3153,11 @@ SDL_GPUComputePass *SDL_BeginGPUComputePass2(
         compute_pass_info);
 
     commandBufferHeader = (CommandBufferCommonHeader *)command_buffer;
+
+    if (commandBufferHeader->queue_type == SDL_GPU_QUEUE_TRANSFER) {
+        SDL_SetError("Compute passes are not valid on SDL_GPU_QUEUE_TRANSFER command buffers");
+        return NULL;
+    }
 
     if (COMMAND_BUFFER_DEVICE->debug_mode) {
         commandBufferHeader->compute_pass.in_progress = true;
@@ -4221,12 +4246,21 @@ bool SDL_SubmitGPUCommandBuffer(
         }
     }
 
+    SDL_GPUDevice *device = COMMAND_BUFFER_DEVICE;
     commandBufferHeader->submitted = true;
 
+    if (device->tier2_state && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
+        return false;
+    }
+
     const Uint64 xray_gpu_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("gpu", "SDL_SubmitGPUCommandBuffer");
-    const bool submitted = COMMAND_BUFFER_DEVICE->Submit(
+    const bool submitted = device->Submit(
         command_buffer);
     SDL_XRAY_TRACE_END_INTERNAL(xray_gpu_tok, "gpu", "SDL_SubmitGPUCommandBuffer");
+
+    if (device->tier2_state) {
+        SDL_GPU_Tier2_PostSubmitCommandBuffer(device, command_buffer, submitted);
+    }
     return submitted;
 }
 
@@ -4251,12 +4285,21 @@ SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
         }
     }
 
+    SDL_GPUDevice *device = COMMAND_BUFFER_DEVICE;
     commandBufferHeader->submitted = true;
 
+    if (device->tier2_state && !SDL_GPU_Tier2_PreSubmitCommandBuffer(device, command_buffer)) {
+        return NULL;
+    }
+
     const Uint64 xray_gpu_tok = SDL_XRAY_TRACE_BEGIN_INTERNAL("gpu", "SDL_SubmitGPUCommandBufferAndAcquireFence");
-    SDL_GPUFence *fence = COMMAND_BUFFER_DEVICE->SubmitAndAcquireFence(
+    SDL_GPUFence *fence = device->SubmitAndAcquireFence(
         command_buffer);
     SDL_XRAY_TRACE_END_INTERNAL(xray_gpu_tok, "gpu", "SDL_SubmitGPUCommandBufferAndAcquireFence");
+
+    if (device->tier2_state) {
+        SDL_GPU_Tier2_PostSubmitCommandBuffer(device, command_buffer, fence != NULL);
+    }
     return fence;
 }
 
@@ -4278,7 +4321,12 @@ bool SDL_CancelGPUCommandBuffer(
         }
     }
 
-    return COMMAND_BUFFER_DEVICE->Cancel(
+    SDL_GPUDevice *device = COMMAND_BUFFER_DEVICE;
+    if (device->tier2_state) {
+        SDL_GPU_Tier2_OnCancelCommandBuffer(device, command_buffer);
+    }
+
+    return device->Cancel(
         command_buffer);
 }
 
