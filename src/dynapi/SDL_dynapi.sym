@@ -1458,6 +1458,23 @@ SDL3_0.0.0 {
     SDL_TriggerGPUShaderHotReloadCheck;
     SDL_PollGPUShaderHotReload;
     SDL_GetGPUShaderHotReloadStats;
+    SDL_CreateAudioDSPNode;
+    SDL_DestroyAudioDSPNode;
+    SDL_SetAudioDSPNodeHRTFParams;
+    SDL_SetAudioDSPNodeBiquadParams;
+    SDL_SetAudioDSPNodeReverbParams;
+    SDL_SetAudioDSPNodeLimiterParams;
+    SDL_ProcessAudioDSPNode;
+    SDL_CreateAudioGraph;
+    SDL_DestroyAudioGraph;
+    SDL_AddAudioGraphNode;
+    SDL_ProcessAudioGraph;
+    SDL_GetAudioGraphRMS;
+    SDL_EncodeAudioToHapticsFrame;
+    SDL_BindAudioStreamToGamepad;
+    SDL_BindAudioStreamToHaptic;
+    SDL_UpdateAudioHapticsBinding;
+    SDL_UnbindAudioStreamHaptics;
     # extra symbols go here (don't modify this line)
   local: *;
 };
