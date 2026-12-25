@@ -1548,3 +1548,6 @@ SDL_DYNAPI_PROC(bool,SDL_CompareAndSwapAtomicPointerStrongWithOrder,(void **a,vo
 SDL_DYNAPI_PROC(bool,SDL_CompareAndSwapAtomicPointerWeakWithOrder,(void **a,void *b,void *c,SDL_MemoryOrder d,SDL_MemoryOrder e),(a,b,c,d,e),return)
 SDL_DYNAPI_PROC(void*,SDL_SetAtomicPointerWithOrder,(void **a,void *b,SDL_MemoryOrder c),(a,b,c),return)
 SDL_DYNAPI_PROC(void*,SDL_GetAtomicPointerWithOrder,(void **a,SDL_MemoryOrder b),(a,b),return)
+SDL_DYNAPI_PROC(bool,SDL_WaitForGPUSwapchainTimeout,(SDL_GPUDevice *a,SDL_Window *b,Sint32 c),(a,b,c),return)
+SDL_DYNAPI_PROC(bool,SDL_WaitAndAcquireGPUSwapchainTextureTimeout,(SDL_GPUCommandBuffer *a,SDL_Window *b,SDL_GPUTexture **c,Uint32 *d,Uint32 *e,Sint32 f),(a,b,c,d,e,f),return)
+SDL_DYNAPI_PROC(bool,SDL_WaitForGPUFencesTimeout,(SDL_GPUDevice *a,bool b,SDL_GPUFence *const *c,Uint32 d,Sint32 e),(a,b,c,d,e),return)

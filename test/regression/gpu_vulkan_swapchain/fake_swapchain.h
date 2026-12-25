@@ -56,6 +56,8 @@ static struct
     int num_presents;
     int num_new_swapchains;
     int num_new_surfaces;
+    Uint64 last_wait_timeout;
+    Uint64 last_acquire_timeout;
 } fake_queue;
 
 static int FakeCountObjects(VkObjectType type)
@@ -282,6 +284,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
         return VK_ERROR_UNKNOWN;
     }
     FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(semaphore));
+    fake_queue.last_acquire_timeout = timeout;
     fake_queue.acquire_result = VK_SUCCESS;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         return result;
@@ -425,11 +428,25 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkGetFenceStatus(VkDevice d
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 wait_all, uint64_t timeout)
 {
     Uint32 i;
+    Uint32 ready = 0;
+
+    fake_queue.last_wait_timeout = timeout;
     if (fake_queue.device_lost) {
         return VK_ERROR_DEVICE_LOST;
     }
     for (i = 0; i < count; ++i) {
         FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
+        if (!FakeIsPending(fences[i])) {
+            ++ready;
+        }
+    }
+    if (timeout != UINT64_MAX && count > 0) {
+        if ((wait_all && ready < count) || (!wait_all && ready == 0)) {
+            return VK_TIMEOUT;
+        }
+        return VK_SUCCESS;
+    }
+    for (i = 0; i < count; ++i) {
         while (FakeIsPending(fences[i])) {
             FakeFinishSubmission();
         }

@@ -1140,12 +1140,25 @@ struct SDL_GPUDevice
         SDL_GPURenderer *driverData,
         SDL_Window *window);
 
+    bool (*WaitForSwapchainTimeout)(
+        SDL_GPURenderer *driverData,
+        SDL_Window *window,
+        Sint32 timeoutMS);
+
     bool (*WaitAndAcquireSwapchainTexture)(
         SDL_GPUCommandBuffer *commandBuffer,
         SDL_Window *window,
         SDL_GPUTexture **swapchainTexture,
         Uint32 *swapchainTextureWidth,
         Uint32 *swapchainTextureHeight);
+
+    bool (*WaitAndAcquireSwapchainTextureTimeout)(
+        SDL_GPUCommandBuffer *commandBuffer,
+        SDL_Window *window,
+        SDL_GPUTexture **swapchainTexture,
+        Uint32 *swapchainTextureWidth,
+        Uint32 *swapchainTextureHeight,
+        Sint32 timeoutMS);
 
     bool (*Submit)(
         SDL_GPUCommandBuffer *commandBuffer);
@@ -1164,6 +1177,13 @@ struct SDL_GPUDevice
         bool waitAll,
         SDL_GPUFence *const *fences,
         Uint32 numFences);
+
+    bool (*WaitForFencesTimeout)(
+        SDL_GPURenderer *driverData,
+        bool waitAll,
+        SDL_GPUFence *const *fences,
+        Uint32 numFences,
+        Sint32 timeoutMS);
 
     bool (*QueryFence)(
         SDL_GPURenderer *driverData,
@@ -1402,12 +1422,15 @@ struct SDL_GPUDevice
     ASSIGN_DRIVER_FUNC(AcquireCommandBuffer, name)          \
     ASSIGN_DRIVER_FUNC(AcquireSwapchainTexture, name)       \
     ASSIGN_DRIVER_FUNC(WaitForSwapchain, name)              \
+    ASSIGN_DRIVER_FUNC(WaitForSwapchainTimeout, name)       \
     ASSIGN_DRIVER_FUNC(WaitAndAcquireSwapchainTexture, name)\
+    ASSIGN_DRIVER_FUNC(WaitAndAcquireSwapchainTextureTimeout, name)\
     ASSIGN_DRIVER_FUNC(Submit, name)                        \
     ASSIGN_DRIVER_FUNC(SubmitAndAcquireFence, name)         \
     ASSIGN_DRIVER_FUNC(Cancel, name)                        \
     ASSIGN_DRIVER_FUNC(Wait, name)                          \
     ASSIGN_DRIVER_FUNC(WaitForFences, name)                 \
+    ASSIGN_DRIVER_FUNC(WaitForFencesTimeout, name)          \
     ASSIGN_DRIVER_FUNC(QueryFence, name)                    \
     ASSIGN_DRIVER_FUNC(ReleaseFence, name)                  \
     ASSIGN_DRIVER_FUNC(GetTimestampFrequency, name)         \

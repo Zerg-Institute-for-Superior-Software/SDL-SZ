@@ -1330,8 +1330,17 @@ struct D3D12UniformBuffer
 
 // Forward function declarations
 
+typedef enum D3D12WaitResult
+{
+    D3D12_WAIT_SUCCESS = 0,
+    D3D12_WAIT_TIMEOUT,
+    D3D12_WAIT_ERROR
+} D3D12WaitResult;
+
 static void D3D12_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window);
 static bool D3D12_Wait(SDL_GPURenderer *driverData);
+static D3D12WaitResult D3D12_INTERNAL_WaitForFencesTimeout(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences, Sint32 timeoutMS);
+static bool D3D12_WaitForFencesTimeout(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences, Sint32 timeoutMS);
 static bool D3D12_WaitForFences(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences);
 static void D3D12_INTERNAL_ReleaseBlitPipelines(SDL_GPURenderer *driverData);
 static void D3D12_INTERNAL_PerformPendingDestroys(D3D12Renderer *renderer);
@@ -9595,9 +9604,10 @@ static SDL_GPUCommandBuffer *D3D12_AcquireCommandBuffer(
     return (SDL_GPUCommandBuffer *)commandBuffer;
 }
 
-static bool D3D12_WaitForSwapchain(
+static bool D3D12_WaitForSwapchainTimeout(
     SDL_GPURenderer *driverData,
-    SDL_Window *window)
+    SDL_Window *window,
+    Sint32 timeoutMS)
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12WindowData *windowData = D3D12_INTERNAL_FetchWindowData(window);
@@ -9607,11 +9617,12 @@ static bool D3D12_WaitForSwapchain(
     }
 
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
-        if (!D3D12_WaitForFences(
+        if (!D3D12_WaitForFencesTimeout(
             driverData,
             true,
             &windowData->inFlightFences[windowData->frameCounter],
-            1)) {
+            1,
+            timeoutMS)) {
             return false;
         }
     }
@@ -9619,8 +9630,15 @@ static bool D3D12_WaitForSwapchain(
     return true;
 }
 
+static bool D3D12_WaitForSwapchain(
+    SDL_GPURenderer *driverData,
+    SDL_Window *window)
+{
+    return D3D12_WaitForSwapchainTimeout(driverData, window, -1);
+}
+
 static bool D3D12_INTERNAL_AcquireSwapchainTexture(
-    bool block,
+    Sint32 timeoutMS,
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_Window *window,
     SDL_GPUTexture **swapchainTexture,
@@ -9665,13 +9683,18 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
     }
 
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
-        if (block) {
-            // In VSYNC mode, block until the least recent presented frame is done
-            if (!D3D12_WaitForFences(
+        if (timeoutMS != 0) {
+            // In VSYNC mode, wait up to timeoutMS until the least recent presented frame is done
+            D3D12WaitResult waitRes = D3D12_INTERNAL_WaitForFencesTimeout(
                 (SDL_GPURenderer *)renderer,
                 true,
                 &windowData->inFlightFences[windowData->frameCounter],
-                1)) {
+                1,
+                timeoutMS);
+            if (waitRes == D3D12_WAIT_TIMEOUT) {
+                return true;
+            }
+            if (waitRes == D3D12_WAIT_ERROR) {
                 return false;
             }
         } else {
@@ -9752,7 +9775,7 @@ static bool D3D12_AcquireSwapchainTexture(
     Uint32 *swapchain_texture_height
 ) {
     return D3D12_INTERNAL_AcquireSwapchainTexture(
-        false,
+        0,
         command_buffer,
         window,
         swapchain_texture,
@@ -9768,7 +9791,24 @@ static bool D3D12_WaitAndAcquireSwapchainTexture(
     Uint32 *swapchain_texture_height
 ) {
     return D3D12_INTERNAL_AcquireSwapchainTexture(
-        true,
+        -1,
+        command_buffer,
+        window,
+        swapchain_texture,
+        swapchain_texture_width,
+        swapchain_texture_height);
+}
+
+static bool D3D12_WaitAndAcquireSwapchainTextureTimeout(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_Window *window,
+    SDL_GPUTexture **swapchain_texture,
+    Uint32 *swapchain_texture_width,
+    Uint32 *swapchain_texture_height,
+    Sint32 timeoutMS
+) {
+    return D3D12_INTERNAL_AcquireSwapchainTexture(
+        timeoutMS,
         command_buffer,
         window,
         swapchain_texture,
@@ -10370,56 +10410,105 @@ static bool D3D12_Wait(
     return result;
 }
 
-static bool D3D12_WaitForFences(
+static D3D12WaitResult D3D12_INTERNAL_WaitForFencesTimeout(
     SDL_GPURenderer *driverData,
     bool waitAll,
     SDL_GPUFence *const *fences,
-    Uint32 numFences)
+    Uint32 numFences,
+    Sint32 timeoutMS)
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12Fence *fence;
     HANDLE event;
     HRESULT res;
+    Uint64 deadlineNS = 0;
+
+    if (timeoutMS > 0) {
+        deadlineNS = SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS);
+    }
 
     SDL_LockMutex(renderer->submitLock);
 
-    // Windows can't wait for more than 64 events at once, so use a single one
-    // that is set by every fence.
-    event = ((D3D12Fence *)fences[0])->event;
-    for (Uint32 i = 0; i < numFences; i += 1) {
-        fence = (D3D12Fence *)fences[i];
-
-        if (D3D12_INTERNAL_IsFencePending(fence)) {
-            res = ID3D12Fence_SetEventOnCompletion(
-                fence->handle,
-                D3D12_FENCE_SIGNAL_VALUE,
-                event);
-            if (FAILED(res)) {
-                SDL_UnlockMutex(renderer->submitLock);
-                CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
-            }
-        }
-    }
-
-    // The event may still be set from an earlier use of the fences, so only
-    // the fences themselves tell if we're done.
-    for (;;) {
+    // Fast path for non-blocking poll (timeoutMS == 0)
+    if (timeoutMS == 0) {
         Uint32 numPending = 0;
-
         for (Uint32 i = 0; i < numFences; i += 1) {
             if (D3D12_INTERNAL_IsFencePending((D3D12Fence *)fences[i])) {
                 numPending += 1;
             }
         }
+        if (numPending > 0 && (waitAll || numPending == numFences)) {
+            SDL_UnlockMutex(renderer->submitLock);
+            SDL_ClearError();
+            return D3D12_WAIT_TIMEOUT;
+        }
+    } else {
+        // Windows can't wait for more than 64 events at once, so use a single one
+        // that is set by every fence.
+        event = ((D3D12Fence *)fences[0])->event;
+        for (Uint32 i = 0; i < numFences; i += 1) {
+            fence = (D3D12Fence *)fences[i];
 
-        if (numPending == 0 || (!waitAll && numPending < numFences)) {
-            break;
+            if (D3D12_INTERNAL_IsFencePending(fence)) {
+                res = ID3D12Fence_SetEventOnCompletion(
+                    fence->handle,
+                    D3D12_FENCE_SIGNAL_VALUE,
+                    event);
+                if (FAILED(res)) {
+                    SDL_UnlockMutex(renderer->submitLock);
+                    CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", D3D12_WAIT_ERROR);
+                }
+            }
         }
 
-        DWORD waitResult = WaitForSingleObject(event, INFINITE);
-        if (waitResult == WAIT_FAILED) {
-            SDL_UnlockMutex(renderer->submitLock);
-            SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+        // The event may still be set from an earlier use of the fences, so only
+        // the fences themselves tell if we're done.
+        for (;;) {
+            Uint32 numPending = 0;
+            DWORD waitMS;
+
+            for (Uint32 i = 0; i < numFences; i += 1) {
+                if (D3D12_INTERNAL_IsFencePending((D3D12Fence *)fences[i])) {
+                    numPending += 1;
+                }
+            }
+
+            if (numPending == 0 || (!waitAll && numPending < numFences)) {
+                break;
+            }
+
+            if (timeoutMS < 0) {
+                waitMS = INFINITE;
+            } else {
+                const Uint64 now = SDL_GetTicksNS();
+                if (now >= deadlineNS) {
+                    SDL_UnlockMutex(renderer->submitLock);
+                    SDL_ClearError();
+                    return D3D12_WAIT_TIMEOUT;
+                }
+                const Uint64 remMS = SDL_NS_TO_MS(deadlineNS - now + SDL_NS_PER_MS - 1);
+                waitMS = (remMS >= (Uint64)INFINITE) ? (INFINITE - 1) : (DWORD)remMS;
+            }
+
+            DWORD waitResult = WaitForSingleObject(event, waitMS);
+            if (waitResult == WAIT_TIMEOUT) {
+                numPending = 0;
+                for (Uint32 i = 0; i < numFences; i += 1) {
+                    if (D3D12_INTERNAL_IsFencePending((D3D12Fence *)fences[i])) {
+                        numPending += 1;
+                    }
+                }
+                if (numPending == 0 || (!waitAll && numPending < numFences)) {
+                    break;
+                }
+                SDL_UnlockMutex(renderer->submitLock);
+                SDL_ClearError();
+                return D3D12_WAIT_TIMEOUT;
+            }
+            if (waitResult == WAIT_FAILED) {
+                SDL_UnlockMutex(renderer->submitLock);
+                SET_STRING_ERROR_AND_RETURN("Wait failed", D3D12_WAIT_ERROR);
+            }
         }
     }
 
@@ -10439,7 +10528,26 @@ static bool D3D12_WaitForFences(
 
     SDL_UnlockMutex(renderer->submitLock);
 
-    return result;
+    return result ? D3D12_WAIT_SUCCESS : D3D12_WAIT_ERROR;
+}
+
+static bool D3D12_WaitForFencesTimeout(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences,
+    Sint32 timeoutMS)
+{
+    return D3D12_INTERNAL_WaitForFencesTimeout(driverData, waitAll, fences, numFences, timeoutMS) == D3D12_WAIT_SUCCESS;
+}
+
+static bool D3D12_WaitForFences(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences)
+{
+    return D3D12_WaitForFencesTimeout(driverData, waitAll, fences, numFences, -1);
 }
 
 static float D3D12_GetTimestampFrequency(SDL_GPURenderer *driverData)

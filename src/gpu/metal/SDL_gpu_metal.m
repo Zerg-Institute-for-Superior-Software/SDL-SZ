@@ -4383,55 +4383,111 @@ static bool METAL_INTERNAL_IsFenceFinished(
     return status == MTLCommandBufferStatusCompleted || status == MTLCommandBufferStatusError;
 }
 
-static bool METAL_WaitForFences(
-    SDL_GPURenderer *driverData,
+typedef enum MetalWaitResult
+{
+    METAL_WAIT_SUCCESS = 0,
+    METAL_WAIT_TIMEOUT,
+    METAL_WAIT_ERROR
+} MetalWaitResult;
+
+static bool METAL_INTERNAL_FencesSatisfied(
     bool waitAll,
     SDL_GPUFence *const *fences,
     Uint32 numFences)
+{
+    Uint32 finishedCount = 0;
+    for (Uint32 i = 0; i < numFences; i += 1) {
+        if (METAL_INTERNAL_IsFenceFinished((MetalFence *)fences[i])) {
+            if (!waitAll) {
+                return true;
+            }
+            finishedCount += 1;
+        }
+    }
+    return finishedCount == numFences;
+}
+
+static MetalWaitResult METAL_INTERNAL_WaitForFencesTimeout(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences,
+    Sint32 timeoutMS)
 {
     @autoreleasepool {
         MetalRenderer *renderer = (MetalRenderer *)driverData;
 
         if (numFences == 0) {
             METAL_INTERNAL_PerformPendingDestroys(renderer);
-            return true;
+            return METAL_WAIT_SUCCESS;
         }
 
-        if (waitAll || numFences == 1) {
+        if (timeoutMS < 0 && (waitAll || numFences == 1)) {
             for (Uint32 i = 0; i < numFences; i += 1) {
                 MetalFence *fence = (MetalFence *)fences[i];
                 [fence->commandBuffer waitUntilCompleted];
             }
         } else {
-            bool finished = false;
-            for (Uint32 i = 0; i < numFences; i += 1) {
-                if (METAL_INTERNAL_IsFenceFinished((MetalFence *)fences[i])) {
-                    finished = true;
-                    break;
-                }
-            }
+            bool finished = METAL_INTERNAL_FencesSatisfied(waitAll, fences, numFences);
             if (!finished) {
+                if (timeoutMS == 0) {
+                    SDL_ClearError();
+                    return METAL_WAIT_TIMEOUT;
+                }
+                const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
                 MetalFenceNotifier *notifier = renderer->fenceNotifier;
                 SDL_LockMutex(notifier->mutex);
                 while (!finished) {
-                    for (Uint32 i = 0; i < numFences; i += 1) {
-                        if (METAL_INTERNAL_IsFenceFinished((MetalFence *)fences[i])) {
-                            finished = true;
+                    finished = METAL_INTERNAL_FencesSatisfied(waitAll, fences, numFences);
+                    if (finished) {
+                        break;
+                    }
+                    if (timeoutMS < 0) {
+                        SDL_WaitCondition(notifier->condition, notifier->mutex);
+                    } else {
+                        const Uint64 now = SDL_GetTicksNS();
+                        if (now >= deadlineNS) {
+                            break;
+                        }
+                        const Uint64 remMS = SDL_NS_TO_MS(deadlineNS - now + SDL_NS_PER_MS - 1);
+                        const Sint32 waitMS = (remMS > (Uint64)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (Sint32)remMS;
+                        if (!SDL_WaitConditionTimeout(notifier->condition, notifier->mutex, waitMS)) {
+                            finished = METAL_INTERNAL_FencesSatisfied(waitAll, fences, numFences);
                             break;
                         }
                     }
-                    if (!finished) {
-                        SDL_WaitCondition(notifier->condition, notifier->mutex);
-                    }
                 }
                 SDL_UnlockMutex(notifier->mutex);
+                if (!finished) {
+                    SDL_ClearError();
+                    return METAL_WAIT_TIMEOUT;
+                }
             }
         }
 
         METAL_INTERNAL_PerformPendingDestroys(renderer);
 
-        return true;
+        return METAL_WAIT_SUCCESS;
     }
+}
+
+static bool METAL_WaitForFencesTimeout(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences,
+    Sint32 timeoutMS)
+{
+    return METAL_INTERNAL_WaitForFencesTimeout(driverData, waitAll, fences, numFences, timeoutMS) == METAL_WAIT_SUCCESS;
+}
+
+static bool METAL_WaitForFences(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences)
+{
+    return METAL_WaitForFencesTimeout(driverData, waitAll, fences, numFences, -1);
 }
 
 static bool METAL_QueryFence(
@@ -4669,9 +4725,10 @@ static void METAL_ReleaseWindow(
     }
 }
 
-static bool METAL_WaitForSwapchain(
+static bool METAL_WaitForSwapchainTimeout(
     SDL_GPURenderer *driverData,
-    SDL_Window *window)
+    SDL_Window *window,
+    Sint32 timeoutMS)
 {
     @autoreleasepool {
         MetalRenderer *renderer = (MetalRenderer *)driverData;
@@ -4682,11 +4739,12 @@ static bool METAL_WaitForSwapchain(
         }
 
         if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
-            if (!METAL_WaitForFences(
+            if (!METAL_WaitForFencesTimeout(
                 driverData,
                 true,
                 &windowData->inFlightFences[windowData->frameCounter],
-                1)) {
+                1,
+                timeoutMS)) {
                 return false;
             }
         }
@@ -4695,8 +4753,15 @@ static bool METAL_WaitForSwapchain(
     }
 }
 
+static bool METAL_WaitForSwapchain(
+    SDL_GPURenderer *driverData,
+    SDL_Window *window)
+{
+    return METAL_WaitForSwapchainTimeout(driverData, window, -1);
+}
+
 static bool METAL_INTERNAL_AcquireSwapchainTexture(
-    bool block,
+    Sint32 timeoutMS,
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_Window *window,
     SDL_GPUTexture **texture,
@@ -4728,13 +4793,18 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
         windowData->textureContainer.header.info.height = (Uint32)drawableSize.height;
 
         if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
-            if (block) {
-                // If we are blocking, just wait for the fence!
-                if (!METAL_WaitForFences(
+            if (timeoutMS != 0) {
+                // Wait up to timeoutMS for the in-flight fence
+                MetalWaitResult waitRes = METAL_INTERNAL_WaitForFencesTimeout(
                     (SDL_GPURenderer *)renderer,
                     true,
                     &windowData->inFlightFences[windowData->frameCounter],
-                    1)) {
+                    1,
+                    timeoutMS);
+                if (waitRes == METAL_WAIT_TIMEOUT) {
+                    return true;
+                }
+                if (waitRes == METAL_WAIT_ERROR) {
                     return false;
                 }
             } else {
@@ -4799,7 +4869,7 @@ static bool METAL_AcquireSwapchainTexture(
     Uint32 *swapchain_texture_height
 ) {
     return METAL_INTERNAL_AcquireSwapchainTexture(
-        false,
+        0,
         command_buffer,
         window,
         swapchain_texture,
@@ -4815,7 +4885,24 @@ static bool METAL_WaitAndAcquireSwapchainTexture(
     Uint32 *swapchain_texture_height
 ) {
     return METAL_INTERNAL_AcquireSwapchainTexture(
-        true,
+        -1,
+        command_buffer,
+        window,
+        swapchain_texture,
+        swapchain_texture_width,
+        swapchain_texture_height);
+}
+
+static bool METAL_WaitAndAcquireSwapchainTextureTimeout(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_Window *window,
+    SDL_GPUTexture **swapchain_texture,
+    Uint32 *swapchain_texture_width,
+    Uint32 *swapchain_texture_height,
+    Sint32 timeoutMS
+) {
+    return METAL_INTERNAL_AcquireSwapchainTexture(
+        timeoutMS,
         command_buffer,
         window,
         swapchain_texture,

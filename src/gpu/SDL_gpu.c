@@ -4294,6 +4294,29 @@ bool SDL_WaitForGPUSwapchain(
         window);
 }
 
+bool SDL_WaitForGPUSwapchainTimeout(
+    SDL_GPUDevice *device,
+    SDL_Window *window,
+    Sint32 timeoutMS)
+{
+    CHECK_DEVICE_MAGIC(device, false);
+
+    CHECK_PARAM(window == NULL) {
+        return SDL_InvalidParamError("window");
+    }
+
+    if (device->WaitForSwapchainTimeout) {
+        return device->WaitForSwapchainTimeout(
+            device->driverData,
+            window,
+            timeoutMS);
+    }
+
+    return device->WaitForSwapchain(
+        device->driverData,
+        window);
+}
+
 bool SDL_WaitAndAcquireGPUSwapchainTexture(
     SDL_GPUCommandBuffer *command_buffer,
     SDL_Window *window,
@@ -4327,6 +4350,65 @@ bool SDL_WaitAndAcquireGPUSwapchainTexture(
         swapchain_texture_height);
 
     if (result && *swapchain_texture != NULL) {
+        commandBufferHeader->swapchain_texture_acquired = true;
+    }
+
+    return result;
+}
+
+bool SDL_WaitAndAcquireGPUSwapchainTextureTimeout(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_Window *window,
+    SDL_GPUTexture **swapchain_texture,
+    Uint32 *swapchain_texture_width,
+    Uint32 *swapchain_texture_height,
+    Sint32 timeoutMS)
+{
+    CommandBufferCommonHeader *commandBufferHeader = (CommandBufferCommonHeader *)command_buffer;
+
+    CHECK_PARAM(command_buffer == NULL) {
+        return SDL_InvalidParamError("command_buffer");
+    }
+    CHECK_PARAM(window == NULL) {
+        return SDL_InvalidParamError("window");
+    }
+    CHECK_PARAM(swapchain_texture == NULL) {
+        return SDL_InvalidParamError("swapchain_texture");
+    }
+
+    if (COMMAND_BUFFER_DEVICE->debug_mode) {
+        CHECK_COMMAND_BUFFER_RETURN_FALSE
+        CHECK_ANY_PASS_IN_PROGRESS("Cannot acquire a swapchain texture during a pass!", false);
+    }
+
+    *swapchain_texture = NULL;
+
+    bool result;
+    if (COMMAND_BUFFER_DEVICE->WaitAndAcquireSwapchainTextureTimeout) {
+        result = COMMAND_BUFFER_DEVICE->WaitAndAcquireSwapchainTextureTimeout(
+            command_buffer,
+            window,
+            swapchain_texture,
+            swapchain_texture_width,
+            swapchain_texture_height,
+            timeoutMS);
+    } else if (timeoutMS == 0 && COMMAND_BUFFER_DEVICE->AcquireSwapchainTexture) {
+        result = COMMAND_BUFFER_DEVICE->AcquireSwapchainTexture(
+            command_buffer,
+            window,
+            swapchain_texture,
+            swapchain_texture_width,
+            swapchain_texture_height);
+    } else {
+        result = COMMAND_BUFFER_DEVICE->WaitAndAcquireSwapchainTexture(
+            command_buffer,
+            window,
+            swapchain_texture,
+            swapchain_texture_width,
+            swapchain_texture_height);
+    }
+
+    if (*swapchain_texture != NULL) {
         commandBufferHeader->swapchain_texture_acquired = true;
     }
 
@@ -4481,6 +4563,64 @@ bool SDL_WaitForGPUFences(
             SDL_InvalidParamError("fences");
             return false;
         }
+    }
+
+    return device->WaitForFences(
+        device->driverData,
+        wait_all,
+        fences,
+        num_fences);
+}
+
+bool SDL_WaitForGPUFencesTimeout(
+    SDL_GPUDevice *device,
+    bool wait_all,
+    SDL_GPUFence *const *fences,
+    Uint32 num_fences,
+    Sint32 timeoutMS)
+{
+    CHECK_DEVICE_MAGIC(device, false);
+
+    if (!num_fences) {
+        return true;
+    }
+
+    CHECK_PARAM(fences == NULL) {
+        SDL_InvalidParamError("fences");
+        return false;
+    }
+
+    for (Uint32 i = 0; i < num_fences; ++i) {
+        CHECK_PARAM(fences[i] == NULL) {
+            SDL_InvalidParamError("fences");
+            return false;
+        }
+    }
+
+    if (device->WaitForFencesTimeout) {
+        return device->WaitForFencesTimeout(
+            device->driverData,
+            wait_all,
+            fences,
+            num_fences,
+            timeoutMS);
+    }
+
+    if (timeoutMS == 0 && device->QueryFence) {
+        Uint32 signaled = 0;
+        for (Uint32 i = 0; i < num_fences; ++i) {
+            if (device->QueryFence(device->driverData, fences[i])) {
+                signaled += 1;
+                if (!wait_all) {
+                    return true;
+                }
+            }
+        }
+        if (signaled == num_fences) {
+            return true;
+        }
+        SDL_ClearError();
+        return false;
     }
 
     return device->WaitForFences(

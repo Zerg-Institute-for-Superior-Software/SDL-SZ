@@ -25,4 +25,5 @@ add_sdl_regression_test(gpu_d3d12_device
         serialized_root_signature_released
         failed_compute_pipeline_creation
         structured_buffer_stride
+        wait_for_fences_timeout
 )

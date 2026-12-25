@@ -18,4 +18,5 @@ add_sdl_regression_test(gpu_frontend
         create_device_properties_oom
         dual_source_blending_validation
         overflow_and_invalid_enum_guards
+        wait_timeouts
 )

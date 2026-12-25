@@ -69,6 +69,21 @@ static struct
     BlitPipelineCacheEntry *blit_pipelines;
     Uint32 blit_pipeline_count;
     Uint32 blit_pipeline_capacity;
+
+    int fake_swapchain_texture;
+    int fake_fences[2];
+    bool wait_fences_result;
+    bool wait_swapchain_result;
+    bool acquire_swapchain_result;
+    bool acquire_swapchain_gives_texture;
+    Sint32 last_wait_fences_timeout;
+    bool last_wait_fences_all;
+    Uint32 last_wait_fences_count;
+    Sint32 last_wait_swapchain_timeout;
+    Sint32 last_acquire_swapchain_timeout;
+    int wait_fences_calls;
+    int wait_swapchain_calls;
+    int acquire_swapchain_calls;
 } driver;
 
 static bool Fake_SupportsTextureFormat(SDL_GPURenderer *renderer, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage)
@@ -165,6 +180,75 @@ static bool Fake_Submit(SDL_GPUCommandBuffer *command_buffer)
 {
     SDL_free(command_buffer);
     return true;
+}
+
+static bool Fake_Cancel(SDL_GPUCommandBuffer *command_buffer)
+{
+    SDL_free(command_buffer);
+    return true;
+}
+
+static bool Fake_WaitForSwapchainTimeout(SDL_GPURenderer *renderer, SDL_Window *window, Sint32 timeoutMS)
+{
+    (void)renderer;
+    (void)window;
+    driver.last_wait_swapchain_timeout = timeoutMS;
+    ++driver.wait_swapchain_calls;
+    if (!driver.wait_swapchain_result) {
+        SDL_ClearError();
+    }
+    return driver.wait_swapchain_result;
+}
+
+static bool Fake_WaitAndAcquireSwapchainTextureTimeout(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_Window *window,
+    SDL_GPUTexture **swapchain_texture,
+    Uint32 *swapchain_texture_width,
+    Uint32 *swapchain_texture_height,
+    Sint32 timeoutMS)
+{
+    (void)command_buffer;
+    (void)window;
+    driver.last_acquire_swapchain_timeout = timeoutMS;
+    ++driver.acquire_swapchain_calls;
+    if (driver.acquire_swapchain_result && driver.acquire_swapchain_gives_texture) {
+        *swapchain_texture = (SDL_GPUTexture *)&driver.fake_swapchain_texture;
+        if (swapchain_texture_width) {
+            *swapchain_texture_width = 320;
+        }
+        if (swapchain_texture_height) {
+            *swapchain_texture_height = 200;
+        }
+    } else {
+        *swapchain_texture = NULL;
+        if (swapchain_texture_width) {
+            *swapchain_texture_width = 0;
+        }
+        if (swapchain_texture_height) {
+            *swapchain_texture_height = 0;
+        }
+    }
+    return driver.acquire_swapchain_result;
+}
+
+static bool Fake_WaitForFencesTimeout(
+    SDL_GPURenderer *renderer,
+    bool wait_all,
+    SDL_GPUFence *const *fences,
+    Uint32 num_fences,
+    Sint32 timeoutMS)
+{
+    (void)renderer;
+    (void)fences;
+    driver.last_wait_fences_all = wait_all;
+    driver.last_wait_fences_count = num_fences;
+    driver.last_wait_fences_timeout = timeoutMS;
+    ++driver.wait_fences_calls;
+    if (!driver.wait_fences_result) {
+        SDL_ClearError();
+    }
+    return driver.wait_fences_result;
 }
 
 static void Fake_BeginRenderPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPURenderPassInfo *info)
@@ -383,6 +467,7 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(BindVertexStorageBuffers, Fake)
     ASSIGN_DRIVER_FUNC(BindVertexStorageTextures, Fake)
     ASSIGN_DRIVER_FUNC(Blit, Fake)
+    ASSIGN_DRIVER_FUNC(Cancel, Fake)
     ASSIGN_DRIVER_FUNC(CreateBuffer, Fake)
     ASSIGN_DRIVER_FUNC(CreateComputePipeline, Fake)
     ASSIGN_DRIVER_FUNC(CreateGraphicsPipeline, Fake)
@@ -411,6 +496,9 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(SupportsTextureFormat, Fake)
     ASSIGN_DRIVER_FUNC(UploadToBuffer, Fake)
     ASSIGN_DRIVER_FUNC(UploadToTexture, Fake)
+    ASSIGN_DRIVER_FUNC(WaitAndAcquireSwapchainTextureTimeout, Fake)
+    ASSIGN_DRIVER_FUNC(WaitForFencesTimeout, Fake)
+    ASSIGN_DRIVER_FUNC(WaitForSwapchainTimeout, Fake)
     result->shader_formats = SDL_GPU_SHADERFORMAT_PRIVATE;
     return result;
 }
@@ -1758,6 +1846,153 @@ static void overflow_and_invalid_enum_guards(void)
     SDL_Quit();
 }
 
+static void wait_timeouts(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = SDL_CreateWindow("gpu_wait_timeouts", 320, 200, 0);
+    SDL_GPUFence *fences[2] = {
+        (SDL_GPUFence *)&driver.fake_fences[0],
+        (SDL_GPUFence *)&driver.fake_fences[1]
+    };
+    SDL_GPUFence *fences_with_null[2] = { fences[0], NULL };
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *tex = NULL;
+    Uint32 w = 999, h = 999;
+
+    REQUIRE(window != NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    /* Invalid parameter validation */
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUFencesTimeout(NULL, true, fences, 1, 0));
+    CHECK(*SDL_GetError() != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, NULL, 1, 0));
+    CHECK(*SDL_GetError() != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, fences_with_null, 2, 10));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(driver.wait_fences_calls, 0);
+
+    /* Zero fences succeeds immediately without calling the backend */
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, NULL, 0, 0));
+    CHECK_INT(driver.wait_fences_calls, 0);
+
+    /* Fence timeout propagation (timeout vs success, wait_all, negative/zero/positive) */
+    driver.wait_fences_result = false;
+    SDL_SetError("stale error");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, fences, 2, 0));
+    CHECK_INT(driver.wait_fences_calls, 1);
+    CHECK(driver.last_wait_fences_all == true);
+    CHECK_INT(driver.last_wait_fences_count, 2);
+    CHECK_INT(driver.last_wait_fences_timeout, 0);
+    CHECK(*SDL_GetError() == '\0');
+
+    driver.wait_fences_result = true;
+    CHECK(SDL_WaitForGPUFencesTimeout(device, false, fences, 2, 25));
+    CHECK_INT(driver.wait_fences_calls, 2);
+    CHECK(driver.last_wait_fences_all == false);
+    CHECK_INT(driver.last_wait_fences_timeout, 25);
+
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, fences, 1, -1));
+    CHECK_INT(driver.wait_fences_calls, 3);
+    CHECK_INT(driver.last_wait_fences_timeout, -1);
+
+    /* Swapchain wait timeout validation and dispatch */
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(NULL, window, 0));
+    CHECK(*SDL_GetError() != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, NULL, 0));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(driver.wait_swapchain_calls, 0);
+
+    driver.wait_swapchain_result = false;
+    SDL_SetError("stale error");
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 15));
+    CHECK_INT(driver.wait_swapchain_calls, 1);
+    CHECK_INT(driver.last_wait_swapchain_timeout, 15);
+    CHECK(*SDL_GetError() == '\0');
+
+    driver.wait_swapchain_result = true;
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, -1));
+    CHECK_INT(driver.wait_swapchain_calls, 2);
+    CHECK_INT(driver.last_wait_swapchain_timeout, -1);
+
+    /* WaitAndAcquireSwapchainTextureTimeout validation and swapchain_texture_acquired tracking */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+
+    SDL_ClearError();
+    CHECK(!SDL_WaitAndAcquireGPUSwapchainTextureTimeout(NULL, window, &tex, &w, &h, 0));
+    CHECK(*SDL_GetError() != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, NULL, &tex, &w, &h, 0));
+    CHECK(*SDL_GetError() != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, NULL, &w, &h, 0));
+    CHECK(*SDL_GetError() != '\0');
+    CHECK_INT(driver.acquire_swapchain_calls, 0);
+
+    /* Timeout yields true with NULL texture and leaves command buffer cancelable */
+    driver.acquire_swapchain_result = true;
+    driver.acquire_swapchain_gives_texture = false;
+    tex = (SDL_GPUTexture *)&driver.fake_swapchain_texture;
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, &tex, &w, &h, 12));
+    CHECK(tex == NULL);
+    CHECK_INT(w, 0);
+    CHECK_INT(h, 0);
+    CHECK_INT(driver.last_acquire_swapchain_timeout, 12);
+    assertion_count = 0;
+    CHECK(SDL_CancelGPUCommandBuffer(cmd));
+    CHECK_INT(assertion_count, 0);
+
+    /* Successful acquire marks command buffer as having acquired swapchain texture */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    driver.acquire_swapchain_result = true;
+    driver.acquire_swapchain_gives_texture = true;
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, &tex, &w, &h, 50));
+    CHECK(tex == (SDL_GPUTexture *)&driver.fake_swapchain_texture);
+    CHECK_INT(w, 320);
+    CHECK_INT(h, 200);
+    CHECK_INT(driver.last_acquire_swapchain_timeout, 50);
+    assertion_count = 0;
+    CHECK(!SDL_CancelGPUCommandBuffer(cmd));
+    CHECK_INT(assertion_count, 1);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    /* Acquiring during an active pass asserts in debug mode */
+    {
+        SDL_GPUTexture *color_tex = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1);
+        SDL_GPUColorTargetInfo color_target;
+        SDL_GPURenderPass *pass;
+        const int calls_before = driver.acquire_swapchain_calls;
+
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmd != NULL);
+        SDL_zero(color_target);
+        color_target.texture = color_tex;
+        color_target.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        color_target.store_op = SDL_GPU_STOREOP_STORE;
+        pass = SDL_BeginGPURenderPass(cmd, &color_target, 1, NULL);
+        REQUIRE(pass != NULL);
+
+        assertion_count = 0;
+        CHECK(!SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, &tex, NULL, NULL, 10));
+        CHECK_INT(assertion_count, 1);
+        CHECK_INT(driver.acquire_swapchain_calls, calls_before);
+
+        SDL_EndGPURenderPass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+        SDL_ReleaseGPUTexture(device, color_tex);
+    }
+
+    SDL_DestroyWindow(window);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -1772,6 +2007,7 @@ static const RegressionCase cases[] = {
     { "create_device_properties_oom", create_device_properties_oom },
     { "dual_source_blending_validation", dual_source_blending_validation },
     { "overflow_and_invalid_enum_guards", overflow_and_invalid_enum_guards },
+    { "wait_timeouts", wait_timeouts },
     { NULL, NULL }
 };
 

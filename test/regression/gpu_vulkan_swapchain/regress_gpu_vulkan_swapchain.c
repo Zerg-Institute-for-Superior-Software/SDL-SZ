@@ -1554,6 +1554,105 @@ static void non_swapchain_submit_cleanup(void)
     SDL_Quit();
 }
 
+/* Bounded waits on fences and swapchain acquisition return cleanly on timeout without recreating the swapchain */
+static void wait_timeout_fence_and_swapchain(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = CreateClaimedWindow(device);
+    SDL_GPUFence *fences[2];
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *texture = NULL;
+    Uint32 w = 0, h = 0;
+    int swapchains_before;
+
+    /* 1. Fence wait timeout: pending submissions return false with cleared error */
+    fake_queue.busy = true;
+    fences[0] = SubmitEmptyCommandBuffer(device);
+    fences[1] = SubmitEmptyCommandBuffer(device);
+    CHECK_INT(fake_queue.num_submissions, 2);
+
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, fences, 2, 0));
+    CHECK(*SDL_GetError() == '\0');
+    CHECK(fake_queue.last_wait_timeout == 0);
+    CHECK_INT(fake_queue.num_submissions, 2);
+
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, false, fences, 2, 10));
+    CHECK(*SDL_GetError() == '\0');
+    CHECK(fake_queue.last_wait_timeout == SDL_MS_TO_NS(10ULL));
+
+    /* Finish only the first submission: wait_all=true still times out, wait_all=false succeeds */
+    FakeFinishSubmission();
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, fences, 2, 5));
+    CHECK(*SDL_GetError() == '\0');
+    CHECK(SDL_WaitForGPUFencesTimeout(device, false, fences, 2, 0));
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, &fences[0], 1, 0));
+
+    /* Infinite timeout (-1) drains the remaining submission */
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, fences, 2, -1));
+    CHECK(fake_queue.last_wait_timeout == UINT64_MAX);
+    CHECK_INT(fake_queue.num_submissions, 0);
+    SDL_ReleaseGPUFence(device, fences[0]);
+    SDL_ReleaseGPUFence(device, fences[1]);
+
+    /* 2. Swapchain wait timeout with 1 allowed frame in flight */
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 1));
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(fake_queue.num_submissions, 1);
+
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    CHECK(*SDL_GetError() == '\0');
+
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 15));
+    CHECK(*SDL_GetError() == '\0');
+
+    /* WaitAndAcquire with positive timeout while in-flight fence is busy returns true with NULL texture */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, &texture, &w, &h, 15));
+    CHECK(texture == NULL);
+    CHECK_INT(w, 0);
+    CHECK_INT(h, 0);
+    CHECK(SDL_CancelGPUCommandBuffer(cmd));
+
+    /* Drain the in-flight frame, then verify WaitForGPUSwapchainTimeout succeeds immediately */
+    FakeFinishSubmission();
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+
+    /* 3. vkAcquireNextImageKHR returning VK_TIMEOUT yields NULL texture without recreating swapchain */
+    swapchains_before = fake_queue.num_new_swapchains;
+    fake_queue.acquire_result = VK_TIMEOUT;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, &texture, &w, &h, 25));
+    CHECK(texture == NULL);
+    CHECK_INT(fake_queue.num_new_swapchains, swapchains_before);
+    CHECK(fake_queue.last_acquire_timeout > 0 && fake_queue.last_acquire_timeout <= SDL_MS_TO_NS(25ULL));
+    CHECK(SDL_CancelGPUCommandBuffer(cmd));
+
+    /* Next acquire succeeds cleanly */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_WaitAndAcquireGPUSwapchainTextureTimeout(cmd, window, &texture, &w, &h, 25));
+    CHECK(texture != NULL);
+    CHECK_INT(w, 64);
+    CHECK_INT(h, 64);
+    ClearTexture(cmd, texture);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, -1));
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1579,6 +1678,7 @@ static const RegressionCase cases[] = {
     { "destroy_lost_device_out_of_memory", destroy_lost_device_out_of_memory },
     { "failed_reset", failed_reset },
     { "non_swapchain_submit_cleanup", non_swapchain_submit_cleanup },
+    { "wait_timeout_fence_and_swapchain", wait_timeout_fence_and_swapchain },
     { NULL, NULL }
 };
 

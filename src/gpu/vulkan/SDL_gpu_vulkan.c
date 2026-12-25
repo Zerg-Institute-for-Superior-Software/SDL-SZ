@@ -1295,7 +1295,16 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(VulkanRenderer *renderer, VulkanC
 static void VULKAN_INTERNAL_ReturnUniformBufferToPool(VulkanRenderer *renderer, VulkanUniformBuffer *uniformBuffer);
 static void VULKAN_ReleaseTexture(SDL_GPURenderer *driverData, SDL_GPUTexture *texture);
 static void VULKAN_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window);
+typedef enum VulkanWaitResult
+{
+    VULKAN_WAIT_SUCCESS = 0,
+    VULKAN_WAIT_TIMEOUT,
+    VULKAN_WAIT_ERROR
+} VulkanWaitResult;
+
 static bool VULKAN_Wait(SDL_GPURenderer *driverData);
+static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences, Sint32 timeoutMS);
+static bool VULKAN_WaitForFencesTimeout(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences, Sint32 timeoutMS);
 static bool VULKAN_WaitForFences(SDL_GPURenderer *driverData, bool waitAll, SDL_GPUFence *const *fences, Uint32 numFences);
 static bool VULKAN_INTERNAL_Submit(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUFence **fence, bool insideCommand);
 static bool VULKAN_Submit(SDL_GPUCommandBuffer *commandBuffer);
@@ -11895,9 +11904,10 @@ static Uint32 VULKAN_INTERNAL_RecreateSwapchain(
     return VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
 }
 
-static bool VULKAN_WaitForSwapchain(
+static bool VULKAN_WaitForSwapchainTimeout(
     SDL_GPURenderer *driverData,
-    SDL_Window *window)
+    SDL_Window *window,
+    Sint32 timeoutMS)
 {
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
     WindowData *windowData = VULKAN_INTERNAL_FetchWindowData(window);
@@ -11907,16 +11917,24 @@ static bool VULKAN_WaitForSwapchain(
     }
 
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
-        if (!VULKAN_WaitForFences(
+        if (!VULKAN_WaitForFencesTimeout(
             driverData,
             true,
             &windowData->inFlightFences[windowData->frameCounter],
-            1)) {
+            1,
+            timeoutMS)) {
             return false;
         }
     }
 
     return true;
+}
+
+static bool VULKAN_WaitForSwapchain(
+    SDL_GPURenderer *driverData,
+    SDL_Window *window)
+{
+    return VULKAN_WaitForSwapchainTimeout(driverData, window, -1);
 }
 
 // Makes room for one more swapchain image
@@ -11971,7 +11989,7 @@ static bool VULKAN_INTERNAL_ReservePresentData(
 }
 
 static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
-    bool block,
+    Sint32 timeoutMS,
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_Window *window,
     SDL_GPUTexture **swapchainTexture,
@@ -11985,6 +12003,7 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
     VkResult acquireResult = VK_SUCCESS;
     VulkanTextureContainer *swapchainTextureContainer = NULL;
     VulkanPresentData *presentData;
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
 
     *swapchainTexture = NULL;
     if (swapchainTextureWidth) {
@@ -12057,13 +12076,18 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
     }
 
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
-        if (block) {
-            // If we are blocking, just wait for the fence!
-            if (!VULKAN_WaitForFences(
+        if (timeoutMS != 0) {
+            // Wait up to timeoutMS for the in-flight frame fence
+            VulkanWaitResult waitRes = VULKAN_INTERNAL_WaitForFencesTimeout(
                 (SDL_GPURenderer *)renderer,
                 true,
                 &windowData->inFlightFences[windowData->frameCounter],
-                1)) {
+                1,
+                timeoutMS);
+            if (waitRes == VULKAN_WAIT_TIMEOUT) {
+                return true;
+            }
+            if (waitRes == VULKAN_WAIT_ERROR) {
                 return false;
             }
         } else {
@@ -12090,10 +12114,19 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
 
     // Finally, try to acquire!
     for (Uint32 retryCount = 0; ; retryCount += 1) {
+        Uint64 acquireTimeoutNS;
+        if (timeoutMS < 0) {
+            acquireTimeoutNS = SDL_MAX_UINT64;
+        } else if (timeoutMS == 0) {
+            acquireTimeoutNS = 0;
+        } else {
+            const Uint64 now = SDL_GetTicksNS();
+            acquireTimeoutNS = (now >= deadlineNS) ? 0 : (deadlineNS - now);
+        }
         acquireResult = renderer->vkAcquireNextImageKHR(
             renderer->logicalDevice,
             windowData->swapchain,
-            SDL_MAX_UINT64,
+            acquireTimeoutNS,
             windowData->imageAvailableSemaphore[windowData->frameCounter],
             VK_NULL_HANDLE,
             &swapchainImageIndex);
@@ -12104,6 +12137,11 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
 
         if (acquireResult == VK_ERROR_DEVICE_LOST) {
             CHECK_VULKAN_ERROR_AND_RETURN(acquireResult, vkAcquireNextImageKHR, false);
+        }
+
+        // Timed out or not ready — texture stays NULL, not an error
+        if (acquireResult == VK_TIMEOUT || acquireResult == VK_NOT_READY) {
+            return true;
         }
 
         // Surface lost — flag for surface + swapchain recreation on next call
@@ -12201,7 +12239,7 @@ static bool VULKAN_AcquireSwapchainTexture(
     Uint32 *swapchain_texture_height
 ) {
     return VULKAN_INTERNAL_AcquireSwapchainTexture(
-        false,
+        0,
         command_buffer,
         window,
         swapchain_texture,
@@ -12217,7 +12255,24 @@ static bool VULKAN_WaitAndAcquireSwapchainTexture(
     Uint32 *swapchain_texture_height
 ) {
     return VULKAN_INTERNAL_AcquireSwapchainTexture(
-        true,
+        -1,
+        command_buffer,
+        window,
+        swapchain_texture,
+        swapchain_texture_width,
+        swapchain_texture_height);
+}
+
+static bool VULKAN_WaitAndAcquireSwapchainTextureTimeout(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_Window *window,
+    SDL_GPUTexture **swapchain_texture,
+    Uint32 *swapchain_texture_width,
+    Uint32 *swapchain_texture_height,
+    Sint32 timeoutMS
+) {
+    return VULKAN_INTERNAL_AcquireSwapchainTexture(
+        timeoutMS,
         command_buffer,
         window,
         swapchain_texture,
@@ -12547,14 +12602,16 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(
     }
 }
 
-static bool VULKAN_WaitForFences(
+static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
     SDL_GPURenderer *driverData,
     bool waitAll,
     SDL_GPUFence *const *fences,
-    Uint32 numFences)
+    Uint32 numFences,
+    Sint32 timeoutMS)
 {
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
     VkFence *vkFences = SDL_stack_alloc(VkFence, numFences);
+    const Uint64 timeoutNS = (timeoutMS < 0) ? SDL_MAX_UINT64 : SDL_MS_TO_NS((Uint64)timeoutMS);
     VkResult result;
 
     if (vkFences == NULL) {
@@ -12570,11 +12627,16 @@ static bool VULKAN_WaitForFences(
         numFences,
         vkFences,
         waitAll,
-        SDL_MAX_UINT64);
+        timeoutNS);
 
     SDL_stack_free(vkFences);
 
-    CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, false);
+    if (result == VK_TIMEOUT) {
+        SDL_ClearError();
+        return VULKAN_WAIT_TIMEOUT;
+    }
+
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, VULKAN_WAIT_ERROR);
 
     SDL_LockMutex(renderer->submitLock);
 
@@ -12595,7 +12657,26 @@ static bool VULKAN_WaitForFences(
 
     SDL_UnlockMutex(renderer->submitLock);
 
-    return true;
+    return VULKAN_WAIT_SUCCESS;
+}
+
+static bool VULKAN_WaitForFencesTimeout(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences,
+    Sint32 timeoutMS)
+{
+    return VULKAN_INTERNAL_WaitForFencesTimeout(driverData, waitAll, fences, numFences, timeoutMS) == VULKAN_WAIT_SUCCESS;
+}
+
+static bool VULKAN_WaitForFences(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences)
+{
+    return VULKAN_WaitForFencesTimeout(driverData, waitAll, fences, numFences, -1);
 }
 
 static bool VULKAN_Wait(

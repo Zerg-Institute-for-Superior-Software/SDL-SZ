@@ -2034,36 +2034,58 @@ static bool WEBGPU_QueryFence(SDL_GPURenderer *device, SDL_GPUFence *fence)
     return WEBGPU_INTERNAL_QueryFence((WebGPURenderer *)device, (WebGPUFence *)fence);
 }
 
-static bool WEBGPU_INTERNAL_WaitForFences(WebGPURenderer *renderer, bool waitAll, WebGPUFence *const *fences, Uint32 num_fences)
+static bool WEBGPU_INTERNAL_WaitForFencesTimeout(WebGPURenderer *renderer, bool waitAll, WebGPUFence *const *fences, Uint32 num_fences, Sint32 timeoutMS)
 {
     Uint32 triggeredFenceCount = 0;
     Uint32 triggeredFenceThreshold = waitAll ? num_fences : 1;
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
 
     while (triggeredFenceCount < triggeredFenceThreshold) {
         triggeredFenceCount = 0;
 
-        for (int i = 0; i < num_fences; i++) {
+        for (Uint32 i = 0; i < num_fences; i++) {
             if (WEBGPU_INTERNAL_QueryFence(renderer, fences[i])) {
                 triggeredFenceCount++;
             }
-
-            // Spin to appease Emscripten.
-            WEBGPU_INTERNAL_Spin();
         }
+
+        if (triggeredFenceCount >= triggeredFenceThreshold) {
+            break;
+        }
+
+        if (timeoutMS == 0 || (timeoutMS > 0 && SDL_GetTicksNS() >= deadlineNS)) {
+            SDL_ClearError();
+            return false;
+        }
+
+        // Spin to appease Emscripten.
+        WEBGPU_INTERNAL_Spin();
     }
 
     return true;
 }
 
+static bool WEBGPU_INTERNAL_WaitForFences(WebGPURenderer *renderer, bool waitAll, WebGPUFence *const *fences, Uint32 num_fences)
+{
+    return WEBGPU_INTERNAL_WaitForFencesTimeout(renderer, waitAll, fences, num_fences, -1);
+}
+
 static void WEBGPU_INTERNAL_HandlePendingDestroys(WebGPURenderer *renderer);
+
+static bool WEBGPU_WaitForFencesTimeout(SDL_GPURenderer *device, bool waitAll, SDL_GPUFence *const *fences, Uint32 num_fences, Sint32 timeoutMS)
+{
+    bool result = WEBGPU_INTERNAL_WaitForFencesTimeout((WebGPURenderer *)device, waitAll, (WebGPUFence *const *)fences, num_fences, timeoutMS);
+
+    if (result) {
+        WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device);
+    }
+
+    return result;
+}
 
 static bool WEBGPU_WaitForFences(SDL_GPURenderer *device, bool waitAll, SDL_GPUFence *const *fences, Uint32 num_fences)
 {
-    bool result = WEBGPU_INTERNAL_WaitForFences((WebGPURenderer *)device, waitAll, (WebGPUFence *const *)fences, num_fences);
-
-    WEBGPU_INTERNAL_HandlePendingDestroys((WebGPURenderer *)device);
-
-    return result;
+    return WEBGPU_WaitForFencesTimeout(device, waitAll, fences, num_fences, -1);
 }
 
 static bool WEBGPU_Wait(SDL_GPURenderer *driverData)
@@ -5260,21 +5282,31 @@ static void WEBGPU_SetScissor(SDL_GPUCommandBuffer *commandBuffer, const SDL_Rec
     }
 }
 
-static bool WEBGPU_WaitAndAcquireSwapchainTexture(SDL_GPUCommandBuffer *command_buffer, SDL_Window *window, SDL_GPUTexture **swapchain_texture, Uint32 *swapchain_texture_width, Uint32 *swapchain_texture_height)
+static bool WEBGPU_WaitAndAcquireSwapchainTextureTimeout(SDL_GPUCommandBuffer *command_buffer, SDL_Window *window, SDL_GPUTexture **swapchain_texture, Uint32 *swapchain_texture_width, Uint32 *swapchain_texture_height, Sint32 timeoutMS)
 {
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
     bool result = WEBGPU_AcquireSwapchainTexture(command_buffer, window, swapchain_texture, swapchain_texture_width, swapchain_texture_height);
 
-    while (*swapchain_texture == NULL) {
+    if (timeoutMS == 0) {
+        return result;
+    }
+
+    while (result && *swapchain_texture == NULL) {
+        if (timeoutMS > 0 && SDL_GetTicksNS() >= deadlineNS) {
+            break;
+        }
+
         WEBGPU_INTERNAL_Spin();
 
         result = WEBGPU_AcquireSwapchainTexture(command_buffer, window, swapchain_texture, swapchain_texture_width, swapchain_texture_height);
-
-        if (!result) {
-            break;
-        }
     }
 
     return result;
+}
+
+static bool WEBGPU_WaitAndAcquireSwapchainTexture(SDL_GPUCommandBuffer *command_buffer, SDL_Window *window, SDL_GPUTexture **swapchain_texture, Uint32 *swapchain_texture_width, Uint32 *swapchain_texture_height)
+{
+    return WEBGPU_WaitAndAcquireSwapchainTextureTimeout(command_buffer, window, swapchain_texture, swapchain_texture_width, swapchain_texture_height, -1);
 }
 
 static void WEBGPU_ReleaseTexture(SDL_GPURenderer *renderer, SDL_GPUTexture *texture)
@@ -6417,10 +6449,18 @@ static bool WEBGPU_Cancel(SDL_GPUCommandBuffer *commandBuffer)
 }
 
 // -- UNIMPLEMENTED FUNCTIONS --
-static bool WEBGPU_WaitForSwapchain(SDL_GPURenderer *driverData, SDL_Window *window)
+static bool WEBGPU_WaitForSwapchainTimeout(SDL_GPURenderer *driverData, SDL_Window *window, Sint32 timeoutMS)
 {
+    (void)driverData;
+    (void)window;
+    (void)timeoutMS;
     // WEBGPU_WaitForSwapchain is unimplemented since WebGPU abstracts away the swapchain from the user.
     return true;
+}
+
+static bool WEBGPU_WaitForSwapchain(SDL_GPURenderer *driverData, SDL_Window *window)
+{
+    return WEBGPU_WaitForSwapchainTimeout(driverData, window, -1);
 }
 
 static float WEBGPU_GetTimestampFrequency(SDL_GPURenderer *driverData)

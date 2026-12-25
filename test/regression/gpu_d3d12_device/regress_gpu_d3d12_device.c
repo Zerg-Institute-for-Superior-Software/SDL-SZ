@@ -2160,6 +2160,58 @@ static void structured_buffer_stride(void)
     DestroyDevice(device);
 }
 
+/* Bounded waits on D3D12 fences respect timeoutMS for 0, positive, and infinite waits. */
+static void wait_for_fences_timeout(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    ID3D12Fence *gate = CreateFence(renderer);
+    ID3D12Fence *progress = CreateFence(renderer);
+    SDL_GPUFence *fences[2];
+
+    /* Gate the WARP command queue so fences[0] completes at gate==1 and fences[1] at gate==2. */
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, gate, 1)));
+    fences[0] = SubmitAndAcquireFence(device);
+    REQUIRE(fences[0] != NULL);
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Signal(renderer->commandQueue, progress, 1)));
+    REQUIRE(SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, gate, 2)));
+    fences[1] = SubmitAndAcquireFence(device);
+    REQUIRE(fences[1] != NULL);
+
+    /* Non-blocking (0ms) and short bounded (20ms) waits time out cleanly with empty SDL_GetError(). */
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, fences, 2, 0));
+    CHECK(*SDL_GetError() == '\0');
+
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, false, fences, 2, 20));
+    CHECK(*SDL_GetError() == '\0');
+
+    /* Release gate 1 -> fences[0] completes while fences[1] remains blocked. */
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 1)));
+    REQUIRE(SUCCEEDED(ID3D12Fence_SetEventOnCompletion(progress, 1, NULL)));
+
+    CHECK(SDL_WaitForGPUFencesTimeout(device, false, fences, 2, 1000));
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, &fences[0], 1, 0));
+
+    SDL_SetError("stale");
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, fences, 2, 20));
+    CHECK(*SDL_GetError() == '\0');
+
+    /* Release gate 2 -> both fences complete with bounded and infinite waits. */
+    REQUIRE(SUCCEEDED(ID3D12Fence_Signal(gate, 2)));
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, fences, 2, 5000));
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, fences, 2, -1));
+    CHECK(SDL_QueryGPUFence(device, fences[0]));
+    CHECK(SDL_QueryGPUFence(device, fences[1]));
+
+    SDL_ReleaseGPUFence(device, fences[0]);
+    SDL_ReleaseGPUFence(device, fences[1]);
+    ID3D12Fence_Release(gate);
+    ID3D12Fence_Release(progress);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -2181,6 +2233,7 @@ static const RegressionCase cases[] = {
     { "serialized_root_signature_released", serialized_root_signature_released },
     { "failed_compute_pipeline_creation", failed_compute_pipeline_creation },
     { "structured_buffer_stride", structured_buffer_stride },
+    { "wait_for_fences_timeout", wait_for_fences_timeout },
     { NULL, NULL }
 };
 

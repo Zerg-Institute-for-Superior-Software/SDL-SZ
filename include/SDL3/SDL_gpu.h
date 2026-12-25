@@ -5569,6 +5569,33 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUSwapchain(
     SDL_Window *window);
 
 /**
+ * Blocks the thread until all presenting command buffers are finished
+ * executing, or until a timeout expires.
+ *
+ * \param device a GPU context.
+ * \param window a window that has been claimed.
+ * \param timeoutMS the maximum time to wait, in milliseconds, 0 to poll
+ *                  without blocking, or -1 to wait indefinitely.
+ * \returns true if the swapchain became ready, false if the timeout elapsed
+ *          or an error occurred; call SDL_GetError() to distinguish an error
+ *          (non-empty message) from a clean timeout (empty message).
+ *
+ * \threadsafety This function should only be called from the thread that
+ *               created the window.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_WaitForGPUSwapchain
+ * \sa SDL_AcquireGPUSwapchainTexture
+ * \sa SDL_WaitAndAcquireGPUSwapchainTextureTimeout
+ * \sa SDL_SetGPUAllowedFramesInFlight
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUSwapchainTimeout(
+    SDL_GPUDevice *device,
+    SDL_Window *window,
+    Sint32 timeoutMS);
+
+/**
  * Blocks the thread until a swapchain texture is available to be acquired,
  * and then acquires it.
  *
@@ -5623,6 +5650,47 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitAndAcquireGPUSwapchainTexture(
     SDL_GPUTexture **swapchain_texture,
     Uint32 *swapchain_texture_width,
     Uint32 *swapchain_texture_height);
+
+/**
+ * Blocks the thread until a swapchain texture is available to be acquired or
+ * until a timeout expires, and acquires it if available.
+ *
+ * If `timeoutMS` is negative, this behaves like
+ * SDL_WaitAndAcquireGPUSwapchainTexture() and waits indefinitely. If
+ * `timeoutMS` is 0, this behaves like SDL_AcquireGPUSwapchainTexture() and
+ * does not block. If `timeoutMS` is positive and no swapchain texture becomes
+ * available within the allotted time, `*swapchain_texture` is set to NULL and
+ * this function returns true (not an error).
+ *
+ * \param command_buffer a command buffer.
+ * \param window a window that has been claimed.
+ * \param swapchain_texture a pointer filled in with a swapchain texture
+ *                          handle, or NULL if unavailable or timed out.
+ * \param swapchain_texture_width a pointer filled in with the swapchain
+ *                                texture width, may be NULL.
+ * \param swapchain_texture_height a pointer filled in with the swapchain
+ *                                 texture height, may be NULL.
+ * \param timeoutMS the maximum time to wait, in milliseconds, 0 to avoid
+ *                  blocking, or -1 to wait indefinitely.
+ * \returns true on success (including timeout with NULL texture), false on
+ *          error; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called from the thread that
+ *               created the window.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_WaitAndAcquireGPUSwapchainTexture
+ * \sa SDL_AcquireGPUSwapchainTexture
+ * \sa SDL_WaitForGPUSwapchainTimeout
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_WaitAndAcquireGPUSwapchainTextureTimeout(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_Window *window,
+    SDL_GPUTexture **swapchain_texture,
+    Uint32 *swapchain_texture_width,
+    Uint32 *swapchain_texture_height,
+    Sint32 timeoutMS);
 
 /**
  * Submits a command buffer so its commands can be processed on the GPU.
@@ -5735,6 +5803,35 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUFences(
     bool wait_all,
     SDL_GPUFence *const *fences,
     Uint32 num_fences);
+
+/**
+ * Blocks the thread until the given fences are signaled, or until a timeout
+ * expires.
+ *
+ * \param device a GPU context.
+ * \param wait_all if false, wait for any fence to be signaled; if true, wait
+ *                 for all fences to be signaled.
+ * \param fences an array of fences to wait on.
+ * \param num_fences the number of fences in the fences array.
+ * \param timeoutMS the maximum time to wait, in milliseconds, 0 to poll
+ *                  without blocking, or -1 to wait indefinitely.
+ * \returns true if the wait condition was satisfied, false if the timeout
+ *          elapsed or an error occurred; call SDL_GetError() to distinguish
+ *          an error (non-empty message) from a clean timeout (empty message).
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_WaitForGPUFences
+ * \sa SDL_QueryGPUFence
+ * \sa SDL_SubmitGPUCommandBufferAndAcquireFence
+ * \sa SDL_WaitForGPUIdle
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUFencesTimeout(
+    SDL_GPUDevice *device,
+    bool wait_all,
+    SDL_GPUFence *const *fences,
+    Uint32 num_fences,
+    Sint32 timeoutMS);
 
 /**
  * Checks the status of a fence.

@@ -1514,6 +1514,9 @@ SDL3_0.0.0 {
     SDL_CompareAndSwapAtomicPointerWeakWithOrder;
     SDL_SetAtomicPointerWithOrder;
     SDL_GetAtomicPointerWithOrder;
+    SDL_WaitForGPUSwapchainTimeout;
+    SDL_WaitAndAcquireGPUSwapchainTextureTimeout;
+    SDL_WaitForGPUFencesTimeout;
     # extra symbols go here (don't modify this line)
   local: *;
 };
