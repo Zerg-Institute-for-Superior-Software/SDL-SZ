@@ -19,6 +19,7 @@ if(WIN32)
             unfocusable_popup_while_inactive
             text_input_in_popup_menu
             win32_corner_preference
+            preferred_system_theme
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

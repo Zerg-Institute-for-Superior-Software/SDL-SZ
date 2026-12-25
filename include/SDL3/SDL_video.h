@@ -640,6 +640,24 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetVideoDriver(int index);
 extern SDL_DECLSPEC const char * SDLCALL SDL_GetCurrentVideoDriver(void);
 
 /**
+ * Set the preferred system theme.
+ *
+ * This is a hint to the system to use the preferred theme for the
+ * application's windows (for example, forcing dark or light window
+ * decorations on platforms that support it). Pass SDL_SYSTEM_THEME_UNKNOWN to
+ * follow the system theme.
+ *
+ * \param theme the preferred system theme: light, dark, or unknown for auto.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetSystemTheme
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_SetPreferredSystemTheme(SDL_SystemTheme theme);
+
+/**
  * Get the current system theme.
  *
  * \returns the current system theme, light, dark, or unknown.

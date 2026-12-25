@@ -2784,8 +2784,12 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     case WM_SETTINGCHANGE:
         if (wParam == 0 && lParam != 0 && SDL_wcscmp((wchar_t *)lParam, L"ImmersiveColorSet") == 0) {
-            SDL_SetSystemTheme(WIN_GetSystemTheme());
-            WIN_UpdateDarkModeForHWND(hwnd);
+            SDL_VideoDevice *videodev = SDL_GetVideoDevice();
+            if (videodev && videodev->preferred_theme == SDL_SYSTEM_THEME_UNKNOWN) {
+                const SDL_SystemTheme theme = WIN_GetSystemTheme();
+                SDL_SetSystemTheme(theme);
+                WIN_SetDarkModeColorsForHWND(videodev, hwnd, (theme == SDL_SYSTEM_THEME_DARK));
+            }
         }
         if (wParam == SPI_SETMOUSE || wParam == SPI_SETMOUSESPEED) {
             WIN_UpdateMouseSystemScale();

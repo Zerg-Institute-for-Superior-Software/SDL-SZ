@@ -1494,6 +1494,7 @@ SDL3_0.0.0 {
     SDL_HasARMSME;
     SDL_HasRISCVRVV;
     SDL_GetSIMDDispatchBackend;
+    SDL_SetPreferredSystemTheme;
     # extra symbols go here (don't modify this line)
   local: *;
 };

@@ -1493,3 +1493,4 @@ _SDL_HasAVX10
 _SDL_HasARMSME
 _SDL_HasRISCVRVV
 _SDL_GetSIMDDispatchBackend
+_SDL_SetPreferredSystemTheme

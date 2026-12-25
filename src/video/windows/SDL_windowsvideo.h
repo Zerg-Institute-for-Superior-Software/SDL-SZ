@@ -471,6 +471,11 @@ typedef struct tagINPUTCONTEXT2
 } INPUTCONTEXT2, *PINPUTCONTEXT2, NEAR *NPINPUTCONTEXT2, FAR *LPINPUTCONTEXT2;
 #endif
 
+// Dark mode support (Win 10 20H1+ / Win 11)
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+
 // Corner rounding support  (Win 11+)
 #ifndef DWMWA_EXTENDED_FRAME_BOUNDS
 #define DWMWA_EXTENDED_FRAME_BOUNDS 9
@@ -580,6 +585,9 @@ struct SDL_VideoData
                                         UINT             *dpiY );
     HRESULT (WINAPI *SetProcessDpiAwareness)(PROCESS_DPI_AWARENESS dpiAwareness);
 
+    // Dark mode / composition attribute functions
+    BOOL (WINAPI *SetWindowCompositionAttribute)(HWND, const WINDOWCOMPOSITIONATTRIBDATA *);
+
     // Clipboard functions
     SDL_SharedObject *shlwapiDLL;
     HRESULT (WINAPI *UrlCreateFromPathW)(PCWSTR pszPath, PWSTR pszUrl, DWORD *pcchUrl, DWORD dwFlags);
@@ -679,6 +687,7 @@ typedef struct IDirect3D9 IDirect3D9;
 extern bool D3D_LoadDLL(void **pD3DDLL, IDirect3D9 **pDirect3D9Interface);
 
 extern SDL_SystemTheme WIN_GetSystemTheme(void);
+extern void WIN_SetPreferredTheme(SDL_VideoDevice *_this, SDL_SystemTheme theme);
 extern bool WIN_IsPerMonitorV2DPIAware(SDL_VideoDevice *_this);
 
 #endif // SDL_windowsvideo_h_

@@ -410,6 +410,32 @@ static SDL_WindowEraseBackgroundMode GetEraseBackgroundModeHint(void)
     return (SDL_WindowEraseBackgroundMode)mode;
 }
 
+void WIN_SetDarkModeColorsForHWND(SDL_VideoDevice *_this, HWND hwnd, bool dark)
+{
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+    SDL_VideoData *videodata = _this->internal;
+    if (!hwnd || !WIN_IsWindowsBuildVersionAtLeast(17763)) {
+        return;
+    }
+    if (!WIN_IsWindowsBuildVersionAtLeast(18362)) {
+        WIN_SetDarkModeForHWND(hwnd, dark);
+        return;
+    }
+    BOOL value = dark ? TRUE : FALSE;
+    if (videodata->DwmSetWindowAttribute && WIN_IsWindowsBuildVersionAtLeast(18985)) {
+        videodata->DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, sizeof(value));
+    }
+    if (videodata->SetWindowCompositionAttribute) {
+        WINDOWCOMPOSITIONATTRIBDATA data = { WCA_USEDARKMODECOLORS, &value, sizeof(value) };
+        videodata->SetWindowCompositionAttribute(hwnd, &data);
+    }
+#else
+    (void)_this;
+    (void)hwnd;
+    (void)dark;
+#endif
+}
+
 static void WIN_UpdateCornerRoundingForHWND(SDL_VideoDevice *_this, HWND hwnd, DWM_WINDOW_CORNER_PREFERENCE cornerPref)
 {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
@@ -814,7 +840,7 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
             return false;
         }
 
-        WIN_UpdateDarkModeForHWND(hwnd);
+        WIN_SetDarkModeColorsForHWND(_this, hwnd, (_this->system_theme == SDL_SYSTEM_THEME_DARK));
 
         if (corner_preference != DWMWCP_DEFAULT) {
             WIN_UpdateCornerRoundingForHWND(_this, hwnd, (DWM_WINDOW_CORNER_PREFERENCE)corner_preference);

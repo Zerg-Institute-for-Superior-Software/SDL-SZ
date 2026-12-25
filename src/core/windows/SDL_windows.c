@@ -56,18 +56,6 @@ typedef enum {
     UXTHEME_APPMODE_MAX
 } UxthemePreferredAppMode;
 
-typedef enum {
-    WCA_UNDEFINED = 0,
-    WCA_USEDARKMODECOLORS = 26,
-    WCA_LAST = 27
-} WINDOWCOMPOSITIONATTRIB;
-
-typedef struct {
-    WINDOWCOMPOSITIONATTRIB Attrib;
-    PVOID pvData;
-    SIZE_T cbData;
-} WINDOWCOMPOSITIONATTRIBDATA;
-
 typedef struct {
     ULONG dwOSVersionInfoSize;
     ULONG dwMajorVersion;
@@ -77,7 +65,6 @@ typedef struct {
     WCHAR szCSDVersion[128];
 } NT_OSVERSIONINFOW;
 
-typedef bool (WINAPI *ShouldAppsUseDarkMode_t)(void);
 typedef void (WINAPI *AllowDarkModeForWindow_t)(HWND, bool);
 typedef void (WINAPI *AllowDarkModeForApp_t)(bool);
 typedef void (WINAPI *RefreshImmersiveColorPolicyState_t)(void);
@@ -288,15 +275,15 @@ static BOOL IsWindowsVersionOrGreater(WORD wMajorVersion, WORD wMinorVersion, WO
 }
 
 static DWORD WIN_BuildNumber = 0;
-static BOOL IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber)
+BOOL WIN_IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber)
 {
     if (WIN_BuildNumber != 0) {
         return (WIN_BuildNumber >= dwBuildNumber);
     }
 
-    HMODULE ntdll = LoadLibrary(TEXT("ntdll.dll"));
+    HMODULE ntdll = GetModuleHandle(TEXT("ntdll.dll"));
     if (!ntdll) {
-        return false;
+        return FALSE;
     }
     // There is no function to get Windows build number, so let's get it here via RtlGetVersion
     RtlGetVersion_t RtlGetVersionFunc = (RtlGetVersion_t)GetProcAddress(ntdll, "RtlGetVersion");
@@ -306,17 +293,22 @@ static BOOL IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber)
     if (RtlGetVersionFunc) {
         RtlGetVersionFunc(&os_info);
     }
-    FreeLibrary(ntdll);
 
     WIN_BuildNumber = (os_info.dwBuildNumber & ~0xF0000000);
     return (WIN_BuildNumber >= dwBuildNumber);
 }
 #else
-static BOOL IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber)
+BOOL WIN_IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber)
 {
+    (void)dwBuildNumber;
     return TRUE;
 }
 #endif
+
+static BOOL IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber)
+{
+    return WIN_IsWindowsBuildVersionAtLeast(dwBuildNumber);
+}
 
 // apply some static variables so we only call into the Win32 API once per process for each check.
 #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
@@ -504,46 +496,74 @@ bool WIN_WindowRectValid(const RECT *rect)
     return (rect->right > 0);
 }
 
-void WIN_UpdateDarkModeForHWND(HWND hwnd)
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+static SDL_SystemTheme WIN_PreferredTheme = SDL_SYSTEM_THEME_UNKNOWN;
+
+static UxthemePreferredAppMode WIN_PreferredUXTheme(const SDL_SystemTheme theme)
+{
+    switch (theme) {
+    case SDL_SYSTEM_THEME_DARK:
+        return UXTHEME_APPMODE_FORCE_DARK;
+    case SDL_SYSTEM_THEME_LIGHT:
+        return UXTHEME_APPMODE_FORCE_LIGHT;
+    case SDL_SYSTEM_THEME_UNKNOWN:
+    default:
+        return UXTHEME_APPMODE_ALLOW_DARK;
+    }
+}
+#endif
+
+bool WIN_UpdatePreferredTheme(SDL_SystemTheme preferredTheme)
 {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
-    if (!IsWindowsBuildVersionAtLeast(17763)) {
+    WIN_PreferredTheme = preferredTheme;
+    if (!WIN_IsWindowsBuildVersionAtLeast(17763)) {
         // Too old to support dark mode
-        return;
+        return false;
     }
     HMODULE uxtheme = LoadLibrary(TEXT("uxtheme.dll"));
     if (!uxtheme) {
-        return;
+        return false;
     }
     RefreshImmersiveColorPolicyState_t RefreshImmersiveColorPolicyStateFunc = (RefreshImmersiveColorPolicyState_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(104));
-    ShouldAppsUseDarkMode_t ShouldAppsUseDarkModeFunc = (ShouldAppsUseDarkMode_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(132));
-    AllowDarkModeForWindow_t AllowDarkModeForWindowFunc = (AllowDarkModeForWindow_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(133));
-    if (!IsWindowsBuildVersionAtLeast(18362)) {
+    if (!WIN_IsWindowsBuildVersionAtLeast(18362)) {
         AllowDarkModeForApp_t AllowDarkModeForAppFunc = (AllowDarkModeForApp_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(135));
         if (AllowDarkModeForAppFunc) {
-            AllowDarkModeForAppFunc(true);
+            AllowDarkModeForAppFunc(preferredTheme != SDL_SYSTEM_THEME_LIGHT);
         }
     } else {
         SetPreferredAppMode_t SetPreferredAppModeFunc = (SetPreferredAppMode_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(135));
         if (SetPreferredAppModeFunc) {
-            SetPreferredAppModeFunc(UXTHEME_APPMODE_ALLOW_DARK);
+            SetPreferredAppModeFunc(WIN_PreferredUXTheme(preferredTheme));
         }
     }
     if (RefreshImmersiveColorPolicyStateFunc) {
         RefreshImmersiveColorPolicyStateFunc();
     }
-    if (AllowDarkModeForWindowFunc) {
-        AllowDarkModeForWindowFunc(hwnd, true);
-    }
-    BOOL value;
-    // Check dark mode using ShouldAppsUseDarkMode, but use SDL_GetSystemTheme as a fallback
-    if (ShouldAppsUseDarkModeFunc) {
-        value = ShouldAppsUseDarkModeFunc() ? TRUE : FALSE;
-    } else {
-        value = (SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK) ? TRUE : FALSE;
-    }
     FreeLibrary(uxtheme);
-    if (!IsWindowsBuildVersionAtLeast(18362)) {
+    return true;
+#else
+    (void)preferredTheme;
+    return false;
+#endif
+}
+
+void WIN_SetDarkModeForHWND(HWND hwnd, bool enabled)
+{
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+    if (!hwnd || !WIN_IsWindowsBuildVersionAtLeast(17763)) {
+        return;
+    }
+    BOOL value = enabled ? TRUE : FALSE;
+    if (!WIN_IsWindowsBuildVersionAtLeast(18362)) {
+        HMODULE uxtheme = LoadLibrary(TEXT("uxtheme.dll"));
+        if (uxtheme) {
+            AllowDarkModeForWindow_t AllowDarkModeForWindowFunc = (AllowDarkModeForWindow_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(133));
+            if (AllowDarkModeForWindowFunc) {
+                AllowDarkModeForWindowFunc(hwnd, enabled);
+            }
+            FreeLibrary(uxtheme);
+        }
         SetProp(hwnd, TEXT("UseImmersiveDarkModeColors"), SDL_reinterpret_cast(HANDLE, SDL_static_cast(INT_PTR, value)));
     } else {
         HMODULE user32 = GetModuleHandle(TEXT("user32.dll"));
@@ -555,6 +575,48 @@ void WIN_UpdateDarkModeForHWND(HWND hwnd)
             }
         }
     }
+#else
+    (void)hwnd;
+    (void)enabled;
+#endif
+}
+
+void WIN_UpdateDarkModeForHWND(HWND hwnd)
+{
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+    if (!hwnd || !WIN_IsWindowsBuildVersionAtLeast(17763)) {
+        // Too old to support dark mode
+        return;
+    }
+
+    bool dark = false;
+    if (WIN_PreferredTheme == SDL_SYSTEM_THEME_DARK) {
+        dark = true;
+    } else if (WIN_PreferredTheme == SDL_SYSTEM_THEME_LIGHT) {
+        dark = false;
+    } else {
+        SDL_SystemTheme theme = SDL_GetSystemTheme();
+        if (theme != SDL_SYSTEM_THEME_UNKNOWN) {
+            dark = (theme == SDL_SYSTEM_THEME_DARK);
+        } else {
+            // Video subsystem may not be initialized (e.g. standalone tray); query registry directly.
+            HKEY hKey;
+            DWORD dwType = REG_DWORD;
+            DWORD regValue = ~0U;
+            DWORD length = sizeof(regValue);
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+                if (RegQueryValueExW(hKey, L"AppsUseLightTheme", 0, &dwType, (LPBYTE)&regValue, &length) == ERROR_SUCCESS) {
+                    dark = (regValue == 0);
+                }
+                RegCloseKey(hKey);
+            }
+        }
+    }
+
+    WIN_UpdatePreferredTheme(WIN_PreferredTheme);
+    WIN_SetDarkModeForHWND(hwnd, dark);
+#else
+    (void)hwnd;
 #endif
 }
 

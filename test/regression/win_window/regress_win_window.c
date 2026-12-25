@@ -1312,14 +1312,35 @@ static int recorded_corner_calls;
 static DWM_WINDOW_CORNER_PREFERENCE recorded_corner_pref;
 static HWND recorded_corner_hwnd;
 
+static int recorded_dark_dwm_calls;
+static BOOL recorded_dark_dwm_value;
+static HWND recorded_dark_dwm_hwnd;
+static int recorded_dark_wca_calls;
+static BOOL recorded_dark_wca_value;
+static HWND recorded_dark_wca_hwnd;
+
 static HRESULT WINAPI FakeDwmSetWindowAttribute(HWND hwnd, DWORD dwAttribute, LPCVOID pvAttribute, DWORD cbAttribute)
 {
     if (dwAttribute == DWMWA_WINDOW_CORNER_PREFERENCE && pvAttribute && cbAttribute == sizeof(DWM_WINDOW_CORNER_PREFERENCE)) {
         ++recorded_corner_calls;
         recorded_corner_hwnd = hwnd;
         recorded_corner_pref = *(const DWM_WINDOW_CORNER_PREFERENCE *)pvAttribute;
+    } else if (dwAttribute == DWMWA_USE_IMMERSIVE_DARK_MODE && pvAttribute && cbAttribute == sizeof(BOOL)) {
+        ++recorded_dark_dwm_calls;
+        recorded_dark_dwm_hwnd = hwnd;
+        recorded_dark_dwm_value = *(const BOOL *)pvAttribute;
     }
     return S_OK;
+}
+
+static BOOL WINAPI FakeSetWindowCompositionAttribute(HWND hwnd, const WINDOWCOMPOSITIONATTRIBDATA *data)
+{
+    if (data && data->Attrib == WCA_USEDARKMODECOLORS && data->pvData && data->cbData == sizeof(BOOL)) {
+        ++recorded_dark_wca_calls;
+        recorded_dark_wca_hwnd = hwnd;
+        recorded_dark_wca_value = *(const BOOL *)data->pvData;
+    }
+    return TRUE;
 }
 
 static void win32_corner_preference(void)
@@ -1411,6 +1432,111 @@ static void win32_corner_preference(void)
     SDL_Quit();
 }
 
+static void preferred_system_theme(void)
+{
+    SDL_VideoDevice *video;
+    SDL_Window *window, *window2, *ext_window;
+    HWND external_hwnd;
+    SDL_PropertiesID props;
+    SDL_SystemTheme os_theme;
+
+    /* Calling before SDL_Init(SDL_INIT_VIDEO) must be a safe no-op */
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_DARK);
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_LIGHT);
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_UNKNOWN);
+
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+    video = InitVideo();
+    video->internal->DwmSetWindowAttribute = FakeDwmSetWindowAttribute;
+    video->internal->SetWindowCompositionAttribute = FakeSetWindowCompositionAttribute;
+    os_theme = WIN_GetSystemTheme();
+    CHECK_INT(SDL_GetSystemTheme(), os_theme);
+    CHECK_INT(video->preferred_theme, SDL_SYSTEM_THEME_UNKNOWN);
+
+    window = SDL_CreateWindow("ThemeTest", 200, 100, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+
+    /* External window must not have its dark mode modified by SDL_SetPreferredSystemTheme */
+    external_hwnd = CreateWindowW(L"STATIC", L"ext", WS_POPUP, 0, 0, 100, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    REQUIRE(external_hwnd != NULL);
+    props = SDL_CreateProperties();
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, external_hwnd));
+    ext_window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(ext_window != NULL);
+
+    /* 1. Force DARK theme */
+    recorded_dark_dwm_calls = 0;
+    recorded_dark_wca_calls = 0;
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_DARK);
+    CHECK_INT(SDL_GetSystemTheme(), SDL_SYSTEM_THEME_DARK);
+    if (WIN_IsWindowsBuildVersionAtLeast(18362)) {
+        CHECK_INT(recorded_dark_wca_calls, 1);
+        CHECK(recorded_dark_wca_hwnd == window->internal->hwnd);
+        CHECK_INT(recorded_dark_wca_value, TRUE);
+    }
+    if (WIN_IsWindowsBuildVersionAtLeast(18985)) {
+        CHECK_INT(recorded_dark_dwm_calls, 1);
+        CHECK(recorded_dark_dwm_hwnd == window->internal->hwnd);
+        CHECK_INT(recorded_dark_dwm_value, TRUE);
+    }
+
+    /* New window created while DARK is preferred receives dark mode immediately */
+    recorded_dark_wca_calls = 0;
+    window2 = SDL_CreateWindow("ThemeTest2", 200, 100, SDL_WINDOW_HIDDEN);
+    REQUIRE(window2 != NULL);
+    if (WIN_IsWindowsBuildVersionAtLeast(18362)) {
+        CHECK_INT(recorded_dark_wca_calls, 1);
+        CHECK(recorded_dark_wca_hwnd == window2->internal->hwnd);
+        CHECK_INT(recorded_dark_wca_value, TRUE);
+    }
+
+    /* WM_SETTINGCHANGE while forced DARK must NOT override the preferred theme */
+    recorded_dark_wca_calls = 0;
+    SendMessageW(window->internal->hwnd, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+    CHECK_INT(SDL_GetSystemTheme(), SDL_SYSTEM_THEME_DARK);
+    CHECK_INT(recorded_dark_wca_calls, 0);
+
+    /* 2. Force LIGHT theme */
+    recorded_dark_dwm_calls = 0;
+    recorded_dark_wca_calls = 0;
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_LIGHT);
+    CHECK_INT(SDL_GetSystemTheme(), SDL_SYSTEM_THEME_LIGHT);
+    if (WIN_IsWindowsBuildVersionAtLeast(18362)) {
+        CHECK_INT(recorded_dark_wca_calls, 2);
+        CHECK_INT(recorded_dark_wca_value, FALSE);
+    }
+    if (WIN_IsWindowsBuildVersionAtLeast(18985)) {
+        CHECK_INT(recorded_dark_dwm_calls, 2);
+        CHECK_INT(recorded_dark_dwm_value, FALSE);
+    }
+
+    /* 3. Return to UNKNOWN (auto) -> must resolve to os_theme (not hardcode FALSE!) */
+    recorded_dark_dwm_calls = 0;
+    recorded_dark_wca_calls = 0;
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_UNKNOWN);
+    CHECK_INT(SDL_GetSystemTheme(), os_theme);
+    if (WIN_IsWindowsBuildVersionAtLeast(18362)) {
+        CHECK_INT(recorded_dark_wca_calls, 2);
+        CHECK_INT(recorded_dark_wca_value, (os_theme == SDL_SYSTEM_THEME_DARK) ? TRUE : FALSE);
+    }
+
+    /* 4. Invalid enum value safely normalizes to UNKNOWN, and NULL hooks never crash */
+    video->internal->DwmSetWindowAttribute = NULL;
+    video->internal->SetWindowCompositionAttribute = NULL;
+    SDL_SetPreferredSystemTheme(SDL_SYSTEM_THEME_DARK);
+    CHECK_INT(SDL_GetSystemTheme(), SDL_SYSTEM_THEME_DARK);
+    SDL_SetPreferredSystemTheme((SDL_SystemTheme)999);
+    CHECK_INT(video->preferred_theme, SDL_SYSTEM_THEME_UNKNOWN);
+    CHECK_INT(SDL_GetSystemTheme(), os_theme);
+
+    SDL_DestroyWindow(ext_window);
+    DestroyWindow(external_hwnd);
+    SDL_DestroyWindow(window2);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1429,6 +1555,7 @@ static const RegressionCase cases[] = {
     { "unfocusable_popup_while_inactive", unfocusable_popup_while_inactive },
     { "text_input_in_popup_menu", text_input_in_popup_menu },
     { "win32_corner_preference", win32_corner_preference },
+    { "preferred_system_theme", preferred_system_theme },
     { NULL, NULL }
 };
 

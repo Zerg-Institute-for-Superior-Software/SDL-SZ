@@ -202,6 +202,9 @@ extern BOOL WIN_IsWindows10OrGreater(void);
 // Returns true if we're running on Windows 11 and newer
 extern BOOL WIN_IsWindows11OrGreater(void);
 
+// Returns true if the running Windows build number is at least dwBuildNumber
+extern BOOL WIN_IsWindowsBuildVersionAtLeast(DWORD dwBuildNumber);
+
 // You need to SDL_free() the result of this call.
 extern char *WIN_LookupAudioDeviceName(const WCHAR *name, const GUID *guid);
 
@@ -216,6 +219,20 @@ extern void WIN_RectToRECT(const SDL_Rect *sdlrect, RECT *winrect);
 // Returns false if a window client rect is not valid
 extern bool WIN_WindowRectValid(const RECT *rect);
 
+typedef enum {
+    WCA_UNDEFINED = 0,
+    WCA_USEDARKMODECOLORS = 26,
+    WCA_LAST = 27
+} WINDOWCOMPOSITIONATTRIB;
+
+typedef struct {
+    WINDOWCOMPOSITIONATTRIB Attrib;
+    PVOID pvData;
+    SIZE_T cbData;
+} WINDOWCOMPOSITIONATTRIBDATA;
+
+extern bool WIN_UpdatePreferredTheme(SDL_SystemTheme preferredTheme);
+extern void WIN_SetDarkModeForHWND(HWND hwnd, bool enabled);
 extern void WIN_UpdateDarkModeForHWND(HWND hwnd);
 
 extern HICON WIN_CreateIconFromSurface(SDL_Surface *surface);
