@@ -158,29 +158,31 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
 
 static void CorrectAlphaChannel(SDL_Surface *surface)
 {
-    // Check to see if there is any alpha channel data
+    // Check to see if there is any alpha channel data without forming past-the-end pointers.
     bool hasAlpha = false;
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
-    int alphaChannelOffset = 0;
+    const int alphaChannelOffset = 0;
 #else
-    int alphaChannelOffset = 3;
+    const int alphaChannelOffset = 3;
 #endif
-    Uint8 *alpha = ((Uint8 *)surface->pixels) + alphaChannelOffset;
-    Uint8 *end = alpha + (size_t)surface->h * surface->pitch;
-
-    while (alpha < end) {
-        if (*alpha != 0) {
-            hasAlpha = true;
-            break;
+    Uint8 *row = (Uint8 *)surface->pixels;
+    for (int y = 0; y < surface->h && !hasAlpha; ++y) {
+        for (int x = 0; x < surface->w; ++x) {
+            if (row[(size_t)x * 4u + (size_t)alphaChannelOffset] != 0) {
+                hasAlpha = true;
+                break;
+            }
         }
-        alpha += 4;
+        row += surface->pitch;
     }
 
     if (!hasAlpha) {
-        alpha = ((Uint8 *)surface->pixels) + alphaChannelOffset;
-        while (alpha < end) {
-            *alpha = SDL_ALPHA_OPAQUE;
-            alpha += 4;
+        row = (Uint8 *)surface->pixels;
+        for (int y = 0; y < surface->h; ++y) {
+            for (int x = 0; x < surface->w; ++x) {
+                row[(size_t)x * 4u + (size_t)alphaChannelOffset] = SDL_ALPHA_OPAQUE;
+            }
+            row += surface->pitch;
         }
     }
 }
@@ -364,7 +366,7 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
             }
         }
     }
-    if (biWidth <= 0 || biHeight == 0) {
+    if (biWidth <= 0 || biHeight == 0 || biHeight == SDL_MIN_SINT32) {
         SDL_SetError("BMP file with bad dimensions (%" SDL_PRIs32 "x%" SDL_PRIs32 ")", biWidth, biHeight);
         goto done;
     }
@@ -447,7 +449,8 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
         break;
 
     default:
-        break;
+        SDL_SetError("Unsupported BMP compression: %" SDL_PRIu32, biCompression);
+        goto done;
     }
 
     // Create a compatible surface, note that the colors are RGB ordered
@@ -542,13 +545,11 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
     }
     top = (Uint8 *)surface->pixels;
     end = (Uint8 *)surface->pixels + ((size_t)surface->h * surface->pitch);
+    (void)end;
     pad = ((surface->pitch % 4) ? (4 - (surface->pitch % 4)) : 0);
-    if (topDown) {
-        bits = top;
-    } else {
-        bits = end - surface->pitch;
-    }
-    while (bits >= top && bits < end) {
+    for (int row = 0; row < surface->h; ++row) {
+        const size_t row_idx = topDown ? (size_t)row : (size_t)(surface->h - 1 - row);
+        bits = top + row_idx * (size_t)surface->pitch;
         if (SDL_ReadIO(src, bits, surface->pitch) != (size_t)surface->pitch) {
             goto done;
         }
@@ -593,11 +594,6 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
                     goto done;
                 }
             }
-        }
-        if (topDown) {
-            bits += surface->pitch;
-        } else {
-            bits -= surface->pitch;
         }
     }
     if (correctAlpha) {

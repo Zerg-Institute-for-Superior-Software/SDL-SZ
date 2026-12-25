@@ -173,21 +173,8 @@ static void simd_ensure_crc32_tables(void)
     SDL_UnlockSpinlock(&g_crc32_tables_lock);
 }
 
-static Uint32 simd_crc32_scalar_bitbybit(Uint32 crc, const Uint8 *data, size_t len)
-{
-    Uint32 c = ~crc;
-    for (size_t i = 0; i < len; ++i) {
-        c ^= (Uint32)data[i];
-        for (int b = 0; b < 8; ++b) {
-            c = (c >> 1) ^ ((c & 1u) ? 0xEDB88320u : 0u);
-        }
-    }
-    return ~c;
-}
-
 static Uint32 simd_crc32_slice8(Uint32 crc, const Uint8 *data, size_t len)
 {
-    simd_ensure_crc32_tables();
     Uint32 c = ~crc;
     size_t i = 0;
 
@@ -978,19 +965,21 @@ static void simd_audio_f32_to_s16_rvv(Sint16 *dst, const float *src, size_t num_
 /* Runtime Function-Pointer Dispatch Table Selection                         */
 /* ========================================================================= */
 
-static SDL_SIMDDispatchTable g_simd_dispatch;
-static SDL_AtomicInt g_simd_dispatch_ready = { 0 };
+static SDL_SIMDDispatchTable g_simd_dispatch_slots[4];
+static Uint32 g_simd_dispatch_slot_idx = 0;
+static void *g_simd_dispatch_ptr = NULL;
 static SDL_SpinLock g_simd_dispatch_lock = 0;
 
 static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
 {
+    simd_ensure_crc32_tables();
     tbl->backend_name = "Scalar";
     tbl->fn_memset4 = simd_memset4_scalar;
     tbl->fn_swizzle_rgba32 = simd_swizzle_rgba32_scalar;
     tbl->fn_colorkey_copy32 = simd_colorkey_copy32_scalar;
     tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_scalar;
     tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_scalar;
-    tbl->fn_crc32 = simd_crc32_scalar_bitbybit;
+    tbl->fn_crc32 = simd_crc32_slice8;
 
 #if defined(SDL_SSE2_INTRINSICS) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
     if (SDL_HasSSE2()) {
@@ -1074,21 +1063,27 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
 
 const SDL_SIMDDispatchTable *SDL_GetSIMDDispatchTable(void)
 {
-    if (SDL_GetAtomicInt(&g_simd_dispatch_ready) == 0) {
-        SDL_LockSpinlock(&g_simd_dispatch_lock);
-        if (SDL_GetAtomicInt(&g_simd_dispatch_ready) == 0) {
-            simd_select_dispatch_table(&g_simd_dispatch);
-            SDL_SetAtomicInt(&g_simd_dispatch_ready, 1);
-        }
-        SDL_UnlockSpinlock(&g_simd_dispatch_lock);
+    const SDL_SIMDDispatchTable *tbl = (const SDL_SIMDDispatchTable *)SDL_GetAtomicPointer(&g_simd_dispatch_ptr);
+    if (tbl != NULL) {
+        return tbl;
     }
-    return &g_simd_dispatch;
+    SDL_LockSpinlock(&g_simd_dispatch_lock);
+    tbl = (const SDL_SIMDDispatchTable *)SDL_GetAtomicPointer(&g_simd_dispatch_ptr);
+    if (tbl == NULL) {
+        SDL_SIMDDispatchTable *slot = &g_simd_dispatch_slots[g_simd_dispatch_slot_idx & 3u];
+        g_simd_dispatch_slot_idx++;
+        simd_select_dispatch_table(slot);
+        SDL_SetAtomicPointer(&g_simd_dispatch_ptr, slot);
+        tbl = slot;
+    }
+    SDL_UnlockSpinlock(&g_simd_dispatch_lock);
+    return tbl;
 }
 
 void SDL_QuitSIMDDispatch(void)
 {
     SDL_LockSpinlock(&g_simd_dispatch_lock);
-    SDL_SetAtomicInt(&g_simd_dispatch_ready, 0);
+    SDL_SetAtomicPointer(&g_simd_dispatch_ptr, NULL);
     SDL_UnlockSpinlock(&g_simd_dispatch_lock);
 }
 

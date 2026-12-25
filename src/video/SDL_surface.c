@@ -2070,42 +2070,94 @@ void SDL_UnlockSurface(SDL_Surface *surface)
 
 static bool SDL_FlipSurfaceHorizontal(SDL_Surface *surface)
 {
-    bool isstack;
-    Uint8 *row, *a, *b, *tmp;
+    Uint8 *row;
     int i, j, bpp;
+    const int half_w = surface->w / 2;
 
     if (SDL_BITSPERPIXEL(surface->format) < 8) {
         // We could implement this if needed, but we'd have to flip sets of bits within a byte
         return SDL_Unsupported();
     }
 
-    if (surface->h <= 0) {
-        return true;
-    }
-
-    if (surface->w <= 1) {
+    if (surface->h <= 0 || surface->w <= 1) {
         return true;
     }
 
     bpp = SDL_BYTESPERPIXEL(surface->format);
     row = (Uint8 *)surface->pixels;
-    tmp = SDL_small_alloc(Uint8, surface->pitch, &isstack);
-    if (!tmp) {
-        return false;
+
+    if (bpp == 4) {
+        for (i = surface->h; i--; ) {
+            Uint8 *a = row;
+            Uint8 *b = row + (size_t)(surface->w - 1) * 4u;
+            for (j = half_w; j--; ) {
+                Uint32 va, vb;
+                SDL_memcpy(&va, a, 4u);
+                SDL_memcpy(&vb, b, 4u);
+                SDL_memcpy(a, &vb, 4u);
+                SDL_memcpy(b, &va, 4u);
+                a += 4;
+                b -= 4;
+            }
+            row += surface->pitch;
+        }
+        return true;
+    }
+    if (bpp == 2) {
+        for (i = surface->h; i--; ) {
+            Uint8 *a = row;
+            Uint8 *b = row + (size_t)(surface->w - 1) * 2u;
+            for (j = half_w; j--; ) {
+                Uint16 va, vb;
+                SDL_memcpy(&va, a, 2u);
+                SDL_memcpy(&vb, b, 2u);
+                SDL_memcpy(a, &vb, 2u);
+                SDL_memcpy(b, &va, 2u);
+                a += 2;
+                b -= 2;
+            }
+            row += surface->pitch;
+        }
+        return true;
+    }
+    if (bpp == 1) {
+        for (i = surface->h; i--; ) {
+            Uint8 *a = row;
+            Uint8 *b = row + (size_t)(surface->w - 1);
+            for (j = half_w; j--; ) {
+                const Uint8 t = *a;
+                *a++ = *b;
+                *b-- = t;
+            }
+            row += surface->pitch;
+        }
+        return true;
+    }
+
+    Uint8 stack_tmp[16];
+    Uint8 *tmp = stack_tmp;
+    bool isstack = true;
+    if ((size_t)bpp > sizeof(stack_tmp)) {
+        tmp = SDL_small_alloc(Uint8, (size_t)bpp, &isstack);
+        if (!tmp) {
+            return false;
+        }
     }
     for (i = surface->h; i--; ) {
-        a = row;
-        b = a + (surface->w - 1) * bpp;
-        for (j = surface->w / 2; j--; ) {
-            SDL_memcpy(tmp, a, bpp);
-            SDL_memcpy(a, b, bpp);
-            SDL_memcpy(b, tmp, bpp);
+        Uint8 *a = row;
+        Uint8 *b = row + (size_t)(surface->w - 1) * (size_t)bpp;
+        for (j = half_w; j--; ) {
+            SDL_memcpy(tmp, a, (size_t)bpp);
+            SDL_memcpy(a, b, (size_t)bpp);
+            SDL_memcpy(b, tmp, (size_t)bpp);
             a += bpp;
             b -= bpp;
         }
         row += surface->pitch;
     }
-    SDL_small_free(tmp, isstack);
+    if (tmp != stack_tmp) {
+        SDL_small_free(tmp, isstack);
+    }
     return true;
 }
 
@@ -3155,6 +3207,7 @@ bool SDL_ConvertPixelsAndColorspace(int width, int height,
     SDL_SetSurfaceBlendMode(&src_surface, SDL_BLENDMODE_NONE);
 
     if (!SDL_InitializeSurface(&dst_surface, width, height, dst_format, dst_colorspace, dst_properties, dst, dst_pitch, true)) {
+        SDL_DestroySurface(&src_surface);
         return false;
     }
 
@@ -3186,31 +3239,33 @@ bool SDL_ConvertPixels(int width, int height, SDL_PixelFormat src_format, const 
  * https://developer.arm.com/documentation/101964/0201/Pre-multiplied-alpha-channel-data
  */
 
+static SDL_INLINE Uint32 SDL_Div255Exact(Uint32 t)
+{
+    // Exact integer truncation of t / 255 for all t in [0, 65025] (255 * 255).
+    return ((t + 1u) + ((t + 1u) >> 8)) >> 8;
+}
+
 static void SDL_PremultiplyAlpha_AXYZ8888(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
-    int c;
-    Uint32 srcpixel;
-    Uint32 srcR, srcG, srcB, srcA;
-    Uint32 dstpixel;
-    Uint32 dstR, dstG, dstB, dstA;
-
     while (height--) {
-        const Uint32 *src_px = (const Uint32 *)src;
-        Uint32 *dst_px = (Uint32 *)dst;
-        for (c = width; c; --c) {
-            // Component bytes extraction.
-            srcpixel = *src_px++;
+        const Uint8 *src_px = (const Uint8 *)src;
+        Uint8 *dst_px = (Uint8 *)dst;
+        for (int c = width; c; --c) {
+            Uint32 srcpixel, dstpixel;
+            Uint32 srcR, srcG, srcB, srcA;
+            Uint32 dstR, dstG, dstB, dstA;
+            SDL_memcpy(&srcpixel, src_px, sizeof(srcpixel));
             RGBA_FROM_ARGB8888(srcpixel, srcR, srcG, srcB, srcA);
 
-            // Alpha pre-multiplication of each component.
             dstA = srcA;
-            dstR = (srcA * srcR) / 255;
-            dstG = (srcA * srcG) / 255;
-            dstB = (srcA * srcB) / 255;
+            dstR = SDL_Div255Exact(srcA * srcR);
+            dstG = SDL_Div255Exact(srcA * srcG);
+            dstB = SDL_Div255Exact(srcA * srcB);
 
-            // ARGB8888 pixel recomposition.
             ARGB8888_FROM_RGBA(dstpixel, dstR, dstG, dstB, dstA);
-            *dst_px++ = dstpixel;
+            SDL_memcpy(dst_px, &dstpixel, sizeof(dstpixel));
+            src_px += 4;
+            dst_px += 4;
         }
         src = (const Uint8 *)src + src_pitch;
         dst = (Uint8 *)dst + dst_pitch;
@@ -3219,29 +3274,25 @@ static void SDL_PremultiplyAlpha_AXYZ8888(int width, int height, const void *src
 
 static void SDL_PremultiplyAlpha_XYZA8888(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
-    int c;
-    Uint32 srcpixel;
-    Uint32 srcR, srcG, srcB, srcA;
-    Uint32 dstpixel;
-    Uint32 dstR, dstG, dstB, dstA;
-
     while (height--) {
-        const Uint32 *src_px = (const Uint32 *)src;
-        Uint32 *dst_px = (Uint32 *)dst;
-        for (c = width; c; --c) {
-            // Component bytes extraction.
-            srcpixel = *src_px++;
+        const Uint8 *src_px = (const Uint8 *)src;
+        Uint8 *dst_px = (Uint8 *)dst;
+        for (int c = width; c; --c) {
+            Uint32 srcpixel, dstpixel;
+            Uint32 srcR, srcG, srcB, srcA;
+            Uint32 dstR, dstG, dstB, dstA;
+            SDL_memcpy(&srcpixel, src_px, sizeof(srcpixel));
             RGBA_FROM_RGBA8888(srcpixel, srcR, srcG, srcB, srcA);
 
-            // Alpha pre-multiplication of each component.
             dstA = srcA;
-            dstR = (srcA * srcR) / 255;
-            dstG = (srcA * srcG) / 255;
-            dstB = (srcA * srcB) / 255;
+            dstR = SDL_Div255Exact(srcA * srcR);
+            dstG = SDL_Div255Exact(srcA * srcG);
+            dstB = SDL_Div255Exact(srcA * srcB);
 
-            // RGBA8888 pixel recomposition.
             RGBA8888_FROM_RGBA(dstpixel, dstR, dstG, dstB, dstA);
-            *dst_px++ = dstpixel;
+            SDL_memcpy(dst_px, &dstpixel, sizeof(dstpixel));
+            src_px += 4;
+            dst_px += 4;
         }
         src = (const Uint8 *)src + src_pitch;
         dst = (Uint8 *)dst + dst_pitch;
@@ -3423,28 +3474,39 @@ bool SDL_UnPremultiplySurfaceAlpha(SDL_Surface *surface)
 
     const Uint32 Amask = surface->fmt->Amask;
     const Uint32 Ashift = surface->fmt->Ashift;
+    // Exact 31-bit Barrett reciprocals: ((n * inv) >> 31) == (n / a) for all n <= 65152, a in [1..254].
+    Uint32 inv_table[256];
+    inv_table[0] = 0;
+    for (Uint32 a = 1; a < 255; ++a) {
+        inv_table[a] = (Uint32)((0x80000000ULL + (Uint64)a - 1ULL) / (Uint64)a);
+    }
+    inv_table[255] = 0;
+
     Uint8 *row = (Uint8 *)surface->pixels;
     for (int y = 0; y < surface->h; ++y) {
-        Uint32 *pixels = (Uint32 *)row;
+        Uint8 *px = row;
         for (int x = 0; x < surface->w; ++x) {
-            Uint32 pixel = pixels[x];
+            Uint32 pixel;
+            SDL_memcpy(&pixel, px, sizeof(pixel));
             Uint32 a = (pixel & Amask) >> Ashift;
-            if (a == 0 || a == 255) {
-                continue;
-            }
-
-            Uint32 result = (pixel & Amask);
-            for (Uint32 shift = 0; shift < 32; shift += 8) {
-                if (shift == Ashift) {
-                    continue;
+            if (a != 0 && a != 255) {
+                const Uint64 inv = (Uint64)inv_table[a];
+                const Uint32 half_a = a >> 1;
+                Uint32 result = (pixel & Amask);
+                for (Uint32 shift = 0; shift < 32; shift += 8) {
+                    if (shift == Ashift) {
+                        continue;
+                    }
+                    Uint32 num = ((pixel >> shift) & 0xFFu) * 255u + half_a;
+                    Uint32 c = (Uint32)(((Uint64)num * inv) >> 31);
+                    if (c > 255u) {
+                        c = 255u;
+                    }
+                    result |= (c << shift);
                 }
-                Uint32 c = (((pixel >> shift) & 0xFF) * 255 + a / 2) / a;
-                if (c > 255) {
-                    c = 255;
-                }
-                result |= (c << shift);
+                SDL_memcpy(px, &result, sizeof(result));
             }
-            pixels[x] = result;
+            px += 4;
         }
         row += surface->pitch;
     }

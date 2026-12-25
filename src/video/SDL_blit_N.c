@@ -25,6 +25,7 @@
 #include "SDL_pixels_c.h"
 #include "SDL_surface_c.h"
 #include "SDL_blit_copy.h"
+#include "../stdlib/SDL_simd_dispatch_c.h"
 
 #ifdef SDL_SVE2_INTRINSICS
 #include "./arm/SDL_sve2_blit_N.h"
@@ -2269,8 +2270,16 @@ static void Blit4to4KeyCopyAlpha(SDL_BlitInfo *info)
     int dstskip = info->dst_skip;
     Uint32 rgbmask = info->src_fmt->Rmask | info->src_fmt->Gmask | info->src_fmt->Bmask;
     Uint32 ckey = info->colorkey & rgbmask;
+    const size_t row_bytes = (size_t)width * sizeof(Uint32);
+    void (*const fn_simd)(Uint32 *, const Uint32 *, size_t, Uint32, Uint32) = (width >= 8) ? SDL_GetSIMDDispatchTable()->fn_colorkey_copy32 : NULL;
 
     while (height--) {
+        if (fn_simd && (((const Uint8 *)dstp + row_bytes <= (const Uint8 *)srcp) || ((const Uint8 *)srcp + row_bytes <= (const Uint8 *)dstp))) {
+            fn_simd(dstp, srcp, (size_t)width, ckey, rgbmask);
+            srcp = (Uint32 *)((Uint8 *)srcp + info->src_pitch);
+            dstp = (Uint32 *)((Uint8 *)dstp + info->dst_pitch);
+            continue;
+        }
         /* *INDENT-OFF* */ // clang-format off
         DUFFS_LOOP_TRIVIAL(
         {

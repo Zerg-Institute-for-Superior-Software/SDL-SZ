@@ -22,118 +22,6 @@
 
 #include "SDL_surface_c.h"
 
-#ifdef SDL_SSE_INTRINSICS
-/* *INDENT-OFF* */ // clang-format off
-
-#if defined(_MSC_VER) && !defined(__clang__)
-#define SSE_BEGIN \
-    __m128 c128; \
-    c128.m128_u32[0] = color; \
-    c128.m128_u32[1] = color; \
-    c128.m128_u32[2] = color; \
-    c128.m128_u32[3] = color
-#else
-#define SSE_BEGIN \
-    __m128 c128; \
-    DECLARE_ALIGNED(Uint32, cccc[4], 16); \
-    cccc[0] = color; \
-    cccc[1] = color; \
-    cccc[2] = color; \
-    cccc[3] = color; \
-    c128 = *(__m128 *)cccc
-#endif
-
-#define SSE_WORK \
-    for (i = n / 64; i--;) { \
-        _mm_stream_ps((float *)(p+0), c128); \
-        _mm_stream_ps((float *)(p+16), c128); \
-        _mm_stream_ps((float *)(p+32), c128); \
-        _mm_stream_ps((float *)(p+48), c128); \
-        p += 64; \
-    }
-
-#define SSE_END
-
-#define DEFINE_SSE_FILLRECT(bpp, type) \
-static void SDL_TARGETING("sse") SDL_FillSurfaceRect##bpp##SSE(Uint8 *pixels, int pitch, Uint32 color, int w, int h) \
-{ \
-    int i, n; \
-    Uint8 *p = NULL; \
-  \
-    /* If the number of bytes per row is equal to the pitch, treat */ \
-    /* all rows as one long continuous row (for better performance), */ \
-    /* unless its size is too large for an int */ \
-    if ((w) * (bpp) == pitch && h <= SDL_MAX_SINT32 / pitch) { \
-        w = w * h; \
-        h = 1; \
-    } \
- \
-    SSE_BEGIN; \
- \
-    while (h--) { \
-        n = (w) * (bpp); \
-        p = pixels; \
- \
-        if (n > 63) { \
-            int adjust = 16 - ((uintptr_t)p & 15); \
-            if (adjust < 16) { \
-                n -= adjust; \
-                adjust /= (bpp); \
-                while (adjust--) { \
-                    *((type *)p) = (type)color; \
-                    p += (bpp); \
-                } \
-            } \
-            SSE_WORK; \
-        } \
-        if (n & 63) { \
-            int remainder = (n & 63); \
-            remainder /= (bpp); \
-            while (remainder--) { \
-                *((type *)p) = (type)color; \
-                p += (bpp); \
-            } \
-        } \
-        pixels += pitch; \
-    } \
- \
-    SSE_END; \
-}
-
-static void SDL_TARGETING("sse") SDL_FillSurfaceRect1SSE(Uint8 *pixels, int pitch, Uint32 color, int w, int h)
-{
-    int i, n;
-
-    SSE_BEGIN;
-    while (h--) {
-        Uint8 *p = pixels;
-        n = w;
-
-        if (n > 63) {
-            int adjust = 16 - ((uintptr_t)p & 15);
-            if (adjust) {
-                n -= adjust;
-                SDL_memset(p, color, adjust);
-                p += adjust;
-            }
-            SSE_WORK;
-        }
-        if (n & 63) {
-            int remainder = (n & 63);
-            SDL_memset(p, color, remainder);
-        }
-        pixels += pitch;
-    }
-
-    SSE_END;
-}
-// DEFINE_SSE_FILLRECT(1, Uint8)
-DEFINE_SSE_FILLRECT(2, Uint16)
-DEFINE_SSE_FILLRECT(4, Uint32)
-
-/* *INDENT-ON* */ // clang-format on
-#endif            // SDL_SSE_INTRINSICS
-
 #ifdef SDL_LSX_INTRINSICS
 /* *INDENT-OFF* */ // clang-format off
 
@@ -200,6 +88,10 @@ DEFINE_LSX_FILLRECT(4, Uint32)
 
 static void SDL_FillSurfaceRect1(Uint8 *pixels, int pitch, Uint32 color, int w, int h)
 {
+    if (w == pitch && w > 0 && h > 0) {
+        SDL_memset(pixels, (int)(color & 0xFF), (size_t)w * (size_t)h);
+        return;
+    }
     while (h--) {
         SDL_memset(pixels, (int)(color & 0xFF), (size_t)w);
         pixels += pitch;
@@ -208,6 +100,10 @@ static void SDL_FillSurfaceRect1(Uint8 *pixels, int pitch, Uint32 color, int w, 
 
 static void SDL_FillSurfaceRect2(Uint8 *pixels, int pitch, Uint32 color, int w, int h)
 {
+    if ((size_t)w * 2u == (size_t)pitch && w > 0 && h > 0) {
+        SDL_memset2(pixels, (Uint16)color, (size_t)w * (size_t)h);
+        return;
+    }
     while (h--) {
         SDL_memset2(pixels, (Uint16)color, (size_t)w);
         pixels += pitch;
@@ -243,8 +139,12 @@ static void SDL_FillSurfaceRect3(Uint8 *pixels, int pitch, Uint32 color, int w, 
 
 static void SDL_FillSurfaceRect4(Uint8 *pixels, int pitch, Uint32 color, int w, int h)
 {
+    if ((size_t)w * 4u == (size_t)pitch && w > 0 && h > 0) {
+        SDL_memset4(pixels, color, (size_t)w * (size_t)h);
+        return;
+    }
     while (h--) {
-        SDL_memset4(pixels, color, w);
+        SDL_memset4(pixels, color, (size_t)w);
         pixels += pitch;
     }
 }
@@ -362,12 +262,6 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         {
             color |= (color << 8);
             color |= (color << 16);
-#ifdef SDL_SSE_INTRINSICS
-            if (SDL_HasSSE()) {
-                fill_function = SDL_FillSurfaceRect1SSE;
-                break;
-            }
-#endif
             fill_function = SDL_FillSurfaceRect1;
             break;
         }
@@ -378,12 +272,6 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
             if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 1) != 0) {
                 return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
             }
-#ifdef SDL_SSE_INTRINSICS
-            if (SDL_HasSSE()) {
-                fill_function = SDL_FillSurfaceRect2SSE;
-                break;
-            }
-#endif
             fill_function = SDL_FillSurfaceRect2;
             break;
         }
@@ -400,12 +288,6 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
             if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) != 0) {
                 return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
             }
-#ifdef SDL_SSE_INTRINSICS
-            if (SDL_HasSSE()) {
-                fill_function = SDL_FillSurfaceRect4SSE;
-                break;
-            }
-#endif
 #ifdef SDL_LSX_INTRINSICS
             if (SDL_HasLSX()) {
                 fill_function = SDL_FillSurfaceRect4LSX;

@@ -286,6 +286,13 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
     const Uint8 *planes[3] = { NULL, NULL, NULL };
     int pitches[3] = { 0, 0, 0 };
 
+    if (yuv_pitch < 0 || width < 0 || height < 0) {
+        return SDL_InvalidParamError("yuv_pitch");
+    }
+
+    const size_t h = (size_t)height;
+    const size_t half_h = ((size_t)height + 1u) / 2u;
+
     switch (format) {
     case SDL_PIXELFORMAT_YV12:
     case SDL_PIXELFORMAT_IYUV:
@@ -294,8 +301,8 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
         pitches[1] = ((pitches[0] / SDL_BYTESPERPIXEL(format) + 1) / 2) * SDL_BYTESPERPIXEL(format);
         pitches[2] = pitches[1];
         planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + pitches[0] * height;
-        planes[2] = planes[1] + pitches[1] * ((height + 1) / 2);
+        planes[1] = planes[0] + (size_t)pitches[0] * h;
+        planes[2] = planes[1] + (size_t)pitches[1] * half_h;
         break;
     case SDL_PIXELFORMAT_YUY2:
     case SDL_PIXELFORMAT_UYVY:
@@ -308,13 +315,13 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
         pitches[0] = yuv_pitch;
         pitches[1] = 2 * ((pitches[0] + 1) / 2);
         planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + pitches[0] * height;
+        planes[1] = planes[0] + (size_t)pitches[0] * h;
         break;
     case SDL_PIXELFORMAT_P010:
         pitches[0] = yuv_pitch;
         pitches[1] = 2 * ((pitches[0] / SDL_BYTESPERPIXEL(format) + 1) / 2) * SDL_BYTESPERPIXEL(format);
         planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + pitches[0] * height;
+        planes[1] = planes[0] + (size_t)pitches[0] * h;
         break;
     case SDL_PIXELFORMAT_I444:
     case SDL_PIXELFORMAT_I4FL:
@@ -322,8 +329,8 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
         pitches[1] = pitches[0];
         pitches[2] = pitches[1];
         planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + pitches[0] * height;
-        planes[2] = planes[1] + pitches[1] * height;
+        planes[1] = planes[0] + (size_t)pitches[0] * h;
+        planes[2] = planes[1] + (size_t)pitches[1] * h;
         break;
     default:
         return SDL_SetError("GetYUVPlanes(): Unsupported YUV format: %s", SDL_GetPixelFormatName(format));
@@ -739,11 +746,20 @@ static bool SDL_ConvertPixels_YUV_to_RGB_Intermediate(int width, int height,
                                                       SDL_PixelFormat dst_format, SDL_Colorspace dst_colorspace, SDL_PropertiesID dst_properties, void *dst, int dst_pitch)
 {
     const SDL_Colorspace tmp_colorspace = GetOutputRGBColorspace(src_colorspace);
-    const int tmp_pitch = width * SDL_BYTESPERPIXEL(tmp_format);
+    size_t tmp_pitch_sz = 0;
+    size_t tmp_size = 0;
     bool result;
     void *tmp;
 
-    tmp = SDL_malloc((size_t)tmp_pitch * height);
+    if (width <= 0 || height <= 0 ||
+        !SDL_size_mul_check_overflow((size_t)width, (size_t)SDL_BYTESPERPIXEL(tmp_format), &tmp_pitch_sz) ||
+        tmp_pitch_sz > (size_t)SDL_MAX_SINT32 ||
+        !SDL_size_mul_check_overflow(tmp_pitch_sz, (size_t)height, &tmp_size)) {
+        return SDL_OutOfMemory();
+    }
+    const int tmp_pitch = (int)tmp_pitch_sz;
+
+    tmp = SDL_malloc(tmp_size);
     if (!tmp) {
         return false;
     }
@@ -1200,9 +1216,9 @@ static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const v
 
     const struct RGB2YUVFactors *cvt = &RGB2YUVFactorTables[yuv_type];
 
-#define MAKE_Y(r, g, b) (Uint16)(((int)(cvt->y[0] * (r) + cvt->y[1] * (g) + cvt->y[2] * (b) + 0.5f) + (cvt->y_offset << 2)) << 6)
-#define MAKE_U(r, g, b) (Uint16)(((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 0.5f) + 512) << 6)
-#define MAKE_V(r, g, b) (Uint16)(((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 0.5f) + 512) << 6)
+#define MAKE_Y(r, g, b) (Uint16)(SDL_clamp((int)(cvt->y[0] * (r) + cvt->y[1] * (g) + cvt->y[2] * (b) + 0.5f) + (cvt->y_offset << 2), 0, 1023) << 6)
+#define MAKE_U(r, g, b) (Uint16)(SDL_clamp((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 0.5f) + 512, 0, 1023) << 6)
+#define MAKE_V(r, g, b) (Uint16)(SDL_clamp((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 0.5f) + 512, 0, 1023) << 6)
 
 #define READ_2x2_PIXELS                                                                                     \
     const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];                                                    \
@@ -1368,9 +1384,17 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
         // We currently only support converting from XBGR2101010 to P010
         bool result;
         void *tmp;
-        int tmp_pitch = (width * sizeof(Uint32));
+        size_t tmp_pitch_sz = 0;
+        size_t tmp_size = 0;
 
-        tmp = SDL_malloc((size_t)tmp_pitch * height);
+        if (!SDL_size_mul_check_overflow((size_t)width, sizeof(Uint32), &tmp_pitch_sz) ||
+            tmp_pitch_sz > (size_t)SDL_MAX_SINT32 ||
+            !SDL_size_mul_check_overflow(tmp_pitch_sz, (size_t)height, &tmp_size)) {
+            return SDL_OutOfMemory();
+        }
+        int tmp_pitch = (int)tmp_pitch_sz;
+
+        tmp = SDL_malloc(tmp_size);
         if (!tmp) {
             return false;
         }
@@ -1398,9 +1422,17 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
     {
         bool result;
         void *tmp;
-        int tmp_pitch = (width * sizeof(Uint32));
+        size_t tmp_pitch_sz = 0;
+        size_t tmp_size = 0;
 
-        tmp = SDL_malloc((size_t)tmp_pitch * height);
+        if (!SDL_size_mul_check_overflow((size_t)width, sizeof(Uint32), &tmp_pitch_sz) ||
+            tmp_pitch_sz > (size_t)SDL_MAX_SINT32 ||
+            !SDL_size_mul_check_overflow(tmp_pitch_sz, (size_t)height, &tmp_size)) {
+            return SDL_OutOfMemory();
+        }
+        int tmp_pitch = (int)tmp_pitch_sz;
+
+        tmp = SDL_malloc(tmp_size);
         if (!tmp) {
             return false;
         }
@@ -1496,14 +1528,14 @@ static bool SDL_ConvertPixels_SwapUVPlanes(int width, int height, const void *sr
     const int UVheight = (height + 1) / 2;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     if (src == dst) {
         int UVpitch = (dst_pitch + 1) / 2;
         Uint8 *tmp;
         Uint8 *row1 = (Uint8 *)dst;
-        Uint8 *row2 = row1 + UVheight * UVpitch;
+        Uint8 *row2 = row1 + (size_t)UVheight * (size_t)UVpitch;
 
         // Allocate a temporary row for the swap
         tmp = (Uint8 *)SDL_malloc(UVwidth);
@@ -1526,7 +1558,7 @@ static bool SDL_ConvertPixels_SwapUVPlanes(int width, int height, const void *sr
 
         // Copy the first plane
         srcUV = (const Uint8 *)src;
-        dstUV = (Uint8 *)dst + UVheight * dstUVPitch;
+        dstUV = (Uint8 *)dst + (size_t)UVheight * (size_t)dstUVPitch;
         for (y = 0; y < UVheight; ++y) {
             SDL_memcpy(dstUV, srcUV, UVwidth);
             srcUV += srcUVPitch;
@@ -1559,8 +1591,8 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(int 
     Uint8 *tmp = NULL;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     if (src == dst) {
         // Need to make a copy of the buffer so we don't clobber it while converting
@@ -1574,10 +1606,10 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(int 
 
     if (reverseUV) {
         src2 = (const Uint8 *)src;
-        src1 = src2 + UVheight * srcUVPitch;
+        src1 = src2 + (size_t)UVheight * (size_t)srcUVPitch;
     } else {
         src1 = (const Uint8 *)src;
-        src2 = src1 + UVheight * srcUVPitch;
+        src2 = src1 + (size_t)UVheight * (size_t)srcUVPitch;
     }
     dstUV = (Uint8 *)dst;
 
@@ -1625,8 +1657,8 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SplitNV_to_UVPlanes_SSE2(int
     Uint8 *tmp = NULL;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     if (src == dst) {
         // Need to make a copy of the buffer so we don't clobber it while converting
@@ -1640,10 +1672,10 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SplitNV_to_UVPlanes_SSE2(int
 
     if (reverseUV) {
         dst2 = (Uint8 *)dst;
-        dst1 = dst2 + UVheight * dstUVPitch;
+        dst1 = dst2 + (size_t)UVheight * (size_t)dstUVPitch;
     } else {
         dst1 = (Uint8 *)dst;
-        dst2 = dst1 + UVheight * dstUVPitch;
+        dst2 = dst1 + (size_t)UVheight * (size_t)dstUVPitch;
     }
     srcUV = (const Uint8 *)src;
 
@@ -1695,8 +1727,8 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SwapNV_SSE2(int width, int h
     Uint16 *dstUV;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     srcUV = (const Uint16 *)src;
     dstUV = (Uint16 *)dst;
