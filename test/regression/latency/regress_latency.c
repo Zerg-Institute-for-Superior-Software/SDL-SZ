@@ -433,12 +433,50 @@ static void test_hint_auto_enable_and_window_cleanup(void)
     CHECK(!SDL_IsRawInputHistoryEnabled());
 }
 
+static void test_raw_input_ring_64bit_timestamp_no_wrap(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    REQUIRE(SDL_SetRawInputHistoryEnabled(true, 128));
+
+    const Uint64 base_ns = SDL_GetTicksNS();
+    /* Advance > 72 minutes (beyond 2^32 microseconds = 4294.967s) to verify 64-bit timestamp tracking */
+    const Uint64 ts1 = base_ns + 4500000000000ULL;
+    const Uint64 ts2 = ts1 + 125000ULL; /* 125 us -> 8000 Hz */
+
+    SDL_RawInputPacket p1;
+    SDL_zero(p1);
+    p1.type = SDL_RAW_INPUT_MOUSE_MOTION;
+    p1.device_id = 1;
+    p1.timestamp_ns = ts1;
+    p1.dx = 1.0f;
+    CHECK(SDL_PushRawInputPacket(&p1));
+
+    SDL_RawInputPacket p2 = p1;
+    p2.timestamp_ns = ts2;
+    p2.dx = 2.0f;
+    CHECK(SDL_PushRawInputPacket(&p2));
+
+    SDL_RawInputStats st;
+    CHECK(SDL_GetRawInputHistoryStats(&st));
+    CHECK(st.enabled);
+    CHECK_INT((Sint64)st.last_packet_ns, (Sint64)ts2);
+    CHECK(st.estimated_poll_hz > 7500.0f && st.estimated_poll_hz < 8500.0f);
+    CHECK_INT(st.pending_count, 2);
+
+    SDL_FlushRawInputHistory();
+    CHECK(SDL_GetRawInputHistoryStats(&st));
+    CHECK_INT(st.pending_count, 0);
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "marker_lifecycle_and_percentiles", test_marker_lifecycle_and_percentiles },
     { "wait_latency_sleep_pacing_and_vrr", test_wait_latency_sleep_pacing_and_vrr },
     { "raw_input_ring_fifo_wrap_and_drop", test_raw_input_ring_fifo_wrap_and_drop },
     { "raw_input_ring_8khz_multithread_zero_alloc", test_raw_input_ring_8khz_multithread_zero_alloc },
     { "hint_auto_enable_and_window_cleanup", test_hint_auto_enable_and_window_cleanup },
+    { "raw_input_ring_64bit_timestamp_no_wrap", test_raw_input_ring_64bit_timestamp_no_wrap },
     { NULL, NULL }
 };
 

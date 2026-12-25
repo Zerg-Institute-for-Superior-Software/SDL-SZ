@@ -172,7 +172,7 @@ static bool SaveChunkSize(SDL_IOStream* dst, Sint64 offset)
     if (!SDL_WriteU32LE(dst, size)) {
         return false;
     }
-    return SDL_SeekIO(dst, here, SDL_IO_SEEK_SET);
+    return (SDL_SeekIO(dst, here, SDL_IO_SEEK_SET) >= 0);
 }
 
 static bool FillIconEntry(CURSORICONFILEDIRENTRY *entry, SDL_Surface *surface, int base_w, int base_h, int hot_x, int hot_y, DWORD dwImageSize, DWORD dwImageOffset)
@@ -250,6 +250,23 @@ static bool WriteIconSurface(SDL_IOStream *dst, SDL_Surface *surface)
 {
     // Cursor data is double height (DIB and mask), stored bottom-up
     bool monochrome = SDL_GetBooleanProperty(surface->props, SDL_PROP_SURFACE_MONOCHROME_CURSOR_BOOLEAN, false);
+    if (!monochrome) {
+        // Windows ignores alpha=0 in 32bpp cursors when every pixel has alpha=0, rendering a solid black square.
+        // Emit completely zeroed transparent cursors as a 1bpp monochrome transparent cursor instead.
+        bool all_zero = true;
+        for (int y = 0; y < surface->h && all_zero; ++y) {
+            const Uint32 *pixels = (const Uint32 *)((const Uint8 *)surface->pixels + y * surface->pitch);
+            for (int x = 0; x < surface->w; ++x) {
+                if (pixels[x] != 0) {
+                    all_zero = false;
+                    break;
+                }
+            }
+        }
+        if (all_zero) {
+            monochrome = true;
+        }
+    }
     bool ok = true;
     size_t mask_size = 0;
     void *mask = CreateIconMask(surface, monochrome, &mask_size);
@@ -334,7 +351,7 @@ static bool WriteIconFrame(SDL_IOStream *dst, SDL_Surface *surface, int hot_x, i
     ok &= (SDL_WriteIO(dst, &dir, sizeof(dir)) == sizeof(dir));
 
     DWORD entries_size = count * sizeof(CURSORICONFILEDIRENTRY);
-    CURSORICONFILEDIRENTRY *entries = (CURSORICONFILEDIRENTRY *)SDL_malloc(entries_size);
+    CURSORICONFILEDIRENTRY *entries = (CURSORICONFILEDIRENTRY *)SDL_calloc((size_t)count, sizeof(CURSORICONFILEDIRENTRY));
     if (!entries) {
         ok = false;
         goto done;
@@ -462,6 +479,7 @@ static SDL_Cursor *WIN_CreateBlankCursor(void)
     SDL_Cursor *cursor = NULL;
     SDL_Surface *surface = SDL_CreateSurfaceZeroed(32, 32, SDL_PIXELFORMAT_ARGB8888);
     if (surface) {
+        SDL_SetBooleanProperty(SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_MONOCHROME_CURSOR_BOOLEAN, true);
         cursor = WIN_CreateCursor(surface, 0, 0);
         SDL_DestroySurface(surface);
     }
@@ -557,11 +575,17 @@ static void WIN_FreeCursor(SDL_Cursor *cursor)
         CachedCursor *entry = data->cache;
         data->cache = entry->next;
         if (entry->cursor) {
+            if (SDL_cursor == entry->cursor) {
+                SDL_cursor = NULL;
+            }
             DestroyCursor(entry->cursor);
         }
         SDL_free(entry);
     }
     if (data->cursor) {
+        if (SDL_cursor == data->cursor) {
+            SDL_cursor = NULL;
+        }
         DestroyCursor(data->cursor);
     }
     SDL_free(data);
@@ -758,8 +782,8 @@ static void WIN_ApplySystemScale(void *internal, Uint64 timestamp, SDL_Window *w
 
     Uint64 *xs = data->xs;
     Uint64 *ys = data->ys;
-    Uint64 absx = SDL_abs(ix);
-    Uint64 absy = SDL_abs(iy);
+    Uint64 absx = (ix < 0) ? ((Uint64)(-(ix + 1)) + 1ULL) : (Uint64)ix;
+    Uint64 absy = (iy < 0) ? ((Uint64)(-(iy + 1)) + 1ULL) : (Uint64)iy;
     Uint64 speed = SDL_min(absx, absy) + (SDL_max(absx, absy) << 1); // super cursed approximation used by Windows
     if (speed == 0) {
         return;

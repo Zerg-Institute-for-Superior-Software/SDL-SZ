@@ -458,15 +458,37 @@ bool SDL_WaitAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome,
         }
     }
 
-    SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, timeoutMS);
-    const Uint64 seq_id = task ? task->flight_seq_id : 0;
-    if (GetAsyncIOTaskOutcome(task, outcome)) {
-        if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
-            SDL_FlightRecorder_OnAsyncIOCompleted(seq_id, outcome);
+    const Uint64 start_ns = (timeoutMS > 0) ? SDL_GetTicksNS() : 0;
+    const Uint64 timeout_ns = (timeoutMS > 0) ? SDL_MS_TO_NS((Uint64)timeoutMS) : 0;
+    for (;;) {
+        Sint32 rem_ms = timeoutMS;
+        if (timeoutMS > 0) {
+            const Uint64 elapsed = SDL_GetTicksNS() - start_ns;
+            if (elapsed >= timeout_ns) {
+                rem_ms = 0;
+            } else {
+                rem_ms = (Sint32)SDL_NS_TO_MS(timeout_ns - elapsed);
+                if (rem_ms == 0) {
+                    rem_ms = 1;
+                }
+            }
         }
-        return true;
+        SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, rem_ms);
+        if (!task) {
+            return false;
+        }
+        const Uint64 seq_id = task->flight_seq_id;
+        if (GetAsyncIOTaskOutcome(task, outcome)) {
+            if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
+                SDL_FlightRecorder_OnAsyncIOCompleted(seq_id, outcome);
+            }
+            return true;
+        }
+        // Hidden internal task (e.g., oneshot close from SDL_LoadFileAsync) was consumed; keep waiting within remaining timeout.
+        if (timeoutMS > 0 && (SDL_GetTicksNS() - start_ns) >= timeout_ns) {
+            return false;
+        }
     }
-    return false;
 }
 
 void SDL_SignalAsyncIOQueue(SDL_AsyncIOQueue *queue)

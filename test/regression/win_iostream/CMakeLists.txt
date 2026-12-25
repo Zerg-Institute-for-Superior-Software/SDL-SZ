@@ -12,5 +12,6 @@ if(WIN32)
             unknown_size
             flush_nothing
             open_preserves_last_error
+            dynamic_mem_invalid_chunksize
     )
 endif()

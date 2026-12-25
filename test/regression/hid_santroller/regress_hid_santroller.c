@@ -156,7 +156,7 @@ static void new_format_unaligned_le(void)
         SDL_memset(pkt, 0, SANTROLLER_NEW_PACKET_SIZE);
         pkt[0] = SANTROLLER_DEVICE_REPORT_ID_JOYSTICK_INPUT;
         pkt[2] = 0x15; /* dpad bits UP+LEFT (0x05) or hat 5 (LEFTDOWN), START (0x10) */
-        pkt[3] = 0x11; /* LEFT_SHOULDER (0x01) + SOUTH (0x10) */
+        pkt[3] = 0x19; /* LEFT_SHOULDER (0x01) + MISC1 (0x08) + SOUTH (0x10) */
         pkt[4] = 0xFF; /* LT = +32767 */
         pkt[5] = 0x00; /* RT = -32768 */
         /* LEFTX = 1234 (0x04D2) LE */
@@ -180,6 +180,7 @@ static void new_format_unaligned_le(void)
         CHECK_INT(recorded_hat, SDL_HAT_LEFTUP);
         CHECK(recorded_buttons[SDL_GAMEPAD_BUTTON_START]);
         CHECK(recorded_buttons[SDL_GAMEPAD_BUTTON_LEFT_SHOULDER]);
+        CHECK(recorded_buttons[11]); /* MISC1 must map to button 11 (< buttons_count == 12) */
         CHECK(recorded_buttons[SDL_GAMEPAD_BUTTON_SOUTH]);
         CHECK_INT(recorded_axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], 32767);
         CHECK_INT(recorded_axes[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER], -32768);

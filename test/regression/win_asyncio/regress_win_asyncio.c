@@ -510,6 +510,92 @@ static void missing_file(void)
     CHECK(*SDL_GetError() != '\0');
 }
 
+static SDL_AtomicInt signal_waiter_woke;
+
+static int SDLCALL WaitUntilSignaledThread(void *userdata)
+{
+    SDL_AsyncIOOutcome outcome;
+    (void)SDL_WaitAsyncIOResult((SDL_AsyncIOQueue *)userdata, &outcome, 3000);
+    SDL_AddAtomicInt(&signal_waiter_woke, 1);
+    return 0;
+}
+
+static void signal_wakes_all_waiting_threads(void)
+{
+    SDL_Thread *threads[3];
+    const int count = SDL_arraysize(threads);
+    SDL_AsyncIOQueue *queue;
+    WinIoRingAsyncIOQueueData *queuedata;
+    int i;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    SDL_SetAtomicInt(&signal_waiter_woke, 0);
+    queue = SDL_CreateAsyncIOQueue();
+    REQUIRE(queue != NULL);
+    queuedata = (WinIoRingAsyncIOQueueData *)queue->userdata;
+
+    for (i = 0; i < count; ++i) {
+        threads[i] = SDL_CreateThread(WaitUntilSignaledThread, "ioring_sig", queue);
+        REQUIRE(threads[i] != NULL);
+    }
+    while (SDL_GetAtomicInt(&queuedata->num_waiting) < count) {
+        SDL_Delay(1);
+    }
+    SDL_Delay(15);
+
+    /* A single SDL_SignalAsyncIOQueue call must chain-wake ALL waiting threads */
+    SDL_SignalAsyncIOQueue(queue);
+
+    Uint64 deadline = SDL_GetTicksNS() + 1500000000ULL;
+    while (SDL_GetAtomicInt(&signal_waiter_woke) < count && SDL_GetTicksNS() < deadline) {
+        SDL_Delay(1);
+    }
+    CHECK_INT(SDL_GetAtomicInt(&signal_waiter_woke), count);
+
+    for (i = 0; i < count; ++i) {
+        SDL_WaitThread(threads[i], NULL);
+    }
+    SDL_DestroyAsyncIOQueue(queue);
+}
+
+static void wait_result_skips_oneshot_close_task(void)
+{
+    SDL_AsyncIOQueue *queue;
+    SDL_AsyncIOOutcome outcome;
+    int got_file = 0;
+
+    if (!UsesIoRing()) {
+        SKIP("this version of Windows has no IoRing");
+    }
+
+    REQUIRE(SDL_SaveFile(TEST_FILE, "0123456789", 10));
+    queue = SDL_CreateAsyncIOQueue();
+    REQUIRE(queue != NULL);
+
+    /* Enqueue two SDL_LoadFileAsync calls; internal oneshot close tasks must never cause spurious false returns */
+    REQUIRE(SDL_LoadFileAsync(TEST_FILE, queue, (void *)1));
+    REQUIRE(SDL_LoadFileAsync(TEST_FILE, queue, (void *)2));
+
+    for (int i = 0; i < 2; ++i) {
+        SDL_zero(outcome);
+        REQUIRE(SDL_WaitAsyncIOResult(queue, &outcome, 5000));
+        CHECK_INT(outcome.type, SDL_ASYNCIO_TASK_READ);
+        CHECK_INT(outcome.result, SDL_ASYNCIO_COMPLETE);
+        CHECK_INT(outcome.bytes_transferred, 10);
+        REQUIRE(outcome.buffer != NULL);
+        CHECK(SDL_memcmp(outcome.buffer, "0123456789", 10) == 0);
+        SDL_free(outcome.buffer);
+        got_file++;
+    }
+    CHECK_INT(got_file, 2);
+
+    SDL_DestroyAsyncIOQueue(queue);
+    CHECK(SDL_RemovePath(TEST_FILE));
+}
+
 static const RegressionCase cases[] = {
     { "restart", restart },
     { "restart_without_ioring", restart_without_ioring },
@@ -521,6 +607,8 @@ static const RegressionCase cases[] = {
     { "wait_in_several_threads", wait_in_several_threads },
     { "wait_after_result_is_taken", wait_after_result_is_taken },
     { "wait_after_submit_failure", wait_after_submit_failure },
+    { "signal_wakes_all_waiting_threads", signal_wakes_all_waiting_threads },
+    { "wait_result_skips_oneshot_close_task", wait_result_skips_oneshot_close_task },
     { NULL, NULL }
 };
 

@@ -170,11 +170,12 @@ static SDL_Keymap *WIN_BuildKeymap(void)
             keyboardState[VK_CONTROL] = (mods[m] & SDL_KMOD_MODE) ? 0x80 : 0x00;
             keyboardState[VK_MENU] = (mods[m] & SDL_KMOD_MODE) ? 0x80 : 0x00;
 
-            result = ToUnicode(vk, sc, keyboardState, buffer, 16, 0);
-            buffer[SDL_abs(result)] = 0;
+            result = ToUnicode(vk, sc, keyboardState, buffer, SDL_arraysize(buffer) - 1, 0);
+            int len = SDL_min(SDL_abs(result), (int)(SDL_arraysize(buffer) - 1));
+            buffer[len] = 0;
 
             // Convert UTF-16 to UTF-32 code points
-            ch = (Uint32 *)SDL_iconv_string("UTF-32LE", "UTF-16LE", (const char *)buffer, (SDL_abs(result) + 1) * sizeof(WCHAR));
+            ch = (Uint32 *)SDL_iconv_string("UTF-32LE", "UTF-16LE", (const char *)buffer, (len + 1) * sizeof(WCHAR));
             if (ch) {
                 /* Windows keyboard layouts can emit several UTF-32 code points on a single key press.
                  * Use <U+FFFD REPLACEMENT CHARACTER> since we cannot fit into single SDL_Keycode value in SDL keymap.
@@ -467,14 +468,21 @@ static void IME_Quit(SDL_VideoData *videodata)
     }
 
     videodata->ime_hwnd_current = 0;
+    videodata->GetReadingString = NULL;
+    videodata->ShowReadingWindow = NULL;
+    if (videodata->ime_hime) {
+        SDL_UnloadObject(videodata->ime_hime);
+        videodata->ime_hime = NULL;
+    }
     if (videodata->ime_himm32) {
         SDL_UnloadObject(videodata->ime_himm32);
         videodata->ime_himm32 = 0;
     }
-    for (int i = 0; i < videodata->ime_candcount; ++i) {
+    for (int i = 0; i < MAX_CANDLIST; ++i) {
         SDL_free(videodata->ime_candidates[i]);
         videodata->ime_candidates[i] = NULL;
     }
+    videodata->ime_candcount = 0;
     videodata->ime_initialized = false;
 }
 
@@ -672,6 +680,10 @@ static void IME_SetupAPI(SDL_VideoData *videodata)
     HKL hkl = 0;
     videodata->GetReadingString = NULL;
     videodata->ShowReadingWindow = NULL;
+    if (videodata->ime_hime) {
+        SDL_UnloadObject(videodata->ime_hime);
+        videodata->ime_hime = NULL;
+    }
 
     hkl = videodata->ime_hkl;
     if (!ImmGetIMEFileNameA(hkl, ime_file, sizeof(ime_file) - 1)) {
@@ -689,6 +701,12 @@ static void IME_SetupAPI(SDL_VideoData *videodata)
     videodata->ShowReadingWindow = (BOOL (WINAPI *)(HIMC, BOOL))
         SDL_LoadFunction(hime, "ShowReadingWindow");
     /* *INDENT-ON* */ // clang-format on
+
+    if (!videodata->GetReadingString && !videodata->ShowReadingWindow) {
+        SDL_UnloadObject(hime);
+        return;
+    }
+    videodata->ime_hime = hime;
 
     if (videodata->ShowReadingWindow) {
         HIMC himc = ImmGetContext(videodata->ime_hwnd_current);
@@ -851,11 +869,17 @@ static void IME_GetCompositionString(SDL_VideoData *videodata, HIMC himc, LPARAM
     SDL_DebugIMELog("Cursor = %d", videodata->ime_cursor);
 
     length = ImmGetCompositionStringW(himc, string, NULL, 0);
-    if (length > 0 && videodata->ime_composition_length < length) {
+    if (length > 0 && (!videodata->ime_composition || videodata->ime_composition_length < length)) {
+        WCHAR *new_comp = (WCHAR *)SDL_malloc((size_t)length + sizeof(WCHAR));
+        if (!new_comp) {
+            return;
+        }
         SDL_free(videodata->ime_composition);
-
-        videodata->ime_composition = (WCHAR *)SDL_malloc(length + sizeof(WCHAR));
+        videodata->ime_composition = new_comp;
         videodata->ime_composition_length = length;
+    }
+    if (!videodata->ime_composition) {
+        return;
     }
 
     length = ImmGetCompositionStringW(himc, string, videodata->ime_composition, videodata->ime_composition_length);
@@ -925,10 +949,14 @@ static void IME_GetCompositionString(SDL_VideoData *videodata, HIMC himc, LPARAM
 
 static void IME_SendInputEvent(SDL_VideoData *videodata)
 {
-    char *s = 0;
-    s = WIN_StringToUTF8W(videodata->ime_composition);
-    SDL_SendKeyboardText(s);
-    SDL_free(s);
+    if (!videodata->ime_composition) {
+        return;
+    }
+    char *s = WIN_StringToUTF8W(videodata->ime_composition);
+    if (s) {
+        SDL_SendKeyboardText(s);
+        SDL_free(s);
+    }
 
     videodata->ime_composition[0] = 0;
     videodata->ime_readingstring[0] = 0;
@@ -965,28 +993,28 @@ static void IME_SendEditingText(const WCHAR *text, int start, int length)
 
 static void IME_SendEditingEvent(SDL_VideoData *videodata)
 {
-    WCHAR *buffer = NULL;
-    size_t size = videodata->ime_composition_length;
-    if (videodata->ime_readingstring[0]) {
-        size_t len = SDL_min(SDL_wcslen(videodata->ime_composition), (size_t)videodata->ime_cursor);
+    if (!videodata->ime_composition) {
+        return;
+    }
 
-        size += sizeof(videodata->ime_readingstring);
-        buffer = (WCHAR *)SDL_malloc(size + sizeof(WCHAR));
-        if (!buffer) {
-            return;
-        }
-        buffer[0] = 0;
+    const size_t comp_chars = SDL_wcslen(videodata->ime_composition);
+    const size_t read_chars = SDL_wcslen(videodata->ime_readingstring);
+    const size_t total_chars = comp_chars + read_chars + 1;
+    WCHAR *buffer = (WCHAR *)SDL_malloc(total_chars * sizeof(WCHAR));
+    if (!buffer) {
+        return;
+    }
+    buffer[0] = 0;
+
+    if (read_chars > 0) {
+        const size_t cursor = (videodata->ime_cursor > 0) ? (size_t)videodata->ime_cursor : 0;
+        const size_t len = SDL_min(comp_chars, cursor);
 
         SDL_wcslcpy(buffer, videodata->ime_composition, len + 1);
-        SDL_wcslcat(buffer, videodata->ime_readingstring, size);
-        SDL_wcslcat(buffer, &videodata->ime_composition[len], size);
+        SDL_wcslcat(buffer, videodata->ime_readingstring, total_chars);
+        SDL_wcslcat(buffer, &videodata->ime_composition[len], total_chars);
     } else {
-        buffer = (WCHAR *)SDL_malloc(size + sizeof(WCHAR));
-        if (!buffer) {
-            return;
-        }
-        buffer[0] = 0;
-        SDL_wcslcpy(buffer, videodata->ime_composition, size);
+        SDL_wcslcpy(buffer, videodata->ime_composition, total_chars);
     }
 
     if (videodata->ime_readingstring[0]) {
@@ -1066,8 +1094,10 @@ static void IME_GetCandidateList(SDL_VideoData *videodata, HWND hwnd)
             cand_list = (LPCANDIDATELIST)SDL_malloc(size);
             if (cand_list != NULL) {
                 size = ImmGetCandidateListW(himc, 0, cand_list, size);
-                if (size != 0) {
-                    if (IME_OpenCandidateList(videodata)) {
+                if (size >= sizeof(CANDIDATELIST)) {
+                    const DWORD max_offsets = (DWORD)((size - offsetof(CANDIDATELIST, dwOffset)) / sizeof(DWORD));
+                    const DWORD cand_count = SDL_min(cand_list->dwCount, max_offsets);
+                    if (cand_count > 0 && IME_OpenCandidateList(videodata)) {
                         UINT i, j;
                         UINT page_start = 0;
                         UINT page_size = 0;
@@ -1076,7 +1106,10 @@ static void IME_GetCandidateList(SDL_VideoData *videodata, HWND hwnd)
                             const UINT maxcandchar = 18;
                             size_t cchars = 0;
 
-                            for (i = 0; i < cand_list->dwCount; ++i) {
+                            for (i = 0; i < cand_count; ++i) {
+                                if (cand_list->dwOffset[i] >= size || (size - cand_list->dwOffset[i]) < sizeof(WCHAR)) {
+                                    break;
+                                }
                                 size_t len = SDL_wcslen((LPWSTR)((DWORD_PTR)cand_list + cand_list->dwOffset[i])) + 1;
                                 if (len + cchars > maxcandchar) {
                                     if (i > cand_list->dwSelection) {
@@ -1089,7 +1122,7 @@ static void IME_GetCandidateList(SDL_VideoData *videodata, HWND hwnd)
                                     cchars += len;
                                 }
                             }
-                            page_size = i - page_start;
+                            page_size = SDL_min(i - page_start, (UINT)MAX_CANDLIST);
                         } else {
                             page_size = SDL_min(cand_list->dwPageSize == 0 ? MAX_CANDLIST : cand_list->dwPageSize, MAX_CANDLIST);
                             page_start = cand_list->dwPageStart;
@@ -1097,9 +1130,18 @@ static void IME_GetCandidateList(SDL_VideoData *videodata, HWND hwnd)
                                 page_start = (cand_list->dwSelection / page_size) * page_size;
                             }
                         }
-                        for (i = page_start, j = 0; (DWORD)i < cand_list->dwCount && j < page_size; i++, j++) {
+                        for (i = page_start, j = 0; (DWORD)i < cand_count && j < page_size; i++, j++) {
+                            if (cand_list->dwOffset[i] >= size || (size - cand_list->dwOffset[i]) < sizeof(WCHAR)) {
+                                break;
+                            }
                             LPCWSTR candidate = (LPCWSTR)((DWORD_PTR)cand_list + cand_list->dwOffset[i]);
                             IME_AddCandidate(videodata, j, candidate);
+                        }
+                        for (UINT k = j; k < MAX_CANDLIST; ++k) {
+                            if (videodata->ime_candidates[k]) {
+                                SDL_free(videodata->ime_candidates[k]);
+                                videodata->ime_candidates[k] = NULL;
+                            }
                         }
 
                         // The candidates are indexed from the start of the page, not the whole list

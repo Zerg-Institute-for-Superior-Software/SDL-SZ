@@ -33,5 +33,7 @@ if(SDL_REGRESSION_HAVE_IORING)
             wait_in_several_threads
             wait_after_result_is_taken
             wait_after_submit_failure
+            signal_wakes_all_waiting_threads
+            wait_result_skips_oneshot_close_task
     )
 endif()

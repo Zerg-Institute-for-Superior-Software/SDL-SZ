@@ -165,9 +165,10 @@ static bool RetrieveSDLFeatures(SDL_HIDAPI_Device *device)
         // Attempt to send the SDL features get command.
         for (int attempt = 0; attempt < 8; ++attempt) {
             const Uint8 featuresGetCommand[SANTROLLER_DEVICE_FEATURES_SET_REPORT_SIZE] = { SANTROLLER_DEVICE_REPORT_ID_FEATURES, 0 };
-            // This write will occasionally return -1, so ignore failure here and try again
+            // This write will occasionally return -1, so ignore failure here and try again.
+            // Windows HID pads output reports to the device report length, so accept >= report size.
             written = SDL_hid_write(device->dev, featuresGetCommand, sizeof(featuresGetCommand));
-            if (written == SANTROLLER_DEVICE_FEATURES_SET_REPORT_SIZE) {
+            if (written >= SANTROLLER_DEVICE_FEATURES_SET_REPORT_SIZE) {
                 break;
             }
         }
@@ -405,7 +406,7 @@ static void HIDAPI_DriverSantroller_HandleStatePacketNew(SDL_Joystick *joystick,
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, ((data[3] & 0x01) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, ((data[3] & 0x02) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[3] & 0x04) != 0));
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_MISC1, ((data[3] & 0x08) != 0));
+        SDL_SendJoystickButton(timestamp, joystick, 11, ((data[3] & 0x08) != 0)); /* MISC1 (mapped to misc1:b11) */
 
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_SOUTH, ((data[3] & 0x10) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_EAST, ((data[3] & 0x20) != 0));
@@ -466,7 +467,7 @@ static void HIDAPI_DriverSantroller_HandleStatePacketOldGamepad(SDL_Joystick *jo
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, ((data[1] & 0x10)) != 0);
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, ((data[1] & 0x20)) != 0);
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_GUIDE, ((data[2] & 0x10)) != 0);
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_MISC1, ((data[2] & 0x20)) != 0);
+        SDL_SendJoystickButton(timestamp, joystick, 11, ((data[2] & 0x20)) != 0); /* MISC1 (mapped to misc1:b11) */
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_SOUTH, ((data[1] & 0x02)) != 0);
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_EAST, ((data[1] & 0x04)) != 0);
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_WEST, ((data[1] & 0x01)) != 0);

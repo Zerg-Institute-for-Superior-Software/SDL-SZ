@@ -633,6 +633,28 @@ static void open_preserves_last_error(void)
     REQUIRE(SDL_SetMemoryFunctions(orig_malloc, orig_calloc, orig_realloc, orig_free));
 }
 
+static void dynamic_mem_invalid_chunksize(void)
+{
+    SDL_IOStream *io = SDL_IOFromDynamicMem();
+    REQUIRE(io != NULL);
+    SDL_PropertiesID props = SDL_GetIOProperties(io);
+    REQUIRE(props != 0);
+
+    /* Negative or absurdly huge chunksize must fall back safely instead of overflowing */
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER, -4096));
+    CHECK_INT(SDL_WriteIO(io, "hello", 5), 5);
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER, SDL_MAX_SINT64));
+    CHECK_INT(SDL_WriteIO(io, " world", 6), 6);
+    CHECK_INT(SDL_GetIOSize(io), 11);
+
+    char buf[16];
+    SDL_zeroa(buf);
+    CHECK_INT(SDL_SeekIO(io, 0, SDL_IO_SEEK_SET), 0);
+    CHECK_INT(SDL_ReadIO(io, buf, 11), 11);
+    CHECK(SDL_memcmp(buf, "hello world", 11) == 0);
+    CHECK(SDL_CloseIO(io));
+}
+
 static const RegressionCase cases[] = {
     { "pipe_small_writes", pipe_small_writes },
     { "pipe_record_reads", pipe_record_reads },
@@ -644,6 +666,7 @@ static const RegressionCase cases[] = {
     { "unknown_size", unknown_size },
     { "flush_nothing", flush_nothing },
     { "open_preserves_last_error", open_preserves_last_error },
+    { "dynamic_mem_invalid_chunksize", dynamic_mem_invalid_chunksize },
     { NULL, NULL }
 };
 

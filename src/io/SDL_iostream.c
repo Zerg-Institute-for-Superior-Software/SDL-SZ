@@ -1347,21 +1347,30 @@ static size_t SDLCALL dynamic_mem_read(void *userdata, void *ptr, size_t size, S
 
 static bool dynamic_mem_realloc(IOStreamDynamicMemData *iodata, size_t size)
 {
-    size_t chunksize = (size_t)SDL_GetNumberProperty(iodata->props, SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER, 1024);
-    if (!chunksize) {
-        chunksize = 1024;
+    Sint64 raw_chunksize = SDL_GetNumberProperty(iodata->props, SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER, 1024);
+    size_t chunksize = (raw_chunksize > 0 && (Uint64)raw_chunksize <= (Uint64)(SDL_SIZE_MAX / 2)) ? (size_t)raw_chunksize : 1024;
+    const size_t current_cap = (size_t)(iodata->end - iodata->data.base);
+    size_t needed = 0;
+    size_t chunks = 0;
+    size_t length = 0;
+
+    if (!SDL_size_add_check_overflow(current_cap, size, &needed)) {
+        return SDL_OutOfMemory();
     }
 
     // We're intentionally allocating more memory than needed so it can be null terminated
-    size_t chunks = (((iodata->end - iodata->data.base) + size) / chunksize) + 1;
-    size_t length = (chunks * chunksize);
+    chunks = (needed / chunksize) + 1;
+    if (!SDL_size_mul_check_overflow(chunks, chunksize, &length)) {
+        return SDL_OutOfMemory();
+    }
+
     Uint8 *base = (Uint8 *)SDL_realloc(iodata->data.base, length);
     if (!base) {
         return false;
     }
 
-    size_t here_offset = (iodata->data.here - iodata->data.base);
-    size_t stop_offset = (iodata->data.stop - iodata->data.base);
+    size_t here_offset = (size_t)(iodata->data.here - iodata->data.base);
+    size_t stop_offset = (size_t)(iodata->data.stop - iodata->data.base);
     iodata->data.base = base;
     iodata->data.here = base + here_offset;
     iodata->data.stop = base + stop_offset;

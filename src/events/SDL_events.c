@@ -125,7 +125,7 @@ typedef struct
     SDL_AtomicU32 bits[8];
 } SDL_DisabledEventBlock;
 
-static void *SDL_disabled_events[256]; // Atomic pointers to SDL_DisabledEventBlock
+static SDL_DisabledEventBlock SDL_disabled_events[256];
 static SDL_AtomicInt SDL_userevents;
 
 typedef struct SDL_TemporaryMemory
@@ -179,7 +179,7 @@ static SDL_Mutex *SDL_wakeup_lock = NULL;
 
 // The video device that has a wakeup window, only set while the main thread waits for events.
 // Other threads can't use SDL_GetVideoDevice() instead, because the main thread may be freeing the device.
-static SDL_VideoDevice *SDL_wakeup_device = NULL;
+static void *SDL_wakeup_device = NULL;
 
 // The number of callbacks for the main thread that are running, only used in this thread
 static int SDL_main_callbacks_depth = 0;
@@ -1154,8 +1154,9 @@ void SDL_StopEventLoop(void)
 
     // Clear disabled event state
     for (i = 0; i < SDL_arraysize(SDL_disabled_events); ++i) {
-        SDL_free(SDL_disabled_events[i]);
-        SDL_disabled_events[i] = NULL;
+        for (int j = 0; j < SDL_arraysize(SDL_disabled_events[i].bits); ++j) {
+            SDL_SetAtomicU32(&SDL_disabled_events[i].bits[j], 0);
+        }
     }
 
     // Other threads may be waiting for the lock, so it's only destroyed in SDL_DestroyEventLock()
@@ -1349,13 +1350,16 @@ static void SDL_SendWakeupEvent(void)
 #ifdef SDL_PLATFORM_ANDROID
     Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 #else
+    if (!SDL_GetAtomicPointer(&SDL_wakeup_device)) {
+        return;
+    }
     SDL_LockMutex(SDL_wakeup_lock);
     {
-        SDL_VideoDevice *_this = SDL_wakeup_device;
+        SDL_VideoDevice *_this = (SDL_VideoDevice *)SDL_GetAtomicPointer(&SDL_wakeup_device);
         if (_this) {
             // We only want to do this once while waiting for an event, so set it to NULL here
             SDL_Window *wakeup_window = (SDL_Window *)SDL_SetAtomicPointer(&_this->wakeup_window, NULL);
-            SDL_wakeup_device = NULL;
+            SDL_SetAtomicPointer(&SDL_wakeup_device, NULL);
             if (wakeup_window) {
                 _this->SendWakeupEvent(_this, wakeup_window);
             }
@@ -1369,8 +1373,11 @@ static void SDL_SendWakeupEvent(void)
 void SDL_ReleaseWakeupWindow(SDL_Window *window)
 {
     SDL_LockMutex(SDL_wakeup_lock);
-    if (SDL_wakeup_device && SDL_CompareAndSwapAtomicPointer(&SDL_wakeup_device->wakeup_window, window, NULL)) {
-        SDL_wakeup_device = NULL;
+    {
+        SDL_VideoDevice *_this = (SDL_VideoDevice *)SDL_GetAtomicPointer(&SDL_wakeup_device);
+        if (_this && SDL_CompareAndSwapAtomicPointer(&_this->wakeup_window, window, NULL)) {
+            SDL_SetAtomicPointer(&SDL_wakeup_device, NULL);
+        }
     }
     SDL_UnlockMutex(SDL_wakeup_lock);
 }
@@ -1939,7 +1946,7 @@ static void SDL_SetWakeupWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_LockMutex(SDL_wakeup_lock);
     SDL_SetAtomicPointer(&_this->wakeup_window, window);
-    SDL_wakeup_device = window ? _this : NULL;
+    SDL_SetAtomicPointer(&SDL_wakeup_device, window ? _this : NULL);
     SDL_UnlockMutex(SDL_wakeup_lock);
 }
 
@@ -2290,24 +2297,7 @@ static bool SDL_ChangeEventEnabled(Uint32 type, bool enabled)
     Uint8 lo = (type & 0xff);
     const Uint32 mask = (1U << (lo & 31));
     Uint32 old_bits, new_bits;
-    SDL_DisabledEventBlock *block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
-
-    if (!block) {
-        if (enabled) {
-            return false;
-        }
-
-        block = (SDL_DisabledEventBlock *)SDL_calloc(1, sizeof(*block));
-        if (!block) {
-            // Out of memory, nothing we can do...
-            return false;
-        }
-        if (!SDL_CompareAndSwapAtomicPointer(&SDL_disabled_events[hi], NULL, block)) {
-            // Another thread was faster
-            SDL_free(block);
-            block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
-        }
-    }
+    SDL_DisabledEventBlock *block = &SDL_disabled_events[hi];
 
     do {
         old_bits = SDL_GetAtomicU32(&block->bits[lo / 32]);
@@ -2363,13 +2353,8 @@ bool SDL_EventEnabled(Uint32 type)
 {
     Uint8 hi = ((type >> 8) & 0xff);
     Uint8 lo = (type & 0xff);
-    SDL_DisabledEventBlock *block = (SDL_DisabledEventBlock *)SDL_GetAtomicPointer(&SDL_disabled_events[hi]);
 
-    if (block && (SDL_GetAtomicU32(&block->bits[lo / 32]) & (1U << (lo & 31)))) {
-        return false;
-    } else {
-        return true;
-    }
+    return (SDL_GetAtomicU32(&SDL_disabled_events[hi].bits[lo / 32]) & (1U << (lo & 31))) == 0;
 }
 
 Uint32 SDL_RegisterEvents(int numevents)

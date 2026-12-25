@@ -1492,6 +1492,10 @@ static GamepadMapping_t *SDL_CreateMappingForHIDAPIGamepad(SDL_GUID guid)
             if (product == USB_PRODUCT_GAMESIR_GAMEPAD_TARANTULA_8K) {
                 SDL_strlcat(mapping_string, "misc2:b16,misc3:b17,misc4:b18,misc5:b19,misc6:b20,", sizeof(mapping_string));
             }
+        } else if (vendor == USB_VENDOR_PID_CODES &&
+                   (product == USB_PRODUCT_SANTROLLER_SANTROLLER ||
+                    product == USB_PRODUCT_SANTROLLER_SANTROLLER_V2)) {
+            SDL_strlcat(mapping_string, "misc1:b11,", sizeof(mapping_string));
         } else if (vendor == USB_VENDOR_8BITDO &&
                    (product == USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS ||
                     product == USB_PRODUCT_8BITDO_ULTIMATE3C_PLUS)) {

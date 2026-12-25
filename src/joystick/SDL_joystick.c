@@ -146,7 +146,7 @@ typedef struct SDL_JoystickUpdateThread
 } SDL_JoystickUpdateThread;
 
 static SDL_JoystickUpdateThread SDL_joystick_device_thread;
-static int SDL_joystick_async_update_timeout;
+static SDL_AtomicInt SDL_joystick_async_update_timeout;
 
 static Uint32 initial_old_xboxone_controllers[] = {
     MAKE_VIDPID(0x0000, 0x6686),
@@ -1457,19 +1457,25 @@ static SDL_JoystickID SDL_GetJoystickIDForPlayerIndex(int player_index)
 
 static bool SDL_SetJoystickIDForPlayerIndex(int player_index, SDL_JoystickID instance_id)
 {
+    SDL_AssertJoysticksLocked();
+
+    if (player_index < 0) {
+        player_index = -1;
+    } else if (player_index >= 1024) {
+        return SDL_InvalidParamError("player_index");
+    }
+
     SDL_JoystickID existing_instance = SDL_GetJoystickIDForPlayerIndex(player_index);
     int existing_player_index;
 
-    SDL_AssertJoysticksLocked();
-
     if (player_index >= SDL_joystick_player_count) {
-        SDL_JoystickID *new_players = (SDL_JoystickID *)SDL_realloc(SDL_joystick_players, (player_index + 1) * sizeof(*SDL_joystick_players));
+        SDL_JoystickID *new_players = (SDL_JoystickID *)SDL_realloc(SDL_joystick_players, (size_t)(player_index + 1) * sizeof(*SDL_joystick_players));
         if (!new_players) {
             return false;
         }
 
         SDL_joystick_players = new_players;
-        SDL_memset(&SDL_joystick_players[SDL_joystick_player_count], 0, (player_index - SDL_joystick_player_count + 1) * sizeof(SDL_joystick_players[0]));
+        SDL_memset(&SDL_joystick_players[SDL_joystick_player_count], 0, (size_t)(player_index - SDL_joystick_player_count + 1) * sizeof(SDL_joystick_players[0]));
         SDL_joystick_player_count = player_index + 1;
     } else if (player_index >= 0 && SDL_joystick_players[player_index] == instance_id) {
         // Joystick is already assigned the requested player index
@@ -1520,7 +1526,7 @@ static void SDLCALL SDL_JoystickAsyncUpdateIntervalChanged(void *userdata, const
         // Don't burn a full core
         timeout = 1;
     }
-    SDL_joystick_async_update_timeout = timeout;
+    SDL_SetAtomicInt(&SDL_joystick_async_update_timeout, timeout);
 
     SDL_OnUpdateJoysticksChanged();
 
@@ -1734,7 +1740,7 @@ static int SDLCALL JoystickUpdateThread(void *data)
     SDL_LockMutex(thread->lock);
     for ( ; ; ) {
         while (thread->running && thread->passes_requested == thread->passes_started) {
-            if (!SDL_WaitConditionTimeout(thread->wake, thread->lock, SDL_joystick_async_update_timeout)) {
+            if (!SDL_WaitConditionTimeout(thread->wake, thread->lock, SDL_GetAtomicInt(&SDL_joystick_async_update_timeout))) {
                 // Timed out, go to work!
                 break;
             }
@@ -1760,7 +1766,7 @@ static int SDLCALL JoystickUpdateThread(void *data)
 
 int SDL_GetJoystickAsyncUpdateInterval(void)
 {
-    return SDL_joystick_async_update_timeout;
+    return SDL_GetAtomicInt(&SDL_joystick_async_update_timeout);
 }
 
 void SDL_WakeJoystickUpdateThread(void)
@@ -3452,6 +3458,10 @@ void SDL_QuitJoysticks(void)
     SDL_JoystickID *joysticks;
     SDL_JoystickEventEntry *final_events = NULL;
 
+    // Unregister the async update interval hint callback before tearing down the update thread
+    SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_ASYNC_UPDATE_INTERVAL,
+                        SDL_JoystickAsyncUpdateIntervalChanged, NULL);
+
     bool joystick_thread = false;
     if (SDL_JoystickUpdateThreadRunning()) {
         joystick_thread = true;
@@ -3505,8 +3515,6 @@ void SDL_QuitJoysticks(void)
 
     SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,
                         SDL_JoystickAllowBackgroundEventsChanged, NULL);
-    SDL_RemoveHintCallback(SDL_HINT_JOYSTICK_ASYNC_UPDATE_INTERVAL,
-                        SDL_JoystickAsyncUpdateIntervalChanged, NULL);
 
     SDL_FreeVIDPIDList(&old_xboxone_controllers);
     SDL_FreeVIDPIDList(&arcadestick_devices);

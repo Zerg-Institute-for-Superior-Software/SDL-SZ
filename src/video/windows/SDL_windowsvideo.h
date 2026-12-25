@@ -650,6 +650,7 @@ struct SDL_VideoData
 #ifndef SDL_DISABLE_WINDOWS_IME
     HKL ime_hkl;
     SDL_SharedObject *ime_himm32;
+    SDL_SharedObject *ime_hime;
     /* *INDENT-OFF* */ // clang-format off
     UINT (WINAPI *GetReadingString)(HIMC himc, UINT uReadingBufLen, LPWSTR lpwReadingBuf, PINT pnErrorIndex, BOOL *pfIsVertical, PUINT puMaxReadingLen);
     BOOL (WINAPI *ShowReadingWindow)(HIMC himc, BOOL bShow);

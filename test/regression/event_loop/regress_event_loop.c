@@ -96,41 +96,46 @@ static int SDLCALL DisableEvent(void *userdata)
     return 0;
 }
 
-/* Runs a whole call in another thread while the main thread is in its first allocation. */
+/* Verify concurrent two-thread SDL_SetEventEnabled performs zero heap allocations (static BSS table). */
 static SDL_calloc_func original_calloc;
+static SDL_AtomicInt disable_calloc_count;
 static Uint32 other_event = SDL_EVENT_USER + 40;
-static bool other_event_disabled;
 
-static void *SDLCALL DisableOtherEventCalloc(size_t nmemb, size_t size)
+static void *SDLCALL CountingDisableCalloc(size_t nmemb, size_t size)
 {
-    void *mem = original_calloc(nmemb, size);
-
-    if (!other_event_disabled) {
-        other_event_disabled = true;
-        watched_memory = mem;
-        RunThread(DisableEvent, &other_event);
-    }
-    return mem;
+    SDL_AddAtomicInt(&disable_calloc_count, 1);
+    return original_calloc(nmemb, size);
 }
 
 static void disable_first_events_in_two_threads(void)
 {
     SDL_malloc_func malloc_func;
     SDL_realloc_func realloc_func;
+    SDL_Thread *thread;
 
     REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    SDL_SetAtomicInt(&disable_calloc_count, 0);
     SDL_GetMemoryFunctions(&malloc_func, &original_calloc, &realloc_func, &original_free);
-    REQUIRE(SDL_SetMemoryFunctions(malloc_func, DisableOtherEventCalloc, realloc_func, WatchingFree));
 
+    thread = SDL_CreateThread(DisableEvent, "event_loop", &other_event);
+    REQUIRE(thread != NULL);
+
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, CountingDisableCalloc, realloc_func, original_free));
     SDL_SetEventEnabled(SDL_EVENT_USER, false);
-    REQUIRE(other_event_disabled);
+    SDL_WaitThread(thread, NULL);
+    REQUIRE(SDL_SetMemoryFunctions(malloc_func, original_calloc, realloc_func, original_free));
+
+    CHECK_INT(SDL_GetAtomicInt(&disable_calloc_count), 0);
     CHECK(!SDL_EventEnabled(SDL_EVENT_USER));
     CHECK(!SDL_EventEnabled(other_event));
     CHECK(SDL_EventEnabled(SDL_EVENT_USER + 1));
 
-    /* All of the memory was either used or freed */
+    /* SDL_Quit resets the static disabled-event table cleanly */
     SDL_Quit();
-    CHECK(watched_memory_freed);
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    CHECK(SDL_EventEnabled(SDL_EVENT_USER));
+    CHECK(SDL_EventEnabled(other_event));
+    SDL_Quit();
 }
 
 /* A thread that sends an event while the main thread quits the event subsystem, like a timer callback may do. */

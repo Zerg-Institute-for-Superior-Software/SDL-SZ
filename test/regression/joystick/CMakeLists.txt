@@ -12,6 +12,7 @@ add_sdl_regression_test(joystick
         async_update_during_video_quit
         release_capsense_on_removal
         name_without_memory
+        player_index_bounds_validation
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

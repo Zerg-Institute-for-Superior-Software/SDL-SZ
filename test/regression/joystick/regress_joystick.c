@@ -390,6 +390,33 @@ static void name_without_memory(void)
     SDL_Quit();
 }
 
+static void player_index_bounds_validation(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_Joystick *joystick;
+
+    REQUIRE(SDL_Init(SDL_INIT_JOYSTICK));
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = 2;
+    desc.nbuttons = 2;
+    joystick = OpenVirtualJoystick(&desc);
+
+    /* Huge player index must be rejected without integer overflow or OOM */
+    CHECK(!SDL_SetJoystickPlayerIndex(joystick, 100000000));
+    CHECK(!SDL_SetJoystickPlayerIndex(joystick, 1024));
+
+    /* Valid player index and negative unassign must work cleanly */
+    CHECK(SDL_SetJoystickPlayerIndex(joystick, 3));
+    CHECK_INT(SDL_GetJoystickPlayerIndex(joystick), 3);
+    CHECK(SDL_SetJoystickPlayerIndex(joystick, -1));
+    CHECK_INT(SDL_GetJoystickPlayerIndex(joystick), -1);
+
+    SDL_DetachVirtualJoystick(SDL_GetJoystickID(joystick));
+    SDL_CloseJoystick(joystick);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "virtual_256_controls", virtual_256_controls },
     { "ignore_hints_while_locked", ignore_hints_while_locked },
@@ -398,6 +425,7 @@ static const RegressionCase cases[] = {
     { "async_update_during_video_quit", async_update_during_video_quit },
     { "release_capsense_on_removal", release_capsense_on_removal },
     { "name_without_memory", name_without_memory },
+    { "player_index_bounds_validation", player_index_bounds_validation },
     { NULL, NULL }
 };
 

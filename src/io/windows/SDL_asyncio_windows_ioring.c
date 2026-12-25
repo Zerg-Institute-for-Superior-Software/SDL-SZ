@@ -80,6 +80,7 @@ typedef struct WinIoRingAsyncIOQueueData
     HANDLE event;
     HIORING ring;
     SDL_AtomicInt num_waiting;
+    SDL_AtomicInt wakeup_pending;
     int max_entries;                        // the IoRing needs room for the completion of every entry. If there is none, SubmitIoRing fails and the entry stays there.
     SDL_AtomicInt num_entries;              // entries in the IoRing whose completion we haven't taken yet.
     SDL_AtomicInt submit_failed;            // there are entries that still have to be submitted.
@@ -272,15 +273,12 @@ static SDL_AsyncIOTask *ProcessCQE(WinIoRingAsyncIOQueueData *queuedata, IORING_
 
     SDL_AsyncIOTask *task = (SDL_AsyncIOTask *) cqe->UserData;
     if (task) {  // can be NULL if this was just a wakeup message, a NOP, etc.
-        if (!task->queue) {  // We leave `queue` blank to signify this was a task cancellation.
-            SDL_AsyncIOTask *cancel_task = task;
-            task = (SDL_AsyncIOTask *) cancel_task->app_userdata;
-            SDL_free(cancel_task);
-            if (SUCCEEDED(cqe->ResultCode)) {  // cancel was successful?
-                task->result = SDL_ASYNCIO_CANCELED;
-            } else {
-                task = NULL; // it already finished or was too far along to cancel, so we'll pick up the actual results later.
-            }
+        if (!task->queue) {  // We leave `queue` blank to signify this was a task cancellation SQE.
+            // Windows IoRing still posts a separate completion CQE for the original operation itself
+            // (with ERROR_OPERATION_ABORTED if canceled, or its normal completion result if it finished first).
+            // Never return the target task here or it would be freed before its real CQE arrives.
+            SDL_free(task);
+            return NULL;
         } else if (FAILED(cqe->ResultCode)) {
             if ((task->type == SDL_ASYNCIO_TASK_CLOSE) && (cqe->ResultCode == E_ACCESSDENIED) && task->asyncio->readonly) {
                 // we push all close requests through as flushes, as there is currently no async close operation and flushing writes to disk is the time-consuming part.
@@ -288,6 +286,8 @@ static SDL_AsyncIOTask *ProcessCQE(WinIoRingAsyncIOQueueData *queuedata, IORING_
                 // through the IoRing so we can handle this all in the same place otherwise. The actual close happens below.
             } else if ((task->type == SDL_ASYNCIO_TASK_READ) && (cqe->ResultCode == HRESULT_FROM_WIN32(ERROR_HANDLE_EOF))) {
                 // reading at the end of the file isn't a failure, there are just no bytes. The other backends do the same.
+            } else if ((cqe->ResultCode == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED)) || (cqe->ResultCode == E_ABORT)) {
+                task->result = SDL_ASYNCIO_CANCELED;
             } else {
                 task->result = SDL_ASYNCIO_FAILURE;
                 // !!! FIXME: fill in task->error.
@@ -306,7 +306,7 @@ static SDL_AsyncIOTask *ProcessCQE(WinIoRingAsyncIOQueueData *queuedata, IORING_
 
         // we currently send all close operations through as flushes, requested or not, so the actually closing is (in theory) fast. We do that here.
         // if a later IoRing interface version offers an asynchronous close operation, revisit this to only flush if requested, like we do in the Linux io_uring code.
-        if (task->type == SDL_ASYNCIO_TASK_CLOSE) {
+        if (task && (task->type == SDL_ASYNCIO_TASK_CLOSE)) {
             SDL_assert(task->asyncio != NULL);
             SDL_assert(task->asyncio->userdata != NULL);
             HANDLE handle = (HANDLE) task->asyncio->userdata;
@@ -367,6 +367,20 @@ static SDL_AsyncIOTask *ioring_asyncioqueue_wait_results(void *userdata, Sint32 
         }
         SDL_AddAtomicInt(&queuedata->num_waiting, -1);
 
+        // Chain-wake any remaining waiters signaled via ioring_asyncioqueue_signal() on this auto-reset event.
+        for (;;) {
+            const int pending = SDL_GetAtomicInt(&queuedata->wakeup_pending);
+            if (pending <= 0) {
+                break;
+            }
+            if (SDL_CompareAndSwapAtomicInt(&queuedata->wakeup_pending, pending, pending - 1)) {
+                if ((pending > 1) && (SDL_GetAtomicInt(&queuedata->num_waiting) > 0)) {
+                    SetEvent(queuedata->event);
+                }
+                break;
+            }
+        }
+
         if (!task) {
             // (we don't care if the wait failed for any reason, as the upcoming get_results will report valid information. We just wanted the wait operation to block.)
             task = ioring_asyncioqueue_get_results(userdata);
@@ -380,7 +394,8 @@ static void ioring_asyncioqueue_signal(void *userdata)
 {
     WinIoRingAsyncIOQueueData *queuedata = (WinIoRingAsyncIOQueueData *) userdata;
     const int num_waiting = SDL_GetAtomicInt(&queuedata->num_waiting);
-    for (int i = 0; i < num_waiting; i++) {
+    if (num_waiting > 0) {
+        SDL_AddAtomicInt(&queuedata->wakeup_pending, num_waiting);
         SetEvent(queuedata->event);
     }
 }
