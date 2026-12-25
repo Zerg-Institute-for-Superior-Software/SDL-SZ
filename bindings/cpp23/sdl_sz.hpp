@@ -415,7 +415,11 @@ namespace audiodsp
     }
     const std::size_t frames = static_cast<std::size_t>(num_frames);
     const std::size_t in_ch = static_cast<std::size_t>(in_channels);
-    if (frames > 0u && (in_ch > input.size() / frames || output.size() < frames)) {
+    if (frames == 0u) {
+        float dummy = 0.0f;
+        return SDL_ProcessAudioGraph(graph, &dummy, in_channels, &dummy, 0u) ? Result<void>{} : last_error();
+    }
+    if (in_ch > input.size() / frames || output.size() < frames) {
         SDL_SetError("input or output span too small for num_frames");
         return last_error();
     }
@@ -454,7 +458,11 @@ public:
         const std::size_t frames = static_cast<std::size_t>(num_frames);
         const std::size_t in_ch = static_cast<std::size_t>(in_channels);
         const std::size_t out_ch = static_cast<std::size_t>(output_channels_);
-        if (frames > 0u && (in_ch > input.size() / frames || out_ch > output.size() / frames)) {
+        if (frames == 0u) {
+            float dummy = 0.0f;
+            return SDL_ProcessAudioGraph(handle_.get(), &dummy, in_channels, &dummy, 0u) ? Result<void>{} : last_error();
+        }
+        if (in_ch > input.size() / frames || out_ch > output.size() / frames) {
             SDL_SetError("input or output span too small for num_frames * channels");
             return last_error();
         }
@@ -514,6 +522,7 @@ private:
 {
     char *raw = nullptr;
     if (!SDL_ExecuteAutomationCommand(token, request_json, &raw)) {
+        SDL_free(raw);
         return last_error();
     }
     std::string out(raw ? raw : "");

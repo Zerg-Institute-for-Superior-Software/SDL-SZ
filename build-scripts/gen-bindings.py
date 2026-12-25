@@ -1003,7 +1003,11 @@ namespace audiodsp
     }}
     const std::size_t frames = static_cast<std::size_t>(num_frames);
     const std::size_t in_ch = static_cast<std::size_t>(in_channels);
-    if (frames > 0u && (in_ch > input.size() / frames || output.size() < frames)) {{
+    if (frames == 0u) {{
+        float dummy = 0.0f;
+        return SDL_ProcessAudioGraph(graph, &dummy, in_channels, &dummy, 0u) ? Result<void>{{}} : last_error();
+    }}
+    if (in_ch > input.size() / frames || output.size() < frames) {{
         SDL_SetError("input or output span too small for num_frames");
         return last_error();
     }}
@@ -1042,7 +1046,11 @@ public:
         const std::size_t frames = static_cast<std::size_t>(num_frames);
         const std::size_t in_ch = static_cast<std::size_t>(in_channels);
         const std::size_t out_ch = static_cast<std::size_t>(output_channels_);
-        if (frames > 0u && (in_ch > input.size() / frames || out_ch > output.size() / frames)) {{
+        if (frames == 0u) {{
+            float dummy = 0.0f;
+            return SDL_ProcessAudioGraph(handle_.get(), &dummy, in_channels, &dummy, 0u) ? Result<void>{{}} : last_error();
+        }}
+        if (in_ch > input.size() / frames || out_ch > output.size() / frames) {{
             SDL_SetError("input or output span too small for num_frames * channels");
             return last_error();
         }}
@@ -1102,6 +1110,7 @@ private:
 {{
     char *raw = nullptr;
     if (!SDL_ExecuteAutomationCommand(token, request_json, &raw)) {{
+        SDL_free(raw);
         return last_error();
     }}
     std::string out(raw ? raw : "");
@@ -1411,14 +1420,27 @@ impl AudioGraph {
         if out_interleaved.len() < needed_out {
             return Err(Error("output slice shorter than num_frames * output_channels".to_string()));
         }
-        let ok = unsafe {
-            sys::SDL_ProcessAudioGraph(
-                self.ptr,
-                input.as_ptr(),
-                in_channels,
-                out_interleaved.as_mut_ptr(),
-                num_frames,
-            )
+        let ok = if num_frames == 0 {
+            let mut dummy = [0.0f32; 1];
+            unsafe {
+                sys::SDL_ProcessAudioGraph(
+                    self.ptr,
+                    dummy.as_ptr(),
+                    in_channels,
+                    dummy.as_mut_ptr(),
+                    0,
+                )
+            }
+        } else {
+            unsafe {
+                sys::SDL_ProcessAudioGraph(
+                    self.ptr,
+                    input.as_ptr(),
+                    in_channels,
+                    out_interleaved.as_mut_ptr(),
+                    num_frames,
+                )
+            }
         };
         if ok { Ok(()) } else { Err(last_error()) }
     }
@@ -1478,6 +1500,9 @@ pub mod automation {
             )
         };
         if !ok {
+            if !resp_ptr.is_null() {
+                unsafe { sys::SDL_free(resp_ptr as *mut c_void) };
+            }
             return Err(last_error());
         }
         let s = if resp_ptr.is_null() {
@@ -1534,7 +1559,7 @@ def emit_zig_bindings(
             ptype = c_type_to_zig(p.c_type, known_opaque, scalar_map, is_return=False)
             zparams.append(f"{pname}: {ptype}")
         ret = c_type_to_zig(f.return_type, known_opaque, scalar_map, is_return=True)
-        lines.append(f'pub extern "c" fn {f.name}({", ".join(zparams)}) {ret};')
+        lines.append(f'pub extern fn {f.name}({", ".join(zparams)}) {ret};')
 
     lines.append("")
     lines.append(
@@ -1593,9 +1618,12 @@ pub const AudioGraph = struct {
         const needed_in = std.math.mul(usize, frames, @intCast(in_channels)) catch return Error.InvalidBufferLength;
         const needed_out = std.math.mul(usize, frames, self.output_channels) catch return Error.InvalidBufferLength;
         if (input.len < needed_in or out_samples.len < needed_out) return Error.InvalidBufferLength;
-        const in_ptr: [*c]const f32 = if (needed_in > 0) input.ptr else null;
-        const out_ptr: [*c]f32 = if (needed_out > 0) out_samples.ptr else null;
-        if (!SDL_ProcessAudioGraph(p, in_ptr, in_channels, out_ptr, num_frames)) return Error.SdlError;
+        if (frames == 0) {
+            var dummy = [1]f32{0.0};
+            if (!SDL_ProcessAudioGraph(p, &dummy, in_channels, &dummy, 0)) return Error.SdlError;
+            return;
+        }
+        if (!SDL_ProcessAudioGraph(p, input.ptr, in_channels, out_samples.ptr, num_frames)) return Error.SdlError;
     }
 };
 """

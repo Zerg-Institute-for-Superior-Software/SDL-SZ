@@ -106,6 +106,15 @@ int main()
             std::fprintf(stderr, "AudioGraph::process failed\n");
             return 1;
         }
+        /* Regression: zero-frame empty spans (data() == nullptr) MUST succeed cleanly */
+        if (!graph->process(std::span<const float>{}, 2, std::span<float>{}, 0u)) {
+            std::fprintf(stderr, "AudioGraph::process rejected valid zero-frame empty spans\n");
+            return 1;
+        }
+        if (!sdl::sz::audiodsp::process_graph(graph->get(), std::span<const float>{}, 2, std::span<float>{}, 0u)) {
+            std::fprintf(stderr, "process_graph rejected valid zero-frame empty spans\n");
+            return 1;
+        }
         /* Regression: undersized input or output spans MUST be rejected before FFI call */
         std::array<float, 8> tiny{};
         if (graph->process(tiny, 2, out, 32u)) {

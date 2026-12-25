@@ -313,22 +313,58 @@ jobs:
           for case in compile_time_gate_and_endpoint_validation in_process_auth_introspect_input_and_capture local_ipc_pipe_or_unix_socket_e2e; do
             SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy SDL_ASSERT=abort "${exe}" "${case}"
           done
-      - name: 'Smoke-compile generated C++23 module (sdl.sz.cppm)'
+      - name: 'Smoke-compile and import generated C++23 module (sdl.sz.cppm)'
         run: |
           set -euo pipefail
+          cat > build-automation/mod_consumer.cpp <<'EOF'
+          import sdl.sz;
+          #include <array>
+          #include <span>
+          int main() {
+              static_assert(sdl::sz::kTotalApiCount >= 1000u);
+              static_assert(sdl::sz::kNativeApiCount >= 100u);
+              auto init = sdl::sz::ScopedInit::create(sdl::sz::kInitEvents);
+              if (!init) { return 1; }
+              if (sdl::sz::cpu::simd_backend().empty()) { return 2; }
+              auto props = sdl::sz::UniqueProperties::create();
+              if (!props) { return 3; }
+              auto g = sdl::sz::audiodsp::AudioGraph::create(48000, 2);
+              if (!g) { return 4; }
+              std::array<float, 32> in{};
+              std::array<float, 32> out{};
+              if (!g->process(in, 2, out, 16u)) { return 5; }
+              if (!g->process(std::span<const float>{}, 2, std::span<float>{}, 0u)) { return 6; }
+              return sdl::sz::automation::is_compiled_in() ? 0 : 7;
+          }
+          EOF
           if [ "${{ matrix.target.platform }}" = "linux" ]; then
             clang++ -std=c++23 -Wall -Wextra -Werror -x c++-module --precompile \
               -I include \
               -I build-automation/include-config-relwithdebinfo \
               bindings/cpp23/sdl.sz.cppm \
               -o build-automation/sdl.sz.pcm
+            clang++ -std=c++23 -Wall -Wextra -Werror -c \
+              build-automation/sdl.sz.pcm \
+              -o build-automation/sdl.sz.o
+            clang++ -std=c++23 -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -fmodule-file=sdl.sz=build-automation/sdl.sz.pcm \
+              build-automation/mod_consumer.cpp \
+              build-automation/sdl.sz.o \
+              build-automation/libSDL3.a -lm -lpthread -ldl \
+              -o build-automation/mod_consumer
+            ASAN_OPTIONS='halt_on_error=1:detect_leaks=0' UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1' \
+              SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy ./build-automation/mod_consumer
           else
-            MSYS_NO_PATHCONV=1 cl -nologo -std:c++latest -EHsc -W4 -WX -interface -TP -c \
+            MSYS_NO_PATHCONV=1 cl -nologo -MD -std:c++latest -EHsc -W4 -WX -interface -TP -c \
               -I include \
               -I build-automation/include-config-relwithdebinfo \
               bindings/cpp23/sdl.sz.cppm \
               -Fobuild-automation/sdl_sz_cppm.obj \
               -ifcOutput build-automation/sdl_sz.ifc
+            MSYS_NO_PATHCONV=1 cl -nologo -MD -std:c++latest -EHsc -W4 -WX -c \
+              -reference sdl.sz=build-automation/sdl_sz.ifc \
+              build-automation/mod_consumer.cpp \
+              -Fobuild-automation/mod_consumer.obj
           fi
       - name: 'Verify generated Rust bindings (offline, -D warnings)'
         run: |
@@ -361,9 +397,10 @@ jobs:
               p.setNumber("k", 1) catch {};
               var g = sdl.AudioGraph.init(48000, 2) catch return;
               defer g.deinit();
-              const in_buf = [_]f32{0.0} ** 16;
-              var out_buf = [_]f32{0.0} ** 16;
+              const in_buf: [16]f32 = @splat(0.0);
+              var out_buf: [16]f32 = @splat(0.0);
               g.process(&in_buf, 2, &out_buf, 8) catch {};
+              g.process(&.{}, 2, &.{}, 0) catch {};
           }
           EOF
             zig build-obj build-automation/zig-smoke/smoke.zig -femit-bin=build-automation/zig-smoke/smoke.o

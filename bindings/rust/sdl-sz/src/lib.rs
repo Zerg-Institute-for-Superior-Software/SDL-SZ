@@ -134,14 +134,27 @@ impl AudioGraph {
         if out_interleaved.len() < needed_out {
             return Err(Error("output slice shorter than num_frames * output_channels".to_string()));
         }
-        let ok = unsafe {
-            sys::SDL_ProcessAudioGraph(
-                self.ptr,
-                input.as_ptr(),
-                in_channels,
-                out_interleaved.as_mut_ptr(),
-                num_frames,
-            )
+        let ok = if num_frames == 0 {
+            let mut dummy = [0.0f32; 1];
+            unsafe {
+                sys::SDL_ProcessAudioGraph(
+                    self.ptr,
+                    dummy.as_ptr(),
+                    in_channels,
+                    dummy.as_mut_ptr(),
+                    0,
+                )
+            }
+        } else {
+            unsafe {
+                sys::SDL_ProcessAudioGraph(
+                    self.ptr,
+                    input.as_ptr(),
+                    in_channels,
+                    out_interleaved.as_mut_ptr(),
+                    num_frames,
+                )
+            }
         };
         if ok { Ok(()) } else { Err(last_error()) }
     }
@@ -201,6 +214,9 @@ pub mod automation {
             )
         };
         if !ok {
+            if !resp_ptr.is_null() {
+                unsafe { sys::SDL_free(resp_ptr as *mut c_void) };
+            }
             return Err(last_error());
         }
         let s = if resp_ptr.is_null() {
