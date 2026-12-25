@@ -560,6 +560,15 @@ static void FinishAudioQueueRead(SDL_AudioQueue *queue, SDL_AudioTrack *finished
     }
 }
 
+static const Uint8 *AlignAudioQueueInput(const Uint8 *src, Uint8 *scratch, size_t len, size_t align)
+{
+    if (src && scratch && (src != scratch) && (align > 1) && (((uintptr_t)src & (align - 1)) != 0)) {
+        SDL_memcpy(scratch, src, len);
+        return scratch;
+    }
+    return src;
+}
+
 const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
                                     Uint8 *dst, SDL_AudioFormat dst_format, int dst_channels, const int *dst_map,
                                     int past_frames, int present_frames, int future_frames,
@@ -587,6 +596,7 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     size_t dst_future_bytes = future_frames * dst_frame_size;
 
     const bool convert = (src_format != dst_format) || (src_channels != dst_channels) || (gain != 1.0f);
+    const size_t src_align = (convert || src_map || dst_map || !dst) ? SDL_AUDIO_BYTESIZE(src_format) : 1;
 
     // If the user didn't ask for the data to be copied, it isn't done with it when this function returns.
     const bool release_head = (dst != NULL);
@@ -599,13 +609,17 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     // Can we get all of the data straight from this track?
     if ((track->head >= src_past_bytes) && ((track->tail - track->head) >= (src_present_bytes + src_future_bytes))) {
         const Uint8 *ptr = &track->data[track->head - src_past_bytes];
+        const size_t total_src_bytes = src_past_bytes + src_present_bytes + src_future_bytes;
         track->head += src_present_bytes;
 
         // Do we still need to copy/convert the data?
         if (dst) {
+            ptr = AlignAudioQueueInput(ptr, scratch, total_src_bytes, src_align);
             ConvertAudio(past_frames + present_frames + future_frames, ptr,
                          src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
             ptr = dst;
+        } else {
+            ptr = AlignAudioQueueInput(ptr, scratch, total_src_bytes, src_align);
         }
 
         FinishAudioQueueRead(queue, NULL, release_head);
@@ -625,19 +639,22 @@ const Uint8 *SDL_ReadFromAudioQueue(SDL_AudioQueue *queue,
     SDL_AudioTrack *finished = NULL;
 
     if (src_past_bytes) {
-        ConvertAudio(past_frames, PeekIntoAudioQueuePast(queue, scratch, src_past_bytes), src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
+        const Uint8 *src = AlignAudioQueueInput(PeekIntoAudioQueuePast(queue, scratch, src_past_bytes), scratch, src_past_bytes, src_align);
+        ConvertAudio(past_frames, src, src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_past_bytes;
         scratch += dst_past_bytes;
     }
 
     if (src_present_bytes) {
-        ConvertAudio(present_frames, ReadFromAudioQueue(queue, scratch, src_present_bytes, &finished), src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
+        const Uint8 *src = AlignAudioQueueInput(ReadFromAudioQueue(queue, scratch, src_present_bytes, &finished), scratch, src_present_bytes, src_align);
+        ConvertAudio(present_frames, src, src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_present_bytes;
         scratch += dst_present_bytes;
     }
 
     if (src_future_bytes) {
-        ConvertAudio(future_frames, PeekIntoAudioQueueFuture(queue, scratch, src_future_bytes), src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
+        const Uint8 *src = AlignAudioQueueInput(PeekIntoAudioQueueFuture(queue, scratch, src_future_bytes), scratch, src_future_bytes, src_align);
+        ConvertAudio(future_frames, src, src_format, src_channels, src_map, dst, dst_format, dst_channels, dst_map, scratch, gain);
         dst += dst_future_bytes;
         scratch += dst_future_bytes;
     }

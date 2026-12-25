@@ -1023,6 +1023,7 @@ static bool spawn_audio_worker(const char *mask, const char *out_path)
         return false;
     }
     SDL_SetEnvironmentVariable(env, "SDL_CPU_FEATURE_MASK", mask, true);
+    SDL_SetEnvironmentVariable(env, "SDL_AUDIO_DRIVER", "dummy", true);
     SDL_SetEnvironmentVariable(env, "SDL_AUDIODRIVER", "dummy", true);
 
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -1046,15 +1047,18 @@ static bool spawn_audio_worker(const char *mask, const char *out_path)
      * binfmt_misc) where execve(g_self_exe) fails with ENOEXEC: fork() before audio init
      * yields a clean single-threaded child process for scalar reference generation. */
     {
+        fflush(NULL);
         const pid_t pid = fork();
         if (pid == 0) {
-            SDL_SetHint(SDL_HINT_CPU_FEATURE_MASK, mask ? mask : "");
-            SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+            const int before = regression_failures;
+            SDL_SetHintWithPriority(SDL_HINT_CPU_FEATURE_MASK, mask ? mask : "", SDL_HINT_OVERRIDE);
+            SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
             SDL_QuitCPUInfo();
             size_t len = 0;
             Uint8 *buf = run_audio_simd_vectors(&len);
-            const bool ok = (buf != NULL && len > 0 && SDL_SaveFile(out_path, buf, len));
+            const bool ok = (regression_failures == before && buf != NULL && len > 0 && SDL_SaveFile(out_path, buf, len));
             SDL_free(buf);
+            fflush(NULL);
             _exit(ok ? 0 : 1);
         }
         if (pid > 0) {
@@ -1502,7 +1506,7 @@ int main(int argc, char *argv[])
     if (argc >= 3 && SDL_strcmp(argv[1], "--audio-worker") == 0) {
         size_t len = 0;
         Uint8 *buf = run_audio_simd_vectors(&len);
-        const bool ok = (buf != NULL && len > 0 && SDL_SaveFile(argv[2], buf, len));
+        const bool ok = (regression_failures == 0 && buf != NULL && len > 0 && SDL_SaveFile(argv[2], buf, len));
         SDL_free(buf);
         SDL_Quit();
         return ok ? 0 : 1;

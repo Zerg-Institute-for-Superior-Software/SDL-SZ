@@ -10,11 +10,14 @@
 #if RGB_FORMAT == RGB_FORMAT_RGB565
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint16 *)rgb_ptr = \
-		((((Uint16)clampU8(y_tmp+r_tmp)) << 8 ) & 0xF800) | \
-		((((Uint16)clampU8(y_tmp+g_tmp)) << 3) & 0x07E0) | \
-		(((Uint16)clampU8(y_tmp+b_tmp)) >> 3); \
-	rgb_ptr += 2
+	do { \
+		const Uint16 yuv_rgb_px_ = (Uint16)( \
+			((((Uint16)clampU8(y_tmp+r_tmp)) << 8 ) & 0xF800) | \
+			((((Uint16)clampU8(y_tmp+g_tmp)) << 3) & 0x07E0) | \
+			(((Uint16)clampU8(y_tmp+b_tmp)) >> 3)); \
+		SDL_memcpy((rgb_ptr), &yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += 2; \
+	} while (0)
 
 #elif RGB_FORMAT == RGB_FORMAT_RGB24
 
@@ -27,62 +30,80 @@
 #elif RGB_FORMAT == RGB_FORMAT_RGBA
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint32 *)rgb_ptr = \
-		(((Uint32)clampU8(y_tmp+r_tmp)) << 24) | \
-		(((Uint32)clampU8(y_tmp+g_tmp)) << 16) | \
-		(((Uint32)clampU8(y_tmp+b_tmp)) << 8) | \
-		0x000000FF; \
-	rgb_ptr += 4
+	do { \
+		const Uint32 yuv_rgb_px_ = \
+			(((Uint32)clampU8(y_tmp+r_tmp)) << 24) | \
+			(((Uint32)clampU8(y_tmp+g_tmp)) << 16) | \
+			(((Uint32)clampU8(y_tmp+b_tmp)) << 8) | \
+			0x000000FF; \
+		SDL_memcpy((rgb_ptr), &yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += 4; \
+	} while (0)
 
 #elif RGB_FORMAT == RGB_FORMAT_BGRA
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint32 *)rgb_ptr = \
-		(((Uint32)clampU8(y_tmp+b_tmp)) << 24) | \
-		(((Uint32)clampU8(y_tmp+g_tmp)) << 16) | \
-		(((Uint32)clampU8(y_tmp+r_tmp)) << 8) | \
-		0x000000FF; \
-	rgb_ptr += 4
+	do { \
+		const Uint32 yuv_rgb_px_ = \
+			(((Uint32)clampU8(y_tmp+b_tmp)) << 24) | \
+			(((Uint32)clampU8(y_tmp+g_tmp)) << 16) | \
+			(((Uint32)clampU8(y_tmp+r_tmp)) << 8) | \
+			0x000000FF; \
+		SDL_memcpy((rgb_ptr), &yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += 4; \
+	} while (0)
 
 #elif RGB_FORMAT == RGB_FORMAT_ARGB
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint32 *)rgb_ptr = \
-		0xFF000000 | \
-		(((Uint32)clampU8(y_tmp+r_tmp)) << 16) | \
-		(((Uint32)clampU8(y_tmp+g_tmp)) << 8) | \
-		(((Uint32)clampU8(y_tmp+b_tmp)) << 0); \
-	rgb_ptr += 4
+	do { \
+		const Uint32 yuv_rgb_px_ = \
+			0xFF000000 | \
+			(((Uint32)clampU8(y_tmp+r_tmp)) << 16) | \
+			(((Uint32)clampU8(y_tmp+g_tmp)) << 8) | \
+			(((Uint32)clampU8(y_tmp+b_tmp)) << 0); \
+		SDL_memcpy((rgb_ptr), &yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += 4; \
+	} while (0)
 
 #elif RGB_FORMAT == RGB_FORMAT_ABGR
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint32 *)rgb_ptr = \
-		0xFF000000 | \
-		(((Uint32)clampU8(y_tmp+b_tmp)) << 16) | \
-		(((Uint32)clampU8(y_tmp+g_tmp)) << 8) | \
-		(((Uint32)clampU8(y_tmp+r_tmp)) << 0); \
-	rgb_ptr += 4
+	do { \
+		const Uint32 yuv_rgb_px_ = \
+			0xFF000000 | \
+			(((Uint32)clampU8(y_tmp+b_tmp)) << 16) | \
+			(((Uint32)clampU8(y_tmp+g_tmp)) << 8) | \
+			(((Uint32)clampU8(y_tmp+r_tmp)) << 0); \
+		SDL_memcpy((rgb_ptr), &yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += 4; \
+	} while (0)
 
 #elif RGB_FORMAT == RGB_FORMAT_XBGR2101010
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint32 *)rgb_ptr = \
-		0xC0000000 | \
-		(((Uint32)clamp10(y_tmp+b_tmp)) << 20) | \
-		(((Uint32)clamp10(y_tmp+g_tmp)) << 10) | \
-		(((Uint32)clamp10(y_tmp+r_tmp)) << 0); \
-	rgb_ptr += 4
+	do { \
+		const Uint32 yuv_rgb_px_ = \
+			0xC0000000 | \
+			(((Uint32)clamp10(y_tmp+b_tmp)) << 20) | \
+			(((Uint32)clamp10(y_tmp+g_tmp)) << 10) | \
+			(((Uint32)clamp10(y_tmp+r_tmp)) << 0); \
+		SDL_memcpy((rgb_ptr), &yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += 4; \
+	} while (0)
 
 #elif RGB_FORMAT == RGB_FORMAT_RGB48
 
 #define PACK_PIXEL(rgb_ptr) \
-	*(Uint16 *)rgb_ptr = clamp16(y_tmp + r_tmp); \
-	rgb_ptr += sizeof(Uint16);				   \
-	*(Uint16 *)rgb_ptr = clamp16(y_tmp + g_tmp); \
-	rgb_ptr += sizeof(Uint16);				   \
-	*(Uint16 *)rgb_ptr = clamp16(y_tmp + b_tmp); \
-	rgb_ptr += sizeof(Uint16)
+	do { \
+		const Uint16 yuv_rgb_px_[3] = { \
+			clamp16(y_tmp + r_tmp), \
+			clamp16(y_tmp + g_tmp), \
+			clamp16(y_tmp + b_tmp) \
+		}; \
+		SDL_memcpy((rgb_ptr), yuv_rgb_px_, sizeof(yuv_rgb_px_)); \
+		(rgb_ptr) += sizeof(yuv_rgb_px_); \
+	} while (0)
 
 #else
 #error PACK_PIXEL unimplemented
