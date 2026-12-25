@@ -243,6 +243,17 @@ void X11_Vulkan_DestroySurface(SDL_VideoDevice *_this,
     }
 }
 
+static int x11_vulkan_error_code = Success;
+
+static int X11_Vulkan_ErrorHandler(Display *dpy, XErrorEvent *err)
+{
+    (void)dpy;
+    if (err) {
+        x11_vulkan_error_code = err->error_code;
+    }
+    return 0;
+}
+
 bool X11_Vulkan_GetPresentationSupport(SDL_VideoDevice *_this,
                                            VkInstance instance,
                                            VkPhysicalDevice physicalDevice,
@@ -252,9 +263,14 @@ bool X11_Vulkan_GetPresentationSupport(SDL_VideoDevice *_this,
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
     const char *forced_visual_id;
     VisualID visualid;
+    VkBool32 supported = VK_FALSE;
+    XErrorHandler prev_handler;
 
     if (!_this->vulkan_config.loader_handle) {
         return SDL_SetError("Vulkan is not loaded");
+    }
+    if (!videoData || !videoData->display) {
+        return SDL_SetError("X11 display is not initialized");
     }
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)_this->vulkan_config.vkGetInstanceProcAddr;
 
@@ -275,10 +291,15 @@ bool X11_Vulkan_GetPresentationSupport(SDL_VideoDevice *_this,
             return SDL_SetError(VK_KHR_XCB_SURFACE_EXTENSION_NAME " extension is not enabled in the Vulkan instance.");
         }
 
-        return vkGetPhysicalDeviceXcbPresentationSupportKHR(physicalDevice,
-                                                            queueFamilyIndex,
-                                                            videoData->vulkan_XGetXCBConnection(videoData->display),
-                                                            visualid);
+        X11_XSync(videoData->display, False);
+        x11_vulkan_error_code = Success;
+        prev_handler = X11_XSetErrorHandler(X11_Vulkan_ErrorHandler);
+        supported = vkGetPhysicalDeviceXcbPresentationSupportKHR(physicalDevice,
+                                                                 queueFamilyIndex,
+                                                                 videoData->vulkan_XGetXCBConnection(videoData->display),
+                                                                 visualid);
+        X11_XSync(videoData->display, False);
+        X11_XSetErrorHandler(prev_handler);
     } else {
         PFN_vkGetPhysicalDeviceXlibPresentationSupportKHR vkGetPhysicalDeviceXlibPresentationSupportKHR =
             (PFN_vkGetPhysicalDeviceXlibPresentationSupportKHR)vkGetInstanceProcAddr(
@@ -289,11 +310,20 @@ bool X11_Vulkan_GetPresentationSupport(SDL_VideoDevice *_this,
             return SDL_SetError(VK_KHR_XLIB_SURFACE_EXTENSION_NAME " extension is not enabled in the Vulkan instance.");
         }
 
-        return vkGetPhysicalDeviceXlibPresentationSupportKHR(physicalDevice,
-                                                             queueFamilyIndex,
-                                                             videoData->display,
-                                                             visualid);
+        /* Guard against non-fatal X11 errors (e.g. NV-GLX BadMatch under prime-run
+         * PRIME offload) so Xlib's default error handler does not abort the process. */
+        X11_XSync(videoData->display, False);
+        x11_vulkan_error_code = Success;
+        prev_handler = X11_XSetErrorHandler(X11_Vulkan_ErrorHandler);
+        supported = vkGetPhysicalDeviceXlibPresentationSupportKHR(physicalDevice,
+                                                                  queueFamilyIndex,
+                                                                  videoData->display,
+                                                                  visualid);
+        X11_XSync(videoData->display, False);
+        X11_XSetErrorHandler(prev_handler);
     }
+
+    return supported != VK_FALSE;
 }
 
 #endif
