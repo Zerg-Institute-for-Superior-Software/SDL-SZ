@@ -726,9 +726,9 @@ SDL_Tray *CreateTray(SDL_TrayDriver *driver, SDL_PropertiesID props)
     /* Request name */
     driver->count++;
     if (SDL_GetSandbox() == SDL_SANDBOX_FLATPAK) {
-        SDL_asprintf(&tray_dbus->service_name, "%s.tray%d", SDL_GetAppID(), driver->count);
+        SDL_asprintf(&tray_dbus->service_name, "%s.tray%u", SDL_GetAppID(), driver->count);
     } else {
-        SDL_asprintf(&tray_dbus->service_name, "org.kde.StatusNotifierItem-%d-%d", getpid(), driver->count);
+        SDL_asprintf(&tray_dbus->service_name, "org.kde.StatusNotifierItem-%d-%u", getpid(), driver->count);
     }
     if (!tray_dbus->service_name) {
         CLEANUP2();

@@ -76,7 +76,7 @@ static void CheckPathType(const char *path, SDL_PathType expected)
     SDL_PathInfo info;
     bool result = SDL_GetStoragePathInfo(storage, path, &info);
     SDLTest_AssertCheck(result, "Verify SDL_GetStoragePathInfo(\"%s\") succeeded: %s", path, result ? "" : SDL_GetError());
-    SDLTest_AssertCheck(info.type == expected, "Verify type of \"%s\", expected %d, got %d", path, expected, info.type);
+    SDLTest_AssertCheck(info.type == expected, "Verify type of \"%s\", expected %d, got %d", path, (int)expected, (int)info.type);
 }
 
 static void CheckPathMissing(const char *path)

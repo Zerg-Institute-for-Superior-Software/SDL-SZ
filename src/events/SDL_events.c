@@ -816,9 +816,9 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_JBUTTON_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_JOYSTICK_BATTERY_UPDATED)
-        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d state=%u percent=%d)",
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d state=%d percent=%d)",
                            event->jbattery.timestamp, (int)event->jbattery.which,
-                           event->jbattery.state, event->jbattery.percent);
+                           (int)event->jbattery.state, event->jbattery.percent);
         break;
 
 #define PRINT_JOYDEV_EVENT(event) rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d)", event->jdevice.timestamp, (int)event->jdevice.which)
@@ -1039,8 +1039,8 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
 #undef PRINT_CAMERADEV_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_NOTIFICATION_ACTION_INVOKED)
-        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d button_id='%s')",
-                           event->notification.timestamp, (uint)event->notification.which, event->notification.action_id);
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%" SDL_PRIu32 " button_id='%s')",
+                           event->notification.timestamp, event->notification.which, event->notification.action_id);
         break;
 
         SDL_EVENT_CASE(SDL_EVENT_SENSOR_UPDATE)

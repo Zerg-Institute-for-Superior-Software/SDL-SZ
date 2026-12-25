@@ -766,16 +766,16 @@ static void data_offer_handle_offer(void *data, struct wl_data_offer *wl_data_of
 static void data_offer_handle_source_actions(void *data, struct wl_data_offer *wl_data_offer, uint32_t source_actions)
 {
     SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                 ". In wl_data_offer_listener . data_offer_handle_source_actions on data_offer 0x%08x for Source Actions '%d'",
-                 (wl_data_offer ? WAYLAND_wl_proxy_get_id((struct wl_proxy *)wl_data_offer) : -1),
+                 ". In wl_data_offer_listener . data_offer_handle_source_actions on data_offer 0x%08x for Source Actions '%" SDL_PRIu32 "'",
+                 (wl_data_offer ? WAYLAND_wl_proxy_get_id((struct wl_proxy *)wl_data_offer) : (uint32_t)-1),
                  source_actions);
 }
 
 static void data_offer_handle_actions(void *data, struct wl_data_offer *wl_data_offer, uint32_t dnd_action)
 {
     SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                 ". In wl_data_offer_listener . data_offer_handle_actions on data_offer 0x%08x for DND Actions '%d'",
-                 (wl_data_offer ? WAYLAND_wl_proxy_get_id((struct wl_proxy *)wl_data_offer) : -1),
+                 ". In wl_data_offer_listener . data_offer_handle_actions on data_offer 0x%08x for DND Actions '%" SDL_PRIu32 "'",
+                 (wl_data_offer ? WAYLAND_wl_proxy_get_id((struct wl_proxy *)wl_data_offer) : (uint32_t)-1),
                  dnd_action);
 }
 
@@ -909,7 +909,7 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
             InterruptDrops(data_device->seat->display);
             SendDragPosition(data_device, dx, dy);
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                         ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d into window %d for serial %d",
+                         ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d into window %" SDL_PRIu32 " for serial %" SDL_PRIu32,
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)id),
                          wl_fixed_to_int(x), wl_fixed_to_int(y), SDL_GetWindowID(data_device->dnd_window), serial);
         } else {
@@ -920,7 +920,7 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
             }
 
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                         ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d for serial %d",
+                         ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d for serial %" SDL_PRIu32,
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)id), wl_fixed_to_int(x), wl_fixed_to_int(y), serial);
         }
     } else {
@@ -932,8 +932,8 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
             }
         }
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                     ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d for serial %d",
-                     id ? WAYLAND_wl_proxy_get_id((struct wl_proxy *)id) : -1,
+                     ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d for serial %" SDL_PRIu32,
+                     id ? WAYLAND_wl_proxy_get_id((struct wl_proxy *)id) : (uint32_t)-1,
                      wl_fixed_to_int(x), wl_fixed_to_int(y), serial);
     }
 }
@@ -946,12 +946,12 @@ static void data_device_handle_leave(void *data, struct wl_data_device *wl_data_
         if (data_device->dnd_window) {
             SDL_SendDropComplete(data_device->dnd_window);
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                         ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x from window %d for serial %d",
+                         ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x from window %" SDL_PRIu32 " for serial %" SDL_PRIu32,
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
                          SDL_GetWindowID(data_device->dnd_window), data_device->drag_serial);
         } else {
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                         ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x for serial %d",
+                         ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x for serial %" SDL_PRIu32,
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
                          data_device->drag_serial);
         }
@@ -960,7 +960,7 @@ static void data_device_handle_leave(void *data, struct wl_data_device *wl_data_
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x for serial %d",
-                     -1, -1);
+                     (uint32_t)-1, -1);
     }
     data_device->has_mime_file = false;
     data_device->text_mime_type = NULL;
@@ -990,14 +990,14 @@ static void data_device_handle_motion(void *data, struct wl_data_device *wl_data
          */
         SendDragPosition(data_device, dx, dy);
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                     ". In wl_data_device_listener . data_device_handle_motion on data_offer 0x%08x at %d x %d in window %d serial %d",
+                     ". In wl_data_device_listener . data_device_handle_motion on data_offer 0x%08x at %d x %d in window %" SDL_PRIu32 " serial %" SDL_PRIu32,
                      WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
                      wl_fixed_to_int(x), wl_fixed_to_int(y),
                      SDL_GetWindowID(data_device->dnd_window), data_device->drag_serial);
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_motion on data_offer 0x%08x at %d x %d serial %d",
-                     -1, wl_fixed_to_int(x), wl_fixed_to_int(y), -1);
+                     (uint32_t)-1, wl_fixed_to_int(x), wl_fixed_to_int(y), -1);
     }
 }
 
@@ -1152,7 +1152,7 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
     if (offer && data_device->dnd_window &&
         (data_device->has_mime_file || data_device->text_mime_type)) {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                     ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x in window %d serial %d",
+                     ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x in window %" SDL_PRIu32 " serial %" SDL_PRIu32,
                      WAYLAND_wl_proxy_get_id((struct wl_proxy *)offer->offer),
                      SDL_GetWindowID(data_device->dnd_window), data_device->drag_serial);
 
@@ -1181,7 +1181,7 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x serial %d",
-                     -1, -1);
+                     (uint32_t)-1, -1);
 
         DestroyDataOffer(offer);
     }

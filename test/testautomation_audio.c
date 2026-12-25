@@ -580,7 +580,7 @@ static int SDLCALL audio_getAudioFormatName(void *arg)
     /* audio formats */
     for (i = 0; i < g_numAudioFormats; i++) {
         format = g_audioFormats[i];
-        SDLTest_Log("Audio Format: %s (%d)", g_audioFormatsVerbose[i], format);
+        SDLTest_Log("Audio Format: %s (%d)", g_audioFormatsVerbose[i], (int)format);
 
         /* Get name of format */
         result = SDL_GetAudioFormatName(format);
@@ -601,7 +601,7 @@ static int SDLCALL audio_getAudioFormatName(void *arg)
     for (i = 0; i < g_numInvalidAudioFormats; i++) {
         format = g_invalidAudioFormats[i];
         result = SDL_GetAudioFormatName(format);
-        SDLTest_AssertPass("Call to SDL_GetAudioFormatName(%d)", format);
+        SDLTest_AssertPass("Call to SDL_GetAudioFormatName(%d)", (int)format);
         SDLTest_AssertCheck(result != NULL, "Verify result is not NULL");
         if (result != NULL) {
             SDLTest_AssertCheck(result[0] != '\0',
@@ -673,7 +673,7 @@ static int SDLCALL audio_buildAudioStream(void *arg)
                 stream = SDL_CreateAudioStream(&spec1, &spec2);
 
                 SDLTest_AssertPass("Call to SDL_CreateAudioStream(format[%i]=%s(%i),channels[%i]=%i,freq[%i]=%i ==> format[%i]=%s(%i),channels[%i]=%i,freq[%i]=%i)",
-                                   i, g_audioFormatsVerbose[i], spec1.format, j, spec1.channels, k, spec1.freq, ii, g_audioFormatsVerbose[ii], spec2.format, jj, spec2.channels, kk, spec2.freq);
+                                   i, g_audioFormatsVerbose[i], (int)spec1.format, j, spec1.channels, k, spec1.freq, ii, g_audioFormatsVerbose[ii], (int)spec2.format, jj, spec2.channels, kk, spec2.freq);
                 SDLTest_AssertCheck(stream != NULL, "Verify stream value; expected: != NULL, got: %p", stream);
                 if (stream == NULL) {
                     SDLTest_LogError("%s", SDL_GetError());
@@ -865,7 +865,7 @@ static int SDLCALL audio_convertAudio(void *arg)
 
                     stream = SDL_CreateAudioStream(&spec1, &spec2);
                     SDLTest_AssertPass("Call to SDL_CreateAudioStream(format[%i]=%s(%i),channels[%i]=%i,freq[%i]=%i ==> format[%i]=%s(%i),channels[%i]=%i,freq[%i]=%i)",
-                                       i, g_audioFormatsVerbose[i], spec1.format, j, spec1.channels, k, spec1.freq, ii, g_audioFormatsVerbose[ii], spec2.format, jj, spec2.channels, kk, spec2.freq);
+                                       i, g_audioFormatsVerbose[i], (int)spec1.format, j, spec1.channels, k, spec1.freq, ii, g_audioFormatsVerbose[ii], (int)spec2.format, jj, spec2.channels, kk, spec2.freq);
                     SDLTest_AssertCheck(stream != NULL, "Verify stream value; expected: != NULL, got: %p", stream);
                     if (stream == NULL) {
                         SDLTest_LogError("%s", SDL_GetError());
@@ -1647,7 +1647,7 @@ static int SDLCALL audio_putPlanarDataTooLarge(void *arg)
         result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, spec.channels, 2);
         SDLTest_AssertCheck(result == true, "Putting 2 samples should succeed");
         queued = SDL_GetAudioStreamQueued(stream);
-        SDLTest_AssertCheck(queued == 2 * SDL_AUDIO_FRAMESIZE(spec), "The stream should have %d bytes, got %d", 2 * SDL_AUDIO_FRAMESIZE(spec), queued);
+        SDLTest_AssertCheck(queued == 2 * SDL_AUDIO_FRAMESIZE(spec), "The stream should have %d bytes, got %d", (int)(2 * SDL_AUDIO_FRAMESIZE(spec)), queued);
         SDL_ClearAudioStream(stream);
 
         result = SDL_PutAudioStreamPlanarData(stream, channel_buffers, spec.channels, tests[i].num_samples);

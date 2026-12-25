@@ -1080,7 +1080,7 @@ static void testBlendModeOperation(TestRenderOperation op, int mode, SDL_PixelFo
         SDLTest_AssertCheck(ret == true, "Validate results from calls to SDL_RenderTexture, expected: true, got: %i", ret);
         break;
     default:
-        SDLTest_LogError("Invalid blending operation: %d", op);
+        SDLTest_LogError("Invalid blending operation: %d", (int)op);
         return;
     }
 
@@ -1459,7 +1459,7 @@ static int SDLCALL render_testLogicalSize(void *arg)
         set_w == (w / factor) &&
         set_h == (h / factor) &&
         set_presentation_mode == SDL_LOGICAL_PRESENTATION_LETTERBOX,
-        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, set_presentation_mode);
+        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, (int)set_presentation_mode);
     CHECK_FUNC(SDL_GetRenderLogicalPresentationRect, (renderer, &set_rect))
     SDLTest_AssertCheck(
         set_rect.x == 0.0f &&
@@ -1479,7 +1479,7 @@ static int SDLCALL render_testLogicalSize(void *arg)
         set_w == 0 &&
         set_h == 0 &&
         set_presentation_mode == SDL_LOGICAL_PRESENTATION_DISABLED,
-        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, set_presentation_mode);
+        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, (int)set_presentation_mode);
     CHECK_FUNC(SDL_GetRenderLogicalPresentationRect, (renderer, &set_rect))
     SDLTest_AssertCheck(
         set_rect.x == 0.0f &&
@@ -1537,7 +1537,7 @@ static int SDLCALL render_testLogicalSize(void *arg)
         set_w == w - 2 * (TESTRENDER_SCREEN_W / 4) &&
         set_h == h &&
         set_presentation_mode == SDL_LOGICAL_PRESENTATION_LETTERBOX,
-        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, set_presentation_mode);
+        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, (int)set_presentation_mode);
     CHECK_FUNC(SDL_GetRenderLogicalPresentationRect, (renderer, &set_rect))
     SDLTest_AssertCheck(
         set_rect.x == 20.0f &&
@@ -1553,7 +1553,7 @@ static int SDLCALL render_testLogicalSize(void *arg)
         set_w == 0 &&
         set_h == 0 &&
         set_presentation_mode == SDL_LOGICAL_PRESENTATION_DISABLED,
-        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, set_presentation_mode);
+        "Validate result from SDL_GetRenderLogicalPresentation, got %d, %d, %d", set_w, set_h, (int)set_presentation_mode);
     CHECK_FUNC(SDL_GetRenderLogicalPresentationRect, (renderer, &set_rect))
     SDLTest_AssertCheck(
         set_rect.x == 0.0f &&
@@ -5393,7 +5393,7 @@ static int SDLCALL render_testRotatedBlendModeMul(void *arg)
                     CHECK_FUNC(SDL_FlushRenderer, (software))
 
                     SDL_snprintf(what, sizeof(what), "texture %d, scale mode %d, rotated by %g degrees, flip %d, scale %d",
-                                 i, scale_modes[j], copies[k].angle, copies[k].flip, scale);
+                                 i, (int)scale_modes[j], copies[k].angle, (int)copies[k].flip, scale);
                     checkPixel(surface, 16 * scale, 16 * scale, expected->r, expected->g, expected->b, expected->a, 3, what);
                     for (y = 0; y < surface->h; ++y) {
                         for (x = 0; x < surface->w; ++x) {
@@ -5492,7 +5492,7 @@ static int SDLCALL render_testRotatedScaledPosition(void *arg)
                 expected = NULL;
                 SDLTest_AssertCheck(num_drawn > 0 && num_wrong == 0, "Validate that a position of +%g,+%g with a render scale of %gx%g moves the texture by %d,%d pixels, rotated by %g degrees, flip %d, blend mode %d, expected: 0 different pixels, got: %d of %d",
                                     positions[i].x, positions[i].y, positions[i].scale_x, positions[i].scale_y, positions[i].shift_x, positions[i].shift_y,
-                                    copies[j].angle, copies[j].flip, (int)blend_modes[k], num_wrong, num_drawn);
+                                    copies[j].angle, (int)copies[j].flip, (int)blend_modes[k], num_wrong, num_drawn);
             }
         }
     }
@@ -5629,7 +5629,7 @@ static int SDLCALL render_testRightAngleScaled(void *arg)
                             }
                         }
                         SDLTest_AssertCheck(num_drawn > 0 && num_wrong == 0, "Validate copy %d, rotated by %d degrees, flip %d, blend mode %d, scale mode %d, expected: 0 pixels that differ from the turned image, got: %d of %d",
-                                            i, turns * 90, flip, (int)blend_modes[k], scale_modes[m], num_wrong, num_drawn);
+                                            i, turns * 90, (int)flip, (int)blend_modes[k], (int)scale_modes[m], num_wrong, num_drawn);
                     }
                     SDL_DestroySurface(results[0]);
                     SDL_DestroySurface(results[1]);
@@ -5768,7 +5768,7 @@ static int SDLCALL render_testRotatedScaledCoordinates(void *arg)
                             }
                         }
                         SDLTest_AssertCheck(num_drawn > 0 && num_wrong == 0, "Validate copy %d with a render scale of %gx%g, rotated by %g degrees, flip %d, blend mode %d, scale mode %d, expected: 0 different pixels, got: %d of %d",
-                                            i, scale_x, scale_y, angles[j], flip, (int)blend_modes[k], scale_modes[m], num_wrong, num_drawn);
+                                            i, scale_x, scale_y, angles[j], (int)flip, (int)blend_modes[k], (int)scale_modes[m], num_wrong, num_drawn);
                     }
                     SDL_DestroySurface(results[0]);
                     SDL_DestroySurface(results[1]);
@@ -5859,7 +5859,7 @@ static int SDLCALL render_testRotatedSourceOutside(void *arg)
                             }
                         }
                         SDLTest_AssertCheck(num_drawn == 0, "Validate a copy from %g,%g of an 8x8 %s texture, rotated by %g degrees, flip %d, blend mode %d, scale %d, expected: 0 changed pixels, got: %d",
-                                            sources[k].x, sources[k].y, SDL_GetPixelFormatName(formats[i]), copies[m].angle, copies[m].flip, (int)blend_modes[j], scale, num_drawn);
+                                            sources[k].x, sources[k].y, SDL_GetPixelFormatName(formats[i]), copies[m].angle, (int)copies[m].flip, (int)blend_modes[j], scale, num_drawn);
                     }
                 }
             }
@@ -6622,7 +6622,7 @@ static int SDLCALL render_testSoftwareRotatedFlip(void *arg)
                     }
                 }
                 SDLTest_AssertCheck(num_different == 0 && num_drawn >= 80, "Scale mode %d, flip %d, rotated by %g degrees, expected: 0 different pixels, got: %d different pixels of %d",
-                                    modes[i], flips[j], angles[k], num_different, num_drawn);
+                                    (int)modes[i], (int)flips[j], angles[k], num_different, num_drawn);
             }
             SDL_DestroyTexture(textures[0]);
             SDL_DestroyTexture(textures[1]);

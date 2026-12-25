@@ -682,7 +682,7 @@ static void collect_rates(CameraFormatAddData *data, struct param *p, SDL_PixelF
         }
         break;
     default:
-        SDL_Log("CAMERA: unimplemented choice:%d", choice);
+        SDL_Log("CAMERA: unimplemented choice:%" SDL_PRIu32, choice);
         break;
     }
 }
@@ -713,7 +713,7 @@ static void collect_size(CameraFormatAddData *data, struct param *p, SDL_PixelFo
         }
         break;
     default:
-        SDL_Log("CAMERA: unimplemented choice:%d", choice);
+        SDL_Log("CAMERA: unimplemented choice:%" SDL_PRIu32, choice);
         break;
     }
 }
@@ -803,7 +803,7 @@ static void collect_raw(CameraFormatAddData *data, struct param *p)
         }
         break;
     default:
-        SDL_Log("CAMERA: unimplemented choice: %d", choice);
+        SDL_Log("CAMERA: unimplemented choice: %" SDL_PRIu32, choice);
         break;
     }
 }
@@ -843,7 +843,7 @@ static void collect_format(CameraFormatAddData *data, struct param *p)
         }
         break;
     default:
-        SDL_Log("CAMERA: unimplemented choice: %d", choice);
+        SDL_Log("CAMERA: unimplemented choice: %" SDL_PRIu32, choice);
         break;
     }
 }

@@ -1480,7 +1480,7 @@ static int SDLCALL iostrm_testFileReadAtEnd(void *arg)
             const SDL_IOStatus status = SDL_GetIOStatus(rw);
 
             SDLTest_AssertCheck(result == expected, "Verify result of reading %d bytes at %d of %d, expected: %d, got: %d", size, position, file_size, expected, result);
-            SDLTest_AssertCheck(status == expected_status, "Verify status, expected: %d, got: %d", expected_status, status);
+            SDLTest_AssertCheck(status == expected_status, "Verify status, expected: %d, got: %d", (int)expected_status, (int)status);
             SDLTest_AssertCheck(SDL_memcmp(buffer, data + position, expected) == 0, "Verify that the data is correct");
             position += expected;
         }
@@ -1518,7 +1518,7 @@ static int SDLCALL iostrm_testFileSeekFailure(void *arg)
 
         SDL_ClearError();
         result = SDL_SeekIO(rw, seeks[i].offset, seeks[i].whence);
-        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, seeks[i].whence, result);
+        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, (int)seeks[i].whence, result);
         SDLTest_AssertCheck(*SDL_GetError() != '\0', "Verify that the error is set, got: '%s'", SDL_GetError());
     }
 
@@ -1620,7 +1620,7 @@ static int SDLCALL iostrm_testFilePositionAfterSeekFailure(void *arg)
         SDLTest_AssertCheck(result == 4, "Verify result of reading 4 bytes, got: %" SDL_PRIs64, result);
 
         result = SDL_SeekIO(rw, seeks[i].offset, (SDL_IOWhence)seeks[i].whence);
-        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, seeks[i].whence, result);
+        SDLTest_AssertCheck(result == -1, "Verify result of seeking to %" SDL_PRIs64 " with whence %d, expected: -1, got: %" SDL_PRIs64, seeks[i].offset, (int)seeks[i].whence, result);
 
         result = (Sint64)SDL_ReadIO(rw, buffer, sizeof(buffer));
         SDLTest_AssertCheck(result == 4, "Verify result of reading 4 bytes, got: %" SDL_PRIs64, result);

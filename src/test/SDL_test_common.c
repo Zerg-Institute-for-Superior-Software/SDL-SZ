@@ -1802,7 +1802,7 @@ void SDLTest_PrintEvent(const SDL_Event *event)
         break;
     case SDL_EVENT_MOUSE_WHEEL:
         SDL_Log("SDL EVENT: Mouse: wheel scrolled %g in x and %g in y (reversed: %d) in window %" SDL_PRIu32,
-                event->wheel.x, event->wheel.y, event->wheel.direction, event->wheel.windowID);
+                event->wheel.x, event->wheel.y, (int)event->wheel.direction, event->wheel.windowID);
         break;
     case SDL_EVENT_JOYSTICK_ADDED:
         SDL_Log("SDL EVENT: Joystick %" SDL_PRIu32 " (%s) attached",

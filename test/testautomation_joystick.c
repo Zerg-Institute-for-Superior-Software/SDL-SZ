@@ -87,7 +87,7 @@ static int SDLCALL joystick_testVirtual(void *arg)
             }
             {
                 SDL_JoystickType type = SDL_GetJoystickType(joystick);
-                SDLTest_AssertCheck(type == desc.type, "SDL_GetJoystickType() -> %d (expected %d)", type, desc.type);
+                SDLTest_AssertCheck(type == desc.type, "SDL_GetJoystickType() -> %d (expected %d)", (int)type, (int)desc.type);
             }
             {
                 Uint16 naxes = SDL_GetNumJoystickAxes(joystick);
@@ -139,7 +139,7 @@ static int SDLCALL joystick_testVirtual(void *arg)
                 {
                     SDL_GamepadButtonLabel label = SDL_GetGamepadButtonLabel(gamepad, SDL_GAMEPAD_BUTTON_SOUTH);
                     SDLTest_AssertCheck(label == SDL_GAMEPAD_BUTTON_LABEL_A, "SDL_GetGamepadButtonLabel(SDL_GAMEPAD_BUTTON_SOUTH) -> %d (expected %d [%s])",
-                                        label, SDL_GAMEPAD_BUTTON_LABEL_A, "SDL_GAMEPAD_BUTTON_LABEL_A");
+                                        (int)label, SDL_GAMEPAD_BUTTON_LABEL_A, "SDL_GAMEPAD_BUTTON_LABEL_A");
                 }
                 SDLTest_AssertCheck(SDL_GetGamepadButtonLabel(gamepad, SDL_GAMEPAD_BUTTON_SOUTH) == SDL_GAMEPAD_BUTTON_LABEL_A, "SDL_GetGamepadButtonLabel(SDL_GAMEPAD_BUTTON_SOUTH) == SDL_GAMEPAD_BUTTON_LABEL_A");
 
@@ -411,7 +411,7 @@ static int SDLCALL joystick_testGamepadTypeForVIDPID(void *arg)
         desc.product_id = vectors[i].product;
         desc.name = vectors[i].name;
         device_id = SDL_AttachVirtualJoystick(&desc);
-        SDLTest_AssertCheck(device_id > 0, "SDL_AttachVirtualJoystick() -> %" SDL_PRIs32 " (expected > 0)", device_id);
+        SDLTest_AssertCheck(device_id > 0, "SDL_AttachVirtualJoystick() -> %" SDL_PRIu32 " (expected > 0)", device_id);
         if (device_id == 0) {
             continue;
         }
@@ -419,12 +419,12 @@ static int SDLCALL joystick_testGamepadTypeForVIDPID(void *arg)
         real_type = SDL_GetRealGamepadTypeForID(device_id);
         SDLTest_AssertCheck(real_type == vectors[i].expected_type,
             "SDL_GetRealGamepadTypeForID() for %04x:%04x \"%s\" -> %d (expected %d)",
-            vectors[i].vendor, vectors[i].product, vectors[i].name, real_type, vectors[i].expected_type);
+            vectors[i].vendor, vectors[i].product, vectors[i].name, (int)real_type, (int)vectors[i].expected_type);
 
         type = SDL_GetGamepadTypeForID(device_id);
         SDLTest_AssertCheck(type == vectors[i].expected_type,
             "SDL_GetGamepadTypeForID() for %04x:%04x \"%s\" -> %d (expected %d)",
-            vectors[i].vendor, vectors[i].product, vectors[i].name, type, vectors[i].expected_type);
+            vectors[i].vendor, vectors[i].product, vectors[i].name, (int)type, (int)vectors[i].expected_type);
 
         SDL_DetachVirtualJoystick(device_id);
     }
@@ -542,7 +542,7 @@ static int SDLCALL joystick_testGamepadMappingForCraftedGUID(void *arg)
             /* ...does it end up with the right gamepad-type? */
             SDLTest_AssertCheck(type == vectors[i].expected_type,
                 "SDL_GetGamepadType() for %s -> %d (expected %d)",
-                vectors[i].desc, type, vectors[i].expected_type);
+                vectors[i].desc, (int)type, (int)vectors[i].expected_type);
 
             found = GetLabelForJoystickButton(gamepad, vectors[i].jbutton, &label);
 
@@ -553,7 +553,7 @@ static int SDLCALL joystick_testGamepadMappingForCraftedGUID(void *arg)
                 SDLTest_AssertCheck(
                     label == vectors[i].expected_label,
                     "Label for joystick button %d of %s -> %d (expected %d)",
-                    vectors[i].jbutton, vectors[i].desc, label, vectors[i].expected_label);
+                    vectors[i].jbutton, vectors[i].desc, (int)label, (int)vectors[i].expected_label);
             }
         }
         CloseVirtualGamepad(gamepad, device_id);
@@ -871,7 +871,7 @@ static int SDLCALL joystick_testMappingAllocationFailure(void *arg)
         bool add_failed, update_failed;
 
         /* This is a new GUID every time */
-        SDL_snprintf(mapping, sizeof(mapping), "0300000034120000%04x000011010000,New Name,a:b0,b:b1,", 0x1000 + i);
+        SDL_snprintf(mapping, sizeof(mapping), "0300000034120000%04x000011010000,New Name,a:b0,b:b1,", (unsigned int)(0x1000 + i));
         FailAllocation(i);
         added = SDL_AddGamepadMapping(mapping);
         add_failed = RestoreAllocations();
@@ -1569,7 +1569,7 @@ static int SDLCALL joystick_testMappingLabelHintPosition(void *arg)
             SDL_GamepadButtonLabel label = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
 
             GetLabelForJoystickButton(gamepad, j, &label);
-            SDLTest_AssertCheck(label == mappings[i].labels[j], "Joystick button %d has label %d (expected %d)", j, label, mappings[i].labels[j]);
+            SDLTest_AssertCheck(label == mappings[i].labels[j], "Joystick button %d has label %d (expected %d)", j, (int)label, (int)mappings[i].labels[j]);
         }
         CloseVirtualGamepad(gamepad, device_id);
     }
@@ -1593,7 +1593,7 @@ static int SDLCALL joystick_testMappingFilePlatform(void *arg)
         char *mapping;
 
         /* This is a new GUID every time */
-        SDL_snprintf(guid, sizeof(guid), "0300000034120000%02x20000011010000", i);
+        SDL_snprintf(guid, sizeof(guid), "0300000034120000%02x20000011010000", (unsigned int)i);
         SDL_snprintf(file, sizeof(file), "%s,File %d,a:b0,b:b1,platform:%s%s", guid, i, SDL_GetPlatform(), endings[i]);
         result = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(file, SDL_strlen(file)), true);
         SDLTest_AssertCheck(result == 1, "SDL_AddGamepadMappingsFromIO() with this platform, ending %d -> %d (expected 1)", i, result);
@@ -1601,7 +1601,7 @@ static int SDLCALL joystick_testMappingFilePlatform(void *arg)
         SDLTest_AssertCheck(mapping != NULL && SDL_strstr(mapping, "a:b0,b:b1,") != NULL, "SDL_GetGamepadMappingForGUID() -> %s", mapping);
         SDL_free(mapping);
 
-        SDL_snprintf(guid, sizeof(guid), "0300000034120000%02x30000011010000", i);
+        SDL_snprintf(guid, sizeof(guid), "0300000034120000%02x30000011010000", (unsigned int)i);
         SDL_snprintf(file, sizeof(file), "%s,File %d,a:b0,b:b1,platform:Other%s", guid, i, endings[i]);
         result = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(file, SDL_strlen(file)), true);
         SDLTest_AssertCheck(result == 0, "SDL_AddGamepadMappingsFromIO() with another platform, ending %d -> %d (expected 0)", i, result);

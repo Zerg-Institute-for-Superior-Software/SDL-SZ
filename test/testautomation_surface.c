@@ -4336,7 +4336,7 @@ static void CheckIndexedPixels(SDL_Surface *surface, const Uint8 *expected, cons
                 actual = (x & 1) ? (row[x / 2] & 0x0F) : (row[x / 2] >> 4);
             }
             if (actual != want && wrong++ == 0) {
-                SDLTest_Log("%s: pixel %d,%d is 0x%x, expected 0x%x", description, x, y, actual, want);
+                SDLTest_Log("%s: pixel %d,%d is 0x%x, expected 0x%x", description, x, y, (unsigned int)actual, (unsigned int)want);
             }
         }
     }
@@ -8012,7 +8012,7 @@ static int SDLCALL surface_testBlitBitmapPaletteAlpha(void *arg)
                                     SDL_abs(r - expected_r) > tolerance || SDL_abs(g - expected_g) > tolerance || SDL_abs(b - expected_b) > tolerance) {
                                     if (num_wrong++ == 0) {
                                         SDLTest_LogError("Pixel %d,%d with palette alpha %d, expected: 0x%.2x,0x%.2x,0x%.2x,0xff, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
-                                                         x, y, palette_alpha, expected_r, expected_g, expected_b, r, g, b, a);
+                                                         x, y, palette_alpha, (unsigned int)expected_r, (unsigned int)expected_g, (unsigned int)expected_b, r, g, b, a);
                                     }
                                 }
                             }
@@ -9355,7 +9355,7 @@ static void CheckBlitWithRLE(SDL_Surface *src, SDL_Surface *dst, SDL_Color backg
             SDLTest_AssertCheck(SDL_abs(r - color.r) <= tolerance && SDL_abs(g - color.g) <= tolerance && SDL_abs(b - color.b) <= tolerance && SDL_abs(a - alpha) <= tolerance,
                                 "%s to %s, %s, %s, pixel %d, expected: 0x%.2x,0x%.2x,0x%.2x,0x%.2x, got: 0x%.2x,0x%.2x,0x%.2x,0x%.2x",
                                 SDL_GetPixelFormatName(src->format), SDL_GetPixelFormatName(dst->format), description, variants[i], x,
-                                color.r, color.g, color.b, alpha, r, g, b, a);
+                                color.r, color.g, color.b, (unsigned int)alpha, r, g, b, a);
         }
     }
 }
@@ -11716,7 +11716,7 @@ static int SDLCALL surface_testBlitColorspaceChange(void *arg)
             CHECK_FUNC(SDL_BlitSurface, (surfaces[SRC], NULL, dst, NULL));
             CHECK_FUNC(SDL_ReadSurfacePixel, (dst, 1, 1, &r, &g, &b, NULL));
             SDLTest_AssertCheck(SDL_abs(r - steps[j].expected) <= 1 && g == r && b == r, "Step %d, blit from %s%s to %s %s, expected: 0x%x, got: 0x%x,0x%x,0x%x", j,
-                                tests[i].rle ? "RLE " : "", linear[SRC] ? "linear" : "sRGB", linear[steps[j].dst] ? "linear" : "sRGB", SDL_GetPixelFormatName(format), steps[j].expected, r, g, b);
+                                tests[i].rle ? "RLE " : "", linear[SRC] ? "linear" : "sRGB", linear[steps[j].dst] ? "linear" : "sRGB", SDL_GetPixelFormatName(format), (unsigned int)steps[j].expected, r, g, b);
         }
 
         for (j = 0; j < NUM_SURFACES; ++j) {

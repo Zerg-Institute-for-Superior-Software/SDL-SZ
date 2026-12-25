@@ -814,7 +814,7 @@ static void CheckText(int first, int second, const char *expected)
         }
     }
     if (SDL_strcmp(text, expected) != 0) {
-        printf("symbols 0x%x and 0x%x are \"%s\", expected \"%s\"\n", first, second, text, expected);
+        printf("symbols 0x%x and 0x%x are \"%s\", expected \"%s\"\n", (unsigned int)first, (unsigned int)second, text, expected);
         CHECK(!"the text is wrong");
     }
 }
