@@ -1089,9 +1089,18 @@ static int JailedPosix_WalkParentDirFd(JailedStorageData *jail, const JailedPath
 
     for (Uint32 i = 0; i < dir_count; ++i) {
         int next = openat(cur, comps->parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        close(cur);
         if (next < 0) {
-            if (errno == ELOOP || errno == EXDEV) {
+            int saved_errno = errno;
+            bool is_escape = (saved_errno == ELOOP || saved_errno == EXDEV);
+            if (!is_escape && saved_errno == ENOTDIR) {
+                /* Linux returns ENOTDIR for openat(O_DIRECTORY | O_NOFOLLOW) on a symlink. */
+                struct stat lst;
+                if (fstatat(cur, comps->parts[i], &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode)) {
+                    is_escape = true;
+                }
+            }
+            close(cur);
+            if (is_escape) {
                 jail->stats.escape_attempts_blocked++;
                 SDL_SetError("Jailed storage blocked symlink traversal");
             } else {
@@ -1099,6 +1108,7 @@ static int JailedPosix_WalkParentDirFd(JailedStorageData *jail, const JailedPath
             }
             return -1;
         }
+        close(cur);
         cur = next;
     }
     return cur;
@@ -1153,15 +1163,19 @@ static void JailedPosix_ScanInitialQuota(JailedStorageData *jail, int dir_fd, Ui
     if (depth > jail->config.max_path_depth) {
         return;
     }
-    int dup_fd = dup(dir_fd);
-    if (dup_fd < 0) {
-        return;
+    int scan_fd = openat(dir_fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (scan_fd < 0) {
+        scan_fd = dup(dir_fd);
+        if (scan_fd < 0) {
+            return;
+        }
     }
-    DIR *d = fdopendir(dup_fd);
+    DIR *d = fdopendir(scan_fd);
     if (!d) {
-        close(dup_fd);
+        close(scan_fd);
         return;
     }
+    rewinddir(d);
 
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
@@ -1634,12 +1648,18 @@ static bool JailedPosix_Enumerate(
         return false;
     }
 
+    int enum_fd = openat(dir_fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (enum_fd >= 0) {
+        close(dir_fd);
+        dir_fd = enum_fd;
+    }
     DIR *d = fdopendir(dir_fd);
     if (!d) {
         close(dir_fd);
         SDL_free(rel_dirname);
         return SDL_SetError("fdopendir failed in jailed storage");
     }
+    rewinddir(d);
 
     SDL_EnumerationResult res = SDL_ENUM_CONTINUE;
     struct dirent *ent;

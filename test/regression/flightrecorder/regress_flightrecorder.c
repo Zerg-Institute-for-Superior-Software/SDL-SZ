@@ -55,8 +55,9 @@ static void clock_rle_compression_and_replay(void)
     REQUIRE(bytes != NULL && len > 64);
 
     /* Uncompressed 10,000 Uint64 timestamps would be 80,000+ bytes.
-     * Delta + RLE varint encoding should keep this well under 32 KiB. */
-    CHECK(len < 32768u);
+     * Even on 1ns-resolution clocks under sanitizers where consecutive deltas
+     * rarely repeat identically, delta + varint encoding stays well under 64 KiB. */
+    CHECK(len < 65536u);
 
     REQUIRE(SDL_ValidateFlightRecordingIO(SDL_IOFromConstMem(bytes, len), true, &stats));
     CHECK_INT(stats.clock_samples, kSamples);
@@ -74,6 +75,25 @@ static void clock_rle_compression_and_replay(void)
     CHECK(stats.replay_finished);
     CHECK_INT(stats.clock_samples, kSamples);
     REQUIRE(SDL_StopFlightRecorder());
+
+    /* Also verify constant-delta RLE run collapse directly (10,000 samples -> < 512 bytes) */
+    {
+        SDL_IOStream *rle_io = SDL_IOFromDynamicMem();
+        REQUIRE(rle_io != NULL);
+        REQUIRE(SDL_StartFlightRecordingIO(rle_io, false, NULL));
+        for (int i = 0; i < kSamples; ++i) {
+            const Uint64 synthetic_ns = SDL_UINT64_C(1000000000) + (Uint64)i * SDL_UINT64_C(16666667);
+            CHECK_INT(SDL_FlightRecorder_OnGetTicksNS(synthetic_ns), synthetic_ns);
+        }
+        REQUIRE(SDL_StopFlightRecorder());
+        size_t rle_len = 0;
+        const Uint8 *rle_bytes = GetDynMem(rle_io, &rle_len);
+        REQUIRE(rle_bytes != NULL && rle_len > 64u);
+        CHECK(rle_len < 512u);
+        REQUIRE(SDL_ValidateFlightRecordingIO(SDL_IOFromConstMem(rle_bytes, rle_len), true, &stats));
+        CHECK_INT(stats.clock_samples, kSamples);
+        SDL_CloseIO(rle_io);
+    }
 
     SDL_CloseIO(rec_io);
     SDL_free(recorded);

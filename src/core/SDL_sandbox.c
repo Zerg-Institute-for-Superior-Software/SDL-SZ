@@ -1008,12 +1008,22 @@ static void SandboxWorker_ApplyOSHardening(Uint64 max_worker_mem)
     rl.rlim_max = 10;
     (void)setrlimit(RLIMIT_CPU, &rl);
 
-#if defined(RLIMIT_AS) && !defined(SDL_PLATFORM_APPLE)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define SDL_SANDBOX_HAS_ASAN_OR_TSAN 1
+#elif defined(__has_feature)
+#define SDL_SANDBOX_HAS_ASAN_OR_TSAN (__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
+#else
+#define SDL_SANDBOX_HAS_ASAN_OR_TSAN 0
+#endif
+
+#if defined(RLIMIT_AS) && !defined(SDL_PLATFORM_APPLE) && !SDL_SANDBOX_HAS_ASAN_OR_TSAN
     if (max_worker_mem > 0) {
         rl.rlim_cur = (rlim_t)max_worker_mem;
         rl.rlim_max = (rlim_t)max_worker_mem;
         (void)setrlimit(RLIMIT_AS, &rl);
     }
+#else
+    (void)max_worker_mem;
 #endif
 
 #if defined(SDL_PLATFORM_LINUX) && defined(PR_SET_NO_NEW_PRIVS)
