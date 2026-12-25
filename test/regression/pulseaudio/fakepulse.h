@@ -39,7 +39,7 @@ typedef struct FakePulseServer
     bool kill_stream_before_write; /* a playback stream fails when the client is about to write to it */
     bool suspended; /* sinks and sources don't transfer data, like after "pactl suspend-sink" */
     void (*unlock_hook)(void); /* called on any thread right before it unlocks the main loop */
-    void (*sink_info_hook)(void); /* called on the mainloop thread during SinkInfoCallback dispatch */
+    void (*sink_info_hook)(void); /* called on the mainloop thread after SinkInfoCallback dispatch */
     void (*mainloop_exit_hook)(void); /* called on the mainloop thread right before it exits */
 
     /* What the client did */

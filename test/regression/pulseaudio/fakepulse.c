@@ -131,10 +131,10 @@ static void RunOperation(pa_operation *o)
                 info.description = device->description;
                 info.index = device->index;
                 FillSampleSpec(&info.sample_spec);
+                o->sink_callback(context, &info, 0, o->userdata);
                 if (fakepulse.sink_info_hook) {
                     fakepulse.sink_info_hook();
                 }
-                o->sink_callback(context, &info, 0, o->userdata);
             }
         }
         o->sink_callback(context, NULL, 1, o->userdata);
