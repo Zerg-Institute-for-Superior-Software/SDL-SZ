@@ -36,6 +36,10 @@
 #define SDL_ISPIXELFORMAT_PACKED_8888(format) \
     (SDL_ISPIXELFORMAT_PACKED(format) && SDL_PIXELLAYOUT(format) == SDL_PACKEDLAYOUT_8888)
 
+#define SDL_ISPIXELFORMAT_ARRAY_WIDE(format) \
+    (SDL_BYTESPERPIXEL(format) > 4 || \
+     (SDL_ISPIXELFORMAT_ARRAY(format) && SDL_PIXELTYPE(format) != SDL_PIXELTYPE_ARRAYU8))
+
 
 // Pixel format functions
 extern SDL_PixelFormat SDL_PromotePixelFormatToAlpha(SDL_PixelFormat format);

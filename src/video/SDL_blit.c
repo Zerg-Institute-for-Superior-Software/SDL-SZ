@@ -356,8 +356,8 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
     // Choose a standard blit function
     if (!blit) {
         if (src_colorspace != dst_colorspace ||
-            SDL_BYTESPERPIXEL(surface->format) > 4 ||
-            SDL_BYTESPERPIXEL(dst->format) > 4) {
+            SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format) ||
+            SDL_ISPIXELFORMAT_ARRAY_WIDE(dst->format)) {
             blit = SDL_Blit_Slow_Float;
         }
     }

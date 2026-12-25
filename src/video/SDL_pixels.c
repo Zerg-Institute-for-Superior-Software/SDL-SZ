@@ -216,6 +216,10 @@ const char *SDL_GetPixelFormatName(SDL_PixelFormat format)
         CASE(SDL_PIXELFORMAT_ARGB128_FLOAT)
         CASE(SDL_PIXELFORMAT_BGRA128_FLOAT)
         CASE(SDL_PIXELFORMAT_ABGR128_FLOAT)
+        CASE(SDL_PIXELFORMAT_R16)
+        CASE(SDL_PIXELFORMAT_R32)
+        CASE(SDL_PIXELFORMAT_RF16)
+        CASE(SDL_PIXELFORMAT_RF32)
         CASE(SDL_PIXELFORMAT_YV12)
         CASE(SDL_PIXELFORMAT_IYUV)
         CASE(SDL_PIXELFORMAT_YUY2)
@@ -783,6 +787,8 @@ SDL_PixelFormat SDL_PromotePixelFormatTo8888(SDL_PixelFormat format)
             return SDL_PIXELFORMAT_BGRA32;
         case SDL_ARRAYORDER_ABGR:
             return SDL_PIXELFORMAT_ABGR32;
+        case SDL_ARRAYORDER_R:
+            return SDL_PIXELFORMAT_RGBX32;
         default:
             break;
         }

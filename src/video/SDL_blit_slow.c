@@ -35,7 +35,7 @@ typedef enum
 
 static SlowBlitPixelAccess GetPixelAccessMethod(SDL_PixelFormat format)
 {
-    if (SDL_BYTESPERPIXEL(format) > 4) {
+    if (SDL_ISPIXELFORMAT_ARRAY_WIDE(format)) {
         return SlowBlitPixelAccess_Large;
     } else if (SDL_ISPIXELFORMAT_10BIT(format)) {
         return SlowBlitPixelAccess_10Bit;
@@ -490,35 +490,49 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
         }
         break;
     case SlowBlitPixelAccess_Large:
+    {
+        const bool single_channel = (SDL_PIXELORDER(fmt->format) == SDL_ARRAYORDER_R);
+        v[0] = v[1] = v[2] = 0.0f;
+        v[3] = 1.0f;
         switch (SDL_PIXELTYPE(fmt->format)) {
         case SDL_PIXELTYPE_ARRAYU16:
             v[0] = (float)(((Uint16 *)pixels)[0]) / SDL_MAX_UINT16;
-            v[1] = (float)(((Uint16 *)pixels)[1]) / SDL_MAX_UINT16;
-            v[2] = (float)(((Uint16 *)pixels)[2]) / SDL_MAX_UINT16;
-            if (fmt->bytes_per_pixel == 8) {
-                v[3] = (float)(((Uint16 *)pixels)[3]) / SDL_MAX_UINT16;
-            } else {
-                v[3] = 1.0f;
+            if (!single_channel) {
+                v[1] = (float)(((Uint16 *)pixels)[1]) / SDL_MAX_UINT16;
+                v[2] = (float)(((Uint16 *)pixels)[2]) / SDL_MAX_UINT16;
+                if (fmt->bytes_per_pixel == 8) {
+                    v[3] = (float)(((Uint16 *)pixels)[3]) / SDL_MAX_UINT16;
+                }
+            }
+            break;
+        case SDL_PIXELTYPE_ARRAYU32:
+            v[0] = (float)((double)(((Uint32 *)pixels)[0]) / (double)SDL_MAX_UINT32);
+            if (!single_channel) {
+                v[1] = (float)((double)(((Uint32 *)pixels)[1]) / (double)SDL_MAX_UINT32);
+                v[2] = (float)((double)(((Uint32 *)pixels)[2]) / (double)SDL_MAX_UINT32);
+                if (fmt->bytes_per_pixel == 16) {
+                    v[3] = (float)((double)(((Uint32 *)pixels)[3]) / (double)SDL_MAX_UINT32);
+                }
             }
             break;
         case SDL_PIXELTYPE_ARRAYF16:
             v[0] = half_to_float(((Uint16 *)pixels)[0]);
-            v[1] = half_to_float(((Uint16 *)pixels)[1]);
-            v[2] = half_to_float(((Uint16 *)pixels)[2]);
-            if (fmt->bytes_per_pixel == 8) {
-                v[3] = half_to_float(((Uint16 *)pixels)[3]);
-            } else {
-                v[3] = 1.0f;
+            if (!single_channel) {
+                v[1] = half_to_float(((Uint16 *)pixels)[1]);
+                v[2] = half_to_float(((Uint16 *)pixels)[2]);
+                if (fmt->bytes_per_pixel == 8) {
+                    v[3] = half_to_float(((Uint16 *)pixels)[3]);
+                }
             }
             break;
         case SDL_PIXELTYPE_ARRAYF32:
             v[0] = ((float *)pixels)[0];
-            v[1] = ((float *)pixels)[1];
-            v[2] = ((float *)pixels)[2];
-            if (fmt->bytes_per_pixel == 16) {
-                v[3] = ((float *)pixels)[3];
-            } else {
-                v[3] = 1.0f;
+            if (!single_channel) {
+                v[1] = ((float *)pixels)[1];
+                v[2] = ((float *)pixels)[2];
+                if (fmt->bytes_per_pixel == 16) {
+                    v[3] = ((float *)pixels)[3];
+                }
             }
             break;
         default:
@@ -527,6 +541,12 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
             break;
         }
         switch (SDL_PIXELORDER(fmt->format)) {
+        case SDL_ARRAYORDER_R:
+            fR = v[0];
+            fG = 0.0f;
+            fB = 0.0f;
+            fA = 1.0f;
+            break;
         case SDL_ARRAYORDER_RGB:
             fR = v[0];
             fG = v[1];
@@ -569,6 +589,7 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
             break;
         }
         break;
+    }
     }
 
     // Convert to nits so src and dst are guaranteed to be linear and in the same units
@@ -680,7 +701,15 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
         break;
     }
     case SlowBlitPixelAccess_Large:
+    {
+        const bool single_channel = (SDL_PIXELORDER(fmt->format) == SDL_ARRAYORDER_R);
         switch (SDL_PIXELORDER(fmt->format)) {
+        case SDL_ARRAYORDER_R:
+            v[0] = fR;
+            v[1] = 0.0f;
+            v[2] = 0.0f;
+            v[3] = 1.0f;
+            break;
         case SDL_ARRAYORDER_RGB:
             v[0] = fR;
             v[1] = fG;
@@ -725,26 +754,42 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
         switch (SDL_PIXELTYPE(fmt->format)) {
         case SDL_PIXELTYPE_ARRAYU16:
             ((Uint16 *)pixels)[0] = (Uint16)SDL_roundf(SDL_clamp(v[0], 0.0f, 1.0f) * SDL_MAX_UINT16);
-            ((Uint16 *)pixels)[1] = (Uint16)SDL_roundf(SDL_clamp(v[1], 0.0f, 1.0f) * SDL_MAX_UINT16);
-            ((Uint16 *)pixels)[2] = (Uint16)SDL_roundf(SDL_clamp(v[2], 0.0f, 1.0f) * SDL_MAX_UINT16);
-            if (fmt->bytes_per_pixel == 8) {
-                ((Uint16 *)pixels)[3] = (Uint16)SDL_roundf(SDL_clamp(v[3], 0.0f, 1.0f) * SDL_MAX_UINT16);
+            if (!single_channel) {
+                ((Uint16 *)pixels)[1] = (Uint16)SDL_roundf(SDL_clamp(v[1], 0.0f, 1.0f) * SDL_MAX_UINT16);
+                ((Uint16 *)pixels)[2] = (Uint16)SDL_roundf(SDL_clamp(v[2], 0.0f, 1.0f) * SDL_MAX_UINT16);
+                if (fmt->bytes_per_pixel == 8) {
+                    ((Uint16 *)pixels)[3] = (Uint16)SDL_roundf(SDL_clamp(v[3], 0.0f, 1.0f) * SDL_MAX_UINT16);
+                }
+            }
+            break;
+        case SDL_PIXELTYPE_ARRAYU32:
+            ((Uint32 *)pixels)[0] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[0], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+            if (!single_channel) {
+                ((Uint32 *)pixels)[1] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[1], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+                ((Uint32 *)pixels)[2] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[2], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+                if (fmt->bytes_per_pixel == 16) {
+                    ((Uint32 *)pixels)[3] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[3], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+                }
             }
             break;
         case SDL_PIXELTYPE_ARRAYF16:
             ((Uint16 *)pixels)[0] = float_to_half(v[0]);
-            ((Uint16 *)pixels)[1] = float_to_half(v[1]);
-            ((Uint16 *)pixels)[2] = float_to_half(v[2]);
-            if (fmt->bytes_per_pixel == 8) {
-                ((Uint16 *)pixels)[3] = float_to_half(v[3]);
+            if (!single_channel) {
+                ((Uint16 *)pixels)[1] = float_to_half(v[1]);
+                ((Uint16 *)pixels)[2] = float_to_half(v[2]);
+                if (fmt->bytes_per_pixel == 8) {
+                    ((Uint16 *)pixels)[3] = float_to_half(v[3]);
+                }
             }
             break;
         case SDL_PIXELTYPE_ARRAYF32:
             ((float *)pixels)[0] = v[0];
-            ((float *)pixels)[1] = v[1];
-            ((float *)pixels)[2] = v[2];
-            if (fmt->bytes_per_pixel == 16) {
-                ((float *)pixels)[3] = v[3];
+            if (!single_channel) {
+                ((float *)pixels)[1] = v[1];
+                ((float *)pixels)[2] = v[2];
+                if (fmt->bytes_per_pixel == 16) {
+                    ((float *)pixels)[3] = v[3];
+                }
             }
             break;
         default:
@@ -752,6 +797,7 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
             break;
         }
         break;
+    }
     }
 }
 

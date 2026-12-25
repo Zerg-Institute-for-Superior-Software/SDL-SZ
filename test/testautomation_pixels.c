@@ -568,6 +568,38 @@ SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_ABGR128_FLOAT_ARRAY, SDL_ISPIXELFORMAT_A
 SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_ABGR128_FLOAT_10BIT, !SDL_ISPIXELFORMAT_10BIT(SDL_PIXELFORMAT_ABGR128_FLOAT));
 SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_ABGR128_FLOAT_FLOAT, SDL_ISPIXELFORMAT_FLOAT(SDL_PIXELFORMAT_ABGR128_FLOAT));
 SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_ABGR128_FLOAT_ALPHA, SDL_ISPIXELFORMAT_ALPHA(SDL_PIXELFORMAT_ABGR128_FLOAT));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_FORMAT, SDL_PIXELFORMAT_R16 == SDL_DEFINE_PIXELFORMAT(SDL_PIXELTYPE_ARRAYU16, SDL_ARRAYORDER_R, 0, 16, 2));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_FOURCC, !SDL_ISPIXELFORMAT_FOURCC(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_INDEXED, !SDL_ISPIXELFORMAT_INDEXED(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_PACKED, !SDL_ISPIXELFORMAT_PACKED(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_ARRAY, SDL_ISPIXELFORMAT_ARRAY(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_10BIT, !SDL_ISPIXELFORMAT_10BIT(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_FLOAT, !SDL_ISPIXELFORMAT_FLOAT(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R16_ALPHA, !SDL_ISPIXELFORMAT_ALPHA(SDL_PIXELFORMAT_R16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_FORMAT, SDL_PIXELFORMAT_R32 == SDL_DEFINE_PIXELFORMAT(SDL_PIXELTYPE_ARRAYU32, SDL_ARRAYORDER_R, 0, 32, 4));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_FOURCC, !SDL_ISPIXELFORMAT_FOURCC(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_INDEXED, !SDL_ISPIXELFORMAT_INDEXED(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_PACKED, !SDL_ISPIXELFORMAT_PACKED(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_ARRAY, SDL_ISPIXELFORMAT_ARRAY(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_10BIT, !SDL_ISPIXELFORMAT_10BIT(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_FLOAT, !SDL_ISPIXELFORMAT_FLOAT(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_R32_ALPHA, !SDL_ISPIXELFORMAT_ALPHA(SDL_PIXELFORMAT_R32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_FORMAT, SDL_PIXELFORMAT_RF16 == SDL_DEFINE_PIXELFORMAT(SDL_PIXELTYPE_ARRAYF16, SDL_ARRAYORDER_R, 0, 16, 2));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_FOURCC, !SDL_ISPIXELFORMAT_FOURCC(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_INDEXED, !SDL_ISPIXELFORMAT_INDEXED(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_PACKED, !SDL_ISPIXELFORMAT_PACKED(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_ARRAY, SDL_ISPIXELFORMAT_ARRAY(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_10BIT, !SDL_ISPIXELFORMAT_10BIT(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_FLOAT, SDL_ISPIXELFORMAT_FLOAT(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF16_ALPHA, !SDL_ISPIXELFORMAT_ALPHA(SDL_PIXELFORMAT_RF16));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_FORMAT, SDL_PIXELFORMAT_RF32 == SDL_DEFINE_PIXELFORMAT(SDL_PIXELTYPE_ARRAYF32, SDL_ARRAYORDER_R, 0, 32, 4));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_FOURCC, !SDL_ISPIXELFORMAT_FOURCC(SDL_PIXELFORMAT_RF32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_INDEXED, !SDL_ISPIXELFORMAT_INDEXED(SDL_PIXELFORMAT_RF32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_PACKED, !SDL_ISPIXELFORMAT_PACKED(SDL_PIXELFORMAT_RF32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_ARRAY, SDL_ISPIXELFORMAT_ARRAY(SDL_PIXELFORMAT_RF32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_10BIT, !SDL_ISPIXELFORMAT_10BIT(SDL_PIXELFORMAT_RF32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_FLOAT, SDL_ISPIXELFORMAT_FLOAT(SDL_PIXELFORMAT_RF32));
+SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_RF32_ALPHA, !SDL_ISPIXELFORMAT_ALPHA(SDL_PIXELFORMAT_RF32));
 SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_YV12_FORMAT, SDL_PIXELFORMAT_YV12 == SDL_DEFINE_PIXELFOURCC('Y', 'V', '1', '2'));
 SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_YV12_FOURCC, SDL_ISPIXELFORMAT_FOURCC(SDL_PIXELFORMAT_YV12));
 SDL_COMPILE_TIME_ASSERT(SDL_PIXELFORMAT_YV12_INDEXED, !SDL_ISPIXELFORMAT_INDEXED(SDL_PIXELFORMAT_YV12));
@@ -1282,6 +1314,117 @@ static int SDLCALL pixels_saveLoadPNG(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Test single-channel 16/32-bit int and float pixel formats (R16, R32, RF16, RF32)
+ */
+static int SDLCALL pixels_singleChannelFormats(void *arg)
+{
+    static const struct
+    {
+        SDL_PixelFormat format;
+        const char *name;
+        Uint8 bits;
+        Uint8 bytes;
+        SDL_GPUTextureFormat gpu_format;
+        bool is_float;
+    } specs[] = {
+        { SDL_PIXELFORMAT_R16,  "SDL_PIXELFORMAT_R16",  16, 2, SDL_GPU_TEXTUREFORMAT_R16_UNORM, false },
+        { SDL_PIXELFORMAT_R32,  "SDL_PIXELFORMAT_R32",  32, 4, SDL_GPU_TEXTUREFORMAT_R32_UINT,  false },
+        { SDL_PIXELFORMAT_RF16, "SDL_PIXELFORMAT_RF16", 16, 2, SDL_GPU_TEXTUREFORMAT_R16_FLOAT, true  },
+        { SDL_PIXELFORMAT_RF32, "SDL_PIXELFORMAT_RF32", 32, 4, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, true  },
+    };
+    int i, j;
+
+    for (i = 0; i < (int)SDL_arraysize(specs); ++i) {
+        const SDL_PixelFormat fmt = specs[i].format;
+        const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(fmt);
+        const char *name = SDL_GetPixelFormatName(fmt);
+        SDL_Surface *surface;
+        SDL_Surface *rgba;
+        float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+        Uint8 r8 = 0, g8 = 0, b8 = 0, a8 = 0;
+
+        SDLTest_AssertCheck(name != NULL && SDL_strcmp(name, specs[i].name) == 0,
+                            "SDL_GetPixelFormatName: expected %s, got %s", specs[i].name, name ? name : "(null)");
+        SDLTest_AssertCheck(details != NULL, "SDL_GetPixelFormatDetails(%s) != NULL", specs[i].name);
+        if (!details) {
+            continue;
+        }
+        SDLTest_AssertCheck(details->format == fmt, "details->format matches %s", specs[i].name);
+        SDLTest_AssertCheck(details->bits_per_pixel == specs[i].bits,
+                            "bits_per_pixel for %s: expected %u, got %u", specs[i].name, specs[i].bits, details->bits_per_pixel);
+        SDLTest_AssertCheck(details->bytes_per_pixel == specs[i].bytes,
+                            "bytes_per_pixel for %s: expected %u, got %u", specs[i].name, specs[i].bytes, details->bytes_per_pixel);
+        SDLTest_AssertCheck(details->Rmask == 0 && details->Gmask == 0 && details->Bmask == 0 && details->Amask == 0,
+                            "array format %s masks must be 0", specs[i].name);
+        SDLTest_AssertCheck(SDL_GetGPUTextureFormatFromPixelFormat(fmt) == specs[i].gpu_format,
+                            "SDL_GetGPUTextureFormatFromPixelFormat(%s) matches", specs[i].name);
+        SDLTest_AssertCheck(SDL_GetPixelFormatFromGPUTextureFormat(specs[i].gpu_format) == fmt,
+                            "SDL_GetPixelFormatFromGPUTextureFormat(%s) round-trips", specs[i].name);
+
+        /* Odd dimensions (3x3) exercise tight stride and guard against OOB reads/writes under ASan */
+        surface = SDL_CreateSurface(3, 3, fmt);
+        SDLTest_AssertCheck(surface != NULL, "SDL_CreateSurface(3, 3, %s)", specs[i].name);
+        if (!surface) {
+            continue;
+        }
+        SDLTest_AssertCheck(surface->pitch >= 3 * specs[i].bytes && surface->pitch <= ((3 * specs[i].bytes + 3) & ~3),
+                            "compact pitch for %s: got %d", specs[i].name, surface->pitch);
+
+        /* Clear to full red and verify float & 8-bit reads */
+        SDLTest_AssertCheck(SDL_ClearSurface(surface, 1.0f, 0.25f, 0.75f, 0.5f), "SDL_ClearSurface(%s)", specs[i].name);
+        SDLTest_AssertCheck(SDL_ReadSurfacePixelFloat(surface, 2, 2, &r, &g, &b, &a), "SDL_ReadSurfacePixelFloat(%s)", specs[i].name);
+        SDLTest_AssertCheck(SDL_fabsf(r - 1.0f) < 0.002f && g == 0.0f && b == 0.0f && a == 1.0f,
+                            "%s cleared pixel expected (1,0,0,1), got (%f,%f,%f,%f)", specs[i].name, r, g, b, a);
+        SDLTest_AssertCheck(SDL_ReadSurfacePixel(surface, 2, 2, &r8, &g8, &b8, &a8), "SDL_ReadSurfacePixel(%s)", specs[i].name);
+        SDLTest_AssertCheck(r8 == 255 && g8 == 0 && b8 == 0 && a8 == 255,
+                            "%s 8-bit cleared pixel expected (255,0,0,255), got (%u,%u,%u,%u)", specs[i].name, r8, g8, b8, a8);
+
+        /* Write a mid-tone value and check precision beyond 8-bit */
+        SDLTest_AssertCheck(SDL_WriteSurfacePixelFloat(surface, 1, 1, 0.25123f, 0.9f, 0.9f, 0.2f), "SDL_WriteSurfacePixelFloat(%s)", specs[i].name);
+        SDLTest_AssertCheck(SDL_ReadSurfacePixelFloat(surface, 1, 1, &r, &g, &b, &a), "SDL_ReadSurfacePixelFloat after write (%s)", specs[i].name);
+        SDLTest_AssertCheck(SDL_fabsf(r - 0.25123f) < 0.002f && g == 0.0f && b == 0.0f && a == 1.0f,
+                            "%s written pixel expected R~=0.25123, got (%f,%f,%f,%f)", specs[i].name, r, g, b, a);
+
+        /* Float formats preserve out-of-range HDR / negative values */
+        if (specs[i].is_float) {
+            SDLTest_AssertCheck(SDL_WriteSurfacePixelFloat(surface, 0, 0, 2.5f, 0.0f, 0.0f, 1.0f), "HDR write (%s)", specs[i].name);
+            SDLTest_AssertCheck(SDL_ReadSurfacePixelFloat(surface, 0, 0, &r, &g, &b, &a), "HDR read (%s)", specs[i].name);
+            SDLTest_AssertCheck(SDL_fabsf(r - 2.5f) < 0.01f, "%s HDR value expected 2.5, got %f", specs[i].name, r);
+
+            SDLTest_AssertCheck(SDL_WriteSurfacePixelFloat(surface, 0, 1, -0.5f, 0.0f, 0.0f, 1.0f), "Negative write (%s)", specs[i].name);
+            SDLTest_AssertCheck(SDL_ReadSurfacePixelFloat(surface, 0, 1, &r, &g, &b, &a), "Negative read (%s)", specs[i].name);
+            SDLTest_AssertCheck(SDL_fabsf(r - (-0.5f)) < 0.01f, "%s negative value expected -0.5, got %f", specs[i].name, r);
+        }
+
+        /* Convert to RGBA32 and back to every single-channel format */
+        SDLTest_AssertCheck(SDL_ClearSurface(surface, 0.5f, 0.0f, 0.0f, 1.0f), "Clear 0.5 (%s)", specs[i].name);
+        rgba = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+        SDLTest_AssertCheck(rgba != NULL, "Convert %s -> RGBA32", specs[i].name);
+        if (rgba) {
+            SDLTest_AssertCheck(SDL_ReadSurfacePixel(rgba, 1, 1, &r8, &g8, &b8, &a8), "Read converted RGBA32");
+            SDLTest_AssertCheck(r8 >= 120 && r8 <= 200 && g8 == 0 && b8 == 0 && a8 == 255,
+                                "Converted RGBA32 from %s: got (%u,%u,%u,%u)", specs[i].name, r8, g8, b8, a8);
+            SDL_DestroySurface(rgba);
+        }
+
+        for (j = 0; j < (int)SDL_arraysize(specs); ++j) {
+            SDL_Surface *cvt = SDL_ConvertSurfaceAndColorspace(surface, specs[j].format, NULL, SDL_GetSurfaceColorspace(surface), 0);
+            SDLTest_AssertCheck(cvt != NULL, "Convert %s -> %s", specs[i].name, specs[j].name);
+            if (cvt) {
+                SDLTest_AssertCheck(SDL_ReadSurfacePixelFloat(cvt, 1, 1, &r, &g, &b, &a), "Read %s -> %s", specs[i].name, specs[j].name);
+                SDLTest_AssertCheck(SDL_fabsf(r - 0.5f) < 0.01f && g == 0.0f && b == 0.0f && a == 1.0f,
+                                    "Converted %s -> %s expected R~=0.5, got (%f,%f,%f,%f)", specs[i].name, specs[j].name, r, g, b, a);
+                SDL_DestroySurface(cvt);
+            }
+        }
+
+        SDL_DestroySurface(surface);
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Pixels test cases */
@@ -1309,6 +1452,10 @@ static const SDLTest_TestCaseReference pixelsTestSaveLoadPNG = {
     pixels_saveLoadPNG, "pixels_saveLoadPNG", "Call to SDL_SavePNG and SDL_LoadPNG", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference pixelsTestSingleChannelFormats = {
+    pixels_singleChannelFormats, "pixels_singleChannelFormats", "Test single-channel R16, R32, RF16, and RF32 pixel formats", TEST_ENABLED
+};
+
 /* Sequence of Pixels test cases */
 static const SDLTest_TestCaseReference *pixelsTests[] = {
     &pixelsTestGetPixelFormatName,
@@ -1317,6 +1464,7 @@ static const SDLTest_TestCaseReference *pixelsTests[] = {
     &pixelsTestSetPaletteColorsRange,
     &pixelsTestSaveLoadBMP,
     &pixelsTestSaveLoadPNG,
+    &pixelsTestSingleChannelFormats,
     NULL
 };
 
