@@ -37,4 +37,5 @@ add_sdl_regression_test(audio_device
         complete_data_during_quit
         destroy_stream_during_close
         unblock_wait_device_lifecycle
+        physical_device_id_and_gain
 )

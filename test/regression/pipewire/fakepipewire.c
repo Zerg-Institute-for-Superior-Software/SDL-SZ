@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <pipewire/extensions/metadata.h>
+#include <spa/param/props.h>
 
 #define METADATA_ID 1000
 
@@ -87,6 +88,9 @@ struct pw_stream
     Uint8 mem[65536];
     bool buffer_is_queued; /* it's waiting to be filled by the daemon, if this is a recording stream */
     bool buffer_is_filled; /* it's waiting to be read by the client, if this is a recording stream */
+    struct pw_stream_control volume_control;
+    float volume_values[SPA_AUDIO_MAX_CHANNELS];
+    bool has_volume_control;
 };
 
 FakePipeWireServer fakepipewire;
@@ -694,6 +698,34 @@ int pw_stream_update_properties(struct pw_stream *stream, const struct spa_dict 
     return 0;
 }
 
+int pw_stream_set_control(struct pw_stream *stream, uint32_t id, uint32_t n_values, float *values, ...)
+{
+    if (!stream || id != SPA_PROP_channelVolumes || n_values == 0 || !values || fakepipewire.fail_set_control) {
+        return -EINVAL;
+    }
+    if (n_values > SPA_AUDIO_MAX_CHANNELS) {
+        n_values = SPA_AUDIO_MAX_CHANNELS;
+    }
+    for (uint32_t i = 0; i < n_values; ++i) {
+        stream->volume_values[i] = values[i];
+    }
+    stream->volume_control.values = stream->volume_values;
+    stream->volume_control.n_values = n_values;
+    stream->volume_control.max_values = SPA_AUDIO_MAX_CHANNELS;
+    stream->has_volume_control = true;
+    fakepipewire.last_control_channels = n_values;
+    fakepipewire.last_control_gain = values[0];
+    return 0;
+}
+
+const struct pw_stream_control *pw_stream_get_control(struct pw_stream *stream, uint32_t id)
+{
+    if (!stream || id != SPA_PROP_channelVolumes || !stream->has_volume_control) {
+        return NULL;
+    }
+    return &stream->volume_control;
+}
+
 /* Properties. Nothing looks at them. */
 
 struct pw_properties *pw_properties_new(const char *key, ...)
@@ -842,4 +874,53 @@ void FakePipeWire_SetDefaultSink(const char *value, SDL_Semaphore *started)
     job.value = value;
     job.started = started;
     SendEvent(&job);
+}
+
+typedef struct StreamGainUpdate
+{
+    float gain;
+    bool result;
+    SDL_Semaphore *done;
+} StreamGainUpdate;
+
+static void ApplyStreamGain(const Job *job)
+{
+    struct pw_stream *stream = (struct pw_stream *)job->object;
+    StreamGainUpdate *upd = (StreamGainUpdate *)job->data;
+
+    if (stream && stream->state == PW_STREAM_STATE_STREAMING) {
+        uint32_t n = stream->has_volume_control ? stream->volume_control.n_values : 2;
+        if (n == 0 || n > SPA_AUDIO_MAX_CHANNELS) {
+            n = 2;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            stream->volume_values[i] = upd->gain;
+        }
+        stream->volume_control.values = stream->volume_values;
+        stream->volume_control.n_values = n;
+        stream->volume_control.max_values = SPA_AUDIO_MAX_CHANNELS;
+        stream->has_volume_control = true;
+        if (stream->events && stream->events->control_info) {
+            stream->events->control_info(stream->data, SPA_PROP_channelVolumes, &stream->volume_control);
+        }
+        upd->result = true;
+    }
+    SDL_SignalSemaphore(upd->done);
+}
+
+bool FakePipeWire_SetStreamGain(bool recording, float gain)
+{
+    struct pw_stream *stream = recording ? recording_stream : playback_stream;
+    StreamGainUpdate upd = { gain, false, NULL };
+    Job job = { ApplyStreamGain, stream };
+
+    if (!stream) {
+        return false;
+    }
+    upd.done = SDL_CreateSemaphore(0);
+    job.data = &upd;
+    PostJob(stream->loop, &job);
+    SDL_WaitSemaphore(upd.done);
+    SDL_DestroySemaphore(upd.done);
+    return upd.result;
 }

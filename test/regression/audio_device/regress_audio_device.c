@@ -190,6 +190,9 @@ static struct
     bool use_audio_thread;
     bool open_fails;
     bool post_open_fails;
+    bool has_backend_volume_control;
+    bool set_gain_fails;
+    float backend_gain;
     int failing_freq;  /* it doesn't start with this sample rate */
     const int *surround_map;  /* the order of the channels, if there are 6 */
     SDL_Semaphore *thread_waiting;
@@ -308,6 +311,20 @@ static void FAKE_DetectDevices(SDL_AudioDevice **default_playback, SDL_AudioDevi
     *default_recording = microphone;
 }
 
+static bool FAKE_SetDeviceGain(SDL_AudioDevice *device, float gain)
+{
+    if (hardware.set_gain_fails) {
+        return SDL_SetError("Fake hardware refused gain change");
+    }
+    hardware.backend_gain = gain;
+    return true;
+}
+
+static float FAKE_GetDeviceGain(SDL_AudioDevice *device)
+{
+    return hardware.backend_gain;
+}
+
 static bool FAKE_Init(SDL_AudioDriverImpl *impl)
 {
     impl->DetectDevices = FAKE_DetectDevices;
@@ -320,6 +337,11 @@ static bool FAKE_Init(SDL_AudioDriverImpl *impl)
     impl->UnblockWaitDevice = FAKE_UnblockWaitDevice;
     impl->GetDeviceBuf = FAKE_GetDeviceBuf;
     impl->RecordDevice = FAKE_RecordDevice;
+    if (hardware.has_backend_volume_control) {
+        impl->SetDeviceGain = FAKE_SetDeviceGain;
+        impl->GetDeviceGain = FAKE_GetDeviceGain;
+        impl->HasBackendVolumeControl = true;
+    }
     impl->ProvidesOwnCallbackThread = !hardware.use_audio_thread;  /* most tests call thread functions directly */
     impl->HasRecordingSupport = true;
     return true;
@@ -2741,6 +2763,120 @@ static void unblock_wait_device_lifecycle(void)
     SDL_zero(hardware);
 }
 
+static SDL_AudioDevice *gain_notify_device;
+
+static void NotifyGainFromWorker(void)
+{
+    SDL_AudioDeviceGainChanged(gain_notify_device);
+}
+
+static void physical_device_id_and_gain(void)
+{
+    const union
+    {
+        Uint32 bits;
+        float value;
+    } pos_nan = { 0x7FC00000 }, pos_inf = { 0x7F800000 };
+    SDL_AudioDeviceID log_play, phys_play, phys_rec;
+    SDL_Event ev;
+    Helper helper;
+    bool got_play_event = false;
+    bool got_rec_event = false;
+
+    /* Before audio init, queries must fail cleanly without crashing on NULL rwlock. */
+    CHECK_INT(SDL_GetPhysicalAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK), 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice(0), 0);
+    CHECK(SDL_GetAudioDeviceGain(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) == -1.0f);
+    CHECK(!SDL_SetAudioDeviceGain(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, 0.5f));
+
+    SDL_zero(hardware);
+    StartAudio();
+
+    /* Invalid physical and logical IDs must NOT be returned verbatim. */
+    CHECK_INT(SDL_GetPhysicalAudioDevice(0), 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice((SDL_AudioDeviceID)0x12345678u), 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice((SDL_AudioDeviceID)0x12345679u), 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice((SDL_AudioDeviceID)0x1234567Au), 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice((SDL_AudioDeviceID)0x1234567Bu), 0);
+
+    /* Default, physical, and logical IDs resolve to the true physical instance ID. */
+    phys_play = SDL_GetPhysicalAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    phys_rec = SDL_GetPhysicalAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_RECORDING);
+    CHECK_INT(phys_play, speakers->instance_id);
+    CHECK_INT(phys_rec, microphone->instance_id);
+    CHECK_INT(SDL_GetPhysicalAudioDevice(speakers->instance_id), speakers->instance_id);
+
+    log_play = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    REQUIRE(log_play != 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice(log_play), speakers->instance_id);
+
+    /* Without backend volume control, physical device gain returns -1 / false with error set. */
+    SDL_ClearError();
+    CHECK(SDL_GetAudioDeviceGain(speakers->instance_id) == -1.0f);
+    CHECK(SDL_GetError()[0] != '\0');
+    SDL_ClearError();
+    CHECK(!SDL_SetAudioDeviceGain(speakers->instance_id, 0.5f));
+    CHECK(SDL_GetError()[0] != '\0');
+
+    /* Closing logical device invalidates its mapping. */
+    SDL_CloseAudioDevice(log_play);
+    CHECK_INT(SDL_GetPhysicalAudioDevice(log_play), 0);
+    SDL_Quit();
+
+    /* Now test backend with HasBackendVolumeControl enabled. */
+    SDL_zero(hardware);
+    hardware.has_backend_volume_control = true;
+    hardware.backend_gain = 1.0f;
+    StartAudio();
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+
+    CHECK(SDL_GetAudioDeviceGain(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) == 1.0f);
+    CHECK(SDL_SetAudioDeviceGain(speakers->instance_id, 0.4f));
+    CHECK(SDL_GetAudioDeviceGain(speakers->instance_id) == 0.4f);
+
+    /* Invalid gains must be rejected without mutating backend state. */
+    CHECK(!SDL_SetAudioDeviceGain(speakers->instance_id, -0.25f));
+    CHECK(!SDL_SetAudioDeviceGain(speakers->instance_id, pos_nan.value));
+    CHECK(!SDL_SetAudioDeviceGain(speakers->instance_id, pos_inf.value));
+    CHECK(SDL_GetAudioDeviceGain(speakers->instance_id) == 0.4f);
+
+    /* Backend failure propagates cleanly. */
+    hardware.set_gain_fails = true;
+    CHECK(!SDL_SetAudioDeviceGain(speakers->instance_id, 0.75f));
+    CHECK(SDL_GetAudioDeviceGain(speakers->instance_id) == 0.4f);
+    hardware.set_gain_fails = false;
+
+    /* Worker-thread SDL_AudioDeviceGainChanged notifications deliver SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED. */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    gain_notify_device = speakers;
+    StartHelper(&helper, NotifyGainFromWorker);
+    FinishHelper(&helper);
+    gain_notify_device = microphone;
+    StartHelper(&helper, NotifyGainFromWorker);
+    FinishHelper(&helper);
+
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED) {
+            if (ev.adevice.which == speakers->instance_id && !ev.adevice.recording) {
+                got_play_event = true;
+            } else if (ev.adevice.which == microphone->instance_id && ev.adevice.recording) {
+                got_rec_event = true;
+            }
+        }
+    }
+    CHECK(got_play_event);
+    CHECK(got_rec_event);
+
+    /* Queue a gain notification from a worker thread right before SDL_Quit(): must not UAF or leak. */
+    gain_notify_device = speakers;
+    StartHelper(&helper, NotifyGainFromWorker);
+    FinishHelper(&helper);
+    SDL_Quit();
+    SDL_PumpEvents();
+    SDL_zero(hardware);
+}
+
 static const RegressionCase cases[] = {
     { "count_drivers_in_two_threads", count_drivers_in_two_threads },
     { "default_change_post_open_fails", default_change_post_open_fails },
@@ -2777,6 +2913,7 @@ static const RegressionCase cases[] = {
     { "complete_data_during_quit", complete_data_during_quit },
     { "destroy_stream_during_close", destroy_stream_during_close },
     { "unblock_wait_device_lifecycle", unblock_wait_device_lifecycle },
+    { "physical_device_id_and_gain", physical_device_id_and_gain },
     { NULL, NULL }
 };
 

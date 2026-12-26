@@ -44,10 +44,13 @@ typedef struct FakePipeWireServer
 
     bool connection_lost; /* the daemon quits right after it has accepted the connection */
     bool manual_playback; /* if true, playback process() only runs via FakePipeWire_Play() */
+    bool fail_set_control; /* if true, pw_stream_set_control returns -EINVAL */
     void (*context_hook)(void); /* called when the client creates a context */
 
     /* What the client did */
     struct spa_audio_info_raw stream_format; /* the format of the newest stream */
+    uint32_t last_control_channels;
+    float last_control_gain;
 } FakePipeWireServer;
 
 extern FakePipeWireServer fakepipewire;
@@ -66,5 +69,8 @@ extern int FakePipeWire_Play(uint64_t requested_frames, uint32_t maxsize, bool f
 
 /* Tells the client that a sink or source is gone. */
 extern void FakePipeWire_RemoveNode(uint32_t id);
+
+/* Updates stream channelVolumes control on the daemon thread and invokes control_info. */
+extern bool FakePipeWire_SetStreamGain(bool recording, float gain);
 
 #endif /* fakepipewire_h_ */

@@ -644,6 +644,7 @@ static size_t FR_GetEventStructSize(Uint32 type)
     case SDL_EVENT_AUDIO_DEVICE_ADDED:
     case SDL_EVENT_AUDIO_DEVICE_REMOVED:
     case SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED:
+    case SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED:
         return sizeof(SDL_AudioDeviceEvent);
     case SDL_EVENT_SENSOR_UPDATE:
         return sizeof(SDL_SensorEvent);
@@ -744,6 +745,7 @@ static void FR_SanitizeEventBools(SDL_Event *ev)
     case SDL_EVENT_AUDIO_DEVICE_ADDED:
     case SDL_EVENT_AUDIO_DEVICE_REMOVED:
     case SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED:
+    case SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED:
         FR_SanitizeBoolField(&ev->adevice.recording);
         break;
     case SDL_EVENT_PEN_DOWN:

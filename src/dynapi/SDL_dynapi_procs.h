@@ -1584,3 +1584,4 @@ SDL_DYNAPI_PROC(bool,SDL_SetmacOSAnimationCallback,(SDL_Window *a,int b,SDL_macO
 SDL_DYNAPI_PROC(bool,SDL_GenerateTextureMipmap,(SDL_Texture *a),(a),return)
 SDL_DYNAPI_PROC(bool,SDL_StartLocation,(void),(),return)
 SDL_DYNAPI_PROC(void,SDL_StopLocation,(void),(),)
+SDL_DYNAPI_PROC(SDL_AudioDeviceID,SDL_GetPhysicalAudioDevice,(SDL_AudioDeviceID a),(a),return)

@@ -1549,3 +1549,4 @@ _SDL_SetmacOSAnimationCallback
 _SDL_GenerateTextureMipmap
 _SDL_StartLocation
 _SDL_StopLocation
+_SDL_GetPhysicalAudioDevice

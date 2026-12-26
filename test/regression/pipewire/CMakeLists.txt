@@ -17,6 +17,7 @@ add_sdl_regression_test(pipewire
         default_format
         sample_rate_negotiation
         playback_quantum_pacing
+        stream_gain_control_and_event
 )
 
 # Don't show warnings about the headers of PipeWire.

@@ -2016,6 +2016,11 @@ void SDLTest_PrintEvent(const SDL_Event *event)
                 event->adevice.recording ? "recording" : "playback",
                 event->adevice.which);
         break;
+    case SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED:
+        SDL_Log("SDL EVENT: Audio %s device %" SDL_PRIu32 " gain changed",
+                event->adevice.recording ? "recording" : "playback",
+                event->adevice.which);
+        break;
     case SDL_EVENT_CAMERA_DEVICE_ADDED:
         SDL_Log("SDL EVENT: Camera device %" SDL_PRIu32 " available",
                 event->cdevice.which);

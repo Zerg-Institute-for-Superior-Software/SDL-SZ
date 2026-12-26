@@ -30,6 +30,7 @@
 
 #include <pipewire/extensions/metadata.h>
 #include <spa/param/audio/format-utils.h>
+#include <spa/param/props.h>
 #include <spa/utils/json.h>
 
 /*
@@ -95,6 +96,8 @@ static struct pw_properties *(*PIPEWIRE_pw_properties_new)(const char *, ...)SPA
 static int (*PIPEWIRE_pw_properties_set)(struct pw_properties *, const char *, const char *);
 static int (*PIPEWIRE_pw_properties_setf)(struct pw_properties *, const char *, const char *, ...) SPA_PRINTF_FUNC(3, 4);
 static int (*PIPEWIRE_pw_stream_update_properties)(struct pw_stream *, const struct spa_dict *);
+static int (*PIPEWIRE_pw_stream_set_control)(struct pw_stream *, uint32_t, uint32_t, float *, ...);
+static const struct pw_stream_control *(*PIPEWIRE_pw_stream_get_control)(struct pw_stream *, uint32_t);
 
 #ifdef SDL_AUDIO_DRIVER_PIPEWIRE_DYNAMIC
 
@@ -190,6 +193,8 @@ static bool load_pipewire_syms(void)
     SDL_PIPEWIRE_SYM(pw_properties_set);
     SDL_PIPEWIRE_SYM(pw_properties_setf);
     SDL_PIPEWIRE_SYM(pw_stream_update_properties);
+    SDL_PIPEWIRE_SYM(pw_stream_set_control);
+    SDL_PIPEWIRE_SYM(pw_stream_get_control);
 
     return true;
 }
@@ -1313,6 +1318,28 @@ static void stream_add_buffer_callback(void *data, struct pw_buffer *buffer)
     PIPEWIRE_pw_thread_loop_signal(device->hidden->loop, false);
 }
 
+static void stream_control_info_callback(void *data, uint32_t id, const struct pw_stream_control *control)
+{
+    SDL_AudioDevice *device = (SDL_AudioDevice *)data;
+    struct SDL_PrivateAudioData *priv = device ? device->hidden : NULL;
+    if (!priv) {
+        return;
+    }
+
+    if (id == SPA_PROP_channelVolumes && control && control->n_values > 0 && control->values) {
+        const float gain = control->values[0];
+        if (gain >= 0.0f && !SDL_isinf(gain)) {
+            const float old_gain = priv->current_gain;
+            if (old_gain != gain) {
+                priv->current_gain = gain;
+                if (old_gain >= 0.0f) {
+                    SDL_AudioDeviceGainChanged(device);
+                }
+            }
+        }
+    }
+}
+
 static void stream_state_changed_callback(void *data, enum pw_stream_state old, enum pw_stream_state state, const char *error)
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *) data;
@@ -1328,10 +1355,12 @@ static void stream_state_changed_callback(void *data, enum pw_stream_state old, 
 
 static const struct pw_stream_events stream_output_events = { PW_VERSION_STREAM_EVENTS,
                                                               .state_changed = stream_state_changed_callback,
+                                                              .control_info = stream_control_info_callback,
                                                               .add_buffer = stream_add_buffer_callback,
                                                               .process = output_callback };
 static const struct pw_stream_events stream_input_events = { PW_VERSION_STREAM_EVENTS,
                                                              .state_changed = stream_state_changed_callback,
+                                                             .control_info = stream_control_info_callback,
                                                              .add_buffer = stream_add_buffer_callback,
                                                              .process = input_callback };
 
@@ -1423,6 +1452,7 @@ static bool PIPEWIRE_OpenDevice(SDL_AudioDevice *device)
     if (!priv) {
         return false;
     }
+    priv->current_gain = -1.0f;
 
     // Size of a single audio frame in bytes
     priv->stride = SDL_AUDIO_FRAMESIZE(device->spec);
@@ -1598,6 +1628,60 @@ static void PIPEWIRE_Deinitialize(void)
     }
 }
 
+static bool PIPEWIRE_SetDeviceGain(SDL_AudioDevice *device, float gain)
+{
+    struct SDL_PrivateAudioData *priv = device ? device->hidden : NULL;
+    if (!priv || !priv->stream || !priv->loop) {
+        return SDL_SetError("Pipewire: Audio device is not opened");
+    }
+
+    float values[SPA_AUDIO_MAX_CHANNELS];
+    int channels = device->spec.channels;
+    if (channels <= 0) {
+        channels = 1;
+    } else if (channels > SPA_AUDIO_MAX_CHANNELS) {
+        channels = SPA_AUDIO_MAX_CHANNELS;
+    }
+    for (int i = 0; i < channels; i++) {
+        values[i] = gain;
+    }
+
+    PIPEWIRE_pw_thread_loop_lock(priv->loop);
+    const int rc = PIPEWIRE_pw_stream_set_control(priv->stream, SPA_PROP_channelVolumes, (uint32_t)channels, values, 0);
+    if (rc >= 0) {
+        priv->current_gain = gain;
+    }
+    PIPEWIRE_pw_thread_loop_unlock(priv->loop);
+
+    if (rc < 0) {
+        return SDL_SetError("Pipewire: Failed to set stream gain (%d)", rc);
+    }
+
+    return true;
+}
+
+static float PIPEWIRE_GetDeviceGain(SDL_AudioDevice *device)
+{
+    float gain = -1.0f;
+    struct SDL_PrivateAudioData *priv = device ? device->hidden : NULL;
+
+    if (!priv || !priv->stream || !priv->loop) {
+        SDL_SetError("Pipewire: Audio device is not opened");
+        return gain;
+    }
+
+    PIPEWIRE_pw_thread_loop_lock(priv->loop);
+    const struct pw_stream_control *control = PIPEWIRE_pw_stream_get_control(priv->stream, SPA_PROP_channelVolumes);
+    if (control && control->n_values > 0 && control->values) {
+        gain = control->values[0];
+    } else if (priv->current_gain >= 0.0f) {
+        gain = priv->current_gain;
+    }
+    PIPEWIRE_pw_thread_loop_unlock(priv->loop);
+
+    return gain;
+}
+
 static bool PipewireInitialize(SDL_AudioDriverImpl *impl)
 {
     if (!pipewire_initialized) {
@@ -1623,9 +1707,12 @@ static bool PipewireInitialize(SDL_AudioDriverImpl *impl)
     impl->RecordDevice = PIPEWIRE_RecordDevice;
     impl->FlushRecording = PIPEWIRE_FlushRecording;
     impl->CloseDevice = PIPEWIRE_CloseDevice;
+    impl->SetDeviceGain = PIPEWIRE_SetDeviceGain;
+    impl->GetDeviceGain = PIPEWIRE_GetDeviceGain;
 
     impl->HasRecordingSupport = true;
     impl->ProvidesOwnCallbackThread = true;
+    impl->HasBackendVolumeControl = true;
 
     return true;
 }

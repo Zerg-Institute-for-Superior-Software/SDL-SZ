@@ -2,7 +2,7 @@
   "schema_version": 1,
   "generator": "build-scripts/gen-bindings.py",
   "summary": {
-    "total_functions": 1531,
+    "total_functions": 1532,
     "native_sdl_sz_functions": 142,
     "nodiscard_functions": 67,
     "total_enums": 124,

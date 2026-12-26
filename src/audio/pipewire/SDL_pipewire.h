@@ -44,6 +44,8 @@ struct SDL_PrivateAudioData
     Uint32 pw_buf_consumed; // How many bytes of pw_buf were already recorded
     Uint32 pw_buf_offset;   // How many bytes of pw_buf were already written for playback
     Uint32 pw_buf_target;   // Target byte count for the active playback pw_buf
+
+    float current_gain;
 };
 
 #endif // SDL_pipewire_h_

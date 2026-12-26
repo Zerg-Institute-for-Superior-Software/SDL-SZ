@@ -564,6 +564,91 @@ static void playback_quantum_pacing(void)
     SDL_Quit();
 }
 
+static void stream_gain_control_and_event(void)
+{
+    SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, 48000 };
+    SDL_AudioDeviceID speakers_phys, mic_phys, play_dev, rec_dev;
+    SDL_Event ev;
+    int play_events = 0;
+    int rec_events = 0;
+
+    SetupServer();
+    fakepipewire.manual_playback = true;
+    fakepipewire.nodes[0].format = SPA_AUDIO_FORMAT_S16_LE;
+    fakepipewire.nodes[0].rate = 48000;
+    fakepipewire.nodes[2].format = SPA_AUDIO_FORMAT_S16_LE;
+    fakepipewire.nodes[2].rate = 48000;
+    InitAudio();
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
+
+    speakers_phys = FindDevice(false, "Speakers");
+    mic_phys = FindDevice(true, "Microphone");
+    REQUIRE(speakers_phys != 0);
+    REQUIRE(mic_phys != 0);
+
+    /* Unopened physical device cannot get/set PipeWire stream gain yet, must fail cleanly. */
+    CHECK(SDL_GetAudioDeviceGain(speakers_phys) == -1.0f);
+    CHECK(!SDL_SetAudioDeviceGain(speakers_phys, 0.5f));
+
+    play_dev = SDL_OpenAudioDevice(speakers_phys, &spec);
+    REQUIRE(play_dev != 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice(play_dev), speakers_phys);
+
+    /* Initial daemon control_info sets baseline gain without emitting a spurious change event. */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    REQUIRE(FakePipeWire_SetStreamGain(false, 1.0f));
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED) {
+            play_events++;
+        }
+    }
+    CHECK_INT(play_events, 0);
+    CHECK(SDL_GetAudioDeviceGain(speakers_phys) == 1.0f);
+
+    /* App-initiated physical gain change propagates to PipeWire stream control. */
+    CHECK(SDL_SetAudioDeviceGain(speakers_phys, 0.5f));
+    CHECK_INT((int)fakepipewire.last_control_channels, 2);
+    CHECK(fakepipewire.last_control_gain == 0.5f);
+    CHECK(SDL_GetAudioDeviceGain(speakers_phys) == 0.5f);
+
+    /* External system volume change triggers SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED. */
+    REQUIRE(FakePipeWire_SetStreamGain(false, 0.25f));
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED && ev.adevice.which == speakers_phys && !ev.adevice.recording) {
+            play_events++;
+        }
+    }
+    CHECK_INT(play_events, 1);
+    CHECK(SDL_GetAudioDeviceGain(speakers_phys) == 0.25f);
+
+    /* Backend error on pw_stream_set_control propagates as false without corrupting cached gain. */
+    fakepipewire.fail_set_control = true;
+    CHECK(!SDL_SetAudioDeviceGain(speakers_phys, 0.8f));
+    CHECK(SDL_GetAudioDeviceGain(speakers_phys) == 0.25f);
+    fakepipewire.fail_set_control = false;
+
+    /* Recording stream control_info also delivers SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED with recording=true. */
+    rec_dev = SDL_OpenAudioDevice(mic_phys, &spec);
+    REQUIRE(rec_dev != 0);
+    CHECK_INT(SDL_GetPhysicalAudioDevice(rec_dev), mic_phys);
+    REQUIRE(FakePipeWire_SetStreamGain(true, 0.9f));
+    REQUIRE(FakePipeWire_SetStreamGain(true, 0.3f));
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_AUDIO_DEVICE_GAIN_CHANGED && ev.adevice.which == mic_phys && ev.adevice.recording) {
+            rec_events++;
+        }
+    }
+    CHECK_INT(rec_events, 1);
+    CHECK(SDL_GetAudioDeviceGain(mic_phys) == 0.3f);
+
+    SDL_CloseAudioDevice(rec_dev);
+    SDL_CloseAudioDevice(play_dev);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
@@ -575,6 +660,7 @@ static const RegressionCase cases[] = {
     { "default_format", default_format },
     { "sample_rate_negotiation", sample_rate_negotiation },
     { "playback_quantum_pacing", playback_quantum_pacing },
+    { "stream_gain_control_and_event", stream_gain_control_and_event },
     { NULL, NULL }
 };
 

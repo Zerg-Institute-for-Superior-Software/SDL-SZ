@@ -1576,3 +1576,4 @@
 #define SDL_GenerateTextureMipmap SDL_GenerateTextureMipmap_REAL
 #define SDL_StartLocation SDL_StartLocation_REAL
 #define SDL_StopLocation SDL_StopLocation_REAL
+#define SDL_GetPhysicalAudioDevice SDL_GetPhysicalAudioDevice_REAL
