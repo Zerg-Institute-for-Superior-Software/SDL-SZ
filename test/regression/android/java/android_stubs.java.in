@@ -316,6 +316,7 @@ package android.hardware.usb;
 // A HID device with a single interface
 public class UsbDevice {
     private final String name;
+    public boolean omitInputEndpoint;
 
     public UsbDevice(String name) {
         this.name = name;
@@ -350,27 +351,52 @@ public class UsbDevice {
     }
 
     public UsbInterface getInterface(int index) {
-        return new UsbInterface();
+        return new UsbInterface(omitInputEndpoint);
     }
 }
 
 package android.hardware.usb;
 
 import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class UsbDeviceConnection {
     // The setup packets: request type, request, value, index and length
     public final ArrayList<int[]> controlTransfers = new ArrayList<>();
+    public final AtomicInteger releaseCalls = new AtomicInteger();
+    public final AtomicInteger closeCalls = new AtomicInteger();
+    public volatile CountDownLatch releaseEntered;
+    public volatile CountDownLatch releaseGate;
+    public volatile CountDownLatch closeDone;
 
     public boolean claimInterface(UsbInterface intf, boolean force) {
         return true;
     }
 
     public boolean releaseInterface(UsbInterface intf) {
+        releaseCalls.incrementAndGet();
+        CountDownLatch entered = releaseEntered;
+        if (entered != null) {
+            entered.countDown();
+        }
+        CountDownLatch gate = releaseGate;
+        if (gate != null) {
+            try {
+                gate.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+            }
+        }
         return true;
     }
 
     public void close() {
+        closeCalls.incrementAndGet();
+        CountDownLatch done = closeDone;
+        if (done != null) {
+            done.countDown();
+        }
     }
 
     public int controlTransfer(int requestType, int request, int value, int index, byte[] buffer, int offset, int length, int timeout) {
@@ -409,6 +435,16 @@ public class UsbEndpoint {
 package android.hardware.usb;
 
 public class UsbInterface {
+    private final boolean omitInputEndpoint;
+
+    public UsbInterface() {
+        this(false);
+    }
+
+    public UsbInterface(boolean omitInputEndpoint) {
+        this.omitInputEndpoint = omitInputEndpoint;
+    }
+
     public int getId() {
         return 0;
     }
@@ -426,10 +462,13 @@ public class UsbInterface {
     }
 
     public int getEndpointCount() {
-        return 2;
+        return omitInputEndpoint ? 1 : 2;
     }
 
     public UsbEndpoint getEndpoint(int index) {
+        if (omitInputEndpoint) {
+            return new UsbEndpoint(UsbConstants.USB_DIR_OUT);
+        }
         return new UsbEndpoint(index == 0 ? UsbConstants.USB_DIR_IN : UsbConstants.USB_DIR_OUT);
     }
 }

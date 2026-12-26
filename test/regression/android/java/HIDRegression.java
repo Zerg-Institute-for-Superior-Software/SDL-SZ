@@ -338,6 +338,67 @@ public class HIDRegression {
         }
     }
 
+    /* Closing a USB HID device must not block the caller on releaseInterface()/close() (avoids ANR
+     * when SDL_joystick_lock is held), and failing open() with a missing input endpoint must only
+     * release the claimed interface once (#53). */
+    private static void usbCloseNonblockingAndSingleRelease() {
+        /* Case 1: Normal open + close while releaseInterface() is stalled in the kernel */
+        HIDDeviceManager manager = startUSB();
+        check(manager.openDevice(DEVICE), "openDevice() works");
+
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        usb.connection.releaseCalls.set(0);
+        usb.connection.closeCalls.set(0);
+        usb.connection.releaseEntered = entered;
+        usb.connection.releaseGate = gate;
+        usb.connection.closeDone = done;
+
+        long startMs = System.currentTimeMillis();
+        manager.closeDevice(DEVICE);
+        long elapsedMs = System.currentTimeMillis() - startMs;
+        check(elapsedMs < 500, "closeDevice() returned promptly instead of blocking (" + elapsedMs + "ms)");
+        try {
+            check(entered.await(2, java.util.concurrent.TimeUnit.SECONDS), "background thread entered releaseInterface()");
+            checkEqual(usb.connection.closeCalls.get(), 0, "close() waits for releaseInterface() on background thread");
+            gate.countDown();
+            check(done.await(2, java.util.concurrent.TimeUnit.SECONDS), "background thread completed close()");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for USB close");
+        }
+        checkEqual(usb.connection.releaseCalls.get(), 1, "releaseInterface() called exactly once on close");
+        checkEqual(usb.connection.closeCalls.get(), 1, "close() called exactly once on close");
+        HIDDeviceManager.release(manager);
+
+        /* Case 2: Missing input endpoint in open() must not block or double-call releaseInterface() */
+        manager = startUSB();
+        usbDevice.omitInputEndpoint = true;
+        entered = new java.util.concurrent.CountDownLatch(1);
+        gate = new java.util.concurrent.CountDownLatch(1);
+        done = new java.util.concurrent.CountDownLatch(1);
+        usb.connection.releaseCalls.set(0);
+        usb.connection.closeCalls.set(0);
+        usb.connection.releaseEntered = entered;
+        usb.connection.releaseGate = gate;
+        usb.connection.closeDone = done;
+
+        startMs = System.currentTimeMillis();
+        check(!manager.openDevice(DEVICE), "openDevice() fails cleanly without input endpoint");
+        elapsedMs = System.currentTimeMillis() - startMs;
+        check(elapsedMs < 500, "failed openDevice() returned promptly (" + elapsedMs + "ms)");
+        try {
+            check(entered.await(2, java.util.concurrent.TimeUnit.SECONDS), "background thread entered releaseInterface() after failed open");
+            gate.countDown();
+            check(done.await(2, java.util.concurrent.TimeUnit.SECONDS), "background thread completed close() after failed open");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for failed open cleanup");
+        }
+        checkEqual(usb.connection.releaseCalls.get(), 1, "releaseInterface() called exactly once on missing input endpoint");
+        checkEqual(usb.connection.closeCalls.get(), 1, "close() called exactly once on missing input endpoint");
+        HIDDeviceManager.release(manager);
+    }
+
     public static void main(String[] args) {
         switch (args[0]) {
             case "ble_early_disconnect":
@@ -360,6 +421,9 @@ public class HIDRegression {
                 break;
             case "usb_report_id":
                 usbReportID();
+                break;
+            case "usb_close_nonblocking_and_single_release":
+                usbCloseNonblockingAndSingleRelease();
                 break;
             default:
                 throw new IllegalArgumentException(args[0]);

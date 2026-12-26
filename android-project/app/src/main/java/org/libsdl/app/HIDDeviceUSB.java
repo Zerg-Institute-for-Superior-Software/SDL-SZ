@@ -15,7 +15,7 @@ class HIDDeviceUSB implements HIDDevice {
     protected int mInterfaceIndex;
     protected int mInterface;
     protected int mDeviceId;
-    protected UsbDeviceConnection mConnection;
+    protected volatile UsbDeviceConnection mConnection;
     protected UsbEndpoint mInputEndpoint;
     protected UsbEndpoint mOutputEndpoint;
     protected InputThread mInputThread;
@@ -104,15 +104,20 @@ class HIDDeviceUSB implements HIDDevice {
 
     @Override
     public boolean open() {
-        mConnection = mManager.getUSBManager().openDevice(mDevice);
-        if (mConnection == null) {
+        UsbDeviceConnection connection = mManager.getUSBManager().openDevice(mDevice);
+        if (connection == null) {
             Log.w(TAG, "Unable to open USB device " + getDeviceName());
             return false;
+        }
+        synchronized (this) {
+            mConnection = connection;
+            mInputEndpoint = null;
+            mOutputEndpoint = null;
         }
 
         // Force claim our interface
         UsbInterface iface = mDevice.getInterface(mInterfaceIndex);
-        if (!mConnection.claimInterface(iface, true)) {
+        if (!connection.claimInterface(iface, true)) {
             Log.w(TAG, "Failed to claim interfaces on USB device " + getDeviceName());
             close();
             return false;
@@ -141,22 +146,24 @@ class HIDDeviceUSB implements HIDDevice {
         // back to the Android system gamepad functionality (and lose our paddles et al).
         if (mInputEndpoint == null) {
             Log.w(TAG, "Missing required endpoint on USB device " + getDeviceName());
-            mConnection.releaseInterface(iface);
             close();
             return false;
         }
 
         // Start listening for input
-        mRunning = true;
-        mInputThread = new InputThread();
-        mInputThread.start();
+        synchronized (this) {
+            mRunning = true;
+            mInputThread = new InputThread(connection);
+            mInputThread.start();
+        }
 
         return true;
     }
 
     @Override
     public int writeReport(byte[] report, boolean feature) {
-        if (mConnection == null) {
+        UsbDeviceConnection connection = mConnection;
+        if (connection == null) {
             Log.w(TAG, "writeReport() called with no device connection");
             return -1;
         }
@@ -179,7 +186,7 @@ class HIDDeviceUSB implements HIDDevice {
                 skipped_report_id = true;
             }
 
-            res = mConnection.controlTransfer(
+            res = connection.controlTransfer(
                 UsbConstants.USB_TYPE_CLASS | 0x01 /*RECIPIENT_INTERFACE*/ | UsbConstants.USB_DIR_OUT,
                 0x09/*HID set_report*/,
                 (3/*HID feature*/ << 8) | report_number,
@@ -202,7 +209,7 @@ class HIDDeviceUSB implements HIDDevice {
                 Log.e(TAG, "Tried to write an output report to an interface with no output endpoint!");
                 return -1;
             }
-            int res = mConnection.bulkTransfer(mOutputEndpoint, report, report.length, 1000);
+            int res = connection.bulkTransfer(mOutputEndpoint, report, report.length, 1000);
             if (res != report.length) {
                 Log.w(TAG, "writeOutputReport() returned " + res + " on device " + getDeviceName());
             }
@@ -218,7 +225,8 @@ class HIDDeviceUSB implements HIDDevice {
         boolean skipped_report_id = false;
         int report_number = report[0] & 0xFF;
 
-        if (mConnection == null) {
+        UsbDeviceConnection connection = mConnection;
+        if (connection == null) {
             Log.w(TAG, "readReport() called with no device connection");
             return false;
         }
@@ -237,7 +245,7 @@ class HIDDeviceUSB implements HIDDevice {
             skipped_report_id = true;
         }
 
-        res = mConnection.controlTransfer(
+        res = connection.controlTransfer(
             UsbConstants.USB_TYPE_CLASS | 0x01 /*RECIPIENT_INTERFACE*/ | UsbConstants.USB_DIR_IN,
             0x01/*HID get_report*/,
             ((feature ? 3/*HID feature*/ : 1/*HID Input*/) << 8) | report_number,
@@ -268,26 +276,65 @@ class HIDDeviceUSB implements HIDDevice {
 
     @Override
     public void close() {
-        mRunning = false;
-        if (mInputThread != null) {
-            while (mInputThread.isAlive()) {
-                mInputThread.interrupt();
-                try {
-                    mInputThread.join();
-                } catch (InterruptedException e) {
-                    // Keep trying until we're done
-                }
-            }
+        final InputThread inputThread;
+        final UsbDeviceConnection connection;
+        final UsbInterface iface;
+        final boolean claimed;
+
+        synchronized (this) {
+            mRunning = false;
+            inputThread = mInputThread;
             mInputThread = null;
-        }
-        if (mConnection != null) {
-            if (mClaimed) {
-                UsbInterface iface = mDevice.getInterface(mInterfaceIndex);
-                mConnection.releaseInterface(iface);                
-            }
-            mConnection.close();
+            connection = mConnection;
             mConnection = null;
+            claimed = mClaimed;
             mClaimed = false;
+            iface = (mDevice != null) ? mDevice.getInterface(mInterfaceIndex) : null;
+        }
+
+        synchronized (mFrozenLock) {
+            mFrozenLock.notifyAll();
+        }
+
+        if (inputThread != null) {
+            inputThread.interrupt();
+        }
+
+        if (inputThread != null || connection != null) {
+            // Offload input-thread join and blocking USB kernel ioctls (releaseInterface/close)
+            // so callers holding SDL_joystick_lock cannot stall the Android UI thread into an ANR.
+            Thread closeThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    if (inputThread != null) {
+                        while (inputThread.isAlive()) {
+                            inputThread.interrupt();
+                            try {
+                                inputThread.join(100);
+                            } catch (InterruptedException e) {
+                                // Keep trying until we're done
+                            }
+                        }
+                    }
+                    if (connection != null) {
+                        boolean shouldRelease = (inputThread != null) ? inputThread.isInterfaceClaimed() : claimed;
+                        if (shouldRelease && iface != null) {
+                            try {
+                                connection.releaseInterface(iface);
+                            } catch (Exception e) {
+                                Log.w(TAG, "Exception releasing USB interface: " + e);
+                            }
+                        }
+                        try {
+                            connection.close();
+                        } catch (Exception e) {
+                            Log.w(TAG, "Exception closing USB connection: " + e);
+                        }
+                    }
+                }
+            }, "SDLHIDUSBClose");
+            closeThread.setDaemon(true);
+            closeThread.start();
         }
     }
 
@@ -305,39 +352,52 @@ class HIDDeviceUSB implements HIDDevice {
         }
     }
 
-    // Release our claim on the interface while we're frozen so the system can use the device, and
-    // reclaim it when we're unfrozen. This is called on the input thread so the UI thread never blocks
-    // on USB calls.
-    protected void waitWhileFrozen() {
-        UsbInterface iface = mDevice.getInterface(mInterfaceIndex);
-        if (mClaimed) {
-            if (mConnection.releaseInterface(iface)) {
-                mClaimed = false;
-            } else {
-                Log.e(TAG, "Tried to release claim on USB device, but failed!");
-            }
+    protected class InputThread extends Thread {
+        private final UsbDeviceConnection mThreadConnection;
+        private volatile boolean mThreadClaimed = true;
+
+        InputThread(UsbDeviceConnection connection) {
+            mThreadConnection = connection;
         }
 
-        synchronized (mFrozenLock) {
-            while (mRunning && mFrozen) {
-                try {
-                    mFrozenLock.wait();
-                } catch (InterruptedException e) {
-                    // close() interrupts us when it's time to stop
+        boolean isInterfaceClaimed() {
+            return mThreadClaimed;
+        }
+
+        // Release our claim on the interface while we're frozen so the system can use the device, and
+        // reclaim it when we're unfrozen. This is called on the input thread so the UI thread never blocks
+        // on USB calls.
+        private void waitWhileFrozen() {
+            UsbInterface iface = mDevice.getInterface(mInterfaceIndex);
+            if (mThreadClaimed) {
+                if (mThreadConnection.releaseInterface(iface)) {
+                    mThreadClaimed = false;
+                    mClaimed = false;
+                } else {
+                    Log.e(TAG, "Tried to release claim on USB device, but failed!");
+                }
+            }
+
+            synchronized (mFrozenLock) {
+                while (mRunning && mFrozen) {
+                    try {
+                        mFrozenLock.wait();
+                    } catch (InterruptedException e) {
+                        // close() interrupts us when it's time to stop
+                    }
+                }
+            }
+
+            if (mRunning && !mThreadClaimed) {
+                if (mThreadConnection.claimInterface(iface, true)) {
+                    mThreadClaimed = true;
+                    mClaimed = true;
+                } else {
+                    Log.e(TAG, "Tried to regain claim on USB device, but failed!");
                 }
             }
         }
 
-        if (mRunning && !mClaimed) {
-            if (mConnection.claimInterface(iface, true)) {
-                mClaimed = true;
-            } else {
-                Log.e(TAG, "Tried to regain claim on USB device, but failed!");
-            }
-        }
-    }
-
-    protected class InputThread extends Thread {
         @Override
         public void run() {
             int packetSize = mInputEndpoint.getMaxPacketSize();
@@ -351,7 +411,7 @@ class HIDDeviceUSB implements HIDDevice {
                 int r;
                 try
                 {
-                    r = mConnection.bulkTransfer(mInputEndpoint, packet, packetSize, 1000);
+                    r = mThreadConnection.bulkTransfer(mInputEndpoint, packet, packetSize, 1000);
                 }
                 catch (Exception e)
                 {
@@ -370,7 +430,10 @@ class HIDDeviceUSB implements HIDDevice {
                     }
 
                     if (!mFrozen) {
-                        mManager.HIDDeviceInputReport(mDeviceId, data);
+                        HIDDeviceManager manager = mManager;
+                        if (manager != null) {
+                            manager.HIDDeviceInputReport(mDeviceId, data);
+                        }
                     }
                 }
             }
