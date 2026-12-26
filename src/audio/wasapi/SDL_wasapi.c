@@ -154,6 +154,15 @@ bool WASAPI_ProxyToManagementThread(ManagementThreadTask task, void *userdata, b
 
     SDL_LockMutex(ManagementThreadLock);
 
+    if (SDL_GetAtomicInt(&ManagementThreadShutdown)) {
+        SDL_UnlockMutex(ManagementThreadLock);
+        if (pending->task_complete_sem) {
+            SDL_DestroySemaphore(pending->task_complete_sem);
+        }
+        SDL_free(pending);
+        return SDL_SetError("Can't add task, we're shutting down");
+    }
+
     // add to end of task list.
     ManagementThreadPendingTask *prev = NULL;
     for (ManagementThreadPendingTask *i = (ManagementThreadPendingTask *)SDL_GetAtomicPointer((void **)&ManagementThreadPendingTasks); i; i = i->next) {
@@ -326,12 +335,13 @@ static bool ManagementThreadPrepare(void)
     if (FAILED(WIN_CoInitialize())) {
         return SDL_SetError("CoInitialize() failed");
     } else if (!SDL_IMMDevice_Init(&callbacks)) {
+        WIN_CoUninitialize();
         return false; // Error string is set by SDL_IMMDevice_Init
     }
 
     immdevice_initialized = true;
 
-    libavrt = LoadLibrary(TEXT("avrt.dll")); // this library is available in Vista and later. No WinXP, so have to LoadLibrary to use it for now!
+    libavrt = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); // Vista+; avoid CWD DLL hijacking
     if (libavrt) {
         pAvSetMmThreadCharacteristicsW = (pfnAvSetMmThreadCharacteristicsW)GetProcAddress(libavrt, "AvSetMmThreadCharacteristicsW");
         pAvRevertMmThreadCharacteristics = (pfnAvRevertMmThreadCharacteristics)GetProcAddress(libavrt, "AvRevertMmThreadCharacteristics");
@@ -356,6 +366,7 @@ static bool ManagementThreadPrepare(void)
 
 typedef struct
 {
+    bool failed;
     char *errorstr;
     SDL_Semaphore *ready_sem;
 } ManagementThreadEntryData;
@@ -365,6 +376,7 @@ static int ManagementThreadEntry(void *userdata)
     ManagementThreadEntryData *data = (ManagementThreadEntryData *)userdata;
 
     if (!ManagementThreadPrepare()) {
+        data->failed = true;
         data->errorstr = SDL_strdup(SDL_GetError());
         SDL_SignalSemaphore(data->ready_sem); // unblock calling thread.
         return 0;
@@ -390,17 +402,22 @@ static bool InitManagementThread(void)
     SDL_SetAtomicInt(&ManagementThreadShutdown, 0);
     ManagementThread = SDL_CreateThreadWithStackSize(ManagementThreadEntry, "SDLWASAPIMgmt", 256 * 1024, &mgmtdata); // !!! FIXME: maybe even smaller stack size?
     if (!ManagementThread) {
+        SDL_DestroySemaphore(mgmtdata.ready_sem);
         return false;
     }
 
     SDL_WaitSemaphore(mgmtdata.ready_sem);
     SDL_DestroySemaphore(mgmtdata.ready_sem);
 
-    if (mgmtdata.errorstr) {
+    if (mgmtdata.failed) {
         SDL_WaitThread(ManagementThread, NULL);
         ManagementThread = NULL;
-        SDL_SetError("%s", mgmtdata.errorstr);
-        SDL_free(mgmtdata.errorstr);
+        if (mgmtdata.errorstr) {
+            SDL_SetError("%s", mgmtdata.errorstr);
+            SDL_free(mgmtdata.errorstr);
+        } else {
+            SDL_OutOfMemory();
+        }
         return false;
     }
 
@@ -605,7 +622,9 @@ static bool RecoverWasapiIfLost(SDL_AudioDevice *device)
     } else if (SDL_GetAtomicInt(&device->hidden->device_disconnecting)) {
         return false; // failing via the WASAPI management thread, stop trying.
     } else if (device->hidden->device_dead) { // had a fatal error elsewhere, clean up and quit
-        IAudioClient_Stop(device->hidden->client);
+        if (device->hidden->client) {
+            IAudioClient_Stop(device->hidden->client);
+        }
         WASAPI_DisconnectDevice(device);
         SDL_assert(SDL_GetAtomicInt(&device->hidden->device_disconnecting));  // so we don't come back through here.
         return false; // already failed.
@@ -722,17 +741,16 @@ static int WASAPI_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen
                 return 0;  // we'll recover during WaitDevice and try again.
             }
         } else {
-            const int total = ((int)frames) * device->hidden->framesize;
-            const int cpy = SDL_min(buflen, total);
-            const int leftover = total - cpy;
+            const Uint64 total64 = (Uint64)frames * (Uint64)device->hidden->framesize;
+            const int cpy = (buflen > 0 && total64 < (Uint64)buflen) ? (int)total64 : SDL_max(buflen, 0);
             const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? true : false;
 
-            SDL_assert(leftover == 0);  // according to MSDN, this isn't everything available, just one "packet" of data per-GetBuffer call.
-
-            if (silent) {
-                SDL_memset(buffer, device->silence_value, cpy);
-            } else {
-                SDL_memcpy(buffer, ptr, cpy);
+            if (cpy > 0) {
+                if (silent || !ptr) {
+                    SDL_memset(buffer, device->silence_value, (size_t)cpy);
+                } else {
+                    SDL_memcpy(buffer, ptr, (size_t)cpy);
+                }
             }
 
             WasapiFailed(device, IAudioCaptureClient_ReleaseBuffer(device->hidden->capture, frames));
@@ -916,7 +934,7 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
             UINT32 max_period_in_frames = 0;
             ret = IAudioClient3_GetSharedModeEnginePeriod(client3, waveformat,
                                                           &default_period_in_frames, &fundamental_period_in_frames, &min_period_in_frames, &max_period_in_frames);
-            if (SUCCEEDED(ret)) {
+            if (SUCCEEDED(ret) && fundamental_period_in_frames > 0) {
                 // IAudioClient3_InitializeSharedAudioStream only accepts the integral multiple of fundamental_period_in_frames
                 UINT32 period_in_frames = fundamental_period_in_frames * (UINT32)SDL_round((double)device->sample_frames / fundamental_period_in_frames);
                 period_in_frames = SDL_clamp(period_in_frames, min_period_in_frames, max_period_in_frames);

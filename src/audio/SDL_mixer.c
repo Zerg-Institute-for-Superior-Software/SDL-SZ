@@ -119,27 +119,65 @@ static SDL_INLINE void StoreUnalignedU32(Uint8 *p, Uint32 v)
 #ifdef SDL_AVX_INTRINSICS
 static void SDL_TARGETING("avx") SDL_MixAudio_F32_AVX(Uint8 *dst, const Uint8 *src, Uint32 num_samples, float fvolume)
 {
-    const __m256 max_audioval = _mm256_set1_ps(1.0f);
-    const __m256 min_audioval = _mm256_set1_ps(-1.0f);
     Uint32 i = 0;
 
-    if (fvolume == 1.0f) {
-        for (; i + 8 <= num_samples; i += 8) {
-            __m256 sample = _mm256_add_ps(_mm256_loadu_ps((const float *)(src + i * 4u)),
-                                          _mm256_loadu_ps((const float *)(dst + i * 4u)));
-            sample = _mm256_min_ps(max_audioval, sample);
-            sample = _mm256_max_ps(min_audioval, sample);
-            _mm256_storeu_ps((float *)(dst + i * 4u), sample);
+    if (num_samples >= 8) {
+        if (fvolume == 1.0f) {
+            const __m256 max_audioval = _mm256_set1_ps(1.0f);
+            const __m256 min_audioval = _mm256_set1_ps(-1.0f);
+            for (; i + 32 <= num_samples; i += 32) {
+                const float *s = (const float *)(src + i * 4u);
+                float *d = (float *)(dst + i * 4u);
+                __m256 v0 = _mm256_add_ps(_mm256_loadu_ps(s + 0), _mm256_loadu_ps(d + 0));
+                __m256 v1 = _mm256_add_ps(_mm256_loadu_ps(s + 8), _mm256_loadu_ps(d + 8));
+                __m256 v2 = _mm256_add_ps(_mm256_loadu_ps(s + 16), _mm256_loadu_ps(d + 16));
+                __m256 v3 = _mm256_add_ps(_mm256_loadu_ps(s + 24), _mm256_loadu_ps(d + 24));
+                v0 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v0));
+                v1 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v1));
+                v2 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v2));
+                v3 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v3));
+                _mm256_storeu_ps(d + 0, v0);
+                _mm256_storeu_ps(d + 8, v1);
+                _mm256_storeu_ps(d + 16, v2);
+                _mm256_storeu_ps(d + 24, v3);
+            }
+            for (; i + 8 <= num_samples; i += 8) {
+                __m256 sample = _mm256_add_ps(_mm256_loadu_ps((const float *)(src + i * 4u)),
+                                              _mm256_loadu_ps((const float *)(dst + i * 4u)));
+                sample = _mm256_min_ps(max_audioval, sample);
+                sample = _mm256_max_ps(min_audioval, sample);
+                _mm256_storeu_ps((float *)(dst + i * 4u), sample);
+            }
+        } else {
+            // Keep constants local to this branch so MSVC keeps them resident in ymm registers
+            const __m256 max_audioval = _mm256_set1_ps(1.0f);
+            const __m256 min_audioval = _mm256_set1_ps(-1.0f);
+            const __m256 volume = _mm256_set1_ps(fvolume);
+            for (; i + 32 <= num_samples; i += 32) {
+                const float *s = (const float *)(src + i * 4u);
+                float *d = (float *)(dst + i * 4u);
+                __m256 v0 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(s + 0), volume), _mm256_loadu_ps(d + 0));
+                __m256 v1 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(s + 8), volume), _mm256_loadu_ps(d + 8));
+                __m256 v2 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(s + 16), volume), _mm256_loadu_ps(d + 16));
+                __m256 v3 = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(s + 24), volume), _mm256_loadu_ps(d + 24));
+                v0 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v0));
+                v1 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v1));
+                v2 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v2));
+                v3 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v3));
+                _mm256_storeu_ps(d + 0, v0);
+                _mm256_storeu_ps(d + 8, v1);
+                _mm256_storeu_ps(d + 16, v2);
+                _mm256_storeu_ps(d + 24, v3);
+            }
+            for (; i + 8 <= num_samples; i += 8) {
+                __m256 sample = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps((const float *)(src + i * 4u)), volume),
+                                              _mm256_loadu_ps((const float *)(dst + i * 4u)));
+                sample = _mm256_min_ps(max_audioval, sample);
+                sample = _mm256_max_ps(min_audioval, sample);
+                _mm256_storeu_ps((float *)(dst + i * 4u), sample);
+            }
         }
-    } else {
-        const __m256 volume = _mm256_set1_ps(fvolume);
-        for (; i + 8 <= num_samples; i += 8) {
-            __m256 sample = _mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps((const float *)(src + i * 4u)), volume),
-                                          _mm256_loadu_ps((const float *)(dst + i * 4u)));
-            sample = _mm256_min_ps(max_audioval, sample);
-            sample = _mm256_max_ps(min_audioval, sample);
-            _mm256_storeu_ps((float *)(dst + i * 4u), sample);
-        }
+        _mm256_zeroupper();
     }
 
     for (; i < num_samples; ++i) {

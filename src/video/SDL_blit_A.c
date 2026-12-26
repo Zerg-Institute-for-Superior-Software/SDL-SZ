@@ -1071,6 +1071,94 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
 
 #ifdef SDL_AVX2_INTRINSICS
 
+#define BLIT_ALPHA_AVX2_CORE(DO_SWIZZLE, DO_FILL_ALPHA)                                       \
+    const __m256i mask_offsets = _mm256_set_epi8(                                             \
+        12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0,                                   \
+        12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0);                                  \
+    const __m256i convert_mask = _mm256_add_epi32(                                            \
+        _mm256_set1_epi32(                                                                    \
+            ((srcfmt->Rshift >> 3) << dstfmt->Rshift) |                                       \
+            ((srcfmt->Gshift >> 3) << dstfmt->Gshift) |                                       \
+            ((srcfmt->Bshift >> 3) << dstfmt->Bshift)),                                       \
+        mask_offsets);                                                                        \
+    const __m256i alpha_splat_mask = _mm256_add_epi8(                                         \
+        _mm256_set1_epi8((char)(srcfmt->Ashift >> 3)), mask_offsets);                         \
+    const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);                         \
+    const __m256i c_ff00 = _mm256_set1_epi16((short)0xff00);                                  \
+    const __m256i c_128 = _mm256_set1_epi8((char)128);                                        \
+    const __m256i c_bias = _mm256_set1_epi16((short)(1 + 128 * 255));                         \
+    const __m256i c_257 = _mm256_set1_epi16(257);                                             \
+    (void)convert_mask;                                                                       \
+    while (height--) {                                                                        \
+        int i = 0;                                                                            \
+        for (; i + 8 <= width; i += 8) {                                                      \
+            __m256i s256 = _mm256_loadu_si256((const __m256i *)src);                          \
+            __m256i d256 = _mm256_loadu_si256((const __m256i *)dst);                          \
+            __m256i sA = _mm256_shuffle_epi8(s256, alpha_splat_mask);                         \
+            if (DO_SWIZZLE) {                                                                 \
+                s256 = _mm256_shuffle_epi8(s256, convert_mask);                               \
+            }                                                                                 \
+            s256 = _mm256_or_si256(s256, alpha_fill_mask);                                    \
+            __m256i a_lo = _mm256_xor_si256(_mm256_unpacklo_epi8(sA, sA), c_ff00);            \
+            __m256i a_hi = _mm256_xor_si256(_mm256_unpackhi_epi8(sA, sA), c_ff00);            \
+            s256 = _mm256_sub_epi8(s256, c_128);                                              \
+            d256 = _mm256_sub_epi8(d256, c_128);                                              \
+            __m256i d_lo = _mm256_maddubs_epi16(a_lo, _mm256_unpacklo_epi8(s256, d256));      \
+            __m256i d_hi = _mm256_maddubs_epi16(a_hi, _mm256_unpackhi_epi8(s256, d256));      \
+            d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(d_lo, c_bias), c_257);                 \
+            d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(d_hi, c_bias), c_257);                 \
+            d256 = _mm256_packus_epi16(d_lo, d_hi);                                           \
+            if (DO_FILL_ALPHA) {                                                              \
+                d256 = _mm256_or_si256(d256, alpha_fill_mask);                                \
+            }                                                                                 \
+            _mm256_storeu_si256((__m256i *)dst, d256);                                        \
+            src += 32;                                                                        \
+            dst += 32;                                                                        \
+        }                                                                                     \
+        for (; i < width; ++i) {                                                              \
+            Uint32 src32 = *(Uint32 *)src;                                                    \
+            Uint32 dst32 = *(Uint32 *)dst;                                                    \
+            ALPHA_BLEND_SWIZZLE_8888(src32, dst32, srcfmt, dstfmt);                           \
+            if (DO_FILL_ALPHA) {                                                              \
+                dst32 |= dstAmask;                                                            \
+            }                                                                                 \
+            *(Uint32 *)dst = dst32;                                                           \
+            src += 4;                                                                         \
+            dst += 4;                                                                         \
+        }                                                                                     \
+        src += srcskip;                                                                       \
+        dst += dstskip;                                                                       \
+    }                                                                                         \
+    _mm256_zeroupper();
+
+static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaAVX2_SameNoFill(
+    Uint8 *src, int srcskip, Uint8 *dst, int dstskip, int width, int height,
+    const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, Uint32 dstAmask)
+{
+    BLIT_ALPHA_AVX2_CORE(0, 0)
+}
+
+static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaAVX2_SameFill(
+    Uint8 *src, int srcskip, Uint8 *dst, int dstskip, int width, int height,
+    const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, Uint32 dstAmask)
+{
+    BLIT_ALPHA_AVX2_CORE(0, 1)
+}
+
+static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaAVX2_SwizzleNoFill(
+    Uint8 *src, int srcskip, Uint8 *dst, int dstskip, int width, int height,
+    const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, Uint32 dstAmask)
+{
+    BLIT_ALPHA_AVX2_CORE(1, 0)
+}
+
+static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaAVX2_SwizzleFill(
+    Uint8 *src, int srcskip, Uint8 *dst, int dstskip, int width, int height,
+    const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, Uint32 dstAmask)
+{
+    BLIT_ALPHA_AVX2_CORE(1, 1)
+}
+
 static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaSwizzleAVX2(SDL_BlitInfo *info)
 {
     int width = info->dst_w;
@@ -1081,95 +1169,43 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaSwizzleAVX2(SDL_BlitIn
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    bool fill_alpha = !dstfmt->Amask;
+    const bool fill_alpha = !dstfmt->Amask;
+    const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                           srcfmt->Gshift == dstfmt->Gshift &&
+                           srcfmt->Bshift == dstfmt->Bshift);
     Uint32 dstAmask, dstAshift;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    if (width < 8) {
+#ifdef SDL_SSE4_1_INTRINSICS
+        Blit8888to8888PixelAlphaSwizzleSSE41(info);
+        return;
+#endif
+    }
 
     SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
 
-    // The byte offsets for the start of each pixel
-    const __m256i mask_offsets = _mm256_set_epi8(
-        28, 28, 28, 28, 24, 24, 24, 24, 20, 20, 20, 20, 16, 16, 16, 16, 12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0);
-
-    const __m256i convert_mask = _mm256_add_epi32(
-        _mm256_set1_epi32(
-            ((srcfmt->Rshift >> 3) << dstfmt->Rshift) |
-            ((srcfmt->Gshift >> 3) << dstfmt->Gshift) |
-            ((srcfmt->Bshift >> 3) << dstfmt->Bshift)),
-        mask_offsets);
-
-    const __m256i alpha_splat_mask = _mm256_add_epi8(_mm256_set1_epi8(srcfmt->Ashift >> 3), mask_offsets);
-    const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);
-
-    while (height--) {
-        int i = 0;
-
-        for (; i + 8 <= width; i += 8) {
-            // Load 8 src pixels
-            __m256i src256 = _mm256_loadu_si256((__m256i *)src);
-
-            // Load 8 dst pixels
-            __m256i dst256 = _mm256_loadu_si256((__m256i *)dst);
-
-            // Extract the alpha from each pixel and splat it into all the channels
-            __m256i srcA = _mm256_shuffle_epi8(src256, alpha_splat_mask);
-
-            // Convert to dst format
-            src256 = _mm256_shuffle_epi8(src256, convert_mask);
-
-            // Set the alpha channels of src to 255
-            src256 = _mm256_or_si256(src256, alpha_fill_mask);
-
-            // Duplicate each 8-bit alpha value into both bytes of 16-bit lanes
-            __m256i alpha_lo = _mm256_unpacklo_epi8(srcA, srcA);
-            __m256i alpha_hi = _mm256_unpackhi_epi8(srcA, srcA);
-
-            // Calculate 255-srcA in every second 8-bit lane (255-srcA = srcA^0xff)
-            alpha_lo = _mm256_xor_si256(alpha_lo, _mm256_set1_epi16(0xff00));
-            alpha_hi = _mm256_xor_si256(alpha_hi, _mm256_set1_epi16(0xff00));
-
-            // maddubs expects second argument to be signed, so subtract 128
-            src256 = _mm256_sub_epi8(src256, _mm256_set1_epi8((Uint8)128));
-            dst256 = _mm256_sub_epi8(dst256, _mm256_set1_epi8((Uint8)128));
-
-            // dst = srcA*(src-128) + (255-srcA)*(dst-128) = srcA*src + (255-srcA)*dst - 128*255
-            __m256i dst_lo = _mm256_maddubs_epi16(alpha_lo, _mm256_unpacklo_epi8(src256, dst256));
-            __m256i dst_hi = _mm256_maddubs_epi16(alpha_hi, _mm256_unpackhi_epi8(src256, dst256));
-
-            // dst += 0x1U (use 0x80 to round instead of floor) + 128*255 (to fix maddubs result)
-            dst_lo = _mm256_add_epi16(dst_lo, _mm256_set1_epi16(1 + 128 * 255));
-            dst_hi = _mm256_add_epi16(dst_hi, _mm256_set1_epi16(1 + 128 * 255));
-
-            // dst = (dst + (dst >> 8)) >> 8 = (dst * 257) >> 16
-            dst_lo = _mm256_mulhi_epu16(dst_lo, _mm256_set1_epi16(257));
-            dst_hi = _mm256_mulhi_epu16(dst_hi, _mm256_set1_epi16(257));
-
-            // Blend the pixels together and save the result
-            dst256 = _mm256_packus_epi16(dst_lo, dst_hi);
-            if (fill_alpha) {
-                dst256 = _mm256_or_si256(dst256, alpha_fill_mask);
-            }
-            _mm256_storeu_si256((__m256i *)dst, dst256);
-
-            src += 32;
-            dst += 32;
+    if (same_rgb) {
+        if (fill_alpha) {
+            Blit8888to8888PixelAlphaAVX2_SameFill(src, srcskip, dst, dstskip, width, height, srcfmt, dstfmt, dstAmask);
+        } else {
+            Blit8888to8888PixelAlphaAVX2_SameNoFill(src, srcskip, dst, dstskip, width, height, srcfmt, dstfmt, dstAmask);
         }
-
-        for (; i < width; ++i) {
-            Uint32 src32 = *(Uint32 *)src;
-            Uint32 dst32 = *(Uint32 *)dst;
-            ALPHA_BLEND_SWIZZLE_8888(src32, dst32, srcfmt, dstfmt);
-            if (fill_alpha) {
-                dst32 |= dstAmask;
-            }
-            *(Uint32 *)dst = dst32;
-            src += 4;
-            dst += 4;
+    } else {
+        if (fill_alpha) {
+            Blit8888to8888PixelAlphaAVX2_SwizzleFill(src, srcskip, dst, dstskip, width, height, srcfmt, dstfmt, dstAmask);
+        } else {
+            Blit8888to8888PixelAlphaAVX2_SwizzleNoFill(src, srcskip, dst, dstskip, width, height, srcfmt, dstfmt, dstAmask);
         }
-
-        src += srcskip;
-        dst += dstskip;
     }
 }
+
+#undef BLIT_ALPHA_AVX2_CORE
 
 #endif
 

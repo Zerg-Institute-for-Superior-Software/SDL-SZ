@@ -435,6 +435,240 @@ static bool scale_mat_one_column(const Uint32 *src, int src_h, int src_pitch, Ui
     return true;
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+
+#define STRETCH_AVX2_VROW_MAX 2048
+
+static SDL_INLINE Uint32 pack_vrow_pixel(const Uint16 *vp)
+{
+    return ((Uint32)(vp[0] >> PRECISION)) |
+           ((Uint32)(vp[1] >> PRECISION) << 8) |
+           ((Uint32)(vp[2] >> PRECISION) << 16) |
+           ((Uint32)(vp[3] >> PRECISION) << 24);
+}
+
+static SDL_INLINE Uint32 horiz_interp_vrow_scalar(const Uint16 *v0, const Uint16 *v1, Uint32 fw0, Uint32 fw1)
+{
+    const Uint32 c0 = ((Uint32)v0[0] * fw1 + (Uint32)v1[0] * fw0) >> (PRECISION * 2);
+    const Uint32 c1 = ((Uint32)v0[1] * fw1 + (Uint32)v1[1] * fw0) >> (PRECISION * 2);
+    const Uint32 c2 = ((Uint32)v0[2] * fw1 + (Uint32)v1[2] * fw0) >> (PRECISION * 2);
+    const Uint32 c3 = ((Uint32)v0[3] * fw1 + (Uint32)v1[3] * fw0) >> (PRECISION * 2);
+    return c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+}
+
+static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+{
+    if (src_w > STRETCH_AVX2_VROW_MAX || (src_w < 8 && dst_w < 8)) {
+        return false;
+    }
+
+    BILINEAR___START
+
+    // 32-byte aligned stack buffer for vertically interpolated row (4 x Uint16 per source pixel)
+    SDL_ALIGNED(32) Uint16 vrow[STRETCH_AVX2_VROW_MAX * 4];
+    const bool is_exact_2x = (dst_w == src_w * 2) && (fp_step_w == 0x8000) && (left_pad_w_init == 1) && (right_pad_w_init == 1);
+    int prev_index_h = -1;
+    int prev_frac_h0 = -1;
+    const Uint32 *prev_dst_row = NULL;
+
+    for (i = 0; i < dst_h; i++) {
+        BILINEAR___HEIGHT
+
+        if (prev_dst_row && index_h == prev_index_h && frac_h0 == prev_frac_h0) {
+            SDL_memcpy(dst, prev_dst_row, (size_t)dst_w * sizeof(Uint32));
+            dst = (Uint32 *)((Uint8 *)dst + dst_pitch);
+            continue;
+        }
+
+        // Pass 1: Vertical blend src_h0 & src_h1 into vrow[0..src_w-1] (guard-page safe: never reads past src_w)
+        if (frac_h0 == 0) {
+            int x = 0;
+            for (; x + 8 <= src_w; x += 8) {
+                __m256i p0 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x))), PRECISION);
+                __m256i p1 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x + 4))), PRECISION);
+                _mm256_store_si256((__m256i *)(vrow + x * 4), p0);
+                _mm256_store_si256((__m256i *)(vrow + (x + 4) * 4), p1);
+            }
+            for (; x + 4 <= src_w; x += 4) {
+                __m256i p0 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x))), PRECISION);
+                _mm256_store_si256((__m256i *)(vrow + x * 4), p0);
+            }
+            for (; x < src_w; ++x) {
+                const Uint8 *p = (const Uint8 *)(src_h0 + x);
+                vrow[x * 4 + 0] = (Uint16)((Uint32)p[0] << PRECISION);
+                vrow[x * 4 + 1] = (Uint16)((Uint32)p[1] << PRECISION);
+                vrow[x * 4 + 2] = (Uint16)((Uint32)p[2] << PRECISION);
+                vrow[x * 4 + 3] = (Uint16)((Uint32)p[3] << PRECISION);
+            }
+        } else {
+            const __m256i v_fh0 = _mm256_set1_epi16((short)frac_h0);
+            const __m256i v_fh1 = _mm256_set1_epi16((short)frac_h1);
+            int x = 0;
+            for (; x + 8 <= src_w; x += 8) {
+                __m256i a0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x)));
+                __m256i b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h1 + x)));
+                __m256i a1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x + 4)));
+                __m256i b1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h1 + x + 4)));
+                __m256i r0 = _mm256_add_epi16(_mm256_mullo_epi16(a0, v_fh1), _mm256_mullo_epi16(b0, v_fh0));
+                __m256i r1 = _mm256_add_epi16(_mm256_mullo_epi16(a1, v_fh1), _mm256_mullo_epi16(b1, v_fh0));
+                _mm256_store_si256((__m256i *)(vrow + x * 4), r0);
+                _mm256_store_si256((__m256i *)(vrow + (x + 4) * 4), r1);
+            }
+            for (; x + 4 <= src_w; x += 4) {
+                __m256i a0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x)));
+                __m256i b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h1 + x)));
+                __m256i r0 = _mm256_add_epi16(_mm256_mullo_epi16(a0, v_fh1), _mm256_mullo_epi16(b0, v_fh0));
+                _mm256_store_si256((__m256i *)(vrow + x * 4), r0);
+            }
+            for (; x < src_w; ++x) {
+                const Uint8 *p0 = (const Uint8 *)(src_h0 + x);
+                const Uint8 *p1 = (const Uint8 *)(src_h1 + x);
+                vrow[x * 4 + 0] = (Uint16)(p0[0] * frac_h1 + p1[0] * frac_h0);
+                vrow[x * 4 + 1] = (Uint16)(p0[1] * frac_h1 + p1[1] * frac_h0);
+                vrow[x * 4 + 2] = (Uint16)(p0[2] * frac_h1 + p1[2] * frac_h0);
+                vrow[x * 4 + 3] = (Uint16)(p0[3] * frac_h1 + p1[3] * frac_h0);
+            }
+        }
+
+        Uint32 *row_dst = dst;
+
+        // Pass 2: Horizontal interpolation from vrow
+        if (is_exact_2x) {
+            // Exact 2x upscale: weights alternate (96, 32) and (32, 96) => floor((3*a + b) / 512)
+            // Using exact identity floor(floor((a + b) / 2 + a) / 256) == (3*a + b) >> 9 (zero u16 overflow since 2*32640 <= 65280)
+            *dst++ = pack_vrow_pixel(vrow);
+            int k = 0;
+            const int pairs = src_w - 1;
+            for (; k + 8 <= pairs; k += 8) {
+                __m256i a0 = _mm256_load_si256((const __m256i *)(vrow + k * 4));
+                __m256i b0 = _mm256_loadu_si256((const __m256i *)(vrow + (k + 1) * 4));
+                __m256i a1 = _mm256_load_si256((const __m256i *)(vrow + (k + 4) * 4));
+                __m256i b1 = _mm256_loadu_si256((const __m256i *)(vrow + (k + 5) * 4));
+
+                __m256i h0 = _mm256_srli_epi16(_mm256_add_epi16(a0, b0), 1);
+                __m256i h1 = _mm256_srli_epi16(_mm256_add_epi16(a1, b1), 1);
+
+                __m256i e0 = _mm256_srli_epi16(_mm256_add_epi16(a0, h0), 8);
+                __m256i o0 = _mm256_srli_epi16(_mm256_add_epi16(b0, h0), 8);
+                __m256i e1 = _mm256_srli_epi16(_mm256_add_epi16(a1, h1), 8);
+                __m256i o1 = _mm256_srli_epi16(_mm256_add_epi16(b1, h1), 8);
+
+                __m256i p0 = _mm256_shuffle_epi32(_mm256_packus_epi16(e0, o0), _MM_SHUFFLE(3, 1, 2, 0));
+                __m256i p1 = _mm256_shuffle_epi32(_mm256_packus_epi16(e1, o1), _MM_SHUFFLE(3, 1, 2, 0));
+                _mm256_storeu_si256((__m256i *)(dst + 0), p0);
+                _mm256_storeu_si256((__m256i *)(dst + 8), p1);
+                dst += 16;
+            }
+            for (; k + 4 <= pairs; k += 4) {
+                __m256i a0 = _mm256_load_si256((const __m256i *)(vrow + k * 4));
+                __m256i b0 = _mm256_loadu_si256((const __m256i *)(vrow + (k + 1) * 4));
+                __m256i h0 = _mm256_srli_epi16(_mm256_add_epi16(a0, b0), 1);
+                __m256i e0 = _mm256_srli_epi16(_mm256_add_epi16(a0, h0), 8);
+                __m256i o0 = _mm256_srli_epi16(_mm256_add_epi16(b0, h0), 8);
+                __m256i p0 = _mm256_shuffle_epi32(_mm256_packus_epi16(e0, o0), _MM_SHUFFLE(3, 1, 2, 0));
+                _mm256_storeu_si256((__m256i *)dst, p0);
+                dst += 8;
+            }
+            for (; k < pairs; ++k) {
+                const Uint16 *v0 = vrow + k * 4;
+                const Uint16 *v1 = vrow + (k + 1) * 4;
+                *dst++ = horiz_interp_vrow_scalar(v0, v1, 32u, 96u);
+                *dst++ = horiz_interp_vrow_scalar(v0, v1, 96u, 32u);
+            }
+            *dst++ = pack_vrow_pixel(vrow + (src_w - 1) * 4);
+        } else {
+            if (left_pad_w > 0) {
+                const Uint32 left_px = pack_vrow_pixel(vrow);
+                while (left_pad_w--) {
+                    *dst++ = left_px;
+                }
+            }
+
+            while (middle >= 4) {
+                const int idx0 = (int)SRC_INDEX(fp_sum_w);
+                const short fw0_0 = (short)FRAC(fp_sum_w);
+                const short fw1_0 = (short)(FRAC_ONE - fw0_0);
+                fp_sum_w += fp_step_w;
+
+                const int idx1 = (int)SRC_INDEX(fp_sum_w);
+                const short fw0_1 = (short)FRAC(fp_sum_w);
+                const short fw1_1 = (short)(FRAC_ONE - fw0_1);
+                fp_sum_w += fp_step_w;
+
+                const int idx2 = (int)SRC_INDEX(fp_sum_w);
+                const short fw0_2 = (short)FRAC(fp_sum_w);
+                const short fw1_2 = (short)(FRAC_ONE - fw0_2);
+                fp_sum_w += fp_step_w;
+
+                const int idx3 = (int)SRC_INDEX(fp_sum_w);
+                const short fw0_3 = (short)FRAC(fp_sum_w);
+                const short fw1_3 = (short)(FRAC_ONE - fw0_3);
+                fp_sum_w += fp_step_w;
+
+                const __m128i p0 = _mm_loadu_si128((const __m128i *)(vrow + idx0 * 4));
+                const __m128i p1 = _mm_loadu_si128((const __m128i *)(vrow + idx1 * 4));
+                const __m128i p2 = _mm_loadu_si128((const __m128i *)(vrow + idx2 * 4));
+                const __m128i p3 = _mm_loadu_si128((const __m128i *)(vrow + idx3 * 4));
+
+                const __m256i p02 = _mm256_inserti128_si256(_mm256_castsi128_si256(p0), p2, 1);
+                const __m256i p13 = _mm256_inserti128_si256(_mm256_castsi128_si256(p1), p3, 1);
+
+                const __m256i left02 = _mm256_unpacklo_epi64(p02, p02);
+                const __m256i right02 = _mm256_unpackhi_epi64(p02, p02);
+                const __m256i interleaved02 = _mm256_unpacklo_epi16(left02, right02);
+
+                const __m256i left13 = _mm256_unpacklo_epi64(p13, p13);
+                const __m256i right13 = _mm256_unpackhi_epi64(p13, p13);
+                const __m256i interleaved13 = _mm256_unpacklo_epi16(left13, right13);
+
+                const __m256i w02 = _mm256_set_epi16(
+                    fw0_2, fw1_2, fw0_2, fw1_2, fw0_2, fw1_2, fw0_2, fw1_2,
+                    fw0_0, fw1_0, fw0_0, fw1_0, fw0_0, fw1_0, fw0_0, fw1_0);
+                const __m256i w13 = _mm256_set_epi16(
+                    fw0_3, fw1_3, fw0_3, fw1_3, fw0_3, fw1_3, fw0_3, fw1_3,
+                    fw0_1, fw1_1, fw0_1, fw1_1, fw0_1, fw1_1, fw0_1, fw1_1);
+
+                const __m256i d02 = _mm256_srli_epi32(_mm256_madd_epi16(interleaved02, w02), PRECISION * 2);
+                const __m256i d13 = _mm256_srli_epi32(_mm256_madd_epi16(interleaved13, w13), PRECISION * 2);
+
+                const __m256i p16 = _mm256_packs_epi32(d02, d13);
+                const __m256i p8 = _mm256_packus_epi16(p16, p16);
+                const __m128i lo64 = _mm256_castsi256_si128(p8);
+                const __m128i hi64 = _mm256_extracti128_si256(p8, 1);
+                _mm_storeu_si128((__m128i *)dst, _mm_unpacklo_epi64(lo64, hi64));
+
+                dst += 4;
+                middle -= 4;
+            }
+
+            while (middle--) {
+                const int idx = (int)SRC_INDEX(fp_sum_w);
+                const Uint32 fw0 = FRAC(fp_sum_w);
+                const Uint32 fw1 = FRAC_ONE - fw0;
+                fp_sum_w += fp_step_w;
+                *dst++ = horiz_interp_vrow_scalar(vrow + idx * 4, vrow + (idx + 1) * 4, fw0, fw1);
+            }
+
+            if (right_pad_w > 0) {
+                const Uint32 right_px = pack_vrow_pixel(vrow + (src_w - 1) * 4);
+                while (right_pad_w--) {
+                    *dst++ = right_px;
+                }
+            }
+        }
+
+        prev_index_h = index_h;
+        prev_frac_h0 = frac_h0;
+        prev_dst_row = row_dst;
+        dst = (Uint32 *)((Uint8 *)row_dst + dst_pitch);
+    }
+
+    _mm256_zeroupper();
+    return true;
+}
+
+#endif // SDL_AVX2_INTRINSICS
+
 #ifdef SDL_SSE2_INTRINSICS
 
 static SDL_INLINE void SDL_TARGETING("sse2") INTERPOL_BILINEAR_SSE(const Uint32 *s0, const Uint32 *s1, int frac_w, __m128i v_frac_h0, __m128i v_frac_h1, Uint32 *dst, __m128i zero)
@@ -865,6 +1099,12 @@ bool SDL_StretchSurfaceUncheckedLinear(SDL_Surface *s, const SDL_Rect *srcrect, 
 #ifdef SDL_NEON_INTRINSICS
     if (!result && SDL_HasNEON()) {
         result = scale_mat_NEON(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
+    }
+#endif
+
+#ifdef SDL_AVX2_INTRINSICS
+    if (!result && SDL_HasAVX2()) {
+        result = scale_mat_AVX2(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
     }
 #endif
 

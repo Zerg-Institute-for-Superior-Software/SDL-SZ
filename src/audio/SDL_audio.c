@@ -676,7 +676,7 @@ static void FreePhysicalAudioDeviceData(SDL_AudioDevice *device)
     device->lock = NULL;
     SDL_DestroyCondition(device->close_cond);
     device->close_cond = NULL;
-    SDL_free(device->work_buffer);
+    SDL_aligned_free(device->work_buffer);
     device->work_buffer = NULL;
     SDL_free(device->chmap);
     device->chmap = NULL;
@@ -1479,7 +1479,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
 
                 const SDL_AudioPostmixCallback postmix = logdev->postmix;
                 float *mix_buffer = final_mix_buffer;
-                if (postmix) {
+                if (postmix && device->postmix_buffer) {
                     mix_buffer = device->postmix_buffer;
                     SDL_memset(mix_buffer, '\0', work_buffer_size);  // start with silence.
                 }
@@ -3093,7 +3093,15 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
                 RefPhysicalAudioDevice(new_default_device);
                 UnrefPhysicalAudioDevice(current_default_device);
 
-                SDL_SetAudioPostmixCallback(logdev->instance_id, logdev->postmix, logdev->postmix_userdata);
+                if (logdev->postmix) {
+                    if (!SDL_SetAudioPostmixCallback(logdev->instance_id, logdev->postmix, logdev->postmix_userdata)) {
+                        // OOM allocating postmix_buffer on new device: detach callback safely rather than dereferencing NULL
+                        SDL_LockMutex(new_default_device->lock);
+                        logdev->postmix = NULL;
+                        logdev->postmix_userdata = NULL;
+                        SDL_UnlockMutex(new_default_device->lock);
+                    }
+                }
 
                 // Queue an event for each logical device we moved.
                 if (spec_changed) {

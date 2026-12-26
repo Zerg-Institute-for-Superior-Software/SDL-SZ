@@ -793,6 +793,138 @@ static void SDL_TARGETING("sse") ResampleAudio_Mono_SSE(const float *src, float 
 #undef sdl_madd_ps
 #endif
 
+#ifdef SDL_AVX_INTRINSICS
+#define sdl_madd256_ps(a, b, c) _mm256_add_ps(a, _mm256_mul_ps(b, c))
+#define sdl_load2x128_ps(lo, hi) _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_load_ps(lo)), _mm_load_ps(hi), 1)
+#define sdl_loadu2x128_ps(lo, hi) _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(lo)), _mm_loadu_ps(hi), 1)
+
+static void SDL_TARGETING("avx") ResampleAudio_Stereo_AVX(const float *src, float *dst, int outframes,
+                                                          Uint64 *inout_srcpos, Uint64 resample_rate)
+{
+    Uint64 srcpos = *inout_srcpos;
+    const float inv_range = 1.0f / (float)RESAMPLER_FILTER_INTERP_RANGE;
+    int i = 0;
+
+    for (; i + 2 <= outframes; i += 2) {
+        const int srcindex0 = (int)(Sint32)(srcpos >> 32);
+        const Uint32 srcfraction0 = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += resample_rate;
+
+        const int srcindex1 = (int)(Sint32)(srcpos >> 32);
+        const Uint32 srcfraction1 = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += resample_rate;
+
+        const Cubic *filter0 = ResamplerFilter[srcfraction0 >> RESAMPLER_FILTER_INTERP_BITS];
+        const Cubic *filter1 = ResamplerFilter[srcfraction1 >> RESAMPLER_FILTER_INTERP_BITS];
+        const float frac_a = (float)(srcfraction0 & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * inv_range;
+        const float frac_b = (float)(srcfraction1 & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * inv_range;
+        const float *frame0 = &src[(ptrdiff_t)srcindex0 * 2];
+        const float *frame1 = &src[(ptrdiff_t)srcindex1 * 2];
+
+        const __m256 frac1 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_set1_ps(frac_a)), _mm_set1_ps(frac_b), 1);
+        const __m256 frac2 = _mm256_mul_ps(frac1, frac1);
+        const __m256 frac3 = _mm256_mul_ps(frac1, frac2);
+
+        __m256 f0 = sdl_load2x128_ps(filter0[0].v, filter1[0].v);
+        f0 = sdl_madd256_ps(f0, frac1, sdl_load2x128_ps(filter0[1].v, filter1[1].v));
+        f0 = sdl_madd256_ps(f0, frac2, sdl_load2x128_ps(filter0[2].v, filter1[2].v));
+        f0 = sdl_madd256_ps(f0, frac3, sdl_load2x128_ps(filter0[3].v, filter1[3].v));
+
+        __m256 f1 = sdl_load2x128_ps(filter0[4].v, filter1[4].v);
+        f1 = sdl_madd256_ps(f1, frac1, sdl_load2x128_ps(filter0[5].v, filter1[5].v));
+        f1 = sdl_madd256_ps(f1, frac2, sdl_load2x128_ps(filter0[6].v, filter1[6].v));
+        f1 = sdl_madd256_ps(f1, frac3, sdl_load2x128_ps(filter0[7].v, filter1[7].v));
+
+        __m256 f2 = sdl_load2x128_ps(filter0[8].v, filter1[8].v);
+        f2 = sdl_madd256_ps(f2, frac1, sdl_load2x128_ps(filter0[9].v, filter1[9].v));
+        f2 = sdl_madd256_ps(f2, frac2, sdl_load2x128_ps(filter0[10].v, filter1[10].v));
+        f2 = sdl_madd256_ps(f2, frac3, sdl_load2x128_ps(filter0[11].v, filter1[11].v));
+
+        __m256 out0 = _mm256_mul_ps(sdl_loadu2x128_ps(frame0 + 0, frame1 + 0), _mm256_unpacklo_ps(f0, f0));
+        __m256 out1 = _mm256_mul_ps(sdl_loadu2x128_ps(frame0 + 4, frame1 + 4), _mm256_unpackhi_ps(f0, f0));
+        out0 = sdl_madd256_ps(out0, sdl_loadu2x128_ps(frame0 + 8, frame1 + 8), _mm256_unpacklo_ps(f1, f1));
+        out1 = sdl_madd256_ps(out1, sdl_loadu2x128_ps(frame0 + 12, frame1 + 12), _mm256_unpackhi_ps(f1, f1));
+        out0 = sdl_madd256_ps(out0, sdl_loadu2x128_ps(frame0 + 16, frame1 + 16), _mm256_unpacklo_ps(f2, f2));
+        out1 = sdl_madd256_ps(out1, sdl_loadu2x128_ps(frame0 + 20, frame1 + 20), _mm256_unpackhi_ps(f2, f2));
+
+        __m256 out = _mm256_add_ps(out0, out1);
+        out = _mm256_add_ps(out, _mm256_permute_ps(out, _MM_SHUFFLE(3, 2, 3, 2)));
+        _mm_storel_pi((__m64 *)(dst + 0), _mm256_castps256_ps128(out));
+        _mm_storel_pi((__m64 *)(dst + 2), _mm256_extractf128_ps(out, 1));
+        dst += 4;
+    }
+
+    *inout_srcpos = srcpos;
+    if (i < outframes) {
+        ResampleAudio_Stereo_SSE(src, dst, outframes - i, inout_srcpos, resample_rate);
+    }
+}
+
+static void SDL_TARGETING("avx") ResampleAudio_Mono_AVX(const float *src, float *dst, int outframes,
+                                                        Uint64 *inout_srcpos, Uint64 resample_rate)
+{
+    Uint64 srcpos = *inout_srcpos;
+    const float inv_range = 1.0f / (float)RESAMPLER_FILTER_INTERP_RANGE;
+    int i = 0;
+
+    for (; i + 2 <= outframes; i += 2) {
+        const int srcindex0 = (int)(Sint32)(srcpos >> 32);
+        const Uint32 srcfraction0 = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += resample_rate;
+
+        const int srcindex1 = (int)(Sint32)(srcpos >> 32);
+        const Uint32 srcfraction1 = (Uint32)(srcpos & 0xFFFFFFFFu);
+        srcpos += resample_rate;
+
+        const Cubic *filter0 = ResamplerFilter[srcfraction0 >> RESAMPLER_FILTER_INTERP_BITS];
+        const Cubic *filter1 = ResamplerFilter[srcfraction1 >> RESAMPLER_FILTER_INTERP_BITS];
+        const float frac_a = (float)(srcfraction0 & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * inv_range;
+        const float frac_b = (float)(srcfraction1 & (RESAMPLER_FILTER_INTERP_RANGE - 1)) * inv_range;
+        const float *frame0 = &src[srcindex0];
+        const float *frame1 = &src[srcindex1];
+
+        const __m256 frac1 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_set1_ps(frac_a)), _mm_set1_ps(frac_b), 1);
+        const __m256 frac2 = _mm256_mul_ps(frac1, frac1);
+        const __m256 frac3 = _mm256_mul_ps(frac1, frac2);
+
+        __m256 f0 = sdl_load2x128_ps(filter0[0].v, filter1[0].v);
+        f0 = sdl_madd256_ps(f0, frac1, sdl_load2x128_ps(filter0[1].v, filter1[1].v));
+        f0 = sdl_madd256_ps(f0, frac2, sdl_load2x128_ps(filter0[2].v, filter1[2].v));
+        f0 = sdl_madd256_ps(f0, frac3, sdl_load2x128_ps(filter0[3].v, filter1[3].v));
+
+        __m256 f1 = sdl_load2x128_ps(filter0[4].v, filter1[4].v);
+        f1 = sdl_madd256_ps(f1, frac1, sdl_load2x128_ps(filter0[5].v, filter1[5].v));
+        f1 = sdl_madd256_ps(f1, frac2, sdl_load2x128_ps(filter0[6].v, filter1[6].v));
+        f1 = sdl_madd256_ps(f1, frac3, sdl_load2x128_ps(filter0[7].v, filter1[7].v));
+
+        __m256 f2 = sdl_load2x128_ps(filter0[8].v, filter1[8].v);
+        f2 = sdl_madd256_ps(f2, frac1, sdl_load2x128_ps(filter0[9].v, filter1[9].v));
+        f2 = sdl_madd256_ps(f2, frac2, sdl_load2x128_ps(filter0[10].v, filter1[10].v));
+        f2 = sdl_madd256_ps(f2, frac3, sdl_load2x128_ps(filter0[11].v, filter1[11].v));
+
+        __m256 out = _mm256_mul_ps(f0, sdl_loadu2x128_ps(frame0 + 0, frame1 + 0));
+        out = sdl_madd256_ps(out, f1, sdl_loadu2x128_ps(frame0 + 4, frame1 + 4));
+        out = sdl_madd256_ps(out, f2, sdl_loadu2x128_ps(frame0 + 8, frame1 + 8));
+
+        __m256 shuf = _mm256_permute_ps(out, _MM_SHUFFLE(2, 3, 0, 1));
+        out = _mm256_add_ps(out, shuf);
+        out = _mm256_add_ps(out, _mm256_permute_ps(out, _MM_SHUFFLE(3, 2, 3, 2)));
+        _mm_store_ss(dst + 0, _mm256_castps256_ps128(out));
+        _mm_store_ss(dst + 1, _mm256_extractf128_ps(out, 1));
+        dst += 2;
+    }
+
+    *inout_srcpos = srcpos;
+    if (i < outframes) {
+        ResampleAudio_Mono_SSE(src, dst, outframes - i, inout_srcpos, resample_rate);
+    }
+}
+
+#undef sdl_loadu2x128_ps
+#undef sdl_load2x128_ps
+#undef sdl_madd256_ps
+#endif
+
 void SDL_ResampleAudio(int chans, const float *src, int inframes, float *dst, int outframes,
                        Sint64 resample_rate, Sint64 *inout_resample_offset)
 {
@@ -805,6 +937,20 @@ void SDL_ResampleAudio(int chans, const float *src, int inframes, float *dst, in
 
 #ifdef SDL_SSE_INTRINSICS
     if (ResampleFrame[chans - 1] == ResampleFrame_Generic_SSE) {
+#ifdef SDL_AVX_INTRINSICS
+        if (SDL_HasAVX() && outframes >= 2) {
+            if (chans == 2) {
+                ResampleAudio_Stereo_AVX(src, dst, outframes, &srcpos, urate);
+                *inout_resample_offset = (Sint64)(srcpos - ((Uint64)(Sint64)inframes << 32));
+                return;
+            }
+            if (chans == 1) {
+                ResampleAudio_Mono_AVX(src, dst, outframes, &srcpos, urate);
+                *inout_resample_offset = (Sint64)(srcpos - ((Uint64)(Sint64)inframes << 32));
+                return;
+            }
+        }
+#endif
         if (chans == 2) {
             ResampleAudio_Stereo_SSE(src, dst, outframes, &srcpos, urate);
             *inout_resample_offset = (Sint64)(srcpos - ((Uint64)(Sint64)inframes << 32));

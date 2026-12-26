@@ -2642,9 +2642,15 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelSwizzleSSE41(SDL_BlitInfo
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    bool fill_alpha = (!srcfmt->Amask || !dstfmt->Amask);
+    const bool fill_alpha = (!srcfmt->Amask || !dstfmt->Amask);
     Uint32 srcAmask, srcAshift;
     Uint32 dstAmask, dstAshift;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
 
     SDL_Get8888AlphaMaskAndShift(srcfmt, &srcAmask, &srcAshift);
     SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
@@ -2663,45 +2669,78 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelSwizzleSSE41(SDL_BlitInfo
 
     const __m128i alpha_fill_mask = _mm_set1_epi32((int)dstAmask);
 
-    while (height--) {
-        int i = 0;
+    if (fill_alpha) {
+        while (height--) {
+            int i = 0;
 
-        for (; i + 4 <= width; i += 4) {
-            // Load 4 src pixels
-            __m128i src128 = _mm_loadu_si128((const SDL_m128i_u *)src);
-
-            // Convert to dst format
-            // This is an SSSE3 instruction
-            src128 = _mm_shuffle_epi8(src128, convert_mask);
-
-            if (fill_alpha) {
-                // Set the alpha channels of src to 255
-                src128 = _mm_or_si128(src128, alpha_fill_mask);
+            for (; i + 8 <= width; i += 8) {
+                __m128i p0 = _mm_loadu_si128((const SDL_m128i_u *)(src + 0));
+                __m128i p1 = _mm_loadu_si128((const SDL_m128i_u *)(src + 16));
+                p0 = _mm_or_si128(_mm_shuffle_epi8(p0, convert_mask), alpha_fill_mask);
+                p1 = _mm_or_si128(_mm_shuffle_epi8(p1, convert_mask), alpha_fill_mask);
+                _mm_storeu_si128((SDL_m128i_u *)(dst + 0), p0);
+                _mm_storeu_si128((SDL_m128i_u *)(dst + 16), p1);
+                src += 32;
+                dst += 32;
             }
 
-            // Save the result
-            _mm_storeu_si128((SDL_m128i_u *)dst, src128);
+            for (; i + 4 <= width; i += 4) {
+                __m128i src128 = _mm_loadu_si128((const SDL_m128i_u *)src);
+                src128 = _mm_or_si128(_mm_shuffle_epi8(src128, convert_mask), alpha_fill_mask);
+                _mm_storeu_si128((SDL_m128i_u *)dst, src128);
+                src += 16;
+                dst += 16;
+            }
 
-            src += 16;
-            dst += 16;
-        }
-
-        for (; i < width; ++i) {
-            Uint32 src32;
-            Uint32 dst32;
-            SDL_memcpy(&src32, src, sizeof(src32));
-            if (fill_alpha) {
+            for (; i < width; ++i) {
+                Uint32 src32;
+                Uint32 dst32;
+                SDL_memcpy(&src32, src, sizeof(src32));
                 SWIZZLE_8888_DST_ALPHA(src32, dst32, srcfmt, dstfmt, dstAmask);
-            } else {
-                SWIZZLE_8888_SRC_ALPHA(src32, dst32, srcfmt, dstfmt);
+                SDL_memcpy(dst, &dst32, sizeof(dst32));
+                src += 4;
+                dst += 4;
             }
-            SDL_memcpy(dst, &dst32, sizeof(dst32));
-            src += 4;
-            dst += 4;
-        }
 
-        src += srcskip;
-        dst += dstskip;
+            src += srcskip;
+            dst += dstskip;
+        }
+    } else {
+        while (height--) {
+            int i = 0;
+
+            for (; i + 8 <= width; i += 8) {
+                __m128i p0 = _mm_loadu_si128((const SDL_m128i_u *)(src + 0));
+                __m128i p1 = _mm_loadu_si128((const SDL_m128i_u *)(src + 16));
+                p0 = _mm_shuffle_epi8(p0, convert_mask);
+                p1 = _mm_shuffle_epi8(p1, convert_mask);
+                _mm_storeu_si128((SDL_m128i_u *)(dst + 0), p0);
+                _mm_storeu_si128((SDL_m128i_u *)(dst + 16), p1);
+                src += 32;
+                dst += 32;
+            }
+
+            for (; i + 4 <= width; i += 4) {
+                __m128i src128 = _mm_loadu_si128((const SDL_m128i_u *)src);
+                src128 = _mm_shuffle_epi8(src128, convert_mask);
+                _mm_storeu_si128((SDL_m128i_u *)dst, src128);
+                src += 16;
+                dst += 16;
+            }
+
+            for (; i < width; ++i) {
+                Uint32 src32;
+                Uint32 dst32;
+                SDL_memcpy(&src32, src, sizeof(src32));
+                SWIZZLE_8888_SRC_ALPHA(src32, dst32, srcfmt, dstfmt);
+                SDL_memcpy(dst, &dst32, sizeof(dst32));
+                src += 4;
+                dst += 4;
+            }
+
+            src += srcskip;
+            dst += dstskip;
+        }
     }
 }
 
@@ -2719,16 +2758,30 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
-    bool fill_alpha = (!srcfmt->Amask || !dstfmt->Amask);
+    const bool fill_alpha = (!srcfmt->Amask || !dstfmt->Amask);
     Uint32 srcAmask, srcAshift;
     Uint32 dstAmask, dstAshift;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    if (width < 8) {
+#ifdef SDL_SSE4_1_INTRINSICS
+        Blit8888to8888PixelSwizzleSSE41(info);
+        return;
+#endif
+    }
 
     SDL_Get8888AlphaMaskAndShift(srcfmt, &srcAmask, &srcAshift);
     SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
 
-    // The byte offsets for the start of each pixel
+    // Per-128-bit-lane byte offsets for each pixel
     const __m256i mask_offsets = _mm256_set_epi8(
-        28, 28, 28, 28, 24, 24, 24, 24, 20, 20, 20, 20, 16, 16, 16, 16, 12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0);
+        12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0,
+        12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0);
 
     const __m256i convert_mask = _mm256_add_epi32(
         _mm256_set1_epi32(
@@ -2740,45 +2793,94 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
 
     const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);
 
-    while (height--) {
-        int i = 0;
+    // Hoist fill_alpha outside the row loop to avoid per-iteration branches and register spills
+    if (fill_alpha) {
+        while (height--) {
+            int i = 0;
 
-        for (; i + 8 <= width; i += 8) {
-            // Load 8 src pixels
-            __m256i src256 = _mm256_loadu_si256((const SDL_m256i_u *)src);
-
-            // Convert to dst format
-            src256 = _mm256_shuffle_epi8(src256, convert_mask);
-
-            if (fill_alpha) {
-                // Set the alpha channels of src to 255
-                src256 = _mm256_or_si256(src256, alpha_fill_mask);
+            for (; i + 32 <= width; i += 32) {
+                __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
+                __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
+                __m256i p2 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 64));
+                __m256i p3 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 96));
+                p0 = _mm256_or_si256(_mm256_shuffle_epi8(p0, convert_mask), alpha_fill_mask);
+                p1 = _mm256_or_si256(_mm256_shuffle_epi8(p1, convert_mask), alpha_fill_mask);
+                p2 = _mm256_or_si256(_mm256_shuffle_epi8(p2, convert_mask), alpha_fill_mask);
+                p3 = _mm256_or_si256(_mm256_shuffle_epi8(p3, convert_mask), alpha_fill_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 64), p2);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 96), p3);
+                src += 128;
+                dst += 128;
             }
 
-            // Save the result
-            _mm256_storeu_si256((SDL_m256i_u *)dst, src256);
+            for (; i + 8 <= width; i += 8) {
+                __m256i src256 = _mm256_loadu_si256((const SDL_m256i_u *)src);
+                src256 = _mm256_or_si256(_mm256_shuffle_epi8(src256, convert_mask), alpha_fill_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)dst, src256);
+                src += 32;
+                dst += 32;
+            }
 
-            src += 32;
-            dst += 32;
-        }
-
-        for (; i < width; ++i) {
-            Uint32 src32;
-            Uint32 dst32;
-            SDL_memcpy(&src32, src, sizeof(src32));
-            if (fill_alpha) {
+            for (; i < width; ++i) {
+                Uint32 src32;
+                Uint32 dst32;
+                SDL_memcpy(&src32, src, sizeof(src32));
                 SWIZZLE_8888_DST_ALPHA(src32, dst32, srcfmt, dstfmt, dstAmask);
-            } else {
-                SWIZZLE_8888_SRC_ALPHA(src32, dst32, srcfmt, dstfmt);
+                SDL_memcpy(dst, &dst32, sizeof(dst32));
+                src += 4;
+                dst += 4;
             }
-            SDL_memcpy(dst, &dst32, sizeof(dst32));
-            src += 4;
-            dst += 4;
-        }
 
-        src += srcskip;
-        dst += dstskip;
+            src += srcskip;
+            dst += dstskip;
+        }
+    } else {
+        while (height--) {
+            int i = 0;
+
+            for (; i + 32 <= width; i += 32) {
+                __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
+                __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
+                __m256i p2 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 64));
+                __m256i p3 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 96));
+                p0 = _mm256_shuffle_epi8(p0, convert_mask);
+                p1 = _mm256_shuffle_epi8(p1, convert_mask);
+                p2 = _mm256_shuffle_epi8(p2, convert_mask);
+                p3 = _mm256_shuffle_epi8(p3, convert_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 64), p2);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 96), p3);
+                src += 128;
+                dst += 128;
+            }
+
+            for (; i + 8 <= width; i += 8) {
+                __m256i src256 = _mm256_loadu_si256((const SDL_m256i_u *)src);
+                src256 = _mm256_shuffle_epi8(src256, convert_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)dst, src256);
+                src += 32;
+                dst += 32;
+            }
+
+            for (; i < width; ++i) {
+                Uint32 src32;
+                Uint32 dst32;
+                SDL_memcpy(&src32, src, sizeof(src32));
+                SWIZZLE_8888_SRC_ALPHA(src32, dst32, srcfmt, dstfmt);
+                SDL_memcpy(dst, &dst32, sizeof(dst32));
+                src += 4;
+                dst += 4;
+            }
+
+            src += srcskip;
+            dst += dstskip;
+        }
     }
+
+    _mm256_zeroupper();
 }
 
 #endif

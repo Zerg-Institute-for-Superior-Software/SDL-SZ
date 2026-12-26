@@ -269,6 +269,9 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
         if (info->src_fmt->bits_per_pixel < 8 &&
             (RunBlit == SDL_Blit_Slow || RunBlit == SDL_Blit_Slow_Float)) {
             okay = SDL_RunSlowBitmapBlit(RunBlit, info);
+        } else if ((((uintptr_t)info->src | (uintptr_t)info->src_pitch | (uintptr_t)info->dst | (uintptr_t)info->dst_pitch) & 3) == 0) {
+            // Fast path: 4-byte aligned pointers and pitches are aligned for all pixel formats
+            RunBlit(info);
         } else {
             okay = SDL_RunBlit(RunBlit, info);
         }

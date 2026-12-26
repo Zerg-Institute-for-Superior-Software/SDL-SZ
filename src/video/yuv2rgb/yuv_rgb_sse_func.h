@@ -25,11 +25,11 @@
 #endif
 
 #define UV2RGB_16(U,V,R1,G1,B1,R2,G2,B2) \
-	r_tmp = _mm_mullo_epi16(V, _mm_set1_epi16(param->v_r_factor)); \
+	r_tmp = _mm_mullo_epi16(V, v_v_r_factor); \
 	g_tmp = _mm_add_epi16( \
-		_mm_mullo_epi16(U, _mm_set1_epi16(param->u_g_factor)), \
-		_mm_mullo_epi16(V, _mm_set1_epi16(param->v_g_factor))); \
-	b_tmp = _mm_mullo_epi16(U, _mm_set1_epi16(param->u_b_factor)); \
+		_mm_mullo_epi16(U, v_u_g_factor), \
+		_mm_mullo_epi16(V, v_v_g_factor)); \
+	b_tmp = _mm_mullo_epi16(U, v_u_b_factor); \
 	R1 = _mm_unpacklo_epi16(r_tmp, r_tmp); \
 	G1 = _mm_unpacklo_epi16(g_tmp, g_tmp); \
 	B1 = _mm_unpacklo_epi16(b_tmp, b_tmp); \
@@ -38,8 +38,8 @@
 	B2 = _mm_unpackhi_epi16(b_tmp, b_tmp); \
 
 #define ADD_Y2RGB_16(Y1,Y2,R1,G1,B1,R2,G2,B2) \
-	Y1 = _mm_mullo_epi16(_mm_sub_epi16(Y1, _mm_set1_epi16(param->y_shift)), _mm_set1_epi16(param->y_factor)); \
-	Y2 = _mm_mullo_epi16(_mm_sub_epi16(Y2, _mm_set1_epi16(param->y_shift)), _mm_set1_epi16(param->y_factor)); \
+	Y1 = _mm_mullo_epi16(_mm_sub_epi16(Y1, v_y_shift), v_y_factor); \
+	Y2 = _mm_mullo_epi16(_mm_sub_epi16(Y2, v_y_shift), v_y_factor); \
 	\
 	R1 = _mm_srai_epi16(_mm_adds_epi16(R1, Y1), PRECISION); \
 	G1 = _mm_srai_epi16(_mm_adds_epi16(G1, Y1), PRECISION); \
@@ -288,13 +288,12 @@ PACK_RGB24_32_STEP1(R1, R2, G1, G2, B1, B2, RGB1, RGB2, RGB3, RGB4, RGB5, RGB6) 
 
 #define READ_UV	\
 { \
-	__m128i u1, u2, v1, v2; \
-	u1 = _mm_srli_epi16(_mm_slli_epi16(LOAD_SI128((const __m128i*)(u_ptr)), 8), 8); \
-	u2 = _mm_srli_epi16(_mm_slli_epi16(LOAD_SI128((const __m128i*)(u_ptr+16)), 8), 8); \
-	u = _mm_packus_epi16(u1, u2); \
-	v1 = _mm_srli_epi16(_mm_slli_epi16(LOAD_SI128((const __m128i*)(v_ptr)), 8), 8); \
-	v2 = _mm_srli_epi16(_mm_slli_epi16(LOAD_SI128((const __m128i*)(v_ptr+16)), 8), 8); \
-	v = _mm_packus_epi16(v1, v2); \
+	const uint8_t *uv_base_ptr = nv_swap_uv ? v_ptr : u_ptr; \
+	__m128i uv0 = LOAD_SI128((const __m128i*)(uv_base_ptr)); \
+	__m128i uv1 = LOAD_SI128((const __m128i*)(uv_base_ptr + 16)); \
+	__m128i even_b = _mm_packus_epi16(_mm_and_si128(uv0, v_mask_ff), _mm_and_si128(uv1, v_mask_ff)); \
+	__m128i odd_b = _mm_packus_epi16(_mm_srli_epi16(uv0, 8), _mm_srli_epi16(uv1, 8)); \
+	if (nv_swap_uv) { u = odd_b; v = even_b; } else { u = even_b; v = odd_b; } \
 }
 
 #else
@@ -388,6 +387,16 @@ void SDL_TARGETING("sse2") SSE_FUNCTION_NAME(uint32_t width, uint32_t height,
 	YCbCrType yuv_type)
 {
 	const YUV2RGBParam *const param = &(YUV2RGB[yuv_type]);
+	const __m128i v_v_r_factor = _mm_set1_epi16(param->v_r_factor);
+	const __m128i v_u_g_factor = _mm_set1_epi16(param->u_g_factor);
+	const __m128i v_v_g_factor = _mm_set1_epi16(param->v_g_factor);
+	const __m128i v_u_b_factor = _mm_set1_epi16(param->u_b_factor);
+	const __m128i v_y_shift    = _mm_set1_epi16(param->y_shift);
+	const __m128i v_y_factor   = _mm_set1_epi16(param->y_factor);
+#if YUV_FORMAT == YUV_FORMAT_NV12
+	const __m128i v_mask_ff    = _mm_set1_epi16(0x00FF);
+	const bool nv_swap_uv      = (U > V);
+#endif
 #if YUV_FORMAT == YUV_FORMAT_420
 	const int y_pixel_stride = 1;
 	const int uv_pixel_stride = 1;
@@ -415,16 +424,8 @@ void SDL_TARGETING("sse2") SSE_FUNCTION_NAME(uint32_t width, uint32_t height,
 #error Unknown RGB pixel size
 #endif
 
-#if YUV_FORMAT == YUV_FORMAT_NV12
-	/* For NV12 formats (where U/V are interleaved)
-	 * SSE READ_UV does an invalid read access at the very last pixel.
-	 * As a workaround. Make sure not to decode the last column using assembly but with STD fallback path.
-	 * see https://github.com/libsdl-org/SDL/issues/4841
-	 */
-	const int fix_read_nv12 = ((width & 31) == 0);
-#else
+	// Single-load NV12/NV21 UV deinterleave never over-reads past the UV plane
 	const int fix_read_nv12 = 0;
-#endif
 
 #if YUV_FORMAT == YUV_FORMAT_422
 	/* Avoid invalid read on last line */

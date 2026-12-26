@@ -29,14 +29,16 @@
 #define SDL_INT_MAX ((int)(~0u>>1))
 #endif
 
-#ifdef SDL_SSE3_INTRINSICS
 #ifdef SDL_AVX_INTRINSICS
 static void SDL_TARGETING("avx") ApplyAudioGain_AVX(float *dst, const float *src, int total_samples, float gain)
 {
-    const __m256 vgain = _mm256_set1_ps(gain);
     int i = 0;
-    for (; i + 8 <= total_samples; i += 8) {
-        _mm256_storeu_ps(&dst[i], _mm256_mul_ps(_mm256_loadu_ps(&src[i]), vgain));
+    if (total_samples >= 8) {
+        const __m256 vgain = _mm256_set1_ps(gain);
+        for (; i + 8 <= total_samples; i += 8) {
+            _mm256_storeu_ps(&dst[i], _mm256_mul_ps(_mm256_loadu_ps(&src[i]), vgain));
+        }
+        _mm256_zeroupper();
     }
     for (; i < total_samples; ++i) {
         dst[i] = src[i] * gain;
@@ -94,6 +96,7 @@ static void ApplyAudioGain(float *dst, const float *src, int total_samples, floa
     }
 }
 
+#ifdef SDL_SSE3_INTRINSICS
 // Convert from stereo to mono. Average left and right.
 static void SDL_TARGETING("sse3") SDL_ConvertStereoToMono_SSE3(float *dst, const float *src, int num_frames)
 {
@@ -355,17 +358,17 @@ void ConvertAudio(int num_frames,
        (script-generated) custom converters for every data type and
        it was a bloat on SDL compile times and final library size. */
 
+    // Fast path for zero gain: output is pure silence regardless of source format or channel layout.
+    if (gain == 0.0f) {
+        SDL_memset(dst, SDL_GetSilenceValueForFormat(dst_format), (size_t)num_frames * dst_sample_frame_size);
+        return;
+    }
+
     // swizzle input to "standard" format if necessary.
     if (src_map) {
         void *buf = scratch ? scratch : dst;  // use scratch if available, since it has to be big enough to hold src, unless it's NULL, then dst has to be.
         SwizzleAudio(num_frames, buf, src, src_channels, src_map, src_format);
         src = buf;
-    }
-
-    // Fast path for zero gain: output is pure silence regardless of source format or channel layout.
-    if (gain == 0.0f) {
-        SDL_memset(dst, SDL_GetSilenceValueForFormat(dst_format), (size_t)num_frames * dst_sample_frame_size);
-        return;
     }
 
     // see if we can skip float conversion entirely.
