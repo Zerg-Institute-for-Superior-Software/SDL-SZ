@@ -18,6 +18,17 @@ if(SDL_DUMMYAUDIO)
     )
 endif()
 
+add_android_regression_test(callbacks
+    SOURCES regress_android_callbacks.c
+    CASES
+        choreographer64_vsync_pacing
+        choreographer32_fallback_pacing
+        legacy_fallback_without_choreographer
+        hint_rate_waitevent_and_numeric_clamping
+        external_wake_and_looper_error
+        external_runloop_hint
+)
+
 add_android_regression_test(core
     SOURCES regress_android_core.c
     CASES

@@ -2854,6 +2854,16 @@ void Android_AudioThreadInit(SDL_AudioDevice *device)
 #endif // !SDL_AUDIO_DISABLED
 
 // Life cycle
+static SDL_SpinLock Android_MainCallbackWakeupLock = 0;
+static void (*Android_MainCallbackWakeup)(void) = NULL;
+
+void Android_SetMainCallbackWakeup(void (*callback)(void))
+{
+    SDL_LockSpinlock(&Android_MainCallbackWakeupLock);
+    Android_MainCallbackWakeup = callback;
+    SDL_UnlockSpinlock(&Android_MainCallbackWakeupLock);
+}
+
 void Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event)
 {
     if (!Android_LifecycleMutex || !Android_LifecycleEventSem) {
@@ -2915,6 +2925,14 @@ void Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event)
         }
     }
     SDL_UnlockMutex(Android_LifecycleMutex);
+
+    void (*wakeup)(void);
+    SDL_LockSpinlock(&Android_MainCallbackWakeupLock);
+    wakeup = Android_MainCallbackWakeup;
+    SDL_UnlockSpinlock(&Android_MainCallbackWakeupLock);
+    if (wakeup) {
+        wakeup();
+    }
 }
 
 bool Android_WaitLifecycleEvent(SDL_AndroidLifecycleEvent *event, Sint64 timeoutNS)
