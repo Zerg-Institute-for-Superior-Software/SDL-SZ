@@ -165,6 +165,12 @@ static bool HIDAPI_DriverXbox360_IsSupportedDevice(SDL_HIDAPI_Device *device, co
         // This is the ASTRO C40 in Xbox 360 mode
         return true;
     }
+    if (device && device->is_bluetooth) {
+        // Xbox 360 controllers do not support Bluetooth; Bluetooth controllers spoofing
+        // Xbox 360 VID/PID (such as Linux xpadneo) use standard HID/evdev rather than
+        // the Xbox 360 USB protocol.
+        return false;
+    }
     if (vendor_id == USB_VENDOR_NVIDIA) {
         // This is the NVIDIA Shield controller which doesn't talk Xbox controller protocol
         return false;

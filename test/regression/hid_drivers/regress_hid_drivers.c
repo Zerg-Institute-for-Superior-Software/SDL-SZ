@@ -1108,6 +1108,23 @@ static void xbox360w_player_led_hint(void)
     CheckXbox360PlayerLEDHint();
 }
 
+static void xbox360_rejects_bluetooth(void)
+{
+    /* Linux xpadneo exposes Bluetooth Xbox Series/Elite pads as 045e:028e on BUS_BLUETOOTH.
+       The Xbox 360 HIDAPI driver must reject Bluetooth devices so evdev handles them instead. */
+    FakeHid_Plug(0x045e, 0x028e, 0, 0, 0);
+    FakeHid_GetInfo()->bus_type = SDL_HID_API_BUS_BLUETOOTH;
+    InitJoysticks();
+    CHECK_INT((int)FindJoystick(), 0);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+
+    /* Wired USB Xbox 360 (045e:028e) must still be claimed normally. */
+    FakeHid_Plug(0x045e, 0x028e, 0, 0, 0);
+    FakeHid_GetInfo()->bus_type = SDL_HID_API_BUS_USB;
+    InitJoysticks();
+    CHECK(FindJoystick() != 0);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
@@ -1134,6 +1151,7 @@ static const RegressionCase cases[] = {
     { "ps4_hints_without_update", ps4_hints_without_update },
     { "ps5_hints_without_update", ps5_hints_without_update },
     { "ps5_player_led_hint_before_closing", ps5_player_led_hint_before_closing },
+    { "xbox360_rejects_bluetooth", xbox360_rejects_bluetooth },
     { NULL, NULL }
 };
 

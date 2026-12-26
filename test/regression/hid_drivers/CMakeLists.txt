@@ -32,4 +32,5 @@ add_sdl_regression_test(hid_drivers
         ps4_hints_without_update
         ps5_hints_without_update
         ps5_player_led_hint_before_closing
+        xbox360_rejects_bluetooth
 )
