@@ -389,7 +389,7 @@ typedef struct
     wchar_t *filters_str;
     int nfilters;
     char *default_file;
-    SDL_Window *parent;
+    HWND parent_hwnd;
     DWORD flags;
     bool allow_many;
     SDL_DialogFileCallback callback;
@@ -401,7 +401,7 @@ typedef struct
 
 typedef struct
 {
-    SDL_Window *parent;
+    HWND parent_hwnd;
     bool allow_many;
     SDL_DialogFileCallback callback;
     char *default_folder;
@@ -462,7 +462,7 @@ char *clear_filt_names(const char *filt)
 // This function returns NOT success or error, but rather whether the callback
 // was invoked or not (and if it was, no fallback should be attempted to prevent
 // calling the callback twice). See https://github.com/libsdl-org/SDL/issues/15194
-bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const char *default_file, SDL_Window *parent, bool allow_many, SDL_DialogFileCallback callback, void *userdata, const char *title, const char *accept, const char *cancel, wchar_t *filter_wchar, int nfilters)
+bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const char *default_file, HWND parent_hwnd, bool allow_many, SDL_DialogFileCallback callback, void *userdata, const char *title, const char *accept, const char *cancel, wchar_t *filter_wchar, int nfilters)
 {
     bool is_save = dialog_type == SDL_FILEDIALOG_SAVEFILE;
     bool is_folder = dialog_type == SDL_FILEDIALOG_OPENFOLDER;
@@ -628,22 +628,8 @@ bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const ch
     // error to prevent showing two dialogs to the user.
     call_callback_on_error = true;
 
-    if (parent) {
-        HWND window = (HWND) SDL_GetPointerProperty(SDL_GetWindowProperties(parent), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
-
-        HRESULT hr = pFileDialog->lpVtbl->Show(pFileDialog, window);
-
-        if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-            const char * const results[] = { NULL };
-
-            callback(userdata, results, -1);
-            callback_called = true;
-            goto quit;
-        } else if (!SUCCEEDED(hr)) {
-            goto quit;
-        }
-    } else {
-        HRESULT hr = pFileDialog->lpVtbl->Show(pFileDialog, NULL);
+    {
+        HRESULT hr = pFileDialog->lpVtbl->Show(pFileDialog, parent_hwnd);
 
         if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
             const char * const results[] = { NULL };
@@ -716,10 +702,6 @@ quit:
         callback_called = true;
     }
 
-    if (co_init) {
-        WIN_CoUninitialize();
-    }
-
     if (pFileOpenDialog) {
         pFileOpenDialog->lpVtbl->Release(pFileOpenDialog);
     }
@@ -746,6 +728,10 @@ quit:
 
     if (filePath) {
         CoTaskMemFree(filePath);
+    }
+
+    if (co_init) {
+        WIN_CoUninitialize();
     }
 
     // If both default_file_w and default_folder_w are non-NULL, then
@@ -781,7 +767,7 @@ void windows_ShowFileDialog(void *ptr)
     winArgs *args = (winArgs *) ptr;
     bool is_save = args->is_save;
     const char *default_file = args->default_file;
-    SDL_Window *parent = args->parent;
+    HWND parent_hwnd = args->parent_hwnd;
     DWORD flags = args->flags;
     bool allow_many = args->allow_many;
     SDL_DialogFileCallback callback = args->callback;
@@ -792,7 +778,7 @@ void windows_ShowFileDialog(void *ptr)
     wchar_t *filter_wchar = args->filters_str;
     int nfilters = args->nfilters;
 
-    if (windows_ShowModernFileFolderDialog(is_save ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE, default_file, parent, allow_many, callback, userdata, title, accept, cancel, filter_wchar, nfilters)) {
+    if (windows_ShowModernFileFolderDialog(is_save ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE, default_file, parent_hwnd, allow_many, callback, userdata, title, accept, cancel, filter_wchar, nfilters)) {
         return;
     }
 
@@ -814,22 +800,20 @@ void windows_ShowFileDialog(void *ptr)
     }
 
     if (!pGetAnyFileName) {
+        FreeLibrary(lib);
         SDL_SetError("Couldn't load GetOpenFileName/GetSaveFileName from library");
         callback(userdata, NULL, -1);
         return;
     }
 
     if (!pCommDlgExtendedError) {
+        FreeLibrary(lib);
         SDL_SetError("Couldn't load CommDlgExtendedError from library");
         callback(userdata, NULL, -1);
         return;
     }
 
-    HWND window = NULL;
-
-    if (parent) {
-        window = (HWND) SDL_GetPointerProperty(SDL_GetWindowProperties(parent), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
-    }
+    HWND window = parent_hwnd;
 
     wchar_t *filebuffer; // lpstrFile
     wchar_t initfolder[MAX_PATH] = L""; // lpstrInitialDir
@@ -839,6 +823,7 @@ void windows_ShowFileDialog(void *ptr)
     // Zeroes are necessary for the return code below
     filebuffer = (wchar_t *) SDL_calloc(SELECTLIST_SIZE, sizeof(wchar_t));
     if (!filebuffer) {
+        FreeLibrary(lib);
         callback(userdata, NULL, -1);
         return;
     }
@@ -882,6 +867,7 @@ void windows_ShowFileDialog(void *ptr)
     if (title) {
         title_w = WIN_UTF8ToStringW(title);
         if (!title_w) {
+            FreeLibrary(lib);
             SDL_free(filebuffer);
             callback(userdata, NULL, -1);
             return;
@@ -993,6 +979,7 @@ void windows_ShowFileDialog(void *ptr)
         }
     }
 
+    FreeLibrary(lib);
     SDL_free(filebuffer);
 }
 
@@ -1024,22 +1011,17 @@ int CALLBACK browse_callback_proc(HWND hwnd, UINT uMsg, LPARAM lParam, LPARAM lp
 void windows_ShowFolderDialog(void *ptr)
 {
     winFArgs *args = (winFArgs *) ptr;
-    SDL_Window *window = args->parent;
+    HWND parent = args->parent_hwnd;
     SDL_DialogFileCallback callback = args->callback;
     void *userdata = args->userdata;
-    HWND parent = NULL;
     int allow_many = args->allow_many;
     char *default_folder = args->default_folder;
     const char *title = args->title;
     const char *accept = args->accept;
     const char *cancel = args->cancel;
 
-    if (windows_ShowModernFileFolderDialog(SDL_FILEDIALOG_OPENFOLDER, default_folder, window, allow_many, callback, userdata, title, accept, cancel, NULL, 0)) {
+    if (windows_ShowModernFileFolderDialog(SDL_FILEDIALOG_OPENFOLDER, default_folder, parent, allow_many, callback, userdata, title, accept, cancel, NULL, 0)) {
         return;
-    }
-
-    if (window) {
-        parent = (HWND) SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     }
 
     wchar_t *title_w = NULL;
@@ -1135,13 +1117,23 @@ wchar_t *win_get_filters(const SDL_DialogFileFilter *filters, int nfilters)
         }
 
         int filter_wlen = MultiByteToWideChar(CP_UTF8, 0, filterlist, filter_len, NULL, 0);
-        filter_wchar = (wchar_t *)SDL_malloc(filter_wlen * sizeof(wchar_t));
+        if (filter_wlen <= 0) {
+            SDL_free(filterlist);
+            WIN_SetError("MultiByteToWideChar");
+            return NULL;
+        }
+        filter_wchar = (wchar_t *)SDL_malloc((size_t)filter_wlen * sizeof(wchar_t));
         if (!filter_wchar) {
             SDL_free(filterlist);
             return NULL;
         }
 
-        MultiByteToWideChar(CP_UTF8, 0, filterlist, filter_len, filter_wchar, filter_wlen);
+        if (MultiByteToWideChar(CP_UTF8, 0, filterlist, filter_len, filter_wchar, filter_wlen) <= 0) {
+            SDL_free(filter_wchar);
+            SDL_free(filterlist);
+            WIN_SetError("MultiByteToWideChar");
+            return NULL;
+        }
 
         SDL_free(filterlist);
     }
@@ -1187,7 +1179,7 @@ static void ShowFileDialog(SDL_DialogFileCallback callback, void *userdata, SDL_
     args->filters_str = filters_str;
     args->nfilters = nfilters;
     args->default_file = default_location ? SDL_strdup(default_location) : NULL;
-    args->parent = window;
+    args->parent_hwnd = window ? (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
     args->flags = flags;
     args->allow_many = allow_many;
     args->callback = callback;
@@ -1225,7 +1217,7 @@ void ShowFolderDialog(SDL_DialogFileCallback callback, void *userdata, SDL_Windo
         return;
     }
 
-    args->parent = window;
+    args->parent_hwnd = window ? (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
     args->allow_many = allow_many;
     args->callback = callback;
     args->default_folder = default_location ? SDL_strdup(default_location) : NULL;

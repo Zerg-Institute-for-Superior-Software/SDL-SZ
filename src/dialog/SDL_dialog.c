@@ -35,8 +35,8 @@ void SDL_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFileCal
     SDL_DialogFileFilter *filters = SDL_GetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, NULL);
     int nfilters = (int) SDL_GetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, -1);
 
-    if (filters && nfilters == -1) {
-        SDL_SetError("Set filter pointers, but didn't set number of filters (SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER)");
+    if (filters && nfilters < 0) {
+        SDL_SetError("Set filter pointers, but didn't set a valid number of filters (SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER)");
         callback(userdata, NULL, -1);
         return;
     }

@@ -294,6 +294,7 @@ char *SDL_SYS_GetCurrentDirectory(void)
     while (true) {
         const DWORD bw = GetCurrentDirectoryW(buflen, wstr);
         if (bw == 0) {
+            SDL_free(wstr);
             WIN_SetError("GetCurrentDirectoryW failed");
             return NULL;
         } else if (bw < buflen) {  // we got it!

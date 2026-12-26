@@ -1012,6 +1012,10 @@ bool SDL_CameraThreadIterate(SDL_Camera *device)
         failed = true;
     }
 
+    // Snapshot ReleaseFrame before releasing device->lock so a concurrent disconnect
+    // cannot race on the function pointer or mismatch AcquireFrame/ReleaseFrame.
+    void (*release_frame)(SDL_Camera *device, SDL_Surface *frame) = device->ReleaseFrame;
+
     // we can let go of the lock once we've tried to grab a frame of video and maybe moved the output frame off the empty list.
     // this lets us chew up the CPU for conversion and scaling without blocking other threads.
     device->iterating++;  // ...but the device can't be closed until we're done.
@@ -1054,7 +1058,7 @@ bool SDL_CameraThreadIterate(SDL_Camera *device)
             }
 
             // we made a copy, so we can give the driver back its resources.
-            device->ReleaseFrame(device, acquired);
+            release_frame(device, acquired);
 
             #if DEBUG_CAMERA
             if (!result) {
@@ -1114,7 +1118,10 @@ static int SDLCALL CameraThread(void *devicep)
     SDL_CameraThreadSetup(device);
 
     do {
-        if (!device->WaitDevice(device)) {
+        SDL_LockMutex(device->lock);
+        bool (*wait_device)(SDL_Camera *device) = device->WaitDevice;
+        SDL_UnlockMutex(device->lock);
+        if (!wait_device(device)) {
             SDL_CameraDisconnected(device);  // doh. (but don't break out of the loop, just be a zombie for now!)
         }
     } while (SDL_CameraThreadIterate(device));

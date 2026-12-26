@@ -106,6 +106,11 @@ char *convert_filter(SDL_DialogFileFilter filter, NameTransform ntf,
     size_t total_length;
     char *list;
 
+    if (!filter.name || !filter.pattern) {
+        SDL_InvalidParamError("filter");
+        return NULL;
+    }
+
     list = convert_ext_list(filter.pattern, ext_prefix, ext_separator,
                             ext_suffix, anycase);
 
@@ -226,12 +231,18 @@ char *convert_ext_list(const char *list, const char *prefix,
 const char *validate_filters(const SDL_DialogFileFilter *filters, int nfilters)
 {
     if (filters) {
+        if (nfilters < 0) {
+            return "Negative number of filters";
+        }
         for (int i = 0; i < nfilters; i++) {
-             const char *msg = validate_list(filters[i].pattern);
+            if (!filters[i].name) {
+                return "Filter name is NULL";
+            }
+            const char *msg = validate_list(filters[i].pattern);
 
-             if (msg) {
-                 return msg;
-             }
+            if (msg) {
+                return msg;
+            }
         }
     }
 
@@ -240,6 +251,9 @@ const char *validate_filters(const SDL_DialogFileFilter *filters, int nfilters)
 
 const char *validate_list(const char *list)
 {
+    if (!list) {
+        return "Filter pattern is NULL";
+    }
     if (SDL_strcmp(list, "*") == 0) {
         return NULL;
     } else {

@@ -561,25 +561,55 @@ static void MEDIAFOUNDATION_ReleaseFrame(SDL_Camera *device, SDL_Surface *frame)
 // `pixels` is the top row of the image, and `pitch` is what leads to the next one, so it's negative if the image rows are reversed.
 static SDL_CameraFrameResult MEDIAFOUNDATION_CopyFrame(SDL_Surface *frame, const BYTE *pixels, LONG pitch, DWORD buflen)
 {
-    const int framepitch = SDL_abs((int)pitch);
-    if (pitch < 0) {
-        buflen = (DWORD)framepitch * frame->h;
+    if (!pixels || frame->w <= 0 || frame->h <= 0 || pitch == SDL_MIN_SINT32 || buflen == 0) {
+        return SDL_CAMERA_FRAME_ERROR;
     }
 
-    frame->pixels = SDL_aligned_alloc(SDL_GetSIMDAlignment(), buflen);
+    const Sint64 pitch64 = (Sint64)pitch;
+    const size_t framepitch = (size_t)((pitch64 < 0) ? -pitch64 : pitch64);
+    if (framepitch == 0 || framepitch > (size_t)SDL_MAX_SINT32) {
+        return SDL_CAMERA_FRAME_ERROR;
+    }
+
+    const bool is_planar_420 = (frame->format == SDL_PIXELFORMAT_YV12 || frame->format == SDL_PIXELFORMAT_IYUV ||
+                                frame->format == SDL_PIXELFORMAT_NV12 || frame->format == SDL_PIXELFORMAT_NV21);
+    size_t required = 0;
+    if (frame->format == SDL_PIXELFORMAT_MJPG) {
+        required = (size_t)buflen;
+    } else {
+        if (!SDL_size_mul_check_overflow(framepitch, (size_t)frame->h, &required)) {
+            return SDL_CAMERA_FRAME_ERROR;
+        }
+        if (is_planar_420) {
+            if (pitch < 0) {
+                return SDL_CAMERA_FRAME_ERROR;
+            }
+            const size_t chroma = required / 2u;
+            if (!SDL_size_add_check_overflow(required, chroma, &required)) {
+                return SDL_CAMERA_FRAME_ERROR;
+            }
+        }
+    }
+
+    if ((size_t)buflen < required) {
+        return SDL_CAMERA_FRAME_ERROR;
+    }
+
+    const size_t alloc_len = (pitch < 0) ? required : (size_t)buflen;
+    frame->pixels = SDL_aligned_alloc(SDL_GetSIMDAlignment(), alloc_len);
     if (!frame->pixels) {
         return SDL_CAMERA_FRAME_ERROR;
     }
 
     if (pitch < 0) {
-        const size_t rowlen = SDL_min(framepitch, frame->w * SDL_BYTESPERPIXEL(frame->format));
+        const size_t rowlen = SDL_min(framepitch, (size_t)frame->w * (size_t)SDL_BYTESPERPIXEL(frame->format));
         for (int y = 0; y < frame->h; y++) {
-            SDL_memcpy((BYTE *)frame->pixels + (y * framepitch), pixels + (y * pitch), rowlen);
+            SDL_memcpy((BYTE *)frame->pixels + ((size_t)y * framepitch), pixels + ((ptrdiff_t)y * (ptrdiff_t)pitch), rowlen);
         }
     } else {
-        SDL_memcpy(frame->pixels, pixels, buflen);
+        SDL_memcpy(frame->pixels, pixels, alloc_len);
     }
-    frame->pitch = framepitch;
+    frame->pitch = (int)framepitch;
 
     return SDL_CAMERA_FRAME_READY;
 }
@@ -627,12 +657,21 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
             if (FAILED(ret)) {
                 result = SDL_CAMERA_FRAME_ERROR;
             } else {
-                buflen = SDL_abs((int)pitch) * frame->h;
-                if (frame->format == SDL_PIXELFORMAT_YV12 || frame->format == SDL_PIXELFORMAT_IYUV ||
-                    frame->format == SDL_PIXELFORMAT_NV12 || frame->format == SDL_PIXELFORMAT_NV21) {
-                    buflen += buflen / 2; // the chroma planes follow the luma plane.
+                size_t len_sz = 0;
+                const Sint64 p64 = (Sint64)pitch;
+                const size_t apitch = (size_t)((p64 < 0) ? -p64 : p64);
+                bool len_ok = (pitch != SDL_MIN_SINT32 && frame->h > 0 &&
+                               SDL_size_mul_check_overflow(apitch, (size_t)frame->h, &len_sz));
+                if (len_ok && (frame->format == SDL_PIXELFORMAT_YV12 || frame->format == SDL_PIXELFORMAT_IYUV ||
+                               frame->format == SDL_PIXELFORMAT_NV12 || frame->format == SDL_PIXELFORMAT_NV21)) {
+                    len_ok = SDL_size_add_check_overflow(len_sz, len_sz / 2u, &len_sz);
                 }
-                result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
+                if (len_ok && len_sz <= (size_t)MAXDWORD) {
+                    buflen = (DWORD)len_sz;
+                    result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
+                } else {
+                    result = SDL_CAMERA_FRAME_ERROR;
+                }
                 IMF2DBuffer_Unlock2D(buffer2d);
             }
             IMF2DBuffer_Release(buffer2d);
@@ -648,9 +687,20 @@ static SDL_CameraFrameResult MEDIAFOUNDATION_AcquireFrame(SDL_Camera *device, SD
                     pitch = (LONG)device->hidden->pitch;
                 }
                 if (pitch < 0) { // image rows are reversed, the last one in memory is the top row.
-                    pixels += -pitch * (frame->h - 1);
+                    const Sint64 p64 = (Sint64)pitch;
+                    const size_t apitch = (size_t)(-p64);
+                    size_t needed = 0;
+                    if (pitch == SDL_MIN_SINT32 || frame->h <= 0 ||
+                        !SDL_size_mul_check_overflow(apitch, (size_t)frame->h, &needed) ||
+                        (size_t)buflen < needed) {
+                        result = SDL_CAMERA_FRAME_ERROR;
+                    } else {
+                        pixels += apitch * (size_t)(frame->h - 1);
+                        result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
+                    }
+                } else {
+                    result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
                 }
-                result = MEDIAFOUNDATION_CopyFrame(frame, pixels, pitch, buflen);
                 IMFMediaBuffer_Unlock(buffer);
             }
         }
@@ -1016,6 +1066,9 @@ static bool FindMediaFoundationCameraBySymlink(void *userdata, SDL_Camera *devic
 static void MaybeAddDevice(IMFActivate *activation)
 {
     char *symlink = QueryActivationObjectString(activation, &SDL_MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
+    if (!symlink) {
+        return;
+    }
 
     if (SDL_FindPhysicalCameraByCallback(FindMediaFoundationCameraBySymlink, symlink)) {
         SDL_free(symlink);

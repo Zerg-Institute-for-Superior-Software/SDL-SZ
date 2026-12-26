@@ -401,8 +401,8 @@ static void SDL_PropTrayCleanupCb(void *userdata, void *cls)
 {
     WNDCLASSEX wcex;
 
-    wcex.hIcon = NULL;
-    wcex.hIconSm = NULL;
+    SDL_zero(wcex);
+    wcex.cbSize = sizeof(WNDCLASSEX);
     HINSTANCE h = GetModuleHandle(NULL);
     if (GetClassInfoEx(h, cls, &wcex)) {
         UnregisterClass(cls, h);
@@ -579,6 +579,11 @@ SDL_TrayMenu *SDL_CreateTrayMenu(SDL_Tray *tray)
         return NULL;
     }
 
+    if (tray->menu) {
+        DestroySDLMenu(tray->menu);
+        tray->menu = NULL;
+    }
+
     tray->menu = (SDL_TrayMenu *)SDL_calloc(1, sizeof(*tray->menu));
 
     if (!tray->menu) {
@@ -586,6 +591,12 @@ SDL_TrayMenu *SDL_CreateTrayMenu(SDL_Tray *tray)
     }
 
     tray->menu->hMenu = CreatePopupMenu();
+    if (!tray->menu->hMenu) {
+        WIN_SetError("CreatePopupMenu");
+        SDL_free(tray->menu);
+        tray->menu = NULL;
+        return NULL;
+    }
     tray->menu->parent_tray = tray;
     tray->menu->parent_entry = NULL;
 
@@ -640,41 +651,54 @@ const SDL_TrayEntry **SDL_GetTrayEntries(SDL_TrayMenu *menu, int *count)
     return (const SDL_TrayEntry **)menu->entries;
 }
 
+static int find_tray_entry_index(const SDL_TrayMenu *menu, const SDL_TrayEntry *entry)
+{
+    if (!menu || !entry) {
+        return -1;
+    }
+    for (int i = 0; i < menu->nEntries; i++) {
+        if (menu->entries[i] == entry) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 void SDL_RemoveTrayEntry(SDL_TrayEntry *entry)
 {
-    if (!entry) {
+    if (!entry || !entry->parent) {
         return;
     }
 
     SDL_TrayMenu *menu = entry->parent;
+    const int idx = find_tray_entry_index(menu, entry);
+    if (idx < 0) {
+        return;
+    }
 
-    bool found = false;
-    for (int i = 0; i < menu->nEntries - 1; i++) {
-        if (menu->entries[i] == entry) {
-            found = true;
-        }
+    if (!DeleteMenu(menu->hMenu, (UINT)idx, MF_BYPOSITION)) {
+        /* This is somewhat useless since we don't return anything, but might help with eventual bugs */
+        SDL_SetError("Couldn't destroy tray entry");
+    }
 
-        if (found) {
-            menu->entries[i] = menu->entries[i + 1];
-        }
+    for (int i = idx; i < menu->nEntries - 1; i++) {
+        menu->entries[i] = menu->entries[i + 1];
     }
 
     if (entry->submenu) {
+        /* DeleteMenu already destroyed the attached popup HMENU on Windows; avoid double-destroying it. */
+        entry->submenu->hMenu = NULL;
         DestroySDLMenu(entry->submenu);
     }
 
     menu->nEntries--;
+    menu->entries[menu->nEntries] = NULL;
     SDL_TrayEntry **new_entries = (SDL_TrayEntry **)SDL_realloc(menu->entries, (menu->nEntries + 1) * sizeof(*new_entries));
 
     /* Not sure why shrinking would fail, but even if it does, we can live with a "too big" array */
     if (new_entries) {
         menu->entries = new_entries;
         menu->entries[menu->nEntries] = NULL;
-    }
-
-    if (!DeleteMenu(menu->hMenu, (UINT) entry->id, MF_BYCOMMAND)) {
-        /* This is somewhat useless since we don't return anything, but might help with eventual bugs */
-        SDL_SetError("Couldn't destroy tray entry");
     }
 
     SDL_free(entry);
@@ -820,14 +844,21 @@ void SDL_SetTrayEntryLabel(SDL_TrayEntry *entry, const char *label)
     SDL_memmove(entry->label_cache, label, label_len);
     entry->label_cache[label_len] = '\0';
 
+    const int idx = find_tray_entry_index(entry->parent, entry);
+    if (idx < 0) {
+        SDL_free(label_w);
+        return;
+    }
+
     MENUITEMINFOW mii;
+    SDL_zero(mii);
     mii.cbSize = sizeof(MENUITEMINFOW);
     mii.fMask = MIIM_STRING;
 
     mii.dwTypeData = label_w;
     mii.cch = (UINT) SDL_wcslen(label_w);
 
-    if (!SetMenuItemInfoW(entry->parent->hMenu, (UINT) entry->id, FALSE, &mii)) {
+    if (!SetMenuItemInfoW(entry->parent->hMenu, (UINT)idx, TRUE, &mii)) {
         SDL_SetError("Couldn't update tray entry label");
     }
 
@@ -850,7 +881,12 @@ void SDL_SetTrayEntryChecked(SDL_TrayEntry *entry, bool checked)
         return;
     }
 
-    CheckMenuItem(entry->parent->hMenu, (UINT) entry->id, checked ? MF_CHECKED : MF_UNCHECKED);
+    const int idx = find_tray_entry_index(entry->parent, entry);
+    if (idx < 0) {
+        return;
+    }
+
+    CheckMenuItem(entry->parent->hMenu, (UINT)idx, MF_BYPOSITION | (checked ? MF_CHECKED : MF_UNCHECKED));
 }
 
 bool SDL_SetTrayVisible(SDL_Tray *tray, bool visible)
@@ -954,11 +990,19 @@ bool SDL_GetTrayEntryChecked(SDL_TrayEntry *entry)
         return false;
     }
 
+    const int idx = find_tray_entry_index(entry->parent, entry);
+    if (idx < 0) {
+        return false;
+    }
+
     MENUITEMINFOW mii;
+    SDL_zero(mii);
     mii.cbSize = sizeof(MENUITEMINFOW);
     mii.fMask = MIIM_STATE;
 
-    GetMenuItemInfoW(entry->parent->hMenu, (UINT) entry->id, FALSE, &mii);
+    if (!GetMenuItemInfoW(entry->parent->hMenu, (UINT)idx, TRUE, &mii)) {
+        return false;
+    }
 
     return ((mii.fState & MFS_CHECKED) != 0);
 }
@@ -969,7 +1013,12 @@ void SDL_SetTrayEntryEnabled(SDL_TrayEntry *entry, bool enabled)
         return;
     }
 
-    EnableMenuItem(entry->parent->hMenu, (UINT) entry->id, MF_BYCOMMAND | (enabled ? MF_ENABLED : (MF_DISABLED | MF_GRAYED)));
+    const int idx = find_tray_entry_index(entry->parent, entry);
+    if (idx < 0) {
+        return;
+    }
+
+    EnableMenuItem(entry->parent->hMenu, (UINT)idx, MF_BYPOSITION | (enabled ? MF_ENABLED : (MF_DISABLED | MF_GRAYED)));
 }
 
 bool SDL_GetTrayEntryEnabled(SDL_TrayEntry *entry)
@@ -978,11 +1027,19 @@ bool SDL_GetTrayEntryEnabled(SDL_TrayEntry *entry)
         return false;
     }
 
+    const int idx = find_tray_entry_index(entry->parent, entry);
+    if (idx < 0) {
+        return false;
+    }
+
     MENUITEMINFOW mii;
+    SDL_zero(mii);
     mii.cbSize = sizeof(MENUITEMINFOW);
     mii.fMask = MIIM_STATE;
 
-    GetMenuItemInfoW(entry->parent->hMenu, (UINT) entry->id, FALSE, &mii);
+    if (!GetMenuItemInfoW(entry->parent->hMenu, (UINT)idx, TRUE, &mii)) {
+        return false;
+    }
 
     return ((mii.fState & MFS_DISABLED) == 0);
 }
@@ -1063,16 +1120,20 @@ void SDL_DestroyTray(SDL_Tray *tray)
 
     Shell_NotifyIconW(NIM_DELETE, &tray->nid);
 
+    if (tray->hwnd) {
+        SetWindowLongPtr(tray->hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(tray->hwnd);
+        tray->hwnd = NULL;
+    }
+
     if (tray->menu) {
         DestroySDLMenu(tray->menu);
+        tray->menu = NULL;
     }
 
     if (tray->icon) {
         DestroyIcon(tray->icon);
-    }
-
-    if (tray->hwnd) {
-        DestroyWindow(tray->hwnd);
+        tray->icon = NULL;
     }
 
     SDL_free(tray);

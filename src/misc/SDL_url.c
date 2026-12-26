@@ -35,7 +35,16 @@ bool SDL_OpenURL(const char *url)
 
 char *SDL_EncodeURL(const char *str, const char *no_encode_chars)
 {
+    CHECK_PARAM(!str) {
+        SDL_InvalidParamError("str");
+        return NULL;
+    }
+
     const size_t slen = SDL_strlen(str) + 1;
+    if (slen > SDL_SIZE_MAX - 64) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
     size_t allocation = slen + 64;   // at least this long plus a little more, in case one allocation covers it.
     size_t dsti = 0;
     char *retval = (char *) SDL_malloc(allocation);
@@ -45,6 +54,11 @@ char *SDL_EncodeURL(const char *str, const char *no_encode_chars)
 
     for (size_t i = 0; i < slen; i++) {
         if (dsti >= (allocation - 4)) {
+            if (allocation > SDL_SIZE_MAX - 64) {
+                SDL_free(retval);
+                SDL_OutOfMemory();
+                return NULL;
+            }
             allocation += 64;
             char *ptr = (char *) SDL_realloc(retval, allocation);
             if (!ptr) {
