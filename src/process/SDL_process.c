@@ -69,10 +69,14 @@ SDL_Process *SDL_CreateProcessWithProperties(SDL_PropertiesID props)
         return NULL;
     }
     process->background = SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, false);
+    process->kill_on_exit = SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN, false);
+    process->process_group = process->kill_on_exit ||
+                             SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN, false);
 
     process->props = SDL_CreateProperties();
     if (!process->props ||
-        !SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, process->background)) {
+        !SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, process->background) ||
+        !SDL_SetBooleanProperty(process->props, SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN, process->process_group)) {
         SDL_DestroyProcess(process);
         return NULL;
     }
@@ -213,6 +217,10 @@ void SDL_DestroyProcess(SDL_Process *process)
 
     // Check to see if the process has exited, will reap zombies on POSIX platforms
     if (process->alive) {
+        SDL_WaitProcess(process, false, NULL);
+    }
+    if (process->kill_on_exit && process->alive) {
+        SDL_SYS_KillProcess(process, true);
         SDL_WaitProcess(process, false, NULL);
     }
 

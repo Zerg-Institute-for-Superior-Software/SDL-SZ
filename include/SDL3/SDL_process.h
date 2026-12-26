@@ -210,6 +210,21 @@ typedef enum SDL_ProcessIO
  *   property is only important if you want to start programs that does
  *   non-standard command-line processing, and in most cases using
  *   `SDL_PROP_PROCESS_CREATE_ARGS_POINTER` is sufficient.
+ * - `SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN`: true to place the new
+ *   process in its own managed process group (a POSIX process group via
+ *   `POSIX_SPAWN_SETPGROUP`, or a Windows Job Object). When enabled,
+ *   SDL_KillProcess() terminates the entire process tree rather than only the
+ *   direct child process.
+ * - `SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN`: true to bind the lifetime
+ *   of the spawned process tree to the SDL_Process handle and parent process.
+ *   Implies `SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN`; destroying the
+ *   SDL_Process handle (or abrupt parent exit on Windows via
+ *   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) terminates the child process tree.
+ * - `SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN`: true to suppress creating a
+ *   console window on Windows (`CREATE_NO_WINDOW`) without detaching the
+ *   process or discarding exit codes as
+ *   `SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN` does. Ignored on platforms
+ *   without console windows.
  *
  * On POSIX platforms, wait() and waitpid(-1, ...) should not be called, and
  * SIGCHLD should not be ignored or handled because those would prevent SDL
@@ -247,6 +262,9 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Process * SDLCALL SDL_CreateProcessWithPro
 #define SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN    "SDL.process.create.stderr_to_stdout"
 #define SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN          "SDL.process.create.background"
 #define SDL_PROP_PROCESS_CREATE_CMDLINE_STRING              "SDL.process.create.cmdline"
+#define SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN       "SDL.process.create.process_group"
+#define SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN        "SDL.process.create.kill_on_exit"
+#define SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN              "SDL.process.create.hidden"
 
 /**
  * Get the properties associated with a process.
@@ -265,6 +283,8 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Process * SDLCALL SDL_CreateProcessWithPro
  *   `SDL_PROP_PROCESS_CREATE_STDERR_NUMBER` set to `SDL_PROCESS_STDIO_APP`.
  * - `SDL_PROP_PROCESS_BACKGROUND_BOOLEAN`: true if the process is running in
  *   the background.
+ * - `SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN`: true if the process was created
+ *   in its own managed process group / job object.
  *
  * \param process the process to query.
  * \returns a valid property ID on success or 0 on failure; call
@@ -283,7 +303,8 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetProcessProperties(SDL_Proces
 #define SDL_PROP_PROCESS_STDIN_POINTER      "SDL.process.stdin"
 #define SDL_PROP_PROCESS_STDOUT_POINTER     "SDL.process.stdout"
 #define SDL_PROP_PROCESS_STDERR_POINTER     "SDL.process.stderr"
-#define SDL_PROP_PROCESS_BACKGROUND_BOOLEAN "SDL.process.background"
+#define SDL_PROP_PROCESS_BACKGROUND_BOOLEAN    "SDL.process.background"
+#define SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN "SDL.process.process_group"
 
 /**
  * Read all the output from a process.

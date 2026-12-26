@@ -190,6 +190,20 @@ static int RunChild(char *argv[])
         }
         return 0;
     }
+    if (SDL_strcmp(argv[0], "spawn_grandchild") == 0) {
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            SDL_Delay(20000);
+            _exit(0);
+        }
+        if (gpid < 0) {
+            return 98;
+        }
+        printf("grandchild=%lld\n", (long long)gpid);
+        fflush(stdout);
+        SDL_Delay(20000);
+        return 0;
+    }
     return 99;
 }
 
@@ -1056,6 +1070,102 @@ static void current_process_id_and_name(void)
     SDL_Quit();
 }
 
+static bool ReadLineWithTimeout(SDL_Process *process, char *buf, size_t bufsize, Uint64 timeout_ms)
+{
+    SDL_IOStream *io = SDL_GetProcessOutput(process);
+    const Uint64 deadline = SDL_GetTicks() + timeout_ms;
+    size_t len = 0;
+    buf[0] = '\0';
+    while (len + 1 < bufsize) {
+        const size_t got = SDL_ReadIO(io, buf + len, bufsize - 1 - len);
+        len += got;
+        buf[len] = '\0';
+        if (SDL_strchr(buf, '\n') != NULL) {
+            return true;
+        }
+        if (got == 0) {
+            if (SDL_GetIOStatus(io) != SDL_IO_STATUS_NOT_READY || SDL_GetTicks() >= deadline) {
+                return false;
+            }
+            SDL_Delay(5);
+        }
+    }
+    return false;
+}
+
+static bool WaitProcessDead(pid_t pid, Uint64 timeout_ms)
+{
+    const Uint64 deadline = SDL_GetTicks() + timeout_ms;
+    while (IsBackgroundProcessAlive(pid)) {
+        if (SDL_GetTicks() >= deadline) {
+            return false;
+        }
+        SDL_Delay(10);
+    }
+    return true;
+}
+
+static void process_group_and_kill_on_exit(void)
+{
+    const char *args[] = { program, "--child", "spawn_grandchild", NULL };
+    char line[128];
+    const char *eq;
+    pid_t child_pid;
+    pid_t grand_pid;
+    SDL_PropertiesID props;
+    SDL_Process *process;
+    int exitcode = 0;
+
+    /* Subtest 1: SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN terminates full process tree on KillProcess. */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN, true));
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    CHECK(SDL_GetBooleanProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN, false));
+    child_pid = (pid_t)SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
+    REQUIRE(child_pid > 0);
+    REQUIRE(ReadLineWithTimeout(process, line, sizeof(line), 5000));
+    eq = SDL_strstr(line, "grandchild=");
+    REQUIRE(eq != NULL);
+    grand_pid = (pid_t)SDL_strtoll(eq + 11, NULL, 10);
+    REQUIRE(grand_pid > 0);
+    CHECK_INT((int)getpgid(child_pid), (int)child_pid);
+    CHECK_INT((int)getpgid(grand_pid), (int)child_pid);
+    CHECK(SDL_KillProcess(process, true));
+    CHECK(SDL_WaitProcess(process, true, &exitcode));
+    CHECK(exitcode < 0);
+    if (!WaitProcessDead(grand_pid, 3000)) {
+        kill(grand_pid, SIGKILL);
+        CHECK(!"grandchild exited when process group was killed");
+    }
+    SDL_DestroyProcess(process);
+
+    /* Subtest 2: SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN terminates tree on SDL_DestroyProcess. */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN, true));
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    CHECK(SDL_GetBooleanProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN, false));
+    REQUIRE(ReadLineWithTimeout(process, line, sizeof(line), 5000));
+    eq = SDL_strstr(line, "grandchild=");
+    REQUIRE(eq != NULL);
+    grand_pid = (pid_t)SDL_strtoll(eq + 11, NULL, 10);
+    REQUIRE(grand_pid > 0);
+    SDL_DestroyProcess(process);
+    if (!WaitProcessDead(grand_pid, 3000)) {
+        kill(grand_pid, SIGKILL);
+        CHECK(!"grandchild exited when kill_on_exit process was destroyed");
+    }
+}
+
 static const RegressionCase cases[] = {
     { "child_ignored_signals", child_ignored_signals },
     { "read_out_of_memory", read_out_of_memory },
@@ -1072,6 +1182,7 @@ static const RegressionCase cases[] = {
     { "destroy_running_process", destroy_running_process },
     { "wait_background_zombie", wait_background_zombie },
     { "current_process_id_and_name", current_process_id_and_name },
+    { "process_group_and_kill_on_exit", process_group_and_kill_on_exit },
     { NULL, NULL }
 };
 

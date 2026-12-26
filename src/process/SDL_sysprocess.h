@@ -32,6 +32,8 @@ struct SDL_Process
 {
     bool alive;
     bool background;
+    bool process_group;
+    bool kill_on_exit;
     int exitcode;
     SDL_PropertiesID props;
     SDL_ProcessData *internal;

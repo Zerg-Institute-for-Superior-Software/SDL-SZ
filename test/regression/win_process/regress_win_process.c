@@ -898,6 +898,87 @@ static void current_process_id_and_name(void)
     SDL_Quit();
 }
 
+static void process_group_job_and_hidden(void)
+{
+    const char *exit7_args[] = { GetChildPath(), "exit7", NULL };
+    const char *tree_args[] = { GetChildPath(), "spawn_grandchild", NULL };
+    char buffer[256];
+    const char *eq;
+    DWORD grand_pid;
+    HANDLE hGrand;
+    SDL_PropertiesID props;
+    SDL_Process *process;
+    int exitcode = -1;
+
+    bad_closes = 0;
+
+    /* Subtest 1: SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN hides console while preserving exit code. */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)exit7_args));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN, true));
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    CHECK(!SDL_GetBooleanProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_BACKGROUND_BOOLEAN, true));
+    CHECK(SDL_WaitProcess(process, true, &exitcode));
+    CHECK_INT(exitcode, 7);
+    SDL_DestroyProcess(process);
+
+    /* Subtest 2: SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN kills entire job tree via TerminateJobObject. */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)tree_args));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_PROCESS_GROUP_BOOLEAN, true));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN, true));
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    CHECK(SDL_GetBooleanProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN, false));
+    REQUIRE(ReadOutput(process, "\n", buffer, sizeof(buffer), 5000));
+    eq = SDL_strstr(buffer, "grandchild=");
+    REQUIRE(eq != NULL);
+    grand_pid = (DWORD)SDL_strtoul(eq + 11, NULL, 10);
+    REQUIRE(grand_pid != 0);
+    hGrand = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, grand_pid);
+    REQUIRE(hGrand != NULL);
+    CHECK(SDL_KillProcess(process, true));
+    CHECK(WaitForExit(process, 3000));
+    if (WaitForSingleObject(hGrand, 3000) != WAIT_OBJECT_0) {
+        TerminateProcess(hGrand, 1);
+        CHECK(!"grandchild terminated by job object on KillProcess");
+    }
+    CloseHandle(hGrand);
+    SDL_DestroyProcess(process);
+
+    /* Subtest 3: SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN terminates tree on SDL_DestroyProcess. */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)tree_args));
+    REQUIRE(SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_KILL_ON_EXIT_BOOLEAN, true));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN, true));
+    process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(process != NULL);
+    CHECK(SDL_GetBooleanProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PROCESS_GROUP_BOOLEAN, false));
+    REQUIRE(ReadOutput(process, "\n", buffer, sizeof(buffer), 5000));
+    eq = SDL_strstr(buffer, "grandchild=");
+    REQUIRE(eq != NULL);
+    grand_pid = (DWORD)SDL_strtoul(eq + 11, NULL, 10);
+    REQUIRE(grand_pid != 0);
+    hGrand = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, grand_pid);
+    REQUIRE(hGrand != NULL);
+    SDL_DestroyProcess(process);
+    if (WaitForSingleObject(hGrand, 3000) != WAIT_OBJECT_0) {
+        TerminateProcess(hGrand, 1);
+        CHECK(!"grandchild terminated by JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on DestroyProcess");
+    }
+    CloseHandle(hGrand);
+    CHECK_INT(bad_closes, 0);
+}
+
 static const RegressionCase cases[] = {
     { "stop_console_child", stop_console_child },
     { "backslashes_before_quote", backslashes_before_quote },
@@ -916,6 +997,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory", out_of_memory },
     { "streams_out_of_memory", streams_out_of_memory },
     { "current_process_id_and_name", current_process_id_and_name },
+    { "process_group_job_and_hidden", process_group_job_and_hidden },
     { NULL, NULL }
 };
 

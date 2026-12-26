@@ -26,4 +26,5 @@ add_sdl_regression_test(win_process
         out_of_memory
         streams_out_of_memory
         current_process_id_and_name
+        process_group_job_and_hidden
 )

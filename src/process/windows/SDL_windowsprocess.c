@@ -36,6 +36,7 @@ static CRITICAL_SECTION create_process_lock;
 
 struct SDL_ProcessData {
     PROCESS_INFORMATION process_information;
+    HANDLE job_handle;
 };
 
 static void CleanupStream(void *userdata, void *value)
@@ -341,6 +342,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     SDL_ProcessIO stderr_option = (SDL_ProcessIO)SDL_GetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_INHERITED);
     bool redirect_stderr = SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, false) &&
                            !SDL_HasProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER);
+    bool hidden = SDL_GetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_HIDDEN_BOOLEAN, false);
     LPWSTR createprocess_cmdline = NULL;
     LPWSTR createprocess_env = NULL;
     LPWSTR createprocess_cwd = NULL;
@@ -422,6 +424,26 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
             stderr_option = SDL_PROCESS_STDIO_NULL;
         }
         creation_flags |= CREATE_NO_WINDOW;
+    } else if (hidden) {
+        creation_flags |= CREATE_NO_WINDOW;
+    }
+
+    if (process->process_group) {
+        data->job_handle = CreateJobObjectW(NULL, NULL);
+        if (!data->job_handle) {
+            WIN_SetError("CreateJobObjectW()");
+            goto done;
+        }
+        if (process->kill_on_exit) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_info;
+            SDL_zero(job_info);
+            job_info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(data->job_handle, JobObjectExtendedLimitInformation, &job_info, sizeof(job_info))) {
+                WIN_SetError("SetInformationJobObject()");
+                goto done;
+            }
+        }
+        creation_flags |= CREATE_SUSPENDED;
     }
 
     switch (stdin_option) {
@@ -584,6 +606,27 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         goto done;
     }
 
+    if (data->job_handle) {
+        if (!AssignProcessToJobObject(data->job_handle, data->process_information.hProcess)) {
+            WIN_SetError("AssignProcessToJobObject()");
+            TerminateProcess(data->process_information.hProcess, 1);
+            CloseHandle(data->process_information.hThread);
+            CloseHandle(data->process_information.hProcess);
+            data->process_information.hThread = INVALID_HANDLE_VALUE;
+            data->process_information.hProcess = INVALID_HANDLE_VALUE;
+            goto done;
+        }
+        if (ResumeThread(data->process_information.hThread) == (DWORD)-1) {
+            WIN_SetError("ResumeThread()");
+            TerminateJobObject(data->job_handle, 1);
+            CloseHandle(data->process_information.hThread);
+            CloseHandle(data->process_information.hProcess);
+            data->process_information.hThread = INVALID_HANDLE_VALUE;
+            data->process_information.hProcess = INVALID_HANDLE_VALUE;
+            goto done;
+        }
+    }
+
     SDL_SetNumberProperty(process->props, SDL_PROP_PROCESS_PID_NUMBER, data->process_information.dwProcessId);
 
     result = true;
@@ -619,6 +662,10 @@ done:
     SDL_free(envp);
 
     if (!result) {
+        if (data->job_handle) {
+            CloseHandle(data->job_handle);
+            data->job_handle = NULL;
+        }
         if (stdin_pipe[WRITE_END] != INVALID_HANDLE_VALUE) {
             CloseHandle(stdin_pipe[WRITE_END]);
         }
@@ -655,6 +702,12 @@ bool SDL_SYS_KillProcess(SDL_Process *process, bool force)
             return true;
         }
         // Don't use GenerateConsoleCtrlEvent() here. The process isn't the root of a process group, so the event could reach this application.
+    }
+    if (process->internal->job_handle) {
+        if (!TerminateJobObject(process->internal->job_handle, 1)) {
+            return WIN_SetError("TerminateJobObject failed");
+        }
+        return true;
     }
     if (!TerminateProcess(process->internal->process_information.hProcess, 1)) {
         return WIN_SetError("TerminateProcess failed");
@@ -703,6 +756,9 @@ void SDL_SYS_DestroyProcess(SDL_Process *process)
         SDL_CloseIO(io);
     }
     if (data) {
+        if (data->job_handle) {
+            CloseHandle(data->job_handle);
+        }
         if (data->process_information.hThread != INVALID_HANDLE_VALUE) {
             CloseHandle(data->process_information.hThread);
         }

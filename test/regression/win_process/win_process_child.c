@@ -55,6 +55,28 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    /* Spawns a sleeping grandchild and prints its PID, then sleeps */
+    if (strcmp(mode, "spawn_grandchild") == 0) {
+        char cmdline[1024];
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        ZeroMemory(&pi, sizeof(pi));
+        _snprintf(cmdline, sizeof(cmdline), "\"%s\" sleep", argv[0]);
+        cmdline[sizeof(cmdline) - 1] = '\0';
+        if (!CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            fprintf(stderr, "CreateProcessA failed: %lu\n", (unsigned long)GetLastError());
+            return 98;
+        }
+        printf("grandchild=%lu\n", (unsigned long)pi.dwProcessId);
+        fflush(stdout);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        Sleep(20000);
+        return 0;
+    }
+
     fprintf(stderr, "unknown mode '%s'\n", mode);
     return 99;
 }

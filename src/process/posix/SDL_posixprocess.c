@@ -172,11 +172,12 @@ static void UnblockThreadSignals(sigset_t *mask)
 }
 
 // A new process should start with the signal state of the application, without the changes that SDL made
-static bool SetSpawnSignals(posix_spawnattr_t *attr)
+static bool SetSpawnAttributes(posix_spawnattr_t *attr, bool process_group)
 {
     struct sigaction action;
     sigset_t mask;
     sigset_t default_signals;
+    short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
     int result;
 
 #ifdef SDL_THREADS_DISABLED
@@ -197,11 +198,15 @@ static bool SetSpawnSignals(posix_spawnattr_t *attr)
     if (result == 0) {
         result = posix_spawnattr_setsigdefault(attr, &default_signals);
     }
+    if (result == 0 && process_group) {
+        flags |= POSIX_SPAWN_SETPGROUP;
+        result = posix_spawnattr_setpgroup(attr, 0);
+    }
     if (result == 0) {
-        result = posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+        result = posix_spawnattr_setflags(attr, flags);
     }
     if (result != 0) {
-        return SDL_SetError("Couldn't set the signals of the process: %s", strerror(result));
+        return SDL_SetError("Couldn't set the spawn attributes of the process: %s", strerror(result));
     }
     return true;
 }
@@ -352,7 +357,7 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
         goto posix_spawn_fail_attr;
     }
 
-    if (!SetSpawnSignals(&attr)) {
+    if (!SetSpawnAttributes(&attr, process->process_group)) {
         goto posix_spawn_fail_all;
     }
 
@@ -638,7 +643,18 @@ posix_spawn_fail_none:
 
 bool SDL_SYS_KillProcess(SDL_Process *process, bool force)
 {
-    int ret = kill(process->internal->pid, force ? SIGKILL : SIGTERM);
+    const int sig = force ? SIGKILL : SIGTERM;
+    const pid_t pid = process->internal->pid;
+    int ret;
+
+    if (process->process_group && pid > 0) {
+        ret = kill(-pid, sig);
+        if (ret < 0 && errno == ESRCH) {
+            ret = kill(pid, sig);
+        }
+    } else {
+        ret = kill(pid, sig);
+    }
     if (ret == 0) {
         return true;
     } else {

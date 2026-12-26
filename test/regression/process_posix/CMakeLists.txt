@@ -20,6 +20,7 @@ add_sdl_regression_test(process_posix
         destroy_running_process
         wait_background_zombie
         current_process_id_and_name
+        process_group_and_kill_on_exit
 )
 
 # The same for platforms that don't have pipe2()
