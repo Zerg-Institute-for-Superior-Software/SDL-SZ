@@ -23,6 +23,7 @@
 
 #ifdef SDL_GPU_METAL
 
+#include <TargetConditionals.h>
 #include <Metal/Metal.h>
 #include <QuartzCore/CoreAnimation.h>
 #include <CoreVideo/CoreVideo.h>
@@ -5485,6 +5486,7 @@ static bool METAL_INTERNAL_Submit(
             if (windowData->layer.presentsWithTransaction != presentWithTransaction) {
                 windowData->layer.presentsWithTransaction = presentWithTransaction;
             }
+#if !TARGET_OS_SIMULATOR
             if ((renderer->lowLatency || renderer->useDisplayLink) &&
                 windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
                 windowData->presentTracker != NULL) {
@@ -5508,6 +5510,7 @@ static bool METAL_INTERNAL_Submit(
                     }
                 }
             }
+#endif
             if (presentWithTransaction) {
                 // Presented after commit, below
                 if (!transactionDrawables) {
@@ -6018,9 +6021,10 @@ static XrResult METAL_CreateXRSession(
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 }
 
-#if (defined(__MAC_13_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_13_0) || \
-    (defined(__IPHONE_16_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_16_0) || \
-    (defined(__TVOS_16_0) && __TV_OS_VERSION_MAX_ALLOWED >= __TVOS_16_0)
+#if !TARGET_OS_SIMULATOR && \
+    ((defined(__MAC_13_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_13_0) || \
+     (defined(__IPHONE_16_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_16_0) || \
+     (defined(__TVOS_16_0) && __TV_OS_VERSION_MAX_ALLOWED >= __TVOS_16_0))
 #define SDL_METAL_HAVE_IO_QUEUE 1
 #else
 #define SDL_METAL_HAVE_IO_QUEUE 0
