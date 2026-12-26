@@ -308,11 +308,15 @@ struct __CFRunLoop
     CFRunLoopSourceRef source;
     bool signaled;
     bool stopped;
+    bool is_transient;
+    bool alive;
 };
 
-static struct __CFRunLoop main_loop;
-static struct __CFRunLoop device_loop;
+static struct __CFRunLoop main_loop = { NULL, false, false, false, true };
+static struct __CFRunLoop device_loop = { NULL, false, false, false, true };
 static pthread_t main_thread;
+static pthread_key_t transient_loop_key;
+static bool transient_loop_key_initialized;
 static pthread_mutex_t loop_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t loop_condition = PTHREAD_COND_INITIALIZER;
 
@@ -323,6 +327,12 @@ CFRunLoopRef CFRunLoopGetMain(void)
 
 CFRunLoopRef CFRunLoopGetCurrent(void)
 {
+    if (transient_loop_key_initialized) {
+        CFRunLoopRef transient = (CFRunLoopRef)pthread_getspecific(transient_loop_key);
+        if (transient) {
+            return transient;
+        }
+    }
     return pthread_equal(pthread_self(), main_thread) ? &main_loop : &device_loop;
 }
 
@@ -330,7 +340,7 @@ SInt32 CFRunLoopRunInMode(CFStringRef mode, CFTimeInterval seconds, Boolean retu
 {
     CFRunLoopRef loop = CFRunLoopGetCurrent();
 
-    if (loop == &main_loop) {
+    if (loop == &main_loop || loop->is_transient) {
         return kCFRunLoopRunTimedOut;
     }
 
@@ -386,6 +396,8 @@ struct __IOHIDManager
     CFTypeID type;
     int vendor;
     int product;
+    CFRunLoopRef scheduled_loop;
+    int schedule_count;
 };
 
 struct __IOHIDDevice
@@ -458,12 +470,27 @@ IOReturn IOHIDManagerClose(IOHIDManagerRef manager, IOOptionBits options)
 
 void IOHIDManagerSetDeviceMatching(IOHIDManagerRef manager, CFDictionaryRef matching)
 {
+    /* Mirrors macOS 15.2 __IOHIDManagerDeviceAdded -> CFRunLoopAddSource -> __CFCheckCFInfoPACSignature:
+     * dereferencing a scheduled CFRunLoop belonging to an exited thread triggers UAF / crash. */
+    if (manager->scheduled_loop != NULL) {
+        CHECK(manager->scheduled_loop->alive);
+    }
     manager->vendor = matching ? matching->vendor : 0;
     manager->product = matching ? matching->product : 0;
 }
 
 void IOHIDManagerScheduleWithRunLoop(IOHIDManagerRef manager, CFRunLoopRef loop, CFStringRef mode)
 {
+    REQUIRE(loop != NULL);
+    CHECK(loop->alive);
+    manager->scheduled_loop = loop;
+    manager->schedule_count++;
+}
+
+void IOHIDManagerUnscheduleFromRunLoop(IOHIDManagerRef manager, CFRunLoopRef loop, CFStringRef mode)
+{
+    CHECK(manager->scheduled_loop == loop);
+    manager->scheduled_loop = NULL;
 }
 
 CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef manager)
@@ -678,9 +705,77 @@ static void test_enumerate_filtered_usages(void)
     hid_exit();
 }
 
+static void *enumerate_worker_thread(void *arg)
+{
+    int *found_count = (int *)arg;
+    struct __CFRunLoop *worker_loop = (struct __CFRunLoop *)calloc(1, sizeof(*worker_loop));
+    struct hid_device_info *devs;
+    struct hid_device_info *cur;
+    int count = 0;
+
+    REQUIRE(worker_loop != NULL);
+    worker_loop->is_transient = true;
+    worker_loop->alive = true;
+    REQUIRE(pthread_setspecific(transient_loop_key, worker_loop) == 0);
+
+    devs = hid_enumerate(0, 0);
+    for (cur = devs; cur != NULL; cur = cur->next) {
+        count++;
+    }
+    hid_free_enumeration(devs);
+    *found_count = count;
+
+    /* Simulate CoreFoundation destroying the thread's CFRunLoop on pthread exit */
+    REQUIRE(pthread_setspecific(transient_loop_key, NULL) == 0);
+    worker_loop->alive = false;
+    free(worker_loop);
+    return NULL;
+}
+
+/* Calling hid_enumerate() from a transient worker thread that subsequently exits must not
+ * leave hid_mgr scheduled on that thread's destroyed CFRunLoopRef (#56 / macOS 15.2 PAC crash). */
+static void test_enumerate_from_exited_worker_thread(void)
+{
+    static const int keyboard[] = { 6, 0 };
+    static const int both[] = { 6, 5, 4, 0 };
+    pthread_t worker1, worker2;
+    int count1 = 0, count2 = 0;
+    struct hid_device_info *devs;
+
+    main_thread = pthread_self();
+    REQUIRE(pthread_key_create(&transient_loop_key, NULL) == 0);
+    transient_loop_key_initialized = true;
+    add_device(0, 0x046D, 0xB342, "Keyboard", "k1", keyboard);
+    add_device(1, 0x046D, 0xC216, "Both", "b1", both);
+
+    /* Worker 1 initializes hid_mgr and enumerates, then exits and frees its CFRunLoop */
+    REQUIRE(pthread_create(&worker1, NULL, enumerate_worker_thread, &count1) == 0);
+    REQUIRE(pthread_join(worker1, NULL) == 0);
+    CHECK_INT(count1, 2);
+    REQUIRE(hid_mgr != NULL);
+    CHECK(hid_mgr->scheduled_loop == NULL);
+
+    /* Subsequent enumeration on main thread and another transient worker must not touch worker 1's freed runloop */
+    devs = hid_enumerate(0x046D, 0xC216);
+    REQUIRE(devs != NULL);
+    hid_free_enumeration(devs);
+    CHECK(hid_mgr->scheduled_loop == NULL);
+
+    REQUIRE(pthread_create(&worker2, NULL, enumerate_worker_thread, &count2) == 0);
+    REQUIRE(pthread_join(worker2, NULL) == 0);
+    CHECK_INT(count2, 2);
+    CHECK(hid_mgr->scheduled_loop == NULL);
+    CHECK(hid_mgr->schedule_count >= 3);
+
+    hid_exit();
+    transient_loop_key_initialized = false;
+    pthread_key_delete(transient_loop_key);
+}
+
 static const RegressionCase cases[] = {
     { "info_of_filtered_device", test_info_of_filtered_device },
     { "enumerate_filtered_usages", test_enumerate_filtered_usages },
+    { "enumerate_from_exited_worker_thread", test_enumerate_from_exited_worker_thread },
     { NULL, NULL }
 };
 

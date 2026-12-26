@@ -116,6 +116,7 @@ static struct hid_api_version api_version = {
 };
 
 /* - Run context - */
+static	pthread_mutex_t hid_mgr_mutex = PTHREAD_MUTEX_INITIALIZER;
 static	IOHIDManagerRef hid_mgr = 0x0;
 static	int is_macos_10_10_or_greater = 0;
 static	IOOptionBits device_open_options = 0;
@@ -443,14 +444,20 @@ static wchar_t *dup_wcs(const wchar_t *s)
 	return ret;
 }
 
-/* Initialize the IOHIDManager. Return 0 for success and -1 for failure. */
+/* Initialize the IOHIDManager. Return 0 for success and -1 for failure.
+   Caller must hold hid_mgr_mutex. */
 static int init_hid_manager(void)
 {
-	/* Initialize all the HID Manager Objects */
+	/* Initialize all the HID Manager Objects.
+	   Do not permanently bind hid_mgr to CFRunLoopGetCurrent(): if a
+	   short-lived worker thread initializes HIDAPI and later exits,
+	   CoreFoundation destroys that thread's CFRunLoopRef and subsequent
+	   IOHIDManagerSetDeviceMatching() calls crash on the dangling run loop
+	   reference. hid_enumerate() transiently schedules and unschedules
+	   hid_mgr on the caller's live run loop instead. */
 	hid_mgr = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
 	if (hid_mgr) {
 		IOHIDManagerSetDeviceMatching(hid_mgr, NULL);
-		IOHIDManagerScheduleWithRunLoop(hid_mgr, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 		return 0;
 	}
 
@@ -468,10 +475,7 @@ HID_API_EXPORT const char* HID_API_CALL hid_version_str(void)
 	return HID_API_VERSION_STR;
 }
 
-/* Initialize the IOHIDManager if necessary. This is the public function, and
-   it is safe to call this function repeatedly. Return 0 for success and -1
-   for failure. */
-int HID_API_EXPORT hid_init(void)
+static int hid_init_locked(void)
 {
 	register_global_error(NULL);
 
@@ -485,8 +489,21 @@ int HID_API_EXPORT hid_init(void)
 	return 0;
 }
 
+/* Initialize the IOHIDManager if necessary. This is the public function, and
+   it is safe to call this function repeatedly. Return 0 for success and -1
+   for failure. */
+int HID_API_EXPORT hid_init(void)
+{
+	int res;
+	pthread_mutex_lock(&hid_mgr_mutex);
+	res = hid_init_locked();
+	pthread_mutex_unlock(&hid_mgr_mutex);
+	return res;
+}
+
 int HID_API_EXPORT hid_exit(void)
 {
+	pthread_mutex_lock(&hid_mgr_mutex);
 	if (hid_mgr) {
 		/* Close the HID manager. */
 		IOHIDManagerClose(hid_mgr, kIOHIDOptionsTypeNone);
@@ -496,6 +513,7 @@ int HID_API_EXPORT hid_exit(void)
 
 	/* Free global error message */
 	register_global_error(NULL);
+	pthread_mutex_unlock(&hid_mgr_mutex);
 
 	return 0;
 }
@@ -758,11 +776,20 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 	CFIndex num_devices;
 	int i;
 
+	pthread_mutex_lock(&hid_mgr_mutex);
+
 	/* Set up the HID Manager if it hasn't been done */
-	if (hid_init() < 0) {
+	if (hid_init_locked() < 0) {
+		pthread_mutex_unlock(&hid_mgr_mutex);
 		return NULL;
 	}
-	/* register_global_error: global error is set/reset by hid_init */
+	/* register_global_error: global error is set/reset by hid_init_locked */
+
+	/* Transiently schedule hid_mgr on the calling thread's live run loop
+	   and unschedule before returning so exited worker threads never leave
+	   hid_mgr referencing a destroyed CFRunLoopRef. */
+	CFRunLoopRef current_run_loop = CFRunLoopGetCurrent();
+	IOHIDManagerScheduleWithRunLoop(hid_mgr, current_run_loop, kCFRunLoopDefaultMode);
 
 	/* give the IOHIDManager a chance to update itself */
 	process_pending_events();
@@ -790,6 +817,9 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 	}
 
 	CFSetRef device_set = IOHIDManagerCopyDevices(hid_mgr);
+
+	IOHIDManagerUnscheduleFromRunLoop(hid_mgr, current_run_loop, kCFRunLoopDefaultMode);
+	pthread_mutex_unlock(&hid_mgr_mutex);
 
 	IOHIDDeviceRef *device_array = NULL;
 

@@ -26,6 +26,7 @@ if(SDL_HIDAPI)
         CASES
             info_of_filtered_device
             enumerate_filtered_usages
+            enumerate_from_exited_worker_thread
     )
     # uint64_t is unsigned long long on macOS
     target_compile_options(regress_apple_hid PRIVATE -Wno-format)

@@ -36,6 +36,7 @@ extern IOHIDManagerRef IOHIDManagerCreate(CFAllocatorRef allocator, IOOptionBits
 extern IOReturn IOHIDManagerClose(IOHIDManagerRef manager, IOOptionBits options);
 extern void IOHIDManagerSetDeviceMatching(IOHIDManagerRef manager, CFDictionaryRef matching);
 extern void IOHIDManagerScheduleWithRunLoop(IOHIDManagerRef manager, CFRunLoopRef loop, CFStringRef mode);
+extern void IOHIDManagerUnscheduleFromRunLoop(IOHIDManagerRef manager, CFRunLoopRef loop, CFStringRef mode);
 extern CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef manager);
 
 extern IOHIDDeviceRef IOHIDDeviceCreate(CFAllocatorRef allocator, io_service_t service);
