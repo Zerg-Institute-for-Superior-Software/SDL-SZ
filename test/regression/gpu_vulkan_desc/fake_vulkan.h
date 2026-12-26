@@ -57,7 +57,7 @@ typedef struct FakeObject
     Uint32 num_sets; /* pipeline layouts, and pipelines of that layout */
     struct FakeObject *set_layouts[4];
 
-    bool signaled; /* semaphores */
+    bool signaled; /* semaphores and fences */
 
     void *user_data; /* a test can put something here that is freed with the object */
 } FakeObject;
@@ -313,7 +313,7 @@ FAKE_CREATE_FUNCTION(Buffer, VK_OBJECT_TYPE_BUFFER, object->size = info->size)
 FAKE_CREATE_FUNCTION(CommandPool, VK_OBJECT_TYPE_COMMAND_POOL, (void)0)
 FAKE_CREATE_FUNCTION(DescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, FakeRecordPoolSizes(object, info))
 FAKE_CREATE_FUNCTION(DescriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, FakeRecordSetLayout(object, info))
-FAKE_CREATE_FUNCTION(Fence, VK_OBJECT_TYPE_FENCE, (void)0)
+FAKE_CREATE_FUNCTION(Fence, VK_OBJECT_TYPE_FENCE, object->signaled = ((info->flags & VK_FENCE_CREATE_SIGNALED_BIT) != 0))
 FAKE_CREATE_FUNCTION(Framebuffer, VK_OBJECT_TYPE_FRAMEBUFFER, FakeRecordAttachments(object, info->attachmentCount, info->pAttachments))
 FAKE_CREATE_FUNCTION(Image, VK_OBJECT_TYPE_IMAGE, (object->format = info->format, object->size = (VkDeviceSize)info->extent.width * info->extent.height * info->extent.depth * info->arrayLayers * 32))
 FAKE_CREATE_FUNCTION(ImageView, VK_OBJECT_TYPE_IMAGE_VIEW, FakeRecordImageView(object, info))

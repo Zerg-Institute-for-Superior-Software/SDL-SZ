@@ -423,15 +423,16 @@ public class HIDRegression {
         try {
             check(claimEntered.await(2, java.util.concurrent.TimeUnit.SECONDS), "openDevice() entered claimInterface()");
             manager.closeDevice(DEVICE);
-            check(done.await(2, java.util.concurrent.TimeUnit.SECONDS), "closeDevice() completed connection close");
             claimGate.countDown();
             opener.join(2000);
+            check(done.await(2, java.util.concurrent.TimeUnit.SECONDS), "closeDevice() completed connection close");
         } catch (InterruptedException e) {
             check(false, "interrupted waiting for open/close race");
         }
         check(!opener.isAlive(), "opener thread finished cleanly");
         check(!openResult[0], "openDevice() aborted cleanly after concurrent close()");
-        check(usb.connection.releaseCalls.get() >= 1, "claimed interface released after open/close race");
+        checkEqual(usb.connection.releaseCalls.get(), 1, "claimed interface released exactly once after open/close race");
+        checkEqual(usb.connection.closeCalls.get(), 1, "connection closed exactly once after open/close race");
         HIDDeviceManager.release(manager);
     }
 
@@ -561,6 +562,85 @@ public class HIDRegression {
             check(false, "interrupted waiting for replacement connection close");
         }
         HIDDeviceManager.release(manager);
+
+        /* Case 4: Two concurrent open() calls racing mid-claimInterface() must not double-close
+         * the superseded connection or disturb the winning open(). */
+        manager = startUSB();
+        conn1 = new UsbDeviceConnection();
+        conn2 = new UsbDeviceConnection();
+        java.util.concurrent.CountDownLatch claimEntered1 = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch claimGate1 = new java.util.concurrent.CountDownLatch(1);
+        closeDone1 = new java.util.concurrent.CountDownLatch(1);
+        closeDone2 = new java.util.concurrent.CountDownLatch(1);
+        conn1.claimEntered = claimEntered1;
+        conn1.claimGate = claimGate1;
+        conn1.closeDone = closeDone1;
+        conn2.closeDone = closeDone2;
+        usb.nextConnections.addLast(conn1);
+        usb.nextConnections.addLast(conn2);
+
+        final HIDDeviceManager openRaceMgr = manager;
+        final boolean[] firstOpenResult = new boolean[] { true };
+        Thread firstOpener = new Thread(() -> {
+            firstOpenResult[0] = openRaceMgr.openDevice(DEVICE);
+        }, "TestConcurrentOpen");
+        firstOpener.start();
+        try {
+            check(claimEntered1.await(2, java.util.concurrent.TimeUnit.SECONDS), "first open() entered claimInterface()");
+            check(manager.openDevice(DEVICE), "second concurrent open() succeeds");
+            claimGate1.countDown();
+            firstOpener.join(2000);
+            check(closeDone1.await(2, java.util.concurrent.TimeUnit.SECONDS), "superseded open() connection closed cleanly");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for concurrent open() race");
+        }
+        check(!firstOpener.isAlive(), "first opener thread finished");
+        check(!firstOpenResult[0], "superseded first open() returned false");
+        checkEqual(conn1.releaseCalls.get(), 1, "superseded open() connection released exactly once");
+        checkEqual(conn1.closeCalls.get(), 1, "superseded open() connection closed exactly once");
+        checkEqual(conn2.releaseCalls.get(), 0, "winning open() connection not released");
+        checkEqual(conn2.closeCalls.get(), 0, "winning open() connection not closed");
+        checkEqual(manager.writeReport(DEVICE, makeReport(1, 16), true), 16, "winning open() session remains usable");
+
+        manager.closeDevice(DEVICE);
+        try {
+            check(closeDone2.await(2, java.util.concurrent.TimeUnit.SECONDS), "winning open() connection closed on teardown");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for winning open() teardown");
+        }
+        HIDDeviceManager.release(manager);
+
+        /* Case 5: shutdown() racing with open() mid-claimInterface() must abort open() and release/close
+         * the connection exactly once without leaving an orphaned InputThread. */
+        manager = startUSB();
+        conn1 = new UsbDeviceConnection();
+        claimEntered1 = new java.util.concurrent.CountDownLatch(1);
+        claimGate1 = new java.util.concurrent.CountDownLatch(1);
+        closeDone1 = new java.util.concurrent.CountDownLatch(1);
+        conn1.claimEntered = claimEntered1;
+        conn1.claimGate = claimGate1;
+        conn1.closeDone = closeDone1;
+        usb.nextConnections.addLast(conn1);
+
+        final HIDDeviceManager shutdownRaceMgr = manager;
+        final boolean[] openDuringShutdown = new boolean[] { true };
+        Thread shutdownOpener = new Thread(() -> {
+            openDuringShutdown[0] = shutdownRaceMgr.openDevice(DEVICE);
+        }, "TestOpenShutdownRace");
+        shutdownOpener.start();
+        try {
+            check(claimEntered1.await(2, java.util.concurrent.TimeUnit.SECONDS), "open() entered claimInterface() before shutdown()");
+            HIDDeviceManager.release(manager);
+            claimGate1.countDown();
+            shutdownOpener.join(2000);
+            check(closeDone1.await(2, java.util.concurrent.TimeUnit.SECONDS), "open() aborted by shutdown() closed cleanly");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for open/shutdown race");
+        }
+        check(!shutdownOpener.isAlive(), "shutdown opener thread finished");
+        check(!openDuringShutdown[0], "open() aborted cleanly when shutdown() raced with claimInterface()");
+        checkEqual(conn1.releaseCalls.get(), 1, "shutdown-raced connection released exactly once");
+        checkEqual(conn1.closeCalls.get(), 1, "shutdown-raced connection closed exactly once");
     }
 
     public static void main(String[] args) {

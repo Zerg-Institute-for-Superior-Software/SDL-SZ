@@ -482,15 +482,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_render_vkQueueSubmit(VkQueue queue, u
             }
         }
     }
-    if (fence) {
-        FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
-    }
+    FakeObject *fence_object = fence ? FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence)) : NULL;
     if (fake_queue.busy) {
         if (fake_queue.num_submissions == FAKE_MAX_SUBMISSIONS) {
             abort();
         }
         fake_queue.submissions[fake_queue.num_submissions++] = fence;
     } else {
+        if (fence_object) {
+            fence_object->signaled = true;
+        }
         FakeRender_FinishSubmission();
     }
     return VK_SUCCESS;

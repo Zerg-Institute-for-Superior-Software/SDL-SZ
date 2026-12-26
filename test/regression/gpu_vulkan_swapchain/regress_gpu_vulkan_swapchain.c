@@ -1780,12 +1780,14 @@ static void low_latency_property_pins_present_wait_and_falls_back(void)
 static SDL_Semaphore *g_async_present_entered = NULL;
 static SDL_Semaphore *g_async_present_release = NULL;
 static SDL_AtomicInt g_async_present_calls;
-static SDL_ThreadID g_async_present_thread_id = 0;
+static SDL_ThreadID g_async_present_main_thread_id = 0;
+static SDL_AtomicInt g_async_present_on_worker;
 
 static void AsyncPresentBlockingHook(void)
 {
-    g_async_present_thread_id = SDL_GetCurrentThreadID();
     if (SDL_AddAtomicInt(&g_async_present_calls, 1) == 0) {
+        const SDL_ThreadID tid = SDL_GetCurrentThreadID();
+        SDL_SetAtomicInt(&g_async_present_on_worker, (tid != 0 && tid != g_async_present_main_thread_id) ? 1 : 0);
         SDL_SignalSemaphore(g_async_present_entered);
         SDL_WaitSemaphoreTimeout(g_async_present_release, 5000);
     }
@@ -1812,7 +1814,8 @@ static void async_present_thread_unblocks_submit_and_propagates_out_of_date(void
     REQUIRE(g_async_present_entered != NULL);
     REQUIRE(g_async_present_release != NULL);
     SDL_SetAtomicInt(&g_async_present_calls, 0);
-    g_async_present_thread_id = 0;
+    g_async_present_main_thread_id = SDL_GetCurrentThreadID();
+    SDL_SetAtomicInt(&g_async_present_on_worker, 0);
     fake_queue.present_hook = AsyncPresentBlockingHook;
 
     props = SDL_CreateProperties();
@@ -1830,8 +1833,7 @@ static void async_present_thread_unblocks_submit_and_propagates_out_of_date(void
     ClearTexture(cmd0, tex0);
     CHECK(SDL_SubmitGPUCommandBuffer(cmd0));
     CHECK(SDL_WaitSemaphoreTimeout(g_async_present_entered, 2000));
-    CHECK(g_async_present_thread_id != 0);
-    CHECK(g_async_present_thread_id != SDL_GetCurrentThreadID());
+    CHECK_INT(SDL_GetAtomicInt(&g_async_present_on_worker), 1);
 
     /* Frame 1: acquire & submit while Frame 0's vkQueuePresentKHR is still blocked */
     cmd1 = StartFrame(device, window, &tex1);
@@ -2063,6 +2065,33 @@ static void async_present_transient_submit_error_recovers(void)
     CHECK(!SDL_SubmitGPUCommandBuffer(cmd));
     CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_OUT_OF_DEVICE_MEMORY") != NULL);
 
+    cmd = StartFrame(device, window, &tex);
+    ClearTexture(cmd, tex);
+    good_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    REQUIRE(good_fence != NULL);
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, &good_fence, 1, 2000));
+    SDL_ReleaseGPUFence(device, good_fence);
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    /* Case 3b: Transient async swapchain submit error with allowedFramesInFlight == 1 (slot wraps
+     * directly back to the failed inFlightFences[0]). SDL_WaitForGPUSwapchain() must report the
+     * transient error once and release the dead slot fence so a subsequent SDL_WaitForGPUSwapchain()
+     * + frame submission recovers cleanly instead of failing forever. */
+    CHECK(SDL_SetGPUAllowedFramesInFlight(device, 1));
+    fake.failing_function = "vkQueueSubmit";
+    fake.failing_after = 0;
+    cmd = StartFrame(device, window, &tex);
+    ClearTexture(cmd, tex);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 2000));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_OUT_OF_DEVICE_MEMORY") != NULL);
+
+    /* Clear transient error: retry WaitForGPUSwapchain must succeed and allow normal frame recovery */
+    fake.failing_function = NULL;
+    SDL_ClearError();
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 2000));
     cmd = StartFrame(device, window, &tex);
     ClearTexture(cmd, tex);
     good_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);

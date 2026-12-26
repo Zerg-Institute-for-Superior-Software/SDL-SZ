@@ -12487,11 +12487,6 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
             return asyncWait;
         }
 
-        VkResult asyncErr = VULKAN_INTERNAL_ConsumeAsyncSubmitError(renderer);
-        if (asyncErr != VK_SUCCESS) {
-            CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
-        }
-
         if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsSurfaceRecreate, 1, 0)) {
             windowData->needsSurfaceRecreate = true;
             windowData->needsSwapchainRecreate = true;
@@ -12499,6 +12494,20 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
         if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsRecreate, 1, 0)) {
             windowData->needsSwapchainRecreate = true;
         }
+
+        VkResult asyncErr = VULKAN_INTERNAL_ConsumeAsyncSubmitError(renderer);
+        if (asyncErr != VK_SUCCESS) {
+            if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
+                VulkanFenceHandle *slotFence = (VulkanFenceHandle *)windowData->inFlightFences[windowData->frameCounter];
+                if (slotFence->submitSeq <= windowData->presentSubmitSeq &&
+                    SDL_GetAtomicInt(&slotFence->submitError) != 0) {
+                    VULKAN_ReleaseFence((SDL_GPURenderer *)renderer, windowData->inFlightFences[windowData->frameCounter]);
+                    windowData->inFlightFences[windowData->frameCounter] = NULL;
+                }
+            }
+            CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
+        }
+
         if (windowData->needsSwapchainRecreate) {
             return VULKAN_WAIT_SUCCESS;
         }
@@ -12584,6 +12593,24 @@ static bool VULKAN_WaitForSwapchainTimeout(
                 slotTimeoutMS);
             if (slotPresentWait == VULKAN_WAIT_TIMEOUT) {
                 return SDL_SetError("Timed out waiting for GPU swapchain");
+            }
+            if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsSurfaceRecreate, 1, 0)) {
+                windowData->needsSurfaceRecreate = true;
+                windowData->needsSwapchainRecreate = true;
+            }
+            if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsRecreate, 1, 0)) {
+                windowData->needsSwapchainRecreate = true;
+            }
+            VkResult slotErr = (VkResult)SDL_GetAtomicInt(&slotFence->submitError);
+            if (slotErr != VK_SUCCESS) {
+                VULKAN_ReleaseFence(
+                    driverData,
+                    windowData->inFlightFences[windowData->frameCounter]);
+                windowData->inFlightFences[windowData->frameCounter] = NULL;
+                if (slotErr != VK_ERROR_DEVICE_LOST) {
+                    SDL_CompareAndSwapAtomicInt(&renderer->asyncTransientSubmitError, (int)slotErr, 0);
+                }
+                CHECK_VULKAN_ERROR_AND_RETURN(slotErr, vkQueueSubmit, false);
             }
         }
         Sint32 fenceTimeoutMS = timeoutMS;
@@ -12806,6 +12833,24 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
                 slotTimeoutMS);
             if (slotPresentWait == VULKAN_WAIT_TIMEOUT) {
                 return true;
+            }
+            if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsSurfaceRecreate, 1, 0)) {
+                windowData->needsSurfaceRecreate = true;
+                windowData->needsSwapchainRecreate = true;
+            }
+            if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsRecreate, 1, 0)) {
+                windowData->needsSwapchainRecreate = true;
+            }
+            VkResult slotErr = (VkResult)SDL_GetAtomicInt(&slotFence->submitError);
+            if (slotErr != VK_SUCCESS) {
+                VULKAN_ReleaseFence(
+                    (SDL_GPURenderer *)renderer,
+                    windowData->inFlightFences[windowData->frameCounter]);
+                windowData->inFlightFences[windowData->frameCounter] = NULL;
+                if (slotErr != VK_ERROR_DEVICE_LOST) {
+                    SDL_CompareAndSwapAtomicInt(&renderer->asyncTransientSubmitError, (int)slotErr, 0);
+                }
+                CHECK_VULKAN_ERROR_AND_RETURN(slotErr, vkQueueSubmit, false);
             }
         }
 

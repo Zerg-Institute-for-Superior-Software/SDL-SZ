@@ -126,10 +126,10 @@ static SDL_HIDAPI_DeviceDriver *SDL_HIDAPI_drivers[] = {
 };
 static int SDL_HIDAPI_numdrivers = 0;
 static SDL_AtomicInt SDL_HIDAPI_updating_devices;
-static bool SDL_HIDAPI_hints_changed = false;
+static SDL_AtomicInt SDL_HIDAPI_hints_changed;
 static bool SDL_HIDAPI_querying_devices = false;
 static SDL_HIDAPI_Device *SDL_HIDAPI_devices SDL_GUARDED_BY(SDL_joystick_lock);
-static bool SDL_HIDAPI_combine_joycons = true;
+static SDL_AtomicInt SDL_HIDAPI_combine_joycons = { 1 };
 static bool initialized = false;
 
 typedef struct HIDAPI_PendingOpen
@@ -832,7 +832,7 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed)
         if (device->vendor_id == USB_VENDOR_NINTENDO &&
             (device->product_id == USB_PRODUCT_NINTENDO_SWITCH_JOYCON_PAIR ||
              device->product_id == USB_PRODUCT_NINTENDO_SWITCH2_JOYCON_PAIR)) {
-            enabled = SDL_HIDAPI_combine_joycons;
+            enabled = (SDL_GetAtomicInt(&SDL_HIDAPI_combine_joycons) != 0);
         } else {
             enabled = device->driver->enabled;
         }
@@ -940,9 +940,9 @@ static void SDL_HIDAPI_UpdateDrivers(void)
 static void SDLCALL SDL_HIDAPIDriverHintChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
 {
     if (SDL_strcmp(name, SDL_HINT_JOYSTICK_HIDAPI_COMBINE_JOY_CONS) == 0) {
-        SDL_HIDAPI_combine_joycons = SDL_GetStringBoolean(hint, true);
+        SDL_SetAtomicInt(&SDL_HIDAPI_combine_joycons, SDL_GetStringBoolean(hint, true) ? 1 : 0);
     }
-    SDL_HIDAPI_hints_changed = true;
+    SDL_SetAtomicInt(&SDL_HIDAPI_hints_changed, 1);
     SDL_RequestJoystickDeviceUpdate(true);
 }
 
@@ -1428,7 +1428,7 @@ static bool HIDAPI_CreateCombinedJoyCons(void)
 
     SDL_AssertJoysticksLocked();
 
-    if (!SDL_HIDAPI_combine_joycons) {
+    if (!SDL_GetAtomicInt(&SDL_HIDAPI_combine_joycons)) {
         return false;
     }
 
@@ -1519,9 +1519,8 @@ static void HIDAPI_UpdateDeviceList(void)
 
     SDL_LockJoysticks();
 
-    if (SDL_HIDAPI_hints_changed) {
+    if (SDL_SetAtomicInt(&SDL_HIDAPI_hints_changed, 0) != 0) {
         SDL_HIDAPI_UpdateDrivers();
-        SDL_HIDAPI_hints_changed = false;
     }
 
     async_discovery = HIDAPI_DiscoveryActive();
@@ -1843,7 +1842,7 @@ static SDL_JoystickDevice *HIDAPI_CreateJoystickDevice(SDL_HIDAPI_Device *entry,
 
 void HIDAPI_IgnoredDevicesChanged(void)
 {
-    SDL_HIDAPI_hints_changed = true;
+    SDL_SetAtomicInt(&SDL_HIDAPI_hints_changed, 1);
 }
 
 // Flydigi controllers always have an XInput interface, and an enhanced mode interface

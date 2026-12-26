@@ -3670,13 +3670,15 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
                 [data.nswindow setContentView:nil];
                 [data.nswindow orderOut:nil];
                 [data.nswindow close];
+                [CATransaction flush];
 
                 /* AppKit defers the window server side of the close to the next
-                 * main runloop pass; drain pending immediate runloop sources
-                 * (without dispatching NSEvents) so the window leaves the screen
-                 * even if the app never pumps events again. Only fall back to a
-                 * brief bounded wait if no immediate source was handled yet,
-                 * avoiding an unconditional stall on every window close. */
+                 * main runloop pass; flush CoreAnimation synchronously and drain
+                 * pending immediate runloop sources (without dispatching NSEvents)
+                 * so the window leaves the screen even if the app never pumps
+                 * events again. Only fall back to a brief bounded wait if no
+                 * immediate source was handled yet, avoiding an unconditional
+                 * stall on every window close. */
                 bool handledSource = false;
                 for (int i = 0; i < 8; i++) {
                     if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource) {
