@@ -32,4 +32,33 @@ extern IOSurfaceRef CVPixelBufferGetIOSurface(CVPixelBufferRef pixelBuffer);
 extern OSType CVPixelBufferGetPixelFormatType(CVPixelBufferRef pixelBuffer);
 extern size_t CVPixelBufferGetPlaneCount(CVPixelBufferRef pixelBuffer);
 
+typedef int32_t CVReturn;
+typedef uint64_t CVOptionFlags;
+typedef struct CVTimeStamp
+{
+    uint32_t version;
+} CVTimeStamp;
+
+typedef struct __CVDisplayLink *CVDisplayLinkRef;
+
+enum
+{
+    kCVReturnSuccess = 0,
+    kCVReturnError = -6660
+};
+
+typedef CVReturn (*CVDisplayLinkOutputCallback)(
+    CVDisplayLinkRef displayLink,
+    const CVTimeStamp *inNow,
+    const CVTimeStamp *inOutputTime,
+    CVOptionFlags flagsIn,
+    CVOptionFlags *flagsOut,
+    void *displayLinkContext);
+
+extern CVReturn CVDisplayLinkCreateWithActiveCGDisplays(CVDisplayLinkRef *displayLinkOut);
+extern CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef displayLink, CVDisplayLinkOutputCallback callback, void *userInfo);
+extern CVReturn CVDisplayLinkStart(CVDisplayLinkRef displayLink);
+extern CVReturn CVDisplayLinkStop(CVDisplayLinkRef displayLink);
+extern void CVDisplayLinkRelease(CVDisplayLinkRef displayLink);
+
 #endif /* fake_CoreVideo_h_ */

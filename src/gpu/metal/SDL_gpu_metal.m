@@ -25,6 +25,10 @@
 
 #include <Metal/Metal.h>
 #include <QuartzCore/CoreAnimation.h>
+#if defined(SDL_PLATFORM_MACOS) && !defined(SDL_GPU_NO_DISPLAYLINK)
+#define SDL_GPU_METAL_DISPLAY_LINK
+#include <CoreVideo/CoreVideo.h>
+#endif
 #include <CoreVideo/CoreVideo.h>
 
 #include "../../video/SDL_sysvideo.h" // For SDL_IsWindowLiveResizing()
@@ -588,6 +592,13 @@ typedef struct MetalWindowData
     SDL_GPUFence *inFlightFences[MAX_FRAMES_IN_FLIGHT];
     Uint32 frameCounter;
     MetalPresentTracker *presentTracker;
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+    CVDisplayLinkRef displayLink;
+    SDL_Mutex *displayReadyMutex;
+    SDL_Condition *displayReadyCond;
+    bool displayLinkSignaled;
+    bool displayLinkWaited;
+#endif
 } MetalWindowData;
 
 typedef struct MetalShader
@@ -781,6 +792,7 @@ struct MetalRenderer
 
     bool debugMode;
     bool lowLatency;
+    bool useDisplayLink;
     SDL_PropertiesID props;
     Uint32 allowedFramesInFlight;
 
@@ -4812,6 +4824,120 @@ static bool METAL_SupportsPresentMode(
     }
 }
 
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+static CVReturn METAL_INTERNAL_DisplayLinkCallback(
+    CVDisplayLinkRef displayLink,
+    const CVTimeStamp *now,
+    const CVTimeStamp *outputTime,
+    CVOptionFlags flagsIn,
+    CVOptionFlags *flagsOut,
+    void *displayLinkContext)
+{
+    MetalWindowData *windowData = (MetalWindowData *)displayLinkContext;
+    (void)displayLink;
+    (void)now;
+    (void)outputTime;
+    (void)flagsIn;
+    (void)flagsOut;
+    SDL_LockMutex(windowData->displayReadyMutex);
+    windowData->displayLinkSignaled = true;
+    SDL_BroadcastCondition(windowData->displayReadyCond);
+    SDL_UnlockMutex(windowData->displayReadyMutex);
+    return kCVReturnSuccess;
+}
+
+static void METAL_INTERNAL_ReleaseDisplayLink(MetalWindowData *windowData)
+{
+    if (windowData->displayLink != NULL) {
+        CVDisplayLinkStop(windowData->displayLink);
+        CVDisplayLinkRelease(windowData->displayLink);
+        windowData->displayLink = NULL;
+    }
+    if (windowData->displayReadyCond != NULL) {
+        SDL_DestroyCondition(windowData->displayReadyCond);
+        windowData->displayReadyCond = NULL;
+    }
+    if (windowData->displayReadyMutex != NULL) {
+        SDL_DestroyMutex(windowData->displayReadyMutex);
+        windowData->displayReadyMutex = NULL;
+    }
+    windowData->displayLinkSignaled = false;
+    windowData->displayLinkWaited = false;
+}
+
+static void METAL_INTERNAL_CreateDisplayLink(MetalWindowData *windowData)
+{
+    windowData->displayReadyMutex = SDL_CreateMutex();
+    windowData->displayReadyCond = SDL_CreateCondition();
+    if (!windowData->displayReadyMutex || !windowData->displayReadyCond) {
+        METAL_INTERNAL_ReleaseDisplayLink(windowData);
+        return;
+    }
+
+    if (CVDisplayLinkCreateWithActiveCGDisplays(&windowData->displayLink) != kCVReturnSuccess ||
+        windowData->displayLink == NULL) {
+        windowData->displayLink = NULL;
+        METAL_INTERNAL_ReleaseDisplayLink(windowData);
+        return;
+    }
+
+    if (CVDisplayLinkSetOutputCallback(windowData->displayLink, &METAL_INTERNAL_DisplayLinkCallback, windowData) != kCVReturnSuccess ||
+        CVDisplayLinkStart(windowData->displayLink) != kCVReturnSuccess) {
+        METAL_INTERNAL_ReleaseDisplayLink(windowData);
+        return;
+    }
+}
+
+static void METAL_INTERNAL_WaitForDisplayLink(
+    MetalWindowData *windowData,
+    Sint32 timeoutMS,
+    bool *timedOut)
+{
+    *timedOut = false;
+    if (windowData->displayLink == NULL || windowData->displayLinkWaited) {
+        return;
+    }
+
+    SDL_LockMutex(windowData->displayReadyMutex);
+    if (timeoutMS == 0) {
+        if (windowData->displayLinkSignaled) {
+            windowData->displayLinkWaited = true;
+        } else {
+            *timedOut = true;
+        }
+        SDL_UnlockMutex(windowData->displayReadyMutex);
+        return;
+    }
+
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+    while (!windowData->displayLinkSignaled) {
+        if (timeoutMS < 0) {
+            SDL_WaitCondition(windowData->displayReadyCond, windowData->displayReadyMutex);
+        } else {
+            Uint64 now = SDL_GetTicksNS();
+            if (now >= deadlineNS) {
+                *timedOut = true;
+                break;
+            }
+            Sint32 remainingMS = (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            if (remainingMS <= 0) {
+                remainingMS = 1;
+            }
+            if (!SDL_WaitConditionTimeout(windowData->displayReadyCond, windowData->displayReadyMutex, remainingMS)) {
+                if (!windowData->displayLinkSignaled && SDL_GetTicksNS() >= deadlineNS) {
+                    *timedOut = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (windowData->displayLinkSignaled) {
+        windowData->displayLinkWaited = true;
+    }
+    SDL_UnlockMutex(windowData->displayReadyMutex);
+}
+#endif
+
 static bool METAL_ClaimWindow(
     SDL_GPURenderer *driverData,
     SDL_Window *window)
@@ -4829,7 +4955,7 @@ static bool METAL_ClaimWindow(
             if (METAL_INTERNAL_CreateSwapchain(renderer, windowData, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) {
                 bool claimed = false;
 
-                if (renderer->lowLatency) {
+                if (renderer->lowLatency || renderer->useDisplayLink) {
                     windowData->presentTracker = METAL_INTERNAL_CreatePresentTracker();
                 }
 
@@ -4862,6 +4988,12 @@ static bool METAL_ClaimWindow(
                     SDL_free(windowData);
                     return false;
                 }
+
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+                if (renderer->useDisplayLink) {
+                    METAL_INTERNAL_CreateDisplayLink(windowData);
+                }
+#endif
 
                 return true;
             } else {
@@ -4898,6 +5030,9 @@ static void METAL_ReleaseWindow(
         }
 
         METAL_Wait(driverData);
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+        METAL_INTERNAL_ReleaseDisplayLink(windowData);
+#endif
         if (windowData->presentTracker) {
             bool unusedTimedOut = false;
             METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, 1, 1000, &unusedTimedOut);
@@ -4948,11 +5083,29 @@ static bool METAL_WaitForSwapchainTimeout(
 
         const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
 
-        if (renderer->lowLatency &&
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+        if (renderer->useDisplayLink &&
+            windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
+            windowData->displayLink != NULL) {
+            bool timedOut = false;
+            METAL_INTERNAL_WaitForDisplayLink(windowData, timeoutMS, &timedOut);
+            if (timedOut) {
+                return SDL_SetError("Timed out waiting for GPU swapchain");
+            }
+        }
+#endif
+
+        if ((renderer->lowLatency || renderer->useDisplayLink) &&
             windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
             windowData->presentTracker != NULL) {
+            Sint32 presentTimeoutMS = timeoutMS;
+            if (timeoutMS > 0) {
+                Uint64 now = SDL_GetTicksNS();
+                presentTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            }
+            const Uint32 maxUndisplayed = renderer->lowLatency ? 1u : renderer->allowedFramesInFlight;
             bool timedOut = false;
-            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, 1, timeoutMS, &timedOut);
+            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, maxUndisplayed, presentTimeoutMS, &timedOut);
             if (timedOut) {
                 return SDL_SetError("Timed out waiting for GPU swapchain");
             }
@@ -5019,11 +5172,29 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
 
         const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
 
-        if (renderer->lowLatency &&
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+        if (renderer->useDisplayLink &&
+            windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
+            windowData->displayLink != NULL) {
+            bool timedOut = false;
+            METAL_INTERNAL_WaitForDisplayLink(windowData, timeoutMS, &timedOut);
+            if (timedOut) {
+                return true;
+            }
+        }
+#endif
+
+        if ((renderer->lowLatency || renderer->useDisplayLink) &&
             windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
             windowData->presentTracker != NULL) {
+            Sint32 presentTimeoutMS = timeoutMS;
+            if (timeoutMS > 0) {
+                Uint64 now = SDL_GetTicksNS();
+                presentTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            }
+            const Uint32 maxUndisplayed = renderer->lowLatency ? 1u : renderer->allowedFramesInFlight;
             bool timedOut = false;
-            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, 1, timeoutMS, &timedOut);
+            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, maxUndisplayed, presentTimeoutMS, &timedOut);
             if (timedOut) {
                 return true;
             }
@@ -5085,6 +5256,16 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
             // Return true to indicate that there is no error but rendering should be skipped.
             return true;
         }
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+        if (renderer->useDisplayLink &&
+            windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
+            windowData->displayLink != NULL) {
+            SDL_LockMutex(windowData->displayReadyMutex);
+            windowData->displayLinkSignaled = false;
+            windowData->displayLinkWaited = false;
+            SDL_UnlockMutex(windowData->displayReadyMutex);
+        }
+#endif
         windowData->texture.handle = [windowData->drawable texture];
 
         // Set up presentation
@@ -5273,7 +5454,7 @@ static bool METAL_INTERNAL_Submit(
             if (windowData->layer.presentsWithTransaction != presentWithTransaction) {
                 windowData->layer.presentsWithTransaction = presentWithTransaction;
             }
-            if (renderer->lowLatency && windowData->presentTracker != NULL) {
+            if ((renderer->lowLatency || renderer->useDisplayLink) && windowData->presentTracker != NULL) {
                 if (@available(macOS 10.15.4, iOS 13.4, tvOS 13.4, *)) {
                     if ([windowData->drawable respondsToSelector:@selector(addPresentedHandler:)]) {
                         MetalPresentTracker *tracker = windowData->presentTracker;
@@ -6141,6 +6322,7 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
         // Remember debug mode
         renderer->debugMode = debugMode;
         renderer->lowLatency = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, false);
+        renderer->useDisplayLink = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_METAL_USE_DISPLAY_LINK_BOOLEAN, false);
         renderer->allowedFramesInFlight = 2;
 
         // Set up colorspace array

@@ -2668,6 +2668,11 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDevice(
  *   does not write to sRGB textures. (For history's sake: MacFamily1 also
  *   does not support indirect command buffers, MSAA depth resolve, and
  *   stencil resolve/feedback, but these are not exposed features in SDL_GPU.)
+ * - `SDL_PROP_GPU_DEVICE_CREATE_METAL_USE_DISPLAY_LINK_BOOLEAN`: On macOS,
+ *   use CVDisplayLink and drawable presentation tracking to pace
+ *   SDL_WaitForGPUSwapchain and swapchain acquisition against display refresh
+ *   and SDL_SetGPUAllowedFramesInFlight in non-immediate present modes.
+ *   Defaults to false.
  *
  * \param props the properties to use.
  * \returns a GPU context on success or NULL on failure; call SDL_GetError()
@@ -2708,6 +2713,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDeviceWit
 #define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN "SDL.gpu.device.create.vulkan.requirehardwareacceleration"
 #define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER                       "SDL.gpu.device.create.vulkan.options"
 #define SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN               "SDL.gpu.device.create.metal.allowmacfamily1"
+#define SDL_PROP_GPU_DEVICE_CREATE_METAL_USE_DISPLAY_LINK_BOOLEAN               "SDL.gpu.device.create.metal.use_display_link"
 
 #define SDL_PROP_GPU_DEVICE_CREATE_XR_ENABLE_BOOLEAN                            "SDL.gpu.device.create.xr.enable"
 #define SDL_PROP_GPU_DEVICE_CREATE_XR_INSTANCE_POINTER                          "SDL.gpu.device.create.xr.instance_out"

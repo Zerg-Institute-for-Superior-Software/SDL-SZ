@@ -1666,6 +1666,64 @@ static void low_latency_presented_handler_pacing(void)
     SDL_Quit();
 }
 
+static void display_link_frame_pacing(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *tex = NULL;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_METAL_USE_DISPLAY_LINK_BOOLEAN, true);
+    device = MetalDriver.CreateDevice(false, false, props);
+    SDL_DestroyProperties(props);
+    REQUIRE(device != NULL);
+    device->backend = MetalDriver.name;
+    device->debug_mode = true;
+
+    window = SDL_CreateWindow("metal-display-link", 64, 64, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK_INT(FakeMetal_CountDisplayLinks(), 1);
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 1));
+
+    /* Before a CVDisplayLink tick, non-blocking wait times out and acquire skips */
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, NULL, NULL));
+    CHECK(tex == NULL);
+    CHECK(SDL_CancelGPUCommandBuffer(cmd));
+
+    /* After a display link tick, WaitForSwapchain + Acquire succeed without double-waiting */
+    FakeMetal_TickDisplayLink();
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, NULL, NULL));
+    REQUIRE(tex != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    /* Even after another display link tick, allowedFramesInFlight=1 holds until previous drawable presents */
+    FakeMetal_TickDisplayLink();
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    FakeMetal_CompletePresentedHandlers();
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+
+    /* IMMEDIATE mode bypasses CVDisplayLink pacing */
+    REQUIRE(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK_INT(FakeMetal_CountDisplayLinks(), 0);
+    DestroyDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1695,6 +1753,7 @@ static const RegressionCase cases[] = {
     { "device_without_memory", device_without_memory },
     { "command_buffers_after_failures", command_buffers_after_failures },
     { "low_latency_presented_handler_pacing", low_latency_presented_handler_pacing },
+    { "display_link_frame_pacing", display_link_frame_pacing },
     { NULL, NULL }
 };
 

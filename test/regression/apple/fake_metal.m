@@ -850,6 +850,81 @@ NSArray<id<MTLDevice>> *MTLCopyAllDevices(void)
 
 /* Layers */
 
+struct __CVDisplayLink
+{
+    CVDisplayLinkOutputCallback callback;
+    void *userdata;
+    BOOL running;
+};
+
+static struct __CVDisplayLink *active_display_link;
+static int num_live_display_links;
+
+CVReturn CVDisplayLinkCreateWithActiveCGDisplays(CVDisplayLinkRef *displayLinkOut)
+{
+    struct __CVDisplayLink *link = (struct __CVDisplayLink *)calloc(1, sizeof(*link));
+    if (!link) {
+        return kCVReturnError;
+    }
+    ++num_live_display_links;
+    active_display_link = link;
+    *displayLinkOut = link;
+    return kCVReturnSuccess;
+}
+
+CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef displayLink, CVDisplayLinkOutputCallback callback, void *userInfo)
+{
+    if (!displayLink) {
+        return kCVReturnError;
+    }
+    displayLink->callback = callback;
+    displayLink->userdata = userInfo;
+    return kCVReturnSuccess;
+}
+
+CVReturn CVDisplayLinkStart(CVDisplayLinkRef displayLink)
+{
+    if (!displayLink) {
+        return kCVReturnError;
+    }
+    displayLink->running = YES;
+    return kCVReturnSuccess;
+}
+
+CVReturn CVDisplayLinkStop(CVDisplayLinkRef displayLink)
+{
+    if (!displayLink) {
+        return kCVReturnError;
+    }
+    displayLink->running = NO;
+    return kCVReturnSuccess;
+}
+
+void CVDisplayLinkRelease(CVDisplayLinkRef displayLink)
+{
+    if (displayLink) {
+        if (active_display_link == displayLink) {
+            active_display_link = NULL;
+        }
+        --num_live_display_links;
+        free(displayLink);
+    }
+}
+
+void FakeMetal_TickDisplayLink(void)
+{
+    if (active_display_link && active_display_link->running && active_display_link->callback) {
+        CVTimeStamp ts = { 0 };
+        CVOptionFlags flagsOut = 0;
+        active_display_link->callback(active_display_link, &ts, &ts, 0, &flagsOut, active_display_link->userdata);
+    }
+}
+
+int FakeMetal_CountDisplayLinks(void)
+{
+    return num_live_display_links;
+}
+
 static void (^pending_presented_handlers[16])(id<MTLDrawable>);
 static int num_pending_presented_handlers;
 
