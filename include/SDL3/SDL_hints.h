@@ -2563,6 +2563,69 @@ extern "C" {
 #define SDL_HINT_JOYSTICK_LINUX_HAT_DEADZONES "SDL_JOYSTICK_LINUX_HAT_DEADZONES"
 
 /**
+ * A variable controlling whether the DSU (DualShock UDP) client joystick
+ * driver should be used.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "0": DSU driver is not used. (default)
+ * - "1": DSU driver is used.
+ *
+ * The DSU driver allows SDL to connect to Cemuhook-compatible DSU servers
+ * (such as DS4Windows or BetterJoy) over UDP to receive controller input,
+ * motion sensor, and touchpad data. Because it opens UDP sockets and spawns
+ * a receiver thread, it is disabled by default and must be explicitly
+ * opted into.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_JOYSTICK_DSU "SDL_JOYSTICK_DSU"
+
+/**
+ * A variable controlling the comma-separated list of DSU server addresses.
+ *
+ * Each entry has the form `"host"` or `"host:port"` (IPv4 address or
+ * hostname, up to 4 servers). When a port is omitted, the value of
+ * SDL_HINT_DSU_SERVER_PORT (default `"26760"`) is used.
+ *
+ * The default value is `"127.0.0.1"`.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_DSU_SERVER "SDL_DSU_SERVER"
+
+/**
+ * A variable controlling the default DSU server UDP port.
+ *
+ * Used when an entry in SDL_HINT_DSU_SERVER does not specify an explicit
+ * `:port` suffix.
+ *
+ * The default value is `"26760"`.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_DSU_SERVER_PORT "SDL_DSU_SERVER_PORT"
+
+/**
+ * A variable controlling the local UDP port bound by the DSU client.
+ *
+ * The default value is `"0"`, which asks the OS to assign an ephemeral
+ * local port. When non-zero and multiple servers are configured, server `i`
+ * binds `port + i`.
+ *
+ * This hint should be set before SDL is initialized.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_DSU_CLIENT_PORT "SDL_DSU_CLIENT_PORT"
+
+/**
  * A variable controlling whether GCController should be used for controller
  * handling.
  *

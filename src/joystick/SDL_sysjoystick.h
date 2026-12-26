@@ -309,6 +309,7 @@ extern SDL_JoystickDriver SDL_HIDAPI_JoystickDriver;
 extern SDL_JoystickDriver SDL_IOS_JoystickDriver;
 extern SDL_JoystickDriver SDL_LINUX_JoystickDriver;
 extern SDL_JoystickDriver SDL_VIRTUAL_JoystickDriver;
+extern SDL_JoystickDriver SDL_DSU_JoystickDriver;
 extern SDL_JoystickDriver SDL_XINPUT_JoystickDriver;
 extern SDL_JoystickDriver SDL_DINPUT_JoystickDriver;
 extern SDL_JoystickDriver SDL_PS2_JoystickDriver;

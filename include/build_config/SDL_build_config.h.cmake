@@ -314,6 +314,7 @@
 #cmakedefine SDL_JOYSTICK_ANDROID 1
 #cmakedefine SDL_JOYSTICK_DINPUT 1
 #cmakedefine SDL_JOYSTICK_DOS 1
+#cmakedefine SDL_JOYSTICK_DSU 1
 #cmakedefine SDL_JOYSTICK_DUMMY 1
 #cmakedefine SDL_JOYSTICK_EMSCRIPTEN 1
 #cmakedefine SDL_JOYSTICK_GAMEINPUT 1

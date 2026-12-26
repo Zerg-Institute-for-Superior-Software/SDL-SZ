@@ -424,6 +424,7 @@ dep_option(SDL_HIDAPI_LIBUSB       "Use libusb for low level joystick drivers" O
 dep_option(SDL_HIDAPI_LIBUSB_SHARED "Dynamically load libusb support" ON "SDL_HIDAPI_LIBUSB;SDL_DEPS_SHARED" OFF)
 dep_option(SDL_HIDAPI_JOYSTICK     "Use HIDAPI for low level joystick drivers" ON SDL_HIDAPI OFF)
 dep_option(SDL_VIRTUAL_JOYSTICK    "Enable the virtual-joystick driver" ON SDL_HIDAPI OFF)
+dep_option(SDL_DSU_JOYSTICK        "Enable the DSU (DualShock UDP) client joystick driver" ON SDL_JOYSTICK OFF)
 dep_option(SDL_LIBUDEV             "Enable libudev support" ON ${UNIX_SYS} OFF)
 dep_option(SDL_LIBUDEV_SHARED      "Dynamically load libudev support" ON "SDL_LIBUDEV;SDL_DEPS_SHARED" OFF)
 set_option(SDL_ASAN                "Use AddressSanitizer to detect memory errors" OFF)
@@ -504,6 +505,7 @@ if (NGAGE)
   set(SDL_RENDER_GPU       OFF)
   set(SDL_TRAY             OFF)
   set(SDL_VIRTUAL_JOYSTICK OFF)
+  set(SDL_DSU_JOYSTICK     OFF)
 endif()
 
 if(NOT (SDL_SHARED OR SDL_STATIC))
@@ -1522,6 +1524,19 @@ if(SDL_JOYSTICK)
       "${SDL3_SOURCE_DIR}/src/joystick/virtual/*.c"
       "${SDL3_SOURCE_DIR}/src/joystick/virtual/*.h"
     )
+  endif()
+  if(SDL_DSU_JOYSTICK AND NOT (EMSCRIPTEN OR VITA OR PSP OR PS2 OR N3DS OR NGAGE))
+    set(HAVE_DSU_JOYSTICK TRUE)
+    set(SDL_JOYSTICK_DSU 1)
+    sdl_glob_sources(
+      "${SDL3_SOURCE_DIR}/src/joystick/dsu/*.c"
+      "${SDL3_SOURCE_DIR}/src/joystick/dsu/*.h"
+    )
+    if(HAIKU)
+      sdl_link_dependency(dsu LIBS network)
+    elseif(QNX)
+      sdl_link_dependency(dsu LIBS socket)
+    endif()
   endif()
 endif()
 
