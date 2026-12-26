@@ -742,7 +742,10 @@ static int WASAPI_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen
             }
         } else {
             const Uint64 total64 = (Uint64)frames * (Uint64)device->hidden->framesize;
-            const int cpy = (buflen > 0 && total64 < (Uint64)buflen) ? (int)total64 : SDL_max(buflen, 0);
+            int cpy = (buflen > 0 && total64 < (Uint64)buflen) ? (int)total64 : SDL_max(buflen, 0);
+            if (device->hidden->framesize > 0) {
+                cpy -= cpy % device->hidden->framesize;
+            }
             const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? true : false;
 
             if (cpy > 0) {
@@ -828,7 +831,7 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
 
     SDL_AudioSpec newspec;
     SDL_zero(newspec);
-    newspec.channels = (Uint8)waveformat->nChannels;
+    newspec.channels = (int)waveformat->nChannels;
 
     // Make sure we have a valid format that we can convert to whatever WASAPI wants.
     const SDL_AudioFormat wasapi_format = SDL_WaveFormatExToSDLFormat(waveformat);
@@ -860,9 +863,13 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
 #if 1
     // favor WASAPI's resampler over our own
     if ((DWORD)device->spec.freq != waveformat->nSamplesPerSec) {
+        const Uint64 avg_bytes = (Uint64)(DWORD)device->spec.freq * (Uint64)waveformat->nChannels * (Uint64)(waveformat->wBitsPerSample / 8);
+        if (avg_bytes > 0xFFFFFFFFULL) {
+            return SDL_SetError("WASAPI audio format bitrate overflow");
+        }
         streamflags |= (AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY);
-        waveformat->nSamplesPerSec = device->spec.freq;
-        waveformat->nAvgBytesPerSec = waveformat->nSamplesPerSec * waveformat->nChannels * (waveformat->wBitsPerSample / 8);
+        waveformat->nSamplesPerSec = (DWORD)device->spec.freq;
+        waveformat->nAvgBytesPerSec = (DWORD)avg_bytes;
     }
 #endif
 
@@ -934,15 +941,20 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
             UINT32 max_period_in_frames = 0;
             ret = IAudioClient3_GetSharedModeEnginePeriod(client3, waveformat,
                                                           &default_period_in_frames, &fundamental_period_in_frames, &min_period_in_frames, &max_period_in_frames);
-            if (SUCCEEDED(ret) && fundamental_period_in_frames > 0) {
+            if (SUCCEEDED(ret) && fundamental_period_in_frames > 0 &&
+                min_period_in_frames <= max_period_in_frames && max_period_in_frames > 0) {
                 // IAudioClient3_InitializeSharedAudioStream only accepts the integral multiple of fundamental_period_in_frames
-                UINT32 period_in_frames = fundamental_period_in_frames * (UINT32)SDL_round((double)device->sample_frames / fundamental_period_in_frames);
-                period_in_frames = SDL_clamp(period_in_frames, min_period_in_frames, max_period_in_frames);
+                const double mult = SDL_round((double)device->sample_frames / (double)fundamental_period_in_frames);
+                const Uint64 desired64 = (mult > 0.0) ? ((Uint64)fundamental_period_in_frames * (Uint64)mult) : (Uint64)min_period_in_frames;
+                const UINT32 desired = (desired64 > (Uint64)max_period_in_frames) ? max_period_in_frames : (UINT32)desired64;
+                UINT32 period_in_frames = SDL_clamp(desired, min_period_in_frames, max_period_in_frames);
 
-                ret = IAudioClient3_InitializeSharedAudioStream(client3, streamflags, period_in_frames, waveformat, NULL);
-                if (SUCCEEDED(ret)) {
-                    new_sample_frames = (int)period_in_frames;
-                    iaudioclient3_initialized = true;
+                if (period_in_frames > 0 && period_in_frames <= (UINT32)SDL_MAX_SINT32) {
+                    ret = IAudioClient3_InitializeSharedAudioStream(client3, streamflags, period_in_frames, waveformat, NULL);
+                    if (SUCCEEDED(ret)) {
+                        new_sample_frames = (int)period_in_frames;
+                        iaudioclient3_initialized = true;
+                    }
                 }
             }
 
@@ -972,14 +984,19 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
     // Match the callback size to the period size to cut down on the number of
     // interrupts waited for in each call to WaitDevice
     if (new_sample_frames <= 0) {
-        const float period_millis = default_period / 10000.0f;
-        const float period_frames = period_millis * newspec.freq / 1000.0f;
-        new_sample_frames = (int) SDL_ceilf(period_frames);
+        const double period_frames = ((double)default_period / 10000000.0) * (double)newspec.freq;
+        if (period_frames > 0.0 && period_frames < (double)SDL_MAX_SINT32) {
+            new_sample_frames = (int) SDL_ceil(period_frames);
+        }
     }
 
-    // regardless of what we calculated for the period size, clamp it to the expected hardware buffer size.
-    if (new_sample_frames > (int) bufsize) {
-        new_sample_frames = (int) bufsize;
+    // Fallback to hardware buffer size if default_period was zero/invalid, and clamp to expected hardware buffer size.
+    const int max_buf_frames = (bufsize > (UINT32)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)bufsize;
+    if (new_sample_frames <= 0 || new_sample_frames > max_buf_frames) {
+        new_sample_frames = max_buf_frames;
+    }
+    if (new_sample_frames <= 0) {
+        return SDL_SetError("WASAPI returned invalid zero buffer size");
     }
 
     // The device lock might not be held, and we can't wait for it here, so the thread that waits for us updates the device.
@@ -1067,6 +1084,10 @@ static void WASAPI_ThreadInit(SDL_AudioDevice *device)
 
 static void WASAPI_ThreadDeinit(SDL_AudioDevice *device)
 {
+    if (!device->hidden) {
+        return;
+    }
+
     // Set this thread back to normal priority.
     if (device->hidden->task && pAvRevertMmThreadCharacteristics) {
         pAvRevertMmThreadCharacteristics(device->hidden->task);

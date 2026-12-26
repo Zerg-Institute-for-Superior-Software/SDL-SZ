@@ -33,6 +33,7 @@
 #include <signal.h>
 #endif
 
+#include <errno.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -164,7 +165,13 @@ static bool SNDIO_WaitDevice(SDL_AudioDevice *device)
         }
 
         const int nfds = SNDIO_sio_pollfd(device->hidden->dev, device->hidden->pfd, recording ? POLLIN : POLLOUT);
-        if (nfds <= 0 || poll(device->hidden->pfd, nfds, 10) < 0) {
+        if (nfds <= 0) {
+            return false;
+        }
+        if (poll(device->hidden->pfd, nfds, 10) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             return false;
         }
 
@@ -245,28 +252,31 @@ static bool SNDIO_OpenDevice(SDL_AudioDevice *device)
         return SDL_SetError("sio_open() failed");
     }
 
-    device->hidden->pfd = SDL_malloc(sizeof(struct pollfd) * SNDIO_sio_nfds(device->hidden->dev));
+    const int nfds = SNDIO_sio_nfds(device->hidden->dev);
+    if (nfds <= 0) {
+        return SDL_SetError("sio_nfds() returned invalid descriptor count");
+    }
+    device->hidden->pfd = SDL_malloc(sizeof(struct pollfd) * (size_t)nfds);
     if (!device->hidden->pfd) {
         return false;
     }
 
     struct sio_par par;
-    SNDIO_sio_initpar(&par);
-
-    par.rate = device->spec.freq;
-    if (device->recording) {
-        par.rchan = device->spec.channels;
-    } else {
-        par.pchan = device->spec.channels;
-    }
-    par.round = device->sample_frames;
-    par.appbufsz = par.round * 2;
-
     // Try for a closest match on audio format
     SDL_AudioFormat test_format;
+    SDL_AudioFormat matched_format = SDL_AUDIO_UNKNOWN;
     const SDL_AudioFormat *closefmts = SDL_ClosestAudioFormats(device->spec.format);
     while ((test_format = *(closefmts++)) != 0) {
         if (!SDL_AUDIO_ISFLOAT(test_format)) {
+            SNDIO_sio_initpar(&par);
+            par.rate = device->spec.freq;
+            if (device->recording) {
+                par.rchan = device->spec.channels;
+            } else {
+                par.pchan = device->spec.channels;
+            }
+            par.round = device->sample_frames;
+            par.appbufsz = par.round * 2;
             par.le = SDL_AUDIO_ISLITTLEENDIAN(test_format) ? 1 : 0;
             par.sig = SDL_AUDIO_ISSIGNED(test_format) ? 1 : 0;
             par.bits = SDL_AUDIO_BITSIZE(test_format);
@@ -280,31 +290,32 @@ static bool SNDIO_OpenDevice(SDL_AudioDevice *device)
             if (par.bps != SIO_BPS(par.bits)) {
                 continue;
             }
-            if ((par.bits == 8 * par.bps) || (par.msb)) {
-                break;
+            if ((par.bits != 8 * par.bps) && (!par.msb)) {
+                continue;
             }
+            if ((par.bps == 4) && (par.sig) && (par.le)) {
+                matched_format = SDL_AUDIO_S32LE;
+            } else if ((par.bps == 4) && (par.sig) && (!par.le)) {
+                matched_format = SDL_AUDIO_S32BE;
+            } else if ((par.bps == 2) && (par.sig) && (par.le)) {
+                matched_format = SDL_AUDIO_S16LE;
+            } else if ((par.bps == 2) && (par.sig) && (!par.le)) {
+                matched_format = SDL_AUDIO_S16BE;
+            } else if ((par.bps == 1) && (par.sig)) {
+                matched_format = SDL_AUDIO_S8;
+            } else if ((par.bps == 1) && (!par.sig)) {
+                matched_format = SDL_AUDIO_U8;
+            } else {
+                continue;
+            }
+            break;
         }
     }
 
-    if (!test_format) {
+    if (matched_format == SDL_AUDIO_UNKNOWN) {
         return SDL_SetError("sndio: Unsupported audio format");
     }
-
-    if ((par.bps == 4) && (par.sig) && (par.le)) {
-        device->spec.format = SDL_AUDIO_S32LE;
-    } else if ((par.bps == 4) && (par.sig) && (!par.le)) {
-        device->spec.format = SDL_AUDIO_S32BE;
-    } else if ((par.bps == 2) && (par.sig) && (par.le)) {
-        device->spec.format = SDL_AUDIO_S16LE;
-    } else if ((par.bps == 2) && (par.sig) && (!par.le)) {
-        device->spec.format = SDL_AUDIO_S16BE;
-    } else if ((par.bps == 1) && (par.sig)) {
-        device->spec.format = SDL_AUDIO_S8;
-    } else if ((par.bps == 1) && (!par.sig)) {
-        device->spec.format = SDL_AUDIO_U8;
-    } else {
-        return SDL_SetError("sndio: Got unsupported hardware audio format.");
-    }
+    device->spec.format = matched_format;
 
     device->spec.freq = par.rate;
     device->spec.channels = device->recording ? par.rchan : par.pchan;

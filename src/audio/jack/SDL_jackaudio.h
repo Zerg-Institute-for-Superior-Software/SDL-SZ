@@ -32,6 +32,7 @@ struct SDL_PrivateAudioData
     const char **devports;
     int *audio_ports;
     float *iobuffer;
+    jack_nframes_t current_nframes;
 };
 
 #endif // SDL_jackaudio_h_

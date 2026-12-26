@@ -104,8 +104,11 @@ static aaudio_data_callback_result_t AAUDIO_dataCallback(AAudioStream *stream, v
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
     struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (numFrames <= 0 || !hidden || !hidden->mixbuf || hidden->mixbuf_bytes == 0 || device->buffer_size <= 0) {
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
     size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
-    size_t callback_bytes = numFrames * framesize;
+    size_t callback_bytes = (size_t)numFrames * framesize;
     size_t available_bytes;
     if (device->recording) {
         available_bytes = hidden->mixbuf_bytes - (hidden->callback_bytes - hidden->processed_bytes);
@@ -115,7 +118,7 @@ static aaudio_data_callback_result_t AAUDIO_dataCallback(AAudioStream *stream, v
     size_t size = SDL_min(available_bytes, callback_bytes);
     size_t offset = hidden->callback_offset;
     size_t end = (offset + size) % hidden->mixbuf_bytes;
-    size_t old_buffer_offset = (offset % device->buffer_size);
+    size_t old_buffer_offset = (offset % (size_t)device->buffer_size);
     SDL_assert(size <= hidden->mixbuf_bytes);
 
     if (device->recording) {
@@ -123,12 +126,12 @@ static aaudio_data_callback_result_t AAUDIO_dataCallback(AAudioStream *stream, v
 
 //LOGI("Recorded %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->callback_bytes / framesize, hidden->processed_bytes / framesize);
 
-        if (offset <= end) {
+        if (size <= (hidden->mixbuf_bytes - offset)) {
             SDL_memcpy(&hidden->mixbuf[offset], input, size);
         } else {
             size_t partial = (hidden->mixbuf_bytes - offset);
             SDL_memcpy(&hidden->mixbuf[offset], &input[0], partial);
-            SDL_memcpy(&hidden->mixbuf[0], &input[partial], end);
+            SDL_memcpy(&hidden->mixbuf[0], &input[partial], size - partial);
         }
 
         SDL_MemoryBarrierRelease();
@@ -144,12 +147,12 @@ static aaudio_data_callback_result_t AAUDIO_dataCallback(AAudioStream *stream, v
 //LOGI("Playing %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->processed_bytes / framesize, hidden->callback_bytes / framesize);
 
         SDL_MemoryBarrierAcquire();
-        if (offset <= end) {
+        if (size <= (hidden->mixbuf_bytes - offset)) {
             SDL_memcpy(output, &hidden->mixbuf[offset], size);
         } else {
             size_t partial = (hidden->mixbuf_bytes - offset);
             SDL_memcpy(&output[0], &hidden->mixbuf[offset], partial);
-            SDL_memcpy(&output[partial], &hidden->mixbuf[0], end);
+            SDL_memcpy(&output[partial], &hidden->mixbuf[0], size - partial);
         }
         hidden->callback_offset = end;
         hidden->callback_bytes += size;
@@ -160,7 +163,7 @@ static aaudio_data_callback_result_t AAUDIO_dataCallback(AAudioStream *stream, v
         }
     }
 
-    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    size_t completed_buffers = (old_buffer_offset + size) / (size_t)device->buffer_size;
     while (completed_buffers > 0) {
         // Trigger audio processing
         SDL_SignalSemaphore(hidden->semaphore);
@@ -178,7 +181,10 @@ static Uint8 *AAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *bufsize)
 
 static bool AAUDIO_WaitDevice(SDL_AudioDevice *device)
 {
-    while (!SDL_GetAtomicInt(&device->shutdown)) {
+    while (!SDL_GetAtomicInt(&device->shutdown) && !SDL_GetAtomicInt(&device->zombie)) {
+        if (!device->hidden || !device->hidden->semaphore) {
+            return false;
+        }
         // this semaphore won't fire when the app is in the background (AAUDIO_PauseDevices was called).
         if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, -1)) {
             return true;  // semaphore was signaled, let's go!
@@ -453,11 +459,14 @@ static bool BuildAAudioStream(SDL_AudioDevice *device)
     }
 
     SDL_UpdatedAudioDeviceFormat(device);
+    if (device->sample_frames <= 0 || device->spec.freq <= 0 || device->spec.channels <= 0 || device->buffer_size <= 0) {
+        return SDL_SetError("AAudio returned invalid stream format parameters");
+    }
 
     // Allocate a triple buffered mixing buffer
     // Two buffers can be in the process of being filled while the third is being read
     hidden->num_buffers = 3;
-    hidden->mixbuf_bytes = (hidden->num_buffers * device->buffer_size);
+    hidden->mixbuf_bytes = (size_t)hidden->num_buffers * (size_t)device->buffer_size;
     hidden->mixbuf = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), hidden->mixbuf_bytes);
     if (!hidden->mixbuf) {
         return false;
@@ -480,6 +489,7 @@ static bool BuildAAudioStream(SDL_AudioDevice *device)
     res = ctx.AAudioStream_requestStart(hidden->stream);
     if (res != AAUDIO_OK) {
         SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "SDL Failed AAudioStream_requestStart %d recording:%d", res, recording);
+        SDL_SignalSemaphore(hidden->semaphore); // wake any waiting audio thread if recovery failed
         return SDL_SetError("%s : %s", SDL_FUNCTION, ctx.AAudio_convertResultToText(res));
     }
 

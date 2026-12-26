@@ -132,7 +132,7 @@ static char *GetAudioDeviceStringProperty(AudioDeviceID dev, const AudioObjectPr
 {
     CFStringRef cfstr = NULL;
     UInt32 size = sizeof(CFStringRef);
-    if (AudioObjectGetPropertyData(dev, addr, 0, NULL, &size, &cfstr) != kAudioHardwareNoError) {
+    if (AudioObjectGetPropertyData(dev, addr, 0, NULL, &size, &cfstr) != kAudioHardwareNoError || !cfstr) {
         return NULL;
     }
 
@@ -605,12 +605,14 @@ static void PlaybackBufferReadyCallback(void *inUserData, AudioQueueRef inAQ, Au
     const bool okay = SDL_PlaybackAudioThreadIterate(device);
     SDL_assert((device->hidden->current_buffer == NULL) || !okay);  // PlayDevice should have enqueued and cleaned it out, unless we failed or shutdown.
 
-    // buffer is unexpectedly here? We're probably dying, but try to requeue this buffer with silence.
+    // buffer is unexpectedly here? We're probably dying, but try to requeue this buffer with silence if still active.
     if (device->hidden->current_buffer) {
         AudioQueueBufferRef current_buffer = device->hidden->current_buffer;
         device->hidden->current_buffer = NULL;
-        SDL_memset(current_buffer->mAudioData, device->silence_value, (size_t) current_buffer->mAudioDataBytesCapacity);
-        AudioQueueEnqueueBuffer(device->hidden->audioQueue, current_buffer, 0, NULL);
+        if (!SDL_GetAtomicInt(&device->shutdown)) {
+            SDL_memset(current_buffer->mAudioData, device->silence_value, (size_t) current_buffer->mAudioDataBytesCapacity);
+            AudioQueueEnqueueBuffer(inAQ, current_buffer, 0, NULL);
+        }
     }
 }
 
@@ -723,23 +725,28 @@ static void COREAUDIO_CloseDevice(SDL_AudioDevice *device)
     SDL_UnlockMutex(session_lock);
     #endif
 
-    // dispose of the audio queue before waiting on the thread, or it might stall for a long time!
-    // Recording queues and disconnected/zombie devices must stop and dispose immediately
-    // (inImmediate = true) so macOS CoreAudio releases the HAL input unit immediately
-    // instead of wedging HAL and causing AudioQueueStart -66681 on replug (#60).
+    // Stop the audio queue before waiting on the thread so callbacks stop arriving quickly,
+    // then wait for the audio thread to exit BEFORE calling AudioQueueDispose (which frees
+    // the AudioQueueBufferRef buffers that callbacks on the thread may still be touching).
+    // Recording queues and disconnected/zombie devices stop immediately so macOS CoreAudio
+    // releases the HAL input unit cleanly instead of wedging HAL on replug (#60).
     if (device->hidden->audioQueue) {
         const Boolean immediate = (device->recording || SDL_GetAtomicInt(&device->zombie) != 0) ? 1 : 0;
         if (!immediate) {
             AudioQueueFlush(device->hidden->audioQueue);
         }
         AudioQueueStop(device->hidden->audioQueue, immediate);
-        AudioQueueDispose(device->hidden->audioQueue, immediate);
-        device->hidden->audioQueue = NULL;
     }
 
     if (device->hidden->thread) {
         SDL_assert(SDL_GetAtomicInt(&device->shutdown) != 0); // should have been set by SDL_audio.c
         SDL_WaitThread(device->hidden->thread, NULL);
+        device->hidden->thread = NULL;
+    }
+
+    if (device->hidden->audioQueue) {
+        AudioQueueDispose(device->hidden->audioQueue, 1);
+        device->hidden->audioQueue = NULL;
     }
 
     #ifndef MACOSX_COREAUDIO
@@ -820,10 +827,13 @@ static bool AssignDeviceToAudioQueue(SDL_AudioDevice *device)
     };
 
     OSStatus result;
-    CFStringRef devuid;
+    CFStringRef devuid = NULL;
     UInt32 devuidsize = sizeof(devuid);
     result = AudioObjectGetPropertyData(device->hidden->deviceID, &prop, 0, NULL, &devuidsize, &devuid);
     CHECK_RESULT("AudioObjectGetPropertyData (kAudioDevicePropertyDeviceUID)");
+    if (!devuid) {
+        return SDL_SetError("CoreAudio device UID was NULL");
+    }
     result = AudioQueueSetProperty(device->hidden->audioQueue, kAudioQueueProperty_CurrentDevice, &devuid, devuidsize);
     CFRelease(devuid);  // Release devuid; we're done with it and AudioQueueSetProperty should have retained if it wants to keep it.
     CHECK_RESULT("AudioQueueSetProperty (kAudioQueueProperty_CurrentDevice)");
@@ -1010,14 +1020,20 @@ static bool PrepareAudioQueueAttempt(SDL_AudioDevice *device, OSStatus *out_star
     }
     #endif
 
+    if (device->spec.freq <= 0 || device->sample_frames <= 0 || device->buffer_size <= 0) {
+        DisposeFailedAudioQueue(device);
+        return SDL_SetError("CoreAudio invalid audio format parameters");
+    }
+
     // we use THREE audio buffers by default, unlike most things that would
     // choose two alternating buffers, because it helps with issues on
     // Bluetooth headsets when recording and playing at the same time.
     // See conversation in #8192 for details.
     int numAudioBuffers = 3;
     const double msecs = (device->sample_frames / ((double)device->spec.freq)) * 1000.0;
-    if (msecs < MINIMUM_AUDIO_BUFFER_TIME_MS) { // use more buffers if we have a VERY small sample set.
-        numAudioBuffers = ((int)SDL_ceil(MINIMUM_AUDIO_BUFFER_TIME_MS / msecs) * 2);
+    if (msecs > 0.0 && msecs < MINIMUM_AUDIO_BUFFER_TIME_MS) { // use more buffers if we have a VERY small sample set.
+        const double needed = SDL_ceil(MINIMUM_AUDIO_BUFFER_TIME_MS / msecs) * 2.0;
+        numAudioBuffers = (needed >= 256.0) ? 256 : SDL_max(3, (int)needed);
     }
 
     device->hidden->numAudioBuffers = numAudioBuffers;
@@ -1102,6 +1118,7 @@ static int AudioQueueThreadEntry(void *arg)
 
     #ifndef MACOSX_COREAUDIO
     if (!SetupAudioSession(device)) {
+        device->hidden->thread_failed = true;
         device->hidden->thread_error = SDL_strdup(SDL_GetError());
         SDL_SignalSemaphore(device->hidden->ready_semaphore);
         return 0;
@@ -1109,6 +1126,7 @@ static int AudioQueueThreadEntry(void *arg)
     #endif
 
     if (!PrepareAudioQueue(device)) {
+        device->hidden->thread_failed = true;
         device->hidden->thread_error = SDL_strdup(SDL_GetError());
         SDL_SignalSemaphore(device->hidden->ready_semaphore);
         return 0;
@@ -1197,10 +1215,10 @@ static bool COREAUDIO_OpenDevice(SDL_AudioDevice *device)
     SDL_DestroySemaphore(device->hidden->ready_semaphore);
     device->hidden->ready_semaphore = NULL;
 
-    if ((device->hidden->thread != NULL) && (device->hidden->thread_error != NULL)) {
+    if ((device->hidden->thread != NULL) && (device->hidden->thread_failed || device->hidden->thread_error != NULL)) {
         SDL_WaitThread(device->hidden->thread, NULL);
         device->hidden->thread = NULL;
-        return SDL_SetError("%s", device->hidden->thread_error);
+        return SDL_SetError("%s", device->hidden->thread_error ? device->hidden->thread_error : "CoreAudio thread initialization failed");
     }
 
     return (device->hidden->thread != NULL);

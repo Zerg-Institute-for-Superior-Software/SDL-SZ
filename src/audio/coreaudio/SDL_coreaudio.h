@@ -57,6 +57,7 @@ struct SDL_PrivateAudioData
     AudioStreamBasicDescription strdesc;
     SDL_Semaphore *ready_semaphore;
     char *thread_error;
+    bool thread_failed;
 #ifdef MACOSX_COREAUDIO
     AudioDeviceID deviceID;
 #else

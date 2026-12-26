@@ -1546,8 +1546,9 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                 }
 
                 const SDL_AudioPostmixCallback postmix = logdev->postmix;
+                const bool use_postmix = (postmix != NULL) && (device->postmix_buffer != NULL);
                 float *mix_buffer = final_mix_buffer;
-                if (postmix && device->postmix_buffer) {
+                if (use_postmix) {
                     mix_buffer = device->postmix_buffer;
                     SDL_memset(mix_buffer, '\0', work_buffer_size);  // start with silence.
                 }
@@ -1579,7 +1580,7 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
                     }
                 }
 
-                if (postmix) {
+                if (use_postmix) {
                     SDL_assert(mix_buffer == device->postmix_buffer);
                     if (logdev->postmix) {  // check this again, a stream's callback might have removed or replaced it.
                         logdev->postmix(logdev->postmix_userdata, &outspec, mix_buffer, work_buffer_size);
@@ -3230,13 +3231,12 @@ void SDL_DefaultAudioDeviceChanged(SDL_AudioDevice *new_default_device)
                 RefPhysicalAudioDevice(new_default_device);
                 UnrefPhysicalAudioDevice(current_default_device);
 
-                if (logdev->postmix) {
-                    if (!SDL_SetAudioPostmixCallback(logdev->instance_id, logdev->postmix, logdev->postmix_userdata)) {
+                if (logdev->postmix && !new_default_device->postmix_buffer) {
+                    new_default_device->postmix_buffer = (float *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), new_default_device->work_buffer_size);
+                    if (!new_default_device->postmix_buffer) {
                         // OOM allocating postmix_buffer on new device: detach callback safely rather than dereferencing NULL
-                        SDL_LockMutex(new_default_device->lock);
                         logdev->postmix = NULL;
                         logdev->postmix_userdata = NULL;
-                        SDL_UnlockMutex(new_default_device->lock);
                     }
                 }
 

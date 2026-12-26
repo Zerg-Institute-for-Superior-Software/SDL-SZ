@@ -403,8 +403,8 @@ static bool ALSA_WaitDevice(SDL_AudioDevice *device)
 
     while (!SDL_GetAtomicInt(&device->shutdown)) {
 #ifdef SDL_PLATFORM_QNXNTO
-        snd_pcm_sframes_t avail_frames;
-        snd_pcm_sframes_t delay_frames;
+        snd_pcm_sframes_t avail_frames = 0;
+        snd_pcm_sframes_t delay_frames = 0;
         const int rc = ALSA_snd_pcm_avail_delay(device->hidden->pcm, &avail_frames, &delay_frames);
 #else
         const int rc = ALSA_snd_pcm_avail(device->hidden->pcm);
@@ -416,6 +416,7 @@ static bool ALSA_WaitDevice(SDL_AudioDevice *device)
                 SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "ALSA wait failed (unrecoverable): %s", ALSA_snd_strerror(rc));
                 return false;
             }
+            continue;
         }
 #ifdef SDL_PLATFORM_QNXNTO
         if (avail_frames >= sample_frames) {
@@ -513,22 +514,42 @@ static int ALSA_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
     SDL_assert((buflen % frame_size) == 0);
 
 #ifdef SDL_PLATFORM_QNXNTO
-    snd_pcm_sframes_t total_available;
-    snd_pcm_sframes_t total_delay;
+    snd_pcm_sframes_t total_available = 0;
+    snd_pcm_sframes_t total_delay = 0;
 
-    (void)ALSA_snd_pcm_avail_delay(device->hidden->pcm, &total_available, &total_delay);
-    if (total_available == 0) {
+    const int avail_rc = ALSA_snd_pcm_avail_delay(device->hidden->pcm, &total_available, &total_delay);
+    if (avail_rc < 0) {
+        const int status = RecoverALSADevice(device->hidden->pcm, avail_rc);
+        if (status < 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "ALSA avail failed (unrecoverable): %s", ALSA_snd_strerror(avail_rc));
+            return -1;
+        }
+        return 0;  // go back to WaitDevice and try again.
+    }
+    if (total_available <= 0) {
         return 0;  // go back to WaitDevice and try again.
     }
 #else
     const snd_pcm_sframes_t total_available = ALSA_snd_pcm_avail(device->hidden->pcm);
+    if (total_available < 0) {
+        const int status = RecoverALSADevice(device->hidden->pcm, (int)total_available);
+        if (status < 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "ALSA avail failed (unrecoverable): %s", ALSA_snd_strerror((int)total_available));
+            return -1;
+        }
+        return 0;  // go back to WaitDevice and try again.
+    }
     if (total_available == 0) {
         return 0;  // go back to WaitDevice and try again.
     }
 #endif
 
-    const int total_frames = SDL_min(buflen / frame_size, total_available);
-    const int rc = ALSA_snd_pcm_readi(device->hidden->pcm, buffer, total_frames);
+    const int max_frames = buflen / frame_size;
+    if (max_frames <= 0) {
+        return 0;
+    }
+    const int total_frames = (int)SDL_min((snd_pcm_sframes_t)max_frames, total_available);
+    const int rc = ALSA_snd_pcm_readi(device->hidden->pcm, buffer, (snd_pcm_uframes_t)total_frames);
 
     SDL_assert(rc != -EAGAIN);  // assuming this can't happen if we used snd_pcm_wait and queried for available space. snd_pcm_recover won't handle it!
 
@@ -784,6 +805,7 @@ static int alsa_chmap_install(struct ALSA_pcm_cfg_ctx *ctx, const unsigned int *
     int status = ALSA_snd_pcm_set_chmap(ctx->device->hidden->pcm, chmap_to_install);
     if (status < 0) {
         SDL_SetError("ALSA: failed to install channel map: %s", ALSA_snd_strerror(status));
+        SDL_small_free(chmap_to_install, isstack);
         return -1;
     }
     SDL_memcpy(ctx->alsa_chmap_installed, chmap, ctx->chans_n * sizeof (unsigned int));

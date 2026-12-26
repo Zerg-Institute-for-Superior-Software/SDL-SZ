@@ -154,9 +154,14 @@ static int jackSampleRateCallback(jack_nframes_t nframes, void *arg)
     //SDL_Log("JACK Sample Rate Callback! %d", (int) nframes);
     SDL_AudioDevice *device = (SDL_AudioDevice *) arg;
     SDL_AudioSpec newspec;
+
+    SDL_LockMutex(device->lock);
     SDL_copyp(&newspec, &device->spec);
     newspec.freq = (int) nframes;
-    if (!SDL_AudioDeviceFormatChanged(device, &newspec, device->sample_frames)) {
+    const bool okay = SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, device->sample_frames);
+    SDL_UnlockMutex(device->lock);
+
+    if (!okay) {
         SDL_AudioDeviceDisconnected(device);
     }
     return 0;
@@ -191,18 +196,20 @@ static int jackBufferSizeCallback(jack_nframes_t nframes, void *arg)
 
 static int jackProcessPlaybackCallback(jack_nframes_t nframes, void *arg)
 {
-    SDL_assert(nframes == ((SDL_AudioDevice *)arg)->sample_frames);
-    SDL_PlaybackAudioThreadIterate((SDL_AudioDevice *)arg);
+    SDL_AudioDevice *device = (SDL_AudioDevice *)arg;
+    device->hidden->current_nframes = nframes;
+    SDL_PlaybackAudioThreadIterate(device);
     return 0;
 }
 
 static bool JACK_PlayDevice(SDL_AudioDevice *device, const Uint8 *ui8buffer, int buflen)
 {
-    const float *buffer = (float *) ui8buffer;
+    const float *buffer = (const float *) ui8buffer;
     jack_port_t **ports = device->hidden->sdlports;
     const int total_channels = device->spec.channels;
-    const int total_frames = device->sample_frames;
-    const jack_nframes_t nframes = (jack_nframes_t) device->sample_frames;
+    const jack_nframes_t nframes = device->hidden->current_nframes ? device->hidden->current_nframes : (jack_nframes_t) device->sample_frames;
+    const int buf_frames = (total_channels > 0) ? (buflen / (total_channels * (int)sizeof(float))) : 0;
+    const int total_frames = SDL_min(buf_frames, (int) nframes);
 
     for (int channelsi = 0; channelsi < total_channels; channelsi++) {
         float *dst = (float *)JACK_jack_port_get_buffer(ports[channelsi], nframes);
@@ -220,13 +227,19 @@ static bool JACK_PlayDevice(SDL_AudioDevice *device, const Uint8 *ui8buffer, int
 
 static Uint8 *JACK_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 {
+    const int frame_size = SDL_AUDIO_FRAMESIZE(device->spec);
+    if (device->hidden->current_nframes > 0 && frame_size > 0) {
+        const int cb_bytes = (int)SDL_min((Uint64)device->hidden->current_nframes * (Uint64)frame_size, (Uint64)(*buffer_size));
+        *buffer_size = cb_bytes;
+    }
     return (Uint8 *)device->hidden->iobuffer;
 }
 
 static int jackProcessRecordingCallback(jack_nframes_t nframes, void *arg)
 {
-    SDL_assert(nframes == ((SDL_AudioDevice *)arg)->sample_frames);
-    SDL_RecordingAudioThreadIterate((SDL_AudioDevice *)arg);
+    SDL_AudioDevice *device = (SDL_AudioDevice *)arg;
+    device->hidden->current_nframes = nframes;
+    SDL_RecordingAudioThreadIterate(device);
     return 0;
 }
 
@@ -235,21 +248,27 @@ static int JACK_RecordDevice(SDL_AudioDevice *device, void *vbuffer, int buflen)
     float *buffer = (float *) vbuffer;
     jack_port_t **ports = device->hidden->sdlports;
     const int total_channels = device->spec.channels;
-    const int total_frames = device->sample_frames;
-    const jack_nframes_t nframes = (jack_nframes_t) device->sample_frames;
+    const jack_nframes_t nframes = device->hidden->current_nframes ? device->hidden->current_nframes : (jack_nframes_t) device->sample_frames;
+    const int buf_frames = (total_channels > 0) ? (buflen / (total_channels * (int)sizeof(float))) : 0;
+    const int total_frames = SDL_min(buf_frames, (int) nframes);
 
     for (int channelsi = 0; channelsi < total_channels; channelsi++) {
         const float *src = (const float *)JACK_jack_port_get_buffer(ports[channelsi], nframes);
+        float *dst = buffer + channelsi;
         if (src) {
-            float *dst = buffer + channelsi;
             for (int framesi = 0; framesi < total_frames; framesi++) {
                 *dst = *(src++);
+                dst += total_channels;
+            }
+        } else {
+            for (int framesi = 0; framesi < total_frames; framesi++) {
+                *dst = 0.0f;
                 dst += total_channels;
             }
         }
     }
 
-    return buflen;
+    return total_frames * total_channels * (int)sizeof(float);
 }
 
 static void JACK_FlushRecording(SDL_AudioDevice *device)
@@ -267,7 +286,9 @@ static void JACK_CloseDevice(SDL_AudioDevice *device)
                 const int channels = device->spec.channels;
                 int i;
                 for (i = 0; i < channels; i++) {
-                    JACK_jack_port_unregister(device->hidden->client, device->hidden->sdlports[i]);
+                    if (device->hidden->sdlports[i]) {
+                        JACK_jack_port_unregister(device->hidden->client, device->hidden->sdlports[i]);
+                    }
                 }
                 SDL_free(device->hidden->sdlports);
             }
@@ -339,8 +360,14 @@ static bool JACK_OpenDevice(SDL_AudioDevice *device)
 
     for (i = 0; i < ports; i++) {
         const jack_port_t *dport = JACK_jack_port_by_name(client, devports[i]);
+        if (!dport) {
+            continue;
+        }
         const char *type = JACK_jack_port_type(dport);
-        const int len = SDL_strlen(type);
+        if (!type) {
+            continue;
+        }
+        const size_t len = SDL_strlen(type);
         // See if type ends with "audio"
         if (len >= 5 && !SDL_memcmp(type + len - 5, "audio", 5)) {
             audio_ports[channels++] = i;

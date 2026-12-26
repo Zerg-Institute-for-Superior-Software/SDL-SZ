@@ -1854,6 +1854,9 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
     }
 
     // The 4-byte form type is immediately followed by the first chunk.
+    if (RIFFchunk.position > SDL_MAX_SINT64 - 4) {
+        return SDL_SetError("WAVE RIFF offset overflow");
+    }
     chunk->position = RIFFchunk.position + 4;
 
     /* Use the RIFF chunk size to limit the search for the chunks. This is not
@@ -1862,17 +1865,17 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
      */
     switch (file->riffhint) {
     case RiffSizeIgnore:
-        RIFFend = RIFFchunk.position + SDL_MAX_UINT32;
+        RIFFend = (RIFFchunk.position > SDL_MAX_SINT64 - (Sint64)SDL_MAX_UINT32) ? SDL_MAX_SINT64 : (RIFFchunk.position + (Sint64)SDL_MAX_UINT32);
         break;
     default:
     case RiffSizeIgnoreZero:
         if (RIFFchunk.length == 0) {
-            RIFFend = RIFFchunk.position + SDL_MAX_UINT32;
+            RIFFend = (RIFFchunk.position > SDL_MAX_SINT64 - (Sint64)SDL_MAX_UINT32) ? SDL_MAX_SINT64 : (RIFFchunk.position + (Sint64)SDL_MAX_UINT32);
             break;
         }
         SDL_FALLTHROUGH;
     case RiffSizeForce:
-        RIFFend = RIFFchunk.position + RIFFchunk.length;
+        RIFFend = (RIFFchunk.position > SDL_MAX_SINT64 - (Sint64)RIFFchunk.length) ? SDL_MAX_SINT64 : (RIFFchunk.position + (Sint64)RIFFchunk.length);
         RIFFlengthknown = true;
         break;
     case RiffSizeMaximum:
@@ -1917,11 +1920,16 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
                or the file is truncated. Try to recover by clamping the file
                size. This also means a malicious file can't allocate 4 gigabytes
                for the chunks without actually supplying a 4 gigabyte file. */
-            if ((flen > 0) && ((chunk->position + chunk->length) > flen)) {
+            if ((flen > 0) && ((Uint64)chunk->position + (Uint64)chunk->length > (Uint64)flen)) {
                 if (file->trunchint == TruncVeryStrict || file->trunchint == TruncStrict) {
                     return SDL_SetError("Could not read data of WAVE data chunk");
                 }
-                chunk->length = (flen > chunk->position) ? (Uint32)(flen - chunk->position) : 0;
+                if (flen > chunk->position) {
+                    const Sint64 avail = flen - chunk->position;
+                    chunk->length = (avail > (Sint64)SDL_MAX_UINT32) ? SDL_MAX_UINT32 : (Uint32)avail;
+                } else {
+                    chunk->length = 0;
+                }
             }
 
             /* Only use the first data chunk. Handling the wavl list madness
@@ -1966,7 +1974,7 @@ static bool WaveLoad(SDL_IOStream *src, WaveFile *file, SDL_AudioSpec *spec, Uin
     /* Save the position after the last chunk. This position will be used if the
      * RIFF length is unknown.
      */
-    lastchunkpos = chunk->position + chunk->length;
+    lastchunkpos = (chunk->position > SDL_MAX_SINT64 - (Sint64)chunk->length) ? SDL_MAX_SINT64 : (chunk->position + (Sint64)chunk->length);
 
     // The fmt chunk is mandatory.
     if (fmtchunk.fourcc != FMT) {

@@ -206,6 +206,7 @@ static bool init_pipewire_library(void)
             PIPEWIRE_pw_init(NULL, NULL);
             return true;
         }
+        unload_pipewire_library();
     }
 
     return false;
@@ -1258,7 +1259,7 @@ static int PIPEWIRE_RecordDevice(SDL_AudioDevice *device, void *buffer, int bufl
     }
 
     struct spa_buffer *spa_buf = priv->pw_buf->buffer;
-    if (!spa_buf) {
+    if (!spa_buf || spa_buf->n_datas == 0 || !spa_buf->datas[0].data || !spa_buf->datas[0].chunk) {
         PIPEWIRE_pw_stream_queue_buffer(stream, priv->pw_buf);
         priv->pw_buf = NULL;
         return 0;
@@ -1267,11 +1268,14 @@ static int PIPEWIRE_RecordDevice(SDL_AudioDevice *device, void *buffer, int bufl
     const Uint8 *src = (const Uint8 *)spa_buf->datas[0].data;
     const Uint32 offset = SPA_MIN(spa_buf->datas[0].chunk->offset, spa_buf->datas[0].maxsize);
     const Uint32 size = SPA_MIN(spa_buf->datas[0].chunk->size, spa_buf->datas[0].maxsize - offset);
-    const int cpy = SDL_min(buflen, (int) (size - priv->pw_buf_consumed));
+    const Uint32 avail = (priv->pw_buf_consumed < size) ? (size - priv->pw_buf_consumed) : 0;
+    const int cpy = (buflen > 0) ? (int)SDL_min((Uint32)buflen, avail) : 0;
 
-    SDL_memcpy(buffer, src + offset + priv->pw_buf_consumed, cpy);
-    priv->pw_buf_consumed += cpy;
-    if (priv->pw_buf_consumed == size) {
+    if (cpy > 0) {
+        SDL_memcpy(buffer, src + offset + priv->pw_buf_consumed, (size_t)cpy);
+        priv->pw_buf_consumed += (Uint32)cpy;
+    }
+    if (priv->pw_buf_consumed >= size) {
         PIPEWIRE_pw_stream_queue_buffer(stream, priv->pw_buf);
         priv->pw_buf = NULL;
     }
@@ -1303,13 +1307,14 @@ static void stream_add_buffer_callback(void *data, struct pw_buffer *buffer)
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *) data;
 
-    if (device->recording == false) {
+    if (device->recording == false && buffer && buffer->buffer && buffer->buffer->n_datas > 0 && device->hidden->stride > 0) {
         /* Clamp the output spec samples and size to the max size of the Pipewire buffer.
            If they exceed the maximum size of the Pipewire buffer, double buffering will be used. */
-        if (device->buffer_size > buffer->buffer->datas[0].maxsize) {
+        const Uint32 maxsize = buffer->buffer->datas[0].maxsize;
+        if (device->buffer_size > 0 && (Uint32)device->buffer_size > maxsize) {
             SDL_LockMutex(device->lock);
-            device->sample_frames = buffer->buffer->datas[0].maxsize / device->hidden->stride;
-            device->buffer_size = buffer->buffer->datas[0].maxsize;
+            device->sample_frames = (int)(maxsize / (Uint32)device->hidden->stride);
+            device->buffer_size = device->sample_frames * device->hidden->stride;
             SDL_UnlockMutex(device->lock);
         }
     }
@@ -1560,6 +1565,7 @@ static bool PIPEWIRE_PostOpenDevice(SDL_AudioDevice *device)
 
     // Wait until timeout (no device), or all pre-open init flags are set, or the stream has failed
     bool wait_for_ready_timedout = false;
+    bool stream_errored = false;
     PIPEWIRE_pw_thread_loop_lock(priv->loop);
     while ( (priv->stream_init_status != PW_READY_FLAG_ALL_PREOPEN_BITS) && (PIPEWIRE_pw_stream_get_state(priv->stream, NULL) != PW_STREAM_STATE_ERROR) ) {
         if (PIPEWIRE_pw_thread_loop_timed_wait(priv->loop, 2) == ETIMEDOUT) {
@@ -1568,13 +1574,19 @@ static bool PIPEWIRE_PostOpenDevice(SDL_AudioDevice *device)
         }
     }
     priv->stream_init_status |= PW_READY_FLAG_OPEN_COMPLETE;
+    if (wait_for_ready_timedout) {
+        SDL_SetError("Pipewire: timeout waiting for audio device to be ready");
+    } else {
+        const char *error = NULL;
+        if (PIPEWIRE_pw_stream_get_state(priv->stream, &error) == PW_STREAM_STATE_ERROR) {
+            SDL_SetError("Pipewire: Stream error: %s", error ? error : "unknown");
+            stream_errored = true;
+        }
+    }
     PIPEWIRE_pw_thread_loop_unlock(priv->loop);
 
-    const char *error = NULL;
-    if (wait_for_ready_timedout) {
-        return SDL_SetError("Pipewire: timeout waiting for audio device to be ready");
-    } else if (PIPEWIRE_pw_stream_get_state(priv->stream, &error) == PW_STREAM_STATE_ERROR) {
-        return SDL_SetError("Pipewire: Stream error: %s", error);
+    if (wait_for_ready_timedout || stream_errored) {
+        return false;
     }
 
     return true;

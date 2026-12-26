@@ -94,6 +94,7 @@ static SLEngineItf engineEngine = NULL;
 static SLObjectItf outputMixObject = NULL;
 
 // buffer queue player interfaces
+static SDL_Mutex *bqPlayerMutex = NULL;
 static SLObjectItf bqPlayerObject = NULL;
 static SLPlayItf bqPlayerPlay = NULL;
 static SLAndroidSimpleBufferQueueItf bqPlayerBufferQueue = NULL;
@@ -138,6 +139,11 @@ static void OPENSLES_DestroyEngine(void)
         engineObject = NULL;
         engineEngine = NULL;
     }
+
+    if (bqPlayerMutex != NULL) {
+        SDL_DestroyMutex(bqPlayerMutex);
+        bqPlayerMutex = NULL;
+    }
 }
 
 static bool OPENSLES_CreateEngine(void)
@@ -147,6 +153,11 @@ static bool OPENSLES_CreateEngine(void)
     SLresult result;
 
     LOGI("openSLES_CreateEngine()");
+
+    bqPlayerMutex = SDL_CreateMutex();
+    if (!bqPlayerMutex) {
+        goto error;
+    }
 
     // create engine
     result = slCreateEngine(&engineObject, 0, NULL, 0, NULL, NULL);
@@ -229,6 +240,7 @@ static void OPENSLES_DestroyPCMRecorder(SDL_AudioDevice *device)
     }
 
     SDL_free(audiodata->mixbuff);
+    audiodata->mixbuff = NULL;
 }
 
 // !!! FIXME: make this non-blocking!
@@ -275,6 +287,9 @@ static bool OPENSLES_CreatePCMRecorder(SDL_AudioDevice *device)
 
     // Update the fragment size as size in bytes
     SDL_UpdatedAudioDeviceFormat(device);
+    if (device->spec.freq <= 0 || (Uint64)device->spec.freq > ((Uint64)SDL_MAX_UINT32 / 1000ULL) || device->buffer_size <= 0) {
+        return SDL_SetError("Invalid OpenSL ES recording format parameters");
+    }
 
     LOGI("Try to open %u hz %u bit %u channels %s samples %u",
          device->spec.freq, SDL_AUDIO_BITSIZE(device->spec.format),
@@ -294,7 +309,7 @@ static bool OPENSLES_CreatePCMRecorder(SDL_AudioDevice *device)
 
     format_pcm.formatType = SL_DATAFORMAT_PCM;
     format_pcm.numChannels = device->spec.channels;
-    format_pcm.samplesPerSec = device->spec.freq * 1000; // / kilo Hz to milli Hz
+    format_pcm.samplesPerSec = (SLuint32)device->spec.freq * 1000U; // / kilo Hz to milli Hz
     format_pcm.bitsPerSample = SDL_AUDIO_BITSIZE(device->spec.format);
     format_pcm.containerSize = SDL_AUDIO_BITSIZE(device->spec.format);
     format_pcm.endianness = SL_BYTEORDER_LITTLEENDIAN;
@@ -348,14 +363,14 @@ static bool OPENSLES_CreatePCMRecorder(SDL_AudioDevice *device)
     }
 
     // Create the sound buffers
-    audiodata->mixbuff = (Uint8 *)SDL_malloc(NUM_BUFFERS * device->buffer_size);
+    audiodata->mixbuff = (Uint8 *)SDL_malloc((size_t)NUM_BUFFERS * (size_t)device->buffer_size);
     if (!audiodata->mixbuff) {
         LOGE("mixbuffer allocate - out of memory");
         goto failed;
     }
 
     for (i = 0; i < NUM_BUFFERS; i++) {
-        audiodata->pmixbuff[i] = audiodata->mixbuff + i * device->buffer_size;
+        audiodata->pmixbuff[i] = audiodata->mixbuff + (size_t)i * (size_t)device->buffer_size;
     }
 
     // in case already recording, stop recording and clear buffer queue
@@ -400,6 +415,10 @@ static void OPENSLES_DestroyPCMPlayer(SDL_AudioDevice *device)
 {
     struct SDL_PrivateAudioData *audiodata = device->hidden;
 
+    if (bqPlayerMutex) {
+        SDL_LockMutex(bqPlayerMutex);
+    }
+
     // set the player's state to 'stopped'
     if (bqPlayerPlay != NULL) {
         const SLresult result = (*bqPlayerPlay)->SetPlayState(bqPlayerPlay, SL_PLAYSTATE_STOPPED);
@@ -417,12 +436,17 @@ static void OPENSLES_DestroyPCMPlayer(SDL_AudioDevice *device)
         bqPlayerBufferQueue = NULL;
     }
 
+    if (bqPlayerMutex) {
+        SDL_UnlockMutex(bqPlayerMutex);
+    }
+
     if (audiodata->playsem) {
         SDL_DestroySemaphore(audiodata->playsem);
         audiodata->playsem = NULL;
     }
 
     SDL_free(audiodata->mixbuff);
+    audiodata->mixbuff = NULL;
 }
 
 static bool OPENSLES_CreatePCMPlayer(SDL_AudioDevice *device)
@@ -458,8 +482,16 @@ static bool OPENSLES_CreatePCMPlayer(SDL_AudioDevice *device)
         device->spec.format = SDL_AUDIO_S16LE;
     }
 
+    if (device->spec.channels < 1 || device->spec.channels > 8) {
+        // Unknown number of channels, fall back to stereo before computing buffer size
+        device->spec.channels = 2;
+    }
+
     // Update the fragment size as size in bytes
     SDL_UpdatedAudioDeviceFormat(device);
+    if (device->spec.freq <= 0 || (Uint64)device->spec.freq > ((Uint64)SDL_MAX_UINT32 / 1000ULL) || device->buffer_size <= 0) {
+        return false;
+    }
 
     LOGI("Try to open %u hz %s %u bit %u channels %s samples %u",
          device->spec.freq, SDL_AUDIO_ISFLOAT(device->spec.format) ? "float" : "pcm", SDL_AUDIO_BITSIZE(device->spec.format),
@@ -473,7 +505,7 @@ static bool OPENSLES_CreatePCMPlayer(SDL_AudioDevice *device)
     SLDataFormat_PCM format_pcm;
     format_pcm.formatType = SL_DATAFORMAT_PCM;
     format_pcm.numChannels = device->spec.channels;
-    format_pcm.samplesPerSec = device->spec.freq * 1000; // / kilo Hz to milli Hz
+    format_pcm.samplesPerSec = (SLuint32)device->spec.freq * 1000U; // / kilo Hz to milli Hz
     format_pcm.bitsPerSample = SDL_AUDIO_BITSIZE(device->spec.format);
     format_pcm.containerSize = SDL_AUDIO_BITSIZE(device->spec.format);
 
@@ -491,27 +523,25 @@ static bool OPENSLES_CreatePCMPlayer(SDL_AudioDevice *device)
         format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO;
         break;
     case 3:
-        format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO | SL_SPEAKER_FRONT_CENTER;
+        format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO | SL_SPEAKER_LOW_FREQUENCY;
         break;
     case 4:
         format_pcm.channelMask = SL_ANDROID_SPEAKER_QUAD;
         break;
     case 5:
-        format_pcm.channelMask = SL_ANDROID_SPEAKER_QUAD | SL_SPEAKER_FRONT_CENTER;
+        format_pcm.channelMask = SL_ANDROID_SPEAKER_QUAD | SL_SPEAKER_LOW_FREQUENCY;
         break;
     case 6:
         format_pcm.channelMask = SL_ANDROID_SPEAKER_5DOT1;
         break;
     case 7:
-        format_pcm.channelMask = SL_ANDROID_SPEAKER_5DOT1 | SL_SPEAKER_BACK_CENTER;
+        format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO | SL_SPEAKER_FRONT_CENTER | SL_SPEAKER_LOW_FREQUENCY | SL_SPEAKER_BACK_CENTER | SL_SPEAKER_SIDE_LEFT | SL_SPEAKER_SIDE_RIGHT;
         break;
     case 8:
         format_pcm.channelMask = SL_ANDROID_SPEAKER_7DOT1;
         break;
     default:
-        // Unknown number of channels, fall back to stereo
-        device->spec.channels = 2;
-        format_pcm.channelMask = SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT;
+        format_pcm.channelMask = SL_ANDROID_SPEAKER_STEREO;
         break;
     }
 
@@ -600,18 +630,24 @@ static bool OPENSLES_CreatePCMPlayer(SDL_AudioDevice *device)
     }
 
     // Create the sound buffers
-    audiodata->mixbuff = (Uint8 *)SDL_malloc(NUM_BUFFERS * device->buffer_size);
+    audiodata->mixbuff = (Uint8 *)SDL_malloc((size_t)NUM_BUFFERS * (size_t)device->buffer_size);
     if (!audiodata->mixbuff) {
         LOGE("mixbuffer allocate - out of memory");
         goto failed;
     }
 
     for (int i = 0; i < NUM_BUFFERS; i++) {
-        audiodata->pmixbuff[i] = audiodata->mixbuff + i * device->buffer_size;
+        audiodata->pmixbuff[i] = audiodata->mixbuff + (size_t)i * (size_t)device->buffer_size;
     }
 
     // set the player's state to playing
+    if (bqPlayerMutex) {
+        SDL_LockMutex(bqPlayerMutex);
+    }
     result = (*bqPlayerPlay)->SetPlayState(bqPlayerPlay, SL_PLAYSTATE_PLAYING);
+    if (bqPlayerMutex) {
+        SDL_UnlockMutex(bqPlayerMutex);
+    }
     if (SL_RESULT_SUCCESS != result) {
         LOGE("Play set state failed: %d", result);
         goto failed;
@@ -803,6 +839,9 @@ AudioBootStrap OPENSLES_bootstrap = {
 
 void OPENSLES_ResumeDevices(void)
 {
+    if (bqPlayerMutex) {
+        SDL_LockMutex(bqPlayerMutex);
+    }
     if (bqPlayerPlay != NULL) {
         // set the player's state to 'playing'
         SLresult result = (*bqPlayerPlay)->SetPlayState(bqPlayerPlay, SL_PLAYSTATE_PLAYING);
@@ -810,16 +849,25 @@ void OPENSLES_ResumeDevices(void)
             LOGE("OPENSLES_ResumeDevices failed: %d", result);
         }
     }
+    if (bqPlayerMutex) {
+        SDL_UnlockMutex(bqPlayerMutex);
+    }
 }
 
 void OPENSLES_PauseDevices(void)
 {
+    if (bqPlayerMutex) {
+        SDL_LockMutex(bqPlayerMutex);
+    }
     if (bqPlayerPlay != NULL) {
         // set the player's state to 'paused'
         SLresult result = (*bqPlayerPlay)->SetPlayState(bqPlayerPlay, SL_PLAYSTATE_PAUSED);
         if (SL_RESULT_SUCCESS != result) {
             LOGE("OPENSLES_PauseDevices failed: %d", result);
         }
+    }
+    if (bqPlayerMutex) {
+        SDL_UnlockMutex(bqPlayerMutex);
     }
 }
 

@@ -242,16 +242,18 @@ static bool DSOUND_WaitDevice(SDL_AudioDevice *device)
         HRESULT result = DS_OK;
 
         // Try to restore a lost sound buffer
-        IDirectSoundBuffer_GetStatus(device->hidden->mixbuf, &status);
-        if (status & DSBSTATUS_BUFFERLOST) {
-            IDirectSoundBuffer_Restore(device->hidden->mixbuf);
-        } else if (!(status & DSBSTATUS_PLAYING)) {
-            result = IDirectSoundBuffer_Play(device->hidden->mixbuf, 0, 0, DSBPLAY_LOOPING);
-        } else {
-            // Find out where we are playing
-            result = IDirectSoundBuffer_GetCurrentPosition(device->hidden->mixbuf, &junk, &cursor);
-            if ((result == DS_OK) && ((cursor / device->buffer_size) != device->hidden->lastchunk)) {
-                break;  // ready for next chunk!
+        result = IDirectSoundBuffer_GetStatus(device->hidden->mixbuf, &status);
+        if (result == DS_OK) {
+            if (status & DSBSTATUS_BUFFERLOST) {
+                result = IDirectSoundBuffer_Restore(device->hidden->mixbuf);
+            } else if (!(status & DSBSTATUS_PLAYING)) {
+                result = IDirectSoundBuffer_Play(device->hidden->mixbuf, 0, 0, DSBPLAY_LOOPING);
+            } else {
+                // Find out where we are playing
+                result = IDirectSoundBuffer_GetCurrentPosition(device->hidden->mixbuf, &junk, &cursor);
+                if ((result == DS_OK) && ((cursor / device->buffer_size) != device->hidden->lastchunk)) {
+                    break;  // ready for next chunk!
+                }
             }
         }
 
@@ -576,22 +578,22 @@ static bool DSOUND_OpenDevice(SDL_AudioDevice *device)
                     wfmt.Samples.wValidBitsPerSample = SDL_AUDIO_BITSIZE(device->spec.format);
 
                     switch (device->spec.channels) {
-                    case 3: // 3.0 (or 2.1)
-                        wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER;
+                    case 3: // 2.1 (FL, FR, LFE)
+                        wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_LOW_FREQUENCY;
                         break;
-                    case 4: // 4.0
+                    case 4: // 4.0 (FL, FR, BL, BR)
                         wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
                         break;
-                    case 5: // 5.0 (or 4.1)
-                        wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+                    case 5: // 4.1 (FL, FR, LFE, BL, BR)
+                        wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
                         break;
-                    case 6: // 5.1
+                    case 6: // 5.1 (FL, FR, FC, LFE, BL, BR)
                         wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
                         break;
-                    case 7: // 6.1
-                        wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT | SPEAKER_BACK_CENTER;
+                    case 7: // 6.1 (FL, FR, FC, LFE, BC, SL, SR)
+                        wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_CENTER | SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
                         break;
-                    case 8: // 7.1
+                    case 8: // 7.1 (FL, FR, FC, LFE, BL, BR, SL, SR)
                         wfmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT | SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
                         break;
                     default:

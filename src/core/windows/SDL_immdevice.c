@@ -111,17 +111,20 @@ static void GetMMDeviceInfo(IMMDevice *device, char **utf8dev, WAVEFORMATEXTENSI
         PROPVARIANT var;
 
         PropVariantInit(&var);
-        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_Device_FriendlyName, &var))) {
+        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_Device_FriendlyName, &var)) &&
+            var.vt == VT_LPWSTR && var.pwszVal) {
             *utf8dev = WIN_StringToUTF8W(var.pwszVal);
         }
 
         PropVariantClear(&var);
-        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEngine_DeviceFormat, &var))) {
+        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEngine_DeviceFormat, &var)) &&
+            var.vt == VT_BLOB && var.blob.pBlobData && var.blob.cbSize > 0) {
             SDL_memcpy(fmt, var.blob.pBlobData, SDL_min(var.blob.cbSize, sizeof(WAVEFORMATEXTENSIBLE)));
         }
 
         PropVariantClear(&var);
-        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEndpoint_GUID, &var))) {
+        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEndpoint_GUID, &var)) &&
+            var.vt == VT_LPWSTR && var.pwszVal) {
             (void)CLSIDFromString(var.pwszVal, guid);
         }
 
@@ -132,7 +135,8 @@ static void GetMMDeviceInfo(IMMDevice *device, char **utf8dev, WAVEFORMATEXTENSI
         }
 
         PropVariantClear(&var);
-        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEndpoint_StableId, &var)) && var.pwszVal) { // this was introduced in Windows 11, with stronger promises than IMMDevice_GetId().
+        if (SUCCEEDED(IPropertyStore_GetValue(props, &SDL_PKEY_AudioEndpoint_StableId, &var)) &&
+            var.vt == VT_LPWSTR && var.pwszVal) { // this was introduced in Windows 11, with stronger promises than IMMDevice_GetId().
             *unique_id = WIN_StringToUTF8W(var.pwszVal);
         } else if (SUCCEEDED(IMMDevice_GetId(device, &devid))) {
             *unique_id = WIN_StringToUTF8W(devid);
@@ -198,7 +202,7 @@ static SDL_AudioDevice *SDL_IMMDevice_Add(const bool recording, const char *devn
 
     SDL_AudioSpec spec;
     SDL_zero(spec);
-    spec.channels = (Uint8)fmt->Format.nChannels;
+    spec.channels = (int)fmt->Format.nChannels;
     spec.freq = fmt->Format.nSamplesPerSec;
     spec.format = (force_format != SDL_AUDIO_UNKNOWN) ? force_format : SDL_WaveFormatExToSDLFormat((WAVEFORMATEX *)fmt);
 
@@ -244,12 +248,15 @@ static ULONG STDMETHODCALLTYPE SDLMMNotificationClient_Release(IMMNotificationCl
 {
     // client is a static object; we don't ever free it.
     SDLMMNotificationClient *client = (SDLMMNotificationClient *)iclient;
-    const ULONG rc = SDL_AtomicDecRef(&client->refcount);
-    if (rc == 0) {
-        SDL_SetAtomicInt(&client->refcount, 0); // uhh...
-        return 0;
+    for (;;) {
+        const int cur = SDL_GetAtomicInt(&client->refcount);
+        if (cur <= 0) {
+            return 0;
+        }
+        if (SDL_CompareAndSwapAtomicInt(&client->refcount, cur, cur - 1)) {
+            return (ULONG)(cur - 1);
+        }
     }
-    return rc - 1;
 }
 
 // These are the entry points called when WASAPI device endpoints change.
@@ -416,15 +423,15 @@ bool SDL_IMMDevice_GetIsCapture(IMMDevice *device)
 {
     bool iscapture = false;
     IMMEndpoint *endpoint = NULL;
-    if (SUCCEEDED(IMMDevice_QueryInterface(device, &SDL_IID_IMMEndpoint, (void **)&endpoint))) {
+    if (device && SUCCEEDED(IMMDevice_QueryInterface(device, &SDL_IID_IMMEndpoint, (void **)&endpoint))) {
         EDataFlow flow;
 
         if (SUCCEEDED(IMMEndpoint_GetDataFlow(endpoint, &flow))) {
             iscapture = (flow == eCapture);
         }
+        IMMEndpoint_Release(endpoint);
     }
 
-    IMMEndpoint_Release(endpoint);
     return iscapture;
 }
 

@@ -436,11 +436,11 @@ static bool ConnectToPulseServer(void)
     PULSEAUDIO_pa_proplist_sets(proplist, PA_PROP_APPLICATION_ICON_NAME, icon_name);
 
     pulseaudio_context = PULSEAUDIO_pa_context_new_with_proplist(mainloop_api, getAppName(), proplist);
+    PULSEAUDIO_pa_proplist_free(proplist);
     if (!pulseaudio_context) {
         SDL_SetError("pa_context_new_with_proplist() failed");
         goto failed;
     }
-    PULSEAUDIO_pa_proplist_free(proplist);
 
     PULSEAUDIO_pa_context_set_state_callback(pulseaudio_context, PulseContextStateChangeCallback, NULL);
 
@@ -576,27 +576,41 @@ static bool PULSEAUDIO_WaitRecordingDevice(SDL_AudioDevice *device)
     PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
 
     while (!SDL_GetAtomicInt(&device->shutdown)) {
-        if (PULSEAUDIO_pa_stream_readable_size(h->stream) == 0) {
+        size_t readable = PULSEAUDIO_pa_stream_readable_size(h->stream);
+        if (readable == (size_t)-1) {
+            result = false;
+            break;
+        }
+        if (readable == 0) {
             PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
         }
         if ((PULSEAUDIO_pa_context_get_state(pulseaudio_context) != PA_CONTEXT_READY) || (PULSEAUDIO_pa_stream_get_state(h->stream) != PA_STREAM_READY)) {
             //SDL_Log("PULSEAUDIO DEVICE FAILURE IN WAITRECORDINGDEVICE!");
             result = false;
             break;
-        } else if (PULSEAUDIO_pa_stream_readable_size(h->stream) > 0) {
+        }
+        readable = PULSEAUDIO_pa_stream_readable_size(h->stream);
+        if (readable == (size_t)-1) {
+            result = false;
+            break;
+        } else if (readable > 0) {
             // a new fragment is available!
             const void *data = NULL;
             size_t nbytes = 0;
-            PULSEAUDIO_pa_stream_peek(h->stream, &data, &nbytes);
-            SDL_assert(nbytes > 0);
-            if (!data) {  // If NULL, then the buffer had a hole, ignore that
-                PULSEAUDIO_pa_stream_drop(h->stream);  // drop this fragment.
-            } else {
-                // store this fragment's data for use with RecordDevice
-                //SDL_Log("PULSEAUDIO: recorded %d new bytes", (int) nbytes);
-                h->recordingbuf = (const Uint8 *)data;
-                h->recordinglen = nbytes;
+            if (PULSEAUDIO_pa_stream_peek(h->stream, &data, &nbytes) < 0) {
+                result = false;
                 break;
+            }
+            if (nbytes > 0) {
+                if (!data) {  // If NULL, then the buffer had a hole, ignore that
+                    PULSEAUDIO_pa_stream_drop(h->stream);  // drop this fragment.
+                } else {
+                    // store this fragment's data for use with RecordDevice
+                    //SDL_Log("PULSEAUDIO: recorded %d new bytes", (int) nbytes);
+                    h->recordingbuf = (const Uint8 *)data;
+                    h->recordinglen = nbytes;
+                    break;
+                }
             }
         }
     }
@@ -645,18 +659,26 @@ static void PULSEAUDIO_FlushRecording(SDL_AudioDevice *device)
     }
 
     buflen = PULSEAUDIO_pa_stream_readable_size(h->stream);
+    if (buflen == (size_t)-1) {
+        buflen = 0;
+    }
     while (!SDL_GetAtomicInt(&device->shutdown) && (buflen > 0)) {
-        PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
         if ((PULSEAUDIO_pa_context_get_state(pulseaudio_context) != PA_CONTEXT_READY) || (PULSEAUDIO_pa_stream_get_state(h->stream) != PA_STREAM_READY)) {
             //SDL_Log("PULSEAUDIO DEVICE FAILURE IN FLUSHRECORDING!");
             SDL_AudioDeviceDisconnected(device);
             break;
         }
 
-        // a fragment of audio present before FlushCapture was call is
-        // still available! Just drop it.
-        PULSEAUDIO_pa_stream_peek(h->stream, &data, &nbytes);
+        // Drop fragments already buffered before FlushRecording was called without blocking under device->lock.
+        data = NULL;
+        nbytes = 0;
+        if (PULSEAUDIO_pa_stream_peek(h->stream, &data, &nbytes) < 0 || nbytes == 0) {
+            break;
+        }
         PULSEAUDIO_pa_stream_drop(h->stream);
+        if (nbytes >= buflen) {
+            break;
+        }
         buflen -= nbytes;
     }
 
@@ -665,6 +687,10 @@ static void PULSEAUDIO_FlushRecording(SDL_AudioDevice *device)
 
 static void PULSEAUDIO_CloseDevice(SDL_AudioDevice *device)
 {
+    if (!device->hidden) {
+        return;
+    }
+
     PULSEAUDIO_pa_threaded_mainloop_lock(pulseaudio_threaded_mainloop);
 
     if (device->hidden->stream) {
@@ -679,6 +705,7 @@ static void PULSEAUDIO_CloseDevice(SDL_AudioDevice *device)
 
     SDL_free(device->hidden->mixbuf);
     SDL_free(device->hidden);
+    device->hidden = NULL;
 }
 
 static void PulseStreamStateChangeCallback(pa_stream *stream, void *userdata)
@@ -820,7 +847,7 @@ static bool PULSEAUDIO_OpenDevice(SDL_AudioDevice *device)
 
     // Reduced prebuffering compared to the defaults.
 
-    paattr.fragsize = device->buffer_size * 2;   // despite the name, this is only used for recording devices, according to PulseAudio docs!  (times 2 because we want _more_ than our buffer size sent from the server at a time, which helps some drivers).
+    paattr.fragsize = (device->buffer_size > 0 && (uint32_t)device->buffer_size <= (SDL_MAX_UINT32 / 2u)) ? ((uint32_t)device->buffer_size * 2u) : SDL_MAX_UINT32;   // despite the name, this is only used for recording devices, according to PulseAudio docs!  (times 2 because we want _more_ than our buffer size sent from the server at a time, which helps some drivers).
     paattr.tlength = device->buffer_size;
     paattr.prebuf = -1;
     paattr.maxlength = -1;
@@ -878,8 +905,14 @@ static bool PULSEAUDIO_OpenDevice(SDL_AudioDevice *device)
                 if (!actual_bufattr) {
                     result = SDL_SetError("Could not determine connected PulseAudio stream's buffer attributes");
                 } else {
-                    device->buffer_size = (int) recording ? actual_bufattr->fragsize : actual_bufattr->tlength;
-                    device->sample_frames = device->buffer_size / SDL_AUDIO_FRAMESIZE(device->spec);
+                    const uint32_t actual_size = recording ? actual_bufattr->fragsize : actual_bufattr->tlength;
+                    const int frame_size = SDL_AUDIO_FRAMESIZE(device->spec);
+                    if (actual_size == 0 || actual_size > (uint32_t)SDL_MAX_SINT32 || frame_size <= 0 || (actual_size / (uint32_t)frame_size) == 0) {
+                        result = SDL_SetError("PulseAudio returned invalid stream buffer size");
+                    } else {
+                        device->sample_frames = (int)(actual_size / (uint32_t)frame_size);
+                        device->buffer_size = device->sample_frames * frame_size;
+                    }
                 }
             }
         }
@@ -1048,16 +1081,25 @@ static void HotplugCallback(pa_context *c, pa_subscription_event_type_t t, uint3
         const bool source = ((t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SOURCE);
 
         if (changed) {
-            PULSEAUDIO_pa_operation_unref(PULSEAUDIO_pa_context_get_server_info(pulseaudio_context, ServerInfoCallback, NULL));
+            pa_operation *op = PULSEAUDIO_pa_context_get_server_info(pulseaudio_context, ServerInfoCallback, NULL);
+            if (op) {
+                PULSEAUDIO_pa_operation_unref(op);
+            }
         }
 
         /* adds need sink details from the PulseAudio server. Another callback...
            (just unref all these operations right away, because we aren't going to wait on them
            and their callbacks will handle any work, so they can free as soon as that happens.) */
         if (added && sink) {
-            PULSEAUDIO_pa_operation_unref(PULSEAUDIO_pa_context_get_sink_info_by_index(pulseaudio_context, idx, SinkInfoCallback, NULL));
+            pa_operation *op = PULSEAUDIO_pa_context_get_sink_info_by_index(pulseaudio_context, idx, SinkInfoCallback, NULL);
+            if (op) {
+                PULSEAUDIO_pa_operation_unref(op);
+            }
         } else if (added && source) {
-            PULSEAUDIO_pa_operation_unref(PULSEAUDIO_pa_context_get_source_info_by_index(pulseaudio_context, idx, SourceInfoCallback, NULL));
+            pa_operation *op = PULSEAUDIO_pa_context_get_source_info_by_index(pulseaudio_context, idx, SourceInfoCallback, NULL);
+            if (op) {
+                PULSEAUDIO_pa_operation_unref(op);
+            }
         } else if (removed && (sink || source)) {
             // removes we can handle just with the device index.
             FindAudioDeviceByIndexData find_data = { idx, source };

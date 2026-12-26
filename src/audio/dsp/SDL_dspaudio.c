@@ -82,8 +82,8 @@ static bool DSP_OpenDevice(SDL_AudioDevice *device)
 
     // Make the file descriptor use blocking i/o with fcntl()
     {
-        const long ctlflags = fcntl(device->hidden->audio_fd, F_GETFL) & ~O_NONBLOCK;
-        if (fcntl(device->hidden->audio_fd, F_SETFL, ctlflags) < 0) {
+        const long ctlflags = fcntl(device->hidden->audio_fd, F_GETFL);
+        if (ctlflags < 0 || fcntl(device->hidden->audio_fd, F_SETFL, ctlflags & ~O_NONBLOCK) < 0) {
             return SDL_SetError("Couldn't set audio blocking mode");
         }
     }
@@ -123,7 +123,9 @@ static bool DSP_OpenDevice(SDL_AudioDevice *device)
         default:
             continue;
         }
-        break;
+        if (format != 0) {
+            break;
+        }
     }
     if (format == 0) {
         return SDL_SetError("Couldn't find any hardware audio formats");

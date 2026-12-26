@@ -132,6 +132,9 @@ static void ReadDataCallback(OH_AudioCapturer *capturer, void *userData, void *a
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
     struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (numBytes <= 0 || !hidden || !hidden->mixbuf || hidden->mixbuf_bytes == 0 || device->buffer_size <= 0) {
+        return;
+    }
     const size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
     const size_t callback_bytes = (size_t) numBytes;
     const Uint8 *input = (const Uint8 *)audioData;
@@ -139,19 +142,19 @@ static void ReadDataCallback(OH_AudioCapturer *capturer, void *userData, void *a
     const size_t size = SDL_min(available_bytes, callback_bytes);
     const size_t offset = hidden->callback_offset;
     const size_t end = (offset + size) % hidden->mixbuf_bytes;
-    const size_t old_buffer_offset = (offset % device->buffer_size);
+    const size_t old_buffer_offset = (offset % (size_t)device->buffer_size);
 
     SDL_assert(size <= hidden->mixbuf_bytes);
     (void) framesize;  // only used in macros that bubble out of release code, etc.
 
     //LOGI("Recorded %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->callback_bytes / framesize, hidden->processed_bytes / framesize);
 
-    if (offset <= end) {
+    if (size <= (hidden->mixbuf_bytes - offset)) {
         SDL_memcpy(&hidden->mixbuf[offset], input, size);
     } else {
         size_t partial = (hidden->mixbuf_bytes - offset);
         SDL_memcpy(&hidden->mixbuf[offset], &input[0], partial);
-        SDL_memcpy(&hidden->mixbuf[0], &input[partial], end);
+        SDL_memcpy(&hidden->mixbuf[0], &input[partial], size - partial);
     }
 
     SDL_MemoryBarrierRelease();  // the other half of this is in OHAUDIO_RecordDevice().
@@ -163,7 +166,7 @@ static void ReadDataCallback(OH_AudioCapturer *capturer, void *userData, void *a
     }
 
     // tell the audio thread to pull this data in.
-    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    size_t completed_buffers = (old_buffer_offset + size) / (size_t)device->buffer_size;
     while (completed_buffers > 0) {
         // Trigger audio processing
         SDL_SignalSemaphore(hidden->semaphore);
@@ -175,6 +178,9 @@ static OH_AudioData_Callback_Result WriteDataCallback(OH_AudioRenderer *renderer
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
     struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (numBytes <= 0 || !hidden || !hidden->mixbuf || hidden->mixbuf_bytes == 0 || device->buffer_size <= 0) {
+        return AUDIO_DATA_CALLBACK_RESULT_INVALID;
+    }
     const size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
     const size_t callback_bytes = (size_t) numBytes;
     Uint8 *output = (Uint8 *)audioData;
@@ -182,7 +188,7 @@ static OH_AudioData_Callback_Result WriteDataCallback(OH_AudioRenderer *renderer
     const size_t size = SDL_min(available_bytes, callback_bytes);
     const size_t offset = hidden->callback_offset;
     const size_t end = (offset + size) % hidden->mixbuf_bytes;
-    const size_t old_buffer_offset = (offset % device->buffer_size);
+    const size_t old_buffer_offset = (offset % (size_t)device->buffer_size);
 
     SDL_assert(size <= hidden->mixbuf_bytes);
     (void) framesize;  // only used in macros that bubble out of release code, etc.
@@ -190,12 +196,12 @@ static OH_AudioData_Callback_Result WriteDataCallback(OH_AudioRenderer *renderer
     //LOGI("Playing %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->processed_bytes / framesize, hidden->callback_bytes / framesize);
 
     SDL_MemoryBarrierAcquire();  // the other half of this is in OHAUDIO_PlayDevice().
-    if (offset <= end) {
+    if (size <= (hidden->mixbuf_bytes - offset)) {
         SDL_memcpy(output, &hidden->mixbuf[offset], size);
     } else {
         size_t partial = (hidden->mixbuf_bytes - offset);
         SDL_memcpy(&output[0], &hidden->mixbuf[offset], partial);
-        SDL_memcpy(&output[partial], &hidden->mixbuf[0], end);
+        SDL_memcpy(&output[partial], &hidden->mixbuf[0], size - partial);
     }
     hidden->callback_offset = end;
     hidden->callback_bytes += size;
@@ -206,7 +212,7 @@ static OH_AudioData_Callback_Result WriteDataCallback(OH_AudioRenderer *renderer
     }
 
     // tell the audio thread to generate more data, so we're ready to memcpy it when this callback runs again.
-    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    size_t completed_buffers = (old_buffer_offset + size) / (size_t)device->buffer_size;
     while (completed_buffers > 0) {
         // Trigger audio processing
         SDL_SignalSemaphore(hidden->semaphore);
@@ -439,18 +445,26 @@ static bool BuildOHAudioStream(SDL_AudioDevice *device)
     // !!! FIXME: it's not clear to me if OHAudio streams will promise you the format you requested, converting if necessary, if Generate(Renderer|Capturer) succeeded.
     // !!! FIXME:  AAudio goes and queries to see what it _actually_ got from the stream, so we'll do that too.
 
-    // I assume all of these succeed...why would it fail to tell you the sampling rate of the stream, etc?
     int32_t sample_frames = 0, freq = 0, channels = 0;
+    OH_AudioStream_Result qres = AUDIOSTREAM_SUCCESS;
     if (device->recording) {
-        ctx.OH_AudioCapturer_GetFrameSizeInCallback(hidden->stream.capturer, &sample_frames);
-        ctx.OH_AudioCapturer_GetSamplingRate(hidden->stream.capturer, &freq);
-        ctx.OH_AudioCapturer_GetChannelCount(hidden->stream.capturer, &channels);
-        ctx.OH_AudioCapturer_GetSampleFormat(hidden->stream.capturer, &format);
+        if ((qres = ctx.OH_AudioCapturer_GetFrameSizeInCallback(hidden->stream.capturer, &sample_frames)) != AUDIOSTREAM_SUCCESS ||
+            (qres = ctx.OH_AudioCapturer_GetSamplingRate(hidden->stream.capturer, &freq)) != AUDIOSTREAM_SUCCESS ||
+            (qres = ctx.OH_AudioCapturer_GetChannelCount(hidden->stream.capturer, &channels)) != AUDIOSTREAM_SUCCESS ||
+            (qres = ctx.OH_AudioCapturer_GetSampleFormat(hidden->stream.capturer, &format)) != AUDIOSTREAM_SUCCESS) {
+            return SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(qres));
+        }
     } else {
-        ctx.OH_AudioRenderer_GetFrameSizeInCallback(hidden->stream.renderer, &sample_frames);
-        ctx.OH_AudioRenderer_GetSamplingRate(hidden->stream.renderer, &freq);
-        ctx.OH_AudioRenderer_GetChannelCount(hidden->stream.renderer, &channels);
-        ctx.OH_AudioRenderer_GetSampleFormat(hidden->stream.renderer, &format);
+        if ((qres = ctx.OH_AudioRenderer_GetFrameSizeInCallback(hidden->stream.renderer, &sample_frames)) != AUDIOSTREAM_SUCCESS ||
+            (qres = ctx.OH_AudioRenderer_GetSamplingRate(hidden->stream.renderer, &freq)) != AUDIOSTREAM_SUCCESS ||
+            (qres = ctx.OH_AudioRenderer_GetChannelCount(hidden->stream.renderer, &channels)) != AUDIOSTREAM_SUCCESS ||
+            (qres = ctx.OH_AudioRenderer_GetSampleFormat(hidden->stream.renderer, &format)) != AUDIOSTREAM_SUCCESS) {
+            return SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(qres));
+        }
+    }
+
+    if (sample_frames <= 0 || freq <= 0 || channels <= 0) {
+        return SDL_SetError("OHAudio returned invalid stream format parameters");
     }
 
     device->sample_frames = (int) sample_frames;  // OHAudio docs claim this is always consistent, never returns something like AAUDIO_UNSPECIFIED like AAudio.
@@ -470,11 +484,14 @@ static bool BuildOHAudioStream(SDL_AudioDevice *device)
     }
 
     SDL_UpdatedAudioDeviceFormat(device);
+    if (device->buffer_size <= 0) {
+        return SDL_SetError("OHAudio computed invalid buffer size");
+    }
 
     // Allocate a triple buffered mixing buffer
     // Two buffers can be in the process of being filled while the third is being read
     hidden->num_buffers = 3;
-    hidden->mixbuf_bytes = (hidden->num_buffers * device->buffer_size);
+    hidden->mixbuf_bytes = (size_t)hidden->num_buffers * (size_t)device->buffer_size;
     hidden->mixbuf = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), hidden->mixbuf_bytes);
     if (!hidden->mixbuf) {
         return false;
