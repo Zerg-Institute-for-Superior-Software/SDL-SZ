@@ -170,6 +170,14 @@ EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surf)
     return EGL_TRUE;
 }
 
+EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surf, EGLint attribute, EGLint *value)
+{
+    if (surf == EGL_NO_SURFACE || !value) {
+        return EGL_FALSE;
+    }
+    return EGL_FALSE;
+}
+
 EGLBoolean eglWaitNative(EGLint engine)
 {
     return EGL_TRUE;

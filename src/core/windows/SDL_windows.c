@@ -377,6 +377,11 @@ BOOL WIN_IsWindows10OrGreater(void)
     return IsWindowsBuildVersionAtLeast(10240);
 }
 
+BOOL WIN_IsWindows10Version1607OrGreater(void)
+{
+    return IsWindowsBuildVersionAtLeast(14393);
+}
+
 BOOL WIN_IsWindows11OrGreater(void)
 {
     return IsWindowsBuildVersionAtLeast(22000);

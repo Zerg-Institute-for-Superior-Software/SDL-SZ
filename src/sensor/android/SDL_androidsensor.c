@@ -24,11 +24,15 @@
 
 // This is the system specific header for the SDL sensor API
 #include <android/sensor.h>
+#include <dlfcn.h>
 
 #include "SDL_androidsensor.h"
 #include "../SDL_syssensor.h"
 #include "../SDL_sensor_c.h"
 #include "../../thread/SDL_systhread.h"
+#ifdef SDL_PLATFORM_ANDROID
+#include "../../core/android/SDL_android.h"
+#endif
 
 #ifndef LOOPER_ID_USER
 #define LOOPER_ID_USER 3
@@ -146,12 +150,39 @@ static bool SDL_ANDROID_StartSensorThread(SDL_AndroidSensorThreadContext *ctx)
     return true;
 }
 
+static ASensorManager *SDL_ANDROID_GetSensorManager(void)
+{
+    typedef ASensorManager *(*PFN_ASensorManager_getInstanceForPackage)(const char *packageName);
+    PFN_ASensorManager_getInstanceForPackage get_instance_for_package =
+        (PFN_ASensorManager_getInstanceForPackage)dlsym(RTLD_DEFAULT, "ASensorManager_getInstanceForPackage");
+    if (get_instance_for_package) {
+        char *package_name = NULL;
+#ifdef SDL_PLATFORM_ANDROID
+        package_name = SDL_GetAndroidPackageName();
+#endif
+        ASensorManager *manager = get_instance_for_package(package_name);
+        SDL_free(package_name);
+        if (manager) {
+            return manager;
+        }
+    }
+
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    return ASensorManager_getInstance();
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+}
+
 static bool SDL_ANDROID_SensorInit(void)
 {
     int i, sensors_count;
     ASensorList sensors;
 
-    SDL_sensor_manager = ASensorManager_getInstance();
+    SDL_sensor_manager = SDL_ANDROID_GetSensorManager();
     if (!SDL_sensor_manager) {
         return SDL_SetError("Couldn't create sensor manager");
     }

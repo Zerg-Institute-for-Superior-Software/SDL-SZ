@@ -50,6 +50,7 @@ add_android_regression_test(lifecycle
         destroy_while_paused_skips_audio_resume_and_delivers_quit
         recreated_activity_clears_stale_destroy_event
         jni_callbacks_marshaled_to_main_thread
+        resume_emits_window_exposed
 )
 
 if(SDL_HAPTIC)

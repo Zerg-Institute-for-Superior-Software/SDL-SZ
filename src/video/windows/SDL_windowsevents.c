@@ -344,6 +344,37 @@ static void WIN_CheckAsyncMouseRelease(Uint64 timestamp, SDL_WindowData *data)
     data->mouse_button_flags = (WPARAM)-1;
 }
 
+// The keyboard state is reset when we lose focus, so pick up the lock state and any modifiers that are still held when focus returns.
+static void WIN_ReconcileKeyboardState(Uint64 timestamp)
+{
+    static const struct
+    {
+        int vk;
+        Uint16 rawcode;
+        SDL_Scancode scancode;
+    } modifiers[] = {
+        { VK_LSHIFT, 0x002a, SDL_SCANCODE_LSHIFT },
+        { VK_RSHIFT, 0x0036, SDL_SCANCODE_RSHIFT },
+        { VK_LCONTROL, 0x001d, SDL_SCANCODE_LCTRL },
+        { VK_RCONTROL, 0xe01d, SDL_SCANCODE_RCTRL },
+        { VK_LMENU, 0x0038, SDL_SCANCODE_LALT },
+        { VK_RMENU, 0xe038, SDL_SCANCODE_RALT },
+        { VK_LWIN, 0xe05b, SDL_SCANCODE_LGUI },
+        { VK_RWIN, 0xe05c, SDL_SCANCODE_RGUI },
+    };
+
+    SDL_ToggleModState(SDL_KMOD_CAPS, (GetKeyState(VK_CAPITAL) & 0x0001) ? true : false);
+    SDL_ToggleModState(SDL_KMOD_NUM, (GetKeyState(VK_NUMLOCK) & 0x0001) ? true : false);
+    SDL_ToggleModState(SDL_KMOD_SCROLL, (GetKeyState(VK_SCROLL) & 0x0001) ? true : false);
+
+    const bool *keystate = SDL_GetKeyboardState(NULL);
+    for (int i = 0; i < SDL_arraysize(modifiers); ++i) {
+        if (!keystate[modifiers[i].scancode] && (GetAsyncKeyState(modifiers[i].vk) & 0x8000)) {
+            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, modifiers[i].rawcode, modifiers[i].scancode, true);
+        }
+    }
+}
+
 static bool WIN_WindowHasFocus(HWND hwnd)
 {
     if (GetForegroundWindow() == hwnd) {
@@ -415,22 +446,17 @@ static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
             SDL_SendMouseMotion(WIN_GetEventTimestamp(), window, SDL_GLOBAL_MOUSE_ID, false, (float)cursorPos.x, (float)cursorPos.y);
         }
 
-        WIN_CheckAsyncMouseRelease(WIN_GetEventTimestamp(), data);
+        Uint64 timestamp = WIN_GetEventTimestamp();
+        WIN_CheckAsyncMouseRelease(timestamp, data);
+        WIN_ReconcileKeyboardState(timestamp);
         WIN_UpdateClipCursor(window);
 
-        /*
-         * FIXME: Update keyboard state
-         */
         WIN_CheckClipboardUpdate(data->videodata);
-
-        SDL_ToggleModState(SDL_KMOD_CAPS, (GetKeyState(VK_CAPITAL) & 0x0001) ? true : false);
-        SDL_ToggleModState(SDL_KMOD_NUM, (GetKeyState(VK_NUMLOCK) & 0x0001) ? true : false);
-        SDL_ToggleModState(SDL_KMOD_SCROLL, (GetKeyState(VK_SCROLL) & 0x0001) ? true : false);
 
         WIN_UpdateWindowICCProfile(data->window, true);
 
         // There's no notification when the SDR content brightness changes, so check it here
-        WIN_UpdateDisplaySDRWhiteLevels(SDL_GetVideoDevice());
+        WIN_UpdateDisplayHDRProperties(SDL_GetVideoDevice());
     } else {
         data->in_window_deactivation = true;
 
@@ -1747,12 +1773,14 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return MA_NOACTIVATE;
         }
 
-        // Check parents to see if they are in relative mouse mode and focused
+        // Check parents to see if they are in relative mouse mode and focused.
+        // Eat the click too, otherwise a click on the title bar starts a move
+        // loop, which activates the window anyway.
         SDL_Window *parent = data->window->parent;
         while (parent) {
             if ((parent->flags & SDL_WINDOW_INPUT_FOCUS) &&
                 (parent->flags & SDL_WINDOW_MOUSE_RELATIVE_MODE)) {
-                return MA_NOACTIVATE;
+                return MA_NOACTIVATEANDEAT;
             }
             parent = parent->parent;
         }
@@ -2481,7 +2509,17 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 w = rect.right;
                 h = rect.bottom;
 
+                bool resized = false;
+                if (w != data->window->w || h != data->window->h) {
+                    resized = true;
+                }
+
                 SDL_SendWindowEvent(data->window, SDL_EVENT_WINDOW_RESIZED, w, h);
+
+                if (resized && data->in_modal_loop) {
+                    // Make sure we render with the new size immediately
+                    SDL_OnWindowLiveResizeUpdate(data->window);
+                }
             }
         }
 
@@ -2547,6 +2585,11 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
 #endif
 #endif
+            return 0;
+        }
+        if (wParam == (UINT_PTR)WIN_UpdateDisplayHDRProperties) {
+            KillTimer(hwnd, (UINT_PTR)WIN_UpdateDisplayHDRProperties);
+            WIN_UpdateDisplayHDRProperties(SDL_GetVideoDevice());
             return 0;
         }
     } break;
@@ -2913,6 +2956,9 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     {
         // Reacquire displays if any were added or removed
         WIN_RefreshDisplays(SDL_GetVideoDevice());
+
+        // The output may still be switching HDR on or off, so check the HDR properties again later
+        SetTimer(hwnd, (UINT_PTR)WIN_UpdateDisplayHDRProperties, 1000, NULL);
     } break;
 
     case WM_NCCALCSIZE:

@@ -896,12 +896,49 @@ static void test_jni_callbacks_marshaled_to_main_thread(void)
     SDL_Quit();
 }
 
+/* Returning from the Android background must emit SDL_EVENT_WINDOW_EXPOSED so
+ * event-driven apps redraw after resume (libsdl-org/SDL#17040). */
+static void test_resume_emits_window_exposed(void)
+{
+    SDL_Window *window;
+    SDL_Event event;
+    int exposed_count = 0;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    init_fake_android();
+    SDL_JAVA_INTERFACE(nativeInitMainThread)(&fake_env, fake_activity);
+    Android_InitEvents();
+
+    window = SDL_CreateWindow("android_exposed", 640, 480, 0);
+    REQUIRE(window != NULL);
+    Android_Window = window;
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    Android_OnPause();
+    Android_OnResume();
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_WINDOW_EXPOSED && event.window.windowID == SDL_GetWindowID(window)) {
+            ++exposed_count;
+        }
+    }
+    CHECK_INT(exposed_count, 1);
+
+    Android_Window = NULL;
+    SDL_DestroyWindow(window);
+    Android_QuitEvents();
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+    SDL_JAVA_INTERFACE(nativeCleanupMainThread)(&fake_env, fake_activity);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_null_context_and_exception", test_messagebox_null_context_and_exception },
     { "create_window_waits_for_recreated_surface", test_create_window_waits_for_recreated_surface },
     { "destroy_while_paused_skips_audio_resume_and_delivers_quit", test_destroy_while_paused_skips_audio_resume_and_delivers_quit },
     { "recreated_activity_clears_stale_destroy_event", test_recreated_activity_clears_stale_destroy_event },
     { "jni_callbacks_marshaled_to_main_thread", test_jni_callbacks_marshaled_to_main_thread },
+    { "resume_emits_window_exposed", test_resume_emits_window_exposed },
     { NULL, NULL }
 };
 

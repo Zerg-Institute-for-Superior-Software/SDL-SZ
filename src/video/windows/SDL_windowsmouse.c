@@ -93,8 +93,8 @@ struct SDL_CursorData
 
 typedef struct
 {
-    Uint64 xs[5];
-    Uint64 ys[5];
+    Sint64 xs[5];
+    Sint64 ys[5];
     Sint64 residual[2];
     Uint32 dpiscale;
     Uint32 dpidenom;
@@ -780,19 +780,20 @@ static void WIN_ApplySystemScale(void *internal, Uint64 timestamp, SDL_Window *w
         return;
     }
 
-    Uint64 *xs = data->xs;
-    Uint64 *ys = data->ys;
+    Sint64 *xs = data->xs;
+    Sint64 *ys = data->ys;
     Uint64 absx = (ix < 0) ? ((Uint64)(-(ix + 1)) + 1ULL) : (Uint64)ix;
     Uint64 absy = (iy < 0) ? ((Uint64)(-(iy + 1)) + 1ULL) : (Uint64)iy;
-    Uint64 speed = SDL_min(absx, absy) + (SDL_max(absx, absy) << 1); // super cursed approximation used by Windows
-    if (speed == 0) {
+    Uint64 uspeed = SDL_min(absx, absy) + (SDL_max(absx, absy) << 1); // super cursed approximation used by Windows
+    Sint64 speed = (uspeed > (Uint64)SDL_MAX_SINT64) ? SDL_MAX_SINT64 : (Sint64)uspeed;
+    if (speed <= 0) {
         return;
     }
 
     int i, j, k;
     for (i = 1; i < 5; i++) {
         j = i;
-        if (speed < xs[j]) {
+        if (speed <= xs[j]) {
             break;
         }
     }
@@ -808,7 +809,7 @@ static void WIN_ApplySystemScale(void *internal, Uint64 timestamp, SDL_Window *w
     if (xdiff != 0) {
         Sint64 slope = ydiff / xdiff;
         Sint64 inter = slope * xs[i] - ys[i];
-        scale += slope - inter / (Sint64)speed;
+        scale += slope - inter / speed;
     }
 
     if (j > k) {
@@ -818,7 +819,7 @@ static void WIN_ApplySystemScale(void *internal, Uint64 timestamp, SDL_Window *w
         if (xdiff != 0) {
             Sint64 slope = ydiff / xdiff;
             Sint64 inter = slope * xs[k] - ys[k];
-            scale += slope - inter / (Sint64)speed;
+            scale += slope - inter / speed;
         }
     }
 
@@ -869,7 +870,7 @@ void WIN_QuitMouse(SDL_VideoDevice *_this)
     }
 }
 
-static void ReadMouseCurve(int v, Uint64 xs[5], Uint64 ys[5])
+static void ReadMouseCurve(int v, Sint64 xs[5], Sint64 ys[5])
 {
     bool win8 = WIN_IsWindows8OrGreater();
     DWORD xbuff[10] = {
@@ -898,8 +899,8 @@ static void ReadMouseCurve(int v, Uint64 xs[5], Uint64 ys[5])
     ys[0] = 0; // first node must always be origin
     int i;
     for (i = 1; i < 5; i++) {
-        xs[i] = (7 * (Uint64)xbuff[i * 2]);
-        ys[i] = (v * (Uint64)ybuff[i * 2]) << 17;
+        xs[i] = (7 * (Sint64)xbuff[i * 2]);
+        ys[i] = (v * (Sint64)ybuff[i * 2]) << 17;
     }
 }
 

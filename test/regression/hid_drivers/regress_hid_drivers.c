@@ -1125,11 +1125,49 @@ static void xbox360_rejects_bluetooth(void)
     CHECK(FindJoystick() != 0);
 }
 
+static SDL_AtomicInt flydigi_allow_replies;
+
+static void AnswerFlydigiDeferred(const Uint8 *data, int size)
+{
+    if (!SDL_GetAtomicInt(&flydigi_allow_replies)) {
+        return;
+    }
+    AnswerFlydigi(data, size);
+}
+
+/* Flydigi V2 dongles can enumerate before the controller wakes up and replies;
+ * SDL must keep the device alive and complete deferred identification once replies arrive (PR #17053). */
+static void flydigi_v2_deferred_identity(void)
+{
+    SDL_JoystickID id = 0;
+    int i;
+
+    SDL_SetAtomicInt(&flydigi_allow_replies, 0);
+    FakeHid_Plug(0x37d7, 0x2501, 0, 0, 0);
+    FakeHid_SetWriteHook(AnswerFlydigiDeferred);
+    InitJoysticks();
+
+    /* Dongle is present, but controller hasn't answered yet -> no joystick yet */
+    CHECK_INT((int)FindJoystick(), 0);
+
+    /* Now the controller wakes up and answers subsequent architecture/info/status probes */
+    SDL_SetAtomicInt(&flydigi_allow_replies, 1);
+    for (i = 0; i < 40 && !id; ++i) {
+        SDL_UpdateJoysticks();
+        id = FindJoystick();
+        if (!id) {
+            SDL_Delay(50);
+        }
+    }
+    CHECK(id != 0);
+}
+
 static const RegressionCase cases[] = {
     { "ps5_short_bluetooth_report", ps5_short_bluetooth_report },
     { "ps4_rumble_and_led_usb", ps4_rumble_and_led_usb },
     { "ps4_rumble_and_led_bluetooth", ps4_rumble_and_led_bluetooth },
     { "flydigi_stop_rumble_on_close", flydigi_stop_rumble_on_close },
+    { "flydigi_v2_deferred_identity", flydigi_v2_deferred_identity },
     { "lg4ff_first_report_after_open", lg4ff_first_report_after_open },
     { "lg4ff_driving_force_ex_axis", lg4ff_driving_force_ex_axis },
     { "gamesir_first_report", gamesir_first_report },

@@ -154,6 +154,10 @@ static void Android_OnResume(void)
 #endif
 
     SDL_OnApplicationDidEnterForeground();
+
+    if (Android_Window && !SDL_HasEvent(SDL_EVENT_QUIT)) {
+        SDL_SendWindowEvent(Android_Window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+    }
 }
 
 static void Android_OnLowMemory(void)

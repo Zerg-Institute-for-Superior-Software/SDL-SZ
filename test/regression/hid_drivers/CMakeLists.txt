@@ -11,6 +11,7 @@ add_sdl_regression_test(hid_drivers
         ps4_rumble_and_led_usb
         ps4_rumble_and_led_bluetooth
         flydigi_stop_rumble_on_close
+        flydigi_v2_deferred_identity
         lg4ff_first_report_after_open
         lg4ff_driving_force_ex_axis
         gamesir_first_report

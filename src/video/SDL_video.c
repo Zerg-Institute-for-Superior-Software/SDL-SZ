@@ -1632,9 +1632,47 @@ const SDL_DisplayMode *SDL_GetDesktopDisplayMode(SDL_DisplayID displayID)
     return &display->desktop_mode;
 }
 
+static SDL_DisplayMode *SDL_GetDisplayModeForMode(SDL_VideoDisplay *display, const SDL_DisplayMode *mode)
+{
+    int i;
+
+    if (mode == &display->desktop_mode ||
+        (mode->internal && mode->internal == display->desktop_mode.internal)) {
+        return &display->desktop_mode;
+    }
+
+    SDL_UpdateFullscreenDisplayModes(display);
+
+    for (i = 0; i < display->num_fullscreen_modes; ++i) {
+        SDL_DisplayMode *entry = &display->fullscreen_modes[i];
+        if (mode == entry || (mode->internal && mode->internal == entry->internal)) {
+            return entry;
+        }
+    }
+
+    for (i = 0; i < display->num_fullscreen_modes; ++i) {
+        SDL_DisplayMode *entry = &display->fullscreen_modes[i];
+        if (cmpmodes(mode, entry) == 0) {
+            return entry;
+        }
+    }
+
+    if (cmpmodes(mode, &display->desktop_mode) == 0) {
+        return &display->desktop_mode;
+    }
+    return NULL;
+}
+
 void SDL_SetCurrentDisplayMode(SDL_VideoDisplay *display, const SDL_DisplayMode *mode)
 {
     SDL_DisplayMode last_mode;
+
+    mode = SDL_GetDisplayModeForMode(display, mode);
+    if (!mode) {
+        // This should never happen
+        SDL_assert(!"Setting a display mode that isn't in the display's mode list");
+        return;
+    }
 
     if (display->current_mode) {
         SDL_copyp(&last_mode, display->current_mode);
@@ -1671,6 +1709,11 @@ bool SDL_SetDisplayModeForDisplay(SDL_VideoDisplay *display, SDL_DisplayMode *mo
 
     if (!mode) {
         mode = &display->desktop_mode;
+    } else {
+        mode = SDL_GetDisplayModeForMode(display, mode);
+        if (!mode) {
+            return SDL_SetError("Invalid display mode");
+        }
     }
 
     // On RISC OS, it's necessary to switch from the desktop to single-tasking
@@ -6090,6 +6133,21 @@ bool SDL_GL_GetSwapInterval(int *interval)
     } else {
         return SDL_SetError("not implemented");
     }
+}
+
+bool SDL_GL_GetDrawableSizeInPixels(SDL_Window *window, int *w, int *h)
+{
+    CHECK_WINDOW_MAGIC(window, false);
+
+    if (!(window->flags & SDL_WINDOW_OPENGL)) {
+        return SDL_SetError(NOT_AN_OPENGL_WINDOW);
+    }
+
+    if (_this->GL_GetDrawableSize &&
+        _this->GL_GetDrawableSize(_this, window, w, h)) {
+        return true;
+    }
+    return SDL_GetWindowSizeInPixels(window, w, h);
 }
 
 bool SDL_GL_SwapWindow(SDL_Window *window)
