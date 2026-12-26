@@ -489,6 +489,91 @@ static void METAL_INTERNAL_ReleaseFenceNotifier(MetalFenceNotifier *notifier)
     }
 }
 
+typedef struct MetalPresentTracker
+{
+    SDL_Mutex *mutex;
+    SDL_Condition *condition;
+    SDL_AtomicInt referenceCount;
+    Uint32 undisplayedCount;
+} MetalPresentTracker;
+
+static MetalPresentTracker *METAL_INTERNAL_CreatePresentTracker(void)
+{
+    MetalPresentTracker *tracker = (MetalPresentTracker *)SDL_calloc(1, sizeof(MetalPresentTracker));
+    if (!tracker) {
+        return NULL;
+    }
+    tracker->mutex = SDL_CreateMutex();
+    tracker->condition = SDL_CreateCondition();
+    if (!tracker->mutex || !tracker->condition) {
+        if (tracker->condition) {
+            SDL_DestroyCondition(tracker->condition);
+        }
+        if (tracker->mutex) {
+            SDL_DestroyMutex(tracker->mutex);
+        }
+        SDL_free(tracker);
+        return NULL;
+    }
+    SDL_SetAtomicInt(&tracker->referenceCount, 1);
+    return tracker;
+}
+
+static void METAL_INTERNAL_ReleasePresentTracker(MetalPresentTracker *tracker)
+{
+    if (tracker && SDL_AtomicDecRef(&tracker->referenceCount)) {
+        SDL_DestroyCondition(tracker->condition);
+        SDL_DestroyMutex(tracker->mutex);
+        SDL_free(tracker);
+    }
+}
+
+static bool METAL_INTERNAL_WaitForPresentTracker(
+    MetalPresentTracker *tracker,
+    Uint32 maxUndisplayed,
+    Sint32 timeoutMS,
+    bool *timedOut)
+{
+    *timedOut = false;
+    if (!tracker) {
+        return true;
+    }
+
+    SDL_LockMutex(tracker->mutex);
+    if (timeoutMS == 0) {
+        if (tracker->undisplayedCount >= maxUndisplayed) {
+            *timedOut = true;
+        }
+        SDL_UnlockMutex(tracker->mutex);
+        return true;
+    }
+
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+    while (tracker->undisplayedCount >= maxUndisplayed) {
+        if (timeoutMS < 0) {
+            SDL_WaitCondition(tracker->condition, tracker->mutex);
+        } else {
+            Uint64 now = SDL_GetTicksNS();
+            if (now >= deadlineNS) {
+                *timedOut = true;
+                break;
+            }
+            Sint32 remainingMS = (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            if (remainingMS <= 0) {
+                remainingMS = 1;
+            }
+            if (!SDL_WaitConditionTimeout(tracker->condition, tracker->mutex, remainingMS)) {
+                if (tracker->undisplayedCount >= maxUndisplayed && SDL_GetTicksNS() >= deadlineNS) {
+                    *timedOut = true;
+                    break;
+                }
+            }
+        }
+    }
+    SDL_UnlockMutex(tracker->mutex);
+    return true;
+}
+
 typedef struct MetalWindowData
 {
     SDL_Window *window;
@@ -502,6 +587,7 @@ typedef struct MetalWindowData
     MetalTextureContainer textureContainer;
     SDL_GPUFence *inFlightFences[MAX_FRAMES_IN_FLIGHT];
     Uint32 frameCounter;
+    MetalPresentTracker *presentTracker;
 } MetalWindowData;
 
 typedef struct MetalShader
@@ -694,6 +780,7 @@ struct MetalRenderer
     id<MTLCommandQueue> queue;
 
     bool debugMode;
+    bool lowLatency;
     SDL_PropertiesID props;
     Uint32 allowedFramesInFlight;
 
@@ -4742,6 +4829,10 @@ static bool METAL_ClaimWindow(
             if (METAL_INTERNAL_CreateSwapchain(renderer, windowData, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC)) {
                 bool claimed = false;
 
+                if (renderer->lowLatency) {
+                    windowData->presentTracker = METAL_INTERNAL_CreatePresentTracker();
+                }
+
                 SDL_LockMutex(renderer->windowLock);
 
                 if (renderer->claimedWindowCount >= renderer->claimedWindowCapacity) {
@@ -4764,6 +4855,8 @@ static bool METAL_ClaimWindow(
                 SDL_UnlockMutex(renderer->windowLock);
 
                 if (!claimed) { // OOM
+                    METAL_INTERNAL_ReleasePresentTracker(windowData->presentTracker);
+                    windowData->presentTracker = NULL;
                     SDL_Metal_DestroyView(windowData->view);
                     windowData->layer = nil;
                     SDL_free(windowData);
@@ -4805,6 +4898,12 @@ static void METAL_ReleaseWindow(
         }
 
         METAL_Wait(driverData);
+        if (windowData->presentTracker) {
+            bool unusedTimedOut = false;
+            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, 1, 1000, &unusedTimedOut);
+            METAL_INTERNAL_ReleasePresentTracker(windowData->presentTracker);
+            windowData->presentTracker = NULL;
+        }
         SDL_Metal_DestroyView(windowData->view);
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i += 1) {
             if (windowData->inFlightFences[i] != NULL) {
@@ -4847,13 +4946,30 @@ static bool METAL_WaitForSwapchainTimeout(
             SET_STRING_ERROR_AND_RETURN("Cannot wait for a swapchain from an unclaimed window!", false);
         }
 
+        const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+
+        if (renderer->lowLatency &&
+            windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
+            windowData->presentTracker != NULL) {
+            bool timedOut = false;
+            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, 1, timeoutMS, &timedOut);
+            if (timedOut) {
+                return SDL_SetError("Timed out waiting for GPU swapchain");
+            }
+        }
+
         if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
+            Sint32 fenceTimeoutMS = timeoutMS;
+            if (timeoutMS > 0) {
+                Uint64 now = SDL_GetTicksNS();
+                fenceTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            }
             if (!METAL_WaitForFencesTimeout(
                 driverData,
                 true,
                 &windowData->inFlightFences[windowData->frameCounter],
                 1,
-                timeoutMS)) {
+                fenceTimeoutMS)) {
                 return false;
             }
         }
@@ -4901,15 +5017,32 @@ static bool METAL_INTERNAL_AcquireSwapchainTexture(
         windowData->textureContainer.header.info.width = (Uint32)drawableSize.width;
         windowData->textureContainer.header.info.height = (Uint32)drawableSize.height;
 
+        const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+
+        if (renderer->lowLatency &&
+            windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
+            windowData->presentTracker != NULL) {
+            bool timedOut = false;
+            METAL_INTERNAL_WaitForPresentTracker(windowData->presentTracker, 1, timeoutMS, &timedOut);
+            if (timedOut) {
+                return true;
+            }
+        }
+
         if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
             if (timeoutMS != 0) {
+                Sint32 fenceTimeoutMS = timeoutMS;
+                if (timeoutMS > 0) {
+                    Uint64 now = SDL_GetTicksNS();
+                    fenceTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+                }
                 // Wait up to timeoutMS for the in-flight fence
                 MetalWaitResult waitRes = METAL_INTERNAL_WaitForFencesTimeout(
                     (SDL_GPURenderer *)renderer,
                     true,
                     &windowData->inFlightFences[windowData->frameCounter],
                     1,
-                    timeoutMS);
+                    fenceTimeoutMS);
                 if (waitRes == METAL_WAIT_TIMEOUT) {
                     return true;
                 }
@@ -5139,6 +5272,27 @@ static bool METAL_INTERNAL_Submit(
             }
             if (windowData->layer.presentsWithTransaction != presentWithTransaction) {
                 windowData->layer.presentsWithTransaction = presentWithTransaction;
+            }
+            if (renderer->lowLatency && windowData->presentTracker != NULL) {
+                if (@available(macOS 10.15.4, iOS 13.4, tvOS 13.4, *)) {
+                    if ([windowData->drawable respondsToSelector:@selector(addPresentedHandler:)]) {
+                        MetalPresentTracker *tracker = windowData->presentTracker;
+                        (void)SDL_AtomicIncRef(&tracker->referenceCount);
+                        SDL_LockMutex(tracker->mutex);
+                        tracker->undisplayedCount += 1;
+                        SDL_UnlockMutex(tracker->mutex);
+                        [windowData->drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
+                            (void)presentedDrawable;
+                            SDL_LockMutex(tracker->mutex);
+                            if (tracker->undisplayedCount > 0) {
+                                tracker->undisplayedCount -= 1;
+                            }
+                            SDL_BroadcastCondition(tracker->condition);
+                            SDL_UnlockMutex(tracker->mutex);
+                            METAL_INTERNAL_ReleasePresentTracker(tracker);
+                        }];
+                    }
+                }
             }
             if (presentWithTransaction) {
                 // Presented after commit, below
@@ -5986,6 +6140,7 @@ static SDL_GPUDevice *METAL_CreateDevice(bool debugMode, bool preferLowPower, SD
 
         // Remember debug mode
         renderer->debugMode = debugMode;
+        renderer->lowLatency = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, false);
         renderer->allowedFramesInFlight = 2;
 
         // Set up colorspace array

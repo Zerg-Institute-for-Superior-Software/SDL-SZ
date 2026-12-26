@@ -1617,6 +1617,55 @@ static void submission_without_memory(void)
     SDL_Quit();
 }
 
+static void low_latency_presented_handler_pacing(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *tex = NULL;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, true);
+    device = MetalDriver.CreateDevice(false, false, props);
+    SDL_DestroyProperties(props);
+    REQUIRE(device != NULL);
+    device->backend = MetalDriver.name;
+    device->debug_mode = true;
+
+    window = SDL_CreateWindow("metal-low-latency", 64, 64, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+
+    /* Present frame 0: presented handler has not fired yet */
+    PresentFrame(device, window);
+
+    /* Non-blocking swapchain wait and acquire must reflect pending presentation */
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, NULL, NULL));
+    CHECK(tex == NULL);
+    CHECK(SDL_CancelGPUCommandBuffer(cmd));
+
+    /* Once the drawable is presented, WaitForGPUSwapchain and Acquire unblock immediately */
+    FakeMetal_CompletePresentedHandlers();
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, NULL, NULL));
+    REQUIRE(tex != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    FakeMetal_CompletePresentedHandlers();
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    DestroyDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1645,6 +1694,7 @@ static const RegressionCase cases[] = {
     { "submission_without_memory", submission_without_memory },
     { "device_without_memory", device_without_memory },
     { "command_buffers_after_failures", command_buffers_after_failures },
+    { "low_latency_presented_handler_pacing", low_latency_presented_handler_pacing },
     { NULL, NULL }
 };
 

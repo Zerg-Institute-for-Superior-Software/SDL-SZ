@@ -45,4 +45,7 @@ extern uint8_t FakeMetal_GetTexel(NSUInteger x, NSUInteger y, NSUInteger z);
 /* The number of objects of the driver that are still alive */
 extern int FakeMetal_CountObjects(void);
 
+/* Fires all queued MTLDrawable presented handlers */
+extern void FakeMetal_CompletePresentedHandlers(void);
+
 #endif /* fake_metal_h_ */

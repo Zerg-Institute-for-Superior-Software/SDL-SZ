@@ -31,4 +31,5 @@ add_sdl_regression_test(gpu_d3d12_device
         shared_dxgi_textures
         shared_dxgi_nv12_plane_slice
         allowed_frames_in_flight_one_paces_swapchain
+        low_latency_property_pins_dxgi_latency_to_one
 )

@@ -850,6 +850,29 @@ NSArray<id<MTLDevice>> *MTLCopyAllDevices(void)
 
 /* Layers */
 
+static void (^pending_presented_handlers[16])(id<MTLDrawable>);
+static int num_pending_presented_handlers;
+
+void FakeMetal_CompletePresentedHandlers(void)
+{
+    int i;
+    int count = num_pending_presented_handlers;
+    void (^handlers[16])(id<MTLDrawable>);
+
+    for (i = 0; i < count; ++i) {
+        handlers[i] = pending_presented_handlers[i];
+        pending_presented_handlers[i] = nil;
+    }
+    num_pending_presented_handlers = 0;
+
+    for (i = 0; i < count; ++i) {
+        if (handlers[i]) {
+            handlers[i](nil);
+            handlers[i] = nil;
+        }
+    }
+}
+
 @interface FakeMetalDrawable : NSObject <CAMetalDrawable>
 @end
 
@@ -865,6 +888,13 @@ NSArray<id<MTLDevice>> *MTLCopyAllDevices(void)
 
 - (void)present
 {
+}
+
+- (void)addPresentedHandler:(void (^)(id<MTLDrawable>))block
+{
+    if (block && num_pending_presented_handlers < (int)(sizeof(pending_presented_handlers) / sizeof(pending_presented_handlers[0]))) {
+        pending_presented_handlers[num_pending_presented_handlers++] = [block copy];
+    }
 }
 
 @end

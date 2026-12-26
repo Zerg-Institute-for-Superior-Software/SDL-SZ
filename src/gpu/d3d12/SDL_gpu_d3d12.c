@@ -915,6 +915,7 @@ typedef struct D3D12WindowData
     HANDLE frameLatencyWaitableObject;
     bool usesWaitableObject;
     bool frameLatencyWaited;
+    Uint32 maximumFrameLatency;
 #endif
     SDL_GPUPresentMode present_mode;
     SDL_GPUSwapchainComposition swapchainComposition;
@@ -983,6 +984,7 @@ struct D3D12Renderer
     ID3D12CommandQueue *commandQueue;
 
     bool debug_mode;
+    bool lowLatency;
     bool GPUUploadHeapSupported;
     bool UnrestrictedBufferTextureCopyPitchSupported;
     SDL_PropertiesID props;
@@ -9646,6 +9648,7 @@ static void D3D12_INTERNAL_DestroySwapchain(
     }
     windowData->usesWaitableObject = false;
     windowData->frameLatencyWaited = false;
+    windowData->maximumFrameLatency = 0;
     windowData->needsSwapchainRecreate = true;
 }
 
@@ -9745,11 +9748,15 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     CHECK_D3D12_ERROR_AND_RETURN("Could not create IDXGISwapChain3", false);
 
     HANDLE frameLatencyWaitableObject = NULL;
+    Uint32 maximumFrameLatency = 0;
     if (usesWaitableObject) {
-        UINT maxFrameLatency = (UINT)SDL_clamp(renderer->allowedFramesInFlight, 1, windowData->swapchainTextureCount);
+        UINT maxFrameLatency = renderer->lowLatency
+            ? 1u
+            : (UINT)SDL_clamp(renderer->allowedFramesInFlight, 1, windowData->swapchainTextureCount);
         res = IDXGISwapChain3_SetMaximumFrameLatency(swapchain3, maxFrameLatency);
         if (SUCCEEDED(res)) {
             frameLatencyWaitableObject = IDXGISwapChain3_GetFrameLatencyWaitableObject(swapchain3);
+            maximumFrameLatency = maxFrameLatency;
         } else {
             SDL_LogWarn(
                 SDL_LOG_CATEGORY_GPU,
@@ -9819,6 +9826,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     windowData->frameLatencyWaitableObject = frameLatencyWaitableObject;
     windowData->usesWaitableObject = usesWaitableObject;
     windowData->frameLatencyWaited = false;
+    windowData->maximumFrameLatency = maximumFrameLatency;
     windowData->frameCounter = 0;
     windowData->width = swapchainDesc.Width;
     windowData->height = swapchainDesc.Height;
@@ -13667,6 +13675,7 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
 #endif
 
     renderer->debug_mode = debugMode;
+    renderer->lowLatency = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, false);
     renderer->allowedFramesInFlight = 2;
 
     renderer->semantic = SDL_strdup(SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_D3D12_SEMANTIC_NAME_STRING, "TEXCOORD"));

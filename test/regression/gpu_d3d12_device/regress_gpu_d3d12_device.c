@@ -3174,6 +3174,68 @@ static void allowed_frames_in_flight_one_paces_swapchain(void)
     DestroyDevice(device);
 }
 
+static void low_latency_property_pins_dxgi_latency_to_one(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    HWND hwnd;
+    D3D12WindowData *windowData;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *tex = NULL;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "direct3d12");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, true);
+
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!device) {
+        SDL_Quit();
+        SKIP(SDL_GetError());
+    }
+
+    window = SDL_CreateWindow("d3d12-low-latency", 128, 128, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+    hwnd = CreateWindow(TEXT("STATIC"), TEXT(""), WS_OVERLAPPEDWINDOW, 0, 0, 128, 128, NULL, NULL, NULL, NULL);
+    REQUIRE(hwnd != NULL);
+    REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, hwnd));
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+        DestroyWindow(hwnd);
+        SDL_DestroyWindow(window);
+        DestroyDevice(device);
+        SKIP(SDL_GetError());
+    }
+
+    /* Even with allowedFramesInFlight == 2 (default), low_latency pins DXGI max frame latency to 1 */
+    windowData = D3D12_INTERNAL_FetchWindowData(window);
+    REQUIRE(windowData != NULL);
+    CHECK(windowData->usesWaitableObject);
+    CHECK(windowData->frameLatencyWaitableObject != NULL);
+    CHECK_INT((int)windowData->maximumFrameLatency, 1);
+
+    /* Raising allowedFramesInFlight to 3 keeps DXGI max frame latency pinned at 1 */
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 3));
+    CHECK_INT((int)windowData->maximumFrameLatency, 1);
+
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(SDL_WaitForGPUSwapchain(device, window));
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmd != NULL);
+        REQUIRE(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, NULL, NULL));
+        REQUIRE(tex != NULL);
+        REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    }
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    DestroyWindow(hwnd);
+    SDL_DestroyWindow(window);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -3201,6 +3263,7 @@ static const RegressionCase cases[] = {
     { "shared_dxgi_textures", shared_dxgi_textures },
     { "shared_dxgi_nv12_plane_slice", shared_dxgi_nv12_plane_slice },
     { "allowed_frames_in_flight_one_paces_swapchain", allowed_frames_in_flight_one_paces_swapchain },
+    { "low_latency_property_pins_dxgi_latency_to_one", low_latency_property_pins_dxgi_latency_to_one },
     { NULL, NULL }
 };
 

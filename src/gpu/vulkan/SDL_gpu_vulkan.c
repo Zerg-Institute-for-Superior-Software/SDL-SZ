@@ -1209,6 +1209,7 @@ struct VulkanRenderer
     bool debugMode;
     bool preferLowPower;
     bool requireHardwareAcceleration;
+    bool lowLatency;
     SDL_PropertiesID props;
     Uint32 allowedFramesInFlight;
 
@@ -12109,7 +12110,7 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
         return VULKAN_WAIT_SUCCESS;
     }
 
-    const Uint32 maxLatency = renderer->allowedFramesInFlight;
+    const Uint32 maxLatency = renderer->lowLatency ? 1u : renderer->allowedFramesInFlight;
     if (maxLatency == 0 || windowData->presentId < maxLatency) {
         return VULKAN_WAIT_SUCCESS;
     }
@@ -15796,6 +15797,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
 
     renderer->debugMode = debugMode;
     renderer->preferLowPower = preferLowPower;
+    renderer->lowLatency = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, false);
     renderer->allowedFramesInFlight = 2;
     renderer->minimumVkVersion = VK_API_VERSION_1_0;
 

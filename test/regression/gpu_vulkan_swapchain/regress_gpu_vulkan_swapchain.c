@@ -1718,6 +1718,65 @@ static void present_wait_paces_allowed_frames_in_flight(void)
     SDL_Quit();
 }
 
+/* SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN pins VK_KHR_present_wait latency to 1 even with allowedFramesInFlight=2,
+ * and falls back cleanly when VK_KHR_present_wait is unsupported. */
+static void low_latency_property_pins_present_wait_and_falls_back(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+
+    /* Case 1: VK_KHR_present_wait available — paces after frame 0 even with allowedFramesInFlight = 2 */
+    FakeSwapchain_Init();
+    fake.enable_present_wait = true;
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 1);
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
+    CHECK_INT(fake_queue.num_present_waits, 1);
+    CHECK_INT((int)fake_queue.last_waited_present_id, 1);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_DestroyProperties(props);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+
+    /* Case 2: VK_KHR_present_wait NOT available — gracefully falls back with zero errors */
+    FakeSwapchain_Init();
+    fake.enable_present_wait = false;
+    fake_queue.num_present_waits = 0;
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1745,6 +1804,7 @@ static const RegressionCase cases[] = {
     { "non_swapchain_submit_cleanup", non_swapchain_submit_cleanup },
     { "wait_timeout_fence_and_swapchain", wait_timeout_fence_and_swapchain },
     { "present_wait_paces_allowed_frames_in_flight", present_wait_paces_allowed_frames_in_flight },
+    { "low_latency_property_pins_present_wait_and_falls_back", low_latency_property_pins_present_wait_and_falls_back },
     { NULL, NULL }
 };
 

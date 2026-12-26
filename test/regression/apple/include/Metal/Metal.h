@@ -702,6 +702,7 @@ extern MTLCommonCounter MTLCommonCounterTimestamp;
 
 @protocol MTLDrawable <NSObject>
 - (void)present;
+- (void)addPresentedHandler:(void (^)(id<MTLDrawable>))block;
 @end
 
 @protocol MTLCommandBuffer <NSObject>
