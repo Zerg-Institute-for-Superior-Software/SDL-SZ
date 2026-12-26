@@ -195,18 +195,88 @@ static SDL_INLINE int get_texel(Sint64 pos, Sint64 area)
  *
  */
 
-#define TRIANGLE_BEGIN_LOOP                                                        \
-    {                                                                              \
-        int x, y;                                                                  \
-        for (y = 0; y < dstrect.h; y++) {                                          \
-            /* y start */                                                          \
-            Sint64 w0 = w0_row;                                                    \
-            Sint64 w1 = w1_row;                                                    \
-            Sint64 w2 = w2_row;                                                    \
-            for (x = 0; x < dstrect.w; x++) {                                      \
-                /* In triangle */                                                  \
-                if (w0 + bias_w0 >= 0 && w1 + bias_w1 >= 0 && w2 + bias_w2 >= 0) { \
-                    Uint8 *dptr = (Uint8 *)dst_ptr + x * dstbpp;
+/* Exact analytical per-scanline horizontal span [x_start, x_end] clipping for
+ * the 3 linear edge functions (w0 + bias_w0 + x * d2d1_y >= 0, etc.). */
+static SDL_FORCE_INLINE bool compute_triangle_span(
+    Sint64 w0, Sint64 dw0, Sint64 w1, Sint64 dw1, Sint64 w2, Sint64 dw2,
+    int max_w, int *out_start, int *out_end)
+{
+    Sint64 xs = 0;
+    Sint64 xe = (Sint64)max_w - 1;
+
+    if (dw0 == 0) {
+        if (w0 < 0) { return false; }
+    } else if (dw0 > 0) {
+        if (w0 < 0) {
+            const Sint64 mx = (-w0 + dw0 - 1) / dw0;
+            if (mx > xs) { xs = mx; }
+        }
+    } else {
+        if (w0 < 0) { return false; }
+        const Sint64 mx = w0 / (-dw0);
+        if (mx < xe) { xe = mx; }
+    }
+
+    if (dw1 == 0) {
+        if (w1 < 0) { return false; }
+    } else if (dw1 > 0) {
+        if (w1 < 0) {
+            const Sint64 mx = (-w1 + dw1 - 1) / dw1;
+            if (mx > xs) { xs = mx; }
+        }
+    } else {
+        if (w1 < 0) { return false; }
+        const Sint64 mx = w1 / (-dw1);
+        if (mx < xe) { xe = mx; }
+    }
+
+    if (dw2 == 0) {
+        if (w2 < 0) { return false; }
+    } else if (dw2 > 0) {
+        if (w2 < 0) {
+            const Sint64 mx = (-w2 + dw2 - 1) / dw2;
+            if (mx > xs) { xs = mx; }
+        }
+    } else {
+        if (w2 < 0) { return false; }
+        const Sint64 mx = w2 / (-dw2);
+        if (mx < xe) { xe = mx; }
+    }
+
+    if (xs > xe) {
+        return false;
+    }
+    *out_start = (int)xs;
+    *out_end = (int)xe;
+    return true;
+}
+
+static SDL_FORCE_INLINE Uint32 tri_div255_u32(Uint32 v)
+{
+    return (v + 1u + ((v + 1u) >> 8)) >> 8;
+}
+
+static SDL_FORCE_INLINE Uint32 tri_div255_wide(Uint32 v)
+{
+    return (Uint32)(((Uint64)v * 0x80808081ULL) >> 39);
+}
+
+#define TRIANGLE_BEGIN_LOOP                                                                            \
+    {                                                                                                  \
+        int y;                                                                                         \
+        for (y = 0; y < dstrect.h; y++) {                                                              \
+            int x_start, x_end;                                                                        \
+            if (compute_triangle_span(w0_row + bias_w0, d2d1_y,                                        \
+                                      w1_row + bias_w1, d0d2_y,                                        \
+                                      w2_row + bias_w2, d1d0_y,                                        \
+                                      dstrect.w, &x_start, &x_end)) {                                  \
+                Sint64 w0 = w0_row + (Sint64)x_start * d2d1_y;                                         \
+                Sint64 w1 = w1_row + (Sint64)x_start * d0d2_y;                                         \
+                Sint64 w2 = w2_row + (Sint64)x_start * d1d0_y;                                         \
+                Uint8 *dptr = (Uint8 *)dst_ptr + (ptrdiff_t)x_start * dstbpp;                          \
+                for (int x = x_start; x <= x_end;                                                      \
+                     ++x, w0 += d2d1_y, w1 += d0d2_y, w2 += d1d0_y, dptr += dstbpp) {                  \
+                    {
 
 // Use 64 bits precision to prevent overflow when interpolating color / texture with wide triangles
 #define TRIANGLE_GET_TEXTCOORD                                                                             \
@@ -251,18 +321,15 @@ static SDL_INLINE int get_texel(Sint64 pos, Sint64 area)
     int a = (int)(((w0 >> weight_shift) * c0.a + (w1 >> weight_shift) * c1.a + (w2 >> weight_shift) * c2.a) / area);
 
 #define TRIANGLE_END_LOOP \
-    }                     \
-    /* x += 1 */          \
-    w0 += d2d1_y;         \
-    w1 += d0d2_y;         \
-    w2 += d1d0_y;         \
-    }                     \
-    /* y += 1 */          \
-    w0_row += d1d2_x;     \
-    w1_row += d2d0_x;     \
-    w2_row += d0d1_x;     \
-    dst_ptr += dst_pitch; \
-    }                     \
+                    }     \
+                }         \
+            }             \
+            /* y += 1 */  \
+            w0_row += d1d2_x; \
+            w1_row += d2d0_x; \
+            w2_row += d0d1_x; \
+            dst_ptr += dst_pitch; \
+        }                 \
     }
 
 bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Point *d2, SDL_BlendMode blend, SDL_Color c0, SDL_Color c1, SDL_Color c2)
@@ -408,11 +475,19 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
         }
 
         if (dstbpp == 4) {
-            TRIANGLE_BEGIN_LOOP
-            {
-                *(Uint32 *)dptr = color;
+            for (int y = 0; y < dstrect.h; ++y) {
+                int x_start, x_end;
+                if (compute_triangle_span(w0_row + bias_w0, d2d1_y,
+                                          w1_row + bias_w1, d0d2_y,
+                                          w2_row + bias_w2, d1d0_y,
+                                          dstrect.w, &x_start, &x_end)) {
+                    SDL_memset4(dst_ptr + (ptrdiff_t)x_start * 4, color, (size_t)(x_end - x_start + 1));
+                }
+                w0_row += d1d2_x;
+                w1_row += d2d0_x;
+                w2_row += d0d1_x;
+                dst_ptr += dst_pitch;
             }
-            TRIANGLE_END_LOOP
         } else if (dstbpp == 3) {
             TRIANGLE_BEGIN_LOOP
             {
@@ -423,17 +498,33 @@ bool SDL_SW_FillTriangle(SDL_Surface *dst, SDL_Point *d0, SDL_Point *d1, SDL_Poi
             }
             TRIANGLE_END_LOOP
         } else if (dstbpp == 2) {
-            TRIANGLE_BEGIN_LOOP
-            {
-                *(Uint16 *)dptr = (Uint16)color;
+            for (int y = 0; y < dstrect.h; ++y) {
+                int x_start, x_end;
+                if (compute_triangle_span(w0_row + bias_w0, d2d1_y,
+                                          w1_row + bias_w1, d0d2_y,
+                                          w2_row + bias_w2, d1d0_y,
+                                          dstrect.w, &x_start, &x_end)) {
+                    SDL_memset2(dst_ptr + (ptrdiff_t)x_start * 2, (Uint16)color, (size_t)(x_end - x_start + 1));
+                }
+                w0_row += d1d2_x;
+                w1_row += d2d0_x;
+                w2_row += d0d1_x;
+                dst_ptr += dst_pitch;
             }
-            TRIANGLE_END_LOOP
         } else if (dstbpp == 1) {
-            TRIANGLE_BEGIN_LOOP
-            {
-                *dptr = (Uint8)color;
+            for (int y = 0; y < dstrect.h; ++y) {
+                int x_start, x_end;
+                if (compute_triangle_span(w0_row + bias_w0, d2d1_y,
+                                          w1_row + bias_w1, d0d2_y,
+                                          w2_row + bias_w2, d1d0_y,
+                                          dstrect.w, &x_start, &x_end)) {
+                    SDL_memset(dst_ptr + x_start, (Uint8)color, (size_t)(x_end - x_start + 1));
+                }
+                w0_row += d1d2_x;
+                w1_row += d2d0_x;
+                w2_row += d0d1_x;
+                dst_ptr += dst_pitch;
             }
-            TRIANGLE_END_LOOP
         }
     } else {
         const SDL_PixelFormatDetails *format;
@@ -917,19 +1008,19 @@ SDL_FORCE_INLINE void SDL_BlitTriangle_Body(SDL_BlitInfo *info, const bool dst_i
         }
 
         if (flags & SDL_COPY_MODULATE_COLOR) {
-            srcR = (srcR * modulateR) / 255;
-            srcG = (srcG * modulateG) / 255;
-            srcB = (srcB * modulateB) / 255;
+            srcR = tri_div255_u32(srcR * modulateR);
+            srcG = tri_div255_u32(srcG * modulateG);
+            srcB = tri_div255_u32(srcB * modulateB);
         }
         if (flags & SDL_COPY_MODULATE_ALPHA) {
-            srcA = (srcA * modulateA) / 255;
+            srcA = tri_div255_u32(srcA * modulateA);
         }
         if (flags & (SDL_COPY_BLEND | SDL_COPY_ADD)) {
             // This goes away if we ever use premultiplied alpha
             if (srcA < 255) {
-                srcR = (srcR * srcA) / 255;
-                srcG = (srcG * srcA) / 255;
-                srcB = (srcB * srcA) / 255;
+                srcR = tri_div255_u32(srcR * srcA);
+                srcG = tri_div255_u32(srcG * srcA);
+                srcB = tri_div255_u32(srcB * srcA);
             }
         }
         switch (flags & SDL_COPY_BLEND_MASK) {
@@ -940,25 +1031,25 @@ SDL_FORCE_INLINE void SDL_BlitTriangle_Body(SDL_BlitInfo *info, const bool dst_i
             dstA = srcA;
             break;
         case SDL_COPY_BLEND:
-            dstR = srcR + ((255 - srcA) * dstR) / 255;
-            dstG = srcG + ((255 - srcA) * dstG) / 255;
-            dstB = srcB + ((255 - srcA) * dstB) / 255;
-            dstA = srcA + ((255 - srcA) * dstA) / 255;
+            dstR = srcR + tri_div255_u32((255 - srcA) * dstR);
+            dstG = srcG + tri_div255_u32((255 - srcA) * dstG);
+            dstB = srcB + tri_div255_u32((255 - srcA) * dstB);
+            dstA = srcA + tri_div255_u32((255 - srcA) * dstA);
             break;
         case SDL_COPY_BLEND_PREMULTIPLIED:
-            dstR = srcR + ((255 - srcA) * dstR) / 255;
+            dstR = srcR + tri_div255_u32((255 - srcA) * dstR);
             if (dstR > 255) {
                 dstR = 255;
             }
-            dstG = srcG + ((255 - srcA) * dstG) / 255;
+            dstG = srcG + tri_div255_u32((255 - srcA) * dstG);
             if (dstG > 255) {
                 dstG = 255;
             }
-            dstB = srcB + ((255 - srcA) * dstB) / 255;
+            dstB = srcB + tri_div255_u32((255 - srcA) * dstB);
             if (dstB > 255) {
                 dstB = 255;
             }
-            dstA = srcA + ((255 - srcA) * dstA) / 255;
+            dstA = srcA + tri_div255_u32((255 - srcA) * dstA);
             if (dstA > 255) {
                 dstA = 255;
             }
@@ -979,20 +1070,20 @@ SDL_FORCE_INLINE void SDL_BlitTriangle_Body(SDL_BlitInfo *info, const bool dst_i
             }
             break;
         case SDL_COPY_MOD:
-            dstR = (srcR * dstR) / 255;
-            dstG = (srcG * dstG) / 255;
-            dstB = (srcB * dstB) / 255;
+            dstR = tri_div255_u32(srcR * dstR);
+            dstG = tri_div255_u32(srcG * dstG);
+            dstB = tri_div255_u32(srcB * dstB);
             break;
         case SDL_COPY_MUL:
-            dstR = ((srcR * dstR) + (dstR * (255 - srcA))) / 255;
+            dstR = tri_div255_wide((srcR * dstR) + (dstR * (255 - srcA)));
             if (dstR > 255) {
                 dstR = 255;
             }
-            dstG = ((srcG * dstG) + (dstG * (255 - srcA))) / 255;
+            dstG = tri_div255_wide((srcG * dstG) + (dstG * (255 - srcA)));
             if (dstG > 255) {
                 dstG = 255;
             }
-            dstB = ((srcB * dstB) + (dstB * (255 - srcA))) / 255;
+            dstB = tri_div255_wide((srcB * dstB) + (dstB * (255 - srcA)));
             if (dstB > 255) {
                 dstB = 255;
             }

@@ -346,6 +346,27 @@ bool SDL_WriteToAudioQueue(SDL_AudioQueue *queue, const SDL_AudioSpec *spec, con
             need_flush = true;
         } else if (!track->flushed && !track->drained && track->tail < track->capacity) {
             existing_avail = track->capacity - track->tail;
+        } else if (!track->flushed && !track->drained && track == queue->head && !track->next &&
+                   track->callback == FreeChunkedAudioBuffer && track->tail == track->capacity) {
+            existing_avail = 0;
+        }
+    }
+
+    /* Compact sole chunked track in-place when only a small unread+history window remains,
+     * keeping the queue on a single chunk so SDL_ReadFromAudioQueue stays on its zero-copy path. */
+    if (!need_flush && track && track == queue->head && !track->next && !track->flushed && !track->drained &&
+        track->callback == FreeChunkedAudioBuffer && len > existing_avail && track->head > 0) {
+        const size_t unread = track->tail - track->head;
+        const size_t keep_past = SDL_min(track->head, queue->history_capacity);
+        const size_t keep_total = keep_past + unread;
+        if (keep_total <= 512u && keep_total + len <= track->capacity) {
+            const size_t keep_start = track->head - keep_past;
+            if (keep_total > 0 && keep_start > 0) {
+                SDL_memmove(track->data, &track->data[keep_start], keep_total);
+            }
+            track->head = keep_past;
+            track->tail = keep_total;
+            existing_avail = track->capacity - track->tail;
         }
     }
 
@@ -576,7 +597,12 @@ static void FinishAudioQueueRead(SDL_AudioQueue *queue, SDL_AudioTrack *finished
         UpdateAudioQueueHistory(queue, track->data, track->tail);
         track->head = 0;
         track->tail = 0;
-        track->drained = true;
+        if (release_head && track->callback == FreeChunkedAudioBuffer && !track->next && !track->flushed) {
+            /* Keep sole pooled chunk live so subsequent writes reuse it without leaving a 0-byte zombie track. */
+            track->drained = false;
+        } else {
+            track->drained = true;
+        }
     }
 
     DestroyAudioTracks(queue, finished);

@@ -22,6 +22,7 @@
 
 #include "SDL_surface_c.h"
 #include "SDL_blit_copy.h"
+#include "../stdlib/SDL_simd_dispatch_c.h"
 
 void SDL_BlitCopy(SDL_BlitInfo *info)
 {
@@ -73,9 +74,14 @@ void SDL_BlitCopy(SDL_BlitInfo *info)
         return;
     }
 
-    // Coalesce contiguous full-width blits into a single bulk cached copy (AVX2/AVX-512/ERMS/NEON).
+    // Coalesce contiguous full-width blits into a single bulk copy (NT streaming for >= 4 MiB).
     if (srcskip >= 0 && dstskip >= 0 && (size_t)srcskip == w && (size_t)dstskip == w) {
-        SDL_memcpy(dst, src, w * (size_t)h);
+        const size_t total_bytes = w * (size_t)h;
+        if (total_bytes >= (4u * 1024u * 1024u)) {
+            SDL_SIMDDispatch_StreamCopy(dst, src, total_bytes);
+        } else {
+            SDL_memcpy(dst, src, total_bytes);
+        }
         return;
     }
 

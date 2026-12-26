@@ -336,6 +336,36 @@ static void SDL_TARGETING("sse2") SDL_Convert_S16_to_F32_SSE2(float *dst, const 
     })
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") SDL_Convert_S16_to_F32_AVX2(float *dst, const Sint16 *src, int num_samples)
+{
+    if (num_samples < 16) {
+        SDL_Convert_S16_to_F32_SSE2(dst, src, num_samples);
+        return;
+    }
+
+    LOG_DEBUG_AUDIO_CONVERT("S16", "F32 (using AVX2)");
+
+    const __m256 scale = _mm256_set1_ps(1.0f / 32768.0f);
+    int i = num_samples;
+    while (i >= 16) {
+        i -= 16;
+        const __m128i s0 = _mm_loadu_si128((const __m128i *)&src[i]);
+        const __m128i s1 = _mm_loadu_si128((const __m128i *)&src[i + 8]);
+        const __m256 f0 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(s0)), scale);
+        const __m256 f1 = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(s1)), scale);
+        _mm256_storeu_ps(&dst[i], f0);
+        _mm256_storeu_ps(&dst[i + 8], f1);
+    }
+    _mm256_zeroupper();
+
+    while (i > 0) {
+        --i;
+        dst[i] = (float)src[i] * (1.0f / 32768.0f);
+    }
+}
+#endif
+
 static void SDL_TARGETING("sse2") SDL_Convert_S32_to_F32_SSE2(float *dst, const Sint32 *src, int num_samples)
 {
     // dst[i] = f32(src[i]) / f32(0x80000000)
@@ -1045,6 +1075,11 @@ void SDL_ChooseAudioConverters(void)
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
         SET_CONVERTER_FUNCS(SSE2);
+#ifdef SDL_AVX2_INTRINSICS
+        if (SDL_HasAVX2()) {
+            SDL_Convert_S16_to_F32 = SDL_Convert_S16_to_F32_AVX2;
+        }
+#endif
     } else
 #endif
 #ifdef SDL_NEON_INTRINSICS

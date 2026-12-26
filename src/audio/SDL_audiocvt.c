@@ -482,6 +482,9 @@ static Sint64 GetAudioStreamResampleRate(SDL_AudioStream *stream, int src_freq, 
     Sint64 resample_rate;
 
     if (stream->freq_ratio == 1.0f) {
+        if (src_freq == dst_freq && resample_offset == 0) {
+            return 0;
+        }
         resample_rate = SDL_GetResampleRate(src_freq, dst_freq);
     } else {
         // Don't store the scaled frequency in an int: it can have a fraction, be less than 1, or be too large.
@@ -534,7 +537,7 @@ SDL_AudioStream *SDL_CreateAudioStream(const SDL_AudioSpec *src_spec, const SDL_
 
     result->freq_ratio = 1.0f;
     result->gain = 1.0f;
-    result->queue = SDL_CreateAudioQueue(8192);
+    result->queue = SDL_CreateAudioQueue(16384);
 
     if (!result->queue) {
         SDL_free(result);
@@ -1487,7 +1490,9 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
                   resample_rate, &resample_offset);
 
     // Convert to the final format, if necessary (src channel map is NULL because SDL_ReadFromAudioQueue already handled this).
-    ConvertAudio(output_frames, resample_buffer, resample_format, resample_channels, NULL, buf, dst_format, dst_channels, dst_map, work_buffer, postresample_gain);
+    if (resample_buffer != buf || dst_format != resample_format || dst_channels != resample_channels || dst_map != NULL || postresample_gain != 1.0f) {
+        ConvertAudio(output_frames, resample_buffer, resample_format, resample_channels, NULL, buf, dst_format, dst_channels, dst_map, work_buffer, postresample_gain);
+    }
 
     ReattachAudioStreamWorkBuffer(stream, work_buffer, work_buffer_allocation);
     return true;

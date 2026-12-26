@@ -134,7 +134,9 @@ static float SDL_TARGETING("avx2") DotProduct16_AVX2(const float *a, const float
     sum = _mm_add_ps(sum, shuf);
     shuf = _mm_movehl_ps(shuf, sum);
     sum = _mm_add_ss(sum, shuf);
-    return _mm_cvtss_f32(sum);
+    const float result = _mm_cvtss_f32(sum);
+    _mm256_zeroupper();
+    return result;
 }
 #endif
 

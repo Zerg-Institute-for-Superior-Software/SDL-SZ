@@ -1071,6 +1071,34 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
 
 #ifdef SDL_AVX2_INTRINSICS
 
+/* 2x-unrolled AVX2 vpmaddubsw alpha blend (16 pixels/iter):
+ * Computes exact ((s * sA + d * (255 - sA) + 1) * 257) >> 16 using 2 vpmaddubsw +
+ * 2 vpmulhuw per 8 pixels (half the multiply uops of separate lane mullo) and
+ * interleaves two independent 8-pixel chains to hide multiply latency. */
+#define BLIT_ALPHA_AVX2_STEP(SRC_PTR, DST_PTR, DO_SWIZZLE, DO_FILL_ALPHA)                   \
+    do {                                                                                    \
+        __m256i s256 = _mm256_loadu_si256((const __m256i *)(SRC_PTR));                      \
+        __m256i d256 = _mm256_loadu_si256((const __m256i *)(DST_PTR));                      \
+        const __m256i sA = _mm256_shuffle_epi8(s256, alpha_splat_mask);                     \
+        if (DO_SWIZZLE) {                                                                   \
+            s256 = _mm256_shuffle_epi8(s256, convert_mask);                                 \
+        }                                                                                   \
+        s256 = _mm256_or_si256(s256, alpha_fill_mask);                                      \
+        const __m256i a_lo = _mm256_xor_si256(_mm256_unpacklo_epi8(sA, sA), c_ff00);        \
+        const __m256i a_hi = _mm256_xor_si256(_mm256_unpackhi_epi8(sA, sA), c_ff00);        \
+        s256 = _mm256_sub_epi8(s256, c_128);                                                \
+        d256 = _mm256_sub_epi8(d256, c_128);                                                \
+        __m256i d_lo = _mm256_maddubs_epi16(a_lo, _mm256_unpacklo_epi8(s256, d256));        \
+        __m256i d_hi = _mm256_maddubs_epi16(a_hi, _mm256_unpackhi_epi8(s256, d256));        \
+        d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(d_lo, c_bias), c_257);                   \
+        d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(d_hi, c_bias), c_257);                   \
+        d256 = _mm256_packus_epi16(d_lo, d_hi);                                             \
+        if (DO_FILL_ALPHA) {                                                                \
+            d256 = _mm256_or_si256(d256, alpha_fill_mask);                                  \
+        }                                                                                   \
+        _mm256_storeu_si256((__m256i *)(DST_PTR), d256);                                    \
+    } while (0)
+
 #define BLIT_ALPHA_AVX2_CORE(DO_SWIZZLE, DO_FILL_ALPHA)                                       \
     const __m256i mask_offsets = _mm256_set_epi8(                                             \
         12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0,                                   \
@@ -1091,27 +1119,14 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
     (void)convert_mask;                                                                       \
     while (height--) {                                                                        \
         int i = 0;                                                                            \
+        for (; i + 16 <= width; i += 16) {                                                    \
+            BLIT_ALPHA_AVX2_STEP(src + 0, dst + 0, DO_SWIZZLE, DO_FILL_ALPHA);                \
+            BLIT_ALPHA_AVX2_STEP(src + 32, dst + 32, DO_SWIZZLE, DO_FILL_ALPHA);              \
+            src += 64;                                                                        \
+            dst += 64;                                                                        \
+        }                                                                                     \
         for (; i + 8 <= width; i += 8) {                                                      \
-            __m256i s256 = _mm256_loadu_si256((const __m256i *)src);                          \
-            __m256i d256 = _mm256_loadu_si256((const __m256i *)dst);                          \
-            __m256i sA = _mm256_shuffle_epi8(s256, alpha_splat_mask);                         \
-            if (DO_SWIZZLE) {                                                                 \
-                s256 = _mm256_shuffle_epi8(s256, convert_mask);                               \
-            }                                                                                 \
-            s256 = _mm256_or_si256(s256, alpha_fill_mask);                                    \
-            __m256i a_lo = _mm256_xor_si256(_mm256_unpacklo_epi8(sA, sA), c_ff00);            \
-            __m256i a_hi = _mm256_xor_si256(_mm256_unpackhi_epi8(sA, sA), c_ff00);            \
-            s256 = _mm256_sub_epi8(s256, c_128);                                              \
-            d256 = _mm256_sub_epi8(d256, c_128);                                              \
-            __m256i d_lo = _mm256_maddubs_epi16(a_lo, _mm256_unpacklo_epi8(s256, d256));      \
-            __m256i d_hi = _mm256_maddubs_epi16(a_hi, _mm256_unpackhi_epi8(s256, d256));      \
-            d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(d_lo, c_bias), c_257);                 \
-            d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(d_hi, c_bias), c_257);                 \
-            d256 = _mm256_packus_epi16(d_lo, d_hi);                                           \
-            if (DO_FILL_ALPHA) {                                                              \
-                d256 = _mm256_or_si256(d256, alpha_fill_mask);                                \
-            }                                                                                 \
-            _mm256_storeu_si256((__m256i *)dst, d256);                                        \
+            BLIT_ALPHA_AVX2_STEP(src, dst, DO_SWIZZLE, DO_FILL_ALPHA);                        \
             src += 32;                                                                        \
             dst += 32;                                                                        \
         }                                                                                     \
