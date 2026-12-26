@@ -196,12 +196,16 @@ static void SDL_RequestWebHIDDevice(Uint16 vendor, Uint16 product, int device_in
                 window['removeEventListener']('pointerdown', doRequest);
                 window['removeEventListener']('keydown', doRequest);
             }
+            const whBefore = Module['SDL3'] && Module['SDL3']['webhid'];
+            if (!whBefore || !whBefore.initialized) {
+                return;
+            }
             Promise.resolve(navigator['hid']['requestDevice']({ 'filters': filters })).then(function(devices) {
-                if (!Array.isArray(devices) || devices.length === 0) {
+                const wh = Module['SDL3'] && Module['SDL3']['webhid'];
+                if (!wh || !wh.initialized || !Array.isArray(devices) || devices.length === 0) {
                     return;
                 }
-                const wh = Module['SDL3'] && Module['SDL3']['webhid'];
-                if (wh && typeof wh['registerDevice'] === 'function') {
+                if (typeof wh['registerDevice'] === 'function') {
                     for (let i = 0; i < devices.length; ++i) {
                         wh['registerDevice'](devices[i]);
                     }

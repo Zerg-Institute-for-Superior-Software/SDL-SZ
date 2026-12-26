@@ -1510,6 +1510,61 @@ async function webhidLifecycleAndBounds() {
     check('after disconnect count=0', page.hidEnumerateCount(), 0);
     check('read after disconnect returns -1', page.readReport(id, 4).res, -1);
 
+    // Async open() vs close() race: closing while open() is still pending must close the device
+    // once open() resolves instead of leaking it opened forever.
+    let resolveSlowOpen = null;
+    const slowPad = new FakeWebHIDDevice({
+        vendorId: 0x054C,
+        productId: 0x05C4,
+        productName: 'SlowOpenPad',
+        collections: [{ usagePage: 0x01, usage: 0x05, inputReports: [1] }],
+    });
+    slowPad.open = () => new Promise((resolve) => {
+        slowPad.openCount++;
+        resolveSlowOpen = () => {
+            slowPad.opened = true;
+            resolve();
+        };
+    });
+    page.emitHidEvent('connect', slowPad);
+    const slowId = page.hidEnumerateIdAt(0);
+    check('open slow device starts async', page.openPath(slowId), 1);
+    page.closePath(slowId);
+    resolveSlowOpen();
+    await runPromises();
+    check('slow open after close does not leak device opened', slowPad.opened, false);
+    check('slow open after close does not attach listener', slowPad.listenerCount('inputreport'), 0);
+
+    // Stale open() rejection after close+reopen must NOT clobber the active reopened session.
+    let rejectFirstOpen = null;
+    let openAttempt = 0;
+    const racePad = new FakeWebHIDDevice({
+        vendorId: 0x054C,
+        productId: 0x09CC,
+        productName: 'ReopenRacePad',
+        collections: [{ usagePage: 0x01, usage: 0x05, inputReports: [1] }],
+    });
+    racePad.open = () => {
+        openAttempt++;
+        if (openAttempt === 1) {
+            return new Promise((_, reject) => {
+                rejectFirstOpen = () => reject(new Error('transient open failure'));
+            });
+        }
+        racePad.opened = true;
+        return Promise.resolve();
+    };
+    page.emitHidEvent('connect', racePad);
+    const raceId = page.hidEnumerateIdAt(1);
+    check('first open queued', page.openPath(raceId), 1);
+    page.closePath(raceId);
+    check('second open succeeds', page.openPath(raceId), 1);
+    await runPromises();
+    rejectFirstOpen();
+    await runPromises();
+    racePad.emitInputReport(0x01, [0x42]);
+    check('stale rejection did not kill reopened handle', page.readReport(raceId, 4), { res: 2, out: [0x01, 0x42] });
+
     page.hidExit();
 }
 

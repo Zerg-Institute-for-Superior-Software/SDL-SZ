@@ -499,8 +499,13 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
          texture->format == SDL_PIXELFORMAT_NV12 ||
          texture->format == SDL_PIXELFORMAT_NV21 ||
          texture->format == SDL_PIXELFORMAT_P010);
-    const bool want_mipmaps = !is_planar_or_indexed &&
-                              SDL_GetBooleanProperty(create_props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, false);
+    bool want_mipmaps = !is_planar_or_indexed &&
+                        SDL_GetBooleanProperty(create_props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, false);
+
+    if (want_mipmaps &&
+        !SDL_GPUTextureSupportsFormat(renderdata->device, format, SDL_GPU_TEXTURETYPE_2D, usage | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+        want_mipmaps = false;
+    }
 
     if (texture->access == SDL_TEXTUREACCESS_TARGET || want_mipmaps) {
         usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
@@ -1440,12 +1445,19 @@ static SDL_GPUSampler *GetSampler(GPU_RenderData *data, SDL_PixelFormat format, 
             sci.min_filter = SDL_GPU_FILTER_NEAREST;
             sci.mag_filter = SDL_GPU_FILTER_NEAREST;
             sci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+            sci.max_lod = 1000.0f;
             break;
-        case SDL_SCALEMODE_PIXELART:    // Uses linear sampling
+        case SDL_SCALEMODE_PIXELART:    // Uses linear sampling without mipmaps
+            sci.min_filter = SDL_GPU_FILTER_LINEAR;
+            sci.mag_filter = SDL_GPU_FILTER_LINEAR;
+            sci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+            sci.max_lod = 0.0f;
+            break;
         case SDL_SCALEMODE_LINEAR:
             sci.min_filter = SDL_GPU_FILTER_LINEAR;
             sci.mag_filter = SDL_GPU_FILTER_LINEAR;
             sci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+            sci.max_lod = 1000.0f;
             break;
         default:
             SDL_SetError("Unknown scale mode: %d", scale_mode);

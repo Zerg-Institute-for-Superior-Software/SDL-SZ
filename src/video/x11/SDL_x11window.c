@@ -1697,8 +1697,11 @@ void X11_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
         data->videodata->implicit_drag = NULL;
     }
     if (data->drop_target) {
-        SDL_SendDropComplete(data->drop_target);
+        SDL_Window *drop_target = data->drop_target;
         data->drop_target = NULL;
+        if (drop_target->is_dropping) {
+            SDL_SendDropComplete(drop_target);
+        }
     }
     for (int i = 0; i < data->videodata->numwindows; ++i) {
         if (data->videodata->windowlist && data->videodata->windowlist[i] &&
@@ -2400,7 +2403,13 @@ void X11_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
         if (videodata->implicit_drag == window) {
             videodata->implicit_drag = NULL;
         }
-        data->drop_target = NULL;
+        if (data->drop_target) {
+            SDL_Window *drop_target = data->drop_target;
+            data->drop_target = NULL;
+            if (drop_target != window && drop_target->is_dropping) {
+                SDL_SendDropComplete(drop_target);
+            }
+        }
 
         if (windowlist) {
             for (i = 0; i < numwindows; ++i) {

@@ -1051,25 +1051,27 @@ static bool GL_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *textur
     if (textype != GL_TEXTURE_2D) {
         return SDL_SetError("Mipmaps are not supported for non-2D OpenGL texture targets");
     }
-    if (texture->format == SDL_PIXELFORMAT_INDEX8) {
+    if (texture->format == SDL_PIXELFORMAT_INDEX8 || data->yuv || data->nv12) {
         return SDL_Unsupported();
     }
 
     GL_ActivateRenderer(renderer);
 
-    if (texture != renderdata->drawstate.texture) {
-        if (renderdata->GL_ARB_multitexture_supported) {
-            renderdata->glActiveTextureARB(GL_TEXTURE0_ARB);
-        }
-        renderdata->glBindTexture(textype, data->texture);
-        renderdata->drawstate.texture = texture;
+    renderdata->drawstate.texture = NULL; // we trash texture binding state
+    if (renderdata->GL_ARB_multitexture_supported) {
+        renderdata->glActiveTextureARB(GL_TEXTURE0_ARB);
+    }
+    renderdata->glBindTexture(textype, data->texture);
+
+    GL_CheckError("", renderer);
+    renderdata->glGenerateMipmap(textype);
+    if (!GL_CheckError("glGenerateMipmap()", renderer)) {
+        return false;
     }
 
-    renderdata->glGenerateMipmap(textype);
     data->has_mipmaps = true;
     SetTextureScaleModeMipmaps(renderdata, textype, texture->format, data->texture_scale_mode, true);
-
-    return GL_CheckError("glGenerateMipmap()", renderer);
+    return GL_CheckError("glTexParameteri()", renderer);
 }
 
 static bool GL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)

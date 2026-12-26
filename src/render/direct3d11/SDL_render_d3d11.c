@@ -1397,7 +1397,12 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     if (!GetTextureProperty(create_props, SDL_PROP_TEXTURE_CREATE_D3D11_TEXTURE_POINTER, &textureData->mainTexture)) {
         return false;
     }
-    if (!textureData->mainTexture) {
+    if (textureData->mainTexture) {
+        D3D11_TEXTURE2D_DESC externalDesc;
+        ID3D11Texture2D_GetDesc(textureData->mainTexture, &externalDesc);
+        textureData->has_mipmaps = ((externalDesc.MiscFlags & D3D11_RESOURCE_MISC_GENERATE_MIPS) != 0 &&
+                                    externalDesc.MipLevels != 1);
+    } else {
         result = ID3D11Device_CreateTexture2D(rendererData->d3dDevice,
                                               &textureDesc,
                                               NULL,
@@ -1604,6 +1609,7 @@ static bool D3D11_UpdateTextureInternal(D3D11_RenderData *rendererData, ID3D11Te
     ID3D11Texture2D_GetDesc(texture, &stagingTextureDesc);
     stagingTextureDesc.Width = w;
     stagingTextureDesc.Height = h;
+    stagingTextureDesc.MipLevels = 1;
     stagingTextureDesc.BindFlags = 0;
     stagingTextureDesc.MiscFlags = 0;
     stagingTextureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -2708,7 +2714,10 @@ static ID3D11SamplerState *D3D11_GetSamplerState(D3D11_RenderData *data, SDL_Pix
         case SDL_SCALEMODE_NEAREST:
             samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
             break;
-        case SDL_SCALEMODE_PIXELART:    // Uses linear sampling
+        case SDL_SCALEMODE_PIXELART:    // Uses linear sampling without mipmaps
+            samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            samplerDesc.MaxLOD = 0.0f;
+            break;
         case SDL_SCALEMODE_LINEAR:
             samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             break;

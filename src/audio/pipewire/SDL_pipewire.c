@@ -1673,8 +1673,11 @@ static float PIPEWIRE_GetDeviceGain(SDL_AudioDevice *device)
     PIPEWIRE_pw_thread_loop_lock(priv->loop);
     const struct pw_stream_control *control = PIPEWIRE_pw_stream_get_control(priv->stream, SPA_PROP_channelVolumes);
     if (control && control->n_values > 0 && control->values) {
-        gain = control->values[0];
-    } else if (priv->current_gain >= 0.0f) {
+        const float val = control->values[0];
+        if (val >= 0.0f && !SDL_isinf(val)) {
+            gain = val;
+        }
+    } else if (priv->current_gain >= 0.0f && !SDL_isinf(priv->current_gain)) {
         gain = priv->current_gain;
     }
     PIPEWIRE_pw_thread_loop_unlock(priv->loop);

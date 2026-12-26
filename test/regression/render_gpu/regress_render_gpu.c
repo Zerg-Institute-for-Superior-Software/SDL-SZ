@@ -963,9 +963,39 @@ static void live_resize_syncs_backbuffer_and_swapchain(void)
     DestroyRenderer(renderer);
 }
 
+static struct
+{
+    SDL_GPUDevice orig;
+    int generate_mipmaps_calls;
+    float linear_max_lod;
+    float nearest_max_lod;
+    float pixelart_max_lod;
+    int sampler_calls;
+} mipmap_hooks;
+
+static SDL_GPUSampler *MipmapHook_CreateSampler(SDL_GPURenderer *driver_data, const SDL_GPUSamplerCreateInfo *createinfo)
+{
+    ++mipmap_hooks.sampler_calls;
+    if (createinfo->min_filter == SDL_GPU_FILTER_NEAREST) {
+        mipmap_hooks.nearest_max_lod = createinfo->max_lod;
+    } else if (createinfo->mipmap_mode == SDL_GPU_SAMPLERMIPMAPMODE_LINEAR) {
+        mipmap_hooks.linear_max_lod = createinfo->max_lod;
+    } else {
+        mipmap_hooks.pixelart_max_lod = createinfo->max_lod;
+    }
+    return mipmap_hooks.orig.CreateSampler(driver_data, createinfo);
+}
+
+static void MipmapHook_GenerateMipmaps(SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *texture)
+{
+    ++mipmap_hooks.generate_mipmaps_calls;
+    mipmap_hooks.orig.GenerateMipmaps(command_buffer, texture);
+}
+
 static void generate_texture_mipmap(void)
 {
     SDL_Renderer *renderer = CreateRenderer();
+    SDL_GPUDevice *gpu_device = SDL_GetGPURendererDevice(renderer);
     SDL_PropertiesID props;
     SDL_Texture *plain;
     SDL_Texture *mip_tex;
@@ -974,6 +1004,15 @@ static void generate_texture_mipmap(void)
     Uint32 pixels[16 * 16];
     void *locked_pixels = NULL;
     int locked_pitch = 0;
+
+    REQUIRE(gpu_device != NULL);
+    SDL_zero(mipmap_hooks);
+    mipmap_hooks.linear_max_lod = -1.0f;
+    mipmap_hooks.nearest_max_lod = -1.0f;
+    mipmap_hooks.pixelart_max_lod = -1.0f;
+    mipmap_hooks.orig = *gpu_device;
+    gpu_device->CreateSampler = MipmapHook_CreateSampler;
+    gpu_device->GenerateMipmaps = MipmapHook_GenerateMipmaps;
 
     CHECK(!SDL_GenerateTextureMipmap(NULL));
 
@@ -995,15 +1034,27 @@ static void generate_texture_mipmap(void)
     SDL_memset(pixels, 0x80, sizeof(pixels));
     REQUIRE(SDL_UpdateTexture(mip_tex, NULL, pixels, 16 * 4));
     CHECK(SDL_GenerateTextureMipmap(mip_tex));
+    CHECK_INT(mipmap_hooks.generate_mipmaps_calls, 1);
+
+    /* Verify sampler max_lod enables mipmap sampling for LINEAR/NEAREST and disables it for PIXELART */
+    REQUIRE(SDL_SetTextureScaleMode(mip_tex, SDL_SCALEMODE_LINEAR));
+    CHECK(SDL_RenderTexture(renderer, mip_tex, NULL, NULL));
+    REQUIRE(SDL_SetTextureScaleMode(mip_tex, SDL_SCALEMODE_NEAREST));
+    CHECK(SDL_RenderTexture(renderer, mip_tex, NULL, NULL));
+    REQUIRE(SDL_SetTextureScaleMode(mip_tex, SDL_SCALEMODE_PIXELART));
     CHECK(SDL_RenderTexture(renderer, mip_tex, NULL, NULL));
     CHECK(SDL_RenderPresent(renderer));
+    CHECK(mipmap_hooks.linear_max_lod >= 1000.0f);
+    CHECK(mipmap_hooks.nearest_max_lod >= 1000.0f);
+    CHECK(mipmap_hooks.pixelart_max_lod == 0.0f);
 
-    /* 1x1 mipmapped texture succeeds cleanly */
+    /* 1x1 mipmapped texture succeeds cleanly without generating mipmaps */
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 1);
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 1);
     one_by_one = SDL_CreateTextureWithProperties(renderer, props);
     REQUIRE(one_by_one != NULL);
     CHECK(SDL_GenerateTextureMipmap(one_by_one));
+    CHECK_INT(mipmap_hooks.generate_mipmaps_calls, 1);
 
     /* Locked streaming mipmapped texture must fail cleanly, then succeed after unlock */
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 8);
@@ -1017,7 +1068,9 @@ static void generate_texture_mipmap(void)
     SDL_memset(locked_pixels, 0xFF, (size_t)locked_pitch * 8);
     SDL_UnlockTexture(stream_mip);
     CHECK(SDL_GenerateTextureMipmap(stream_mip));
+    CHECK_INT(mipmap_hooks.generate_mipmaps_calls, 2);
 
+    *gpu_device = mipmap_hooks.orig;
     SDL_DestroyTexture(stream_mip);
     SDL_DestroyTexture(one_by_one);
     SDL_DestroyTexture(mip_tex);

@@ -114,6 +114,9 @@ void ALooper_wake(ALooper *looper)
     looper->wake_count++;
 }
 
+static bool g_skip_choreo_delivery = false;
+static bool g_quit_on_background_event = false;
+
 int ALooper_pollOnce(int timeoutMillis, int *outFd, int *outEvents, void **outData)
 {
     (void)outFd;
@@ -132,7 +135,7 @@ int ALooper_pollOnce(int timeoutMillis, int *outFd, int *outEvents, void **outDa
         g_on_poll_hook(timeoutMillis);
     }
 
-    if (g_pending_cb64) {
+    if (!g_skip_choreo_delivery && g_pending_cb64) {
         SDL_AChoreographer_frameCallback64 cb = g_pending_cb64;
         void *data = g_pending_cb_data;
         g_pending_cb64 = NULL;
@@ -141,13 +144,18 @@ int ALooper_pollOnce(int timeoutMillis, int *outFd, int *outEvents, void **outDa
         return ALOOPER_POLL_CALLBACK;
     }
 
-    if (g_pending_cb32) {
+    if (!g_skip_choreo_delivery && g_pending_cb32) {
         SDL_AChoreographer_frameCallback cb = g_pending_cb32;
         void *data = g_pending_cb_data;
         g_pending_cb32 = NULL;
         g_pending_cb_data = NULL;
         cb(16666666L, data);
         return ALOOPER_POLL_CALLBACK;
+    }
+
+    /* Prevent infinite spin if a bug ignores early quit in VSync mode */
+    if (g_skip_choreo_delivery && g_fake_looper.poll_count >= 3) {
+        return ALOOPER_POLL_ERROR;
     }
 
     return (timeoutMillis < 0) ? ALOOPER_POLL_WAKE : ALOOPER_POLL_TIMEOUT;
@@ -270,6 +278,9 @@ static void choreographer64_vsync_pacing(void)
     CHECK_INT(g_post32_calls, 0);
     CHECK_INT(g_fake_looper.poll_count, 3);
     CHECK_INT(g_fake_looper.last_timeout_ms, -1);
+    // In-looper AChoreographer callbacks must NOT call ALooper_wake on the looper thread
+    // (only the initial MainCallbackRateHintChanged registration wakes once).
+    CHECK_INT(g_fake_looper.wake_count, 1);
     CHECK_INT(g_fake_looper.refcount, 0);
     CHECK(g_registered_wakeup == NULL);
 
@@ -442,6 +453,53 @@ static void external_runloop_hint(void)
     SDL_ResetHints();
 }
 
+static void OnPollEarlyBackgroundWake(int timeoutMillis)
+{
+    (void)timeoutMillis;
+    if (g_fake_looper.poll_count == 1) {
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_WILL_ENTER_BACKGROUND;
+        SDL_PushEvent(&ev);
+    }
+}
+
+static SDL_AppResult SDLCALL TestAppEventCheckQuit(void *appstate, SDL_Event *event)
+{
+    TestAppState *st = (TestAppState *)appstate;
+    st->events++;
+    if (g_quit_on_background_event && event && event->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        return SDL_APP_SUCCESS;
+    }
+    return SDL_APP_CONTINUE;
+}
+
+static void early_wakeup_event_quit(void)
+{
+    char *argv[] = { "test", NULL };
+
+    ResetHarness();
+    SDL_zero(g_app_state);
+    g_app_state.target_iters = 5;
+    g_have_get_instance = true;
+    g_have_post64 = true;
+    g_skip_choreo_delivery = true;
+    g_quit_on_background_event = true;
+    g_on_poll_hook = OnPollEarlyBackgroundWake;
+
+    SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "vsync");
+    const int exit_code = AndroidTest_EnterAppMainCallbacks(1, argv, TestAppInit, TestAppIterate, TestAppEventCheckQuit, TestAppQuit);
+    g_skip_choreo_delivery = false;
+    g_quit_on_background_event = false;
+    CHECK_INT(exit_code, 0);
+    CHECK_INT(g_app_state.iters, 1);
+    CHECK_INT(g_fake_looper.poll_count, 1);
+    CHECK(g_app_state.quit_called);
+    CHECK_INT(g_app_state.quit_result, SDL_APP_SUCCESS);
+    CHECK_INT(g_fake_looper.refcount, 0);
+    SDL_ResetHints();
+}
+
 static const RegressionCase cases[] = {
     { "choreographer64_vsync_pacing", choreographer64_vsync_pacing },
     { "choreographer32_fallback_pacing", choreographer32_fallback_pacing },
@@ -449,6 +507,7 @@ static const RegressionCase cases[] = {
     { "hint_rate_waitevent_and_numeric_clamping", hint_rate_waitevent_and_numeric_clamping },
     { "external_wake_and_looper_error", external_wake_and_looper_error },
     { "external_runloop_hint", external_runloop_hint },
+    { "early_wakeup_event_quit", early_wakeup_event_quit },
     { NULL, NULL }
 };
 

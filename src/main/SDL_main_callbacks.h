@@ -23,6 +23,7 @@
 #define SDL_main_callbacks_h_
 
 bool SDL_HasMainCallbacks(void);
+SDL_AppResult SDL_GetMainCallbacksResult(void);
 SDL_AppResult SDL_InitMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, SDL_AppIterate_func _appiter, SDL_AppEvent_func _appevent, SDL_AppQuit_func _appquit);
 
 // This lets some platforms do platform-specific magic in response to SDL_EVENT_TERMINATING. Can change current AppResult if necessary, or maybe terminate the process without returning.

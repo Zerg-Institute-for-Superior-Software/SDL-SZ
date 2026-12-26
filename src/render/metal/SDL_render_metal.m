@@ -1288,6 +1288,8 @@ static bool METAL_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *tex
         }
         [blitcmd generateMipmapsForTexture:texturedata.mtltexture];
         [blitcmd endEncoding];
+        [data.mtlcmdbuffer commit];
+        data.mtlcmdbuffer = nil;
         texturedata.hasdata = YES;
         return true;
     }

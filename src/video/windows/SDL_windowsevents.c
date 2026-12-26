@@ -1407,6 +1407,28 @@ static BOOL CALLBACK FindTopmostSDLWindowProc(HWND hwnd, LPARAM lParam)
     return TRUE;
 }
 
+static void WIN_FinishImplicitDrag(SDL_VideoData *videodata, bool send_drop)
+{
+    if (!videodata || !videodata->implicit_drag) {
+        return;
+    }
+
+    SDL_Window *drop_window = videodata->implicit_drag;
+    SDL_Window *dock_target = drop_window->internal ? drop_window->internal->dock_target : NULL;
+    videodata->implicit_drag = NULL;
+    if (drop_window->internal) {
+        drop_window->internal->dock_target = NULL;
+    }
+    if (dock_target) {
+        if (send_drop) {
+            SDL_SendDropWindow(dock_target, drop_window);
+        }
+        if (dock_target->is_dropping) {
+            SDL_SendDropComplete(dock_target);
+        }
+    }
+}
+
 static void SendWindowDropData(SDL_WindowData *data)
 {
     if (!data || !data->window) {
@@ -1419,7 +1441,9 @@ static void SendWindowDropData(SDL_WindowData *data)
     if (GetCursorPos(&topmost_data.cursor)) {
         EnumWindows(FindTopmostSDLWindowProc, (LPARAM)&topmost_data);
         if (data->dock_target && data->dock_target != topmost_data.topmost) {
-            SDL_SendDropComplete(data->dock_target);
+            if (data->dock_target->is_dropping) {
+                SDL_SendDropComplete(data->dock_target);
+            }
             data->dock_target = NULL;
         }
         if (topmost_data.topmost && topmost_data.topmost->internal) {
@@ -1802,14 +1826,18 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
         if (data->videodata->implicit_drag && data->videodata->implicit_drag->internal) {
-            SDL_WindowData *drag = data->videodata->implicit_drag->internal;
-            POINT pt;
-            SDL_zero(pt);
-            if (GetCursorPos(&pt)) {
-                SetWindowPos(drag->hwnd, 0, pt.x + drag->drag_offset.x, pt.y + drag->drag_offset.y, 0, 0,
-                             SWP_NOSIZE | SWP_NOREDRAW | SWP_NOZORDER | SWP_NOCOPYBITS);
+            if (!(wParam & MK_LBUTTON)) {
+                WIN_FinishImplicitDrag(data->videodata, true);
+            } else {
+                SDL_WindowData *drag = data->videodata->implicit_drag->internal;
+                POINT pt;
+                SDL_zero(pt);
+                if (GetCursorPos(&pt)) {
+                    SetWindowPos(drag->hwnd, 0, pt.x + drag->drag_offset.x, pt.y + drag->drag_offset.y, 0, 0,
+                                 SWP_NOSIZE | SWP_NOREDRAW | SWP_NOZORDER | SWP_NOCOPYBITS);
+                }
+                SendWindowDropData(drag);
             }
-            SendWindowDropData(drag);
         }
 #endif
 
@@ -1817,18 +1845,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     case WM_LBUTTONUP:
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
-        if (data->videodata->implicit_drag) {
-            SDL_Window *drop_window = data->videodata->implicit_drag;
-            SDL_Window *dock_target = drop_window->internal ? drop_window->internal->dock_target : NULL;
-            data->videodata->implicit_drag = NULL;
-            if (drop_window->internal) {
-                drop_window->internal->dock_target = NULL;
-            }
-            if (dock_target) {
-                SDL_SendDropWindow(dock_target, drop_window);
-                SDL_SendDropComplete(dock_target);
-            }
-        }
+        WIN_FinishImplicitDrag(data->videodata, true);
 #endif
         SDL_FALLTHROUGH;
     case WM_RBUTTONUP:
@@ -2063,6 +2080,12 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     {
         data->in_title_click = false;
 
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+        if (data->videodata->implicit_drag && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            WIN_FinishImplicitDrag(data->videodata, false);
+        }
+#endif
+
         // The mouse may have been released during a modal loop
         WIN_CheckAsyncMouseRelease(WIN_GetEventTimestamp(), data);
     } break;
@@ -2173,7 +2196,6 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (data->window->dockable) {
             SendWindowDropData(data);
         }
-        returnCode = 0;
     } break;
 #endif
 
@@ -2379,7 +2401,9 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SDL_Window *dock_target = data->dock_target;
             data->dock_target = NULL;
             SDL_SendDropWindow(dock_target, data->window);
-            SDL_SendDropComplete(dock_target);
+            if (dock_target->is_dropping) {
+                SDL_SendDropComplete(dock_target);
+            }
         }
     }
         SDL_FALLTHROUGH;

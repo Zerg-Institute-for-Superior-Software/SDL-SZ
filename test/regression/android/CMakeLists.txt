@@ -27,6 +27,7 @@ add_android_regression_test(callbacks
         hint_rate_waitevent_and_numeric_clamping
         external_wake_and_looper_error
         external_runloop_hint
+        early_wakeup_event_quit
 )
 
 add_android_regression_test(core

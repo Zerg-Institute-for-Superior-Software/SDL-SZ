@@ -832,6 +832,10 @@ static void accept_window_drag_handler(void *data, struct wl_callback *callback,
     if (!mime_data || !length || !data_device->id_str) {
         SDL_free(mime_data);
         // No data (probably from another process); decline the offer.
+        if (data_device->drag_offer == offer) {
+            data_device->dnd_window = NULL;
+            data_device->dnd_surface = NULL;
+        }
         wl_data_offer_accept(offer->offer, data_device->drag_serial, NULL);
         return;
     }
@@ -848,6 +852,10 @@ static void accept_window_drag_handler(void *data, struct wl_callback *callback,
     if (SDL_sscanf(buf, "%u:%127s", &parsed_window_id, instance_id) != 2 ||
         SDL_strcmp(instance_id, data_device->id_str) != 0) {
         // Malformed payload or from another process; decline the offer.
+        if (data_device->drag_offer == offer) {
+            data_device->dnd_window = NULL;
+            data_device->dnd_surface = NULL;
+        }
         wl_data_offer_accept(offer->offer, data_device->drag_serial, NULL);
         return;
     }
@@ -855,6 +863,10 @@ static void accept_window_drag_handler(void *data, struct wl_callback *callback,
     SDL_Window *drag_window = SDL_GetWindowFromID((SDL_WindowID)parsed_window_id);
     if (!drag_window) {
         // Bad window ID; decline the offer.
+        if (data_device->drag_offer == offer) {
+            data_device->dnd_window = NULL;
+            data_device->dnd_surface = NULL;
+        }
         wl_data_offer_accept(offer->offer, data_device->drag_serial, NULL);
         return;
     }
@@ -973,6 +985,8 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
             data_device->drag_x = (float)dx;
             data_device->drag_y = (float)dy;
             if (!RequestOfferDataFromSelf(data_device->drag_offer, DOCKABLE_WINDOW_MIME, &accept_window_drag_listener, data_device->drag_offer)) {
+                data_device->dnd_window = NULL;
+                data_device->dnd_surface = NULL;
                 wl_data_offer_accept(id, serial, NULL);
             }
             return;
@@ -1047,7 +1061,7 @@ static void data_device_handle_leave(void *data, struct wl_data_device *wl_data_
     Wayland_DataDevice *data_device = data;
 
     if (data_device->drag_offer) {
-        if (data_device->dnd_window) {
+        if (data_device->dnd_window && data_device->dnd_window->is_dropping) {
             SDL_SendDropComplete(data_device->dnd_window);
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                          ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x from window %" SDL_PRIu32 " for serial %" SDL_PRIu32,
@@ -1296,6 +1310,8 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
         SDL_Window *drag_window = (SDL_Window *)offer->userdata;
         if (drag_window && data_device->dnd_window != drag_window) {
             SDL_SendDropWindow(data_device->dnd_window, drag_window);
+        }
+        if (data_device->dnd_window->is_dropping) {
             SDL_SendDropComplete(data_device->dnd_window);
         }
         if (wl_data_offer_get_version(offer->offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) {

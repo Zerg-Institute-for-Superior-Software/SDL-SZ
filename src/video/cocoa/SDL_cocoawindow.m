@@ -1492,7 +1492,8 @@ void Cocoa_UpdateWindowPosition(SDL_CocoaWindowData *data)
     Cocoa_UpdateWindowPosition(_data);
 
     SDL_Window *window = _data.window;
-    if (window && window->dockable) {
+    if (window && window->dockable &&
+        (isDragAreaRunning || (SDL_GetGlobalMouseState(NULL, NULL) & SDL_BUTTON_LMASK))) {
         const NSPoint cocoaLocation = [NSEvent mouseLocation];
         __block SDL_Window *found = NULL;
         [NSApp enumerateWindowsWithOptions:NSWindowListOrderedFrontToBack
@@ -1516,7 +1517,9 @@ void Cocoa_UpdateWindowPosition(SDL_CocoaWindowData *data)
                                 }];
 
         if (_data.drop_target && _data.drop_target != found) {
-            SDL_SendDropComplete(_data.drop_target);
+            if (_data.drop_target->is_dropping) {
+                SDL_SendDropComplete(_data.drop_target);
+            }
         }
         _data.drop_target = found;
         if (found) {
@@ -3054,20 +3057,6 @@ bool Cocoa_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
             return false;
         }
 
-        if (window->dockable && (SDL_GetGlobalMouseState(NULL, NULL) & SDL_BUTTON_LMASK)) {
-            SDL_Window *drag_source = SDL_GetMouseFocus();
-            if (drag_source && drag_source != window && drag_source->internal) {
-                NSPoint cursor = [NSEvent mouseLocation];
-                SDL_CocoaWindowData *drag_data = (__bridge SDL_CocoaWindowData *)drag_source->internal;
-                drag_data.implicit_drag = window;
-                drag_data.drag_offset = NSMakePoint(window->x - cursor.x,
-                                                    (videodata.mainDisplayHeight - (window->y + window->h)) - cursor.y);
-                SDL_PropertiesID props = SDL_GetWindowProperties(window);
-                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, -(int)drag_data.drag_offset.x);
-                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, ((int)drag_data.drag_offset.y) + window->h);
-            }
-        }
-
         if (!(window->flags & SDL_WINDOW_OPENGL)) {
             return true;
         }
@@ -3294,14 +3283,49 @@ void Cocoa_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
         }
         [nswindow setIsVisible:YES];
         [windowData.listener resumeVisibleObservation];
+
+        if (window->dockable && (SDL_GetGlobalMouseState(NULL, NULL) & SDL_BUTTON_LMASK)) {
+            SDL_Window *drag_source = SDL_GetMouseFocus();
+            if (drag_source && drag_source != window && drag_source->internal) {
+                NSPoint cursor = [NSEvent mouseLocation];
+                SDL_CocoaWindowData *drag_data = (__bridge SDL_CocoaWindowData *)drag_source->internal;
+                drag_data.implicit_drag = window;
+                drag_data.drag_offset = NSMakePoint(window->x - cursor.x,
+                                                    (windowData.videodata.mainDisplayHeight - (window->y + window->h)) - cursor.y);
+                SDL_PropertiesID props = SDL_GetWindowProperties(window);
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, -(int)drag_data.drag_offset.x);
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, ((int)drag_data.drag_offset.y) + window->h);
+            }
+        }
     }
 }
 
 void Cocoa_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     @autoreleasepool {
-        NSWindow *nswindow = ((__bridge SDL_CocoaWindowData *)window->internal).nswindow;
+        SDL_CocoaWindowData *windowData = (__bridge SDL_CocoaWindowData *)window->internal;
+        NSWindow *nswindow = windowData.nswindow;
         const BOOL waskey = [nswindow isKeyWindow];
+
+        if (windowData.drop_target) {
+            SDL_Window *drop_target = windowData.drop_target;
+            windowData.drop_target = NULL;
+            if (drop_target->is_dropping) {
+                SDL_SendDropComplete(drop_target);
+            }
+        }
+        windowData.implicit_drag = NULL;
+        for (SDL_Window *w = _this->windows; w; w = w->next) {
+            if (w != window && w->internal) {
+                SDL_CocoaWindowData *wdata = (__bridge SDL_CocoaWindowData *)w->internal;
+                if (wdata.drop_target == window) {
+                    wdata.drop_target = NULL;
+                }
+                if (wdata.implicit_drag == window) {
+                    wdata.implicit_drag = NULL;
+                }
+            }
+        }
 
         /* orderOut has no effect on miniaturized windows, so close must be used to remove
          * the window from the desktop and window list in this case.
@@ -3752,6 +3776,13 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
         SDL_CocoaWindowData *data = (SDL_CocoaWindowData *)CFBridgingRelease(window->internal);
 
         if (data) {
+            if (data.drop_target) {
+                SDL_Window *drop_target = data.drop_target;
+                data.drop_target = NULL;
+                if (drop_target != window && drop_target->is_dropping) {
+                    SDL_SendDropComplete(drop_target);
+                }
+            }
             for (SDL_Window *w = _this->windows; w; w = w->next) {
                 if (w != window && w->internal) {
                     SDL_CocoaWindowData *wdata = (__bridge SDL_CocoaWindowData *)w->internal;
@@ -3763,7 +3794,6 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
                     }
                 }
             }
-            data.drop_target = NULL;
             data.implicit_drag = NULL;
 #ifdef SDL_VIDEO_OPENGL
 

@@ -70,6 +70,21 @@ static void append_string_entry(DBusMessageIter *dict, const char *key, const ch
     dbus_message_iter_close_container(dict, &entry);
 }
 
+static void send_empty_location_signal(DBusConnection *service, const char *dest, const char *session_path)
+{
+    DBusMessage *sig = dbus_message_new_signal("/org/freedesktop/portal/desktop", LOCATION_IF, "LocationUpdated");
+    DBusMessageIter iter, dict;
+    REQUIRE(sig != NULL);
+    dbus_message_set_destination(sig, dest);
+    dbus_message_iter_init_append(sig, &iter);
+    dbus_message_iter_append_basic(&iter, DBUS_TYPE_OBJECT_PATH, &session_path);
+    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
+    append_string_entry(&dict, "Accuracy", "high");
+    dbus_message_iter_close_container(&iter, &dict);
+    dbus_connection_send(service, sig, NULL);
+    dbus_message_unref(sig);
+}
+
 static void send_location_signal(DBusConnection *service, const char *dest, const char *session_path, double lat, double lon, double alt, bool malformed)
 {
     DBusMessage *sig = dbus_message_new_signal("/org/freedesktop/portal/desktop", LOCATION_IF, "LocationUpdated");
@@ -138,8 +153,12 @@ static bool handle_location_portal_call(DBusConnection *service, DBusMessage *ca
         dbus_message_unref(reply);
 
         if (emit_update_after_start) {
+            const union { Uint64 bits; double val; } quiet_nan = { SDL_UINT64_C(0x7FF8000000000000) };
             /* 1) Malformed signal must be ignored safely */
             send_location_signal(service, sender, SESSION_PATH, 0.0, 0.0, 0.0, true);
+            /* 1b) Missing Latitude/Longitude or NaN coordinates must NOT emit bogus (0,0) events */
+            send_empty_location_signal(service, sender, SESSION_PATH);
+            send_location_signal(service, sender, SESSION_PATH, quiet_nan.val, -122.4194, 0.0, false);
             /* 2) Different session signal must be ignored */
             send_location_signal(service, sender, OTHER_SESSION, 1.0, 2.0, 3.0, false);
             /* 3) Matching session signal must produce SDL_EVENT_LOCATION */
@@ -262,9 +281,10 @@ static void location_session_closed_and_error_cleanup(void)
 
     REQUIRE(StartTestService(PORTAL_NAME, handle_location_portal_call));
 
-    /* Case 1: Start() fails -> must remove filter and close created session cleanly */
+    /* Case 1: Start() fails -> must remove filter, preserve error, and close created session cleanly */
     fail_start_call = true;
     CHECK(!SDL_StartLocation());
+    CHECK(SDL_strstr(SDL_GetError(), "Location portal Start failed") != NULL);
     CHECK_INT(filter_count, 0);
     for (tries = 0; tries < 20 && close_calls == 0; ++tries) {
         SDL_Delay(5);

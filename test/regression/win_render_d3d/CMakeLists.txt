@@ -35,4 +35,5 @@ add_sdl_regression_test(win_render_d3d
         d3d12_failed_present_with_debug_layer
         d3d12_viewport_resets_scissor_rect
         d3d11_generate_texture_mipmap
+        gpu_generate_texture_mipmap
 )

@@ -1797,11 +1797,18 @@ static void dockable_window_drag_bounds_and_drop(void)
     CHECK_INT(CountObjects("wl_data_offer"), 0);
     UnlockCompositor();
 
-    /* 2. Foreign-process payload (wrong PID) must be declined cleanly. */
+    /* 2. Foreign-process payload (wrong PID) must be declined cleanly on both drop and leave. */
     SDL_snprintf(valid_payload, sizeof(valid_payload), "%u:999999999", (unsigned)SDL_GetWindowID(dragged));
     LockCompositor();
     offered_data = valid_payload;
     offered_size = SDL_strlen(valid_payload);
+    UnlockCompositor();
+
+    drag_enter(target, dock_mime);
+    drag_leave();
+    CHECK(!SDL_HasEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST));
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
     UnlockCompositor();
 
     drag_enter(target, dock_mime);
@@ -1844,11 +1851,20 @@ static void dockable_window_drag_bounds_and_drop(void)
     CHECK_INT(CountObjects("wl_data_offer"), 0);
     UnlockCompositor();
 
-    /* 4. Destroying dragged window mid-drag must clear offer->userdata with zero UAF on drop. */
+    /* 4. Destroying dragged window mid-drag must clear offer->userdata with zero UAF on drop
+     *    and still close the in-progress drop sequence with SDL_EVENT_DROP_COMPLETE. */
+    SDL_FlushEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST);
     drag_enter(target, dock_mime);
     SDL_DestroyWindow(dragged);
     settle();
     drag_drop();
+    count = take_drop_events(events, SDL_arraysize(events));
+    CHECK(count >= 2);
+    if (count >= 2) {
+        CHECK_INT(events[0].type, SDL_EVENT_DROP_BEGIN);
+        CHECK_INT(events[count - 1].type, SDL_EVENT_DROP_COMPLETE);
+        CHECK_INT(events[count - 1].drop.windowID, SDL_GetWindowID(target));
+    }
     LockCompositor();
     CHECK_INT(CountObjects("wl_data_offer"), 0);
     UnlockCompositor();

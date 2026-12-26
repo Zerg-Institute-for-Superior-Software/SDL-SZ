@@ -1182,14 +1182,15 @@ static void X11_WalkWindowTree(SDL_VideoData *videodata, int x, int y, Display *
     }
 
     for (unsigned int j = 0; j < NumChildren; ++j) {
-        if (Children[j] != ignore) {
-            SDL_WindowData *target = X11_FindWindow(videodata, Children[j]);
+        if (Children[j] == ignore) {
+            continue;
+        }
+        SDL_WindowData *target = X11_FindWindow(videodata, Children[j]);
 
-            if (target && target->window && !(target->window->flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
-                if (x >= target->window->x && x < target->window->x + target->window->w &&
-                    y >= target->window->y && y < target->window->y + target->window->h) {
-                    *ret = target->window;
-                }
+        if (target && target->window && !(target->window->flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+            if (x >= target->window->x && x < target->window->x + target->window->w &&
+                y >= target->window->y && y < target->window->y + target->window->h) {
+                *ret = target->window;
             }
         }
 
@@ -1940,12 +1941,17 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             data->emit_size_move_after_property_notify = true;
         }
 
+        if (!data->emit_size_move_after_property_notify) {
+            X11_EmitConfigureNotifyEvents(data, &xevent->xconfigure);
+        }
+
         /* Send drop events for moving, dockable windows.
          *
          * XWayland doesn't update global mouse coordinates while dragging a window, so the window position and local pointer
          * position need to be used to calculate the drop location.
          */
-        if (data->window->dockable) {
+        if (data->window->dockable &&
+            (videodata->implicit_drag == data->window || (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK))) {
             int x, y;
             if (videodata->implicit_drag == data->window) {
                 x = data->window->x + data->drop_offset_x;
@@ -1957,17 +1963,15 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             }
             SDL_WindowData *topmost = X11_FindTopmostForPoint(videodata, x, y, data);
             if (data->drop_target && (!topmost || data->drop_target != topmost->window)) {
-                SDL_SendDropComplete(data->drop_target);
+                if (data->drop_target->is_dropping) {
+                    SDL_SendDropComplete(data->drop_target);
+                }
                 data->drop_target = NULL;
             }
             if (topmost) {
                 SDL_SendDropPosition(topmost->window, (float)(x - topmost->window->x), (float)(y - topmost->window->y), data->window);
                 data->drop_target = topmost->window;
             }
-        }
-
-        if (!data->emit_size_move_after_property_notify) {
-            X11_EmitConfigureNotifyEvents(data, &xevent->xconfigure);
         }
 
 #ifdef SDL_VIDEO_DRIVER_X11_XSYNC

@@ -21,6 +21,7 @@
 ********************************************************/
 
 #include "../hidapi/hidapi.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -490,17 +491,26 @@ hid_device *HID_API_EXPORT hid_open_path(const char *path)
             }
             entry.queue.push(packet);
         };
+        const myListener = entry.inputListener;
         const attach = function() {
-            if (entry.open && entry.device && entry.inputListener && typeof entry.device['addEventListener'] === 'function') {
-                entry.device['addEventListener']('inputreport', entry.inputListener);
+            if (entry.inputListener !== myListener || !entry.open) {
+                if (!entry.open && entry.device && entry.device['opened'] && typeof entry.device['close'] === 'function') {
+                    Promise.resolve(entry.device['close']()).catch(function() {});
+                }
+                return;
+            }
+            if (entry.device && typeof entry.device['addEventListener'] === 'function') {
+                entry.device['addEventListener']('inputreport', myListener);
             }
         };
         if (entry.device['opened']) {
             attach();
         } else if (typeof entry.device['open'] === 'function') {
             Promise.resolve(entry.device['open']()).then(attach).catch(function() {
-                entry.open = false;
-                entry.inputListener = null;
+                if (entry.inputListener === myListener) {
+                    entry.open = false;
+                    entry.inputListener = null;
+                }
             });
         } else {
             attach();
@@ -538,7 +548,7 @@ int HID_API_EXPORT hid_write(hid_device *dev, const unsigned char *data, size_t 
 {
     int sent;
 
-    if (!webhid_supported || !dev || !data || length < 1) {
+    if (!webhid_supported || !dev || !data || length < 1 || length > (size_t)INT_MAX) {
         return -1;
     }
 
@@ -568,6 +578,9 @@ int HID_API_EXPORT hid_read_timeout(hid_device *dev, unsigned char *data, size_t
 
     if (!webhid_supported || !dev || !data || length < 1) {
         return -1;
+    }
+    if (length > (size_t)INT_MAX) {
+        length = (size_t)INT_MAX;
     }
 
     return MAIN_THREAD_EM_ASM_INT({
@@ -607,7 +620,7 @@ int HID_API_EXPORT hid_set_nonblocking(hid_device *dev, int nonblock)
 
 int HID_API_EXPORT hid_send_feature_report(hid_device *dev, const unsigned char *data, size_t length)
 {
-    if (!webhid_supported || !dev || !data || length < 1) {
+    if (!webhid_supported || !dev || !data || length < 1 || length > (size_t)INT_MAX) {
         return -1;
     }
 
@@ -635,6 +648,9 @@ int HID_API_EXPORT hid_get_feature_report(hid_device *dev, unsigned char *data, 
 
     if (!webhid_supported || !dev || !data || length < 1) {
         return -1;
+    }
+    if (length > (size_t)INT_MAX) {
+        length = (size_t)INT_MAX;
     }
 
     report_id = (int)data[0];

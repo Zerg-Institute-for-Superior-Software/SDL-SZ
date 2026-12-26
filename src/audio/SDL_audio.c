@@ -2605,7 +2605,7 @@ float SDL_GetAudioDeviceGain(SDL_AudioDeviceID devid)
         device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
         if (device) {
             const float backend_gain = current_audio.impl.GetDeviceGain(device);
-            if (backend_gain >= 0.0f) {
+            if (backend_gain >= 0.0f && !SDL_isinf(backend_gain)) {
                 result = backend_gain;
             }
         }

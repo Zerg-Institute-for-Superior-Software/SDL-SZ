@@ -781,15 +781,17 @@ static char *location_closed_match_rule = NULL;
 static bool location_filter_installed = false;
 static Uint64 location_token_counter = 0;
 
-static void fill_location_event(SDL_Event *e, const char *key, double val)
+static void fill_location_event(SDL_Event *e, const char *key, double val, bool *has_lat, bool *has_lon)
 {
-    if (!key) {
+    if (!key || SDL_isnan(val) || SDL_isinf(val)) {
         return;
     }
     if (SDL_strcmp(key, "Latitude") == 0) {
         e->location.latitude = val;
+        *has_lat = true;
     } else if (SDL_strcmp(key, "Longitude") == 0) {
         e->location.longitude = val;
+        *has_lon = true;
     } else if (SDL_strcmp(key, "Altitude") == 0) {
         e->location.altitude = val;
     }
@@ -831,6 +833,9 @@ static DBusHandlerResult DBus_LocationMessageFilter(DBusConnection *conn, DBusMe
             return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
         }
 
+        bool has_latitude = false;
+        bool has_longitude = false;
+
         SDL_zero(evt);
         dbus.message_iter_recurse(&signal_iter, &array_iter);
         while (dbus.message_iter_get_arg_type(&array_iter) == DBUS_TYPE_DICT_ENTRY) {
@@ -847,7 +852,7 @@ static DBusHandlerResult DBus_LocationMessageFilter(DBusConnection *conn, DBusMe
                     if (dbus.message_iter_get_arg_type(&value) == DBUS_TYPE_DOUBLE) {
                         double val = 0.0;
                         dbus.message_iter_get_basic(&value, &val);
-                        fill_location_event(&evt, key, val);
+                        fill_location_event(&evt, key, val, &has_latitude, &has_longitude);
                     }
                 }
             }
@@ -857,9 +862,11 @@ static DBusHandlerResult DBus_LocationMessageFilter(DBusConnection *conn, DBusMe
             }
         }
 
-        evt.type = SDL_EVENT_LOCATION;
-        evt.location.timestamp = SDL_GetTicksNS();
-        SDL_PushEvent(&evt);
+        if (has_latitude && has_longitude) {
+            evt.type = SDL_EVENT_LOCATION;
+            evt.location.timestamp = SDL_GetTicksNS();
+            SDL_PushEvent(&evt);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -1017,11 +1024,18 @@ bool SDL_DBus_StartLocation(void)
     return true;
 
 failure:
-    SDL_DBus_FreeReply(&reply);
-    if (msg) {
-        dbus.message_unref(msg);
+    {
+        char *saved_err = SDL_strdup(SDL_GetError());
+        SDL_DBus_FreeReply(&reply);
+        if (msg) {
+            dbus.message_unref(msg);
+        }
+        SDL_DBus_LocationCleanup(location_session_path != NULL);
+        if (saved_err && saved_err[0]) {
+            SDL_SetError("%s", saved_err);
+        }
+        SDL_free(saved_err);
     }
-    SDL_DBus_LocationCleanup(location_session_path != NULL);
     return false;
 }
 

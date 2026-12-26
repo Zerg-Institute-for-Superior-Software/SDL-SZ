@@ -684,12 +684,18 @@ static void CleanupWindowData(SDL_VideoDevice *_this, SDL_Window *window)
         if (data->videodata && data->videodata->implicit_drag == window) {
             data->videodata->implicit_drag = NULL;
         }
+        if (data->dock_target) {
+            SDL_Window *dock_target = data->dock_target;
+            data->dock_target = NULL;
+            if (dock_target != window && dock_target->is_dropping) {
+                SDL_SendDropComplete(dock_target);
+            }
+        }
         for (SDL_Window *w = _this->windows; w; w = w->next) {
             if (w->internal && w->internal->dock_target == window) {
                 w->internal->dock_target = NULL;
             }
         }
-        data->dock_target = NULL;
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
         if (data->ime_suspended_for_modal) {
             WIN_SuspendIMEForModalLoop(_this, window, false);
@@ -1346,13 +1352,15 @@ void WIN_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
     if (window->dockable && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_MASK(SDL_BUTTON_LEFT))) {
         POINT pt;
+        RECT win_rect;
         SDL_zero(pt);
-        if (GetCursorPos(&pt)) {
-            data->drag_offset.x = window->x - pt.x;
-            data->drag_offset.y = window->y - pt.y;
+        SDL_zero(win_rect);
+        if (GetCursorPos(&pt) && GetWindowRect(data->hwnd, &win_rect)) {
+            data->drag_offset.x = win_rect.left - pt.x;
+            data->drag_offset.y = win_rect.top - pt.y;
             SDL_PropertiesID props = SDL_GetWindowProperties(window);
-            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, -data->drag_offset.x);
-            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, -data->drag_offset.y);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, pt.x - window->x);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, pt.y - window->y);
             data->videodata->implicit_drag = window;
         }
     }
@@ -1368,8 +1376,11 @@ void WIN_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
         data->videodata->implicit_drag = NULL;
     }
     if (data->dock_target) {
-        SDL_SendDropComplete(data->dock_target);
+        SDL_Window *dock_target = data->dock_target;
         data->dock_target = NULL;
+        if (dock_target->is_dropping) {
+            SDL_SendDropComplete(dock_target);
+        }
     }
     for (SDL_Window *w = _this->windows; w; w = w->next) {
         if (w->internal && w->internal->dock_target == window) {

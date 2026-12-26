@@ -2212,7 +2212,7 @@ static bool GLES2_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *tex
     GLES2_RenderData *renderdata = (GLES2_RenderData *)renderer->internal;
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
-    if (tdata->texture_type != GL_TEXTURE_2D || texture->format == SDL_PIXELFORMAT_INDEX8) {
+    if (tdata->texture_type != GL_TEXTURE_2D || texture->format == SDL_PIXELFORMAT_INDEX8 || tdata->yuv || tdata->nv12) {
         return SDL_Unsupported();
     }
     if (renderer->npot_texture_wrap_unsupported &&
@@ -2222,17 +2222,19 @@ static bool GLES2_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *tex
 
     GLES2_ActivateRenderer(renderer);
 
-    if (texture != renderdata->drawstate.texture) {
-        renderdata->glActiveTexture(GL_TEXTURE0);
-        renderdata->glBindTexture(tdata->texture_type, tdata->texture);
-        renderdata->drawstate.texture = texture;
+    renderdata->drawstate.texture = NULL; // we trash texture binding state
+    renderdata->glActiveTexture(GL_TEXTURE0);
+    renderdata->glBindTexture(tdata->texture_type, tdata->texture);
+
+    GL_CheckError("", renderer);
+    renderdata->glGenerateMipmap(tdata->texture_type);
+    if (!GL_CheckError("glGenerateMipmap()", renderer)) {
+        return false;
     }
 
-    renderdata->glGenerateMipmap(tdata->texture_type);
     tdata->has_mipmaps = true;
     SetTextureScaleModeMipmaps(renderdata, tdata->texture_type, texture->format, tdata->texture_scale_mode, true);
-
-    return GL_CheckError("glGenerateMipmap()", renderer);
+    return GL_CheckError("glTexParameteri()", renderer);
 }
 
 static bool GLES2_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)

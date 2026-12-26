@@ -91,6 +91,11 @@ bool SDL_HasMainCallbacks(void)
     return (SDL_main_iteration_callback != NULL);
 }
 
+SDL_AppResult SDL_GetMainCallbacksResult(void)
+{
+    return (SDL_AppResult)SDL_GetAtomicInt(&apprc);
+}
+
 SDL_AppResult SDL_InitMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, SDL_AppIterate_func appiter, SDL_AppEvent_func appevent, SDL_AppQuit_func appquit)
 {
     SDL_main_iteration_callback = appiter;

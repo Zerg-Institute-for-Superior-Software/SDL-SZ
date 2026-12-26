@@ -90,8 +90,6 @@ void SDL_StopLocation(void)
 {
 #ifdef SDL_USE_LIBDBUS
     SDL_DBus_StopLocation();
-#else
-    SDL_Unsupported();
 #endif
 }
 

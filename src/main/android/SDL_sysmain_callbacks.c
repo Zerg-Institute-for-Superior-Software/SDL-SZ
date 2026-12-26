@@ -51,6 +51,7 @@ typedef struct AndroidChoreographerAPI
 
 static SDL_SpinLock g_looper_lock = 0;
 static ALooper *g_looper = NULL;
+static SDL_ThreadID g_looper_thread_id = 0;
 
 static SDL_SpinLock g_rate_lock = 0;
 static AndroidCallbackRateMode g_rate_mode = ANDROID_CALLBACK_MODE_VSYNC;
@@ -123,8 +124,22 @@ static void Android_OnChoreographerFrame(void *data)
     }
 
     SDL_SetAtomicInt(&g_choreographer_pending, 0);
+
+    SDL_LockSpinlock(&g_rate_lock);
+    const bool in_vsync = (g_rate_mode == ANDROID_CALLBACK_MODE_VSYNC);
+    SDL_UnlockSpinlock(&g_rate_lock);
+    if (!in_vsync) {
+        return;
+    }
+
     SDL_SetAtomicInt(&g_frame_due, 1);
-    Android_Wake_SDLThread();
+
+    SDL_LockSpinlock(&g_looper_lock);
+    const bool on_looper_thread = (g_looper != NULL && g_looper_thread_id == SDL_GetCurrentThreadID());
+    SDL_UnlockSpinlock(&g_looper_lock);
+    if (!on_looper_thread) {
+        Android_Wake_SDLThread();
+    }
 }
 
 static void Android_ChoreographerFrameCallback64(Sint64 frameTimeNanos, void *data)
@@ -209,6 +224,10 @@ static void SDLCALL MainCallbackRateHintChanged(void *userdata, const char *name
     g_rate_changed = true;
     SDL_UnlockSpinlock(&g_rate_lock);
 
+    if (mode != ANDROID_CALLBACK_MODE_VSYNC) {
+        SDL_SetAtomicInt(&g_frame_due, 0);
+    }
+
     Android_Wake_SDLThread();
 }
 
@@ -267,6 +286,7 @@ int SDL_EnterAppMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, 
     ALooper_acquire(looper);
     SDL_LockSpinlock(&g_looper_lock);
     g_looper = looper;
+    g_looper_thread_id = SDL_GetCurrentThreadID();
     SDL_UnlockSpinlock(&g_looper_lock);
 
     Android_SetMainCallbackWakeup(Android_Wake_SDLThread);
@@ -338,7 +358,7 @@ int SDL_EnterAppMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, 
             } else {
                 // Woken early by lifecycle event, SDL_PushEvent, or rate hint change.
                 SDL_PumpEvents();
-                if (SDL_GetAtomicInt(&g_saw_terminating)) {
+                if (SDL_GetAtomicInt(&g_saw_terminating) || SDL_GetMainCallbacksResult() != SDL_APP_CONTINUE) {
                     rc = SDL_IterateMainCallbacks(false);
                 }
             }
@@ -385,12 +405,12 @@ int SDL_EnterAppMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, 
                     SDL_LockSpinlock(&g_rate_lock);
                     const bool changed = g_rate_changed;
                     SDL_UnlockSpinlock(&g_rate_lock);
-                    if (changed || SDL_GetAtomicInt(&g_saw_terminating)) {
+                    if (changed || SDL_GetAtomicInt(&g_saw_terminating) || SDL_GetMainCallbacksResult() != SDL_APP_CONTINUE) {
                         break;
                     }
                     if (ret == ALOOPER_POLL_WAKE) {
                         SDL_PumpEvents();
-                        if (SDL_GetAtomicInt(&g_saw_terminating)) {
+                        if (SDL_GetAtomicInt(&g_saw_terminating) || SDL_GetMainCallbacksResult() != SDL_APP_CONTINUE) {
                             break;
                         }
                     }
@@ -418,6 +438,7 @@ end:
     SDL_LockSpinlock(&g_looper_lock);
     old_looper = g_looper;
     g_looper = NULL;
+    g_looper_thread_id = 0;
     SDL_UnlockSpinlock(&g_looper_lock);
     if (old_looper) {
         ALooper_release(old_looper);

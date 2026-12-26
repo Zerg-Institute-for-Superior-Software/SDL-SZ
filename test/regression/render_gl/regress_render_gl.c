@@ -2237,6 +2237,15 @@ static void CheckGenerateTextureMipmap(void)
     CHECK(SDL_GenerateTextureMipmap(target_tex));
     REQUIRE(SDL_SetRenderTarget(renderer, NULL));
 
+    /* Planar YUV texture must reject mipmap generation cleanly without corrupting state */
+    {
+        SDL_Texture *yuv_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STATIC, 8, 8);
+        if (yuv_tex) {
+            CHECK(!SDL_GenerateTextureMipmap(yuv_tex));
+            SDL_DestroyTexture(yuv_tex);
+        }
+    }
+
     SDL_DestroyTexture(target_tex);
     SDL_DestroyTexture(stream_tex);
     SDL_DestroyTexture(tex);

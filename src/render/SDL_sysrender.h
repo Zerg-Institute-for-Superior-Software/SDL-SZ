@@ -415,9 +415,10 @@ extern void SDL_QuitRender(void);
 
 #define RENDER_SAMPLER_HASHKEY(scale_mode, address_u, address_v)    \
     (((scale_mode == SDL_SCALEMODE_NEAREST) << 0) |                 \
-     ((address_u == SDL_TEXTURE_ADDRESS_WRAP) << 1) |               \
-     ((address_v == SDL_TEXTURE_ADDRESS_WRAP) << 2))
-#define RENDER_SAMPLER_COUNT (((1 << 0) | (1 << 1) | (1 << 2)) + 1)
+     ((scale_mode == SDL_SCALEMODE_PIXELART) << 1) |                \
+     ((address_u == SDL_TEXTURE_ADDRESS_WRAP) << 2) |               \
+     ((address_v == SDL_TEXTURE_ADDRESS_WRAP) << 3))
+#define RENDER_SAMPLER_COUNT (((1 << 0) | (1 << 1) | (1 << 2) | (1 << 3)) + 1)
 
 // Add a supported texture format to a renderer
 extern bool SDL_AddSupportedTextureFormat(SDL_Renderer *renderer, SDL_PixelFormat format);
