@@ -832,6 +832,73 @@ static void dual_source_blend_mode(void)
     DestroyRenderer(renderer);
 }
 
+/* SDL_CreateGPURenderer() borrows an external SDL_GPUDevice without double-destroying it on SDL_DestroyRenderer(). */
+static void borrow_external_gpu_device(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Renderer *renderer;
+    SDL_Texture *target;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUBufferCreateInfo buf_info;
+    SDL_GPUBuffer *buf;
+    SDL_FRect rect = { 2.0f, 2.0f, 12.0f, 12.0f };
+
+    SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan");
+    FakeRender_Init();
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+
+    /* 1. Offscreen GPU renderer borrowing external device (NULL window) */
+    renderer = SDL_CreateGPURenderer(device, NULL);
+    REQUIRE(renderer != NULL);
+    CHECK(SDL_GetGPURendererDevice(renderer) == device);
+
+    target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 32, 32);
+    REQUIRE(target != NULL);
+    CHECK(SDL_SetRenderTarget(renderer, target));
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255));
+    CHECK(SDL_RenderClear(renderer));
+    CHECK(SDL_RenderFillRect(renderer, &rect));
+    CHECK(SDL_FlushRenderer(renderer));
+    SDL_DestroyTexture(target);
+    SDL_DestroyRenderer(renderer);
+
+    /* External device must remain alive and usable after renderer destruction */
+    SDL_zero(buf_info);
+    buf_info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    buf_info.size = 64;
+    buf = SDL_CreateGPUBuffer(device, &buf_info);
+    REQUIRE(buf != NULL);
+    SDL_ReleaseGPUBuffer(device, buf);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    /* 2. Windowed GPU renderer borrowing external device */
+    window = SDL_CreateWindow("external_gpu", 64, 64, 0);
+    REQUIRE(window != NULL);
+    renderer = SDL_CreateGPURenderer(device, window);
+    REQUIRE(renderer != NULL);
+    CHECK(SDL_GetGPURendererDevice(renderer) == device);
+    CHECK(SDL_RenderClear(renderer));
+    CHECK(SDL_RenderPresent(renderer));
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    window = NULL;
+
+    /* Device still alive and cleanly destroyed by owner */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -847,6 +914,7 @@ static const RegressionCase cases[] = {
     { "flush_submits_command_buffer", flush_submits_command_buffer },
     { "streaming_update_reuses_transfer_buffer", streaming_update_reuses_transfer_buffer },
     { "dual_source_blend_mode", dual_source_blend_mode },
+    { "borrow_external_gpu_device", borrow_external_gpu_device },
     { NULL, NULL }
 };
 

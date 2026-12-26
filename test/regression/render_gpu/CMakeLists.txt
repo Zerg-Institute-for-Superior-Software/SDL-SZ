@@ -15,4 +15,5 @@ add_sdl_regression_test(render_gpu
         flush_submits_command_buffer
         streaming_update_reuses_transfer_buffer
         dual_source_blend_mode
+        borrow_external_gpu_device
 )
