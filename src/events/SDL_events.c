@@ -397,6 +397,7 @@ static void SDL_TransferTemporaryMemoryToEvent(SDL_EventEntry *event)
     case SDL_EVENT_DROP_TEXT:
     case SDL_EVENT_DROP_COMPLETE:
     case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_WINDOW:
         SDL_LinkTemporaryMemoryToEvent(event, event->event.drop.source);
         SDL_LinkTemporaryMemoryToEvent(event, event->event.drop.data);
         break;
@@ -1037,6 +1038,9 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         PRINT_DROP_EVENT(event);
         break;
         SDL_EVENT_CASE(SDL_EVENT_DROP_POSITION)
+        PRINT_DROP_EVENT(event);
+        break;
+        SDL_EVENT_CASE(SDL_EVENT_DROP_WINDOW)
         PRINT_DROP_EVENT(event);
         break;
 #undef PRINT_DROP_EVENT
@@ -2440,7 +2444,7 @@ void SDL_SetEventEnabled(Uint32 type, bool enabled)
 
         /* turn off drag'n'drop support if we've disabled the events.
            This might change some UI details at the OS level. */
-        if (type == SDL_EVENT_DROP_FILE || type == SDL_EVENT_DROP_TEXT) {
+        if (type == SDL_EVENT_DROP_FILE || type == SDL_EVENT_DROP_TEXT || type == SDL_EVENT_DROP_WINDOW) {
             SDL_ToggleDragAndDropSupport();
         }
     }

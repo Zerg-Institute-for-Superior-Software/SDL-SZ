@@ -1198,7 +1198,7 @@ static bool SDLCALL RejectEventType(void *userdata, SDL_Event *event)
 
 static void DropFile(SDL_Window *window)
 {
-    SDL_SendDropPosition(window, 30, 40);
+    SDL_SendDropPosition(window, 30, 40, NULL);
     SDL_SendDropFile(window, NULL, "file");
     SDL_SendDropComplete(window);
 }
@@ -1644,6 +1644,78 @@ static void filter_quits_events(void)
     }
 }
 
+static void drop_window_events(void)
+{
+    SDL_PropertiesID props;
+    SDL_Window *target;
+    SDL_Window *dragged;
+    SDL_Renderer *renderer;
+    SDL_Event event;
+    char desc[256];
+
+    InitWaitingVideo(NULL);
+
+    target = SDL_CreateWindow("target", 200, 200, 0);
+    REQUIRE(target != NULL);
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "dragged");
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 100);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 100);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_DOCKABLE_BOOLEAN, true);
+    dragged = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(dragged != NULL);
+    CHECK(dragged->dockable);
+    CHECK(!target->dockable);
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CHECK(SDL_SendDropPosition(target, 12.5f, 34.5f, dragged));
+    CHECK(SDL_SendDropWindow(target, dragged));
+    CHECK(SDL_SendDropComplete(target));
+
+    SDL_zero(event);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_BEGIN, &event), 1);
+    CHECK_INT(event.drop.windowID, SDL_GetWindowID(target));
+    CHECK_INT(event.drop.dropWindowID, 0);
+
+    SDL_zero(event);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_POSITION, &event), 1);
+    CHECK_INT(event.drop.windowID, SDL_GetWindowID(target));
+    CHECK_INT(event.drop.dropWindowID, SDL_GetWindowID(dragged));
+    CHECK(event.drop.x == 12.5f);
+    CHECK(event.drop.y == 34.5f);
+
+    SDL_zero(event);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_WINDOW, &event), 1);
+    CHECK_INT(event.drop.windowID, SDL_GetWindowID(target));
+    CHECK_INT(event.drop.dropWindowID, SDL_GetWindowID(dragged));
+    CHECK(event.drop.x == 12.5f);
+    CHECK(event.drop.y == 34.5f);
+    CHECK_INT(SDL_GetWindowIDFromEvent(&event), SDL_GetWindowID(target));
+    CHECK(SDL_GetWindowFromEvent(&event) == target);
+    CHECK(SDL_GetEventDescription(&event, desc, sizeof(desc)) > 0);
+
+    renderer = SDL_CreateRenderer(target, "software");
+    if (renderer) {
+        CHECK(SDL_SetRenderLogicalPresentation(renderer, 100, 100, SDL_LOGICAL_PRESENTATION_STRETCH));
+        CHECK(SDL_ConvertEventToRenderCoordinates(renderer, &event));
+        CHECK(event.drop.x == 6.25f);
+        CHECK(event.drop.y == 17.25f);
+        SDL_DestroyRenderer(renderer);
+    }
+
+    SDL_zero(event);
+    CHECK_INT(TakeEvents(SDL_EVENT_DROP_COMPLETE, &event), 1);
+    CHECK_INT(event.drop.windowID, SDL_GetWindowID(target));
+    CHECK_INT(event.drop.dropWindowID, 0);
+
+    SDL_DestroyWindow(dragged);
+    SDL_DestroyWindow(target);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "register_all_events", register_all_events },
@@ -1668,6 +1740,7 @@ static const RegressionCase cases[] = {
     { "event_watch_waits_for_quitting_callback", event_watch_waits_for_quitting_callback },
     { "drop_with_unwanted_events", drop_with_unwanted_events },
     { "drop_begin_disabled", drop_begin_disabled },
+    { "drop_window_events", drop_window_events },
     { "filter_changes_queue", filter_changes_queue },
     { "filter_polls_events", filter_polls_events },
     { "filter_quits_events", filter_quits_events },

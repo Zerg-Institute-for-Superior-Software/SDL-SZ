@@ -35,6 +35,7 @@
 #include "SDL_waylandclipboard.h"
 #include "SDL_waylanddatamanager.h"
 #include "primary-selection-unstable-v1-client-protocol.h"
+#include "xdg-toplevel-drag-v1-client-protocol.h"
 
 /* This value is arbitrary, but needs to be long enough to allow the remote end to
  * wake up and do any necessary processing of the data before sending it. In some
@@ -73,6 +74,7 @@ typedef struct Wayland_DataOffer
     Wayland_DataDevice *data_device;
 
     // Callback data for queued receive.
+    void *userdata;
     struct wl_callback *callback;
     int read_fd;
 } Wayland_DataOffer;
@@ -97,6 +99,12 @@ typedef struct Wayland_DropData
     struct wl_list link;
 } Wayland_DropData;
 
+typedef struct Wayland_WindowDragUserData
+{
+    char *mime_data;
+    struct xdg_toplevel_drag_v1 *toplevel_drag_v1;
+} Wayland_WindowDragUserData;
+
 typedef struct Wayland_PrimarySelectionOffer
 {
     struct zwp_primary_selection_offer_v1 *offer;
@@ -115,6 +123,7 @@ struct Wayland_DataDevice
     Wayland_DataOffer *drag_offer;
     const char *text_mime_type;
     bool has_mime_file;
+    bool has_mime_window;
     SDL_Window *dnd_window;
     struct wl_surface *dnd_surface;
     float drag_x;
@@ -799,6 +808,88 @@ static const struct zwp_primary_selection_offer_v1_listener primary_selection_of
     primary_selection_offer_handle_offer,
 };
 
+static void InterruptDrops(SDL_VideoData *video_data);
+static void SendDragPosition(Wayland_DataDevice *data_device, double x, double y, SDL_Window *drag_window);
+
+static void accept_window_drag_handler(void *data, struct wl_callback *callback, uint32_t callback_data)
+{
+    Wayland_DataOffer *offer = (Wayland_DataOffer *)data;
+    if (!offer || !offer->data_device) {
+        return;
+    }
+
+    if (offer->callback) {
+        wl_callback_destroy(offer->callback);
+        offer->callback = NULL;
+    }
+
+    Wayland_DataDevice *data_device = offer->data_device;
+
+    // Make sure the window is from this process.
+    size_t length = 0;
+    char *mime_data = (char *)GetOfferDataFromSelf(offer, &length);
+
+    if (!mime_data || !length || !data_device->id_str) {
+        SDL_free(mime_data);
+        // No data (probably from another process); decline the offer.
+        wl_data_offer_accept(offer->offer, data_device->drag_serial, NULL);
+        return;
+    }
+
+    char buf[256];
+    const size_t copy_len = SDL_min(length, sizeof(buf) - 1);
+    SDL_memcpy(buf, mime_data, copy_len);
+    buf[copy_len] = '\0';
+    SDL_free(mime_data);
+
+    unsigned int parsed_window_id = 0;
+    char instance_id[128];
+    instance_id[0] = '\0';
+    if (SDL_sscanf(buf, "%u:%127s", &parsed_window_id, instance_id) != 2 ||
+        SDL_strcmp(instance_id, data_device->id_str) != 0) {
+        // Malformed payload or from another process; decline the offer.
+        wl_data_offer_accept(offer->offer, data_device->drag_serial, NULL);
+        return;
+    }
+
+    SDL_Window *drag_window = SDL_GetWindowFromID((SDL_WindowID)parsed_window_id);
+    if (!drag_window) {
+        // Bad window ID; decline the offer.
+        wl_data_offer_accept(offer->offer, data_device->drag_serial, NULL);
+        return;
+    }
+
+    if (data_device->drag_offer != offer) {
+        return;
+    }
+
+    /* Note that we don't check if a window is being offered to itself when accepting it, or some
+     * compositors will display a "NO" sign until the cursor moves if the offer is initially declined.
+     */
+    data_device->has_mime_window = true;
+    offer->userdata = drag_window;
+
+    if (wl_data_offer_get_version(offer->offer) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
+        wl_data_offer_set_actions(offer->offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+    }
+    wl_data_offer_accept(offer->offer, data_device->drag_serial, DOCKABLE_WINDOW_MIME);
+
+    if (data_device->dnd_window && drag_window != data_device->dnd_window) {
+        InterruptDrops(data_device->seat->display);
+        SendDragPosition(data_device, data_device->drag_x, data_device->drag_y, drag_window);
+    }
+
+    SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
+                 "In accept_window_drag_handler on data_offer 0x%08x at %d x %d into window %" SDL_PRIu32 " for serial %" SDL_PRIu32,
+                 WAYLAND_wl_proxy_get_id((struct wl_proxy *)offer->offer),
+                 (int)data_device->drag_x, (int)data_device->drag_y,
+                 data_device->dnd_window ? SDL_GetWindowID(data_device->dnd_window) : 0, data_device->drag_serial);
+}
+
+static const struct wl_callback_listener accept_window_drag_listener = {
+    accept_window_drag_handler
+};
+
 static void data_device_handle_data_offer(void *data, struct wl_data_device *wl_data_device, struct wl_data_offer *id)
 {
     Wayland_DataOffer *data_offer = SDL_calloc(1, sizeof(*data_offer));
@@ -836,11 +927,11 @@ static void InterruptDrops(SDL_VideoData *video_data)
     }
 }
 
-static void SendDragPosition(Wayland_DataDevice *data_device, double x, double y)
+static void SendDragPosition(Wayland_DataDevice *data_device, double x, double y, SDL_Window *drag_window)
 {
     data_device->drag_x = (float)x;
     data_device->drag_y = (float)y;
-    SDL_SendDropPosition(data_device->dnd_window, data_device->drag_x, data_device->drag_y);
+    SDL_SendDropPosition(data_device->dnd_window, data_device->drag_x, data_device->drag_y, drag_window);
 }
 
 static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_device,
@@ -850,6 +941,7 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
     Wayland_DataDevice *data_device = data;
     SDL_WindowData *window = surface ? Wayland_GetWindowDataForOwnedSurface(surface) : NULL;
     data_device->has_mime_file = false;
+    data_device->has_mime_window = false;
     data_device->text_mime_type = NULL;
     data_device->dnd_window = NULL;
     data_device->dnd_surface = NULL;
@@ -862,6 +954,29 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
     }
 
     if (data_device->drag_offer && window && window->accepts_drag_and_drop) {
+        double dx = wl_fixed_to_double(x);
+        double dy = wl_fixed_to_double(y);
+
+        // If over the mask, adjust the offset.
+        if (surface == window->mask.surface) {
+            dx += (double)window->mask.offset_x;
+            dy += (double)window->mask.offset_y;
+        }
+
+        dx *= window->pointer_scale.x;
+        dy *= window->pointer_scale.y;
+
+        // Acceptance of windows is deferred until it is certain that this is a window from this process.
+        if (MIMEDataListHasType(&data_device->drag_offer->mimes, DOCKABLE_WINDOW_MIME)) {
+            data_device->dnd_window = window->sdlwindow;
+            data_device->dnd_surface = surface;
+            data_device->drag_x = (float)dx;
+            data_device->drag_y = (float)dy;
+            if (!RequestOfferDataFromSelf(data_device->drag_offer, DOCKABLE_WINDOW_MIME, &accept_window_drag_listener, data_device->drag_offer)) {
+                wl_data_offer_accept(id, serial, NULL);
+            }
+            return;
+        }
 #ifdef SDL_USE_LIBDBUS
         if (MIMEDataListHasType(&data_device->drag_offer->mimes, FILE_PORTAL_MIME)) {
             data_device->has_mime_file = true;
@@ -894,20 +1009,9 @@ static void data_device_handle_enter(void *data, struct wl_data_device *wl_data_
             // Set the destination window and send the initial position.
             data_device->dnd_window = window->sdlwindow;
             data_device->dnd_surface = surface;
-            double dx = wl_fixed_to_double(x);
-            double dy = wl_fixed_to_double(y);
-
-            // If over the mask, adjust the offset.
-            if (surface == window->mask.surface) {
-                dx += (double)window->mask.offset_x;
-                dy += (double)window->mask.offset_y;
-            }
-
-            dx *= window->pointer_scale.x;
-            dy *= window->pointer_scale.y;
 
             InterruptDrops(data_device->seat->display);
-            SendDragPosition(data_device, dx, dy);
+            SendDragPosition(data_device, dx, dy, NULL);
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                          ". In wl_data_device_listener . data_device_handle_enter on data_offer 0x%08x at %d x %d into window %" SDL_PRIu32 " for serial %" SDL_PRIu32,
                          WAYLAND_wl_proxy_get_id((struct wl_proxy *)id),
@@ -963,6 +1067,7 @@ static void data_device_handle_leave(void *data, struct wl_data_device *wl_data_
                      (uint32_t)-1, -1);
     }
     data_device->has_mime_file = false;
+    data_device->has_mime_window = false;
     data_device->text_mime_type = NULL;
 }
 
@@ -970,7 +1075,7 @@ static void data_device_handle_motion(void *data, struct wl_data_device *wl_data
 {
     Wayland_DataDevice *data_device = data;
 
-    if (data_device->drag_offer && data_device->dnd_window && (data_device->has_mime_file || data_device->text_mime_type)) {
+    if (data_device->drag_offer && data_device->dnd_window && (data_device->has_mime_file || data_device->has_mime_window || data_device->text_mime_type)) {
         SDL_WindowData *window_data = data_device->dnd_window->internal;
         double dx = wl_fixed_to_double(x);
         double dy = wl_fixed_to_double(y);
@@ -988,7 +1093,13 @@ static void data_device_handle_motion(void *data, struct wl_data_device *wl_data
          *      Any future implementation should cache the filenames, as otherwise this could
          *      hammer the DBus interface hundreds or even thousands of times per second.
          */
-        SendDragPosition(data_device, dx, dy);
+        SDL_Window *drag_window = data_device->has_mime_window ? (SDL_Window *)data_device->drag_offer->userdata : NULL;
+        if (!data_device->has_mime_window || (drag_window && drag_window != data_device->dnd_window)) {
+            SendDragPosition(data_device, dx, dy, drag_window);
+        } else {
+            data_device->drag_x = (float)dx;
+            data_device->drag_y = (float)dy;
+        }
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_motion on data_offer 0x%08x at %d x %d in window %" SDL_PRIu32 " serial %" SDL_PRIu32,
                      WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
@@ -1010,7 +1121,7 @@ static void FinishDrop(SDL_VideoData *video_data, Wayland_DropData *drop)
 
     if (drop->interrupted) {
         InterruptDrops(video_data);
-        SDL_SendDropPosition(drop->dnd_window, drop->x, drop->y);
+        SDL_SendDropPosition(drop->dnd_window, drop->x, drop->y, NULL);
     }
 
     for (int i = 0; i < drop->num_items; ++i) {
@@ -1028,7 +1139,10 @@ static void FinishDrop(SDL_VideoData *video_data, Wayland_DropData *drop)
         wl_list_for_each (seat, &video_data->seat_list, link) {
             Wayland_DataDevice *data_device = seat->data_device;
             if (data_device && data_device->drag_offer && data_device->dnd_window) {
-                SDL_SendDropPosition(data_device->dnd_window, data_device->drag_x, data_device->drag_y);
+                SDL_Window *drag_window = data_device->has_mime_window ? (SDL_Window *)data_device->drag_offer->userdata : NULL;
+                if (!data_device->has_mime_window || (drag_window && drag_window != data_device->dnd_window)) {
+                    SDL_SendDropPosition(data_device->dnd_window, data_device->drag_x, data_device->drag_y, drag_window);
+                }
             }
         }
     }
@@ -1178,6 +1292,16 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
             DestroyDataOffer(offer);
             SDL_SendDropComplete(data_device->dnd_window);
         }
+    } else if (offer && data_device->dnd_window && data_device->has_mime_window) {
+        SDL_Window *drag_window = (SDL_Window *)offer->userdata;
+        if (drag_window && data_device->dnd_window != drag_window) {
+            SDL_SendDropWindow(data_device->dnd_window, drag_window);
+            SDL_SendDropComplete(data_device->dnd_window);
+        }
+        if (wl_data_offer_get_version(offer->offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) {
+            wl_data_offer_finish(offer->offer);
+        }
+        DestroyDataOffer(offer);
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_drop on data_offer 0x%08x serial %d",
@@ -1400,6 +1524,95 @@ bool Wayland_HasSelectionOfferMIME(Wayland_DataDevice *data_device, const char *
     return false;
 }
 
+static const void *DragWindowCallback(void *userdata, const char *mime_type, size_t *size)
+{
+    Wayland_WindowDragUserData *drag_data = (Wayland_WindowDragUserData *)userdata;
+
+    if (drag_data && drag_data->mime_data && mime_type && SDL_strcmp(mime_type, DOCKABLE_WINDOW_MIME) == 0) {
+        *size = SDL_strlen(drag_data->mime_data);
+        return drag_data->mime_data;
+    }
+
+    return NULL;
+}
+
+static void DragCleanupCallback(void *userdata)
+{
+    Wayland_WindowDragUserData *drag_data = (Wayland_WindowDragUserData *)userdata;
+
+    if (drag_data) {
+        if (drag_data->toplevel_drag_v1) {
+            xdg_toplevel_drag_v1_destroy(drag_data->toplevel_drag_v1);
+            drag_data->toplevel_drag_v1 = NULL;
+        }
+        SDL_free(drag_data->mime_data);
+        SDL_free(drag_data);
+    }
+}
+
+bool Wayland_CreateWindowDragOffer(Wayland_DataDevice *data_device, SDL_WindowData *drag_window, int offset_x, int offset_y)
+{
+    if (!data_device || !data_device->seat || !data_device->data_device || !data_device->id_str || !drag_window) {
+        return false;
+    }
+
+    Wayland_Seat *seat = data_device->seat;
+    SDL_VideoData *videodata = seat->display;
+    if (!videodata || !videodata->xdg_toplevel_drag_manager) {
+        return false;
+    }
+
+    SDL_WindowData *origin_window = seat->pointer.focus;
+    if (!origin_window || !origin_window->surface) {
+        return false;
+    }
+
+    struct xdg_toplevel *toplevel = Wayland_GetToplevelForWindow(drag_window);
+    if (!toplevel) {
+        return false;
+    }
+
+    Wayland_WindowDragUserData *callback_userdata = SDL_calloc(1, sizeof(Wayland_WindowDragUserData));
+    if (!callback_userdata) {
+        return false;
+    }
+    if (SDL_asprintf(&callback_userdata->mime_data, "%u:%s", (unsigned int)drag_window->sdlwindow->id, data_device->id_str) < 0) {
+        SDL_free(callback_userdata);
+        return false;
+    }
+
+    Wayland_DataSource *drag_source = CreateDataSource(data_device);
+    if (!drag_source) {
+        SDL_free(callback_userdata->mime_data);
+        SDL_free(callback_userdata);
+        return false;
+    }
+    drag_source->data_callback = DragWindowCallback;
+    drag_source->cleanup_callback = DragCleanupCallback;
+    drag_source->userdata.data = callback_userdata;
+
+    wl_data_source_offer(drag_source->source, SDL_DATA_ORIGIN_MIME);
+    wl_data_source_offer(drag_source->source, DOCKABLE_WINDOW_MIME);
+
+    /* Note that the toplevel drag objects are not tied to the window, but the data source instance, as
+     * destroying a toplevel drag object before the associated source receives a cancelled or performed
+     * event is a protocol violation.
+     */
+    if (wl_data_source_get_version(drag_source->source) >= WL_DATA_SOURCE_SET_ACTIONS_SINCE_VERSION) {
+        wl_data_source_set_actions(drag_source->source, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+    }
+    callback_userdata->toplevel_drag_v1 = xdg_toplevel_drag_manager_v1_get_xdg_toplevel_drag(videodata->xdg_toplevel_drag_manager, drag_source->source);
+    if (!callback_userdata->toplevel_drag_v1) {
+        DestroyDataSource(drag_source);
+        return false;
+    }
+    wl_data_device_start_drag(data_device->data_device, drag_source->source, origin_window->surface, NULL, seat->last_implicit_grab_serial);
+    xdg_toplevel_drag_v1_attach(callback_userdata->toplevel_drag_v1, toplevel, offset_x, offset_y);
+    drag_source->data_device = data_device;
+
+    return true;
+}
+
 void Wayland_RemoveWindowReferencesFromDataDevice(Wayland_DataDevice *data_device, SDL_Window *window)
 {
     if (!data_device) {
@@ -1418,10 +1631,13 @@ void Wayland_RemoveWindowReferencesFromDataDevice(Wayland_DataDevice *data_devic
         }
     }
 
-    // The drag can still be over the window.
+    // The drag can still be over the window, or the dragged window itself may be closing.
     if (data_device->dnd_window == window) {
         data_device->dnd_window = NULL;
         data_device->dnd_surface = NULL;
+    }
+    if (data_device->drag_offer && data_device->drag_offer->userdata == window) {
+        data_device->drag_offer->userdata = NULL;
     }
 }
 

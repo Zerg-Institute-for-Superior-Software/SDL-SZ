@@ -1998,6 +1998,9 @@ void SDLTest_PrintEvent(const SDL_Event *event)
     case SDL_EVENT_DROP_TEXT:
         SDL_Log("SDL EVENT: Drag and drop text in window %" SDL_PRIu32 ": '%s'", event->drop.windowID, event->drop.data);
         break;
+    case SDL_EVENT_DROP_WINDOW:
+        SDL_Log("SDL EVENT: Drag and drop window %" SDL_PRIu32 " in window %" SDL_PRIu32, event->drop.dropWindowID, event->drop.windowID);
+        break;
     case SDL_EVENT_DROP_COMPLETE:
         SDL_Log("SDL EVENT: Drag and drop ending");
         break;

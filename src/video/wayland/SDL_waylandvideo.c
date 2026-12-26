@@ -79,6 +79,7 @@
 #include "xdg-shell-client-protocol.h"
 #include "xdg-toplevel-icon-v1-client-protocol.h"
 #include "xdg-toplevel-tag-v1-client-protocol.h"
+#include "xdg-toplevel-drag-v1-client-protocol.h"
 
 #ifdef HAVE_LIBDECOR_H
 #include <libdecor.h>
@@ -1624,6 +1625,8 @@ static void handle_registry_global(void *data, struct wl_registry *registry, uin
         d->xdg_session_manager = wl_registry_bind(d->registry, id, &xdg_session_manager_v1_interface, 1);
     } else if (SDL_strcmp(interface, xdg_toplevel_tag_manager_v1_interface.name) == 0) {
         d->xdg_toplevel_tag_manager = wl_registry_bind(d->registry, id, &xdg_toplevel_tag_manager_v1_interface, 1);
+    } else if (SDL_strcmp(interface, xdg_toplevel_drag_manager_v1_interface.name) == 0) {
+        d->xdg_toplevel_drag_manager = wl_registry_bind(d->registry, id, &xdg_toplevel_drag_manager_v1_interface, 1);
     } else if (SDL_strcmp(interface, wp_fifo_manager_v1_interface.name) == 0) {
         d->wp_fifo_manager = wl_registry_bind(d->registry, id, &wp_fifo_manager_v1_interface, 1);
     } else if (SDL_strcmp(interface, wp_commit_timing_manager_v1_interface.name) == 0) {
@@ -2086,6 +2089,11 @@ static void VideoCleanup(SDL_VideoDevice *_this)
     if (data->xdg_toplevel_tag_manager) {
         xdg_toplevel_tag_manager_v1_destroy(data->xdg_toplevel_tag_manager);
         data->xdg_toplevel_tag_manager = NULL;
+    }
+
+    if (data->xdg_toplevel_drag_manager) {
+        xdg_toplevel_drag_manager_v1_destroy(data->xdg_toplevel_drag_manager);
+        data->xdg_toplevel_drag_manager = NULL;
     }
 
     if (data->wp_fifo_manager) {

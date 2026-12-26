@@ -640,6 +640,7 @@ static size_t FR_GetEventStructSize(Uint32 type)
     case SDL_EVENT_DROP_BEGIN:
     case SDL_EVENT_DROP_COMPLETE:
     case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_WINDOW:
         return sizeof(SDL_DropEvent);
     case SDL_EVENT_AUDIO_DEVICE_ADDED:
     case SDL_EVENT_AUDIO_DEVICE_REMOVED:
@@ -697,6 +698,7 @@ static Uint8 FR_GetEventStringKind(Uint32 type)
     case SDL_EVENT_DROP_TEXT:
     case SDL_EVENT_DROP_COMPLETE:
     case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_WINDOW:
         return SDLREC_EVSTR_DROP;
     case SDL_EVENT_CLIPBOARD_UPDATE:
         return SDLREC_EVSTR_CLIPBOARD;
@@ -782,6 +784,7 @@ static void FR_ZeroEventPointers(SDL_Event *ev)
     case SDL_EVENT_DROP_TEXT:
     case SDL_EVENT_DROP_COMPLETE:
     case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_WINDOW:
         ev->drop.source = NULL;
         ev->drop.data = NULL;
         break;

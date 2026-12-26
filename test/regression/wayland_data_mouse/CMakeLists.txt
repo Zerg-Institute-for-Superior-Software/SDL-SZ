@@ -55,5 +55,6 @@ add_sdl_regression_test(wayland_data_mouse
         cursor_images_with_equal_sizes
         huge_cursor_images
         system_cursor_out_of_memory
+        dockable_window_drag_bounds_and_drop
         ${dbus_cases}
 )

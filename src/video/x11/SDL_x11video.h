@@ -193,6 +193,7 @@ struct SDL_VideoData
 #endif
 
     // Used to interact with the on-screen keyboard
+    SDL_Window *implicit_drag;
     bool use_steam_screen_keyboard;
 
     bool is_xwayland;

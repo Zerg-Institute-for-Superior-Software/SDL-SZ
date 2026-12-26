@@ -160,7 +160,7 @@ static void drag_drop(void)
 
 static int take_drop_events(SDL_Event *events, int count)
 {
-    return SDL_PeepEvents(events, count, SDL_GETEVENT, SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_POSITION);
+    return SDL_PeepEvents(events, count, SDL_GETEVENT, SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST);
 }
 
 static void check_drop_events(SDL_Window *window, const Uint32 *types, int count)
@@ -1749,6 +1749,114 @@ static void drop_with_file_portal(void)
 
 #endif /* HAVE_TEST_BUS */
 
+/* Dockable window MIME offers must bound-check untrusted payloads and deliver DROP_WINDOW for same-process drags. */
+static void dockable_window_drag_bounds_and_drop(void)
+{
+    static const char dock_mime[] = "application/x-sdl3-dockable-window";
+    SDL_Window *target, *dragged;
+    SDL_PropertiesID props;
+    char oversized[512];
+    char valid_payload[64];
+    SDL_Event events[8];
+    int count;
+
+    AddGlobal(&wl_data_device_manager_interface, 3);
+    AddSeat("seat0", SEAT_POINTER, 8);
+    start_video();
+
+    target = create_window(200, 200, 0);
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 100);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 100);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_DOCKABLE_BOOLEAN, true);
+    dragged = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(dragged != NULL);
+    REQUIRE(SDL_GetWindowSurface(dragged) != NULL);
+    REQUIRE(SDL_UpdateWindowSurface(dragged));
+    settle();
+
+    /* 1. Oversized untrusted payload (>256 bytes, no NUL) must not overflow stack or leak, and must be declined. */
+    SDL_memset(oversized, 'A', sizeof(oversized));
+    oversized[0] = '9';
+    oversized[1] = ':';
+    LockCompositor();
+    offered_type = dock_mime;
+    offered_data = oversized;
+    offered_size = sizeof(oversized);
+    SetRequestHook(send_offered_data);
+    UnlockCompositor();
+
+    SDL_FlushEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST);
+    drag_enter(target, dock_mime);
+    drag_motion();
+    drag_drop();
+    CHECK(!SDL_HasEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST));
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+
+    /* 2. Foreign-process payload (wrong PID) must be declined cleanly. */
+    SDL_snprintf(valid_payload, sizeof(valid_payload), "%u:999999999", (unsigned)SDL_GetWindowID(dragged));
+    LockCompositor();
+    offered_data = valid_payload;
+    offered_size = SDL_strlen(valid_payload);
+    UnlockCompositor();
+
+    drag_enter(target, dock_mime);
+    drag_drop();
+    CHECK(!SDL_HasEvents(SDL_EVENT_DROP_FIRST, SDL_EVENT_DROP_LAST));
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+
+    /* 3. Valid same-process payload delivers DROP_BEGIN, DROP_POSITION, DROP_WINDOW, DROP_COMPLETE and destroys offer. */
+    SDL_snprintf(valid_payload, sizeof(valid_payload), "%u:%" SDL_PRIu64, (unsigned)SDL_GetWindowID(dragged), (Uint64)getpid());
+    LockCompositor();
+    offered_data = valid_payload;
+    offered_size = SDL_strlen(valid_payload);
+    UnlockCompositor();
+
+    drag_enter(target, dock_mime);
+    drag_motion();
+    drag_drop();
+
+    count = take_drop_events(events, SDL_arraysize(events));
+    CHECK_INT(count, 5);
+    if (count == 5) {
+        CHECK_INT(events[0].type, SDL_EVENT_DROP_BEGIN);
+        CHECK_INT(events[0].drop.windowID, SDL_GetWindowID(target));
+        CHECK_INT(events[1].type, SDL_EVENT_DROP_POSITION);
+        CHECK_INT(events[1].drop.windowID, SDL_GetWindowID(target));
+        CHECK_INT(events[1].drop.dropWindowID, SDL_GetWindowID(dragged));
+        CHECK_INT(events[2].type, SDL_EVENT_DROP_POSITION);
+        CHECK_INT(events[2].drop.dropWindowID, SDL_GetWindowID(dragged));
+        CHECK_INT((int)events[2].drop.x, 30);
+        CHECK_INT((int)events[2].drop.y, 40);
+        CHECK_INT(events[3].type, SDL_EVENT_DROP_WINDOW);
+        CHECK_INT(events[3].drop.windowID, SDL_GetWindowID(target));
+        CHECK_INT(events[3].drop.dropWindowID, SDL_GetWindowID(dragged));
+        CHECK_INT(events[4].type, SDL_EVENT_DROP_COMPLETE);
+        CHECK_INT(events[4].drop.windowID, SDL_GetWindowID(target));
+    }
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+
+    /* 4. Destroying dragged window mid-drag must clear offer->userdata with zero UAF on drop. */
+    drag_enter(target, dock_mime);
+    SDL_DestroyWindow(dragged);
+    settle();
+    drag_drop();
+    LockCompositor();
+    CHECK_INT(CountObjects("wl_data_offer"), 0);
+    UnlockCompositor();
+
+    SDL_DestroyWindow(target);
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "declined_drag_after_drag", declined_drag_after_drag },
     { "destroy_window_during_drag", destroy_window_during_drag },
@@ -1769,6 +1877,7 @@ static const RegressionCase cases[] = {
     { "cursor_images_with_equal_sizes", cursor_images_with_equal_sizes },
     { "huge_cursor_images", huge_cursor_images },
     { "system_cursor_out_of_memory", system_cursor_out_of_memory },
+    { "dockable_window_drag_bounds_and_drop", dockable_window_drag_bounds_and_drop },
 #ifdef HAVE_TEST_BUS
     { "change_cursor_theme", change_cursor_theme },
     { "change_animated_cursor_theme", change_animated_cursor_theme },

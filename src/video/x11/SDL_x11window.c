@@ -1670,6 +1670,19 @@ void X11_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
         SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, data->last_xconfigure.width, data->last_xconfigure.height);
         SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MOVED, x, y);
     }
+
+    if (window->dockable) {
+        float mx, my;
+        const SDL_MouseButtonFlags buttons = SDL_GetGlobalMouseState(&mx, &my);
+        if (buttons & SDL_BUTTON_LMASK) {
+            data->videodata->implicit_drag = window;
+            data->drop_offset_x = (int)SDL_floorf(mx) - window->x;
+            data->drop_offset_y = (int)SDL_floorf(my) - window->y;
+            SDL_PropertiesID props = SDL_GetWindowProperties(window);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, data->drop_offset_x);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, data->drop_offset_y);
+        }
+    }
 }
 
 void X11_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
@@ -1679,6 +1692,20 @@ void X11_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
     int screen = (displaydata ? displaydata->screen : 0);
     Display *display = data->videodata->display;
     XEvent event;
+
+    if (data->videodata->implicit_drag == window) {
+        data->videodata->implicit_drag = NULL;
+    }
+    if (data->drop_target) {
+        SDL_SendDropComplete(data->drop_target);
+        data->drop_target = NULL;
+    }
+    for (int i = 0; i < data->videodata->numwindows; ++i) {
+        if (data->videodata->windowlist && data->videodata->windowlist[i] &&
+            data->videodata->windowlist[i]->drop_target == window) {
+            data->videodata->windowlist[i]->drop_target = NULL;
+        }
+    }
 
     /* Some window managers will mark minimized or offscreen windows as unmapped, so we
      * must not block while waiting for an UnmapNotify event that will never arrive.
@@ -2370,7 +2397,17 @@ void X11_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
         SDL_WindowData **windowlist = videodata->windowlist;
         int i;
 
+        if (videodata->implicit_drag == window) {
+            videodata->implicit_drag = NULL;
+        }
+        data->drop_target = NULL;
+
         if (windowlist) {
+            for (i = 0; i < numwindows; ++i) {
+                if (windowlist[i] && windowlist[i]->drop_target == window) {
+                    windowlist[i]->drop_target = NULL;
+                }
+            }
             for (i = 0; i < numwindows; ++i) {
                 if (windowlist[i] && (windowlist[i]->window == window)) {
                     windowlist[i] = windowlist[numwindows - 1];

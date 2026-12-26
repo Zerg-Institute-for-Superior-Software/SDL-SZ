@@ -825,6 +825,7 @@ static int SDLCALL events_getWindowFromEvent(void *arg)
         EVENT_WITH_WINDOW(SDL_EVENT_DROP_TEXT, SDL_DropEvent),
         EVENT_WITH_WINDOW(SDL_EVENT_DROP_COMPLETE, SDL_DropEvent),
         EVENT_WITH_WINDOW(SDL_EVENT_DROP_POSITION, SDL_DropEvent),
+        EVENT_WITH_WINDOW(SDL_EVENT_DROP_WINDOW, SDL_DropEvent),
         EVENT_WITH_WINDOW(SDL_EVENT_USER, SDL_UserEvent)
     };
     SDL_Window *window;

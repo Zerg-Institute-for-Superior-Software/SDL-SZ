@@ -681,6 +681,15 @@ static void CleanupWindowData(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_WindowData *data = window->internal;
 
     if (data) {
+        if (data->videodata && data->videodata->implicit_drag == window) {
+            data->videodata->implicit_drag = NULL;
+        }
+        for (SDL_Window *w = _this->windows; w; w = w->next) {
+            if (w->internal && w->internal->dock_target == window) {
+                w->internal->dock_target = NULL;
+            }
+        }
+        data->dock_target = NULL;
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
         if (data->ime_suspended_for_modal) {
             WIN_SuspendIMEForModalLoop(_this, window, false);
@@ -1334,11 +1343,39 @@ void WIN_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if (window->flags & SDL_WINDOW_MODAL) {
         WIN_SetWindowModal(_this, window, true);
     }
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+    if (window->dockable && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_MASK(SDL_BUTTON_LEFT))) {
+        POINT pt;
+        SDL_zero(pt);
+        if (GetCursorPos(&pt)) {
+            data->drag_offset.x = window->x - pt.x;
+            data->drag_offset.y = window->y - pt.y;
+            SDL_PropertiesID props = SDL_GetWindowProperties(window);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, -data->drag_offset.x);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, -data->drag_offset.y);
+            data->videodata->implicit_drag = window;
+        }
+    }
+#endif
 }
 
 void WIN_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
-    HWND hwnd = window->internal->hwnd;
+    SDL_WindowData *data = window->internal;
+    HWND hwnd = data->hwnd;
+
+    if (data->videodata && data->videodata->implicit_drag == window) {
+        data->videodata->implicit_drag = NULL;
+    }
+    if (data->dock_target) {
+        SDL_SendDropComplete(data->dock_target);
+        data->dock_target = NULL;
+    }
+    for (SDL_Window *w = _this->windows; w; w = w->next) {
+        if (w->internal && w->internal->dock_target == window) {
+            w->internal->dock_target = NULL;
+        }
+    }
 
     if (window->flags & SDL_WINDOW_MODAL) {
         WIN_SetWindowModal(_this, window, false);
@@ -2093,7 +2130,7 @@ static STDMETHODIMP SDLDropTarget_DragEnter(SDLDropTarget *target,
     if (ScreenToClient(target->hwnd, &pnt)) {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In DragEnter at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG " => window %u at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG, pt.x, pt.y, target->window->id, pnt.x, pnt.y);
-        SDL_SendDropPosition(target->window, pnt.x, pnt.y);
+        SDL_SendDropPosition(target->window, (float)pnt.x, (float)pnt.y, NULL);
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In DragEnter at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG " => nil, nil", pt.x, pt.y);
@@ -2112,7 +2149,7 @@ static STDMETHODIMP SDLDropTarget_DragOver(SDLDropTarget *target,
     if (ScreenToClient(target->hwnd, &pnt)) {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In DragOver at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG " => window %u at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG, pt.x, pt.y, target->window->id, pnt.x, pnt.y);
-        SDL_SendDropPosition(target->window, pnt.x, pnt.y);
+        SDL_SendDropPosition(target->window, (float)pnt.x, (float)pnt.y, NULL);
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In DragOver at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG " => nil, nil", pt.x, pt.y);
@@ -2137,7 +2174,7 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
     if (ScreenToClient(target->hwnd, &pnt)) {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In Drop at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG " => window %u at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG, pt.x, pt.y, target->window->id, pnt.x, pnt.y);
-        SDL_SendDropPosition(target->window, pnt.x, pnt.y);
+        SDL_SendDropPosition(target->window, (float)pnt.x, (float)pnt.y, NULL);
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In Drop at %" SDL_PRIdSLONG ", %" SDL_PRIdSLONG " => nil, nil", pt.x, pt.y);

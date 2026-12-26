@@ -119,6 +119,7 @@ struct SDL_Window
     bool is_destroying;
     bool is_dropping; // drag/drop in progress, expecting SDL_SendDropComplete().
     bool is_live_resizing;
+    bool dockable;
 
     int safe_inset_left;
     int safe_inset_right;

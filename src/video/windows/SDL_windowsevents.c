@@ -1376,6 +1376,69 @@ static bool WIN_TextInputActive(SDL_WindowData *data)
 }
 
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+typedef struct FindTopmostWindowData
+{
+    const SDL_Window *dragging;
+    SDL_Window *topmost;
+    POINT cursor;
+} FindTopmostWindowData;
+
+static BOOL CALLBACK FindTopmostSDLWindowProc(HWND hwnd, LPARAM lParam)
+{
+    FindTopmostWindowData *data = (FindTopmostWindowData *)lParam;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return TRUE;
+    }
+
+    SDL_WindowData *win_data = WIN_GetWindowDataFromHWND(hwnd);
+    if (win_data && win_data->window && win_data->window != data->dragging &&
+        !(win_data->window->flags & SDL_WINDOW_HIDDEN)) {
+        RECT rect;
+        SDL_zero(rect);
+        if (GetClientRect(hwnd, &rect)) {
+            ClientToScreen(hwnd, (LPPOINT)&rect);
+            ClientToScreen(hwnd, (LPPOINT)&rect + 1);
+            if (PtInRect(&rect, data->cursor)) {
+                data->topmost = win_data->window;
+                return FALSE; // EnumWindows iterates top-to-bottom in Z-order; first match is topmost.
+            }
+        }
+    }
+    return TRUE;
+}
+
+static void SendWindowDropData(SDL_WindowData *data)
+{
+    if (!data || !data->window) {
+        return;
+    }
+
+    FindTopmostWindowData topmost_data;
+    SDL_zero(topmost_data);
+    topmost_data.dragging = data->window;
+    if (GetCursorPos(&topmost_data.cursor)) {
+        EnumWindows(FindTopmostSDLWindowProc, (LPARAM)&topmost_data);
+        if (data->dock_target && data->dock_target != topmost_data.topmost) {
+            SDL_SendDropComplete(data->dock_target);
+            data->dock_target = NULL;
+        }
+        if (topmost_data.topmost && topmost_data.topmost->internal) {
+            HWND target_hwnd = topmost_data.topmost->internal->hwnd;
+            RECT rect;
+            SDL_zero(rect);
+            if (GetClientRect(target_hwnd, &rect)) {
+                ClientToScreen(target_hwnd, (LPPOINT)&rect);
+                ClientToScreen(target_hwnd, (LPPOINT)&rect + 1);
+                SDL_SendDropPosition(topmost_data.topmost,
+                                     (float)(topmost_data.cursor.x - rect.left),
+                                     (float)(topmost_data.cursor.y - rect.top),
+                                     data->window);
+            }
+            data->dock_target = topmost_data.topmost;
+        }
+    }
+}
+
 static SDL_PenID WIN_EnsurePenDevice(SDL_Window *window, Uint64 timestamp, bool *added_new)
 {
     void *hpointer = (void *)(size_t)1; // just something > 0. We're using this one ID any possible pen.
@@ -1737,9 +1800,37 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
         }
 
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+        if (data->videodata->implicit_drag && data->videodata->implicit_drag->internal) {
+            SDL_WindowData *drag = data->videodata->implicit_drag->internal;
+            POINT pt;
+            SDL_zero(pt);
+            if (GetCursorPos(&pt)) {
+                SetWindowPos(drag->hwnd, 0, pt.x + drag->drag_offset.x, pt.y + drag->drag_offset.y, 0, 0,
+                             SWP_NOSIZE | SWP_NOREDRAW | SWP_NOZORDER | SWP_NOCOPYBITS);
+            }
+            SendWindowDropData(drag);
+        }
+#endif
+
     } break;
 
     case WM_LBUTTONUP:
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+        if (data->videodata->implicit_drag) {
+            SDL_Window *drop_window = data->videodata->implicit_drag;
+            SDL_Window *dock_target = drop_window->internal ? drop_window->internal->dock_target : NULL;
+            data->videodata->implicit_drag = NULL;
+            if (drop_window->internal) {
+                drop_window->internal->dock_target = NULL;
+            }
+            if (dock_target) {
+                SDL_SendDropWindow(dock_target, drop_window);
+                SDL_SendDropComplete(dock_target);
+            }
+        }
+#endif
+        SDL_FALLTHROUGH;
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
     case WM_XBUTTONUP:
@@ -2076,6 +2167,14 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         break;
 #endif // WM_GETMINMAXINFO
 
+    case WM_MOVING:
+    {
+        if (data->window->dockable) {
+            SendWindowDropData(data);
+        }
+        returnCode = 0;
+    } break;
+
     case WM_WINDOWPOSCHANGING:
 
         if (data->expected_resize) {
@@ -2273,6 +2372,15 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     } break;
 
     case WM_EXITSIZEMOVE:
+    {
+        if (data->dock_target) {
+            SDL_Window *dock_target = data->dock_target;
+            data->dock_target = NULL;
+            SDL_SendDropWindow(dock_target, data->window);
+            SDL_SendDropComplete(dock_target);
+        }
+    }
+        SDL_FALLTHROUGH;
     case WM_EXITMENULOOP:
     {
         if (data->in_modal_loop > 0) {
@@ -2705,6 +2813,13 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return HTCLIENT;
                     }
 
+                    if (window->dockable) {
+                        SDL_PropertiesID props = SDL_GetWindowProperties(window);
+                        data->drag_offset.x = point.x;
+                        data->drag_offset.y = point.y;
+                        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, data->drag_offset.x);
+                        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, data->drag_offset.y);
+                    }
                     POST_HIT_TEST(HTCAPTION);
                 }
                 case SDL_HITTEST_RESIZE_TOPLEFT:
