@@ -40,23 +40,26 @@ static bool SDL_SendDrop(SDL_Window *window, const SDL_EventType evtype, const c
         last_drop_y = y;
     }
 
+    const SDL_WindowID windowID = window ? window->id : 0;
+    const SDL_WindowID dragWindowID = drag_window ? drag_window->id : 0;
+
     // Post the event, if desired
     if (SDL_EventEnabled(evtype)) {
         const bool need_begin = window ? !window->is_dropping : !app_is_dropping;
         SDL_Event event;
 
         if (need_begin) {
-            if (SDL_EventEnabled(SDL_EVENT_DROP_BEGIN)) {
-                SDL_zero(event);
-                event.type = SDL_EVENT_DROP_BEGIN;
-                event.common.timestamp = 0;
-                event.drop.windowID = window ? window->id : 0;
-                SDL_PushEvent(&event);
-            }
             if (window) {
                 window->is_dropping = true;
             } else {
                 app_is_dropping = true;
+            }
+            if (SDL_EventEnabled(SDL_EVENT_DROP_BEGIN)) {
+                SDL_zero(event);
+                event.type = SDL_EVENT_DROP_BEGIN;
+                event.common.timestamp = 0;
+                event.drop.windowID = windowID;
+                SDL_PushEvent(&event);
             }
         }
 
@@ -75,10 +78,10 @@ static bool SDL_SendDrop(SDL_Window *window, const SDL_EventType evtype, const c
                 return false;
             }
         }
-        if (drag_window) {
-            event.drop.dropWindowID = drag_window->id;
+        if (dragWindowID) {
+            event.drop.dropWindowID = dragWindowID;
         }
-        event.drop.windowID = window ? window->id : 0;
+        event.drop.windowID = windowID;
 
         event.drop.x = last_drop_x;
         event.drop.y = last_drop_y;
@@ -86,8 +89,11 @@ static bool SDL_SendDrop(SDL_Window *window, const SDL_EventType evtype, const c
     }
 
     if (evtype == SDL_EVENT_DROP_COMPLETE) {
-        if (window) {
-            window->is_dropping = false;
+        if (windowID) {
+            window = SDL_GetWindowFromID(windowID);
+            if (window) {
+                window->is_dropping = false;
+            }
         } else {
             app_is_dropping = false;
         }

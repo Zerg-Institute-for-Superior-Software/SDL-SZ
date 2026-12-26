@@ -400,10 +400,13 @@ void SDL_ReleaseGPUSamplerBindlessHandle(SDL_GPUDevice *device, SDL_GPUSamplerHa
 
 bool SDL_IsGPUBindlessHandleValid(SDL_GPUDevice *device, SDL_GPUBindlessResourceType type, Uint32 handle)
 {
-    if (!device || !device->tier2_state || handle == SDL_GPU_INVALID_BINDLESS_HANDLE) {
+    if (!device || handle == SDL_GPU_INVALID_BINDLESS_HANDLE) {
         return false;
     }
-    SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)device->tier2_state;
+    SDL_GPUTier2DeviceState *st = (SDL_GPUTier2DeviceState *)SDL_GetAtomicPointer(&device->tier2_state);
+    if (!st) {
+        return false;
+    }
     bool valid = false;
     SDL_LockMutex(st->lock);
     SDL_BindlessTable *tbl = SelectBindlessTable(st, type);
@@ -645,8 +648,9 @@ bool SDL_SignalGPUTimelineSemaphore(SDL_GPUDevice *device, SDL_GPUTimelineSemaph
         semaphore->value = native_val;
     }
     if (value < semaphore->value) {
+        const Uint64 current_val = semaphore->value;
         SDL_UnlockMutex(semaphore->lock);
-        return SDL_SetError("Timeline semaphore value must be monotonically non-decreasing (requested %" SDL_PRIu64 " < current %" SDL_PRIu64 ")", value, semaphore->value);
+        return SDL_SetError("Timeline semaphore value must be monotonically non-decreasing (requested %" SDL_PRIu64 " < current %" SDL_PRIu64 ")", value, current_val);
     }
     if (semaphore->native_handle && device->SignalNativeTimelineSemaphore) {
         if (!device->SignalNativeTimelineSemaphore(device->driverData, semaphore->native_handle, value)) {
@@ -693,10 +697,11 @@ bool SDL_WaitGPUTimelineSemaphore(SDL_GPUDevice *device, SDL_GPUTimelineSemaphor
                 SDL_UnlockMutex(semaphore->lock);
                 return false;
             }
-            const Uint64 rem_ms = (timeout_ns - elapsed + 999999ULL) / 1000000ULL;
+            const Uint64 rem_ns = timeout_ns - elapsed;
+            const Uint64 rem_ms = (rem_ns / 1000000ULL) + ((rem_ns % 1000000ULL) ? 1ULL : 0ULL);
             const Sint32 wait_ms = (rem_ms > (Uint64)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (Sint32)rem_ms;
             if (!SDL_WaitConditionTimeout(semaphore->cond, semaphore->lock, wait_ms)) {
-                if (semaphore->value < value) {
+                if (semaphore->value < value && (SDL_GetTicksNS() - start_ns) >= timeout_ns) {
                     SDL_UnlockMutex(semaphore->lock);
                     return false;
                 }
@@ -1097,7 +1102,7 @@ void SDL_ReleaseGPUAccelerationStructure(SDL_GPUDevice *device, SDL_GPUAccelerat
         return;
     }
     SDL_GPUDevice *dev = device ? device : acceleration_structure->device;
-    if (dev && dev->tier2_state && acceleration_structure->bindless_handle != SDL_GPU_INVALID_BINDLESS_HANDLE) {
+    if (dev && SDL_GetAtomicPointer(&dev->tier2_state) && acceleration_structure->bindless_handle != SDL_GPU_INVALID_BINDLESS_HANDLE) {
         InvalidateResourceBindlessHandles(dev, SDL_GPU_BINDLESS_ACCELERATION_STRUCTURE, acceleration_structure, "SDL_GPUAccelerationStructure");
     }
     SDL_free(acceleration_structure);

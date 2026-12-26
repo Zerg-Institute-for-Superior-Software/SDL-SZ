@@ -2030,7 +2030,7 @@ void SDL_ReleaseGPUTexture(
 
     CHECK_DEVICE_MAGIC(device, );
 
-    if (device->tier2_state) {
+    if (SDL_GetAtomicPointer(&device->tier2_state)) {
         SDL_GPU_Tier2_OnTextureReleased(device, texture);
     }
 
@@ -2049,7 +2049,7 @@ void SDL_ReleaseGPUSampler(
 
     CHECK_DEVICE_MAGIC(device, );
 
-    if (device->tier2_state) {
+    if (SDL_GetAtomicPointer(&device->tier2_state)) {
         SDL_GPU_Tier2_OnSamplerReleased(device, sampler);
     }
 
@@ -2068,7 +2068,7 @@ void SDL_ReleaseGPUBuffer(
 
     CHECK_DEVICE_MAGIC(device, );
 
-    if (device->tier2_state) {
+    if (SDL_GetAtomicPointer(&device->tier2_state)) {
         SDL_GPU_Tier2_OnBufferReleased(device, buffer);
     }
 

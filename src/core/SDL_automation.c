@@ -238,6 +238,19 @@ static bool automation_ensure_locks(void)
         const bool ok = (g_auto.lock != NULL && g_auto.req_lock != NULL && g_auto.req_cond != NULL);
         if (ok) {
             SDL_SetAtomicInt(&g_auto_ready, 1);
+        } else {
+            if (g_auto.req_cond) {
+                SDL_DestroyCondition(g_auto.req_cond);
+                g_auto.req_cond = NULL;
+            }
+            if (g_auto.req_lock) {
+                SDL_DestroyMutex(g_auto.req_lock);
+                g_auto.req_lock = NULL;
+            }
+            if (g_auto.lock) {
+                SDL_DestroyMutex(g_auto.lock);
+                g_auto.lock = NULL;
+            }
         }
         SDL_SetInitialized(&g_auto_init, ok);
         return ok;
@@ -510,6 +523,10 @@ static void jbuf_append_double(JsonBuf *jb, double v)
 static void jbuf_append_base64(JsonBuf *jb, const Uint8 *src, size_t len)
 {
     static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (len > (SIZE_MAX / 4u) * 3u - 2u) {
+        jb->oom = true;
+        return;
+    }
     const size_t out_len = ((len + 2u) / 3u) * 4u;
     if (!jbuf_reserve(jb, out_len)) {
         return;
@@ -978,7 +995,10 @@ static char *automation_exec_capture_main(bool raw_rgba)
             SDL_DestroySurface(snap);
             return automation_make_error_json("rgba_convert_failed");
         }
-        if (w <= 0 || h <= 0 || (size_t)w > (size_t)max_bytes / 4u || (size_t)h > ((size_t)max_bytes / 4u) / (size_t)w) {
+        if (w <= 0 || h <= 0 ||
+            (size_t)w > (size_t)max_bytes / 4u ||
+            (size_t)h > ((size_t)max_bytes / 4u) / (size_t)w ||
+            (size_t)w * 4u * (size_t)h > ((SIZE_MAX - 256u) / 4u) * 3u - 2u) {
             if (rgba != snap) {
                 SDL_DestroySurface(rgba);
             }
@@ -1051,7 +1071,8 @@ static char *automation_exec_capture_main(bool raw_rgba)
     }
     const bool saved = SDL_SavePNG_IO(snap, io, false);
     const Sint64 png_size = saved ? SDL_TellIO(io) : -1;
-    if (!saved || png_size <= 0 || (Uint64)png_size > (Uint64)max_bytes) {
+    const size_t max_b64_src = ((SIZE_MAX - 256u) / 4u) * 3u - 2u;
+    if (!saved || png_size <= 0 || (Uint64)png_size > (Uint64)max_bytes || (Uint64)png_size > (Uint64)max_b64_src) {
         SDL_CloseIO(io);
         SDL_DestroySurface(snap);
         return automation_make_error_json(saved ? "frame_exceeds_max_bytes" : "png_encode_failed");
@@ -1244,6 +1265,8 @@ static char *automation_exec_inject_input(const char *json)
             ev.type = SDL_EVENT_PEN_DOWN;
             ev.ptouch.windowID = (SDL_WindowID)win_id;
             ev.ptouch.which = (SDL_PenID)which;
+            ev.ptouch.pen_state = SDL_PEN_INPUT_DOWN;
+            ev.ptouch.down = true;
             ev.ptouch.x = (float)x;
             ev.ptouch.y = (float)y;
         } else if (SDL_strcmp(action, "up") == 0) {
@@ -1663,7 +1686,6 @@ static int SDLCALL automation_ipc_thread_fn(void *data)
 
         if (connected && SDL_GetAtomicInt(&g_auto.stop_requested) == 0) {
             automation_win_serve_client(pipe);
-            FlushFileBuffers(pipe);
         }
         if (connected) {
             DisconnectNamedPipe(pipe);

@@ -312,16 +312,19 @@ bool SDL_SendWindowEvent(SDL_Window *window, SDL_EventType windowevent, int data
     }
 
     if (windowevent == SDL_EVENT_WINDOW_CLOSE_REQUESTED && window_is_topmost && !SDL_HasActiveTrays()) {
-        int count = window ? 0 : 1;
-        for (SDL_Window *n = _this->windows; n; n = n->next) {
-            if (!n->parent && !(n->flags & SDL_WINDOW_HIDDEN)) {
-                ++count;
+        _this = SDL_GetVideoDevice();
+        if (_this && !_this->is_quitting) {
+            int count = window ? 0 : 1;
+            for (SDL_Window *n = _this->windows; n; n = n->next) {
+                if (!n->parent && !(n->flags & SDL_WINDOW_HIDDEN)) {
+                    ++count;
+                }
             }
-        }
 
-        if (count <= 1) {
-            if (SDL_GetHintBoolean(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, true)) {
-                SDL_SendQuit(); // This is the last window in the list, so send the SDL_EVENT_QUIT event
+            if (count <= 1) {
+                if (SDL_GetHintBoolean(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, true)) {
+                    SDL_SendQuit(); // This is the last window in the list, so send the SDL_EVENT_QUIT event
+                }
             }
         }
     }

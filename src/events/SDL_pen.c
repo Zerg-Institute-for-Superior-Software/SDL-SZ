@@ -394,6 +394,7 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
     SDL_PenDeviceType device_type = SDL_PEN_DEVICE_TYPE_UNKNOWN;
     float x = 0.0f;
     float y = 0.0f;
+    float pressure = 0.0f;
 
     // Pens lifted after mouse passthrough was enabled still go through, so they don't get stuck
     if (down && SDL_IsMousePassthroughWindow(window)) {
@@ -411,6 +412,7 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
         device_type = pen->info.device_type;
         x = pen->x;
         y = pen->y;
+        pressure = pen->axes[SDL_PEN_AXIS_PRESSURE];
 
         if (down && ((input_state & SDL_PEN_INPUT_DOWN) == 0)) {
             input_state |= SDL_PEN_INPUT_DOWN;
@@ -471,7 +473,7 @@ void SDL_SendPenTouch(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *windo
                 const float normalized_x = window ? (x / (float)window->w) : 0.0f;
                 const float normalized_y = window ? (y / (float)window->h) : 0.0f;
                 if (!pen_touching || (pen_touching == instance_id)) {
-                    SDL_SendTouch(timestamp, SDL_PEN_TOUCHID, SDL_BUTTON_LEFT, window, touchtype, normalized_x, normalized_y, pen->axes[SDL_PEN_AXIS_PRESSURE]);
+                    SDL_SendTouch(timestamp, SDL_PEN_TOUCHID, SDL_BUTTON_LEFT, window, touchtype, normalized_x, normalized_y, pressure);
                 }
             }
         }
@@ -548,20 +550,22 @@ void SDL_SendPenAxis(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *window
     }
 }
 
-static void EnsurePenProximity(Uint64 timestamp, SDL_Pen *pen, SDL_Window *window)
+static bool CheckPenNeedsProximityInLocked(SDL_Pen *pen)
 {
     if (pen->pending_proximity_out) {
         pen->pending_proximity_out = false;
-    } else if (!(pen->input_state & SDL_PEN_INPUT_IN_PROXIMITY)) {
-        SDL_SendPenProximity(timestamp, pen->instance_id, window, true, true);
+        return false;
     }
+    return !(pen->input_state & SDL_PEN_INPUT_IN_PROXIMITY);
 }
 
 void SDL_SendPenMotion(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *window, float x, float y)
 {
     bool send_event = false;
+    bool need_proximity_in = false;
     SDL_PenInputFlags input_state = 0;
     SDL_PenDeviceType device_type = SDL_PEN_DEVICE_TYPE_UNKNOWN;
+    float pressure = 0.0f;
 
     // note that this locks for _reading_ because the lock protects the
     // pen_devices array from being reallocated from under us, not the data in it;
@@ -570,17 +574,25 @@ void SDL_SendPenMotion(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *wind
     SDL_LockRWLockForReading(pen_device_rwlock);
     SDL_Pen *pen = FindPenByInstanceId(instance_id);
     if (pen) {
-        EnsurePenProximity(timestamp, pen, window);
+        need_proximity_in = CheckPenNeedsProximityInLocked(pen);
 
         if ((pen->x != x) || (pen->y != y)) {
             pen->x = x;  // we could do an SDL_SetAtomicInt here if we run into trouble...
             pen->y = y;  // we could do an SDL_SetAtomicInt here if we run into trouble...
             input_state = pen->input_state;
             device_type = pen->info.device_type;
+            pressure = pen->axes[SDL_PEN_AXIS_PRESSURE];
             send_event = true;
         }
     }
     SDL_UnlockRWLock(pen_device_rwlock);
+
+    if (need_proximity_in) {
+        SDL_SendPenProximity(timestamp, instance_id, window, true, true);
+        if (!SDL_IsMousePassthroughWindow(window)) {
+            input_state |= SDL_PEN_INPUT_IN_PROXIMITY;
+        }
+    }
 
     if (SDL_IsMousePassthroughWindow(window)) {
         return;
@@ -612,7 +624,7 @@ void SDL_SendPenMotion(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *wind
                     if (mouse->pen_touch_events) {
                         const float normalized_x = x / (float)window->w;
                         const float normalized_y = y / (float)window->h;
-                        SDL_SendTouchMotion(timestamp, SDL_PEN_TOUCHID, SDL_BUTTON_LEFT, window, normalized_x, normalized_y, pen->axes[SDL_PEN_AXIS_PRESSURE]);
+                        SDL_SendTouchMotion(timestamp, SDL_PEN_TOUCHID, SDL_BUTTON_LEFT, window, normalized_x, normalized_y, pressure);
                     }
                 } else if (pen_touching == 0) {  // send mouse motion (without a pressed button) for pens that aren't touching.
                     // this might cause a little chaos if you have multiple pens hovering at the same time, but this seems unlikely in the real world, and also something you did to yourself.  :)
@@ -672,10 +684,11 @@ void SDL_SendPenButton(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *wind
     // pen_devices array from being reallocated from under us, not the data in it;
     // we assume only one thread (in the backend) is modifying an individual pen at
     // a time, so it can update input state cleanly here.
+    bool need_proximity_in = false;
     SDL_LockRWLockForReading(pen_device_rwlock);
     SDL_Pen *pen = FindPenByInstanceId(instance_id);
     if (pen) {
-        EnsurePenProximity(timestamp, pen, window);
+        need_proximity_in = CheckPenNeedsProximityInLocked(pen);
         input_state = pen->input_state;
         device_type = pen->info.device_type;
         const SDL_PenInputFlags flag = (SDL_PenInputFlags) (1u << button);
@@ -692,6 +705,13 @@ void SDL_SendPenButton(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *wind
         pen->input_state = input_state;  // we could do an SDL_SetAtomicInt here if we run into trouble...
     }
     SDL_UnlockRWLock(pen_device_rwlock);
+
+    if (need_proximity_in) {
+        SDL_SendPenProximity(timestamp, instance_id, window, true, true);
+        if (!SDL_IsMousePassthroughWindow(window)) {
+            input_state |= SDL_PEN_INPUT_IN_PROXIMITY;
+        }
+    }
 
     if (send_event) {
         SendPenButtonEvents(timestamp, instance_id, window, button, down, input_state, x, y, device_type);
@@ -785,21 +805,51 @@ void SDL_SendPenProximity(Uint64 timestamp, SDL_PenID instance_id, SDL_Window *w
 void SDL_SendPendingPenProximity(void)
 {
     if (SDL_CompareAndSwapAtomicInt(&pending_proximity_out, true, false)) {
+        typedef struct PendingPenProximity
+        {
+            SDL_PenID instance_id;
+            SDL_WindowID window_id;
+        } PendingPenProximity;
+        PendingPenProximity stack_items[16];
+        PendingPenProximity *items = stack_items;
+        int capacity = (int)SDL_arraysize(stack_items);
+        int count = 0;
+
         SDL_LockRWLockForReading(pen_device_rwlock);
         for (int i = 0; i < pen_device_count; i++) {
             SDL_Pen *pen = &pen_devices[i];
             if (pen->pending_proximity_out) {
-                pen->pending_proximity_out = false;
-
-                // The window may already be gone, but the pen has to leave it anyway
-                SDL_Window *window = NULL;
-                if (pen->pending_proximity_window_id) {
-                    window = SDL_GetWindowFromID(pen->pending_proximity_window_id);
+                if (count == capacity) {
+                    const int new_cap = capacity * 2;
+                    PendingPenProximity *grown = (PendingPenProximity *)SDL_malloc((size_t)new_cap * sizeof(*grown));
+                    if (!grown) {
+                        SDL_SetAtomicInt(&pending_proximity_out, true);
+                        break;
+                    }
+                    SDL_memcpy(grown, items, (size_t)count * sizeof(*grown));
+                    if (items != stack_items) {
+                        SDL_free(items);
+                    }
+                    items = grown;
+                    capacity = new_cap;
                 }
-                SDL_SendPenProximity(0, pen->instance_id, window, false, true);
+                pen->pending_proximity_out = false;
+                items[count].instance_id = pen->instance_id;
+                items[count].window_id = pen->pending_proximity_window_id;
+                count++;
             }
         }
         SDL_UnlockRWLock(pen_device_rwlock);
+
+        for (int i = 0; i < count; i++) {
+            // The window may already be gone, but the pen has to leave it anyway
+            SDL_Window *window = items[i].window_id ? SDL_GetWindowFromID(items[i].window_id) : NULL;
+            SDL_SendPenProximity(0, items[i].instance_id, window, false, true);
+        }
+
+        if (items != stack_items) {
+            SDL_free(items);
+        }
     }
 }
 

@@ -1420,10 +1420,12 @@ static void WIN_FinishImplicitDrag(SDL_VideoData *videodata, bool send_drop)
         drop_window->internal->dock_target = NULL;
     }
     if (dock_target) {
+        const SDL_WindowID dock_target_id = dock_target->id;
         if (send_drop) {
             SDL_SendDropWindow(dock_target, drop_window);
+            dock_target = SDL_GetWindowFromID(dock_target_id);
         }
-        if (dock_target->is_dropping) {
+        if (dock_target && dock_target->is_dropping) {
             SDL_SendDropComplete(dock_target);
         }
     }
@@ -1435,30 +1437,43 @@ static void SendWindowDropData(SDL_WindowData *data)
         return;
     }
 
+    const SDL_WindowID drag_window_id = data->window->id;
     FindTopmostWindowData topmost_data;
     SDL_zero(topmost_data);
     topmost_data.dragging = data->window;
     if (GetCursorPos(&topmost_data.cursor)) {
         EnumWindows(FindTopmostSDLWindowProc, (LPARAM)&topmost_data);
+        const SDL_WindowID topmost_id = topmost_data.topmost ? topmost_data.topmost->id : 0;
         if (data->dock_target && data->dock_target != topmost_data.topmost) {
-            if (data->dock_target->is_dropping) {
-                SDL_SendDropComplete(data->dock_target);
-            }
+            SDL_Window *old_target = data->dock_target;
             data->dock_target = NULL;
+            if (old_target->is_dropping) {
+                SDL_SendDropComplete(old_target);
+            }
+            SDL_Window *drag_win = SDL_GetWindowFromID(drag_window_id);
+            if (!drag_win || !drag_win->internal) {
+                return;
+            }
+            data = drag_win->internal;
         }
-        if (topmost_data.topmost && topmost_data.topmost->internal) {
-            HWND target_hwnd = topmost_data.topmost->internal->hwnd;
+        SDL_Window *topmost = topmost_id ? SDL_GetWindowFromID(topmost_id) : NULL;
+        if (topmost && topmost->internal) {
+            HWND target_hwnd = topmost->internal->hwnd;
             RECT rect;
             SDL_zero(rect);
             if (GetClientRect(target_hwnd, &rect)) {
                 ClientToScreen(target_hwnd, (LPPOINT)&rect);
                 ClientToScreen(target_hwnd, (LPPOINT)&rect + 1);
-                SDL_SendDropPosition(topmost_data.topmost,
+                SDL_SendDropPosition(topmost,
                                      (float)(topmost_data.cursor.x - rect.left),
                                      (float)(topmost_data.cursor.y - rect.top),
                                      data->window);
             }
-            data->dock_target = topmost_data.topmost;
+            SDL_Window *drag_win = SDL_GetWindowFromID(drag_window_id);
+            topmost = SDL_GetWindowFromID(topmost_id);
+            if (drag_win && drag_win->internal) {
+                drag_win->internal->dock_target = topmost;
+            }
         }
     }
 }
@@ -1829,6 +1844,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (!(wParam & MK_LBUTTON)) {
                 WIN_FinishImplicitDrag(data->videodata, true);
             } else {
+                const SDL_WindowID drag_id = data->videodata->implicit_drag->id;
                 SDL_WindowData *drag = data->videodata->implicit_drag->internal;
                 POINT pt;
                 SDL_zero(pt);
@@ -1836,7 +1852,10 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     SetWindowPos(drag->hwnd, 0, pt.x + drag->drag_offset.x, pt.y + drag->drag_offset.y, 0, 0,
                                  SWP_NOSIZE | SWP_NOREDRAW | SWP_NOZORDER | SWP_NOCOPYBITS);
                 }
-                SendWindowDropData(drag);
+                SDL_Window *drag_win = SDL_GetWindowFromID(drag_id);
+                if (drag_win && drag_win->internal) {
+                    SendWindowDropData(drag_win->internal);
+                }
             }
         }
 #endif
@@ -2398,12 +2417,20 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_EXITSIZEMOVE:
     {
         if (data->dock_target) {
+            const SDL_WindowID self_id = data->window->id;
             SDL_Window *dock_target = data->dock_target;
+            const SDL_WindowID dock_target_id = dock_target->id;
             data->dock_target = NULL;
             SDL_SendDropWindow(dock_target, data->window);
-            if (dock_target->is_dropping) {
+            dock_target = SDL_GetWindowFromID(dock_target_id);
+            if (dock_target && dock_target->is_dropping) {
                 SDL_SendDropComplete(dock_target);
             }
+            SDL_Window *self_win = SDL_GetWindowFromID(self_id);
+            if (!self_win || !self_win->internal) {
+                break;
+            }
+            data = self_win->internal;
         }
     }
         SDL_FALLTHROUGH;

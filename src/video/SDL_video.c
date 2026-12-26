@@ -401,6 +401,7 @@ static bool SDL_CreateWindowTexture(SDL_VideoDevice *_this, SDL_Window *window, 
             return false;
         }
         if (!SDL_SetPointerProperty(props, SDL_PROP_WINDOW_TEXTUREDATA_POINTER, data)) {
+            SDL_free(data);
             SDL_DestroyRenderer(renderer);
             return false;
         }
@@ -4205,6 +4206,12 @@ bool SDL_SetWindowParent(SDL_Window *window, SDL_Window *parent)
         return SDL_SetError("Cannot set the parent of a window to itself.");
     }
 
+    for (SDL_Window *ancestor = parent; ancestor; ancestor = ancestor->parent) {
+        if (ancestor == window) {
+            return SDL_SetError("Cannot create a window parent cycle.");
+        }
+    }
+
     if (!_this->SetWindowParent) {
         return SDL_Unsupported();
     }
@@ -4218,7 +4225,9 @@ bool SDL_SetWindowParent(SDL_Window *window, SDL_Window *parent)
     }
 
     const bool ret = _this->SetWindowParent(_this, window, parent);
-    SDL_UpdateWindowHierarchy(window, ret ? parent : NULL);
+    if (ret) {
+        SDL_UpdateWindowHierarchy(window, parent);
+    }
 
     return ret;
 }
@@ -5288,9 +5297,12 @@ bool SDL_GL_ExtensionSupported(const char *extension)
     const char *start;
     const char *where, *terminator;
 
-    // Extension names should not have spaces.
+    // Extension names should not be NULL, empty, or have spaces.
+    if (!extension || *extension == '\0') {
+        return false;
+    }
     where = SDL_strchr(extension, ' ');
-    if (where || *extension == '\0') {
+    if (where) {
         return false;
     }
     // See if there's a hint or environment variable override
@@ -5324,7 +5336,7 @@ bool SDL_GL_ExtensionSupported(const char *extension)
         glGetIntegervFunc(GL_NUM_EXTENSIONS, &num_exts);
         for (i = 0; i < num_exts; i++) {
             const char *thisext = (const char *)glGetStringiFunc(GL_EXTENSIONS, i);
-            if (SDL_strcmp(thisext, extension) == 0) {
+            if (thisext && SDL_strcmp(thisext, extension) == 0) {
                 return true;
             }
         }

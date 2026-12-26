@@ -7057,7 +7057,7 @@ static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void 
                 break;
             }
             const Uint64 remNs = timeoutNs - elapsed;
-            const Uint64 ms = (remNs + 999999ULL) / 1000000ULL;
+            const Uint64 ms = (remNs / 1000000ULL) + ((remNs % 1000000ULL) ? 1ULL : 0ULL);
             waitMs = (ms >= (Uint64)0xFFFFFFFEu) ? (DWORD)0xFFFFFFFEu : (DWORD)ms;
         }
 
@@ -7066,7 +7066,8 @@ static bool D3D12_WaitNativeTimelineSemaphore(SDL_GPURenderer *driverData, void 
             satisfied = true;
             break;
         }
-        if (wr == WAIT_TIMEOUT || wr == WAIT_FAILED) {
+        if (wr == WAIT_FAILED ||
+            (wr == WAIT_TIMEOUT && (timeoutNs != SDL_MAX_UINT64) && ((SDL_GetTicksNS() - startNs) >= timeoutNs))) {
             break;
         }
     }

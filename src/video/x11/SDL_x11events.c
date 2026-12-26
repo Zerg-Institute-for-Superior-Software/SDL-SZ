@@ -1383,17 +1383,25 @@ void X11_HandleButtonRelease(SDL_VideoDevice *_this, SDL_WindowData *windowdata,
             SDL_VideoData *videodata = _this->internal;
             if (windowdata->drop_target) {
                 SDL_Window *drop_target = windowdata->drop_target;
+                const SDL_WindowID drop_target_id = drop_target->id;
                 windowdata->drop_target = NULL;
                 SDL_SendDropWindow(drop_target, windowdata->window);
-                SDL_SendDropComplete(drop_target);
+                drop_target = SDL_GetWindowFromID(drop_target_id);
+                if (drop_target && drop_target->is_dropping) {
+                    SDL_SendDropComplete(drop_target);
+                }
             } else if (videodata->implicit_drag && videodata->implicit_drag->internal &&
                        videodata->implicit_drag->internal->drop_target) {
                 SDL_Window *drag_window = videodata->implicit_drag;
                 SDL_Window *drop_target = drag_window->internal->drop_target;
+                const SDL_WindowID drop_target_id = drop_target->id;
                 drag_window->internal->drop_target = NULL;
                 videodata->implicit_drag = NULL;
                 SDL_SendDropWindow(drop_target, drag_window);
-                SDL_SendDropComplete(drop_target);
+                drop_target = SDL_GetWindowFromID(drop_target_id);
+                if (drop_target && drop_target->is_dropping) {
+                    SDL_SendDropComplete(drop_target);
+                }
             }
             videodata->implicit_drag = NULL;
         }
@@ -1941,8 +1949,14 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
             data->emit_size_move_after_property_notify = true;
         }
 
+        const SDL_WindowID configure_window_id = data->window->id;
         if (!data->emit_size_move_after_property_notify) {
             X11_EmitConfigureNotifyEvents(data, &xevent->xconfigure);
+            SDL_Window *live_win = SDL_GetWindowFromID(configure_window_id);
+            if (!live_win || !live_win->internal) {
+                break;
+            }
+            data = live_win->internal;
         }
 
         /* Send drop events for moving, dockable windows.
@@ -1962,15 +1976,28 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
                 y = data->window->y + (mouse ? (int)SDL_floorf(mouse->y) : 0);
             }
             SDL_WindowData *topmost = X11_FindTopmostForPoint(videodata, x, y, data);
+            const SDL_WindowID topmost_id = (topmost && topmost->window) ? topmost->window->id : 0;
             if (data->drop_target && (!topmost || data->drop_target != topmost->window)) {
-                if (data->drop_target->is_dropping) {
-                    SDL_SendDropComplete(data->drop_target);
-                }
+                SDL_Window *old_target = data->drop_target;
                 data->drop_target = NULL;
+                if (old_target->is_dropping) {
+                    SDL_SendDropComplete(old_target);
+                }
+                SDL_Window *live_win = SDL_GetWindowFromID(configure_window_id);
+                if (!live_win || !live_win->internal) {
+                    break;
+                }
+                data = live_win->internal;
             }
-            if (topmost) {
-                SDL_SendDropPosition(topmost->window, (float)(x - topmost->window->x), (float)(y - topmost->window->y), data->window);
-                data->drop_target = topmost->window;
+            SDL_Window *topmost_win = topmost_id ? SDL_GetWindowFromID(topmost_id) : NULL;
+            if (topmost_win) {
+                SDL_SendDropPosition(topmost_win, (float)(x - topmost_win->x), (float)(y - topmost_win->y), data->window);
+                SDL_Window *live_win = SDL_GetWindowFromID(configure_window_id);
+                if (!live_win || !live_win->internal) {
+                    break;
+                }
+                data = live_win->internal;
+                data->drop_target = SDL_GetWindowFromID(topmost_id);
             }
         }
 

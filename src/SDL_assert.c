@@ -50,8 +50,10 @@ static SDL_AssertState SDLCALL SDL_PromptAssertion(const SDL_AssertData *data, v
 static SDL_AssertData *triggered_assertions = NULL;
 
 #ifndef SDL_THREADS_DISABLED
+static SDL_SpinLock assertion_spinlock = 0;
 static SDL_Mutex *assertion_mutex = NULL;
 #endif
+static int assertion_running = 0;
 
 // This guards the handler and its userdata. It isn't assertion_mutex, because that is held while a handler is running.
 static SDL_SpinLock assertion_handler_lock = 0;
@@ -320,21 +322,20 @@ static SDL_AssertState SDLCALL SDL_PromptAssertion(const SDL_AssertData *data, v
 SDL_AssertState SDL_ReportAssertion(SDL_AssertData *data, const char *func, const char *file, int line)
 {
     SDL_AssertState state = SDL_ASSERTION_IGNORE;
-    static int assertion_running = 0;
 
 #ifndef SDL_THREADS_DISABLED
-    static SDL_SpinLock spinlock = 0;
-    SDL_LockSpinlock(&spinlock);
+    SDL_LockSpinlock(&assertion_spinlock);
     if (!assertion_mutex) { // never called SDL_Init()?
         assertion_mutex = SDL_CreateMutex();
         if (!assertion_mutex) {
-            SDL_UnlockSpinlock(&spinlock);
+            SDL_UnlockSpinlock(&assertion_spinlock);
             return SDL_ASSERTION_IGNORE; // oh well, I guess.
         }
     }
-    SDL_UnlockSpinlock(&spinlock);
+    SDL_Mutex *mutex = assertion_mutex;
+    SDL_UnlockSpinlock(&assertion_spinlock);
 
-    SDL_LockMutex(assertion_mutex);
+    SDL_LockMutex(mutex);
 #endif // !SDL_THREADS_DISABLED
 
     // doing this because Visual C is upset over assigning in the macro.
@@ -387,7 +388,7 @@ SDL_AssertState SDL_ReportAssertion(SDL_AssertData *data, const char *func, cons
     assertion_running--;
 
 #ifndef SDL_THREADS_DISABLED
-    SDL_UnlockMutex(assertion_mutex);
+    SDL_UnlockMutex(mutex);
 #endif
 
     return state;
@@ -398,10 +399,12 @@ void SDL_AssertionsQuit(void)
 #if SDL_ASSERT_LEVEL > 0
     SDL_GenerateAssertionReport();
 #ifndef SDL_THREADS_DISABLED
-    if (assertion_mutex) {
+    SDL_LockSpinlock(&assertion_spinlock);
+    if (assertion_mutex && assertion_running == 0) {
         SDL_DestroyMutex(assertion_mutex);
         assertion_mutex = NULL;
     }
+    SDL_UnlockSpinlock(&assertion_spinlock);
 #endif
 #endif // SDL_ASSERT_LEVEL > 0
 }

@@ -1061,20 +1061,22 @@ static void data_device_handle_leave(void *data, struct wl_data_device *wl_data_
     Wayland_DataDevice *data_device = data;
 
     if (data_device->drag_offer) {
+        SDL_WaylandDataOffer *drag_offer = data_device->drag_offer;
+        const uint32_t offer_id = WAYLAND_wl_proxy_get_id((struct wl_proxy *)drag_offer->offer);
+        const uint32_t drag_serial = data_device->drag_serial;
+        data_device->drag_offer = NULL;
         if (data_device->dnd_window && data_device->dnd_window->is_dropping) {
+            const SDL_WindowID dnd_window_id = SDL_GetWindowID(data_device->dnd_window);
             SDL_SendDropComplete(data_device->dnd_window);
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                          ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x from window %" SDL_PRIu32 " for serial %" SDL_PRIu32,
-                         WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
-                         SDL_GetWindowID(data_device->dnd_window), data_device->drag_serial);
+                         offer_id, dnd_window_id, drag_serial);
         } else {
             SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                          ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x for serial %" SDL_PRIu32,
-                         WAYLAND_wl_proxy_get_id((struct wl_proxy *)data_device->drag_offer->offer),
-                         data_device->drag_serial);
+                         offer_id, drag_serial);
         }
-        DestroyDataOffer(data_device->drag_offer);
-        data_device->drag_offer = NULL;
+        DestroyDataOffer(drag_offer);
     } else {
         SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
                      ". In wl_data_device_listener . data_device_handle_leave on data_offer 0x%08x for serial %d",
@@ -1307,12 +1309,15 @@ static void data_device_handle_drop(void *data, struct wl_data_device *wl_data_d
             SDL_SendDropComplete(data_device->dnd_window);
         }
     } else if (offer && data_device->dnd_window && data_device->has_mime_window) {
+        SDL_Window *dnd_window = data_device->dnd_window;
+        const SDL_WindowID dnd_window_id = dnd_window->id;
         SDL_Window *drag_window = (SDL_Window *)offer->userdata;
-        if (drag_window && data_device->dnd_window != drag_window) {
-            SDL_SendDropWindow(data_device->dnd_window, drag_window);
+        if (drag_window && dnd_window != drag_window) {
+            SDL_SendDropWindow(dnd_window, drag_window);
+            dnd_window = SDL_GetWindowFromID(dnd_window_id);
         }
-        if (data_device->dnd_window->is_dropping) {
-            SDL_SendDropComplete(data_device->dnd_window);
+        if (dnd_window && dnd_window->is_dropping) {
+            SDL_SendDropComplete(dnd_window);
         }
         if (wl_data_offer_get_version(offer->offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) {
             wl_data_offer_finish(offer->offer);

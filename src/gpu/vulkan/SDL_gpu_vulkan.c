@@ -16723,8 +16723,10 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
 
     ASSIGN_DRIVER(VULKAN)
     result->QueryTier2Capabilities = VULKAN_QueryTier2Capabilities;
-    result->DrawPrimitivesIndirectCount = VULKAN_DrawPrimitivesIndirectCount;
-    result->DrawIndexedPrimitivesIndirectCount = VULKAN_DrawIndexedPrimitivesIndirectCount;
+    if (renderer->supportsDrawIndirectCount) {
+        result->DrawPrimitivesIndirectCount = VULKAN_DrawPrimitivesIndirectCount;
+        result->DrawIndexedPrimitivesIndirectCount = VULKAN_DrawIndexedPrimitivesIndirectCount;
+    }
 
     result->driverData = (SDL_GPURenderer *)renderer;
     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;

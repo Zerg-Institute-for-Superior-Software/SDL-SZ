@@ -219,13 +219,15 @@ SDL_Finger **SDL_GetTouchFingers(SDL_TouchID touchID, int *count)
             return NULL;
         }
 
-        // Create a snapshot of the current finger state
-        fingers = (SDL_Finger **)SDL_malloc((touch->num_fingers + 1) * sizeof(*fingers) + touch->num_fingers * sizeof(**fingers));
+        // Create a snapshot of the current finger state (align finger_data for 64-bit SDL_FingerID on 32-bit targets)
+        const size_t align = SDL_max(sizeof(SDL_Finger *), sizeof(Uint64));
+        const size_t ptr_bytes = (((size_t)(touch->num_fingers + 1) * sizeof(*fingers)) + align - 1u) & ~(align - 1u);
+        fingers = (SDL_Finger **)SDL_malloc(ptr_bytes + (size_t)touch->num_fingers * sizeof(**fingers));
         if (!fingers) {
             SDL_UnlockTouch();
             return NULL;
         }
-        finger_data = (SDL_Finger *)(fingers + (touch->num_fingers + 1));
+        finger_data = (SDL_Finger *)((Uint8 *)fingers + ptr_bytes);
 
         for (int i = 0; i < touch->num_fingers; ++i) {
             fingers[i] = &finger_data[i];
@@ -391,9 +393,14 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
                                 if (pos_y > (float)(window->h - 1)) {
                                     pos_y = (float)(window->h - 1);
                                 }
+                                const SDL_WindowID synthetic_window_id = window->id;
                                 SDL_SendMouseMotion(timestamp, window, SDL_TOUCH_MOUSEID, false, pos_x, pos_y);
-                                SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, true);
-                                finger_pressed_mouse = !SDL_IsMousePassthroughWindow(window);
+                                window = SDL_GetWindowFromID(synthetic_window_id);
+                                if (window) {
+                                    SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, true);
+                                    window = SDL_GetWindowFromID(synthetic_window_id);
+                                }
+                                finger_pressed_mouse = (window != NULL) && !SDL_IsMousePassthroughWindow(window);
                             }
                             finger_touching = true;
                             track_touchid = id;
@@ -403,7 +410,9 @@ void SDL_SendTouch(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid, SDL_
                         if (finger_touching == true && track_touchid == id && track_fingerid == fingerid) {
                             // The window may be gone when the finger is lifted
                             if (finger_pressed_mouse) {
+                                const SDL_WindowID synthetic_window_id = window ? window->id : 0;
                                 SDL_SendMouseButton(timestamp, window, SDL_TOUCH_MOUSEID, SDL_BUTTON_LEFT, false);
+                                window = synthetic_window_id ? SDL_GetWindowFromID(synthetic_window_id) : NULL;
                                 finger_pressed_mouse = false;
                             }
                             finger_touching = false;
@@ -525,7 +534,9 @@ void SDL_SendTouchMotion(Uint64 timestamp, SDL_TouchID id, SDL_FingerID fingerid
                             if (pos_y > (float)(window->h - 1)) {
                                 pos_y = (float)(window->h - 1);
                             }
+                            const SDL_WindowID synthetic_window_id = window->id;
                             SDL_SendMouseMotion(timestamp, window, SDL_TOUCH_MOUSEID, false, pos_x, pos_y);
+                            window = SDL_GetWindowFromID(synthetic_window_id);
                         }
                     }
                 }
@@ -691,10 +702,10 @@ int SDL_SendPinch(SDL_EventType type, Uint64 timestamp, SDL_Window *window, floa
         event.type = type;
         event.common.timestamp = timestamp;
         event.pinch.scale = scale;
-        event.pinch.span_x = span_x >= 0.0f ? (span_x * (float)window->w) : -1.0f;
-        event.pinch.span_y = span_y >= 0.0f ? (span_y * (float)window->h) : -1.0f;
-        event.pinch.focus_x = focus_x >= 0.0f ? (focus_x * (float)window->w) : -1.0f;
-        event.pinch.focus_y = focus_y >= 0.0f ? (focus_y * (float)window->h) : -1.0f;
+        event.pinch.span_x = (window && span_x >= 0.0f) ? (span_x * (float)window->w) : -1.0f;
+        event.pinch.span_y = (window && span_y >= 0.0f) ? (span_y * (float)window->h) : -1.0f;
+        event.pinch.focus_x = (window && focus_x >= 0.0f) ? (focus_x * (float)window->w) : -1.0f;
+        event.pinch.focus_y = (window && focus_y >= 0.0f) ? (focus_y * (float)window->h) : -1.0f;
         event.pinch.windowID = window ? SDL_GetWindowID(window) : 0;
         posted = (SDL_PushEvent(&event) > 0);
     }
