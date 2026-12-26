@@ -18,4 +18,5 @@ add_sdl_regression_test(string_scan
         white_space_is_text
         white_space_before_percent
         base_after_plus_sign
+        unsigned_width_and_suppressed_n
 )

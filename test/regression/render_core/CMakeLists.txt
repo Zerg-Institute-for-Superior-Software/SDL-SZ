@@ -16,4 +16,5 @@ add_sdl_regression_test(render_core
         partly_outside_texture_locks
         window_shape_with_gpu_state
         rotation_by_many_turns
+        geometry_negative_indices_and_empty_clip_blendfill
 )

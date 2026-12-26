@@ -1484,6 +1484,182 @@ static void simd_dispatch_kernels_guard_pages(void)
     set_simd_mask("");
 }
 
+static int SDLCALL cmp_i32_intmin(const void *a, const void *b)
+{
+    const Sint32 va = *(const Sint32 *)a;
+    const Sint32 vb = *(const Sint32 *)b;
+    if (va < vb) {
+        return SDL_MIN_SINT32;
+    }
+    if (va > vb) {
+        return SDL_MAX_SINT32;
+    }
+    return 0;
+}
+
+static int SDLCALL cmp_u64(const void *a, const void *b)
+{
+    const Uint64 va = *(const Uint64 *)a;
+    const Uint64 vb = *(const Uint64 *)b;
+    return (va < vb) ? -1 : ((va > vb) ? 1 : 0);
+}
+
+typedef struct Odd12
+{
+    Uint32 key;
+    Uint32 tag;
+    Uint32 aux;
+} Odd12;
+
+static int SDLCALL cmp_odd12(const void *a, const void *b)
+{
+    const Odd12 *pa = (const Odd12 *)a;
+    const Odd12 *pb = (const Odd12 *)b;
+    return (pa->key < pb->key) ? -1 : ((pa->key > pb->key) ? 1 : 0);
+}
+
+static void stretch_linear_and_qsort_differential(void)
+{
+    /* Part A: Guard-paged differential test of SDL_BlitSurfaceScaled(LINEAR) across all SIMD tiers (incl. AVX2 & 2x fast path) */
+    static const struct
+    {
+        int sw, sh, dw, dh;
+    } cases_wh[] = {
+        { 1, 1, 2, 2 },
+        { 3, 3, 6, 6 },
+        { 7, 5, 14, 10 },
+        { 16, 8, 32, 16 },
+        { 33, 17, 66, 34 },
+        { 64, 32, 128, 64 },
+        { 17, 13, 29, 21 },
+        { 63, 31, 97, 45 },
+        { 97, 45, 31, 19 },
+        { 65, 19, 17, 11 }
+    };
+
+    SimdTier tiers[12];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+    REQUIRE(num_tiers > 0);
+
+    for (size_t ci = 0; ci < SDL_arraysize(cases_wh); ++ci) {
+        const int sw = cases_wh[ci].sw;
+        const int sh = cases_wh[ci].sh;
+        const int dw = cases_wh[ci].dw;
+        const int dh = cases_wh[ci].dh;
+        const int spitch = sw * 4 + ((ci & 1u) ? 4 : 0);
+        const int dpitch = dw * 4 + ((ci & 2u) ? 4 : 0);
+        const size_t ssize = (size_t)spitch * (size_t)sh;
+        const size_t dsize = (size_t)dpitch * (size_t)dh;
+
+        GuardBuf ref_src, ref_dst;
+        guard_buf_alloc(&ref_src, ssize, GUARD_EDGE_RIGHT, 0, 0xA5);
+        guard_buf_alloc(&ref_dst, dsize, GUARD_EDGE_RIGHT, 0, 0x5A);
+        fill_pattern(ref_src.ptr, ssize, (Uint64)(ci * 313 + 17));
+        SDL_memset(ref_dst.ptr, 0x22, dsize);
+
+        set_simd_mask("-all");
+        SDL_Surface *rs = SDL_CreateSurfaceFrom(sw, sh, SDL_PIXELFORMAT_ARGB8888, ref_src.ptr, spitch);
+        SDL_Surface *rd = SDL_CreateSurfaceFrom(dw, dh, SDL_PIXELFORMAT_ARGB8888, ref_dst.ptr, dpitch);
+        REQUIRE(rs != NULL && rd != NULL);
+        REQUIRE(SDL_SetSurfaceBlendMode(rs, SDL_BLENDMODE_NONE));
+        REQUIRE(SDL_BlitSurfaceScaled(rs, NULL, rd, NULL, SDL_SCALEMODE_LINEAR));
+        CHECK(guard_buf_check_poison(&ref_src));
+        CHECK(guard_buf_check_poison(&ref_dst));
+        SDL_DestroySurface(rs);
+        SDL_DestroySurface(rd);
+
+        for (size_t ti = 0; ti < num_tiers; ++ti) {
+            set_simd_mask(tiers[ti].mask);
+            for (int pass = 0; pass < 2; ++pass) {
+                const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                const size_t align = (pass == 0) ? 0u : (((ci * 7u + ti * 3u) % 16u) * 4u);
+                GuardBuf sb, db;
+                guard_buf_alloc(&sb, ssize, edge, align, 0xA5);
+                guard_buf_alloc(&db, dsize, edge, align, 0x5A);
+                SDL_memcpy(sb.ptr, ref_src.ptr, ssize);
+                SDL_memset(db.ptr, 0x22, dsize);
+
+                SDL_Surface *ss = SDL_CreateSurfaceFrom(sw, sh, SDL_PIXELFORMAT_ARGB8888, sb.ptr, spitch);
+                SDL_Surface *ds = SDL_CreateSurfaceFrom(dw, dh, SDL_PIXELFORMAT_ARGB8888, db.ptr, dpitch);
+                REQUIRE(ss != NULL && ds != NULL);
+                REQUIRE(SDL_SetSurfaceBlendMode(ss, SDL_BLENDMODE_NONE));
+                REQUIRE(SDL_BlitSurfaceScaled(ss, NULL, ds, NULL, SDL_SCALEMODE_LINEAR));
+                CHECK(guard_buf_check_poison(&sb));
+                CHECK(guard_buf_check_poison(&db));
+
+                int max_diff = 0;
+                for (int y = 0; y < dh; ++y) {
+                    const Uint8 *g = db.ptr + (size_t)y * (size_t)dpitch;
+                    const Uint8 *e = ref_dst.ptr + (size_t)y * (size_t)dpitch;
+                    for (int x = 0; x < dw * 4; ++x) {
+                        const int d = SDL_abs((int)g[x] - (int)e[x]);
+                        if (d > max_diff) {
+                            max_diff = d;
+                        }
+                    }
+                }
+                CHECK(max_diff <= 1);
+
+                SDL_DestroySurface(ss);
+                SDL_DestroySurface(ds);
+                guard_buf_free(&sb);
+                guard_buf_free(&db);
+            }
+        }
+        guard_buf_free(&ref_src);
+        guard_buf_free(&ref_dst);
+    }
+    set_simd_mask("");
+
+    /* Part B: SDL_qsort 4B (with INT_MIN comparator), 8B, and 12B across adversarial distributions */
+    const size_t N = 2048u;
+    Sint32 *a32 = (Sint32 *)SDL_malloc(N * sizeof(Sint32));
+    Uint64 *a64 = (Uint64 *)SDL_malloc(N * sizeof(Uint64));
+    Odd12 *a12 = (Odd12 *)SDL_malloc(N * sizeof(Odd12));
+    REQUIRE(a32 != NULL && a64 != NULL && a12 != NULL);
+
+    for (int pat = 0; pat < 5; ++pat) {
+        Uint64 seed = 0x123456789ABCDEF0ULL ^ (Uint64)(pat * 997 + 1);
+        for (size_t i = 0; i < N; ++i) {
+            Sint32 v = 0;
+            if (pat == 0) {
+                v = (Sint32)i; /* already sorted */
+            } else if (pat == 1) {
+                v = (Sint32)(N - i); /* reverse sorted */
+            } else if (pat == 2) {
+                v = 42; /* all equal */
+            } else if (pat == 3) {
+                v = (i < N / 2u) ? (Sint32)i : (Sint32)(N - i); /* organ pipe */
+            } else {
+                v = (Sint32)(prng_next(&seed) & 0xFFFFFFFFu); /* random */
+            }
+            a32[i] = v;
+            a64[i] = (Uint64)(Uint32)v ^ ((Uint64)(i & 7u) << 40);
+            a12[i].key = (Uint32)v;
+            a12[i].tag = (Uint32)(v ^ 0x5A5A5A5Au);
+            a12[i].aux = (Uint32)(v + 17);
+        }
+
+        SDL_qsort(a32, N, sizeof(Sint32), cmp_i32_intmin);
+        SDL_qsort(a64, N, sizeof(Uint64), cmp_u64);
+        SDL_qsort(a12, N, sizeof(Odd12), cmp_odd12);
+
+        for (size_t i = 1; i < N; ++i) {
+            CHECK(a32[i - 1] <= a32[i]);
+            CHECK(a64[i - 1] <= a64[i]);
+            CHECK(a12[i - 1].key <= a12[i].key);
+        }
+        for (size_t i = 0; i < N; ++i) {
+            CHECK_INT(a12[i].tag, a12[i].key ^ 0x5A5A5A5Au);
+            CHECK_INT(a12[i].aux, a12[i].key + 17u);
+        }
+    }
+
+    SDL_free(a32);
+    SDL_free(a64);
+    SDL_free(a12);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Entry Point                                                               */
 /* ------------------------------------------------------------------------- */
@@ -1496,6 +1672,7 @@ static const RegressionCase cases[] = {
     { "audio_convert_and_resample_guard_pages", audio_convert_and_resample_guard_pages },
     { "checksum_and_hash_guard_pages", checksum_and_hash_guard_pages },
     { "simd_dispatch_kernels_guard_pages", simd_dispatch_kernels_guard_pages },
+    { "stretch_linear_and_qsort_differential", stretch_linear_and_qsort_differential },
     { NULL, NULL }
 };
 

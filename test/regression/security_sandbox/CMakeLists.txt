@@ -12,4 +12,5 @@ add_sdl_regression_test(security_sandbox
         sandbox_decode_hint_transparent_routing
         sandbox_decode_subprocess_timeout_kill
         hardened_prevalidation_copy_budget_and_rename_depth
+        storage_path_hardening_ads_reserved_and_ctrl
 )

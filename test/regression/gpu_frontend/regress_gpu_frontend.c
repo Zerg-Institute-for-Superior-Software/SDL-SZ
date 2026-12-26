@@ -1693,6 +1693,71 @@ static void dual_source_blending_validation(void)
     SDL_Quit();
 }
 
+static void overflow_and_invalid_enum_guards(void)
+{
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    /* 1. SDL_CalculateGPUTextureFormatSize overflow & invalid format must return 0 cleanly */
+    CHECK_INT(SDL_CalculateGPUTextureFormatSize(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 65536u, 65536u, 1u), 0);
+    CHECK_INT(SDL_CalculateGPUTextureFormatSize(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_MAX_UINT32, 4u, 1u), 0);
+    CHECK_INT(SDL_CalculateGPUTextureFormatSize(SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_MAX_UINT32, 4u, 1u), 0);
+    CHECK_INT(SDL_CalculateGPUTextureFormatSize(SDL_GPU_TEXTUREFORMAT_INVALID, 16u, 16u, 1u), 0);
+    CHECK_INT(SDL_CalculateGPUTextureFormatSize(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 16u, 16u, 1u), 1024u);
+
+    /* 2. SDL_GPUTextureSupportsFormat with out-of-range enum must return false even with debug_mode == false */
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_PropertiesID props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, DRIVER_NAME);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+    SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+
+    CHECK(!SDL_GPUTextureSupportsFormat(device, (SDL_GPUTextureFormat)9999, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE));
+    CHECK(!SDL_GPUTextureSupportsFormat(device, (SDL_GPUTextureFormat)-1, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_WRITE));
+
+    /* 3. Uint32 wraparound in BindGPU* (first_slot + num_bindings wrapping below MAX) must be rejected without calling backend */
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cb != NULL);
+    FakeCommandBuffer *fake_cb = (FakeCommandBuffer *)cb;
+    SDL_GPUTexture *color_tex = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1);
+    REQUIRE(color_tex != NULL);
+
+    SDL_GPUColorTargetInfo ct;
+    SDL_zero(ct);
+    ct.texture = color_tex;
+    ct.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    ct.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &ct, 1, NULL);
+    REQUIRE(rp != NULL);
+
+    const int calls_before = fake_cb->num_backend_calls;
+    SDL_GPUBufferBinding vbs[2];
+    SDL_zeroa(vbs);
+    SDL_GPUTextureSamplerBinding sbs[2];
+    SDL_zeroa(sbs);
+    SDL_BindGPUVertexBuffers(rp, 0xFFFFFFFFu, vbs, 2u);
+    SDL_BindGPUVertexSamplers(rp, 0xFFFFFFFFu, sbs, 2u);
+    SDL_BindGPUFragmentSamplers(rp, 0xFFFFFFFFu, sbs, 2u);
+    CHECK_INT(fake_cb->num_backend_calls, calls_before);
+
+    SDL_EndGPURenderPass(rp);
+
+    /* 4. Render pass on a non-graphics command buffer must fail BEFORE calling backend BeginRenderPass */
+    fake_cb->common.queue_type = SDL_GPU_QUEUE_TRANSFER;
+    const int calls_before_bad_rp = fake_cb->num_backend_calls;
+    CHECK(SDL_BeginGPURenderPass(cb, &ct, 1, NULL) == NULL);
+    CHECK_INT(fake_cb->num_backend_calls, calls_before_bad_rp);
+    fake_cb->common.queue_type = SDL_GPU_QUEUE_GRAPHICS;
+
+    CHECK(SDL_SubmitGPUCommandBuffer(cb));
+    SDL_ReleaseGPUTexture(device, color_tex);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyProperties(props);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -1706,6 +1771,7 @@ static const RegressionCase cases[] = {
     { "resource_usage_validation", resource_usage_validation },
     { "create_device_properties_oom", create_device_properties_oom },
     { "dual_source_blending_validation", dual_source_blending_validation },
+    { "overflow_and_invalid_enum_guards", overflow_and_invalid_enum_guards },
     { NULL, NULL }
 };
 

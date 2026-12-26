@@ -270,7 +270,7 @@ static void ir_pointer_mouse_and_hints(void)
         pkt[0] = k_eWiiInputReportIDs_ButtonData6;
         PackBasicIRPoints(pkt + 3, 400, 300, 600, 300);
         SDL_memcpy(ctx->m_rgucReadBuffer, pkt, sizeof(pkt));
-        HandleInput(ctx, &joystick);
+        HandleInput(ctx, &joystick, (int)sizeof(pkt));
     }
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_MOUSE_MOTION) {
@@ -286,7 +286,7 @@ static void ir_pointer_mouse_and_hints(void)
         pkt[0] = k_eWiiInputReportIDs_ButtonData6;
         PackBasicIRPoints(pkt + 3, 360, 340, 560, 340);
         SDL_memcpy(ctx->m_rgucReadBuffer, pkt, sizeof(pkt));
-        HandleInput(ctx, &joystick);
+        HandleInput(ctx, &joystick, (int)sizeof(pkt));
     }
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_MOUSE_MOTION) {
@@ -308,7 +308,7 @@ static void ir_pointer_mouse_and_hints(void)
         pkt[0] = k_eWiiInputReportIDs_ButtonData6;
         PackBasicIRPoints(pkt + 3, 360, 900, 560, 900);
         SDL_memcpy(ctx->m_rgucReadBuffer, pkt, sizeof(pkt));
-        HandleInput(ctx, &joystick);
+        HandleInput(ctx, &joystick, (int)sizeof(pkt));
     }
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_MOUSE_MOTION) {

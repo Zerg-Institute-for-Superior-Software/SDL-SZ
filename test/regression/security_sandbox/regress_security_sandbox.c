@@ -933,6 +933,47 @@ static void hardened_prevalidation_copy_budget_and_rename_depth(void)
     }
 }
 
+static void storage_path_hardening_ads_reserved_and_ctrl(void)
+{
+    char *tmp = SDL_CreateTempDirectory();
+    REQUIRE(tmp != NULL);
+
+    SDL_Storage *st = SDL_OpenFileStorage(tmp);
+    REQUIRE(st != NULL);
+
+    static const char *const forbidden[] = {
+        "file.txt:ads",
+        "sub/file:stream",
+        "bad\x01name.txt",
+        "bad\x7fname.txt",
+        "trailing_dot.",
+        "trailing_space ",
+        "CON .txt",
+        "CONIN$",
+        "CONOUT$",
+        "COM0",
+        "LPT0",
+        "sub/PRN .dat"
+    };
+
+    for (size_t i = 0; i < SDL_arraysize(forbidden); ++i) {
+        CHECK(!SDL_WriteStorageFile(st, forbidden[i], "X", 1));
+        SDL_PathInfo info;
+        CHECK(!SDL_GetStoragePathInfo(st, forbidden[i], &info));
+    }
+
+    /* Normal paths still work cleanly */
+    CHECK(SDL_WriteStorageFile(st, "normal_ok.bin", "ABCD", 4));
+    Uint64 sz = 0;
+    CHECK(SDL_GetStorageFileSize(st, "normal_ok.bin", &sz));
+    CHECK_INT(sz, 4);
+    CHECK(SDL_RemoveStoragePath(st, "normal_ok.bin"));
+
+    CHECK(SDL_CloseStorage(st));
+    SDL_RemovePath(tmp);
+    SDL_free(tmp);
+}
+
 /* ============================================================================
  * Main Entry Point (Also Acts as Its Own Isolated Sandbox Worker!)
  * ============================================================================ */
@@ -970,6 +1011,7 @@ int main(int argc, char *argv[])
         { "sandbox_decode_hint_transparent_routing", sandbox_decode_hint_transparent_routing },
         { "sandbox_decode_subprocess_timeout_kill", sandbox_decode_subprocess_timeout_kill },
         { "hardened_prevalidation_copy_budget_and_rename_depth", hardened_prevalidation_copy_budget_and_rename_depth },
+        { "storage_path_hardening_ads_reserved_and_ctrl", storage_path_hardening_ads_reserved_and_ctrl },
         { NULL, NULL }
     };
 

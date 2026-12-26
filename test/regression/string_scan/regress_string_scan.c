@@ -788,6 +788,28 @@ static void base_after_plus_sign(void)
     }
 }
 
+static void unsigned_width_and_suppressed_n(void)
+{
+    int value = -1;
+    int after = -1;
+    char buf[32];
+
+    /* %*n must suppress assignment without consuming an argument from va_list */
+    CHECK_INT(scan("123 456", "%d%*n %d", &value, &after), 2);
+    CHECK_INT(value, 123);
+    CHECK_INT(after, 456);
+
+    /* Huge field width must saturate cleanly instead of wrapping negative */
+    memset(buf, '~', sizeof(buf));
+    CHECK_INT(scan("hello", "%99999999999999999999s", buf), 1);
+    CHECK_STRING(buf, "hello");
+
+    /* Negative width literal is not a valid width specifier */
+    value = -1;
+    CHECK_INT(scan("123", "%-5d", &value), 0);
+    CHECK_INT(value, -1);
+}
+
 static const RegressionCase cases[] = {
     { "end_of_text", end_of_text },
     { "mismatch_ends_scan", mismatch_ends_scan },
@@ -806,6 +828,7 @@ static const RegressionCase cases[] = {
     { "white_space_is_text", white_space_is_text },
     { "white_space_before_percent", white_space_before_percent },
     { "base_after_plus_sign", base_after_plus_sign },
+    { "unsigned_width_and_suppressed_n", unsigned_width_and_suppressed_n },
     { NULL, NULL }
 };
 

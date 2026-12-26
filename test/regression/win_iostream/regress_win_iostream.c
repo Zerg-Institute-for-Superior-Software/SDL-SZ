@@ -655,6 +655,86 @@ static void dynamic_mem_invalid_chunksize(void)
     CHECK(SDL_CloseIO(io));
 }
 
+static Sint64 SDLCALL HugeSizeIO(void *userdata)
+{
+    (void)userdata;
+    return SDL_MAX_SINT64;
+}
+
+typedef struct FixedNotReadyState
+{
+    int calls;
+} FixedNotReadyState;
+
+static Sint64 SDLCALL FixedSixBytesSize(void *userdata)
+{
+    (void)userdata;
+    return 6;
+}
+
+static size_t SDLCALL FixedNotReadyRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    FixedNotReadyState *st = (FixedNotReadyState *)userdata;
+    st->calls++;
+    if (st->calls == 1) {
+        *status = SDL_IO_STATUS_NOT_READY;
+        return 0;
+    }
+    if (st->calls == 2) {
+        const size_t n = SDL_min(size, (size_t)6);
+        SDL_memcpy(ptr, "123456", n);
+        return n;
+    }
+    *status = SDL_IO_STATUS_NOT_READY;
+    return 0;
+}
+
+static void dynamic_mem_chunksize_one_and_loadfile_error(void)
+{
+    /* 1. Dynamic mem with chunksize == 1 must grow cleanly without wraparound */
+    SDL_IOStream *io = SDL_IOFromDynamicMem();
+    REQUIRE(io != NULL);
+    SDL_PropertiesID props = SDL_GetIOProperties(io);
+    REQUIRE(props != 0);
+    CHECK(SDL_SetNumberProperty(props, SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER, 1));
+    CHECK_INT(SDL_WriteIO(io, "abcdef", 6), 6);
+    CHECK_INT(SDL_GetIOSize(io), 6);
+    CHECK_INT(SDL_SeekIO(io, 0, SDL_IO_SEEK_SET), 0);
+    char out[8];
+    SDL_zeroa(out);
+    CHECK_INT(SDL_ReadIO(io, out, 6), 6);
+    CHECK(SDL_memcmp(out, "abcdef", 6) == 0);
+    CHECK(SDL_CloseIO(io));
+
+    /* 2. SDL_LoadFile_IO OOM/huge-size error must zero *datasize rather than leaving stale value */
+    SDL_IOStreamInterface huge_iface;
+    SDL_INIT_INTERFACE(&huge_iface);
+    huge_iface.size = HugeSizeIO;
+    SDL_IOStream *bad_io = SDL_OpenIO(&huge_iface, NULL);
+    REQUIRE(bad_io != NULL);
+    size_t datasize = 9999u;
+    void *loaded = SDL_LoadFile_IO(bad_io, &datasize, true);
+    CHECK(loaded == NULL);
+    CHECK_INT(datasize, 0);
+
+    /* 3. SDL_LoadFile_IO on fixed-size stream must terminate once size_total == size (not loop on NOT_READY) */
+    FixedNotReadyState nr_state = { 0 };
+    SDL_IOStreamInterface nr_iface;
+    SDL_INIT_INTERFACE(&nr_iface);
+    nr_iface.size = FixedSixBytesSize;
+    nr_iface.read = FixedNotReadyRead;
+    SDL_IOStream *nr_io = SDL_OpenIO(&nr_iface, &nr_state);
+    REQUIRE(nr_io != NULL);
+    datasize = 0;
+    char *fixed_buf = (char *)SDL_LoadFile_IO(nr_io, &datasize, true);
+    REQUIRE(fixed_buf != NULL);
+    CHECK_INT(datasize, 6);
+    CHECK(SDL_memcmp(fixed_buf, "123456", 6) == 0);
+    CHECK_INT(fixed_buf[6], '\0');
+    CHECK_INT(nr_state.calls, 2);
+    SDL_free(fixed_buf);
+}
+
 static const RegressionCase cases[] = {
     { "pipe_small_writes", pipe_small_writes },
     { "pipe_record_reads", pipe_record_reads },
@@ -667,6 +747,7 @@ static const RegressionCase cases[] = {
     { "flush_nothing", flush_nothing },
     { "open_preserves_last_error", open_preserves_last_error },
     { "dynamic_mem_invalid_chunksize", dynamic_mem_invalid_chunksize },
+    { "dynamic_mem_chunksize_one_and_loadfile_error", dynamic_mem_chunksize_one_and_loadfile_error },
     { NULL, NULL }
 };
 

@@ -13,5 +13,6 @@ if(WIN32)
             flush_nothing
             open_preserves_last_error
             dynamic_mem_invalid_chunksize
+            dynamic_mem_chunksize_one_and_loadfile_error
     )
 endif()

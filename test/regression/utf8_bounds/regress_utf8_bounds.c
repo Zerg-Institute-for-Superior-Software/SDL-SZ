@@ -109,8 +109,41 @@ static void truncated_character_at_end(void)
     }
 }
 
+static void utf8strlcpy_continuation_truncation(void)
+{
+    static const char *const inputs[] = {
+        "\x80",
+        "\x80\x81\x82\x83",
+        "A\x80\x81\x82",
+        "caf\xC3\xA9",
+        "\xF0\x9F\x98\x80" "ok",
+        "\xE2\x82\xAC\xE2\x82\xAC"
+    };
+
+    for (size_t i = 0; i < SDL_arraysize(inputs); ++i) {
+        const size_t slen = strlen(inputs[i]) + 1;
+        char *src = get_guarded_end() - slen;
+        memcpy(src, inputs[i], slen);
+
+        for (size_t dst_cap = 0; dst_cap <= 12; ++dst_cap) {
+            char dst[16];
+            memset(dst, 0x5A, sizeof(dst));
+            const size_t copied = SDL_utf8strlcpy(dst, src, dst_cap);
+            if (dst_cap == 0) {
+                CHECK_INT(copied, 0);
+                CHECK_INT((unsigned char)dst[0], 0x5A);
+            } else {
+                CHECK(copied < dst_cap);
+                CHECK_INT(dst[copied], '\0');
+                CHECK_INT((unsigned char)dst[dst_cap], 0x5A);
+            }
+        }
+    }
+}
+
 static const RegressionCase cases[] = {
     { "truncated_character_at_end", truncated_character_at_end },
+    { "utf8strlcpy_continuation_truncation", utf8strlcpy_continuation_truncation },
     { NULL, NULL }
 };
 

@@ -1077,6 +1077,31 @@ static void rotation_by_many_turns(void)
     DestroyRenderer(renderer);
 }
 
+static void geometry_negative_indices_and_empty_clip_blendfill(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    const float xy[6] = { 0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 10.0f };
+    const SDL_FColor colors[3] = { { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 } };
+    const Uint32 indices[3] = { 0, 1, 2 };
+
+    /* Negative num_indices must fail cleanly rather than underflowing count */
+    CHECK(!SDL_RenderGeometryRaw(renderer, NULL, xy, sizeof(float) * 2, colors, sizeof(SDL_FColor), NULL, 0, 3, indices, -3, 4));
+    CHECK(!SDL_RenderGeometryRaw(renderer, NULL, xy, sizeof(float) * 2, colors, sizeof(SDL_FColor), NULL, 0, -3, NULL, 0, 0));
+
+    /* Zero-frame animated cursor must fail cleanly */
+    CHECK(SDL_CreateAnimatedCursor(NULL, 0, 0, 0) == NULL);
+
+    /* Software renderer blended fill with empty clip rect (w == 0, h > 0) must not OOB-write */
+    SDL_Rect empty_clip = { 4, 4, 0, 8 };
+    CHECK(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND));
+    CHECK(SDL_SetRenderDrawColor(renderer, 255, 0, 0, 128));
+    CHECK(SDL_SetRenderClipRect(renderer, &empty_clip));
+    CHECK(SDL_RenderFillRect(renderer, NULL));
+    CHECK(SDL_RenderPresent(renderer));
+
+    DestroyRenderer(renderer);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1089,6 +1114,7 @@ int main(int argc, char *argv[])
         { "partly_outside_texture_locks", partly_outside_texture_locks },
         { "window_shape_with_gpu_state", window_shape_with_gpu_state },
         { "rotation_by_many_turns", rotation_by_many_turns },
+        { "geometry_negative_indices_and_empty_clip_blendfill", geometry_negative_indices_and_empty_clip_blendfill },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
