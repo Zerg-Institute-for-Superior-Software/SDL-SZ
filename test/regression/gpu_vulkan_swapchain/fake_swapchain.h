@@ -50,8 +50,10 @@ static struct
     bool device_lost;        /* the queue doesn't work anymore */
     bool lost_after_submit;  /* the device gets lost by the next submission that succeeds */
     void (*after_view_is_destroyed)(void);
+    void (*present_hook)(void);
 
     /* What the driver has seen */
+    SDL_SpinLock lock;
     VkFence submissions[FAKE_MAX_SUBMISSIONS]; /* the fences of the unfinished submissions, oldest first */
     int num_submissions;
     int num_presents;
@@ -279,7 +281,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetSwapchainImagesKHR(VkDevice devi
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t *index)
 {
     const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
-    const VkResult result = FakeSurfaceIsLost() ? VK_ERROR_SURFACE_LOST_KHR : fake_queue.acquire_result;
+    VkResult result;
     FakeSwapchain *data;
     Uint32 i;
 
@@ -291,14 +293,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
         return VK_ERROR_UNKNOWN;
     }
     FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(semaphore));
+    SDL_LockSpinlock(&fake_queue.lock);
+    result = FakeSurfaceIsLost() ? VK_ERROR_SURFACE_LOST_KHR : fake_queue.acquire_result;
     fake_queue.last_acquire_timeout = timeout;
     ++fake_queue.num_acquire_calls;
     if (fake_queue.acquire_not_ready_count > 0) {
         --fake_queue.acquire_not_ready_count;
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_NOT_READY;
     }
     fake_queue.acquire_result = VK_SUCCESS;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return result;
     }
     data = (FakeSwapchain *)object->memory;
@@ -306,6 +312,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
         data->next_image = (data->next_image + 1) % data->num_images;
     }
     if (i == data->num_images) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         FakeError("all images are acquired already, this would wait forever");
         return VK_ERROR_UNKNOWN;
     }
@@ -315,15 +322,24 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
     *index = data->next_image;
     data->acquired_images |= 1u << data->next_image;
     data->next_image = (data->next_image + 1) % data->num_images;
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return result;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info)
 {
-    const VkResult result = fake_queue.present_result;
+    VkResult result;
     Uint32 i;
 
+    if (fake_queue.present_hook) {
+        fake_queue.present_hook();
+    }
+
+    SDL_LockSpinlock(&fake_queue.lock);
+    result = fake_queue.present_result;
+
     if (FakeFails("vkQueuePresentKHR")) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_OUT_OF_DEVICE_MEMORY; /* the images and semaphores stay as they are */
     }
     for (i = 0; i < info->waitSemaphoreCount; ++i) {
@@ -352,6 +368,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
         }
     }
     fake_queue.present_result = VK_SUCCESS;
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return result;
 }
 
@@ -410,10 +427,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
 {
     Uint32 i, j;
 
+    SDL_LockSpinlock(&fake_queue.lock);
     if (fake_queue.device_lost) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_DEVICE_LOST;
     }
     if (FakeFails("vkQueueSubmit")) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_OUT_OF_DEVICE_MEMORY; /* the semaphores and fences stay as they are */
     }
     for (i = 0; i < count; ++i) {
@@ -439,28 +459,37 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
         fake_queue.lost_after_submit = false;
         fake_queue.device_lost = true;
     }
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkDeviceWaitIdle(VkDevice device)
 {
+    SDL_LockSpinlock(&fake_queue.lock);
     if (fake_queue.device_lost) {
         fake_queue.num_submissions = 0; /* nothing is in use after this result */
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_DEVICE_LOST;
     }
     while (fake_queue.num_submissions > 0) {
         FakeFinishSubmission();
     }
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkGetFenceStatus(VkDevice device, VkFence fence)
 {
+    VkResult res;
     FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
+    SDL_LockSpinlock(&fake_queue.lock);
     if (fake_queue.device_lost) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_DEVICE_LOST;
     }
-    return FakeIsPending(fence) ? VK_NOT_READY : VK_SUCCESS;
+    res = FakeIsPending(fence) ? VK_NOT_READY : VK_SUCCESS;
+    SDL_UnlockSpinlock(&fake_queue.lock);
+    return res;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 wait_all, uint64_t timeout)
@@ -468,8 +497,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
     Uint32 i;
     Uint32 ready = 0;
 
+    SDL_LockSpinlock(&fake_queue.lock);
     fake_queue.last_wait_timeout = timeout;
     if (fake_queue.device_lost) {
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_DEVICE_LOST;
     }
     for (i = 0; i < count; ++i) {
@@ -480,8 +511,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
     }
     if (timeout != UINT64_MAX && count > 0) {
         if ((wait_all && ready < count) || (!wait_all && ready == 0)) {
+            SDL_UnlockSpinlock(&fake_queue.lock);
             return VK_TIMEOUT;
         }
+        SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_SUCCESS;
     }
     for (i = 0; i < count; ++i) {
@@ -489,6 +522,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
             FakeFinishSubmission();
         }
     }
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return VK_SUCCESS;
 }
 
@@ -504,12 +538,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkResetFences(VkDevice devi
     if (FakeFails("vkResetFences")) {
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
+    SDL_LockSpinlock(&fake_queue.lock);
     for (i = 0; i < count; ++i) {
         FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
         if (FakeIsPending(fences[i])) {
             FakeError("a fence is reset while a submission uses it");
         }
     }
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return VK_SUCCESS;
 }
 

@@ -2658,6 +2658,11 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDevice(
  *   This allows configuring a variety of Vulkan-specific options such as
  *   increasing the API version and opting into extensions aside from the
  *   minimal set SDL requires.
+ * - `SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN`: offload
+ *   Vulkan queue submission and swapchain presentation (vkQueueSubmit and
+ *   vkQueuePresentKHR) onto a dedicated background worker thread so
+ *   SDL_SubmitGPUCommandBuffer does not stall the render thread on blocking
+ *   FIFO vkQueuePresentKHR implementations. Defaults to false.
  *
  * With the Metal backend:
  *
@@ -2712,6 +2717,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDeviceWit
 #define SDL_PROP_GPU_DEVICE_CREATE_D3D12_AGILITY_SDK_PATH_STRING                "SDL.gpu.device.create.d3d12.agility_sdk_path"
 #define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN "SDL.gpu.device.create.vulkan.requirehardwareacceleration"
 #define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER                       "SDL.gpu.device.create.vulkan.options"
+#define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN                 "SDL.gpu.device.create.vulkan.async_present"
 #define SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN               "SDL.gpu.device.create.metal.allowmacfamily1"
 #define SDL_PROP_GPU_DEVICE_CREATE_METAL_USE_DISPLAY_LINK_BOOLEAN               "SDL.gpu.device.create.metal.use_display_link"
 

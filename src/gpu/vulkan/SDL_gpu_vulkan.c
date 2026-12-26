@@ -454,6 +454,7 @@ typedef struct VulkanFenceHandle
 {
     VkFence fence;
     SDL_AtomicInt referenceCount;
+    Uint64 submitSeq;
 } VulkanFenceHandle;
 
 // Memory Allocation
@@ -731,7 +732,34 @@ typedef struct WindowData
     Uint32 acquiredTextureCount; // Acquired by command buffers that weren't submitted yet
     Uint64 presentId;
     Uint64 waitedPresentId;
+    Uint64 presentSubmitSeq;
+    SDL_AtomicInt asyncNeedsRecreate;
+    SDL_AtomicInt asyncNeedsSurfaceRecreate;
 } WindowData;
+
+typedef struct VulkanAsyncPresentEntry
+{
+    WindowData *windowData;
+    VkSwapchainKHR swapchain;
+    VkSemaphore waitSemaphore;
+    Uint32 swapchainImageIndex;
+    Uint64 presentId;
+} VulkanAsyncPresentEntry;
+
+typedef struct VulkanAsyncSubmitJob
+{
+    Uint64 submitSeq;
+    VkCommandBuffer commandBuffer;
+    VkFence fence;
+    VkSemaphore *waitSemaphores;
+    VkPipelineStageFlags *waitStages;
+    Uint32 waitSemaphoreCount;
+    VkSemaphore *signalSemaphores;
+    Uint32 signalSemaphoreCount;
+    VulkanAsyncPresentEntry *presents;
+    Uint32 presentCount;
+    struct VulkanAsyncSubmitJob *next;
+} VulkanAsyncSubmitJob;
 
 typedef struct SwapchainSupportDetails
 {
@@ -1210,6 +1238,7 @@ struct VulkanRenderer
     bool preferLowPower;
     bool requireHardwareAcceleration;
     bool lowLatency;
+    bool asyncPresent;
     SDL_PropertiesID props;
     Uint32 allowedFramesInFlight;
 
@@ -1287,6 +1316,17 @@ struct VulkanRenderer
     SDL_Mutex *computePipelineLayoutFetchLock;
     SDL_Mutex *descriptorSetLayoutFetchLock;
     SDL_Mutex *windowLock;
+
+    SDL_Thread *asyncPresentThread;
+    SDL_Mutex *asyncLock;
+    SDL_Condition *asyncCond;
+    bool asyncRunning;
+    VulkanAsyncSubmitJob *asyncHead;
+    VulkanAsyncSubmitJob *asyncTail;
+    Uint64 asyncSubmitEnqueued;
+    Uint64 asyncSubmitCompleted;
+    Uint64 asyncPresentCompleted;
+    SDL_AtomicInt asyncSubmitError;
 
     Uint8 defragInProgress;
 
@@ -5357,6 +5397,9 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
         }
     }
 
+    windowData->presentSubmitSeq = 0;
+    SDL_SetAtomicInt(&windowData->asyncNeedsRecreate, 0);
+    SDL_SetAtomicInt(&windowData->asyncNeedsSurfaceRecreate, 0);
     windowData->needsSwapchainRecreate = false;
     return true;
 }
@@ -5397,6 +5440,234 @@ static bool VULKAN_INTERNAL_EndCommandBuffer(
     return true;
 }
 
+static void VULKAN_INTERNAL_FreeAsyncSubmitJob(VulkanAsyncSubmitJob *job)
+{
+    if (job) {
+        SDL_free(job->waitSemaphores);
+        SDL_free(job->waitStages);
+        SDL_free(job->signalSemaphores);
+        SDL_free(job->presents);
+        SDL_free(job);
+    }
+}
+
+static int SDLCALL VULKAN_INTERNAL_AsyncPresentThread(void *data)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)data;
+
+    SDL_LockMutex(renderer->asyncLock);
+    for (;;) {
+        while (renderer->asyncRunning && renderer->asyncHead == NULL) {
+            SDL_WaitCondition(renderer->asyncCond, renderer->asyncLock);
+        }
+        if (renderer->asyncHead == NULL) {
+            break;
+        }
+
+        VulkanAsyncSubmitJob *job = renderer->asyncHead;
+        renderer->asyncHead = job->next;
+        if (renderer->asyncHead == NULL) {
+            renderer->asyncTail = NULL;
+        }
+        job->next = NULL;
+        SDL_UnlockMutex(renderer->asyncLock);
+
+        VkSubmitInfo submitInfo;
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.pNext = NULL;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &job->commandBuffer;
+        submitInfo.pWaitDstStageMask = job->waitStages;
+        submitInfo.pWaitSemaphores = job->waitSemaphores;
+        submitInfo.waitSemaphoreCount = job->waitSemaphoreCount;
+        submitInfo.pSignalSemaphores = job->signalSemaphores;
+        submitInfo.signalSemaphoreCount = job->signalSemaphoreCount;
+
+        VkResult submitResult = renderer->vkQueueSubmit(
+            renderer->unifiedQueue,
+            1,
+            &submitInfo,
+            job->fence);
+
+        if (submitResult != VK_SUCCESS) {
+            SDL_CompareAndSwapAtomicInt(&renderer->asyncSubmitError, 0, (int)submitResult);
+            if (renderer->debugMode) {
+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "vkQueueSubmit (async) %s", VkErrorMessages(submitResult));
+            }
+        }
+
+        const Uint64 completedJobSeq = job->submitSeq;
+
+        SDL_LockMutex(renderer->asyncLock);
+        renderer->asyncSubmitCompleted = completedJobSeq;
+        SDL_BroadcastCondition(renderer->asyncCond);
+        SDL_UnlockMutex(renderer->asyncLock);
+
+        if (submitResult == VK_SUCCESS) {
+            for (Uint32 j = 0; j < job->presentCount; j += 1) {
+                VulkanAsyncPresentEntry *entry = &job->presents[j];
+                VkPresentInfoKHR presentInfo;
+                VkPresentIdKHR presentIdInfo;
+
+                presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+                presentInfo.pNext = NULL;
+                presentInfo.pWaitSemaphores = &entry->waitSemaphore;
+                presentInfo.waitSemaphoreCount = 1;
+                presentInfo.pSwapchains = &entry->swapchain;
+                presentInfo.swapchainCount = 1;
+                presentInfo.pImageIndices = &entry->swapchainImageIndex;
+                presentInfo.pResults = NULL;
+
+                if (renderer->supportsPresentWait && entry->presentId > 0) {
+                    presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+                    presentIdInfo.pNext = NULL;
+                    presentIdInfo.swapchainCount = 1;
+                    presentIdInfo.pPresentIds = &entry->presentId;
+                    presentInfo.pNext = &presentIdInfo;
+                }
+
+                VkResult presentResult = renderer->vkQueuePresentKHR(
+                    renderer->unifiedQueue,
+                    &presentInfo);
+
+                if (presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
+                    SDL_SetAtomicInt(&entry->windowData->asyncNeedsRecreate, 1);
+                } else if (presentResult == VK_SUBOPTIMAL_KHR) {
+#ifndef SDL_PLATFORM_ANDROID
+                    SDL_SetAtomicInt(&entry->windowData->asyncNeedsRecreate, 1);
+#endif
+                } else if (presentResult == VK_ERROR_SURFACE_LOST_KHR) {
+                    SDL_SetAtomicInt(&entry->windowData->asyncNeedsSurfaceRecreate, 1);
+                    SDL_SetAtomicInt(&entry->windowData->asyncNeedsRecreate, 1);
+                } else if (presentResult == VK_ERROR_DEVICE_LOST) {
+                    SDL_CompareAndSwapAtomicInt(&renderer->asyncSubmitError, 0, (int)VK_ERROR_DEVICE_LOST);
+                } else if (presentResult != VK_SUCCESS && renderer->debugMode) {
+                    SDL_LogError(SDL_LOG_CATEGORY_GPU, "vkQueuePresentKHR (async) %s", VkErrorMessages(presentResult));
+                }
+            }
+        }
+
+        VULKAN_INTERNAL_FreeAsyncSubmitJob(job);
+
+        SDL_LockMutex(renderer->asyncLock);
+        renderer->asyncPresentCompleted = completedJobSeq;
+        SDL_BroadcastCondition(renderer->asyncCond);
+    }
+    SDL_UnlockMutex(renderer->asyncLock);
+    return 0;
+}
+
+static void VULKAN_INTERNAL_StopAsyncPresentThread(VulkanRenderer *renderer)
+{
+    if (renderer->asyncPresentThread != NULL) {
+        SDL_LockMutex(renderer->asyncLock);
+        renderer->asyncRunning = false;
+        SDL_BroadcastCondition(renderer->asyncCond);
+        SDL_UnlockMutex(renderer->asyncLock);
+
+        SDL_WaitThread(renderer->asyncPresentThread, NULL);
+        renderer->asyncPresentThread = NULL;
+    }
+
+    while (renderer->asyncHead != NULL) {
+        VulkanAsyncSubmitJob *job = renderer->asyncHead;
+        renderer->asyncHead = job->next;
+        VULKAN_INTERNAL_FreeAsyncSubmitJob(job);
+    }
+    renderer->asyncTail = NULL;
+
+    if (renderer->asyncCond != NULL) {
+        SDL_DestroyCondition(renderer->asyncCond);
+        renderer->asyncCond = NULL;
+    }
+    if (renderer->asyncLock != NULL) {
+        SDL_DestroyMutex(renderer->asyncLock);
+        renderer->asyncLock = NULL;
+    }
+}
+
+static void VULKAN_INTERNAL_StartAsyncPresentThread(VulkanRenderer *renderer)
+{
+    renderer->asyncLock = SDL_CreateMutex();
+    renderer->asyncCond = SDL_CreateCondition();
+    if (!renderer->asyncLock || !renderer->asyncCond) {
+        VULKAN_INTERNAL_StopAsyncPresentThread(renderer);
+        return;
+    }
+    renderer->asyncRunning = true;
+    renderer->asyncPresentThread = SDL_CreateThread(VULKAN_INTERNAL_AsyncPresentThread, "SDLVulkanPresent", renderer);
+    if (!renderer->asyncPresentThread) {
+        VULKAN_INTERNAL_StopAsyncPresentThread(renderer);
+    }
+}
+
+static VulkanWaitResult VULKAN_INTERNAL_WaitForAsyncSeq(
+    VulkanRenderer *renderer,
+    bool waitPresent,
+    Uint64 targetSeq,
+    Sint32 timeoutMS)
+{
+    if (renderer->asyncPresentThread == NULL || targetSeq == 0) {
+        return VULKAN_WAIT_SUCCESS;
+    }
+
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+
+    SDL_LockMutex(renderer->asyncLock);
+    while ((waitPresent ? renderer->asyncPresentCompleted : renderer->asyncSubmitCompleted) < targetSeq) {
+        if (timeoutMS == 0) {
+            SDL_UnlockMutex(renderer->asyncLock);
+            return VULKAN_WAIT_TIMEOUT;
+        }
+        if (timeoutMS < 0) {
+            SDL_WaitCondition(renderer->asyncCond, renderer->asyncLock);
+        } else {
+            Uint64 now = SDL_GetTicksNS();
+            if (now >= deadlineNS) {
+                SDL_UnlockMutex(renderer->asyncLock);
+                return VULKAN_WAIT_TIMEOUT;
+            }
+            Sint32 remainingMS = (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            if (remainingMS <= 0) {
+                remainingMS = 1;
+            }
+            if (!SDL_WaitConditionTimeout(renderer->asyncCond, renderer->asyncLock, remainingMS)) {
+                if ((waitPresent ? renderer->asyncPresentCompleted : renderer->asyncSubmitCompleted) < targetSeq &&
+                    SDL_GetTicksNS() >= deadlineNS) {
+                    SDL_UnlockMutex(renderer->asyncLock);
+                    return VULKAN_WAIT_TIMEOUT;
+                }
+            }
+        }
+    }
+    SDL_UnlockMutex(renderer->asyncLock);
+    return VULKAN_WAIT_SUCCESS;
+}
+
+static void VULKAN_INTERNAL_FlushAsyncQueue(VulkanRenderer *renderer)
+{
+    if (renderer->asyncPresentThread == NULL) {
+        return;
+    }
+
+    SDL_LockMutex(renderer->asyncLock);
+    while (renderer->asyncHead != NULL || renderer->asyncPresentCompleted < renderer->asyncSubmitEnqueued) {
+        SDL_WaitCondition(renderer->asyncCond, renderer->asyncLock);
+    }
+    SDL_UnlockMutex(renderer->asyncLock);
+}
+
+static Uint64 VULKAN_INTERNAL_GetAsyncSubmitCompleted(VulkanRenderer *renderer)
+{
+    if (renderer->asyncPresentThread == NULL) {
+        return SDL_MAX_UINT64;
+    }
+    SDL_LockMutex(renderer->asyncLock);
+    Uint64 completed = renderer->asyncSubmitCompleted;
+    SDL_UnlockMutex(renderer->asyncLock);
+    return completed;
+}
+
 static void VULKAN_DestroyDevice(
     SDL_GPUDevice *device)
 {
@@ -5414,6 +5685,8 @@ static void VULKAN_DestroyDevice(
     SDL_free(renderer->claimedWindows);
 
     VULKAN_Wait(device->driverData);
+
+    VULKAN_INTERNAL_StopAsyncPresentThread(renderer);
 
     SDL_free(renderer->submittedCommandBuffers);
 
@@ -11748,11 +12021,17 @@ static bool VULKAN_QueryFence(
     SDL_GPUFence *fence)
 {
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VulkanFenceHandle *fenceHandle = (VulkanFenceHandle *)fence;
     VkResult result;
+
+    if (renderer->asyncPresentThread != NULL &&
+        fenceHandle->submitSeq > VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer)) {
+        return false;
+    }
 
     result = renderer->vkGetFenceStatus(
         renderer->logicalDevice,
-        ((VulkanFenceHandle *)fence)->fence);
+        fenceHandle->fence);
 
     if (result == VK_SUCCESS) {
         return true;
@@ -12120,6 +12399,17 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
         return VULKAN_WAIT_SUCCESS;
     }
 
+    if (renderer->asyncPresentThread != NULL && windowData->presentSubmitSeq > 0) {
+        VulkanWaitResult asyncWait = VULKAN_INTERNAL_WaitForAsyncSeq(
+            renderer,
+            true,
+            windowData->presentSubmitSeq,
+            timeoutMS);
+        if (asyncWait != VULKAN_WAIT_SUCCESS) {
+            return asyncWait;
+        }
+    }
+
     const Uint64 waitTimeoutNS = (timeoutMS < 0) ? SDL_MAX_UINT64 : SDL_MS_TO_NS((Uint64)timeoutMS);
     const VkResult result = renderer->vkWaitForPresentKHR(
         renderer->logicalDevice,
@@ -12289,6 +12579,15 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
         SET_STRING_ERROR_AND_RETURN("Cannot acquire another swapchain texture before the acquired swapchain texture is submitted!", false);
     }
 
+    // Promote any asynchronous present out-of-date/surface-lost flags from the present thread
+    if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsSurfaceRecreate, 1, 0)) {
+        windowData->needsSurfaceRecreate = true;
+        windowData->needsSwapchainRecreate = true;
+    }
+    if (SDL_CompareAndSwapAtomicInt(&windowData->asyncNeedsRecreate, 1, 0)) {
+        windowData->needsSwapchainRecreate = true;
+    }
+
     if (windowData->needsSurfaceRecreate) {
         SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
         SDL_assert(videoDevice);
@@ -12363,6 +12662,23 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
     }
 
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
+        if (renderer->asyncPresentThread != NULL) {
+            VulkanFenceHandle *slotFence = (VulkanFenceHandle *)windowData->inFlightFences[windowData->frameCounter];
+            Sint32 slotTimeoutMS = timeoutMS;
+            if (timeoutMS > 0) {
+                Uint64 now = SDL_GetTicksNS();
+                slotTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            }
+            VulkanWaitResult slotPresentWait = VULKAN_INTERNAL_WaitForAsyncSeq(
+                renderer,
+                true,
+                slotFence->submitSeq,
+                slotTimeoutMS);
+            if (slotPresentWait == VULKAN_WAIT_TIMEOUT) {
+                return true;
+            }
+        }
+
         if (timeoutMS != 0) {
             Sint32 fenceTimeoutMS = timeoutMS;
             if (timeoutMS > 0) {
@@ -12903,15 +13219,47 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
 {
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
     VkFence *vkFences = SDL_stack_alloc(VkFence, numFences);
-    const Uint64 timeoutNS = (timeoutMS < 0) ? SDL_MAX_UINT64 : SDL_MS_TO_NS((Uint64)timeoutMS);
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+    Uint64 timeoutNS = (timeoutMS < 0) ? SDL_MAX_UINT64 : SDL_MS_TO_NS((Uint64)timeoutMS);
     VkResult result;
 
     if (vkFences == NULL) {
-        return false;
+        return VULKAN_WAIT_ERROR;
     }
 
+    Uint64 requiredSubmitSeq = 0;
     for (Uint32 i = 0; i < numFences; i += 1) {
-        vkFences[i] = ((VulkanFenceHandle *)fences[i])->fence;
+        VulkanFenceHandle *fh = (VulkanFenceHandle *)fences[i];
+        vkFences[i] = fh->fence;
+        if (i == 0) {
+            requiredSubmitSeq = fh->submitSeq;
+        } else if (waitAll) {
+            if (fh->submitSeq > requiredSubmitSeq) {
+                requiredSubmitSeq = fh->submitSeq;
+            }
+        } else {
+            if (fh->submitSeq < requiredSubmitSeq) {
+                requiredSubmitSeq = fh->submitSeq;
+            }
+        }
+    }
+
+    if (renderer->asyncPresentThread != NULL && requiredSubmitSeq > 0) {
+        VulkanWaitResult asyncWait = VULKAN_INTERNAL_WaitForAsyncSeq(renderer, false, requiredSubmitSeq, timeoutMS);
+        if (asyncWait == VULKAN_WAIT_TIMEOUT) {
+            SDL_stack_free(vkFences);
+            SDL_ClearError();
+            return VULKAN_WAIT_TIMEOUT;
+        }
+        VkResult asyncErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
+        if (asyncErr != VK_SUCCESS) {
+            SDL_stack_free(vkFences);
+            CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
+        }
+        if (timeoutMS > 0) {
+            Uint64 now = SDL_GetTicksNS();
+            timeoutNS = (now >= deadlineNS) ? 0 : (deadlineNS - now);
+        }
     }
 
     result = renderer->vkWaitForFences(
@@ -12932,7 +13280,11 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
 
     SDL_LockMutex(renderer->submitLock);
 
+    const Uint64 completedSeq = VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer);
     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
+        if (renderer->submittedCommandBuffers[i]->inFlightFence->submitSeq > completedSeq) {
+            continue;
+        }
         result = renderer->vkGetFenceStatus(
             renderer->logicalDevice,
             renderer->submittedCommandBuffers[i]->inFlightFence->fence);
@@ -12980,6 +13332,8 @@ static bool VULKAN_Wait(
     Sint32 i;
 
     SDL_LockMutex(renderer->submitLock);
+
+    VULKAN_INTERNAL_FlushAsyncQueue(renderer);
 
     result = renderer->vkDeviceWaitIdle(renderer->logicalDevice);
 
@@ -13132,98 +13486,185 @@ static bool VULKAN_INTERNAL_Submit(
 
     // Command buffer has a reference to the in-flight fence
     (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
+    vulkanCommandBuffer->inFlightFence->submitSeq = 0;
 
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.pNext = NULL;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &vulkanCommandBuffer->commandBuffer;
-
-    submitInfo.pWaitDstStageMask = vulkanCommandBuffer->waitStages;
-    submitInfo.pWaitSemaphores = vulkanCommandBuffer->waitSemaphores;
-    submitInfo.waitSemaphoreCount = vulkanCommandBuffer->waitSemaphoreCount;
-    submitInfo.pSignalSemaphores = vulkanCommandBuffer->signalSemaphores;
-    submitInfo.signalSemaphoreCount = vulkanCommandBuffer->signalSemaphoreCount;
-
-    vulkanResult = renderer->vkQueueSubmit(
-        renderer->unifiedQueue,
-        1,
-        &submitInfo,
-        vulkanCommandBuffer->inFlightFence->fence);
-
-    if (vulkanResult != VK_SUCCESS) {
-        VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
-        SDL_UnlockMutex(renderer->submitLock);
-        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkQueueSubmit, false);
-    }
-
-    // Present, if applicable
-    for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
-        VkPresentIdKHR presentIdInfo;
-        Uint64 nextPresentId = 0;
-
-        presentData = &vulkanCommandBuffer->presentDatas[j];
-
-        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        presentInfo.pNext = NULL;
-        presentInfo.pWaitSemaphores =
-            &presentData->windowData->renderFinishedSemaphore[presentData->swapchainImageIndex];
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pSwapchains = &presentData->windowData->swapchain;
-        presentInfo.swapchainCount = 1;
-        presentInfo.pImageIndices = &presentData->swapchainImageIndex;
-        presentInfo.pResults = NULL;
-
-        if (renderer->supportsPresentWait) {
-            nextPresentId = presentData->windowData->presentId + 1;
-            presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
-            presentIdInfo.pNext = NULL;
-            presentIdInfo.swapchainCount = 1;
-            presentIdInfo.pPresentIds = &nextPresentId;
-            presentInfo.pNext = &presentIdInfo;
+    if (renderer->asyncPresentThread != NULL) {
+        VkResult asyncErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
+        if (asyncErr != VK_SUCCESS) {
+            VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
+            SDL_UnlockMutex(renderer->submitLock);
+            CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, false);
         }
 
-        presentResult = renderer->vkQueuePresentKHR(
-            renderer->unifiedQueue,
-            &presentInfo);
-
-        if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR || presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
-            if (renderer->supportsPresentWait && presentResult != VK_ERROR_OUT_OF_DATE_KHR) {
-                presentData->windowData->presentId = nextPresentId;
+        VulkanAsyncSubmitJob *job = (VulkanAsyncSubmitJob *)SDL_calloc(1, sizeof(*job));
+        bool allocOk = (job != NULL);
+        if (allocOk && vulkanCommandBuffer->waitSemaphoreCount > 0) {
+            job->waitSemaphores = (VkSemaphore *)SDL_malloc(sizeof(VkSemaphore) * vulkanCommandBuffer->waitSemaphoreCount);
+            job->waitStages = (VkPipelineStageFlags *)SDL_malloc(sizeof(VkPipelineStageFlags) * vulkanCommandBuffer->waitSemaphoreCount);
+            if (!job->waitSemaphores || !job->waitStages) {
+                allocOk = false;
+            } else {
+                SDL_memcpy(job->waitSemaphores, vulkanCommandBuffer->waitSemaphores, sizeof(VkSemaphore) * vulkanCommandBuffer->waitSemaphoreCount);
+                SDL_memcpy(job->waitStages, vulkanCommandBuffer->waitStages, sizeof(VkPipelineStageFlags) * vulkanCommandBuffer->waitSemaphoreCount);
+                job->waitSemaphoreCount = vulkanCommandBuffer->waitSemaphoreCount;
             }
-            // If presenting, the swapchain is using the in-flight fence
+        }
+        if (allocOk && vulkanCommandBuffer->signalSemaphoreCount > 0) {
+            job->signalSemaphores = (VkSemaphore *)SDL_malloc(sizeof(VkSemaphore) * vulkanCommandBuffer->signalSemaphoreCount);
+            if (!job->signalSemaphores) {
+                allocOk = false;
+            } else {
+                SDL_memcpy(job->signalSemaphores, vulkanCommandBuffer->signalSemaphores, sizeof(VkSemaphore) * vulkanCommandBuffer->signalSemaphoreCount);
+                job->signalSemaphoreCount = vulkanCommandBuffer->signalSemaphoreCount;
+            }
+        }
+        if (allocOk && vulkanCommandBuffer->presentDataCount > 0) {
+            job->presents = (VulkanAsyncPresentEntry *)SDL_calloc(vulkanCommandBuffer->presentDataCount, sizeof(VulkanAsyncPresentEntry));
+            if (!job->presents) {
+                allocOk = false;
+            } else {
+                job->presentCount = vulkanCommandBuffer->presentDataCount;
+            }
+        }
+
+        if (!allocOk) {
+            VULKAN_INTERNAL_FreeAsyncSubmitJob(job);
+            VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
+            SDL_UnlockMutex(renderer->submitLock);
+            return false;
+        }
+
+        Uint64 submitSeq = ++renderer->asyncSubmitEnqueued;
+        vulkanCommandBuffer->inFlightFence->submitSeq = submitSeq;
+        job->submitSeq = submitSeq;
+        job->commandBuffer = vulkanCommandBuffer->commandBuffer;
+        job->fence = vulkanCommandBuffer->inFlightFence->fence;
+
+        for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
+            presentData = &vulkanCommandBuffer->presentDatas[j];
+            VulkanAsyncPresentEntry *entry = &job->presents[j];
+            entry->windowData = presentData->windowData;
+            entry->swapchain = presentData->windowData->swapchain;
+            entry->waitSemaphore = presentData->windowData->renderFinishedSemaphore[presentData->swapchainImageIndex];
+            entry->swapchainImageIndex = presentData->swapchainImageIndex;
+            if (renderer->supportsPresentWait) {
+                presentData->windowData->presentId += 1;
+                entry->presentId = presentData->windowData->presentId;
+            }
+            presentData->windowData->presentSubmitSeq = submitSeq;
             presentData->windowData->inFlightFences[presentData->windowData->frameCounter] = (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
             (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
+            presentData->windowData->acquiredTextureCount -= 1;
+            presentData->windowData->frameCounter =
+                (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
+        }
+
+        SDL_LockMutex(renderer->asyncLock);
+        if (renderer->asyncTail != NULL) {
+            renderer->asyncTail->next = job;
+        } else {
+            renderer->asyncHead = job;
+        }
+        renderer->asyncTail = job;
+        SDL_SignalCondition(renderer->asyncCond);
+        SDL_UnlockMutex(renderer->asyncLock);
+    } else {
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.pNext = NULL;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &vulkanCommandBuffer->commandBuffer;
+
+        submitInfo.pWaitDstStageMask = vulkanCommandBuffer->waitStages;
+        submitInfo.pWaitSemaphores = vulkanCommandBuffer->waitSemaphores;
+        submitInfo.waitSemaphoreCount = vulkanCommandBuffer->waitSemaphoreCount;
+        submitInfo.pSignalSemaphores = vulkanCommandBuffer->signalSemaphores;
+        submitInfo.signalSemaphoreCount = vulkanCommandBuffer->signalSemaphoreCount;
+
+        vulkanResult = renderer->vkQueueSubmit(
+            renderer->unifiedQueue,
+            1,
+            &submitInfo,
+            vulkanCommandBuffer->inFlightFence->fence);
+
+        if (vulkanResult != VK_SUCCESS) {
+            VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
+            SDL_UnlockMutex(renderer->submitLock);
+            CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkQueueSubmit, false);
+        }
+
+        // Present, if applicable
+        for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
+            VkPresentIdKHR presentIdInfo;
+            Uint64 nextPresentId = 0;
+
+            presentData = &vulkanCommandBuffer->presentDatas[j];
+
+            presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+            presentInfo.pNext = NULL;
+            presentInfo.pWaitSemaphores =
+                &presentData->windowData->renderFinishedSemaphore[presentData->swapchainImageIndex];
+            presentInfo.waitSemaphoreCount = 1;
+            presentInfo.pSwapchains = &presentData->windowData->swapchain;
+            presentInfo.swapchainCount = 1;
+            presentInfo.pImageIndices = &presentData->swapchainImageIndex;
+            presentInfo.pResults = NULL;
+
+            if (renderer->supportsPresentWait) {
+                nextPresentId = presentData->windowData->presentId + 1;
+                presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+                presentIdInfo.pNext = NULL;
+                presentIdInfo.swapchainCount = 1;
+                presentIdInfo.pPresentIds = &nextPresentId;
+                presentInfo.pNext = &presentIdInfo;
+            }
+
+            presentResult = renderer->vkQueuePresentKHR(
+                renderer->unifiedQueue,
+                &presentInfo);
+
+            if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR || presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
+                if (renderer->supportsPresentWait && presentResult != VK_ERROR_OUT_OF_DATE_KHR) {
+                    presentData->windowData->presentId = nextPresentId;
+                }
+                // If presenting, the swapchain is using the in-flight fence
+                presentData->windowData->inFlightFences[presentData->windowData->frameCounter] = (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
+                (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
 
 // On the Android platform, VK_SUBOPTIMAL_KHR is returned whenever the device is rotated. We'll just ignore this for now.
 #ifndef SDL_PLATFORM_ANDROID
-            if (presentResult == VK_SUBOPTIMAL_KHR) {
-                presentData->windowData->needsSwapchainRecreate = true;
-            }
+                if (presentResult == VK_SUBOPTIMAL_KHR) {
+                    presentData->windowData->needsSwapchainRecreate = true;
+                }
 #endif
-            if (presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
+                if (presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
+                    presentData->windowData->needsSwapchainRecreate = true;
+                }
+            } else if (presentResult == VK_ERROR_SURFACE_LOST_KHR) {
+                // Android can destroy the surface at any time when the app goes into the background,
+                // even after successfully acquiring a swapchain texture and before presenting it.
                 presentData->windowData->needsSwapchainRecreate = true;
+                presentData->windowData->needsSurfaceRecreate = true;
+            } else {
+                VULKAN_INTERNAL_AbandonSwapchainImages(vulkanCommandBuffer, j);
+                VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);
+                SDL_UnlockMutex(renderer->submitLock);
+
+                CHECK_VULKAN_ERROR_AND_RETURN(presentResult, vkQueuePresentKHR, false);
             }
-        } else if (presentResult == VK_ERROR_SURFACE_LOST_KHR) {
-            // Android can destroy the surface at any time when the app goes into the background,
-            // even after successfully acquiring a swapchain texture and before presenting it.
-            presentData->windowData->needsSwapchainRecreate = true;
-            presentData->windowData->needsSurfaceRecreate = true;
-        } else {
-            VULKAN_INTERNAL_AbandonSwapchainImages(vulkanCommandBuffer, j);
-            VULKAN_INTERNAL_ReleaseCommandBuffer(vulkanCommandBuffer);
-            SDL_UnlockMutex(renderer->submitLock);
 
-            CHECK_VULKAN_ERROR_AND_RETURN(presentResult, vkQueuePresentKHR, false);
+            presentData->windowData->acquiredTextureCount -= 1;
+            presentData->windowData->frameCounter =
+                (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
         }
-
-        presentData->windowData->acquiredTextureCount -= 1;
-        presentData->windowData->frameCounter =
-            (presentData->windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
     }
 
     // Always reclaim finished command buffers (including non-swapchain submits while windows
     // are claimed and internal cycling submits) so pooled resources and cycled buffers are reused.
+    const Uint64 completedSubmitSeq = VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer);
     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
+        if (renderer->submittedCommandBuffers[i]->inFlightFence->submitSeq > completedSubmitSeq) {
+            continue;
+        }
         vulkanResult = renderer->vkGetFenceStatus(
             renderer->logicalDevice,
             renderer->submittedCommandBuffers[i]->inFlightFence->fence);
@@ -15798,6 +16239,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     renderer->debugMode = debugMode;
     renderer->preferLowPower = preferLowPower;
     renderer->lowLatency = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, false);
+    renderer->asyncPresent = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN, false);
     renderer->allowedFramesInFlight = 2;
     renderer->minimumVkVersion = VK_API_VERSION_1_0;
 
@@ -16197,6 +16639,10 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
 #endif // HAVE_GPU_OPENXR
         VULKAN_DestroyDevice(result);
         return NULL;
+    }
+
+    if (renderer->asyncPresent) {
+        VULKAN_INTERNAL_StartAsyncPresentThread(renderer);
     }
 
     return result;

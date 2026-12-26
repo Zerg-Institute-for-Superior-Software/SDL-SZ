@@ -1777,6 +1777,105 @@ static void low_latency_property_pins_present_wait_and_falls_back(void)
     SDL_Quit();
 }
 
+static SDL_Semaphore *g_async_present_entered = NULL;
+static SDL_Semaphore *g_async_present_release = NULL;
+static SDL_AtomicInt g_async_present_calls;
+static SDL_ThreadID g_async_present_thread_id = 0;
+
+static void AsyncPresentBlockingHook(void)
+{
+    g_async_present_thread_id = SDL_GetCurrentThreadID();
+    if (SDL_AddAtomicInt(&g_async_present_calls, 1) == 0) {
+        SDL_SignalSemaphore(g_async_present_entered);
+        SDL_WaitSemaphoreTimeout(g_async_present_release, 5000);
+    }
+}
+
+/* SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN offloads vkQueueSubmit/vkQueuePresentKHR
+ * to a dedicated thread so a stalled driver present does not block the main thread, and propagates
+ * VK_ERROR_OUT_OF_DATE_KHR cleanly to swapchain recreation. */
+static void async_present_thread_unblocks_submit_and_propagates_out_of_date(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *cmd0, *cmd1;
+    SDL_GPUTexture *tex0 = NULL, *tex1 = NULL;
+    SDL_GPUFence *fence1 = NULL;
+    int prev_swapchains;
+
+    FakeSwapchain_Init();
+    fake_queue.num_presents = 0;
+    fake_queue.num_new_swapchains = 0;
+    g_async_present_entered = SDL_CreateSemaphore(0);
+    g_async_present_release = SDL_CreateSemaphore(0);
+    REQUIRE(g_async_present_entered != NULL);
+    REQUIRE(g_async_present_release != NULL);
+    SDL_SetAtomicInt(&g_async_present_calls, 0);
+    g_async_present_thread_id = 0;
+    fake_queue.present_hook = AsyncPresentBlockingHook;
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+
+    /* Frame 0: submit returns immediately even while vkQueuePresentKHR blocks on the async thread */
+    cmd0 = StartFrame(device, window, &tex0);
+    ClearTexture(cmd0, tex0);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd0));
+    CHECK(SDL_WaitSemaphoreTimeout(g_async_present_entered, 2000));
+    CHECK(g_async_present_thread_id != 0);
+    CHECK(g_async_present_thread_id != SDL_GetCurrentThreadID());
+
+    /* Frame 1: acquire & submit while Frame 0's vkQueuePresentKHR is still blocked */
+    cmd1 = StartFrame(device, window, &tex1);
+    ClearTexture(cmd1, tex1);
+    fence1 = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd1);
+    REQUIRE(fence1 != NULL);
+    CHECK(!SDL_QueryGPUFence(device, fence1));
+
+    /* Unblock Frame 0's present; Frame 1 now submits and presents cleanly */
+    SDL_SignalSemaphore(g_async_present_release);
+    CHECK(SDL_WaitForGPUFences(device, true, &fence1, 1));
+    SDL_ReleaseGPUFence(device, fence1);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(fake_queue.num_presents, 2);
+
+    /* Inject VK_ERROR_OUT_OF_DATE_KHR from async present and verify next acquire recreates swapchain */
+    fake_queue.present_hook = NULL;
+    prev_swapchains = fake_queue.num_new_swapchains;
+    fake_queue.present_result = VK_ERROR_OUT_OF_DATE_KHR;
+    cmd0 = StartFrame(device, window, &tex0);
+    ClearTexture(cmd0, tex0);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd0));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(fake_queue.num_presents, 3);
+
+    cmd1 = StartFrame(device, window, &tex1);
+    ClearTexture(cmd1, tex1);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd1));
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK_INT(fake_queue.num_presents, 4);
+    CHECK_INT(fake_queue.num_new_swapchains, prev_swapchains + 1);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    SDL_DestroySemaphore(g_async_present_entered);
+    SDL_DestroySemaphore(g_async_present_release);
+    g_async_present_entered = NULL;
+    g_async_present_release = NULL;
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1805,6 +1904,7 @@ static const RegressionCase cases[] = {
     { "wait_timeout_fence_and_swapchain", wait_timeout_fence_and_swapchain },
     { "present_wait_paces_allowed_frames_in_flight", present_wait_paces_allowed_frames_in_flight },
     { "low_latency_property_pins_present_wait_and_falls_back", low_latency_property_pins_present_wait_and_falls_back },
+    { "async_present_thread_unblocks_submit_and_propagates_out_of_date", async_present_thread_unblocks_submit_and_propagates_out_of_date },
     { NULL, NULL }
 };
 

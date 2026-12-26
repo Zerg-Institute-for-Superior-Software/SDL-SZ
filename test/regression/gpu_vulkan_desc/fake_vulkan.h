@@ -79,6 +79,7 @@ static struct
     PFN_vkVoidFunction (*get_function)(const char *name); /* returns functions to use instead of those below, or NULL */
 
     /* What the driver has seen */
+    SDL_SpinLock lock;
     FakeObject *objects;
     int num_errors; /* invalid use of the API */
     int num_draws;
@@ -108,7 +109,9 @@ static void FakeError(const char *message)
 {
     printf("Vulkan: %s\n", message);
     fflush(stdout);
+    SDL_LockSpinlock(&fake.lock);
     ++fake.num_errors;
+    SDL_UnlockSpinlock(&fake.lock);
 }
 
 static bool FakeFails(const char *function)
@@ -131,12 +134,14 @@ static FakeObject *FakeCreate(VkObjectType type)
         abort();
     }
     object->type = type;
+    SDL_LockSpinlock(&fake.lock);
     object->next = fake.objects;
     fake.objects = object;
+    SDL_UnlockSpinlock(&fake.lock);
     return object;
 }
 
-static FakeObject *FakeFind(VkObjectType type, Uint64 handle)
+static FakeObject *FakeFindUnlocked(VkObjectType type, Uint64 handle)
 {
     FakeObject *object;
     for (object = fake.objects; object; object = object->next) {
@@ -144,8 +149,19 @@ static FakeObject *FakeFind(VkObjectType type, Uint64 handle)
             return object;
         }
     }
-    FakeError("a handle is not valid");
     return NULL;
+}
+
+static FakeObject *FakeFind(VkObjectType type, Uint64 handle)
+{
+    FakeObject *object;
+    SDL_LockSpinlock(&fake.lock);
+    object = FakeFindUnlocked(type, handle);
+    SDL_UnlockSpinlock(&fake.lock);
+    if (!object) {
+        FakeError("a handle is not valid");
+    }
+    return object;
 }
 
 static void FakeDestroy(VkObjectType type, Uint64 handle)
@@ -155,8 +171,11 @@ static void FakeDestroy(VkObjectType type, Uint64 handle)
     if (!handle) {
         return;
     }
-    object = FakeFind(type, handle);
+    SDL_LockSpinlock(&fake.lock);
+    object = FakeFindUnlocked(type, handle);
     if (!object) {
+        SDL_UnlockSpinlock(&fake.lock);
+        FakeError("a handle is not valid");
         return;
     }
     link = &fake.objects;
@@ -172,6 +191,7 @@ static void FakeDestroy(VkObjectType type, Uint64 handle)
             link = &candidate->next;
         }
     }
+    SDL_UnlockSpinlock(&fake.lock);
     free(object->memory);
     free(object->user_data);
     free(object);
@@ -180,10 +200,13 @@ static void FakeDestroy(VkObjectType type, Uint64 handle)
 /* The object of a type that was created last */
 static FakeObject *FakeLast(VkObjectType type)
 {
-    FakeObject *object = fake.objects;
+    FakeObject *object;
+    SDL_LockSpinlock(&fake.lock);
+    object = fake.objects;
     while (object && object->type != type) {
         object = object->next;
     }
+    SDL_UnlockSpinlock(&fake.lock);
     return object;
 }
 
