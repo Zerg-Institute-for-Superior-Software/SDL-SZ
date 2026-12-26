@@ -244,12 +244,12 @@ typedef struct SDL_Menu_CommonData
     Sint64 num_children;
 } SDL_Menu_CommonData;
 
-typedef struct SDL_MenuBar
+struct SDL_MenuBar
 {
     SDL_Menu_CommonData common;
     SDL_Window *window;
     SDL_MenuItem *app_menu;
-} SDL_MenuBar;
+};
 
 typedef struct SDL_SubMenu
 {
@@ -267,7 +267,7 @@ typedef struct SDL_MenuItem_Checkable
     bool is_checked;
 } SDL_MenuItem_Checkable;
 
-typedef union SDL_MenuItem
+union SDL_MenuItem
 {
     SDL_MenuItem_CommonData common;
     SDL_Menu_CommonData menu_common;
@@ -275,7 +275,7 @@ typedef union SDL_MenuItem
     SDL_SubMenu sub_menu;
     SDL_MenuItem_Button button;
     SDL_MenuItem_Checkable checkable;
-} SDL_MenuItem;
+};
 
 struct SDL_VideoDevice
 {
