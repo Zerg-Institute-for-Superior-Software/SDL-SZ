@@ -70,6 +70,9 @@ extern void FakeHid_SetEnumerateHook(FakeHidEnumerateHook hook);
 typedef void (*FakeHidOpenHook)(const char *path);
 extern void FakeHid_SetOpenHook(FakeHidOpenHook hook);
 
+/* If fail is true, the next SDL_hid_open_path() returns NULL */
+extern void FakeHid_FailNextOpen(bool fail);
+
 /* Increments the value returned by SDL_hid_device_change_count() */
 extern void FakeHid_BumpChangeCount(void);
 

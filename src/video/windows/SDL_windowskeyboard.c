@@ -292,11 +292,18 @@ bool WIN_StartTextInput(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
     WIN_ResetDeadKeys();
 
 #ifndef SDL_DISABLE_WINDOWS_IME
-    HWND hwnd = window->internal->hwnd;
+    SDL_WindowData *data = window->internal;
+    HWND hwnd = data->hwnd;
     SDL_VideoData *videodata = _this->internal;
     IME_Init(videodata, window);
-    IME_Enable(videodata, hwnd);
-    IME_SetWindow(videodata, window);
+    if (data->in_modal_loop > 0) {
+        data->ime_suspended_for_modal = true;
+        IME_Disable(videodata, hwnd);
+    } else {
+        data->ime_suspended_for_modal = false;
+        IME_Enable(videodata, hwnd);
+        IME_SetWindow(videodata, window);
+    }
 #endif // !SDL_DISABLE_WINDOWS_IME
 
     return true;

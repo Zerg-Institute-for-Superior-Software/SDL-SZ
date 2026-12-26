@@ -433,6 +433,8 @@ typedef struct
     uint32_t swapchainDesiredImageCount;
     VkSurfaceFormatKHR surfaceFormat;
     VkExtent2D swapchainSize;
+    int lastWindowPixelWidth;
+    int lastWindowPixelHeight;
     VkSurfaceTransformFlagBitsKHR swapChainPreTransform;
     uint32_t swapchainImageCount;
     VkImage *swapchainImages;
@@ -1223,7 +1225,8 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
         result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, 0,
             rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
         if (result == VK_NOT_READY || result == VK_TIMEOUT) {
-            if (rendererData->supportsKHRPresentWait && vkWaitForPresentKHR && rendererData->lastPresentedId > 0) {
+            if (rendererData->supportsKHRPresentWait && vkWaitForPresentKHR &&
+                rendererData->lastPresentedId > 0 && !rendererData->recreateSwapchain) {
                 VkResult waitResult = vkWaitForPresentKHR(rendererData->device, rendererData->swapchain, rendererData->lastPresentedId, UINT64_MAX);
                 if (waitResult == VK_ERROR_DEVICE_LOST) {
                     SET_ERROR_CODE("vkWaitForPresentKHR()", waitResult);
@@ -2742,6 +2745,11 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         return VK_ERROR_OUT_OF_DATE_KHR;
     }
 
+    // Record the requested window pixel dimensions used to build this swapchain so
+    // clamped or compositor-defined currentExtent values do not trigger per-frame rebuilds.
+    rendererData->lastWindowPixelWidth = w;
+    rendererData->lastWindowPixelHeight = h;
+
     // Choose a present mode. If vsync is requested, then use VK_PRESENT_MODE_FIFO_KHR which is guaranteed to be supported
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     if (rendererData->vsync <= 0) {
@@ -3190,6 +3198,10 @@ static bool VULKAN_WindowSizeChanged(SDL_Renderer *renderer)
     }
     if (!SDL_GetWindowSizeInPixels(renderer->window, &w, &h) || w <= 0 || h <= 0) {
         return false;
+    }
+    if (rendererData->lastWindowPixelWidth > 0 && rendererData->lastWindowPixelHeight > 0) {
+        return (w != rendererData->lastWindowPixelWidth ||
+                h != rendererData->lastWindowPixelHeight);
     }
     if (rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
         rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
@@ -5667,7 +5679,7 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         }
         const bool presented = (result == VK_SUCCESS) || (result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_ERROR_SURFACE_LOST_KHR) || (result == VK_SUBOPTIMAL_KHR);
         rendererData->swapchainImageAcquired = !presented;
-        if (presented && presentIdValue > 0) {
+        if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) && presentIdValue > 0) {
             rendererData->lastPresentedId = presentIdValue;
         }
         if (!presented) {

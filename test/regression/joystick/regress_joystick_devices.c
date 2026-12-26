@@ -341,6 +341,44 @@ static void async_enumeration_and_open_do_not_stall_updates(void)
     FakeHid_SetOpenHook(NULL);
     SDL_CloseJoystick(js2);
     SDL_CloseJoystick(js1);
+
+    /* Phase 3: QuitSubSystem + re-init under SDL_HINT_JOYSTICK_ASYNC=1 must cleanly stop and
+     * restart the HIDAPI discovery thread without data races or leaks (#22). */
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+    REQUIRE(WaitForDevice(FAKEHID_PATH, 5000));
+    REQUIRE(WaitForDevice(FAKEHID_PATH "-2", 5000));
+
+    /* Phase 4: Stale failed async open must not drop a freshly re-added device at the same path (ABA) */
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    FakeHid_SetNumDevices(1);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+    REQUIRE(WaitForDevice(FAKEHID_PATH, 5000));
+
+    SDL_SetAtomicInt(&block_second_open, 1);
+    FakeHid_SetOpenHook(BlockingOpenHook);
+    FakeHid_FailNextOpen(true);
+    FakeHid_SetNumDevices(2);
+    FakeHid_BumpChangeCount();
+    SDL_RequestJoystickDeviceUpdate(true);
+    SDL_WakeJoystickUpdateThread();
+    REQUIRE(SDL_WaitSemaphoreTimeout(open_entered_sem, 5000));
+
+    /* While request #1 is blocked in SDL_hid_open_path() and about to fail, disable then re-enable
+     * the Luna HIDAPI driver so device #2 is torn down and recreated with a fresh open_request_id. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LUNA, "0");
+    SDL_Delay(20);
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LUNA, "1");
+    FakeHid_BumpChangeCount();
+    SDL_RequestJoystickDeviceUpdate(true);
+    SDL_WakeJoystickUpdateThread();
+
+    /* Unblock stale request #1 (which fails): request #2 for the recreated device must still succeed! */
+    SDL_SignalSemaphore(open_release_sem);
+    REQUIRE(WaitForDevice(FAKEHID_PATH "-2", 5000));
+
+    FakeHid_SetOpenHook(NULL);
+    FakeHid_FailNextOpen(false);
     SDL_Quit();
 
     SDL_DestroySemaphore(open_release_sem);

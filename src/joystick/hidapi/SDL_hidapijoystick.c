@@ -134,6 +134,7 @@ static bool initialized = false;
 
 typedef struct HIDAPI_PendingOpen
 {
+    Uint64 request_id;
     char *path;
     SDL_hid_device *dev;
     struct HIDAPI_PendingOpen *next;
@@ -146,6 +147,7 @@ typedef struct HIDAPI_DiscoveryState
     SDL_Thread *thread;
     bool running;
 
+    Uint64 next_open_request_id;
     Uint64 enum_requested;
     Uint64 enum_started;
     bool has_snapshot;
@@ -163,7 +165,8 @@ static HIDAPI_DiscoveryState SDL_HIDAPI_discovery;
 
 static bool HIDAPI_DiscoveryActive(void)
 {
-    return SDL_HIDAPI_discovery.thread != NULL;
+    SDL_AssertJoysticksLocked();
+    return SDL_HIDAPI_discovery.thread != NULL && SDL_HIDAPI_discovery.lock != NULL;
 }
 
 static void HIDAPI_FreePendingOpens(HIDAPI_PendingOpen *list)
@@ -179,11 +182,12 @@ static void HIDAPI_FreePendingOpens(HIDAPI_PendingOpen *list)
     }
 }
 
-static bool HIDAPI_DiscoveryQueueOpen(const char *path)
+static bool HIDAPI_DiscoveryQueueOpen(const char *path, Uint64 *out_request_id)
 {
     HIDAPI_PendingOpen *req;
 
-    if (!SDL_HIDAPI_discovery.lock || !path) {
+    SDL_AssertJoysticksLocked();
+    if (!SDL_HIDAPI_discovery.thread || !SDL_HIDAPI_discovery.lock || !path) {
         return false;
     }
 
@@ -203,6 +207,10 @@ static bool HIDAPI_DiscoveryQueueOpen(const char *path)
         SDL_free(req->path);
         SDL_free(req);
         return false;
+    }
+    req->request_id = ++SDL_HIDAPI_discovery.next_open_request_id;
+    if (out_request_id) {
+        *out_request_id = req->request_id;
     }
     if (SDL_HIDAPI_discovery.open_requests_tail) {
         SDL_HIDAPI_discovery.open_requests_tail->next = req;
@@ -369,16 +377,32 @@ static int SDLCALL HIDAPI_DiscoveryThread(void *data)
     return 0;
 }
 
-static void HIDAPI_StopDiscoveryThread(void)
+static void HIDAPI_StopDiscoveryThread(bool joysticks_locked)
 {
-    if (SDL_HIDAPI_discovery.thread) {
+    SDL_Thread *thread;
+
+    if (!joysticks_locked) {
+        SDL_LockJoysticks();
+    }
+
+    thread = SDL_HIDAPI_discovery.thread;
+    SDL_HIDAPI_discovery.thread = NULL;
+
+    if (thread && SDL_HIDAPI_discovery.lock) {
         SDL_LockMutex(SDL_HIDAPI_discovery.lock);
         SDL_HIDAPI_discovery.running = false;
         SDL_SignalCondition(SDL_HIDAPI_discovery.cond);
         SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+    }
 
-        SDL_WaitThread(SDL_HIDAPI_discovery.thread, NULL);
-        SDL_HIDAPI_discovery.thread = NULL;
+    if (thread) {
+        if (!joysticks_locked) {
+            SDL_UnlockJoysticks();
+        }
+        SDL_WaitThread(thread, NULL);
+        if (!joysticks_locked) {
+            SDL_LockJoysticks();
+        }
     }
 
     if (SDL_HIDAPI_discovery.snapshot) {
@@ -406,18 +430,29 @@ static void HIDAPI_StopDiscoveryThread(void)
         SDL_DestroyMutex(SDL_HIDAPI_discovery.lock);
         SDL_HIDAPI_discovery.lock = NULL;
     }
+
+    if (!joysticks_locked) {
+        SDL_UnlockJoysticks();
+    }
 }
 
 static void HIDAPI_JoystickInitUpdates(void)
 {
+    if (!SDL_JoystickUpdateThreadRunning()) {
+        return;
+    }
+
+    SDL_LockJoysticks();
     if (!SDL_JoystickUpdateThreadRunning() || SDL_HIDAPI_discovery.thread) {
+        SDL_UnlockJoysticks();
         return;
     }
 
     SDL_HIDAPI_discovery.lock = SDL_CreateMutex();
     SDL_HIDAPI_discovery.cond = SDL_CreateCondition();
     if (!SDL_HIDAPI_discovery.lock || !SDL_HIDAPI_discovery.cond) {
-        HIDAPI_StopDiscoveryThread();
+        HIDAPI_StopDiscoveryThread(true);
+        SDL_UnlockJoysticks();
         return;
     }
 
@@ -428,13 +463,14 @@ static void HIDAPI_JoystickInitUpdates(void)
     SDL_HIDAPI_discovery.wake_pending = false;
     SDL_HIDAPI_discovery.thread = SDL_CreateThread(HIDAPI_DiscoveryThread, "SDLHIDAPIDiscovery", NULL);
     if (!SDL_HIDAPI_discovery.thread) {
-        HIDAPI_StopDiscoveryThread();
+        HIDAPI_StopDiscoveryThread(true);
     }
+    SDL_UnlockJoysticks();
 }
 
 static void HIDAPI_JoystickQuitUpdates(void)
 {
-    HIDAPI_StopDiscoveryThread();
+    HIDAPI_StopDiscoveryThread(false);
 }
 
 static char *HIDAPI_ConvertString(const wchar_t *wide_string)
@@ -825,7 +861,7 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed)
 
             if (HIDAPI_DiscoveryActive()) {
                 if (!device->opening) {
-                    device->opening = HIDAPI_DiscoveryQueueOpen(device->path);
+                    device->opening = HIDAPI_DiscoveryQueueOpen(device->path, &device->open_request_id);
                 }
                 return;
             }
@@ -858,10 +894,14 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed)
             SDL_hid_close(device->dev);
             device->dev = NULL;
         }
-    } else if (device->dev) {
+    } else {
         // Device became ignored or driver disabled while async open was in flight
-        SDL_hid_close(device->dev);
-        device->dev = NULL;
+        device->opening = false;
+        device->open_request_id = 0;
+        if (device->dev) {
+            SDL_hid_close(device->dev);
+            device->dev = NULL;
+        }
     }
 }
 
@@ -1533,6 +1573,7 @@ static void HIDAPI_UpdateDeviceList(void)
         SDL_HIDAPI_Device *match = NULL;
         for (device = SDL_HIDAPI_devices; device; device = device->next) {
             if (!device->children && !device->driver && !device->dev && device->opening &&
+                device->open_request_id == res->request_id &&
                 SDL_strcmp(device->path, res->path) == 0) {
                 match = device;
                 break;
@@ -1541,6 +1582,7 @@ static void HIDAPI_UpdateDeviceList(void)
 
         if (match) {
             match->opening = false;
+            match->open_request_id = 0;
             if (res->dev) {
                 bool removed = false;
                 match->dev = res->dev;
@@ -2089,6 +2131,8 @@ static void HIDAPI_JoystickQuit(void)
     int i;
 
     SDL_AssertJoysticksLocked();
+
+    HIDAPI_StopDiscoveryThread(true);
 
     SDL_HIDAPI_QuitRumble();
 

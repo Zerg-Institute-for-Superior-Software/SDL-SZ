@@ -1572,6 +1572,17 @@ static void opengl_borderless_avoids_ws_popup(void)
     style = GetWindowLong(non_gl_borderless->internal->hwnd, GWL_STYLE);
     CHECK((style & WS_POPUP) != 0);
 
+    /* Dynamic SDL_SetWindowBordered(false) on an OpenGL window must also avoid WS_POPUP and set WS_EX_APPWINDOW (#10) */
+    {
+        SDL_Window *gl_toggled = CreateTestWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN, NULL);
+        CHECK(SDL_SetWindowBordered(gl_toggled, false));
+        style = GetWindowLong(gl_toggled->internal->hwnd, GWL_STYLE);
+        exstyle = GetWindowLong(gl_toggled->internal->hwnd, GWL_EXSTYLE);
+        CHECK((style & WS_POPUP) == 0);
+        CHECK((exstyle & WS_EX_APPWINDOW) != 0);
+        SDL_DestroyWindow(gl_toggled);
+    }
+
     SDL_DestroyWindow(non_gl_borderless);
     SDL_DestroyWindow(gl_legacy);
     SDL_DestroyWindow(gl_borderless);

@@ -1451,14 +1451,15 @@ static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
     if (data->GL_ARB_vertex_buffer_object_supported && vertsize > 0) {
         const int vboidx = data->current_vertex_buffer;
         const GLuint vbo = data->vertex_buffers[vboidx];
+        const size_t cur_size = data->vertex_buffer_size[vboidx];
 
         data->glBindBufferARB(GL_ARRAY_BUFFER_ARB, vbo);
-        if (data->vertex_buffer_size[vboidx] < vertsize) {
+        if (cur_size < vertsize || (cur_size > 65536 && cur_size > vertsize * 4)) {
             data->glBufferDataARB(GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)vertsize, vertices, GL_STREAM_DRAW_ARB);
             data->vertex_buffer_size[vboidx] = vertsize;
         } else {
             // Orphan the current ring buffer storage before uploading to avoid GPU pipeline stalls
-            data->glBufferDataARB(GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)data->vertex_buffer_size[vboidx], NULL, GL_STREAM_DRAW_ARB);
+            data->glBufferDataARB(GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)cur_size, NULL, GL_STREAM_DRAW_ARB);
             data->glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 0, (GLsizeiptrARB)vertsize, vertices);
         }
         data->current_vertex_buffer = (vboidx + 1) % (int)SDL_arraysize(data->vertex_buffers);
@@ -2035,9 +2036,19 @@ static bool GL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Pr
             }
             if (data->glGenBuffersARB && data->glDeleteBuffersARB && data->glBindBufferARB &&
                 data->glBufferDataARB && data->glBufferSubDataARB) {
+                bool all_valid = true;
                 data->glGenBuffersARB(SDL_arraysize(data->vertex_buffers), data->vertex_buffers);
-                if (data->vertex_buffers[0] != 0) {
+                for (int i = 0; i < (int)SDL_arraysize(data->vertex_buffers); ++i) {
+                    if (data->vertex_buffers[i] == 0) {
+                        all_valid = false;
+                        break;
+                    }
+                }
+                if (all_valid) {
                     data->GL_ARB_vertex_buffer_object_supported = true;
+                } else {
+                    data->glDeleteBuffersARB(SDL_arraysize(data->vertex_buffers), data->vertex_buffers);
+                    SDL_zeroa(data->vertex_buffers);
                 }
             }
         }

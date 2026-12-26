@@ -546,14 +546,25 @@ static bool get_range_param(const struct spa_pod *param, Uint32 key, int *def, i
             Uint32 *v = SPA_POD_BODY(value);
 
             if (v) {
+                int min_val = (int)v[0];
+                int max_val = (int)v[0];
+                for (Uint32 i = 1; i < n_values; ++i) {
+                    const int val = (int)v[i];
+                    if (val < min_val) {
+                        min_val = val;
+                    }
+                    if (val > max_val) {
+                        max_val = val;
+                    }
+                }
                 if (def) {
                     *def = (int)v[0];
                 }
                 if (min) {
-                    *min = (int)v[0];
+                    *min = min_val;
                 }
                 if (max) {
-                    *max = (int)v[n_values - 1];
+                    *max = max_val;
                 }
 
                 return true;
@@ -1113,19 +1124,21 @@ static Uint8 *PIPEWIRE_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
         }
 
         struct spa_buffer *spa_buf = pw_buf->buffer;
-        if (spa_buf == NULL || spa_buf->datas[0].data == NULL) {
+        if (spa_buf == NULL || spa_buf->n_datas == 0 || spa_buf->datas[0].data == NULL) {
             PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
             *buffer_size = 0;
             return NULL;
         }
 
-        const Uint32 maxsize = (spa_buf->datas[0].maxsize / stride) * stride;
+        const Uint32 raw_maxsize = SDL_min(spa_buf->datas[0].maxsize, (Uint32)SDL_MAX_SINT32);
+        const Uint32 maxsize = (raw_maxsize / stride) * stride;
         Uint64 target = (Uint64)((*buffer_size > 0) ? *buffer_size : device->buffer_size);
 #if PW_CHECK_VERSION(0, 3, 49)
         if (pw_buf->requested > 0) {
-            const Uint64 req_bytes = pw_buf->requested * (Uint64)stride;
-            if (req_bytes > 0) {
-                target = req_bytes;
+            if (pw_buf->requested >= ((Uint64)maxsize / (Uint64)stride)) {
+                target = (Uint64)maxsize;
+            } else {
+                target = pw_buf->requested * (Uint64)stride;
             }
         }
 #endif

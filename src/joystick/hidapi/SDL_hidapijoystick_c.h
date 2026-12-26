@@ -126,6 +126,7 @@ typedef struct SDL_HIDAPI_Device
 
     // True while an async open request for this device is in flight
     bool opening;
+    Uint64 open_request_id;
 
     struct SDL_HIDAPI_Device *parent;
     int num_children;

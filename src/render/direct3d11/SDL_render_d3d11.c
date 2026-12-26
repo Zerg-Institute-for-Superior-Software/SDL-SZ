@@ -1040,6 +1040,7 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
     /* The width and height of the swap chain must be based on the display's
      * non-rotated size.
      */
+    const DXGI_MODE_ROTATION prevRotation = data->rotation;
     SDL_GetWindowSizeInPixels(renderer->window, &w, &h);
     data->rotation = D3D11_GetCurrentRotation();
     // SDL_Log("%s: windowSize={%d,%d}, orientation=%d", SDL_FUNCTION, w, h, (int)data->rotation);
@@ -1051,8 +1052,9 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
 
     if (data->swapChain && data->mainRenderTargetView &&
         w > 0 && h > 0 &&
-        w == data->backBufferWidth && h == data->backBufferHeight) {
-        // Avoid redundant IDXGISwapChain::ResizeBuffers GPU stalls when dimensions did not change
+        w == data->backBufferWidth && h == data->backBufferHeight &&
+        data->rotation == prevRotation) {
+        // Avoid redundant IDXGISwapChain::ResizeBuffers GPU stalls when dimensions and rotation did not change
         data->pixelSizeChanged = false;
         return S_OK;
     }

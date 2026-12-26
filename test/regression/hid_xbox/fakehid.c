@@ -44,6 +44,7 @@ static struct
     FakeHidFeatureReader feature_reader;
     FakeHidEnumerateHook enumerate_hook;
     FakeHidOpenHook open_hook;
+    SDL_AtomicInt fail_next_open;
 } fake;
 
 void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int interface_subclass, int interface_protocol)
@@ -69,6 +70,11 @@ void FakeHid_SetNumDevices(int num_devices)
 void FakeHid_BumpChangeCount(void)
 {
     SDL_AddAtomicInt(&fake_change_count, 1);
+}
+
+void FakeHid_FailNextOpen(bool fail)
+{
+    SDL_SetAtomicInt(&fake.fail_next_open, fail ? 1 : 0);
 }
 
 void FakeHid_SetBusType(SDL_hid_bus_type bus_type)
@@ -301,6 +307,10 @@ SDL_hid_device *SDL_hid_open_path(const char *path)
 {
     if (fake.open_hook) {
         fake.open_hook(path);
+    }
+    if (SDL_CompareAndSwapAtomicInt(&fake.fail_next_open, 1, 0)) {
+        SDL_SetError("Simulated open failure");
+        return NULL;
     }
     if (SDL_strncmp(path, FAKEHID_PATH, SDL_strlen(FAKEHID_PATH)) != 0) {
         SDL_SetError("No such device");

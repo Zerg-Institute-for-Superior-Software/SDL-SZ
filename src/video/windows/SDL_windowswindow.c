@@ -1440,14 +1440,20 @@ void WIN_SetWindowBordered(SDL_VideoDevice *_this, SDL_Window *window, bool bord
 {
     SDL_WindowData *data = window->internal;
     HWND hwnd = data->hwnd;
-    DWORD style;
+    DWORD style, styleEx;
 
     style = GetWindowLong(hwnd, GWL_STYLE);
     style &= ~STYLE_MASK;
     style |= GetWindowStyle(window);
 
+    styleEx = GetWindowLong(hwnd, GWL_EXSTYLE);
+    if (WIN_UseOverlappedBorderlessStyle(window)) {
+        styleEx |= WS_EX_APPWINDOW;
+    }
+
     data->in_border_change = true;
     SetWindowLong(hwnd, GWL_STYLE, style);
+    SetWindowLong(hwnd, GWL_EXSTYLE, styleEx);
     WIN_SetWindowPositionInternal(window, data->copybits_flag | SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE, SDL_WINDOWRECT_CURRENT);
     data->in_border_change = false;
 }
@@ -1542,6 +1548,9 @@ SDL_FullscreenResult WIN_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window 
     style &= ~STYLE_MASK;
     style |= GetWindowStyle(window);
     styleEx = GetWindowLong(hwnd, GWL_EXSTYLE);
+    if (WIN_UseOverlappedBorderlessStyle(window)) {
+        styleEx |= WS_EX_APPWINDOW;
+    }
 
     if (fullscreen) {
         x = minfo.rcMonitor.left;
@@ -1618,6 +1627,7 @@ SDL_FullscreenResult WIN_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window 
      * otherwise, the base floating size can seemingly be lost in some cases.
      */
     SetWindowLong(hwnd, GWL_STYLE, style);
+    SetWindowLong(hwnd, GWL_EXSTYLE, styleEx);
     data->expected_resize = true;
     SetWindowPos(hwnd, top, x, y, w, h, data->copybits_flag | SWP_NOACTIVATE);
     data->expected_resize = false;

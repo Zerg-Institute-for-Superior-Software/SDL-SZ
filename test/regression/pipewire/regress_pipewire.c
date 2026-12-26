@@ -551,6 +551,10 @@ static void playback_quantum_pacing(void)
     queued = FakePipeWire_Play(512, (uint32_t)(64 * stride), false, output, sizeof(output));
     CHECK_INT(queued, 64 * stride);
 
+    /* Huge requested_frames must not overflow Uint64 multiplication */
+    queued = FakePipeWire_Play(UINT64_MAX / 2, (uint32_t)(64 * stride), false, output, sizeof(output));
+    CHECK_INT(queued, 64 * stride);
+
     /* NULL dequeue must not crash or queue */
     queued = FakePipeWire_Play(128, 0, true, NULL, 0);
     CHECK_INT(queued, -1);

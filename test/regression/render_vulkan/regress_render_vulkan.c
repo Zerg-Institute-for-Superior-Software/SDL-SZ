@@ -951,6 +951,45 @@ static void live_resize_recreates_swapchain_before_draw(void)
     DestroyRenderer(renderer);
 }
 
+/* Clamped surface maxImageExtent and failed presents under VK_KHR_present_wait must neither
+ * cause infinite swapchain recreation loops nor call vkWaitForPresentKHR on failed IDs (#12/#44). */
+static void clamped_extent_and_failed_present_wait(void)
+{
+    SDL_Renderer *renderer;
+    int initial_swapchains;
+
+    FakeRender_Init();
+    fake.enable_present_wait = true;
+    fake_queue.max_extent_clamp = 48;
+    window = SDL_CreateWindow("clamped_vulkan", 64, 64, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    renderer = SDL_CreateRenderer(window, "vulkan");
+    REQUIRE(renderer != NULL);
+    CHECK(SDL_SetRenderVSync(renderer, 1));
+
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    initial_swapchains = fake_queue.num_new_swapchains;
+
+    /* Repeated presents with clamped 48x48 swapchain on a 64x64 window must not recreate swapchain */
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    CHECK_INT(fake_queue.num_new_swapchains, initial_swapchains);
+
+    /* Failed present (OUT_OF_DATE) must not record lastPresentedId or call vkWaitForPresentKHR on it */
+    fake_queue.present_result = VK_ERROR_OUT_OF_DATE_KHR;
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    CHECK_INT(fake_queue.num_new_swapchains, initial_swapchains + 1);
+    CHECK_INT(fake.num_errors, 0);
+
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -971,6 +1010,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_draws", out_of_memory_draws },
     { "vsync_acquire_avoids_busy_spin", vsync_acquire_avoids_busy_spin },
     { "live_resize_recreates_swapchain_before_draw", live_resize_recreates_swapchain_before_draw },
+    { "clamped_extent_and_failed_present_wait", clamped_extent_and_failed_present_wait },
     { NULL, NULL }
 };
 
