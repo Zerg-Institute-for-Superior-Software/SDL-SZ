@@ -23,6 +23,8 @@
 #ifdef SDL_VIDEO_DRIVER_COCOA
 
 #include <float.h> // For FLT_MAX
+#import <CoreVideo/CoreVideo.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include "../../events/SDL_dropevents_c.h"
 #include "../../events/SDL_keyboard_c.h"
@@ -62,6 +64,224 @@
 @implementation SDL_CocoaWindowData
 
 @end
+
+typedef struct SDL_CocoaCVLinkState
+{
+    SDL_AtomicInt refcount;
+    SDL_AtomicInt active;
+    SDL_AtomicInt pending;
+    int interval;
+    int frameCounter;
+    SDL_macOSAnimationCallback callback;
+    void *callbackParam;
+} SDL_CocoaCVLinkState;
+
+static void Cocoa_CVLinkStateRelease(SDL_CocoaCVLinkState *state)
+{
+    if (state && SDL_AddAtomicInt(&state->refcount, -1) == 1) {
+        SDL_free(state);
+    }
+}
+
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
+static CVReturn Cocoa_CVDisplayLinkCallback(CVDisplayLinkRef displayLink,
+                                            const CVTimeStamp *inNow,
+                                            const CVTimeStamp *inOutputTime,
+                                            CVOptionFlags flagsIn,
+                                            CVOptionFlags *flagsOut,
+                                            void *displayLinkContext)
+{
+    (void)displayLink;
+    (void)inNow;
+    (void)inOutputTime;
+    (void)flagsIn;
+    (void)flagsOut;
+
+    SDL_CocoaCVLinkState *state = (SDL_CocoaCVLinkState *)displayLinkContext;
+    if (!state || !SDL_GetAtomicInt(&state->active)) {
+        return kCVReturnSuccess;
+    }
+
+    if (!SDL_CompareAndSwapAtomicInt(&state->pending, 0, 1)) {
+        return kCVReturnSuccess;
+    }
+
+    SDL_AddAtomicInt(&state->refcount, 1);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SDL_SetAtomicInt(&state->pending, 0);
+        if (SDL_GetAtomicInt(&state->active)) {
+            if (++state->frameCounter >= state->interval) {
+                state->frameCounter = 0;
+                SDL_macOSAnimationCallback cb = state->callback;
+                void *param = state->callbackParam;
+                if (cb) {
+                    cb(param);
+                }
+            }
+        }
+        Cocoa_CVLinkStateRelease(state);
+    });
+
+    return kCVReturnSuccess;
+}
+
+@interface SDL_CocoaAnimationController : NSObject
+{
+    id caDisplayLink;
+    CVDisplayLinkRef cvDisplayLink;
+    SDL_CocoaCVLinkState *cvLinkState;
+    int animationInterval;
+    int frameCounter;
+    SDL_macOSAnimationCallback animationCallback;
+    void *animationCallbackParam;
+}
+
+- (bool)setAnimationCallbackForWindow:(NSWindow *)nswindow
+                             interval:(int)interval
+                             callback:(SDL_macOSAnimationCallback)callback
+                        callbackParam:(void *)callbackParam;
+- (void)stopAnimation;
+@end
+
+@implementation SDL_CocoaAnimationController
+
+- (void)dealloc
+{
+    [self stopAnimation];
+}
+
+- (void)stopAnimation
+{
+#if defined(MAC_OS_X_VERSION_14_0) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_14_0
+    if (@available(macOS 14.0, *)) {
+        if (caDisplayLink) {
+            CADisplayLink *link = (CADisplayLink *)caDisplayLink;
+            [link invalidate];
+            caDisplayLink = nil;
+        }
+    }
+#endif
+    if (cvLinkState) {
+        SDL_SetAtomicInt(&cvLinkState->active, 0);
+    }
+    if (cvDisplayLink) {
+        CVDisplayLinkStop(cvDisplayLink);
+        CVDisplayLinkRelease(cvDisplayLink);
+        cvDisplayLink = NULL;
+    }
+    if (cvLinkState) {
+        Cocoa_CVLinkStateRelease(cvLinkState);
+        cvLinkState = NULL;
+    }
+    animationCallback = NULL;
+    animationCallbackParam = NULL;
+    frameCounter = 0;
+}
+
+- (void)onCADisplayLink:(id)sender
+{
+    (void)sender;
+    SDL_macOSAnimationCallback cb = animationCallback;
+    void *param = animationCallbackParam;
+    if (!cb) {
+        return;
+    }
+    if (++frameCounter >= animationInterval) {
+        frameCounter = 0;
+        cb(param);
+    }
+}
+
+- (bool)setAnimationCallbackForWindow:(NSWindow *)nswindow
+                             interval:(int)interval
+                             callback:(SDL_macOSAnimationCallback)callback
+                        callbackParam:(void *)callbackParam
+{
+    [self stopAnimation];
+
+    if (interval <= 0) {
+        interval = 1;
+    }
+    animationInterval = interval;
+    frameCounter = 0;
+    animationCallback = callback;
+    animationCallbackParam = callbackParam;
+
+    if (!callback) {
+        return true;
+    }
+
+#if defined(MAC_OS_X_VERSION_14_0) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_14_0
+    if (@available(macOS 14.0, *)) {
+        if (nswindow) {
+            CADisplayLink *link = [nswindow displayLinkWithTarget:self selector:@selector(onCADisplayLink:)];
+            if (link) {
+                caDisplayLink = link;
+                [link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+                return true;
+            }
+        }
+    }
+#else
+    (void)nswindow;
+#endif
+
+    // Fallback for macOS < 14.0 (or if NSWindow displayLinkWithTarget:selector: returns nil).
+    SDL_CocoaCVLinkState *state = (SDL_CocoaCVLinkState *)SDL_calloc(1, sizeof(*state));
+    if (!state) {
+        animationCallback = NULL;
+        animationCallbackParam = NULL;
+        return false;
+    }
+    SDL_SetAtomicInt(&state->refcount, 1);
+    SDL_SetAtomicInt(&state->active, 1);
+    SDL_SetAtomicInt(&state->pending, 0);
+    state->interval = animationInterval;
+    state->frameCounter = 0;
+    state->callback = callback;
+    state->callbackParam = callbackParam;
+
+    CVDisplayLinkRef linkRef = NULL;
+    CVReturn cvRet = CVDisplayLinkCreateWithActiveCGDisplays(&linkRef);
+    if (cvRet != kCVReturnSuccess || !linkRef) {
+        Cocoa_CVLinkStateRelease(state);
+        animationCallback = NULL;
+        animationCallbackParam = NULL;
+        return SDL_SetError("CVDisplayLinkCreateWithActiveCGDisplays failed (%d)", (int)cvRet);
+    }
+
+    cvRet = CVDisplayLinkSetOutputCallback(linkRef, Cocoa_CVDisplayLinkCallback, state);
+    if (cvRet != kCVReturnSuccess) {
+        CVDisplayLinkRelease(linkRef);
+        Cocoa_CVLinkStateRelease(state);
+        animationCallback = NULL;
+        animationCallbackParam = NULL;
+        return SDL_SetError("CVDisplayLinkSetOutputCallback failed (%d)", (int)cvRet);
+    }
+
+    cvRet = CVDisplayLinkStart(linkRef);
+    if (cvRet != kCVReturnSuccess) {
+        CVDisplayLinkRelease(linkRef);
+        Cocoa_CVLinkStateRelease(state);
+        animationCallback = NULL;
+        animationCallbackParam = NULL;
+        return SDL_SetError("CVDisplayLinkStart failed (%d)", (int)cvRet);
+    }
+
+    cvDisplayLink = linkRef;
+    cvLinkState = state;
+    return true;
+}
+
+@end
+
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 
 @interface NSScreen (SDL)
 #if MAC_OS_X_VERSION_MAX_ALLOWED < 120000 // Added in the 12.0 SDK
@@ -3418,6 +3638,11 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
                 topmost->keyboard_focus = new_focus;
             }
 
+            if (data.animation_controller) {
+                [data.animation_controller stopAnimation];
+                data.animation_controller = nil;
+            }
+
             if ([data.listener isInFullscreenSpace]) {
                 [NSMenu setMenuBarVisible:YES];
             }
@@ -3646,6 +3871,38 @@ bool Cocoa_SyncWindow(SDL_VideoDevice *_this, SDL_Window *window)
     }
 
     return result;
+}
+
+bool SDL_SetmacOSAnimationCallback(SDL_Window *window, int interval, SDL_macOSAnimationCallback callback, void *callbackParam)
+{
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
+    if (!_this || SDL_strcmp(_this->name, "cocoa") != 0) {
+        return SDL_Unsupported();
+    }
+    if (!window || !window->internal) {
+        return SDL_SetError("Invalid window");
+    }
+
+    @autoreleasepool {
+        SDL_CocoaWindowData *data = (__bridge SDL_CocoaWindowData *)window->internal;
+        if (!callback && !data.animation_controller) {
+            return true;
+        }
+        if (!data.animation_controller) {
+            data.animation_controller = [[SDL_CocoaAnimationController alloc] init];
+            if (!data.animation_controller) {
+                return SDL_OutOfMemory();
+            }
+        }
+        const bool ok = [data.animation_controller setAnimationCallbackForWindow:data.nswindow
+                                                                        interval:interval
+                                                                        callback:callback
+                                                                   callbackParam:callbackParam];
+        if (!callback || !ok) {
+            data.animation_controller = nil;
+        }
+        return ok;
+    }
 }
 
 #endif // SDL_VIDEO_DRIVER_COCOA

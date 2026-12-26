@@ -1572,3 +1572,4 @@
 #define SDL_GetMenuItemEnabled SDL_GetMenuItemEnabled_REAL
 #define SDL_SetMenuItemEnabled SDL_SetMenuItemEnabled_REAL
 #define SDL_DestroyMenuItem SDL_DestroyMenuItem_REAL
+#define SDL_SetmacOSAnimationCallback SDL_SetmacOSAnimationCallback_REAL

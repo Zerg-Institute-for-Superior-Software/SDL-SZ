@@ -139,6 +139,7 @@ typedef enum
 
 @class SDL3OpenGLContext;
 @class SDL_CocoaVideoData;
+@class SDL_CocoaAnimationController;
 
 @interface SDL_CocoaWindowData : NSObject
 @property(nonatomic) SDL_Window *window;
@@ -154,6 +155,7 @@ typedef enum
 @property(nonatomic) SDL3Cocoa_WindowListener *listener;
 @property(nonatomic) NSModalSession modal_session;
 @property(nonatomic) SDL_CocoaVideoData *videodata;
+@property(nonatomic) SDL_CocoaAnimationController *animation_controller;
 @property(nonatomic) bool pending_size;
 @property(nonatomic) bool pending_position;
 @property(nonatomic) bool border_toggled;

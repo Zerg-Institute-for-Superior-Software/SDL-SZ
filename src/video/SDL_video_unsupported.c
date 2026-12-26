@@ -107,3 +107,15 @@ void SDL_SetiOSEventPump(bool enabled)
 }
 #endif
 
+#ifndef SDL_VIDEO_DRIVER_COCOA
+
+bool SDL_SetmacOSAnimationCallback(SDL_Window *window, int interval, SDL_macOSAnimationCallback callback, void *callbackParam)
+{
+    (void)window;
+    (void)interval;
+    (void)callback;
+    (void)callbackParam;
+    return SDL_Unsupported();
+}
+#endif
+

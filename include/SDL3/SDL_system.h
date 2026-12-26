@@ -217,6 +217,67 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetLinuxThreadPriorityAndPolicy(Sint64 thre
 #endif /* SDL_PLATFORM_LINUX */
 
 /*
+ * Platform specific functions for macOS
+ */
+#ifdef SDL_PLATFORM_MACOS
+
+/**
+ * The prototype for an Apple macOS animation callback.
+ *
+ * This datatype is only useful on Apple macOS.
+ *
+ * After passing a function pointer of this type to
+ * SDL_SetmacOSAnimationCallback, the system will call that function pointer
+ * at a regular interval.
+ *
+ * \param userdata what was passed as `callbackParam` to
+ *                 SDL_SetmacOSAnimationCallback.
+ *
+ * \since This datatype is available since SDL 3.6.0.
+ *
+ * \sa SDL_SetmacOSAnimationCallback
+ */
+typedef void (SDLCALL *SDL_macOSAnimationCallback)(void *userdata);
+
+/**
+ * Use this function to set the animation callback on Apple macOS.
+ *
+ * The function prototype for `callback` is:
+ *
+ * ```c
+ * void SDLCALL callback(void *callbackParam);
+ * ```
+ *
+ * Where its parameter, `callbackParam`, is what was passed as `callbackParam`
+ * to SDL_SetmacOSAnimationCallback().
+ *
+ * This function is only available on Apple macOS.
+ *
+ * Note that if you use the "main callbacks" instead of a standard C `main`
+ * function, you don't have to use this API, as SDL will manage this for you.
+ *
+ * Details on main callbacks are here:
+ *
+ * https://wiki.libsdl.org/SDL3/README-main-functions
+ *
+ * \param window the window for which the animation callback should be set.
+ * \param interval the number of display refresh frames between invocations of
+ *                 `callback` (values less than 1 are treated as 1).
+ * \param callback the function to call on each animation interval, or NULL to
+ *                 stop the current animation callback.
+ * \param callbackParam a pointer that is passed to `callback`.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetmacOSAnimationCallback(SDL_Window *window, int interval, SDL_macOSAnimationCallback callback, void *callbackParam);
+
+#endif /* SDL_PLATFORM_MACOS */
+
+/*
  * Platform specific functions for iOS
  */
 #ifdef SDL_PLATFORM_IOS

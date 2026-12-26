@@ -1546,6 +1546,7 @@ SDL3_0.0.0 {
     SDL_GetMenuItemEnabled;
     SDL_SetMenuItemEnabled;
     SDL_DestroyMenuItem;
+    SDL_SetmacOSAnimationCallback;
     # extra symbols go here (don't modify this line)
   local: *;
 };

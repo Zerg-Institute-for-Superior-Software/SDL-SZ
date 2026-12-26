@@ -1545,3 +1545,4 @@ _SDL_SetMenuItemChecked
 _SDL_GetMenuItemEnabled
 _SDL_SetMenuItemEnabled
 _SDL_DestroyMenuItem
+_SDL_SetmacOSAnimationCallback

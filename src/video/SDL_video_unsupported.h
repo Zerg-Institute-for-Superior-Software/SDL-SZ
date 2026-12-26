@@ -59,3 +59,12 @@ typedef void (SDLCALL *SDL_iOSAnimationCallback)(void *userdata);
 extern SDL_DECLSPEC bool SDLCALL SDL_SetiOSAnimationCallback(SDL_Window *window, int interval, SDL_iOSAnimationCallback callback, void *callbackParam);
 extern SDL_DECLSPEC void SDLCALL SDL_SetiOSEventPump(bool enabled);
 #endif
+
+#if !defined(SDL_VIDEO_DRIVER_COCOA)
+
+#ifndef SDL_PLATFORM_MACOS
+typedef void (SDLCALL *SDL_macOSAnimationCallback)(void *userdata);
+#endif
+
+extern SDL_DECLSPEC bool SDLCALL SDL_SetmacOSAnimationCallback(SDL_Window *window, int interval, SDL_macOSAnimationCallback callback, void *callbackParam);
+#endif

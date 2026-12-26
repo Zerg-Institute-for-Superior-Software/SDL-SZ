@@ -58,6 +58,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_SetiOSAnimationCallback(void);
 extern SDL_DECLSPEC void SDLCALL SDL_SetiOSEventPump(void);
 #endif
 
+#if !defined(SDL_PLATFORM_MACOS)
+extern SDL_DECLSPEC void SDLCALL SDL_SetmacOSAnimationCallback(void);
+#endif
+
 #if !defined(SDL_PLATFORM_LINUX)
 extern SDL_DECLSPEC void SDLCALL SDL_SetLinuxThreadPriority(void);
 extern SDL_DECLSPEC void SDLCALL SDL_SetLinuxThreadPriorityAndPolicy(void);
