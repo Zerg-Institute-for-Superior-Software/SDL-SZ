@@ -107,7 +107,7 @@ python test/bench/compare_upstream.py --update-readme
 We maintain a comprehensive, actively triaged roadmap of worthwhile upstream PRs, open issues, rejected-but-valuable improvements, and SDL-SZ-native optimization/hardening workstreams:
 
 - **[SDL-SZ Roadmap & Upstream Triage](docs/SDL-SZ-ROADMAP.md)**
-- **[GitHub Issues](https://github.com/themuffinator/SDL-SZ/issues)**
+- **[GitHub Issues](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues)**
 - **[Security Policy](SECURITY.md)**
 - **[Engineering & Contribution Guide](AGENTS.md)**
 

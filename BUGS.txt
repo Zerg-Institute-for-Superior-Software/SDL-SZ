@@ -1,6 +1,6 @@
 Bugs and feature requests for SDL-SZ (Super Zerged Edition) are tracked here:
 
-    https://github.com/themuffinator/SDL-SZ/issues
+    https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues
 
 Please search existing issues first to see if a problem has already been reported or fixed,
 and include reproduction steps, platform details, and sanitizer/backtrace output when reporting bugs.

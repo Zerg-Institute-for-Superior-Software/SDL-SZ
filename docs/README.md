@@ -9,8 +9,8 @@ including Valve's award winning catalog and many Humble Bundle games.
 
 SDL officially supports Windows, macOS, Linux, iOS, Android, Xbox, PlayStation 4/5, Nintendo Switch, and many other platforms.
 
-SDL is written in C, works natively with C++, and there are bindings 
-available for several other languages, including C# and Python.
+SDL is written in C, works natively with C++, and there are bindings
+available for several other languages, including C#, Rust, Zig, and Python.
 
 This library is distributed under the zlib license, which can be found
 in the file "LICENSE.txt".
@@ -37,8 +37,9 @@ If you need help with the library, or just want to discuss SDL related
 issues, you can join the [SDL Discourse](https://discourse.libsdl.org/),
 which can be used as a web forum or a mailing list, at your preference.
 
-If you want to report bugs or contribute patches, please submit them to
-[our bug tracker](https://github.com/libsdl-org/SDL/issues)
+If you want to report SDL-SZ bugs or contribute patches, please submit them to
+[the SDL-SZ bug tracker](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues)
+(please do not file SDL-SZ-specific issues against upstream `libsdl-org/SDL`).
 
 Enjoy!
 

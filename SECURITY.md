@@ -13,9 +13,9 @@ SDL-SZ actively hardens all attack surfaces reachable from untrusted or semi-tru
 
 ## Reporting a Vulnerability
 
-Please report suspected security vulnerabilities via GitHub Security Advisories on `themuffinator/SDL-SZ` (preferred for sensitive issues) or open an issue tagged `security` at:
+Please report suspected security vulnerabilities via GitHub Security Advisories on `Zerg-Institute-for-Superior-Software/SDL-SZ` (preferred for sensitive issues) or open an issue tagged `security` at:
 
-https://github.com/themuffinator/SDL-SZ/issues
+https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues
 
 When reporting, please include:
 
