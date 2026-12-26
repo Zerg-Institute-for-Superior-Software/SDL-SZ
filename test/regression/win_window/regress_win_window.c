@@ -1537,6 +1537,47 @@ static void preferred_system_theme(void)
     SDL_Quit();
 }
 
+static void opengl_borderless_avoids_ws_popup(void)
+{
+    SDL_Window *gl_borderless, *gl_legacy, *non_gl_borderless;
+    HWND hwnd;
+    LONG style, exstyle;
+    RECT win_rect, client_rect;
+
+    InitVideo();
+
+    /* Default: non-fullscreen borderless OpenGL window omits WS_POPUP and sets WS_EX_APPWINDOW */
+    gl_borderless = CreateTestWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN, NULL);
+    hwnd = gl_borderless->internal->hwnd;
+    style = GetWindowLong(hwnd, GWL_STYLE);
+    exstyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+    CHECK((SDL_GetWindowFlags(gl_borderless) & SDL_WINDOW_BORDERLESS) != 0);
+    CHECK((SDL_GetWindowFlags(gl_borderless) & SDL_WINDOW_RESIZABLE) != 0);
+    CHECK((style & WS_POPUP) == 0);
+    CHECK((exstyle & WS_EX_APPWINDOW) != 0);
+    REQUIRE(GetWindowRect(hwnd, &win_rect));
+    REQUIRE(GetClientRect(hwnd, &client_rect));
+    CHECK_INT(win_rect.right - win_rect.left, client_rect.right - client_rect.left);
+    CHECK_INT(win_rect.bottom - win_rect.top, client_rect.bottom - client_rect.top);
+
+    /* Opting out via hint restores legacy WS_POPUP style */
+    SDL_SetHint(SDL_HINT_VIDEO_WIN_OPENGL_BORDERLESS_NON_EXCLUSIVE, "0");
+    gl_legacy = CreateTestWindow(SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN, NULL);
+    style = GetWindowLong(gl_legacy->internal->hwnd, GWL_STYLE);
+    CHECK((style & WS_POPUP) != 0);
+    SDL_ResetHint(SDL_HINT_VIDEO_WIN_OPENGL_BORDERLESS_NON_EXCLUSIVE);
+
+    /* Non-OpenGL borderless windows keep their existing WS_POPUP style */
+    non_gl_borderless = CreateTestWindow(SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN, NULL);
+    style = GetWindowLong(non_gl_borderless->internal->hwnd, GWL_STYLE);
+    CHECK((style & WS_POPUP) != 0);
+
+    SDL_DestroyWindow(non_gl_borderless);
+    SDL_DestroyWindow(gl_legacy);
+    SDL_DestroyWindow(gl_borderless);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1556,6 +1597,7 @@ static const RegressionCase cases[] = {
     { "text_input_in_popup_menu", text_input_in_popup_menu },
     { "win32_corner_preference", win32_corner_preference },
     { "preferred_system_theme", preferred_system_theme },
+    { "opengl_borderless_avoids_ws_popup", opengl_borderless_avoids_ws_popup },
     { NULL, NULL }
 };
 

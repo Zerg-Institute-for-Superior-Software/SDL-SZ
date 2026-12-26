@@ -20,6 +20,7 @@ if(WIN32)
             text_input_in_popup_menu
             win32_corner_preference
             preferred_system_theme
+            opengl_borderless_avoids_ws_popup
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers

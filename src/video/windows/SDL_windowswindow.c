@@ -77,6 +77,15 @@
 #define STYLE_RESIZABLE           (WS_THICKFRAME | WS_MAXIMIZEBOX)
 #define STYLE_MASK                (STYLE_FULLSCREEN | STYLE_BORDERLESS | STYLE_NORMAL | STYLE_RESIZABLE)
 
+static bool WIN_UseOverlappedBorderlessStyle(const SDL_Window *window)
+{
+    return (window->flags & SDL_WINDOW_BORDERLESS) &&
+           !(window->flags & SDL_WINDOW_FULLSCREEN) &&
+           !SDL_WINDOW_IS_POPUP(window) &&
+           (window->flags & SDL_WINDOW_OPENGL) &&
+           SDL_GetHintBoolean(SDL_HINT_VIDEO_WIN_OPENGL_BORDERLESS_NON_EXCLUSIVE, true);
+}
+
 static DWORD GetWindowStyle(SDL_Window *window)
 {
     DWORD style = 0;
@@ -95,6 +104,12 @@ static DWORD GetWindowStyle(SDL_Window *window)
                 style |= STYLE_BORDERLESS_WINDOWED;
             } else {
                 style |= STYLE_BORDERLESS;
+            }
+            if (WIN_UseOverlappedBorderlessStyle(window)) {
+                /* Avoid WS_POPUP on non-fullscreen borderless OpenGL windows so Windows 11
+                   OpenGL drivers do not implicitly promote native-resolution windows into
+                   exclusive fullscreen on SwapBuffers. WM_NCCALCSIZE still strips the frame. */
+                style &= ~WS_POPUP;
             }
         } else {
             style |= STYLE_NORMAL;
@@ -135,6 +150,8 @@ static DWORD GetWindowStyleEx(SDL_Window *window)
 
     if (SDL_WINDOW_IS_POPUP(window) || (window->flags & SDL_WINDOW_UTILITY)) {
         style |= WS_EX_TOOLWINDOW;
+    } else if (WIN_UseOverlappedBorderlessStyle(window)) {
+        style |= WS_EX_APPWINDOW;
     }
     if (SDL_WINDOW_IS_POPUP(window) || (window->flags & SDL_WINDOW_NOT_FOCUSABLE)) {
         style |= WS_EX_NOACTIVATE;
@@ -529,14 +546,14 @@ static bool SetupWindowData(SDL_VideoDevice *_this, SDL_Window *window, HWND hwn
         } else {
             window->flags |= SDL_WINDOW_HIDDEN;
         }
-        if (style & WS_POPUP) {
+        if ((style & WS_POPUP) || WIN_UseOverlappedBorderlessStyle(window)) {
             window->flags |= SDL_WINDOW_BORDERLESS;
         } else {
             window->flags &= ~SDL_WINDOW_BORDERLESS;
         }
         if (style & WS_THICKFRAME) {
             window->flags |= SDL_WINDOW_RESIZABLE;
-        } else if (!(style & WS_POPUP)) {
+        } else if (!(style & WS_POPUP) && !WIN_UseOverlappedBorderlessStyle(window)) {
             window->flags &= ~SDL_WINDOW_RESIZABLE;
         }
 #ifdef WS_MAXIMIZE

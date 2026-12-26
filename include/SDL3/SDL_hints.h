@@ -4699,6 +4699,27 @@ extern "C" {
 #define SDL_HINT_VIDEO_WIN_D3DCOMPILER "SDL_VIDEO_WIN_D3DCOMPILER"
 
 /**
+ * A variable controlling whether Windows borderless OpenGL windows omit the
+ * `WS_POPUP` style to avoid implicit exclusive fullscreen promotion.
+ *
+ * On Windows 11, OpenGL display drivers can implicitly promote a borderless
+ * `WS_POPUP` window sized to the native display resolution into exclusive
+ * fullscreen mode on the first `SDL_GL_SwapWindow()`, causing display
+ * blanking, sluggish Alt-Tab, and hidden system overlays.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "0": Keep the legacy `WS_POPUP` borderless style on OpenGL windows.
+ * - "1": Use `WS_OVERLAPPED` with `WS_EX_APPWINDOW` for non-fullscreen
+ *   borderless OpenGL windows so DWM keeps them composited. (default)
+ *
+ * This hint should be set before creating a window.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_VIDEO_WIN_OPENGL_BORDERLESS_NON_EXCLUSIVE "SDL_VIDEO_WIN_OPENGL_BORDERLESS_NON_EXCLUSIVE"
+
+/**
  * A variable controlling whether the X Synchronization Extension is enabled.
  *
  * If set, this can result in smoother window resizing when rendering using
