@@ -63,34 +63,102 @@ struct SDL_Storage
 // everything including Windows will accept a '/' separator and b) that
 // conversion should probably happen in the storage backend anyhow.
 
+static bool IsWindowsReservedStorageComponent(const char *comp, size_t len)
+{
+    size_t base_len = len;
+    for (size_t i = 0; i < len; ++i) {
+        if (comp[i] == '.') {
+            base_len = i;
+            break;
+        }
+    }
+    while (base_len > 0 && comp[base_len - 1] == ' ') {
+        --base_len;
+    }
+    if (base_len == 3) {
+        if (SDL_strncasecmp(comp, "CON", 3) == 0 ||
+            SDL_strncasecmp(comp, "PRN", 3) == 0 ||
+            SDL_strncasecmp(comp, "AUX", 3) == 0 ||
+            SDL_strncasecmp(comp, "NUL", 3) == 0) {
+            return true;
+        }
+    } else if (base_len == 4) {
+        if ((SDL_strncasecmp(comp, "COM", 3) == 0 || SDL_strncasecmp(comp, "LPT", 3) == 0) &&
+            comp[3] >= '0' && comp[3] <= '9') {
+            return true;
+        }
+    } else if (base_len == 6) {
+        if (SDL_strncasecmp(comp, "CONIN$", 6) == 0) {
+            return true;
+        }
+    } else if (base_len == 7) {
+        if (SDL_strncasecmp(comp, "CONOUT$", 7) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ValidateStorageComponent(const char *comp, size_t len)
+{
+    if (len == 0) {
+        return true;
+    }
+    if ((len == 1 && comp[0] == '.') || (len == 2 && comp[0] == '.' && comp[1] == '.')) {
+        return SDL_SetError("Relative paths not permitted");
+    }
+    if (comp[len - 1] == '.' || comp[len - 1] == ' ') {
+        return SDL_SetError("Storage path components cannot end with '.' or space");
+    }
+    if (IsWindowsReservedStorageComponent(comp, len)) {
+        return SDL_SetError("Reserved device names not permitted in storage paths");
+    }
+    return true;
+}
+
 static bool ValidateStoragePath(const char *path, const char *name)
 {
     if (!path) {
         return SDL_InvalidParamError(name);
     }
 
-    if (SDL_strchr(path, '\\')) {
-        return SDL_SetError("Windows-style path separators ('\\') not permitted, use '/' instead.");
+    for (const char *p = path; *p; ++p) {
+        const unsigned char c = (unsigned char)*p;
+        if (c == '\\') {
+            return SDL_SetError("Windows-style path separators ('\\') not permitted, use '/' instead.");
+        }
+        if (c == ':' || c < 0x20 || c == 0x7F) {
+            return SDL_SetError("Invalid character in storage path");
+        }
     }
 
     const char *ptr;
     const char *prev = path;
     while ((ptr = SDL_strchr(prev, '/')) != NULL) {
-        if ((SDL_strncmp(prev, "./", 2) == 0) || (SDL_strncmp(prev, "../", 3) == 0)) {
-            return SDL_SetError("Relative paths not permitted");
+        if (!ValidateStorageComponent(prev, (size_t)(ptr - prev))) {
+            return false;
         }
         prev = ptr + 1;
     }
 
     // check the last path element (or the only path element).
-    if ((SDL_strcmp(prev, ".") == 0) || (SDL_strcmp(prev, "..") == 0)) {
-        return SDL_SetError("Relative paths not permitted");
+    if (!ValidateStorageComponent(prev, SDL_strlen(prev))) {
+        return false;
     }
 
     return true;
 }
 
-// Turn leading '/' into "", meaning the root of the storage
+static bool ValidateStoragePathFor(SDL_Storage *storage, const char *path, const char *name)
+{
+    if (!ValidateStoragePath(path, name)) {
+        if (path) {
+            SDL_JailedStorage_NoteEscapeAttempt(storage);
+        }
+        return false;
+    }
+    return true;
+}
 static const char *SkipRootSeparators(const char *path)
 {
     while (*path == '/') {
@@ -258,7 +326,7 @@ bool SDL_ReadStorageFile(SDL_Storage *storage, const char *path, void *destinati
 {
     CHECK_STORAGE_MAGIC()
 
-    CHECK_PARAM(!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return false;
     }
     path = SkipRootSeparators(path);
@@ -278,7 +346,7 @@ bool SDL_WriteStorageFile(SDL_Storage *storage, const char *path, const void *so
 {
     CHECK_STORAGE_MAGIC()
 
-    CHECK_PARAM(!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return false;
     }
     path = SkipRootSeparators(path);
@@ -298,7 +366,7 @@ bool SDL_CreateStorageDirectory(SDL_Storage *storage, const char *path)
 {
     CHECK_STORAGE_MAGIC()
 
-    CHECK_PARAM(!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return false;
     }
     path = SkipRootSeparators(path);
@@ -318,7 +386,7 @@ bool SDL_EnumerateStorageDirectory(SDL_Storage *storage, const char *path, SDL_E
         path = "";  // we allow NULL to mean "root of the storage tree".
     }
 
-    if (!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return false;
     }
     path = SkipRootSeparators(path);
@@ -334,7 +402,7 @@ bool SDL_RemoveStoragePath(SDL_Storage *storage, const char *path)
 {
     CHECK_STORAGE_MAGIC()
 
-    CHECK_PARAM(!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return false;
     }
     path = SkipRootSeparators(path);
@@ -353,7 +421,7 @@ bool SDL_RenameStoragePath(SDL_Storage *storage, const char *oldpath, const char
 {
     CHECK_STORAGE_MAGIC()
 
-    if (!ValidateStoragePath(oldpath, "oldpath")) {
+    if (!ValidateStoragePathFor(storage, oldpath, "oldpath")) {
         return false;
     }
     oldpath = SkipRootSeparators(oldpath);
@@ -361,7 +429,7 @@ bool SDL_RenameStoragePath(SDL_Storage *storage, const char *oldpath, const char
         return SDL_InvalidParamError("oldpath");
     }
 
-    if (!ValidateStoragePath(newpath, "newpath")) {
+    if (!ValidateStoragePathFor(storage, newpath, "newpath")) {
         return false;
     }
     newpath = SkipRootSeparators(newpath);
@@ -380,7 +448,7 @@ bool SDL_CopyStorageFile(SDL_Storage *storage, const char *oldpath, const char *
 {
     CHECK_STORAGE_MAGIC()
 
-    if (!ValidateStoragePath(oldpath, "oldpath")) {
+    if (!ValidateStoragePathFor(storage, oldpath, "oldpath")) {
         return false;
     }
     oldpath = SkipRootSeparators(oldpath);
@@ -388,7 +456,7 @@ bool SDL_CopyStorageFile(SDL_Storage *storage, const char *oldpath, const char *
         return SDL_InvalidParamError("oldpath");
     }
 
-    if (!ValidateStoragePath(newpath, "newpath")) {
+    if (!ValidateStoragePathFor(storage, newpath, "newpath")) {
         return false;
     }
     newpath = SkipRootSeparators(newpath);
@@ -414,7 +482,7 @@ bool SDL_GetStoragePathInfo(SDL_Storage *storage, const char *path, SDL_PathInfo
 
     CHECK_STORAGE_MAGIC()
 
-    CHECK_PARAM(!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return false;
     }
     path = SkipRootSeparators(path);
@@ -462,7 +530,7 @@ char **SDL_GlobStorageDirectory(SDL_Storage *storage, const char *path, const ch
         path = "";  // we allow NULL to mean "root of the storage tree".
     }
 
-    if (!ValidateStoragePath(path, "path")) {
+    if (!ValidateStoragePathFor(storage, path, "path")) {
         return NULL;
     }
     path = SkipRootSeparators(path);

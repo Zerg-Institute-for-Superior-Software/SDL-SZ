@@ -705,6 +705,62 @@ static Uint8 FR_GetEventStringKind(Uint32 type)
     }
 }
 
+static void FR_SanitizeBoolField(bool *field)
+{
+    unsigned char raw = 0;
+    SDL_memcpy(&raw, field, sizeof(raw));
+    *field = (raw != 0);
+}
+
+static void FR_SanitizeEventBools(SDL_Event *ev)
+{
+    switch (ev->type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        FR_SanitizeBoolField(&ev->key.down);
+        FR_SanitizeBoolField(&ev->key.repeat);
+        break;
+    case SDL_EVENT_TEXT_EDITING_CANDIDATES:
+        FR_SanitizeBoolField(&ev->edit_candidates.horizontal);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        FR_SanitizeBoolField(&ev->button.down);
+        break;
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
+        FR_SanitizeBoolField(&ev->jbutton.down);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        FR_SanitizeBoolField(&ev->gbutton.down);
+        break;
+    case SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH:
+    case SDL_EVENT_GAMEPAD_CAPSENSE_RELEASE:
+        FR_SanitizeBoolField(&ev->gcapsense.down);
+        break;
+    case SDL_EVENT_AUDIO_DEVICE_ADDED:
+    case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+    case SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED:
+        FR_SanitizeBoolField(&ev->adevice.recording);
+        break;
+    case SDL_EVENT_PEN_DOWN:
+    case SDL_EVENT_PEN_UP:
+        FR_SanitizeBoolField(&ev->ptouch.eraser);
+        FR_SanitizeBoolField(&ev->ptouch.down);
+        break;
+    case SDL_EVENT_PEN_BUTTON_DOWN:
+    case SDL_EVENT_PEN_BUTTON_UP:
+        FR_SanitizeBoolField(&ev->pbutton.down);
+        break;
+    case SDL_EVENT_CLIPBOARD_UPDATE:
+        FR_SanitizeBoolField(&ev->clipboard.owner);
+        break;
+    default:
+        break;
+    }
+}
+
 static void FR_ZeroEventPointers(SDL_Event *ev)
 {
     switch (ev->type) {
@@ -1369,6 +1425,7 @@ static bool FR_ParseAndValidateBuffer(const Uint8 *data, size_t len, bool build_
             ev.type = ev_type;
             ev.common.timestamp = ev_ts;
             FR_ZeroEventPointers(&ev);
+            FR_SanitizeEventBools(&ev);
 
             if (pos >= payload_end) {
                 FR_DestroyReplayPlan(plan);
@@ -1878,14 +1935,26 @@ bool SDL_StartFlightRecording(const char *path, const SDL_FlightRecorderConfig *
     if (!resolved || !*resolved) {
         return SDL_SetError("No flight recording output path specified (pass path or set %s)", SDL_HINT_SZ_FLIGHT_RECORDER_PATH);
     }
-    if (SDL_GetFlightRecorderMode() != SDL_FLIGHT_RECORDER_MODE_OFF) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
+        return false;
+    }
+    SDL_LockMutex(m);
+    if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_OFF) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return SDL_SetError("Flight recorder is already active; call SDL_StopFlightRecorder() first");
     }
     SDL_IOStream *io = SDL_IOFromFile(resolved, "wb");
     if (!io) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return false;
     }
-    return SDL_StartFlightRecordingIO(io, true, config);
+    const bool ok = SDL_StartFlightRecordingIO(io, true, config);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
+    return ok;
 }
 
 bool SDL_StartFlightRingBuffer(const SDL_FlightRecorderConfig *config)
@@ -2062,14 +2131,26 @@ bool SDL_DumpFlightRecorderRingBuffer(const char *path)
     if (!resolved || !*resolved) {
         return SDL_SetError("No dump path specified (pass path or set %s)", SDL_HINT_SZ_FLIGHT_RECORDER_PATH);
     }
-    if (SDL_GetFlightRecorderMode() != SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
+    SDL_Mutex *m = FR_EnsureLockRef();
+    if (!m) {
+        return false;
+    }
+    SDL_LockMutex(m);
+    if (g_fr.mode != SDL_FLIGHT_RECORDER_MODE_RINGBUFFER) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return SDL_SetError("Flight recorder is not in ring-buffer mode");
     }
     SDL_IOStream *io = SDL_IOFromFile(resolved, "wb");
     if (!io) {
+        SDL_UnlockMutex(m);
+        FR_ReleaseLockRef();
         return false;
     }
-    return SDL_DumpFlightRecorderRingBufferIO(io, true);
+    const bool ok = SDL_DumpFlightRecorderRingBufferIO(io, true);
+    SDL_UnlockMutex(m);
+    FR_ReleaseLockRef();
+    return ok;
 }
 
 bool SDL_StartFlightReplayIO(SDL_IOStream *src, bool closeio, const SDL_FlightRecorderConfig *config)
@@ -3052,23 +3133,68 @@ bool SDL_FlightRecorder_InjectNextEventBatch(void)
                     FR_ReleaseLockRef();
                     return false;
                 }
+                bool copy_ok = true;
+                size_t copied = 0;
                 for (size_t i = 0; i < batch_count; ++i) {
                     const SDL_FlightReplayEvent *src = &p->events[b.start_index + i];
                     batch_copy[i].event = src->event;
                     batch_copy[i].str_kind = src->str_kind;
-                    batch_copy[i].str1 = src->str1 ? SDL_strdup(src->str1) : NULL;
-                    batch_copy[i].str2 = src->str2 ? SDL_strdup(src->str2) : NULL;
+                    batch_copy[i].str1 = NULL;
+                    batch_copy[i].str2 = NULL;
                     batch_copy[i].str_array = NULL;
                     batch_copy[i].str_array_count = 0;
-                    if (src->str_array && src->str_array_count > 0) {
-                        batch_copy[i].str_array = (char **)SDL_calloc((size_t)src->str_array_count, sizeof(char *));
-                        if (batch_copy[i].str_array) {
-                            batch_copy[i].str_array_count = src->str_array_count;
-                            for (Sint32 j = 0; j < src->str_array_count; ++j) {
-                                batch_copy[i].str_array[j] = src->str_array[j] ? SDL_strdup(src->str_array[j]) : NULL;
-                            }
+                    copied = i + 1;
+
+                    if (src->str1) {
+                        batch_copy[i].str1 = SDL_strdup(src->str1);
+                        if (!batch_copy[i].str1) {
+                            copy_ok = false;
+                            break;
                         }
                     }
+                    if (src->str2) {
+                        batch_copy[i].str2 = SDL_strdup(src->str2);
+                        if (!batch_copy[i].str2) {
+                            copy_ok = false;
+                            break;
+                        }
+                    }
+                    if (src->str_array && src->str_array_count > 0) {
+                        batch_copy[i].str_array = (char **)SDL_calloc((size_t)src->str_array_count, sizeof(char *));
+                        if (!batch_copy[i].str_array) {
+                            copy_ok = false;
+                            break;
+                        }
+                        batch_copy[i].str_array_count = src->str_array_count;
+                        for (Sint32 j = 0; j < src->str_array_count; ++j) {
+                            if (src->str_array[j]) {
+                                batch_copy[i].str_array[j] = SDL_strdup(src->str_array[j]);
+                                if (!batch_copy[i].str_array[j]) {
+                                    copy_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!copy_ok) {
+                            break;
+                        }
+                    }
+                }
+                if (!copy_ok) {
+                    for (size_t i = 0; i < copied; ++i) {
+                        SDL_free(batch_copy[i].str1);
+                        SDL_free(batch_copy[i].str2);
+                        if (batch_copy[i].str_array) {
+                            for (Sint32 j = 0; j < batch_copy[i].str_array_count; ++j) {
+                                SDL_free(batch_copy[i].str_array[j]);
+                            }
+                            SDL_free(batch_copy[i].str_array);
+                        }
+                    }
+                    SDL_free(batch_copy);
+                    SDL_UnlockMutex(m);
+                    FR_ReleaseLockRef();
+                    return false;
                 }
             }
             p->cur_batch++;

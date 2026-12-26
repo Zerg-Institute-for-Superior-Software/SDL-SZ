@@ -54,5 +54,6 @@ extern bool GENERIC_GetStorageDirectoryID(const SDL_StorageInterface *iface, voi
 
 // Safely returns storage->userdata only when storage->iface.close matches expected_close.
 extern void *SDL_GetStorageInterfaceUserdata(SDL_Storage *storage, bool (SDLCALL *expected_close)(void *));
+extern void SDL_JailedStorage_NoteEscapeAttempt(SDL_Storage *storage);
 
 #endif // SDL_sysstorage_h_

@@ -87,6 +87,7 @@ static void XRayReleaseLifecycleLock(void)
 static SDL_AtomicU32 g_alloc_frame_count = { 0 };
 static SDL_AtomicU32 g_free_frame_count = { 0 };
 static SDL_AtomicU32 g_alloc_frame_bytes_lo = { 0 };
+static SDL_AtomicU32 g_alloc_frame_bytes_hi = { 0 };
 static SDL_AtomicU32 g_alloc_total_lo = { 0 };
 static SDL_AtomicU32 g_alloc_total_hi = { 0 };
 
@@ -295,7 +296,16 @@ static void XRayLatencyMarkerCallback(SDL_WindowID window_id, SDL_LatencyMarker 
 void SDL_XRayOnAllocInternal(size_t bytes)
 {
     SDL_AddAtomicU32(&g_alloc_frame_count, 1u);
-    SDL_AddAtomicU32(&g_alloc_frame_bytes_lo, (Uint32)(bytes > 0x7FFFFFFFu ? 0x7FFFFFFFu : bytes));
+    const Uint64 b64 = (Uint64)bytes;
+    const Uint32 lo = (Uint32)(b64 & 0xFFFFFFFFULL);
+    const Uint32 hi = (Uint32)(b64 >> 32);
+    const Uint32 prev_lo = SDL_AddAtomicU32(&g_alloc_frame_bytes_lo, lo);
+    if (prev_lo > 0xFFFFFFFFu - lo) {
+        SDL_AddAtomicU32(&g_alloc_frame_bytes_hi, 1u);
+    }
+    if (hi != 0u) {
+        SDL_AddAtomicU32(&g_alloc_frame_bytes_hi, hi);
+    }
     XRayAtomicInc64(&g_alloc_total_lo, &g_alloc_total_hi);
 }
 
@@ -472,7 +482,9 @@ void SDL_XRayMarkFrame(void)
     const Uint64 now_ns = SDL_GetTicksNS();
     const Uint32 f_allocs = SDL_SetAtomicU32(&g_alloc_frame_count, 0u);
     const Uint32 f_frees = SDL_SetAtomicU32(&g_free_frame_count, 0u);
-    const Uint32 f_bytes = SDL_SetAtomicU32(&g_alloc_frame_bytes_lo, 0u);
+    const Uint32 f_bytes_lo = SDL_SetAtomicU32(&g_alloc_frame_bytes_lo, 0u);
+    const Uint32 f_bytes_hi = SDL_SetAtomicU32(&g_alloc_frame_bytes_hi, 0u);
+    const Uint64 f_bytes = (((Uint64)f_bytes_hi) << 32) | (Uint64)f_bytes_lo;
     float frame_ms = 0.0f;
 
     SDL_LockSpinlock(&g_xray_lock);
@@ -665,11 +677,18 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
         return false;
     }
 
-    Uint8 orig_r = 0, orig_g = 0, orig_b = 0, orig_a = 255;
+    float orig_r = 0.0f, orig_g = 0.0f, orig_b = 0.0f, orig_a = 1.0f;
     SDL_BlendMode orig_blend = SDL_BLENDMODE_NONE;
     float orig_scale_x = 1.0f, orig_scale_y = 1.0f;
     SDL_Rect orig_clip;
+    SDL_Rect orig_viewport;
     SDL_zero(orig_clip);
+    SDL_zero(orig_viewport);
+    const bool had_viewport = SDL_RenderViewportSet(renderer);
+    if (had_viewport) {
+        (void)SDL_GetRenderViewport(renderer, &orig_viewport);
+        (void)SDL_SetRenderViewport(renderer, NULL);
+    }
     const bool had_clip = SDL_RenderClipEnabled(renderer);
     if (had_clip) {
         (void)SDL_GetRenderClipRect(renderer, &orig_clip);
@@ -680,7 +699,7 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
     if (reset_scale) {
         (void)SDL_SetRenderScale(renderer, 1.0f, 1.0f);
     }
-    (void)SDL_GetRenderDrawColor(renderer, &orig_r, &orig_g, &orig_b, &orig_a);
+    (void)SDL_GetRenderDrawColorFloat(renderer, &orig_r, &orig_g, &orig_b, &orig_a);
     (void)SDL_GetRenderDrawBlendMode(renderer, &orig_blend);
     (void)SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 
@@ -814,12 +833,15 @@ bool SDL_XRayRenderOverlay(SDL_Renderer *renderer)
     }
 
     (void)SDL_SetRenderDrawBlendMode(renderer, orig_blend);
-    (void)SDL_SetRenderDrawColor(renderer, orig_r, orig_g, orig_b, orig_a);
+    (void)SDL_SetRenderDrawColorFloat(renderer, orig_r, orig_g, orig_b, orig_a);
     if (reset_scale) {
         (void)SDL_SetRenderScale(renderer, orig_scale_x, orig_scale_y);
     }
     if (had_clip) {
         (void)SDL_SetRenderClipRect(renderer, &orig_clip);
+    }
+    if (had_viewport) {
+        (void)SDL_SetRenderViewport(renderer, &orig_viewport);
     }
     return true;
 }
@@ -835,8 +857,10 @@ static void SurfaceFillRectBlend(SDL_Surface *surf, int rx, int ry, int rw, int 
     }
     const int x0 = rx < 0 ? 0 : rx;
     const int y0 = ry < 0 ? 0 : ry;
-    const int x1 = (rx + rw > surf->w) ? surf->w : (rx + rw);
-    const int y1 = (ry + rh > surf->h) ? surf->h : (ry + rh);
+    const Sint64 x1_64 = (Sint64)rx + (Sint64)rw;
+    const Sint64 y1_64 = (Sint64)ry + (Sint64)rh;
+    const int x1 = (x1_64 > (Sint64)surf->w) ? surf->w : (int)x1_64;
+    const int y1 = (y1_64 > (Sint64)surf->h) ? surf->h : (int)y1_64;
     if (x0 >= x1 || y0 >= y1) {
         return;
     }
@@ -918,8 +942,7 @@ static void SurfaceDrawDebugString(SDL_Surface *surf, int x, int y, const char *
 
 bool SDL_XRayRenderOverlayToSurface(SDL_Surface *surface)
 {
-    if (!surface || !surface->pixels || surface->w <= 0 || surface->h <= 0 ||
-        surface->pitch <= 0 || (size_t)surface->pitch < (size_t)surface->w * 4u) {
+    if (!surface || surface->w <= 0 || surface->h <= 0) {
         return SDL_InvalidParamError("surface");
     }
     if (SDL_BYTESPERPIXEL(surface->format) != 4) {
@@ -933,6 +956,12 @@ bool SDL_XRayRenderOverlayToSurface(SDL_Surface *surface)
 
     if (SDL_MUSTLOCK(surface) && !SDL_LockSurface(surface)) {
         return false;
+    }
+    if (!surface->pixels || surface->pitch <= 0 || (size_t)surface->pitch < (size_t)surface->w * 4u) {
+        if (SDL_MUSTLOCK(surface)) {
+            SDL_UnlockSurface(surface);
+        }
+        return SDL_InvalidParamError("surface");
     }
 
     const int px = 8, py = 8, pw = 336;
@@ -1284,8 +1313,11 @@ static bool EmitPerfettoTrackEventPacket(SDL_IOStream *dst, Uint64 ts_ns, Uint32
 
 static bool ExportPerfettoProtobuf(SDL_IOStream *dst, const SDL_TraceExportRecord *recs, Uint32 count, Uint64 origin_ns)
 {
-    Uint64 seen_tracks[SDL_XRAY_MAX_TRACK_CACHE];
+    Uint64 seen_stack[SDL_XRAY_MAX_TRACK_CACHE];
+    Uint64 *seen_tracks = seen_stack;
     Uint32 seen_count = 0;
+    Uint32 seen_cap = SDL_XRAY_MAX_TRACK_CACHE;
+    bool ok = true;
 
     for (Uint32 i = 0; i < count; ++i) {
         const SDL_TraceExportRecord *r = &recs[i];
@@ -1302,42 +1334,69 @@ static bool ExportPerfettoProtobuf(SDL_IOStream *dst, const SDL_TraceExportRecor
             }
         }
         if (!found) {
-            if (seen_count < SDL_XRAY_MAX_TRACK_CACHE) {
+            bool recorded_track = false;
+            if (seen_count < seen_cap) {
                 seen_tracks[seen_count++] = track_uuid;
+                recorded_track = true;
+            } else if (seen_cap <= (SDL_MAX_UINT32 / 2u)) {
+                const Uint32 new_cap = seen_cap * 2u;
+                Uint64 *grown = (seen_tracks == seen_stack)
+                                    ? (Uint64 *)SDL_malloc((size_t)new_cap * sizeof(Uint64))
+                                    : (Uint64 *)SDL_realloc(seen_tracks, (size_t)new_cap * sizeof(Uint64));
+                if (grown) {
+                    if (seen_tracks == seen_stack) {
+                        SDL_memcpy(grown, seen_stack, (size_t)seen_count * sizeof(Uint64));
+                    }
+                    seen_tracks = grown;
+                    seen_cap = new_cap;
+                    seen_tracks[seen_count++] = track_uuid;
+                    recorded_track = true;
+                }
             }
-            char tname[64];
-            if (is_counter) {
-                CopyShortString(tname, sizeof(tname), r->name);
-            } else {
-                SDL_snprintf(tname, sizeof(tname), "SDL-SZ Thread %" SDL_PRIu64, r->tid);
-            }
-            if (!EmitPerfettoTrackDescriptor(dst, track_uuid, tname, is_counter)) {
-                return false;
+            if (recorded_track) {
+                char tname[64];
+                if (is_counter) {
+                    CopyShortString(tname, sizeof(tname), r->name);
+                } else {
+                    SDL_snprintf(tname, sizeof(tname), "SDL-SZ Thread %" SDL_PRIu64, r->tid);
+                }
+                if (!EmitPerfettoTrackDescriptor(dst, track_uuid, tname, is_counter)) {
+                    ok = false;
+                    break;
+                }
             }
         }
 
         const Uint64 rel_ns = (r->ts_ns >= origin_ns) ? (r->ts_ns - origin_ns) : 0ULL;
         if (r->kind == SDL_TRACE_KIND_ZONE) {
             /* TrackEvent.Type: TYPE_SLICE_BEGIN = 1, TYPE_SLICE_END = 2 */
+            const Uint64 end_ns = (r->dur_ns > SDL_MAX_UINT64 - rel_ns) ? SDL_MAX_UINT64 : (rel_ns + r->dur_ns);
             if (!EmitPerfettoTrackEventPacket(dst, rel_ns, 1u, track_uuid, r->cat, r->name, false, 0.0)) {
-                return false;
+                ok = false;
+                break;
             }
-            if (!EmitPerfettoTrackEventPacket(dst, rel_ns + r->dur_ns, 2u, track_uuid, NULL, NULL, false, 0.0)) {
-                return false;
+            if (!EmitPerfettoTrackEventPacket(dst, end_ns, 2u, track_uuid, NULL, NULL, false, 0.0)) {
+                ok = false;
+                break;
             }
         } else if (r->kind == SDL_TRACE_KIND_COUNTER) {
             /* TYPE_COUNTER = 4 */
             if (!EmitPerfettoTrackEventPacket(dst, rel_ns, 4u, track_uuid, r->cat, r->name, true, r->counter_value)) {
-                return false;
+                ok = false;
+                break;
             }
         } else {
             /* TYPE_INSTANT = 3 */
             if (!EmitPerfettoTrackEventPacket(dst, rel_ns, 3u, track_uuid, r->cat, r->name, false, 0.0)) {
-                return false;
+                ok = false;
+                break;
             }
         }
     }
-    return true;
+    if (seen_tracks != seen_stack) {
+        SDL_free(seen_tracks);
+    }
+    return ok;
 }
 
 static bool ExportTracyStream(SDL_IOStream *dst, const SDL_TraceExportRecord *recs, Uint32 count, Uint64 origin_ns)

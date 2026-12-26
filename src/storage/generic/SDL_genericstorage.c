@@ -52,7 +52,12 @@ static SDL_EnumerationResult SDLCALL GENERIC_EnumerateDirectory(void *userdata, 
     // effectively trimming the root without having to strdup anything.
     const GenericEnumerateData *wrap_data = (GenericEnumerateData *)userdata;
 
-    dirname += wrap_data->base_len;  // skip the base, just return the part inside of the Storage.
+    const size_t dir_len = SDL_strlen(dirname);
+    if (dir_len >= wrap_data->base_len) {
+        dirname += wrap_data->base_len;  // skip the base, just return the part inside of the Storage.
+    } else {
+        dirname = "";
+    }
 
     #ifdef SDL_PLATFORM_WINDOWS
     char *dirnamecpy = NULL;

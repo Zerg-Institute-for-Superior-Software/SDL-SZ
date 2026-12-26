@@ -21,6 +21,7 @@
 
 #include "SDL_internal.h"
 #include "SDL_sandbox_c.h"
+#include "../timer/SDL_timer_c.h"
 #include "../video/SDL_surface_c.h"
 
 #if defined(SDL_PLATFORM_WINDOWS)
@@ -312,10 +313,24 @@ static Uint8 *Sandbox_ReadBoundedInput(SDL_IOStream *src, Uint64 max_input_bytes
             if ((Uint64)total >= max_input_bytes) {
                 /* Probe one extra byte to detect overflow past max_input_bytes */
                 Uint8 extra = 0;
-                if (SDL_ReadIO(src, &extra, 1u) > 0) {
-                    SDL_free(buf);
-                    SDL_SetError("Untrusted input exceeds sandbox max_input_bytes (%" SDL_PRIu64 ")", max_input_bytes);
-                    return NULL;
+                for (;;) {
+                    size_t probe = SDL_ReadIO(src, &extra, 1u);
+                    if (probe > 0) {
+                        SDL_free(buf);
+                        SDL_SetError("Untrusted input exceeds sandbox max_input_bytes (%" SDL_PRIu64 ")", max_input_bytes);
+                        return NULL;
+                    }
+                    SDL_IOStatus pst = SDL_GetIOStatus(src);
+                    if (pst == SDL_IO_STATUS_NOT_READY) {
+                        SDL_Delay(1);
+                        continue;
+                    }
+                    if (pst == SDL_IO_STATUS_ERROR) {
+                        SDL_free(buf);
+                        SDL_SetError("I/O error reading untrusted stream");
+                        return NULL;
+                    }
+                    break;
                 }
                 break;
             }
@@ -336,6 +351,10 @@ static Uint8 *Sandbox_ReadBoundedInput(SDL_IOStream *src, Uint64 max_input_bytes
         size_t got = SDL_ReadIO(src, buf + total, to_read);
         if (got == 0) {
             SDL_IOStatus st = SDL_GetIOStatus(src);
+            if (st == SDL_IO_STATUS_NOT_READY) {
+                SDL_Delay(1);
+                continue;
+            }
             if (st == SDL_IO_STATUS_ERROR) {
                 SDL_free(buf);
                 SDL_SetError("I/O error reading untrusted stream");
@@ -470,11 +489,15 @@ static bool Sandbox_WriteAllIO(
     *out_timed_out = false;
     size_t sent = 0;
     while (sent < len) {
+        if (SDL_GetTicksNS_Raw() >= deadline_ns) {
+            *out_timed_out = true;
+            return false;
+        }
         size_t w = SDL_WriteIO(io, data + sent, len - sent);
         if (w == 0) {
             SDL_IOStatus st = SDL_GetIOStatus(io);
             if (st == SDL_IO_STATUS_NOT_READY) {
-                if (SDL_GetTicksNS() >= deadline_ns) {
+                if (SDL_GetTicksNS_Raw() >= deadline_ns) {
                     *out_timed_out = true;
                     return false;
                 }
@@ -498,6 +521,10 @@ static bool Sandbox_ReadExactWithTimeout(
     *out_timed_out = false;
     size_t got = 0;
     while (got < len) {
+        if (SDL_GetTicksNS_Raw() >= deadline_ns) {
+            *out_timed_out = true;
+            return false;
+        }
         size_t r = SDL_ReadIO(io, dst + got, len - got);
         if (r > 0) {
             got += r;
@@ -505,7 +532,7 @@ static bool Sandbox_ReadExactWithTimeout(
         }
         SDL_IOStatus st = SDL_GetIOStatus(io);
         if (st == SDL_IO_STATUS_NOT_READY) {
-            if (SDL_GetTicksNS() >= deadline_ns) {
+            if (SDL_GetTicksNS_Raw() >= deadline_ns) {
                 *out_timed_out = true;
                 return false;
             }
@@ -553,11 +580,14 @@ static bool Sandbox_ExecuteSubprocessIPC(
 
 #if defined(SDL_PLATFORM_WINDOWS)
     HANDLE job = NULL;
+    bool job_ok = true;
     {
         Sint64 pid = SDL_GetNumberProperty(SDL_GetProcessProperties(proc), SDL_PROP_PROCESS_PID_NUMBER, 0);
         if (pid > 0) {
             job = CreateJobObjectW(NULL, NULL);
-            if (job) {
+            if (!job) {
+                job_ok = false;
+            } else {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
                 SDL_zero(jeli);
                 jeli.BasicLimitInformation.LimitFlags =
@@ -565,28 +595,51 @@ static bool Sandbox_ExecuteSubprocessIPC(
                     JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
                     JOB_OBJECT_LIMIT_PROCESS_MEMORY;
                 jeli.BasicLimitInformation.ActiveProcessLimit = 1;
-                jeli.ProcessMemoryLimit = (SIZE_T)cfg->max_worker_memory_bytes;
-                SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+                const Uint64 mem_limit = (cfg->max_worker_memory_bytes > (Uint64)SIZE_MAX)
+                                             ? (Uint64)SIZE_MAX
+                                             : cfg->max_worker_memory_bytes;
+                jeli.ProcessMemoryLimit = (SIZE_T)mem_limit;
+                if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+                    job_ok = false;
+                }
 
                 JOBOBJECT_BASIC_UI_RESTRICTIONS jui;
                 SDL_zero(jui);
                 jui.UIRestrictionsClass = JOB_OBJECT_UILIMIT_ALL;
-                SetInformationJobObject(job, JobObjectBasicUIRestrictions, &jui, sizeof(jui));
+                if (job_ok && !SetInformationJobObject(job, JobObjectBasicUIRestrictions, &jui, sizeof(jui))) {
+                    job_ok = false;
+                }
 
-                HANDLE hProc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD)pid);
-                if (hProc) {
-                    (void)AssignProcessToJobObject(job, hProc);
-                    CloseHandle(hProc);
+                if (job_ok) {
+                    HANDLE hProc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD)pid);
+                    if (!hProc) {
+                        job_ok = false;
+                    } else {
+                        if (!AssignProcessToJobObject(job, hProc)) {
+                            job_ok = false;
+                        }
+                        CloseHandle(hProc);
+                    }
                 }
             }
         }
     }
 #endif
 
-    Uint64 deadline_ns = SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)cfg->timeout_ms);
+    const Uint64 now_raw = SDL_GetTicksNS_Raw();
+    const Uint64 timeout_ns = SDL_MS_TO_NS((Uint64)cfg->timeout_ms);
+    const Uint64 deadline_ns = (timeout_ns > SDL_MAX_UINT64 - now_raw) ? SDL_MAX_UINT64 : (now_raw + timeout_ns);
     SDL_IOStream *proc_in = SDL_GetProcessInput(proc);
     SDL_IOStream *proc_out = SDL_GetProcessOutput(proc);
     bool ok = false;
+
+#if defined(SDL_PLATFORM_WINDOWS)
+    if (!job_ok) {
+        SDL_KillProcess(proc, true);
+        SDL_SetError("Failed to apply Windows Job Object sandbox limits to worker");
+        goto cleanup;
+    }
+#endif
 
     if (!proc_in || !proc_out) {
         SDL_SetError("Failed to obtain sandboxed worker stdio pipes");
@@ -703,9 +756,9 @@ cleanup:
 
         int exit_code = 0;
         if (!SDL_WaitProcess(proc, false, &exit_code)) {
-            Uint64 wait_end = SDL_GetTicksNS() + SDL_MS_TO_NS(250);
+            Uint64 wait_end = SDL_GetTicksNS_Raw() + SDL_MS_TO_NS(250);
             while (!SDL_WaitProcess(proc, false, &exit_code)) {
-                if (SDL_GetTicksNS() >= wait_end) {
+                if (SDL_GetTicksNS_Raw() >= wait_end) {
                     SDL_KillProcess(proc, true);
                     (void)SDL_WaitProcess(proc, true, &exit_code);
                     break;
