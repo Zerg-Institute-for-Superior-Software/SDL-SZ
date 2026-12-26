@@ -518,13 +518,6 @@ int HID_API_EXPORT hid_exit(void)
 	return 0;
 }
 
-static void process_pending_events(void) {
-	SInt32 res;
-	do {
-		res = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, FALSE);
-	} while(res != kCFRunLoopRunFinished && res != kCFRunLoopRunTimedOut);
-}
-
 static int read_usb_interface_from_hid_service_parent(io_service_t hid_service)
 {
 	int32_t result = -1;
@@ -785,14 +778,11 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 	}
 	/* register_global_error: global error is set/reset by hid_init_locked */
 
-	/* Transiently schedule hid_mgr on the calling thread's live run loop
-	   and unschedule before returning so exited worker threads never leave
-	   hid_mgr referencing a destroyed CFRunLoopRef. */
-	CFRunLoopRef current_run_loop = CFRunLoopGetCurrent();
-	IOHIDManagerScheduleWithRunLoop(hid_mgr, current_run_loop, kCFRunLoopDefaultMode);
-
-	/* give the IOHIDManager a chance to update itself */
-	process_pending_events();
+	/* Do not schedule hid_mgr on any thread's CFRunLoop or pump
+	   CFRunLoopRunInMode here: IOHIDManagerCopyDevices() synchronously queries
+	   matched devices without run-loop scheduling, avoiding both dangling
+	   run-loop references from exited worker threads (#56 / macOS 15.2 PAC
+	   crash) and re-entrant run-loop dispatch / 1ms stalls. */
 
 	/* Get a list of the Devices */
 	CFMutableDictionaryRef matching = NULL;
@@ -817,8 +807,6 @@ struct hid_device_info  HID_API_EXPORT *hid_enumerate(unsigned short vendor_id, 
 	}
 
 	CFSetRef device_set = IOHIDManagerCopyDevices(hid_mgr);
-
-	IOHIDManagerUnscheduleFromRunLoop(hid_mgr, current_run_loop, kCFRunLoopDefaultMode);
 	pthread_mutex_unlock(&hid_mgr_mutex);
 
 	IOHIDDeviceRef *device_array = NULL;

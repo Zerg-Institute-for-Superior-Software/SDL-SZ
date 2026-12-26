@@ -120,7 +120,7 @@ void Android_OnMouse(SDL_Window *window, int state, int action, float x, float y
 {
     (void)window; (void)state; (void)action; (void)x; (void)y; (void)relative;
 }
-void Android_OnPen(SDL_Window *window, int pen_id_in, int device_type, int button, int action, float x, float y, float p)
+void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p)
 {
     (void)window; (void)pen_id_in; (void)device_type; (void)button; (void)action; (void)x; (void)y; (void)p;
 }
@@ -636,10 +636,38 @@ static void test_destroy_while_paused_skips_audio_resume_and_delivers_quit(void)
     SDL_Quit();
 }
 
+/* Re-creating an Activity after a prior instance queued nativeSendQuit() must clear any
+ * unconsumed SDL_ANDROID_LIFECYCLE_DESTROY event and clean up prior JNI/lifecycle objects
+ * in nativeSetupJNI() so the new Activity is not immediately killed on its first wake (#27). */
+static void test_recreated_activity_clears_stale_destroy_event(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    init_fake_android();
+    Android_InitEvents();
+
+    /* Simulate prior Activity sending nativeSendQuit() whose thread exited without pumping it */
+    SDL_JAVA_INTERFACE(nativeSendQuit)(&fake_env, fake_activity);
+
+    /* Recreate Activity: nativeSetupJNI() + Android_InitEvents() */
+    SDL_JAVA_INTERFACE(nativeSetupJNI)(&fake_env, fake_activity);
+    Android_QuitEvents();
+    Android_InitEvents();
+
+    /* First wake event on the recreated Activity must NOT pop a stale DESTROY event */
+    Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
+    Android_PumpEvents(0);
+    CHECK(!Android_IsDestroyed());
+
+    Android_QuitEvents();
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_null_context_and_exception", test_messagebox_null_context_and_exception },
     { "create_window_waits_for_recreated_surface", test_create_window_waits_for_recreated_surface },
     { "destroy_while_paused_skips_audio_resume_and_delivers_quit", test_destroy_while_paused_skips_audio_resume_and_delivers_quit },
+    { "recreated_activity_clears_stale_destroy_event", test_recreated_activity_clears_stale_destroy_event },
     { NULL, NULL }
 };
 

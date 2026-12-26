@@ -704,16 +704,29 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
         __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_AssetMutex mutex");
     }
 
+    if (Android_LifecycleMutex) {
+        SDL_DestroyMutex(Android_LifecycleMutex);
+    }
     Android_LifecycleMutex = SDL_CreateMutex();
     if (!Android_LifecycleMutex) {
         __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_LifecycleMutex mutex");
     }
 
+    if (Android_LifecycleEventSem) {
+        SDL_DestroySemaphore(Android_LifecycleEventSem);
+    }
     Android_LifecycleEventSem = SDL_CreateSemaphore(0);
     if (!Android_LifecycleEventSem) {
         __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_LifecycleEventSem semaphore");
     }
 
+    // Clear any stale lifecycle events (such as DESTROY from a prior Activity instance)
+    // before the recreated Activity starts delivering events.
+    Android_NumLifecycleEvents = 0;
+
+    if (mActivityClass) {
+        (*env)->DeleteGlobalRef(env, mActivityClass);
+    }
     mActivityClass = (jclass)((*env)->NewGlobalRef(env, cls));
 
     midGetContext = (*env)->GetStaticMethodID(env, mActivityClass, "getContext", "()Landroid/app/Activity;");
@@ -2843,6 +2856,10 @@ void Android_AudioThreadInit(SDL_AudioDevice *device)
 // Life cycle
 void Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event)
 {
+    if (!Android_LifecycleMutex || !Android_LifecycleEventSem) {
+        return;
+    }
+
     SDL_LockMutex(Android_LifecycleMutex);
     {
         int index;
@@ -2903,6 +2920,10 @@ void Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event)
 bool Android_WaitLifecycleEvent(SDL_AndroidLifecycleEvent *event, Sint64 timeoutNS)
 {
     bool got_event = false;
+
+    if (!Android_LifecycleMutex || !Android_LifecycleEventSem) {
+        return false;
+    }
 
     int relock_count = 0;
     Android_LockActivityMutex();
@@ -3196,7 +3217,17 @@ bool Android_JNI_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *b
     }
 
     title = Android_JNI_NewStringUTF8(env, messageboxdata->title);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        SDL_SetError("Failed to allocate JNI title string for message box");
+        goto cleanup;
+    }
     message = Android_JNI_NewStringUTF8(env, messageboxdata->message);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        SDL_SetError("Failed to allocate JNI message string for message box");
+        goto cleanup;
+    }
 
     button_flags = (*env)->NewIntArray(env, messageboxdata->numbuttons);
     button_ids = (*env)->NewIntArray(env, messageboxdata->numbuttons);

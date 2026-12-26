@@ -494,6 +494,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                             Log.v(TAG, "Problem stopping previous SDLThread during recreate: " + e);
                         }
                     }
+                    if (mHIDDeviceManager != null) {
+                        HIDDeviceManager.release(mHIDDeviceManager);
+                        mHIDDeviceManager = null;
+                    }
                 } else {
                     Log.v(TAG, "activity finished // run_count: " + run_count);
                     System.exit(0);
@@ -775,35 +779,48 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected void onDestroy() {
         Log.v(TAG, "onDestroy()");
 
+        if (mActiveMessageBoxDialog != null) {
+            try {
+                mActiveMessageBoxDialog.dismiss();
+            } catch (Exception e) {
+                Log.w(TAG, "Exception dismissing message box dialog in onDestroy: " + e);
+            }
+            mActiveMessageBoxDialog = null;
+        }
         notifyMessageBoxDone();
 
-        if (!SDLActivity.mBrokenLibraries && SDLActivity.mSDLThread != null) {
-            // Send Quit event to "SDLThread" thread first so native teardown begins
-            // immediately within Android's tight onDestroy() window while Java audio/HID
-            // managers are still valid.
-            SDLActivity.nativeSendQuit();
+        // Only tear down shared native/singleton state if this Activity is still the active
+        // singleton; during Activity recreation Android may invoke oldActivity.onDestroy()
+        // after newActivity.onCreate() has already taken ownership.
+        if (mSingleton == null || mSingleton == this) {
+            if (!SDLActivity.mBrokenLibraries && SDLActivity.mSDLThread != null) {
+                // Send Quit event to "SDLThread" thread first so native teardown begins
+                // immediately within Android's tight onDestroy() window while Java audio/HID
+                // managers are still valid.
+                SDLActivity.nativeSendQuit();
 
-            // Wait for "SDLThread" thread to end
-            try {
-                // Use a timeout because:
-                // C SDLmain() thread might have started (mSDLThread.start() called)
-                // while the SDL_Init() might not have been called yet,
-                // and so the previous QUIT event will be discarded by SDL_Init() and app is running, not exiting.
-                SDLActivity.mSDLThread.join(1000);
-            } catch(Exception e) {
-                Log.v(TAG, "Problem stopping SDLThread: " + e);
+                // Wait for "SDLThread" thread to end
+                try {
+                    // Use a timeout because:
+                    // C SDLmain() thread might have started (mSDLThread.start() called)
+                    // while the SDL_Init() might not have been called yet,
+                    // and so the previous QUIT event will be discarded by SDL_Init() and app is running, not exiting.
+                    SDLActivity.mSDLThread.join(1000);
+                } catch(Exception e) {
+                    Log.v(TAG, "Problem stopping SDLThread: " + e);
+                }
             }
-        }
 
-        if (mHIDDeviceManager != null) {
-            HIDDeviceManager.release(mHIDDeviceManager);
-            mHIDDeviceManager = null;
-        }
+            if (mHIDDeviceManager != null) {
+                HIDDeviceManager.release(mHIDDeviceManager);
+                mHIDDeviceManager = null;
+            }
 
-        SDLAudioManager.release(this);
+            SDLAudioManager.release(this);
 
-        if (!SDLActivity.mBrokenLibraries) {
-            SDLActivity.nativeQuit();
+            if (!SDLActivity.mBrokenLibraries) {
+                SDLActivity.nativeQuit();
+            }
         }
 
         super.onDestroy();
@@ -1807,6 +1824,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     /** Result of current messagebox. Also used for blocking the calling thread. */
     protected final int[] messageboxSelection = new int[1];
     private boolean messageboxDone = false;
+    private AlertDialog mActiveMessageBoxDialog = null;
 
     private void notifyMessageBoxDone() {
         synchronized (messageboxSelection) {
@@ -1847,6 +1865,11 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         messageboxSelection[0] = -1;
 
         // sanity checks
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.e(TAG, "messageboxShowMessageBox() cannot block on the Android UI thread");
+            return -1;
+        }
 
         if (isActivityUnavailableForDialog()) {
             return -1;
@@ -1949,6 +1972,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface unused) {
+                if (mActiveMessageBoxDialog == dialog) {
+                    mActiveMessageBoxDialog = null;
+                }
                 notifyMessageBoxDone();
             }
         });
@@ -2046,9 +2072,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         });
 
+        mActiveMessageBoxDialog = dialog;
         try {
             dialog.show();
         } catch (Exception e) {
+            if (mActiveMessageBoxDialog == dialog) {
+                mActiveMessageBoxDialog = null;
+            }
             Log.e(TAG, "Failed to display AlertDialog: " + e);
             notifyMessageBoxDone();
         }

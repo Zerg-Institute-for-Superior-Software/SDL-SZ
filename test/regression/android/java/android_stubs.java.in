@@ -367,11 +367,24 @@ public class UsbDeviceConnection {
     public final ArrayList<int[]> controlTransfers = new ArrayList<>();
     public final AtomicInteger releaseCalls = new AtomicInteger();
     public final AtomicInteger closeCalls = new AtomicInteger();
+    public volatile CountDownLatch claimEntered;
+    public volatile CountDownLatch claimGate;
     public volatile CountDownLatch releaseEntered;
     public volatile CountDownLatch releaseGate;
     public volatile CountDownLatch closeDone;
 
     public boolean claimInterface(UsbInterface intf, boolean force) {
+        CountDownLatch entered = claimEntered;
+        if (entered != null) {
+            entered.countDown();
+        }
+        CountDownLatch gate = claimGate;
+        if (gate != null) {
+            try {
+                gate.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+            }
+        }
         return true;
     }
 

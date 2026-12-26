@@ -16,8 +16,8 @@ class HIDDeviceUSB implements HIDDevice {
     protected int mInterface;
     protected int mDeviceId;
     protected volatile UsbDeviceConnection mConnection;
-    protected UsbEndpoint mInputEndpoint;
-    protected UsbEndpoint mOutputEndpoint;
+    protected volatile UsbEndpoint mInputEndpoint;
+    protected volatile UsbEndpoint mOutputEndpoint;
     protected InputThread mInputThread;
     protected volatile boolean mRunning;
     protected volatile boolean mFrozen;
@@ -122,20 +122,38 @@ class HIDDeviceUSB implements HIDDevice {
             close();
             return false;
         }
-        mClaimed = true;
+        synchronized (this) {
+            if (mConnection != connection) {
+                // close() raced with claimInterface() and detached this connection.
+                try {
+                    connection.releaseInterface(iface);
+                } catch (Exception e) {
+                    Log.w(TAG, "Exception releasing USB interface after close race: " + e);
+                }
+                try {
+                    connection.close();
+                } catch (Exception e) {
+                    Log.w(TAG, "Exception closing USB connection after close race: " + e);
+                }
+                return false;
+            }
+            mClaimed = true;
+        }
 
         // Find the endpoints
+        UsbEndpoint inputEndpoint = null;
+        UsbEndpoint outputEndpoint = null;
         for (int j = 0; j < iface.getEndpointCount(); j++) {
             UsbEndpoint endpt = iface.getEndpoint(j);
             switch (endpt.getDirection()) {
             case UsbConstants.USB_DIR_IN:
-                if (mInputEndpoint == null) {
-                    mInputEndpoint = endpt;
+                if (inputEndpoint == null) {
+                    inputEndpoint = endpt;
                 }
                 break;
             case UsbConstants.USB_DIR_OUT:
-                if (mOutputEndpoint == null) {
-                    mOutputEndpoint = endpt;
+                if (outputEndpoint == null) {
+                    outputEndpoint = endpt;
                 }
                 break;
             }
@@ -144,7 +162,7 @@ class HIDDeviceUSB implements HIDDevice {
         // Make sure the required endpoints were present. The original Steam Controller and the wireless dongle for it do NOT
         // actually have -- or require -- output endpoints, so we need to accept only an input one for them or else we'll fall
         // back to the Android system gamepad functionality (and lose our paddles et al).
-        if (mInputEndpoint == null) {
+        if (inputEndpoint == null) {
             Log.w(TAG, "Missing required endpoint on USB device " + getDeviceName());
             close();
             return false;
@@ -152,8 +170,13 @@ class HIDDeviceUSB implements HIDDevice {
 
         // Start listening for input
         synchronized (this) {
+            if (mConnection != connection) {
+                return false;
+            }
+            mInputEndpoint = inputEndpoint;
+            mOutputEndpoint = outputEndpoint;
             mRunning = true;
-            mInputThread = new InputThread(connection);
+            mInputThread = new InputThread(connection, inputEndpoint);
             mInputThread.start();
         }
 
@@ -204,12 +227,13 @@ class HIDDeviceUSB implements HIDDevice {
             }
             return length;
         } else {
-            if (mOutputEndpoint == null)
+            UsbEndpoint outputEndpoint = mOutputEndpoint;
+            if (outputEndpoint == null)
             {
                 Log.e(TAG, "Tried to write an output report to an interface with no output endpoint!");
                 return -1;
             }
-            int res = connection.bulkTransfer(mOutputEndpoint, report, report.length, 1000);
+            int res = connection.bulkTransfer(outputEndpoint, report, report.length, 1000);
             if (res != report.length) {
                 Log.w(TAG, "writeOutputReport() returned " + res + " on device " + getDeviceName());
             }
@@ -354,10 +378,12 @@ class HIDDeviceUSB implements HIDDevice {
 
     protected class InputThread extends Thread {
         private final UsbDeviceConnection mThreadConnection;
+        private final UsbEndpoint mThreadInputEndpoint;
         private volatile boolean mThreadClaimed = true;
 
-        InputThread(UsbDeviceConnection connection) {
+        InputThread(UsbDeviceConnection connection, UsbEndpoint inputEndpoint) {
             mThreadConnection = connection;
+            mThreadInputEndpoint = inputEndpoint;
         }
 
         boolean isInterfaceClaimed() {
@@ -400,7 +426,7 @@ class HIDDeviceUSB implements HIDDevice {
 
         @Override
         public void run() {
-            int packetSize = mInputEndpoint.getMaxPacketSize();
+            int packetSize = mThreadInputEndpoint.getMaxPacketSize();
             byte[] packet = new byte[packetSize];
             while (mRunning) {
                 if (mFrozen) {
@@ -411,7 +437,7 @@ class HIDDeviceUSB implements HIDDevice {
                 int r;
                 try
                 {
-                    r = mThreadConnection.bulkTransfer(mInputEndpoint, packet, packetSize, 1000);
+                    r = mThreadConnection.bulkTransfer(mThreadInputEndpoint, packet, packetSize, 1000);
                 }
                 catch (Exception e)
                 {

@@ -765,7 +765,7 @@ static void test_enumerate_from_exited_worker_thread(void)
     REQUIRE(pthread_join(worker2, NULL) == 0);
     CHECK_INT(count2, 2);
     CHECK(hid_mgr->scheduled_loop == NULL);
-    CHECK(hid_mgr->schedule_count >= 3);
+    CHECK_INT(hid_mgr->schedule_count, 0);
 
     hid_exit();
     transient_loop_key_initialized = false;

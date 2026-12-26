@@ -397,6 +397,41 @@ public class HIDRegression {
         checkEqual(usb.connection.releaseCalls.get(), 1, "releaseInterface() called exactly once on missing input endpoint");
         checkEqual(usb.connection.closeCalls.get(), 1, "close() called exactly once on missing input endpoint");
         HIDDeviceManager.release(manager);
+
+        /* Case 3: Concurrent close() racing with open() mid-claimInterface() must abort open(),
+         * release the claimed interface, and not start an orphaned InputThread (#53). */
+        manager = startUSB();
+        usbDevice.omitInputEndpoint = false;
+        java.util.concurrent.CountDownLatch claimEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch claimGate = new java.util.concurrent.CountDownLatch(1);
+        done = new java.util.concurrent.CountDownLatch(1);
+        usb.connection.releaseCalls.set(0);
+        usb.connection.closeCalls.set(0);
+        usb.connection.claimEntered = claimEntered;
+        usb.connection.claimGate = claimGate;
+        usb.connection.releaseEntered = null;
+        usb.connection.releaseGate = null;
+        usb.connection.closeDone = done;
+
+        final HIDDeviceManager raceManager = manager;
+        final boolean[] openResult = new boolean[] { true };
+        Thread opener = new Thread(() -> {
+            openResult[0] = raceManager.openDevice(DEVICE);
+        }, "TestOpenRace");
+        opener.start();
+        try {
+            check(claimEntered.await(2, java.util.concurrent.TimeUnit.SECONDS), "openDevice() entered claimInterface()");
+            manager.closeDevice(DEVICE);
+            check(done.await(2, java.util.concurrent.TimeUnit.SECONDS), "closeDevice() completed connection close");
+            claimGate.countDown();
+            opener.join(2000);
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for open/close race");
+        }
+        check(!opener.isAlive(), "opener thread finished cleanly");
+        check(!openResult[0], "openDevice() aborted cleanly after concurrent close()");
+        check(usb.connection.releaseCalls.get() >= 1, "claimed interface released after open/close race");
+        HIDDeviceManager.release(manager);
     }
 
     public static void main(String[] args) {
