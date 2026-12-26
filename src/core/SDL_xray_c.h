@@ -50,10 +50,10 @@ extern void SDL_XRayOnFreeInternal(void);
 extern void SDL_XRayOnKeyEventInternal(SDL_Scancode scancode, SDL_Keymod mod, bool down);
 extern void SDL_XRayOnRenderPresentInternal(SDL_Renderer *renderer);
 
-#define SDL_XRAY_IS_ENABLED()              (SDL_GetAtomicU32(&SDL_sz_xray_active_flags) != 0u)
-#define SDL_XRAY_ALLOC_TRACKING_ACTIVE()   ((SDL_GetAtomicU32(&SDL_sz_xray_active_flags) & SDL_XRAY_FLAG_ALLOC_TRACKING) != 0u)
-#define SDL_XRAY_TRACE_ACTIVE()            ((SDL_GetAtomicU32(&SDL_sz_xray_active_flags) & SDL_XRAY_FLAG_TRACE) != 0u)
-#define SDL_XRAY_OVERLAY_AUTO_ACTIVE()     (((SDL_GetAtomicU32(&SDL_sz_xray_active_flags) & SDL_XRAY_FLAG_OVERLAY) != 0u) && (SDL_GetAtomicInt(&SDL_sz_xray_overlay_visible) != 0))
+#define SDL_XRAY_IS_ENABLED()              (SDL_AtomicLoadU32Relaxed(&SDL_sz_xray_active_flags) != 0u)
+#define SDL_XRAY_ALLOC_TRACKING_ACTIVE()   ((SDL_AtomicLoadU32Relaxed(&SDL_sz_xray_active_flags) & SDL_XRAY_FLAG_ALLOC_TRACKING) != 0u)
+#define SDL_XRAY_TRACE_ACTIVE()            ((SDL_AtomicLoadU32Relaxed(&SDL_sz_xray_active_flags) & SDL_XRAY_FLAG_TRACE) != 0u)
+#define SDL_XRAY_OVERLAY_AUTO_ACTIVE()     (((SDL_AtomicLoadU32Relaxed(&SDL_sz_xray_active_flags) & SDL_XRAY_FLAG_OVERLAY) != 0u) && (SDL_AtomicLoadIntRelaxed(&SDL_sz_xray_overlay_visible) != 0))
 
 #define SDL_XRAY_ON_ALLOC(bytes) \
     do { if (SDL_XRAY_ALLOC_TRACKING_ACTIVE()) { SDL_XRayOnAllocInternal(bytes); } } while (0)

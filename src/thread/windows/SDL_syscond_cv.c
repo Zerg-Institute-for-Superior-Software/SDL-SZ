@@ -40,6 +40,7 @@ typedef struct SDL_cond_impl_t
 
 // Implementation will be chosen at runtime based on available Kernel features
 static SDL_cond_impl_t SDL_cond_impl_active = { 0 };
+static SDL_AtomicInt SDL_cond_impl_init_state;
 
 /**
  * Native Windows Condition Variable (SRW Locks)
@@ -147,37 +148,48 @@ static const SDL_cond_impl_t SDL_cond_impl_generic = {
 
 SDL_Condition *SDL_CreateCondition(void)
 {
-    if (!SDL_cond_impl_active.Create) {
-        const SDL_cond_impl_t *impl = NULL;
+    if (SDL_AtomicLoadIntAcquire(&SDL_cond_impl_init_state) != 2) {
+        if (SDL_CompareAndSwapAtomicInt(&SDL_cond_impl_init_state, 0, 1)) {
+            const SDL_cond_impl_t *impl = NULL;
 
-        if (SDL_mutex_impl_active.Type == SDL_MUTEX_INVALID) {
-            // The mutex implementation isn't decided yet, trigger it
-            SDL_Mutex *mutex = SDL_CreateMutex();
-            if (!mutex) {
-                return NULL;
+            if (SDL_mutex_impl_active.Type == SDL_MUTEX_INVALID) {
+                // The mutex implementation isn't decided yet, trigger it
+                SDL_Mutex *mutex = SDL_CreateMutex();
+                if (!mutex) {
+                    SDL_SetAtomicInt(&SDL_cond_impl_init_state, 0);
+                    return NULL;
+                }
+                SDL_DestroyMutex(mutex);
+
+                SDL_assert(SDL_mutex_impl_active.Type != SDL_MUTEX_INVALID);
             }
-            SDL_DestroyMutex(mutex);
 
-            SDL_assert(SDL_mutex_impl_active.Type != SDL_MUTEX_INVALID);
-        }
-
-        // Default to generic implementation, works with all mutex implementations
-        impl = &SDL_cond_impl_generic;
-        {
-            HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
-            if (kernel32) {
-                pWakeConditionVariable = (pfnWakeConditionVariable)GetProcAddress(kernel32, "WakeConditionVariable");
-                pWakeAllConditionVariable = (pfnWakeAllConditionVariable)GetProcAddress(kernel32, "WakeAllConditionVariable");
-                pSleepConditionVariableSRW = (pfnSleepConditionVariableSRW)GetProcAddress(kernel32, "SleepConditionVariableSRW");
-                pSleepConditionVariableCS = (pfnSleepConditionVariableCS)GetProcAddress(kernel32, "SleepConditionVariableCS");
-                if (pWakeConditionVariable && pWakeAllConditionVariable && pSleepConditionVariableSRW && pSleepConditionVariableCS) {
-                    // Use the Windows provided API
-                    impl = &SDL_cond_impl_cv;
+            // Default to generic implementation, works with all mutex implementations
+            impl = &SDL_cond_impl_generic;
+            {
+                HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
+                if (kernel32) {
+                    pWakeConditionVariable = (pfnWakeConditionVariable)GetProcAddress(kernel32, "WakeConditionVariable");
+                    pWakeAllConditionVariable = (pfnWakeAllConditionVariable)GetProcAddress(kernel32, "WakeAllConditionVariable");
+                    pSleepConditionVariableSRW = (pfnSleepConditionVariableSRW)GetProcAddress(kernel32, "SleepConditionVariableSRW");
+                    pSleepConditionVariableCS = (pfnSleepConditionVariableCS)GetProcAddress(kernel32, "SleepConditionVariableCS");
+                    if (pWakeConditionVariable && pWakeAllConditionVariable && pSleepConditionVariableSRW && pSleepConditionVariableCS) {
+                        // Use the Windows provided API
+                        impl = &SDL_cond_impl_cv;
+                    }
                 }
             }
-        }
 
-        SDL_copyp(&SDL_cond_impl_active, impl);
+            SDL_copyp(&SDL_cond_impl_active, impl);
+            SDL_SetAtomicInt(&SDL_cond_impl_init_state, 2);
+        } else {
+            while (SDL_AtomicLoadIntAcquire(&SDL_cond_impl_init_state) != 2) {
+                if (SDL_AtomicLoadIntAcquire(&SDL_cond_impl_init_state) == 0) {
+                    return SDL_CreateCondition();
+                }
+                SwitchToThread();
+            }
+        }
     }
     return SDL_cond_impl_active.Create();
 }

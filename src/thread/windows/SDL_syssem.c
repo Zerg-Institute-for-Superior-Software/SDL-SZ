@@ -52,6 +52,7 @@ typedef struct SDL_semaphore_impl_t
 
 // Implementation will be chosen at runtime based on available Kernel features
 static SDL_sem_impl_t SDL_sem_impl_active = { 0 };
+static SDL_AtomicInt SDL_sem_impl_init_state;
 
 // Rounds up, so that a wait for less than a millisecond doesn't return immediately
 static DWORD SDL_GetTimeoutMS(Uint64 timeoutNS)
@@ -216,9 +217,10 @@ static SDL_Semaphore *SDL_CreateSemaphore_kern(Uint32 initial_value)
     // Allocate sem memory
     sem = (SDL_sem_kern *)SDL_malloc(sizeof(*sem));
     if (sem) {
-        // Create the semaphore, with max value 32K
-        sem->id = CreateSemaphore(NULL, initial_value, 32 * 1024, NULL);
-        sem->count = initial_value;
+        // Create the semaphore with max value LONG_MAX (handles initial_value > 32K)
+        const LONG init_count = (initial_value > (Uint32)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (LONG)initial_value;
+        sem->id = CreateSemaphore(NULL, init_count, SDL_MAX_SINT32, NULL);
+        sem->count = init_count;
         if (!sem->id) {
             SDL_SetError("Couldn't create semaphore");
             SDL_free(sem);
@@ -307,31 +309,38 @@ static const SDL_sem_impl_t SDL_sem_impl_kern = {
 
 SDL_Semaphore *SDL_CreateSemaphore(Uint32 initial_value)
 {
-    if (!SDL_sem_impl_active.Create) {
-        // Default to fallback implementation
-        const SDL_sem_impl_t *impl = &SDL_sem_impl_kern;
+    if (SDL_AtomicLoadIntAcquire(&SDL_sem_impl_init_state) != 2) {
+        if (SDL_CompareAndSwapAtomicInt(&SDL_sem_impl_init_state, 0, 1)) {
+            // Default to fallback implementation
+            const SDL_sem_impl_t *impl = &SDL_sem_impl_kern;
 
-        if (!SDL_GetHintBoolean(SDL_HINT_WINDOWS_FORCE_SEMAPHORE_KERNEL, false)) {
-            /* We already statically link to features from this Api
-             * Set (e.g. WaitForSingleObject). Dynamically loading
-             * API Sets is not explicitly documented but according to
-             * Microsoft our specific use case is legal and correct:
-             * https://github.com/microsoft/STL/pull/593#issuecomment-655799859
-             */
-            HMODULE synch120 = GetModuleHandle(TEXT("api-ms-win-core-synch-l1-2-0.dll"));
-            if (synch120) {
-                // Try to load required functions provided by Win 8 or newer
-                pWaitOnAddress = (pfnWaitOnAddress)GetProcAddress(synch120, "WaitOnAddress");
-                pWakeByAddressSingle = (pfnWakeByAddressSingle)GetProcAddress(synch120, "WakeByAddressSingle");
+            if (!SDL_GetHintBoolean(SDL_HINT_WINDOWS_FORCE_SEMAPHORE_KERNEL, false)) {
+                /* We already statically link to features from this Api
+                 * Set (e.g. WaitForSingleObject). Dynamically loading
+                 * API Sets is not explicitly documented but according to
+                 * Microsoft our specific use case is legal and correct:
+                 * https://github.com/microsoft/STL/pull/593#issuecomment-655799859
+                 */
+                HMODULE synch120 = GetModuleHandle(TEXT("api-ms-win-core-synch-l1-2-0.dll"));
+                if (synch120) {
+                    // Try to load required functions provided by Win 8 or newer
+                    pWaitOnAddress = (pfnWaitOnAddress)GetProcAddress(synch120, "WaitOnAddress");
+                    pWakeByAddressSingle = (pfnWakeByAddressSingle)GetProcAddress(synch120, "WakeByAddressSingle");
 
-                if (pWaitOnAddress && pWakeByAddressSingle) {
-                    impl = &SDL_sem_impl_atom;
+                    if (pWaitOnAddress && pWakeByAddressSingle) {
+                        impl = &SDL_sem_impl_atom;
+                    }
                 }
             }
-        }
 
-        // Copy instead of using pointer to save one level of indirection
-        SDL_copyp(&SDL_sem_impl_active, impl);
+            // Copy instead of using pointer to save one level of indirection
+            SDL_copyp(&SDL_sem_impl_active, impl);
+            SDL_SetAtomicInt(&SDL_sem_impl_init_state, 2);
+        } else {
+            while (SDL_AtomicLoadIntAcquire(&SDL_sem_impl_init_state) != 2) {
+                SwitchToThread();
+            }
+        }
     }
     return SDL_sem_impl_active.Create(initial_value);
 }

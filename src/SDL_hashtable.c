@@ -37,6 +37,21 @@ SDL_COMPILE_TIME_ASSERT(sizeof_SDL_HashItem, sizeof(SDL_HashItem) <= MAX_HASHITE
 // Anything larger than this will cause integer overflows
 #define MAX_HASHTABLE_SIZE (0x80000000u / (MAX_HASHITEM_SIZEOF))
 
+typedef enum SDL_HashKind
+{
+    SDL_HASH_KIND_CUSTOM = 0,
+    SDL_HASH_KIND_ID,
+    SDL_HASH_KIND_STRING,
+    SDL_HASH_KIND_POINTER
+} SDL_HashKind;
+
+typedef enum SDL_KeyMatchKind
+{
+    SDL_KEYMATCH_KIND_CUSTOM = 0,
+    SDL_KEYMATCH_KIND_DIRECT,
+    SDL_KEYMATCH_KIND_STRING
+} SDL_KeyMatchKind;
+
 struct SDL_HashTable
 {
     SDL_RWLock *lock;  // NULL if not created threadsafe
@@ -48,6 +63,8 @@ struct SDL_HashTable
     Uint32 hash_mask;
     Uint32 max_probe_len;
     Uint32 num_occupied_slots;
+    Uint8 hash_kind;
+    Uint8 keymatch_kind;
 };
 
 
@@ -95,10 +112,26 @@ SDL_HashTable *SDL_CreateHashTable(int estimated_capacity, bool threadsafe, SDL_
     table->hash = hash;
     table->keymatch = keymatch;
     table->destroy = destroy;
+    if (hash == SDL_HashID) {
+        table->hash_kind = SDL_HASH_KIND_ID;
+    } else if (hash == SDL_HashString) {
+        table->hash_kind = SDL_HASH_KIND_STRING;
+    } else if (hash == SDL_HashPointer) {
+        table->hash_kind = SDL_HASH_KIND_POINTER;
+    } else {
+        table->hash_kind = SDL_HASH_KIND_CUSTOM;
+    }
+    if (keymatch == SDL_KeyMatchID || keymatch == SDL_KeyMatchPointer) {
+        table->keymatch_kind = SDL_KEYMATCH_KIND_DIRECT;
+    } else if (keymatch == SDL_KeyMatchString) {
+        table->keymatch_kind = SDL_KEYMATCH_KIND_STRING;
+    } else {
+        table->keymatch_kind = SDL_KEYMATCH_KIND_CUSTOM;
+    }
     return table;
 }
 
-static SDL_INLINE Uint32 hash_string_inline(const char *str)
+static SDL_FORCE_INLINE Uint32 hash_string_inline(const char *str)
 {
     const unsigned char *s = (const unsigned char *)str;
     Uint32 hash = 5381;
@@ -109,7 +142,7 @@ static SDL_INLINE Uint32 hash_string_inline(const char *str)
     return hash;
 }
 
-static SDL_INLINE Uint32 hash_pointer_inline(const void *key)
+static SDL_FORCE_INLINE Uint32 hash_pointer_inline(const void *key)
 {
     uintptr_t v = (uintptr_t)key;
 #if SIZE_MAX > 0xFFFFFFFFu
@@ -130,28 +163,33 @@ static SDL_INLINE Uint32 hash_pointer_inline(const void *key)
 #endif
 }
 
-static SDL_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void *key)
+static SDL_FORCE_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void *key)
 {
     const Uint32 BitMixer = 0x9E3779B1u;
     Uint32 h;
-    if (table->hash == SDL_HashID) {
+    switch (table->hash_kind) {
+    case SDL_HASH_KIND_ID:
         h = (Uint32)(uintptr_t)key;
-    } else if (table->hash == SDL_HashString) {
+        break;
+    case SDL_HASH_KIND_STRING:
         h = hash_string_inline((const char *)key);
-    } else if (table->hash == SDL_HashPointer) {
+        break;
+    case SDL_HASH_KIND_POINTER:
         h = hash_pointer_inline(key);
-    } else {
+        break;
+    default:
         h = table->hash(table->userdata, key);
+        break;
     }
     return h * BitMixer;
 }
 
-static SDL_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const void *b)
+static SDL_FORCE_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const void *b)
 {
-    if (ht->keymatch == SDL_KeyMatchID || ht->keymatch == SDL_KeyMatchPointer) {
+    if (ht->keymatch_kind == SDL_KEYMATCH_KIND_DIRECT) {
         return (a == b);
     }
-    if (ht->keymatch == SDL_KeyMatchString) {
+    if (ht->keymatch_kind == SDL_KEYMATCH_KIND_STRING) {
         if (a == b) {
             return true;
         }
@@ -165,7 +203,7 @@ static SDL_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const 
     return ht->keymatch(ht->userdata, a, b);
 }
 
-static SDL_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Uint32 num_buckets)
+static SDL_FORCE_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Uint32 num_buckets)
 {
     // returns the probe sequence length from zero_idx to actual_idx
     if (actual_idx < zero_idx) {
@@ -175,7 +213,7 @@ static SDL_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Ui
     return actual_idx - zero_idx;
 }
 
-static SDL_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 hash, Uint32 *i, Uint32 *probe_len)
+static SDL_FORCE_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 hash, Uint32 *i, Uint32 *probe_len)
 {
     Uint32 hash_mask = ht->hash_mask;
     Uint32 max_probe_len = ht->max_probe_len;
@@ -209,7 +247,7 @@ static SDL_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const void *k
     }
 }
 
-static SDL_INLINE SDL_HashItem *find_first_item(const SDL_HashTable *ht, const void *key, Uint32 hash)
+static SDL_FORCE_INLINE SDL_HashItem *find_first_item(const SDL_HashTable *ht, const void *key, Uint32 hash)
 {
     Uint32 i = hash & ht->hash_mask;
     Uint32 probe_len = 0;

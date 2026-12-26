@@ -77,6 +77,9 @@ static bool SDL_SetTLSWithoutError(SDL_TLSID *id, const void *value, SDL_TLSDest
          * will have the same storage index for this id.
          */
         storage_index = SDL_GetAtomicInt(id) - 1;
+        if (storage_index < 0) {
+            return false;
+        }
     } else {
         // Make sure we don't allocate an ID clobbering this one
         int tls_id = SDL_GetAtomicInt(&SDL_tls_id);
@@ -92,35 +95,50 @@ static bool SDL_SetTLSWithoutError(SDL_TLSID *id, const void *value, SDL_TLSDest
     storage = SDL_SYS_GetTLSData();
     if (!storage || storage_index >= storage->limit) {
         unsigned int i, oldlimit, newlimit;
+        size_t alloc_size;
         SDL_TLSData *new_storage;
 
         /* Get the original memory functions for the storage, like for the error buffer that
          * is stored in it. They work even if the ones of the app have no memory left.
          */
-        SDL_realloc_func realloc_func;
+        SDL_malloc_func malloc_func;
         SDL_free_func free_func;
-        SDL_GetOriginalMemoryFunctions(NULL, NULL, &realloc_func, &free_func);
+        SDL_GetOriginalMemoryFunctions(&malloc_func, NULL, NULL, &free_func);
 
-        oldlimit = storage ? storage->limit : 0;
-        newlimit = (storage_index + TLS_ALLOC_CHUNKSIZE);
-        new_storage = (SDL_TLSData *)realloc_func(storage, sizeof(*storage) + newlimit * sizeof(storage->array[0]));
+        if (storage_index > SDL_MAX_SINT32 - TLS_ALLOC_CHUNKSIZE) {
+            return false;
+        }
+        oldlimit = storage ? (unsigned int)storage->limit : 0u;
+        newlimit = (unsigned int)(storage_index + TLS_ALLOC_CHUNKSIZE);
+        if (!SDL_size_mul_check_overflow((size_t)newlimit, sizeof(storage->array[0]), &alloc_size) ||
+            !SDL_size_add_check_overflow(sizeof(*storage), alloc_size, &alloc_size)) {
+            return false;
+        }
+
+        // Allocate a fresh buffer so the old storage remains valid in OS TLS if SDL_SYS_SetTLSData fails
+        new_storage = (SDL_TLSData *)malloc_func(alloc_size);
         if (!new_storage) {
             return false;
         }
-        storage = new_storage;
-        storage->limit = newlimit;
-        for (i = oldlimit; i < newlimit; ++i) {
-            storage->array[i].data = NULL;
-            storage->array[i].destructor = NULL;
+        if (storage) {
+            SDL_memcpy(new_storage, storage, sizeof(*storage) + (size_t)oldlimit * sizeof(storage->array[0]));
         }
-        if (!SDL_SYS_SetTLSData(storage)) {
-            free_func(storage);
+        new_storage->limit = (int)newlimit;
+        for (i = oldlimit; i < newlimit; ++i) {
+            new_storage->array[i].data = NULL;
+            new_storage->array[i].destructor = NULL;
+        }
+        if (!SDL_SYS_SetTLSData(new_storage)) {
+            free_func(new_storage);
             return false;
         }
-        if (!oldlimit) {
+        if (storage) {
+            free_func(storage);
+        } else {
             // SDL_CleanupTLS() will decrement this once for the thread
             SDL_AtomicIncRef(&SDL_tls_allocated);
         }
+        storage = new_storage;
     }
 
     storage->array[storage_index].data = SDL_const_cast(void *, value);
@@ -440,8 +458,14 @@ SDL_Thread *SDL_CreateThreadWithPropertiesRuntime(SDL_PropertiesID props,
 
     SDL_ThreadFunction fn = (SDL_ThreadFunction) SDL_GetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, NULL);
     const char *name = SDL_GetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, NULL);
-    const size_t stacksize = (size_t) SDL_GetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, 0);
+    const Sint64 stacksize_prop = SDL_GetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, 0);
     void *userdata = SDL_GetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, NULL);
+
+    if (stacksize_prop < 0 || (Uint64)stacksize_prop > (Uint64)SDL_SIZE_MAX) {
+        SDL_SetError("Invalid thread stack size");
+        return NULL;
+    }
+    const size_t stacksize = (size_t)stacksize_prop;
 
     if (!fn) {
         SDL_SetError("Thread entry function is NULL");
@@ -563,7 +587,8 @@ const char *SDL_GetThreadName(SDL_Thread *thread)
 
 const char *SDL_GetCurrentThreadName(void)
 {
-    SDL_Thread *thread = SDL_GetCurrentThread();
+    // Read TLS directly so querying an OS/main thread name doesn't clobber SDL_GetError()
+    SDL_Thread *thread = (SDL_Thread *)SDL_GetTLS(&SDL_thread_ptr_tls);
     if (thread) {
         return SDL_GetPersistentString(thread->name);
     }

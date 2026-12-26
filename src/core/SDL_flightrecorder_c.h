@@ -45,9 +45,9 @@ extern SDL_AtomicInt SDL_flight_recorder_active_mask;
 #define SDL_FR_UNLIKELY(x) (x)
 #endif
 
-static SDL_INLINE int SDL_FlightRecorder_GetHookMask(void)
+static SDL_FORCE_INLINE int SDL_FlightRecorder_GetHookMask(void)
 {
-    return SDL_GetAtomicInt(&SDL_flight_recorder_active_mask);
+    return SDL_AtomicLoadIntRelaxed(&SDL_flight_recorder_active_mask);
 }
 
 static SDL_INLINE bool SDL_FlightRecorder_EventsHookActive(void)

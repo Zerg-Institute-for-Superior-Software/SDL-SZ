@@ -30,9 +30,9 @@ extern void SDL_QuitAutomation(void);
 #ifdef SDL_SZ_AUTOMATION_BRIDGE
 extern SDL_AtomicInt SDL_sz_automation_pending_requests;
 
-static SDL_INLINE void SDL_AutomationPumpPendingIfNeeded(void)
+static SDL_FORCE_INLINE void SDL_AutomationPumpPendingIfNeeded(void)
 {
-    if (SDL_GetAtomicInt(&SDL_sz_automation_pending_requests) > 0) {
+    if (SDL_AtomicLoadIntRelaxed(&SDL_sz_automation_pending_requests) > 0) {
         (void)SDL_PumpAutomationRequests();
     }
 }

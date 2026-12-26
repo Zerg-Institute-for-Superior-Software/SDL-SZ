@@ -321,6 +321,53 @@ extern bool SDLCALL SDL_WaitSemaphoreTimeoutNS(SDL_Semaphore *sem, Sint64 timeou
 extern bool SDLCALL SDL_WaitConditionTimeoutNS(SDL_Condition *cond, SDL_Mutex *mutex, Sint64 timeoutNS);
 extern bool SDLCALL SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS);
 
+// Fast header-inline atomic loads for hot read-mostly internal flags
+static SDL_FORCE_INLINE int SDL_AtomicLoadIntRelaxed(const SDL_AtomicInt *a)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&a->value, __ATOMIC_RELAXED);
+#elif defined(_MSC_VER)
+    return *(const volatile int *)&a->value;
+#else
+    return SDL_GetAtomicInt((SDL_AtomicInt *)a);
+#endif
+}
+
+static SDL_FORCE_INLINE int SDL_AtomicLoadIntAcquire(const SDL_AtomicInt *a)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&a->value, __ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+    int val = *(const volatile int *)&a->value;
+    SDL_MemoryBarrierAcquire();
+    return val;
+#else
+    return SDL_GetAtomicInt((SDL_AtomicInt *)a);
+#endif
+}
+
+static SDL_FORCE_INLINE Uint32 SDL_AtomicLoadU32Relaxed(const SDL_AtomicU32 *a)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&a->value, __ATOMIC_RELAXED);
+#elif defined(_MSC_VER)
+    return *(const volatile Uint32 *)&a->value;
+#else
+    return SDL_GetAtomicU32((SDL_AtomicU32 *)a);
+#endif
+}
+
+static SDL_FORCE_INLINE void *SDL_AtomicLoadPtrRelaxed(void *const *a)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(a, __ATOMIC_RELAXED);
+#elif defined(_MSC_VER)
+    return *(void *const volatile *)a;
+#else
+    return SDL_GetAtomicPointer((void **)a);
+#endif
+}
+
 // Ends C function definitions when using C++
 #ifdef __cplusplus
 }

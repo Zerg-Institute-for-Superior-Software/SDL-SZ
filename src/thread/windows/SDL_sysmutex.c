@@ -34,6 +34,7 @@
 
 // Implementation will be chosen at runtime based on available Kernel features
 SDL_mutex_impl_t SDL_mutex_impl_active = { 0 };
+static SDL_AtomicInt SDL_mutex_impl_init_state;
 
 /**
  * Implementation based on Slim Reader/Writer (SRW) Locks for Win 7 and newer.
@@ -181,25 +182,32 @@ static const SDL_mutex_impl_t SDL_mutex_impl_cs = {
 
 SDL_Mutex *SDL_CreateMutex(void)
 {
-    if (!SDL_mutex_impl_active.Create) {
-        const SDL_mutex_impl_t *impl = &SDL_mutex_impl_cs;
+    if (SDL_AtomicLoadIntAcquire(&SDL_mutex_impl_init_state) != 2) {
+        if (SDL_CompareAndSwapAtomicInt(&SDL_mutex_impl_init_state, 0, 1)) {
+            const SDL_mutex_impl_t *impl = &SDL_mutex_impl_cs;
 
-        // Try faster implementation for Windows 7 and newer
-        HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
-        if (kernel32) {
-            // Requires Vista:
-            pInitializeSRWLock = (pfnInitializeSRWLock)GetProcAddress(kernel32, "InitializeSRWLock");
-            pReleaseSRWLockExclusive = (pfnReleaseSRWLockExclusive)GetProcAddress(kernel32, "ReleaseSRWLockExclusive");
-            pAcquireSRWLockExclusive = (pfnAcquireSRWLockExclusive)GetProcAddress(kernel32, "AcquireSRWLockExclusive");
-            // Requires 7:
-            pTryAcquireSRWLockExclusive = (pfnTryAcquireSRWLockExclusive)GetProcAddress(kernel32, "TryAcquireSRWLockExclusive");
-            if (pInitializeSRWLock && pReleaseSRWLockExclusive && pAcquireSRWLockExclusive && pTryAcquireSRWLockExclusive) {
-                impl = &SDL_mutex_impl_srw;
+            // Try faster implementation for Windows 7 and newer
+            HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
+            if (kernel32) {
+                // Requires Vista:
+                pInitializeSRWLock = (pfnInitializeSRWLock)GetProcAddress(kernel32, "InitializeSRWLock");
+                pReleaseSRWLockExclusive = (pfnReleaseSRWLockExclusive)GetProcAddress(kernel32, "ReleaseSRWLockExclusive");
+                pAcquireSRWLockExclusive = (pfnAcquireSRWLockExclusive)GetProcAddress(kernel32, "AcquireSRWLockExclusive");
+                // Requires 7:
+                pTryAcquireSRWLockExclusive = (pfnTryAcquireSRWLockExclusive)GetProcAddress(kernel32, "TryAcquireSRWLockExclusive");
+                if (pInitializeSRWLock && pReleaseSRWLockExclusive && pAcquireSRWLockExclusive && pTryAcquireSRWLockExclusive) {
+                    impl = &SDL_mutex_impl_srw;
+                }
+            }
+
+            // Copy instead of using pointer to save one level of indirection
+            SDL_copyp(&SDL_mutex_impl_active, impl);
+            SDL_SetAtomicInt(&SDL_mutex_impl_init_state, 2);
+        } else {
+            while (SDL_AtomicLoadIntAcquire(&SDL_mutex_impl_init_state) != 2) {
+                SwitchToThread();
             }
         }
-
-        // Copy instead of using pointer to save one level of indirection
-        SDL_copyp(&SDL_mutex_impl_active, impl);
     }
     return SDL_mutex_impl_active.Create();
 }

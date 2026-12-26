@@ -66,7 +66,7 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
 {
     SDL_BeginThreadExCallback pfnBeginThread = (SDL_BeginThreadExCallback) vpfnBeginThread;
 
-    const DWORD flags = thread->stacksize ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0;
+    const DWORD flags = (thread->stacksize ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0) | CREATE_SUSPENDED;
 
     // Save the function which we will have to call to clear the RTL of calling app!
     thread->endfunc = vpfnEndThread;
@@ -74,6 +74,9 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     // thread->stacksize == 0 means "system default", same as win32 expects
     if (pfnBeginThread) {
         unsigned threadid = 0;
+        if (thread->stacksize > (size_t)SDL_MAX_UINT32) {
+            return SDL_SetError("Requested stack size exceeds platform limit");
+        }
         thread->handle = (SYS_ThreadHandle)((size_t)pfnBeginThread(NULL, (unsigned int)thread->stacksize,
                                                                    RunThreadViaBeginThreadEx,
                                                                    thread, flags, &threadid));
@@ -87,6 +90,15 @@ bool SDL_SYS_CreateThread(SDL_Thread *thread,
     }
     if (!thread->handle) {
         return SDL_SetError("Not enough resources to create thread");
+    }
+
+    if (ResumeThread(thread->handle) == (DWORD)-1) {
+        DWORD err = GetLastError();
+        TerminateThread(thread->handle, 0);
+        CloseHandle(thread->handle);
+        thread->handle = NULL;
+        SetLastError(err);
+        return WIN_SetError("ResumeThread()");
     }
 
     return true;

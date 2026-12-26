@@ -29,20 +29,33 @@
 
 static DWORD thread_local_storage = TLS_OUT_OF_INDEXES;
 static bool generic_local_storage = false;
+static SDL_SpinLock tls_init_lock = 0;
+static SDL_AtomicInt tls_initialized;
 
 void SDL_SYS_InitTLSData(void)
 {
+    if (SDL_AtomicLoadIntAcquire(&tls_initialized) != 0) {
+        return;
+    }
+
+    SDL_LockSpinlock(&tls_init_lock);
     if (thread_local_storage == TLS_OUT_OF_INDEXES && !generic_local_storage) {
         thread_local_storage = TlsAlloc();
         if (thread_local_storage == TLS_OUT_OF_INDEXES) {
             SDL_Generic_InitTLSData();
             generic_local_storage = true;
         }
+        SDL_SetAtomicInt(&tls_initialized, 1);
     }
+    SDL_UnlockSpinlock(&tls_init_lock);
 }
 
 SDL_TLSData *SDL_SYS_GetTLSData(void)
 {
+    if (SDL_AtomicLoadIntAcquire(&tls_initialized) == 0) {
+        return NULL;
+    }
+
     if (generic_local_storage) {
         return SDL_Generic_GetTLSData();
     }
@@ -55,6 +68,10 @@ SDL_TLSData *SDL_SYS_GetTLSData(void)
 
 bool SDL_SYS_SetTLSData(SDL_TLSData *data)
 {
+    if (SDL_AtomicLoadIntAcquire(&tls_initialized) == 0) {
+        return false;
+    }
+
     if (generic_local_storage) {
         return SDL_Generic_SetTLSData(data);
     }
@@ -64,6 +81,8 @@ bool SDL_SYS_SetTLSData(SDL_TLSData *data)
 
 void SDL_SYS_QuitTLSData(void)
 {
+    SDL_LockSpinlock(&tls_init_lock);
+    SDL_SetAtomicInt(&tls_initialized, 0);
     if (generic_local_storage) {
         SDL_Generic_QuitTLSData();
         generic_local_storage = false;
@@ -73,6 +92,7 @@ void SDL_SYS_QuitTLSData(void)
             thread_local_storage = TLS_OUT_OF_INDEXES;
         }
     }
+    SDL_UnlockSpinlock(&tls_init_lock);
 }
 
 #endif // SDL_THREAD_WINDOWS

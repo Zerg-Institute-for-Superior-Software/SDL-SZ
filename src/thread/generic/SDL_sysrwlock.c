@@ -180,8 +180,9 @@ void SDL_UnlockRWLock_generic(SDL_RWLock *rwlock) SDL_NO_THREAD_SAFETY_ANALYSIS 
         SDL_LockMutex(rwlock->lock);  // recursive lock for writers, readers grab lock to make sure things are sane.
 
         if (SDL_GetAtomicInt(&rwlock->reader_count) > 0) {  // we're a reader
-            SDL_AddAtomicInt(&rwlock->reader_count, -1);
-            SDL_BroadcastCondition(rwlock->condition);  // alert any pending writers to attempt to try to grab the lock again.
+            if (SDL_AddAtomicInt(&rwlock->reader_count, -1) == 1) {
+                SDL_BroadcastCondition(rwlock->condition);  // alert any pending writers when the last reader exits.
+            }
         } else if (SDL_GetAtomicInt(&rwlock->writer_count) > 0) {  // we're a writer
             SDL_AddAtomicInt(&rwlock->writer_count, -1);
             SDL_UnlockMutex(rwlock->lock);  // recursive unlock.

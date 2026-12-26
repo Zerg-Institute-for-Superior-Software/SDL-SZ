@@ -30,23 +30,52 @@
    There is code that relies on this in the joystick code
 */
 
+static Uint16 crc16_table[256];
+static SDL_AtomicInt crc16_table_ready;
+
 static Uint16 crc16_for_byte(Uint8 r)
 {
     Uint16 crc = 0;
-    int i;
-    for (i = 0; i < 8; ++i) {
-        crc = ((crc ^ r) & 1 ? 0xA001 : 0) ^ crc >> 1;
+    for (int i = 0; i < 8; ++i) {
+        crc = ((crc ^ r) & 1 ? 0xA001u : 0u) ^ (crc >> 1);
         r >>= 1;
     }
     return crc;
 }
 
+static void init_crc16_table(void)
+{
+    if (SDL_AtomicLoadIntAcquire(&crc16_table_ready) == 2) {
+        return;
+    }
+    if (SDL_CompareAndSwapAtomicInt(&crc16_table_ready, 0, 1)) {
+        for (int i = 0; i < 256; ++i) {
+            crc16_table[i] = crc16_for_byte((Uint8)i);
+        }
+        SDL_SetAtomicInt(&crc16_table_ready, 2);
+    } else {
+        while (SDL_AtomicLoadIntAcquire(&crc16_table_ready) != 2) {
+            SDL_CPUPauseInstruction();
+        }
+    }
+}
+
 Uint16 SDL_crc16(Uint16 crc, const void *data, size_t len)
 {
-    // As an optimization we can precalculate a 256 entry table for each byte
-    size_t i;
-    for (i = 0; i < len; ++i) {
-        crc = crc16_for_byte((Uint8)crc ^ ((const Uint8 *)data)[i]) ^ crc >> 8;
+    const Uint8 *bytes = (const Uint8 *)data;
+    if (len == 0) {
+        return crc;
+    }
+    init_crc16_table();
+    size_t i = 0;
+    for (; i + 4 <= len; i += 4) {
+        crc = crc16_table[(Uint8)(crc ^ bytes[i])] ^ (crc >> 8);
+        crc = crc16_table[(Uint8)(crc ^ bytes[i + 1])] ^ (crc >> 8);
+        crc = crc16_table[(Uint8)(crc ^ bytes[i + 2])] ^ (crc >> 8);
+        crc = crc16_table[(Uint8)(crc ^ bytes[i + 3])] ^ (crc >> 8);
+    }
+    for (; i < len; ++i) {
+        crc = crc16_table[(Uint8)(crc ^ bytes[i])] ^ (crc >> 8);
     }
     return crc;
 }

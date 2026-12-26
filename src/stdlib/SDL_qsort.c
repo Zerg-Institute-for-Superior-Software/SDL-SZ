@@ -526,6 +526,242 @@ static void heap_sort_r(char *base, size_t nmemb, size_t size,
 
 /* ---------------------------------------------------------------------- */
 
+/* ---------------------------------------------------------------------- */
+/* SDL-SZ Introsort + Branchless BlockQuicksort for 4-byte / 8-byte words */
+/* ---------------------------------------------------------------------- */
+
+#define BLOCK_QSORT_SIZE 32
+#define BLOCK_INSERTION_THRESHOLD 24
+
+static SDL_INLINE int qsort_depth_limit(size_t nmemb)
+{
+    int depth = 0;
+    while (nmemb > 1) {
+        nmemb >>= 1;
+        depth += 2;
+    }
+    return depth;
+}
+
+#define DEFINE_WORD_SORT(SUFFIX, TYPE, PARAMS) \
+static void insertion_sort_##SUFFIX(TYPE *base, size_t n PARAMS) \
+{ \
+    for (size_t i = 1; i < n; ++i) { \
+        if (QSORT_CMP(&base[i - 1], &base[i]) <= 0) { \
+            continue; \
+        } \
+        TYPE key = base[i]; \
+        size_t j = i; \
+        do { \
+            base[j] = base[j - 1]; \
+            --j; \
+        } while (j > 0 && QSORT_CMP(&base[j - 1], &key) > 0); \
+        base[j] = key; \
+    } \
+} \
+static void heap_sort_##SUFFIX(TYPE *base, size_t n PARAMS) \
+{ \
+    size_t start = n / 2, end = n; \
+    while (end > 1) { \
+        if (start > 0) { \
+            --start; \
+        } else { \
+            --end; \
+            TYPE tmp = base[0]; \
+            base[0] = base[end]; \
+            base[end] = tmp; \
+        } \
+        size_t parent = start; \
+        for (;;) { \
+            size_t child = 2 * parent + 1; \
+            if (child >= end) { \
+                break; \
+            } \
+            if (child + 1 < end && QSORT_CMP(&base[child], &base[child + 1]) < 0) { \
+                ++child; \
+            } \
+            if (QSORT_CMP(&base[parent], &base[child]) >= 0) { \
+                break; \
+            } \
+            TYPE tmp = base[parent]; \
+            base[parent] = base[child]; \
+            base[child] = tmp; \
+            parent = child; \
+        } \
+    } \
+} \
+static SDL_INLINE TYPE *med3_##SUFFIX(TYPE *a, TYPE *b, TYPE *c PARAMS) \
+{ \
+    return (QSORT_CMP(a, b) < 0) \
+        ? ((QSORT_CMP(b, c) < 0) ? b : ((QSORT_CMP(a, c) < 0) ? c : a)) \
+        : ((QSORT_CMP(a, c) < 0) ? a : ((QSORT_CMP(b, c) < 0) ? c : b)); \
+} \
+static void block_qsort_##SUFFIX(TYPE *base, size_t nmemb PARAMS) \
+{ \
+    typedef struct { TYPE *lo; TYPE *hi; int depth; } word_stack_t; \
+    word_stack_t stack[STACK_SIZE]; \
+    int sp = 0; \
+    TYPE *lo = base; \
+    TYPE *hi = base + (nmemb - 1); \
+    int depth = qsort_depth_limit(nmemb); \
+    Uint8 off_l[BLOCK_QSORT_SIZE]; \
+    Uint8 off_r[BLOCK_QSORT_SIZE]; \
+    for (;;) { \
+        const size_t n = (size_t)(hi - lo) + 1; \
+        if (n <= BLOCK_INSERTION_THRESHOLD) { \
+            if (n > 1) { \
+                insertion_sort_##SUFFIX(lo, n PARAMS_PASS); \
+            } \
+            if (sp == 0) { \
+                break; \
+            } \
+            --sp; \
+            lo = stack[sp].lo; \
+            hi = stack[sp].hi; \
+            depth = stack[sp].depth; \
+            continue; \
+        } \
+        if (depth <= 0) { \
+            heap_sort_##SUFFIX(lo, n PARAMS_PASS); \
+            if (sp == 0) { \
+                break; \
+            } \
+            --sp; \
+            lo = stack[sp].lo; \
+            hi = stack[sp].hi; \
+            depth = stack[sp].depth; \
+            continue; \
+        } \
+        --depth; \
+        TYPE *mid = lo + (n >> 1); \
+        if (n > 128) { \
+            const size_t d = n >> 3; \
+            TYPE *m1 = med3_##SUFFIX(lo, lo + d, lo + 2 * d PARAMS_PASS); \
+            TYPE *m2 = med3_##SUFFIX(mid - d, mid, mid + d PARAMS_PASS); \
+            TYPE *m3 = med3_##SUFFIX(hi - 2 * d, hi - d, hi PARAMS_PASS); \
+            mid = med3_##SUFFIX(m1, m2, m3 PARAMS_PASS); \
+            TYPE tmp = *mid; \
+            *mid = *(lo + (n >> 1)); \
+            *(lo + (n >> 1)) = tmp; \
+            mid = lo + (n >> 1); \
+        } \
+        /* Order lo, mid, hi so *lo <= *mid <= *hi */ \
+        if (QSORT_CMP(lo, mid) > 0) { TYPE t = *lo; *lo = *mid; *mid = t; } \
+        if (QSORT_CMP(mid, hi) > 0) { \
+            TYPE t = *mid; *mid = *hi; *hi = t; \
+            if (QSORT_CMP(lo, mid) > 0) { t = *lo; *lo = *mid; *mid = t; } \
+        } \
+        TYPE pivot_val = *mid; \
+        TYPE *l = lo + 1; \
+        TYPE *r = hi - 1; \
+        size_t num_l = 0, num_r = 0, start_l = 0, start_r = 0; \
+        while ((size_t)(r - l) + 1 >= 2 * BLOCK_QSORT_SIZE) { \
+            if (num_l == 0) { \
+                start_l = 0; \
+                for (size_t i = 0; i < BLOCK_QSORT_SIZE; ++i) { \
+                    const int c = QSORT_CMP(&l[i], &pivot_val); \
+                    off_l[num_l] = (Uint8)i; \
+                    num_l += (size_t)(c >= 0); \
+                } \
+            } \
+            if (num_r == 0) { \
+                start_r = 0; \
+                for (size_t i = 0; i < BLOCK_QSORT_SIZE; ++i) { \
+                    const int c = QSORT_CMP(&pivot_val, &r[-(ptrdiff_t)i]); \
+                    off_r[num_r] = (Uint8)i; \
+                    num_r += (size_t)(c >= 0); \
+                } \
+            } \
+            const size_t m = (num_l < num_r) ? num_l : num_r; \
+            for (size_t i = 0; i < m; ++i) { \
+                TYPE *pl = l + off_l[start_l + i]; \
+                TYPE *pr = r - off_r[start_r + i]; \
+                TYPE tmp = *pl; \
+                *pl = *pr; \
+                *pr = tmp; \
+            } \
+            num_l -= m; \
+            num_r -= m; \
+            start_l += m; \
+            start_r += m; \
+            if (num_l == 0) { \
+                l += BLOCK_QSORT_SIZE; \
+            } \
+            if (num_r == 0) { \
+                r -= BLOCK_QSORT_SIZE; \
+            } \
+        } \
+        /* Finish remaining [l, r] via classic Hoare partition */ \
+        while (l <= r) { \
+            while (l <= r && QSORT_CMP(l, &pivot_val) < 0) { ++l; } \
+            while (l <= r && QSORT_CMP(&pivot_val, r) < 0) { --r; } \
+            if (l <= r) { \
+                TYPE tmp = *l; \
+                *l = *r; \
+                *r = tmp; \
+                ++l; \
+                --r; \
+            } \
+        } \
+        /* Left partition is [lo, r], right partition is [l, hi] */ \
+        const size_t left_n = (r >= lo) ? (size_t)(r - lo) + 1 : 0; \
+        const size_t right_n = (hi >= l) ? (size_t)(hi - l) + 1 : 0; \
+        if (left_n < right_n) { \
+            if (right_n > 1) { \
+                stack[sp].lo = l; \
+                stack[sp].hi = hi; \
+                stack[sp].depth = depth; \
+                ++sp; \
+            } \
+            if (left_n > 1) { \
+                hi = r; \
+            } else if (sp > 0) { \
+                --sp; \
+                lo = stack[sp].lo; \
+                hi = stack[sp].hi; \
+                depth = stack[sp].depth; \
+            } else { \
+                break; \
+            } \
+        } else { \
+            if (left_n > 1) { \
+                stack[sp].lo = lo; \
+                stack[sp].hi = r; \
+                stack[sp].depth = depth; \
+                ++sp; \
+            } \
+            if (right_n > 1) { \
+                lo = l; \
+            } else if (sp > 0) { \
+                --sp; \
+                lo = stack[sp].lo; \
+                hi = stack[sp].hi; \
+                depth = stack[sp].depth; \
+            } else { \
+                break; \
+            } \
+        } \
+    } \
+}
+
+#define PARAMS_R , SDL_CompareCallback_r compare, void *userdata
+#define PARAMS_PASS , compare, userdata
+#define QSORT_CMP(a, b) compare(userdata, (a), (b))
+DEFINE_WORD_SORT(u32_r, Uint32, PARAMS_R)
+DEFINE_WORD_SORT(u64_r, Uint64, PARAMS_R)
+#undef QSORT_CMP
+#undef PARAMS_PASS
+#undef PARAMS_R
+
+#define PARAMS_DIRECT , SDL_CompareCallback compare
+#define PARAMS_PASS , compare
+#define QSORT_CMP(a, b) compare((a), (b))
+DEFINE_WORD_SORT(u32_direct, Uint32, PARAMS_DIRECT)
+DEFINE_WORD_SORT(u64_direct, Uint64, PARAMS_DIRECT)
+#undef QSORT_CMP
+#undef PARAMS_PASS
+#undef PARAMS_DIRECT
+
 void SDL_qsort_r(void *base, size_t nmemb, size_t size,
            SDL_CompareCallback_r compare, void *userdata) {
 
@@ -534,6 +770,14 @@ void SDL_qsort_r(void *base, size_t nmemb, size_t size,
   bool heap_pivot = false;
 
   if (nmemb<=1 || size==0) return;
+  if (size == sizeof(Uint32) && (((uintptr_t)base & (sizeof(Uint32) - 1)) == 0)) {
+    block_qsort_u32_r((Uint32 *)base, nmemb, compare, userdata);
+    return;
+  }
+  if (size == sizeof(Uint64) && (((uintptr_t)base & (sizeof(Uint64) - 1)) == 0)) {
+    block_qsort_u64_r((Uint64 *)base, nmemb, compare, userdata);
+    return;
+  }
   if (size <= sizeof(stack_pivot)) {
     pivot = (char *)stack_pivot;
   } else {
@@ -564,6 +808,17 @@ static int SDLCALL qsort_non_r_bridge(void *userdata, const void *a, const void 
 
 void SDL_qsort(void *base, size_t nmemb, size_t size, SDL_CompareCallback compare)
 {
+    if (nmemb <= 1 || size == 0) {
+        return;
+    }
+    if (size == sizeof(Uint32) && (((uintptr_t)base & (sizeof(Uint32) - 1)) == 0)) {
+        block_qsort_u32_direct((Uint32 *)base, nmemb, compare);
+        return;
+    }
+    if (size == sizeof(Uint64) && (((uintptr_t)base & (sizeof(Uint64) - 1)) == 0)) {
+        block_qsort_u64_direct((Uint64 *)base, nmemb, compare);
+        return;
+    }
     SDL_qsort_r(base, nmemb, size, qsort_non_r_bridge, compare);
 }
 
@@ -597,6 +852,23 @@ void *SDL_bsearch_r(const void *key, const void *base, size_t nmemb, size_t size
 
 void *SDL_bsearch(const void *key, const void *base, size_t nmemb, size_t size, SDL_CompareCallback compare)
 {
-    // qsort_non_r_bridge just happens to match calling conventions, so reuse it.
-    return SDL_bsearch_r(key, base, nmemb, size, qsort_non_r_bridge, compare);
+    const void *pivot;
+    size_t corr;
+    int rc;
+
+    while (nmemb) {
+        corr = nmemb % 2;
+        nmemb /= 2;
+        pivot = (const char *)base + (nmemb * size);
+        rc = compare(key, pivot);
+
+        if (rc > 0) {
+            base = (const char *)pivot + size;
+            nmemb -= (1 - corr);
+        } else if (rc == 0) {
+            return (void *)pivot;
+        }
+    }
+
+    return NULL;
 }

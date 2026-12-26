@@ -159,7 +159,7 @@ static struct
 {
     SDL_Mutex *lock;
     bool active;
-    SDL_AtomicInt count;
+    int count;
     int max_events_seen;
     SDL_EventEntry *head;
     SDL_EventEntry *tail;
@@ -167,7 +167,7 @@ static struct
     SDL_AtomicInt app_calls; // Not 0 while the thread that has the lock is calling the application
     Uint64 last_serial;
     Uint64 last_freed_serial; // Entries up to this one were freed in SDL_StopEventLoop()
-} SDL_EventQ = { NULL, false, { 0 }, 0, NULL, NULL, NULL, { 0 }, 0, 0 };
+} SDL_EventQ = { NULL, false, 0, 0, NULL, NULL, NULL, { 0 }, 0, 0 };
 
 
 SDL_Mutex *SDL_event_lock = NULL; // This needs to support recursive locks
@@ -187,6 +187,15 @@ static int SDL_main_callbacks_depth = 0;
 // Set if SDL_QuitEvents() couldn't remove the event watches, because another thread was calling them
 static SDL_AtomicInt SDL_event_watches_outdated;
 
+// Non-zero when a filter or at least one event watcher is registered (updated under SDL_event_lock)
+static SDL_AtomicInt SDL_event_watchers_active;
+
+static SDL_INLINE void SDL_UpdateEventWatchersActive(void)
+{
+    const int active = (SDL_event_watchers.filter.callback != NULL || SDL_event_watchers.count > 0) ? 1 : 0;
+    SDL_SetAtomicInt(&SDL_event_watchers_active, active);
+}
+
 // Call this with SDL_event_lock locked
 static void SDL_RemoveOutdatedEventWatches(void)
 {
@@ -201,6 +210,7 @@ static void SDL_RemoveOutdatedEventWatches(void)
         } else {
             SDL_QuitEventWatchList(&SDL_event_watchers);
         }
+        SDL_UpdateEventWatchersActive();
         SDL_SetAtomicInt(&SDL_event_watches_outdated, 0);
     }
 }
@@ -1144,7 +1154,7 @@ void SDL_StopEventLoop(void)
         entry = next;
     }
 
-    SDL_SetAtomicInt(&SDL_EventQ.count, 0);
+    SDL_EventQ.count = 0;
     SDL_EventQ.max_events_seen = 0;
     SDL_EventQ.head = NULL;
     SDL_EventQ.tail = NULL;
@@ -1175,6 +1185,9 @@ static void SDL_QuitEventWatches(void)
     }
     if (locked) {
         SDL_QuitEventWatchList(&SDL_event_watchers);
+        SDL_UpdateEventWatchersActive();
+    } else {
+        SDL_SetAtomicInt(&SDL_event_watchers_active, 0);
     }
     SDL_SetAtomicInt(&SDL_event_watches_outdated, locked ? 0 : 1);
     SDL_QuitWindowEventWatch(); // Only the main thread uses these
@@ -1222,7 +1235,7 @@ bool SDL_StartEventLoop(void)
 static int SDL_AddEvent(SDL_Event *event)
 {
     SDL_EventEntry *entry;
-    const int initial_count = SDL_GetAtomicInt(&SDL_EventQ.count);
+    const int initial_count = SDL_EventQ.count;
     int final_count;
 
     if (initial_count >= SDL_MAX_QUEUED_EVENTS) {
@@ -1268,7 +1281,7 @@ static int SDL_AddEvent(SDL_Event *event)
     }
     entry->serial = ++SDL_EventQ.last_serial;
 
-    final_count = SDL_AddAtomicInt(&SDL_EventQ.count, 1) + 1;
+    final_count = ++SDL_EventQ.count;
     if (final_count > SDL_EventQ.max_events_seen) {
         SDL_EventQ.max_events_seen = final_count;
     }
@@ -1308,8 +1321,8 @@ static void SDL_CutEvent(SDL_EventEntry *entry)
     entry->serial = 0;
     entry->next = SDL_EventQ.free;
     SDL_EventQ.free = entry;
-    SDL_assert(SDL_GetAtomicInt(&SDL_EventQ.count) > 0);
-    SDL_AddAtomicInt(&SDL_EventQ.count, -1);
+    SDL_assert(SDL_EventQ.count > 0);
+    SDL_EventQ.count--;
 }
 
 // Cut all events not accepted by the filter -- called with the queue locked
@@ -1350,7 +1363,7 @@ static void SDL_SendWakeupEvent(void)
 #ifdef SDL_PLATFORM_ANDROID
     Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 #else
-    if (!SDL_GetAtomicPointer(&SDL_wakeup_device)) {
+    if (!SDL_AtomicLoadPtrRelaxed(&SDL_wakeup_device)) {
         return;
     }
     SDL_LockMutex(SDL_wakeup_lock);
@@ -1550,6 +1563,12 @@ static SDL_MainThreadCallbackEntry *SDL_main_callbacks_head;
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_tail;
 static SDL_MainThreadCallbackEntry *SDL_main_callbacks_running; // Taken out of the queue by SDL_RunMainThreadCallbacks(), but not called yet
 static bool SDL_main_callbacks_canceled; // Set by SDL_QuitEvents() until the events are initialized again
+static SDL_AtomicInt SDL_main_callbacks_pending; // Non-zero when head or running is non-NULL (updated under SDL_main_callbacks_lock)
+
+static SDL_INLINE void SDL_UpdateMainCallbacksPending(void)
+{
+    SDL_SetAtomicInt(&SDL_main_callbacks_pending, (SDL_main_callbacks_head || SDL_main_callbacks_running) ? 1 : 0);
+}
 
 static SDL_MainThreadCallbackEntry *SDL_CreateMainThreadCallback(SDL_MainThreadCallback callback, void *userdata, bool wait_complete)
 {
@@ -1591,6 +1610,7 @@ void SDL_InitMainThreadCallbacks(void)
         SDL_assert(SDL_main_callbacks_head == NULL &&
                    SDL_main_callbacks_tail == NULL);
         SDL_main_callbacks_canceled = false;
+        SDL_UpdateMainCallbacksPending();
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 }
@@ -1622,6 +1642,7 @@ static void SDL_QuitMainThreadCallbacks(void)
         SDL_main_callbacks_head = NULL;
         SDL_main_callbacks_tail = NULL;
         SDL_main_callbacks_canceled = true;
+        SDL_UpdateMainCallbacksPending();
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
@@ -1646,6 +1667,7 @@ static void SDL_CancelRunningMainThreadCallbacks(void)
                 link = &entry->next;
             }
         }
+        SDL_UpdateMainCallbacksPending();
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
@@ -1657,6 +1679,10 @@ static void SDL_RunMainThreadCallbacks(void)
     static Uint64 last_batch; // Protected by SDL_main_callbacks_lock
     SDL_MainThreadCallbackEntry *entry;
     Uint64 batch;
+
+    if (!SDL_AtomicLoadIntAcquire(&SDL_main_callbacks_pending)) {
+        return;
+    }
 
     SDL_LockMutex(SDL_main_callbacks_lock);
     {
@@ -1671,27 +1697,18 @@ static void SDL_RunMainThreadCallbacks(void)
             SDL_main_callbacks_head = NULL;
             SDL_main_callbacks_tail = NULL;
         }
+        entry = SDL_main_callbacks_running;
+        if (entry && entry->batch < batch) {
+            entry = NULL;
+        }
+        if (entry) {
+            SDL_main_callbacks_running = entry->next;
+        }
+        SDL_UpdateMainCallbacksPending();
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
 
-    for (;;) {
-        SDL_LockMutex(SDL_main_callbacks_lock);
-        {
-            entry = SDL_main_callbacks_running;
-            if (entry && entry->batch < batch) {
-                // This one comes after the callback that is pumping events
-                entry = NULL;
-            }
-            if (entry) {
-                SDL_main_callbacks_running = entry->next;
-            }
-        }
-        SDL_UnlockMutex(SDL_main_callbacks_lock);
-
-        if (!entry) {
-            break;
-        }
-
+    while (entry) {
         ++SDL_main_callbacks_depth;
         entry->callback(entry->userdata);
         --SDL_main_callbacks_depth;
@@ -1704,6 +1721,20 @@ static void SDL_RunMainThreadCallbacks(void)
             // Nobody's waiting for this, clean it up
             SDL_DestroyMainThreadCallback(entry);
         }
+
+        SDL_LockMutex(SDL_main_callbacks_lock);
+        {
+            entry = SDL_main_callbacks_running;
+            if (entry && entry->batch < batch) {
+                // This one comes after the callback that is pumping events
+                entry = NULL;
+            }
+            if (entry) {
+                SDL_main_callbacks_running = entry->next;
+            }
+            SDL_UpdateMainCallbacksPending();
+        }
+        SDL_UnlockMutex(SDL_main_callbacks_lock);
     }
 }
 
@@ -1729,9 +1760,11 @@ bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool w
         } else if (SDL_main_callbacks_tail) {
             SDL_main_callbacks_tail->next = entry;
             SDL_main_callbacks_tail = entry;
+            SDL_SetAtomicInt(&SDL_main_callbacks_pending, 1);
         } else {
             SDL_main_callbacks_head = entry;
             SDL_main_callbacks_tail = entry;
+            SDL_SetAtomicInt(&SDL_main_callbacks_pending, 1);
         }
     }
     SDL_UnlockMutex(SDL_main_callbacks_lock);
@@ -1855,7 +1888,7 @@ static void SDL_PumpEventsInternal(bool push_sentinel)
         SDL_Event sentinel;
 
         // Make sure we don't already have a sentinel in the queue, and add one to the end
-        if (SDL_GetAtomicInt(&SDL_sentinel_pending) > 0) {
+        if (SDL_AtomicLoadIntRelaxed(&SDL_sentinel_pending) > 0) {
             SDL_PeepEventsInternal(&sentinel, 1, SDL_GETEVENT, SDL_EVENT_POLL_SENTINEL, SDL_EVENT_POLL_SENTINEL, true);
         }
 
@@ -1919,6 +1952,10 @@ static Sint64 SDL_events_get_polling_interval(void)
 
 static bool SDL_HasMainThreadCallbacks(void)
 {
+    if (!SDL_AtomicLoadIntAcquire(&SDL_main_callbacks_pending)) {
+        return false;
+    }
+
     bool result = false;
 
     SDL_LockMutex(SDL_main_callbacks_lock);
@@ -2169,8 +2206,9 @@ static bool SDL_CallEventWatchers(SDL_Event *event)
     if (event->common.type == SDL_EVENT_POLL_SENTINEL) {
         return true;
     }
-    if (SDL_GetAtomicInt(&SDL_event_watches_outdated)) {
-        // Nothing was added since SDL_QuitEvents()
+    if (SDL_AtomicLoadIntRelaxed(&SDL_event_watches_outdated) ||
+        !SDL_AtomicLoadIntAcquire(&SDL_event_watchers_active)) {
+        // Nothing active (or nothing was added since SDL_QuitEvents())
         return true;
     }
 
@@ -2222,6 +2260,7 @@ void SDL_SetEventFilter(SDL_EventFilter filter, void *userdata)
         // Set filter and discard pending events
         SDL_event_watchers.filter.callback = filter;
         SDL_event_watchers.filter.userdata = userdata;
+        SDL_UpdateEventWatchersActive();
         if (filter) {
             SDL_LockMutex(SDL_EventQ.lock);
             SDL_AddAtomicInt(&SDL_EventQ.app_calls, 1);
@@ -2263,6 +2302,7 @@ bool SDL_AddEventWatch(SDL_EventFilter filter, void *userdata)
     {
         SDL_RemoveOutdatedEventWatches();
         result = SDL_AddEventWatchList(&SDL_event_watchers, filter, userdata);
+        SDL_UpdateEventWatchersActive();
     }
     SDL_UnlockMutex(SDL_event_lock);
 
@@ -2275,6 +2315,7 @@ void SDL_RemoveEventWatch(SDL_EventFilter filter, void *userdata)
     {
         SDL_RemoveOutdatedEventWatches();
         SDL_RemoveEventWatchList(&SDL_event_watchers, filter, userdata);
+        SDL_UpdateEventWatchersActive();
     }
     SDL_UnlockMutex(SDL_event_lock);
 }
@@ -2354,7 +2395,7 @@ bool SDL_EventEnabled(Uint32 type)
     Uint8 hi = ((type >> 8) & 0xff);
     Uint8 lo = (type & 0xff);
 
-    return (SDL_GetAtomicU32(&SDL_disabled_events[hi].bits[lo / 32]) & (1U << (lo & 31))) == 0;
+    return (SDL_AtomicLoadU32Relaxed(&SDL_disabled_events[hi].bits[lo / 32]) & (1U << (lo & 31))) == 0;
 }
 
 Uint32 SDL_RegisterEvents(int numevents)
