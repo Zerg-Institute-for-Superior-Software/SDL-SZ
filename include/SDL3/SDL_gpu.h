@@ -567,6 +567,20 @@ typedef struct SDL_GPUComputePipeline SDL_GPUComputePipeline;
 typedef struct SDL_GPUGraphicsPipeline SDL_GPUGraphicsPipeline;
 
 /**
+ * An opaque handle representing a pipeline cache.
+ *
+ * Used to persist compiled graphics and compute pipeline state across
+ * application runs.
+ *
+ * \since This struct is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateGPUPipelineCache
+ * \sa SDL_GetGPUPipelineCacheData
+ * \sa SDL_ReleaseGPUPipelineCache
+ */
+typedef struct SDL_GPUPipelineCache SDL_GPUPipelineCache;
+
+/**
  * An opaque handle representing a command buffer.
  *
  * Most state is managed via command buffers. When setting state using a
@@ -2144,6 +2158,22 @@ typedef struct SDL_GPUComputePipelineCreateInfo
 } SDL_GPUComputePipelineCreateInfo;
 
 /**
+ * A structure specifying the parameters of a pipeline cache.
+ *
+ * \since This struct is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateGPUPipelineCache
+ * \sa SDL_GetGPUPipelineCacheData
+ */
+typedef struct SDL_GPUPipelineCacheCreateInfo
+{
+    const void *initial_data;  /**< Optional serialized cache data previously returned by SDL_GetGPUPipelineCacheData(), or NULL to create an empty cache. */
+    size_t initial_data_size;  /**< The size in bytes of `initial_data`, or 0 if `initial_data` is NULL. */
+
+    SDL_PropertiesID props;    /**< A properties ID for extensions. Should be 0 if no extensions are needed. */
+} SDL_GPUPipelineCacheCreateInfo;
+
+/**
  * A structure specifying the parameters of a color target used by a render
  * pass.
  *
@@ -3159,6 +3189,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUComputePipeline * SDLCALL SDL_CreateGPU
     const SDL_GPUComputePipelineCreateInfo *createinfo);
 
 #define SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING "SDL.gpu.computepipeline.create.name"
+#define SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER "SDL.gpu.computepipeline.create.pipeline_cache"
 
 /**
  * Creates a pipeline object to be used in a graphics workflow.
@@ -3168,6 +3199,9 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUComputePipeline * SDLCALL SDL_CreateGPU
  *
  * - `SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING`: a name that can be
  *   displayed in debugging tools.
+ * - `SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER`: an
+ *   SDL_GPUPipelineCache pointer to load from and store compiled pipeline
+ *   state into.
  *
  * \param device a GPU Context.
  * \param createinfo a struct describing the state of the graphics pipeline to
@@ -3178,6 +3212,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUComputePipeline * SDLCALL SDL_CreateGPU
  * \since This function is available since SDL 3.2.0.
  *
  * \sa SDL_CreateGPUShader
+ * \sa SDL_CreateGPUPipelineCache
  * \sa SDL_BindGPUGraphicsPipeline
  * \sa SDL_ReleaseGPUGraphicsPipeline
  */
@@ -3186,6 +3221,68 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUGraphicsPipeline * SDLCALL SDL_CreateGP
     const SDL_GPUGraphicsPipelineCreateInfo *createinfo);
 
 #define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING "SDL.gpu.graphicspipeline.create.name"
+#define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER "SDL.gpu.graphicspipeline.create.pipeline_cache"
+
+/**
+ * Creates a pipeline cache object for persisting compiled pipeline state.
+ *
+ * A pipeline cache can be passed via
+ * `SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER` or
+ * `SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER` when creating
+ * pipelines to accelerate subsequent pipeline compilation.
+ *
+ * If `createinfo` is NULL or `initial_data` is NULL, an empty pipeline cache
+ * is created. If `initial_data` is corrupted, truncated, or comes from a
+ * different GPU backend, adapter, or driver version, SDL safely discards the
+ * incompatible data and creates a fresh empty cache.
+ *
+ * \param device a GPU Context.
+ * \param createinfo an optional struct containing serialized cache data, or
+ *                   NULL to create an empty cache.
+ * \returns a pipeline cache object on success, or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetGPUPipelineCacheData
+ * \sa SDL_ReleaseGPUPipelineCache
+ * \sa SDL_CreateGPUGraphicsPipeline
+ * \sa SDL_CreateGPUComputePipeline
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUPipelineCache * SDLCALL SDL_CreateGPUPipelineCache(
+    SDL_GPUDevice *device,
+    const SDL_GPUPipelineCacheCreateInfo *createinfo);
+
+/**
+ * Serializes a pipeline cache object into a self-validating binary blob.
+ *
+ * The returned buffer includes hardware/driver identity metadata and CRC32
+ * integrity checks and can be saved to disk and passed back to
+ * SDL_CreateGPUPipelineCache() on future runs.
+ *
+ * The caller is responsible for freeing the returned buffer with SDL_free().
+ *
+ * \param device a GPU Context.
+ * \param pipeline_cache the pipeline cache to serialize.
+ * \param data_size a pointer filled in with the size in bytes of the returned
+ *                  buffer.
+ * \returns a newly allocated buffer containing the serialized pipeline cache
+ *          on success, or NULL on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateGPUPipelineCache
+ * \sa SDL_ReleaseGPUPipelineCache
+ */
+SDL_NODISCARD extern SDL_DECLSPEC void * SDLCALL SDL_GetGPUPipelineCacheData(
+    SDL_GPUDevice *device,
+    SDL_GPUPipelineCache *pipeline_cache,
+    size_t *data_size);
 
 /**
  * Creates a sampler object to be used when binding textures in a graphics
@@ -4150,6 +4247,28 @@ extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUShader(
 extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUGraphicsPipeline(
     SDL_GPUDevice *device,
     SDL_GPUGraphicsPipeline *graphics_pipeline);
+
+/**
+ * Frees the given pipeline cache.
+ *
+ * You must not reference the pipeline cache after calling this function.
+ * Pipelines previously created using this cache remain valid after the cache
+ * is released.
+ *
+ * It is safe to pass NULL for `pipeline_cache`, in that case this function is
+ * a no-op.
+ *
+ * \param device a GPU context.
+ * \param pipeline_cache a pipeline cache to be destroyed.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateGPUPipelineCache
+ * \sa SDL_GetGPUPipelineCacheData
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUPipelineCache(
+    SDL_GPUDevice *device,
+    SDL_GPUPipelineCache *pipeline_cache);
 
 /**
  * Acquire a command buffer.

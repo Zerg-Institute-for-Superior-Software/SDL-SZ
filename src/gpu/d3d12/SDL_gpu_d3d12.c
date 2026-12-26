@@ -181,6 +181,8 @@ static const IID D3D_IID_IDXGIInfoQueue = { 0xd67441c7, 0x672a, 0x476f, { 0x9e, 
 static const GUID D3D_IID_DXGI_DEBUG_ALL = { 0xe48ae283, 0xda80, 0x490b, { 0x87, 0xe6, 0x43, 0xe9, 0xa9, 0xcf, 0xda, 0x08 } };
 
 static const IID D3D_IID_ID3D12Device = { 0x189819f1, 0x1db6, 0x4b57, { 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7 } };
+static const IID D3D_IID_ID3D12Device1 = { 0x77acce80, 0x638e, 0x4e65, { 0x88, 0x95, 0xc1, 0xf2, 0x33, 0x86, 0x86, 0x3e } };
+static const IID D3D_IID_ID3D12PipelineLibrary = { 0xc64226a8, 0x9201, 0x46af, { 0xb4, 0xcc, 0x53, 0xfb, 0x9f, 0xf7, 0x41, 0x4f } };
 static const IID D3D_IID_ID3D12CommandQueue = { 0x0ec870a6, 0x5d7e, 0x4c22, { 0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed } };
 static const IID D3D_IID_ID3D12DescriptorHeap = { 0x8efb471d, 0x616c, 0x4f49, { 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51 } };
 static const IID D3D_IID_ID3D12Resource = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad } };
@@ -1259,6 +1261,15 @@ struct D3D12ComputePipeline
     SDL_AtomicInt referenceCount;
     D3D12ComputePipeline *nextToDestroy;
 };
+
+typedef struct D3D12PipelineCache
+{
+    ID3D12PipelineLibrary *library;
+    void *backingBlob;
+    size_t backingBlobSize;
+    SDL_Mutex *lock;
+    Uint8 fingerprint[32];
+} D3D12PipelineCache;
 
 struct D3D12TextureDownload
 {
@@ -3221,12 +3232,138 @@ static D3D12ComputeRootSignature *D3D12_INTERNAL_CreateComputeRootSignature(
     return d3d12ComputeRootSignature;
 }
 
+static void D3D12_INTERNAL_HashBytes(Uint64 *h1, Uint64 *h2, const void *data, size_t len)
+{
+    const Uint8 *p = (const Uint8 *)data;
+    Uint64 a = *h1;
+    Uint64 b = *h2;
+    for (size_t i = 0; i < len; i += 1) {
+        a ^= (Uint64)p[i];
+        a *= 1099511628211ULL;
+        b ^= (Uint64)(p[i] ^ (Uint8)(i & 0xFFu));
+        b *= 14029467366897019727ULL;
+    }
+    *h1 = a;
+    *h2 = b;
+}
+
+static void D3D12_INTERNAL_FormatPipelineKey(wchar_t out[36], wchar_t prefix, Uint64 h1, Uint64 h2)
+{
+    static const wchar_t hex[] = L"0123456789abcdef";
+    out[0] = prefix;
+    out[1] = L'_';
+    for (int i = 0; i < 16; i += 1) {
+        out[2 + i] = hex[(h1 >> (60 - i * 4)) & 0xFu];
+        out[18 + i] = hex[(h2 >> (60 - i * 4)) & 0xFu];
+    }
+    out[34] = L'\0';
+}
+
+static void D3D12_INTERNAL_ComputeComputePSOKey(
+    const SDL_GPUComputePipelineCreateInfo *createinfo,
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+    wchar_t outKey[36])
+{
+    Uint64 h1 = 14695981039346656037ULL;
+    Uint64 h2 = 0x9E3779B97F4A7C15ULL;
+    Uint32 counts[8];
+
+    counts[0] = createinfo->num_samplers;
+    counts[1] = createinfo->num_readonly_storage_textures;
+    counts[2] = createinfo->num_readonly_storage_buffers;
+    counts[3] = createinfo->num_readwrite_storage_textures;
+    counts[4] = createinfo->num_readwrite_storage_buffers;
+    counts[5] = createinfo->num_uniform_buffers;
+    counts[6] = (Uint32)desc->Flags;
+    counts[7] = (Uint32)desc->NodeMask;
+
+    D3D12_INTERNAL_HashBytes(&h1, &h2, counts, sizeof(counts));
+    if (desc->CS.pShaderBytecode && desc->CS.BytecodeLength > 0) {
+        Uint64 len = (Uint64)desc->CS.BytecodeLength;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &len, sizeof(len));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+    }
+    D3D12_INTERNAL_FormatPipelineKey(outKey, L'C', h1, h2);
+}
+
+static void D3D12_INTERNAL_ComputeGraphicsPSOKey(
+    const D3D12Shader *vertShader,
+    const D3D12Shader *fragShader,
+    const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc,
+    wchar_t outKey[36])
+{
+    Uint64 h1 = 14695981039346656037ULL;
+    Uint64 h2 = 0xD6E8FEB86659FD93ULL;
+    Uint32 shaderCounts[12];
+
+    shaderCounts[0] = vertShader->numSamplers;
+    shaderCounts[1] = vertShader->numReadonlyStorageTextures;
+    shaderCounts[2] = vertShader->numReadonlyStorageBuffers;
+    shaderCounts[3] = vertShader->numReadWriteStorageTextures;
+    shaderCounts[4] = vertShader->numReadWriteStorageBuffers;
+    shaderCounts[5] = vertShader->numUniformBuffers;
+    shaderCounts[6] = fragShader->numSamplers;
+    shaderCounts[7] = fragShader->numReadonlyStorageTextures;
+    shaderCounts[8] = fragShader->numReadonlyStorageBuffers;
+    shaderCounts[9] = fragShader->numReadWriteStorageTextures;
+    shaderCounts[10] = fragShader->numReadWriteStorageBuffers;
+    shaderCounts[11] = fragShader->numUniformBuffers;
+    D3D12_INTERNAL_HashBytes(&h1, &h2, shaderCounts, sizeof(shaderCounts));
+
+    if (desc->VS.pShaderBytecode && desc->VS.BytecodeLength > 0) {
+        Uint64 len = (Uint64)desc->VS.BytecodeLength;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &len, sizeof(len));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, desc->VS.pShaderBytecode, desc->VS.BytecodeLength);
+    }
+    if (desc->PS.pShaderBytecode && desc->PS.BytecodeLength > 0) {
+        Uint64 len = (Uint64)desc->PS.BytecodeLength;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &len, sizeof(len));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
+    }
+
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->InputLayout.NumElements, sizeof(desc->InputLayout.NumElements));
+    for (UINT i = 0; i < desc->InputLayout.NumElements; i += 1) {
+        const D3D12_INPUT_ELEMENT_DESC *el = &desc->InputLayout.pInputElementDescs[i];
+        if (el->SemanticName) {
+            D3D12_INTERNAL_HashBytes(&h1, &h2, el->SemanticName, SDL_strlen(el->SemanticName) + 1);
+        }
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &el->SemanticIndex, sizeof(el->SemanticIndex));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &el->Format, sizeof(el->Format));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &el->InputSlot, sizeof(el->InputSlot));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &el->AlignedByteOffset, sizeof(el->AlignedByteOffset));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &el->InputSlotClass, sizeof(el->InputSlotClass));
+        D3D12_INTERNAL_HashBytes(&h1, &h2, &el->InstanceDataStepRate, sizeof(el->InstanceDataStepRate));
+    }
+
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->BlendState, sizeof(desc->BlendState));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->SampleMask, sizeof(desc->SampleMask));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->RasterizerState, sizeof(desc->RasterizerState));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->DepthStencilState, sizeof(desc->DepthStencilState));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->IBStripCutValue, sizeof(desc->IBStripCutValue));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->PrimitiveTopologyType, sizeof(desc->PrimitiveTopologyType));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->NumRenderTargets, sizeof(desc->NumRenderTargets));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, desc->RTVFormats, sizeof(desc->RTVFormats));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->DSVFormat, sizeof(desc->DSVFormat));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->SampleDesc, sizeof(desc->SampleDesc));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->NodeMask, sizeof(desc->NodeMask));
+    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->Flags, sizeof(desc->Flags));
+
+    D3D12_INTERNAL_FormatPipelineKey(outKey, L'G', h1, h2);
+}
+
 static SDL_GPUComputePipeline *D3D12_CreateComputePipeline(
     SDL_GPURenderer *driverData,
     const SDL_GPUComputePipelineCreateInfo *createinfo)
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
-    ID3D12PipelineState *pipelineState;
+    ID3D12PipelineState *pipelineState = NULL;
+    D3D12PipelineCache *pipelineCache = (D3D12PipelineCache *)SDL_GetPointerProperty(
+        createinfo->props,
+        SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER,
+        NULL);
+    wchar_t cacheKey[36];
+    bool cacheHit = false;
+    HRESULT res = E_FAIL;
 
     if (!D3D12_INTERNAL_CreateShaderBytecode(
             renderer,
@@ -3255,16 +3392,42 @@ static SDL_GPUComputePipeline *D3D12_CreateComputePipeline(
     pipelineDesc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
     pipelineDesc.NodeMask = 0;
 
-    HRESULT res = ID3D12Device_CreateComputePipelineState(
-        renderer->device,
-        &pipelineDesc,
-        D3D_GUID(D3D_IID_ID3D12PipelineState),
-        (void **)&pipelineState);
+    if (pipelineCache != NULL && pipelineCache->library != NULL) {
+        D3D12_INTERNAL_ComputeComputePSOKey(createinfo, &pipelineDesc, cacheKey);
+        SDL_LockMutex(pipelineCache->lock);
+        res = ID3D12PipelineLibrary_LoadComputePipeline(
+            pipelineCache->library,
+            cacheKey,
+            &pipelineDesc,
+            D3D_GUID(D3D_IID_ID3D12PipelineState),
+            (void **)&pipelineState);
+        SDL_UnlockMutex(pipelineCache->lock);
+        if (SUCCEEDED(res) && pipelineState != NULL) {
+            cacheHit = true;
+        }
+    }
 
-    if (FAILED(res)) {
-        D3D12_INTERNAL_SetError(renderer, "Could not create compute pipeline state", res);
-        D3D12_INTERNAL_DestroyComputeRootSignature(rootSignature);
-        return NULL;
+    if (!cacheHit) {
+        res = ID3D12Device_CreateComputePipelineState(
+            renderer->device,
+            &pipelineDesc,
+            D3D_GUID(D3D_IID_ID3D12PipelineState),
+            (void **)&pipelineState);
+
+        if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not create compute pipeline state", res);
+            D3D12_INTERNAL_DestroyComputeRootSignature(rootSignature);
+            return NULL;
+        }
+
+        if (pipelineCache != NULL && pipelineCache->library != NULL) {
+            SDL_LockMutex(pipelineCache->lock);
+            (void)ID3D12PipelineLibrary_StorePipeline(
+                pipelineCache->library,
+                cacheKey,
+                pipelineState);
+            SDL_UnlockMutex(pipelineCache->lock);
+        }
     }
 
     D3D12ComputePipeline *computePipeline =
@@ -3502,17 +3665,50 @@ static SDL_GPUGraphicsPipeline *D3D12_CreateGraphicsPipeline(
     pipeline->rootSignature = rootSignature;
 
     psoDesc.pRootSignature = rootSignature->handle;
-    ID3D12PipelineState *pipelineState;
+    ID3D12PipelineState *pipelineState = NULL;
+    D3D12PipelineCache *pipelineCache = (D3D12PipelineCache *)SDL_GetPointerProperty(
+        createinfo->props,
+        SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER,
+        NULL);
+    wchar_t cacheKey[36];
+    bool cacheHit = false;
+    HRESULT res = E_FAIL;
 
-    HRESULT res = ID3D12Device_CreateGraphicsPipelineState(
-        renderer->device,
-        &psoDesc,
-        D3D_GUID(D3D_IID_ID3D12PipelineState),
-        (void **)&pipelineState);
-    if (FAILED(res)) {
-        D3D12_INTERNAL_SetError(renderer, "Could not create graphics pipeline state", res);
-        D3D12_INTERNAL_DestroyGraphicsPipeline(pipeline);
-        return NULL;
+    if (pipelineCache != NULL && pipelineCache->library != NULL) {
+        D3D12_INTERNAL_ComputeGraphicsPSOKey(vertShader, fragShader, &psoDesc, cacheKey);
+        SDL_LockMutex(pipelineCache->lock);
+        res = ID3D12PipelineLibrary_LoadGraphicsPipeline(
+            pipelineCache->library,
+            cacheKey,
+            &psoDesc,
+            D3D_GUID(D3D_IID_ID3D12PipelineState),
+            (void **)&pipelineState);
+        SDL_UnlockMutex(pipelineCache->lock);
+        if (SUCCEEDED(res) && pipelineState != NULL) {
+            cacheHit = true;
+        }
+    }
+
+    if (!cacheHit) {
+        res = ID3D12Device_CreateGraphicsPipelineState(
+            renderer->device,
+            &psoDesc,
+            D3D_GUID(D3D_IID_ID3D12PipelineState),
+            (void **)&pipelineState);
+        if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Could not create graphics pipeline state", res);
+            D3D12_INTERNAL_DestroyGraphicsPipeline(pipeline);
+            return NULL;
+        }
+
+        if (pipelineCache != NULL && pipelineCache->library != NULL) {
+            SDL_LockMutex(pipelineCache->lock);
+            (void)ID3D12PipelineLibrary_StorePipeline(
+                pipelineCache->library,
+                cacheKey,
+                pipelineState);
+            SDL_UnlockMutex(pipelineCache->lock);
+        }
     }
 
     pipeline->pipelineState = pipelineState;
@@ -3548,6 +3744,156 @@ static SDL_GPUGraphicsPipeline *D3D12_CreateGraphicsPipeline(
     }
 
     return (SDL_GPUGraphicsPipeline *)pipeline;
+}
+
+static void D3D12_INTERNAL_BuildPipelineCacheFingerprint(
+    D3D12Renderer *renderer,
+    Uint8 outFingerprint[32])
+{
+    SDL_memset(outFingerprint, 0, 32);
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    if (renderer->adapter != NULL) {
+        DXGI_ADAPTER_DESC1 adapterDesc;
+        LARGE_INTEGER umdVersion;
+        SDL_zero(adapterDesc);
+        SDL_zero(umdVersion);
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(renderer->adapter, &adapterDesc))) {
+            SDL_GPU_WriteU32LE(outFingerprint + 0, (Uint32)adapterDesc.AdapterLuid.LowPart);
+            SDL_GPU_WriteU32LE(outFingerprint + 4, (Uint32)adapterDesc.AdapterLuid.HighPart);
+            SDL_GPU_WriteU32LE(outFingerprint + 8, (Uint32)adapterDesc.VendorId);
+            SDL_GPU_WriteU32LE(outFingerprint + 12, (Uint32)adapterDesc.DeviceId);
+            SDL_GPU_WriteU32LE(outFingerprint + 16, (Uint32)adapterDesc.SubSysId);
+            SDL_GPU_WriteU32LE(outFingerprint + 20, (Uint32)adapterDesc.Revision);
+        }
+        if (SUCCEEDED(IDXGIAdapter1_CheckInterfaceSupport(renderer->adapter, D3D_GUID(D3D_IID_IDXGIDevice), &umdVersion))) {
+            SDL_GPU_WriteU64LE(outFingerprint + 24, (Uint64)umdVersion.QuadPart);
+        }
+    }
+#else
+    LUID luid;
+    D3D_CALL_RET(renderer->device, GetAdapterLuid, &luid);
+    SDL_GPU_WriteU32LE(outFingerprint + 0, (Uint32)luid.LowPart);
+    SDL_GPU_WriteU32LE(outFingerprint + 4, (Uint32)luid.HighPart);
+#endif
+}
+
+static SDL_GPUPipelineCache *D3D12_CreatePipelineCache(
+    SDL_GPURenderer *driverData,
+    const SDL_GPUPipelineCacheCreateInfo *createinfo)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12PipelineCache *cache;
+    ID3D12Device1 *device1 = NULL;
+    const void *payload = NULL;
+    size_t payloadSize = 0;
+
+    cache = (D3D12PipelineCache *)SDL_calloc(1, sizeof(D3D12PipelineCache));
+    if (!cache) {
+        return NULL;
+    }
+
+    cache->lock = SDL_CreateMutex();
+    if (!cache->lock) {
+        SDL_free(cache);
+        return NULL;
+    }
+
+    D3D12_INTERNAL_BuildPipelineCacheFingerprint(renderer, cache->fingerprint);
+
+    if (createinfo->initial_data != NULL && createinfo->initial_data_size > 0) {
+        (void)SDL_GPU_ValidatePipelineCacheBlob(
+            createinfo->initial_data,
+            createinfo->initial_data_size,
+            SDL_GPU_PIPELINECACHE_BACKEND_D3D12,
+            cache->fingerprint,
+            &payload,
+            &payloadSize);
+    }
+
+    if (SUCCEEDED(ID3D12Device_QueryInterface(renderer->device, D3D_GUID(D3D_IID_ID3D12Device1), (void **)&device1)) && device1 != NULL) {
+        HRESULT res = E_FAIL;
+
+        if (payload != NULL && payloadSize > 0) {
+            cache->backingBlob = SDL_malloc(payloadSize);
+            if (cache->backingBlob != NULL) {
+                SDL_memcpy(cache->backingBlob, payload, payloadSize);
+                cache->backingBlobSize = payloadSize;
+                res = ID3D12Device1_CreatePipelineLibrary(
+                    device1,
+                    cache->backingBlob,
+                    cache->backingBlobSize,
+                    D3D_GUID(D3D_IID_ID3D12PipelineLibrary),
+                    (void **)&cache->library);
+                if (FAILED(res)) {
+                    SDL_free(cache->backingBlob);
+                    cache->backingBlob = NULL;
+                    cache->backingBlobSize = 0;
+                    cache->library = NULL;
+                }
+            }
+        }
+
+        if (cache->library == NULL) {
+            res = ID3D12Device1_CreatePipelineLibrary(
+                device1,
+                NULL,
+                0,
+                D3D_GUID(D3D_IID_ID3D12PipelineLibrary),
+                (void **)&cache->library);
+            if (FAILED(res)) {
+                cache->library = NULL;
+            }
+        }
+
+        ID3D12Device1_Release(device1);
+    }
+
+    return (SDL_GPUPipelineCache *)cache;
+}
+
+static void *D3D12_GetPipelineCacheData(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache,
+    size_t *dataSize)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    D3D12PipelineCache *cache = (D3D12PipelineCache *)pipelineCache;
+    void *rawData = NULL;
+    size_t rawSize = 0;
+    void *packed = NULL;
+
+    (void)renderer;
+    SDL_LockMutex(cache->lock);
+
+    if (cache->library != NULL) {
+        SIZE_T serializedSize = ID3D12PipelineLibrary_GetSerializedSize(cache->library);
+        if (serializedSize > 0) {
+            rawData = SDL_malloc(serializedSize);
+            if (!rawData) {
+                SDL_UnlockMutex(cache->lock);
+                return NULL;
+            }
+            HRESULT res = ID3D12PipelineLibrary_Serialize(cache->library, rawData, serializedSize);
+            if (FAILED(res)) {
+                SDL_free(rawData);
+                SDL_UnlockMutex(cache->lock);
+                D3D12_INTERNAL_SetError(renderer, "Failed to serialize D3D12 pipeline library", res);
+                return NULL;
+            }
+            rawSize = (size_t)serializedSize;
+        }
+    }
+
+    packed = SDL_GPU_PackPipelineCacheBlob(
+        SDL_GPU_PIPELINECACHE_BACKEND_D3D12,
+        cache->fingerprint,
+        rawData,
+        rawSize,
+        dataSize);
+
+    SDL_free(rawData);
+    SDL_UnlockMutex(cache->lock);
+    return packed;
 }
 
 static SDL_GPUSampler *D3D12_CreateSampler(
@@ -4467,6 +4813,27 @@ static void D3D12_ReleaseGraphicsPipeline(
     renderer->graphicsPipelinesToDestroy = d3d12GraphicsPipeline;
 
     SDL_UnlockMutex(renderer->disposeLock);
+}
+
+static void D3D12_ReleasePipelineCache(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache)
+{
+    D3D12PipelineCache *cache = (D3D12PipelineCache *)pipelineCache;
+    (void)driverData;
+
+    if (cache->library != NULL) {
+        ID3D12PipelineLibrary_Release(cache->library);
+        cache->library = NULL;
+    }
+    SDL_free(cache->backingBlob);
+    cache->backingBlob = NULL;
+    cache->backingBlobSize = 0;
+    if (cache->lock != NULL) {
+        SDL_DestroyMutex(cache->lock);
+        cache->lock = NULL;
+    }
+    SDL_free(cache);
 }
 
 static void D3D12_INTERNAL_ReleaseBlitPipelines(SDL_GPURenderer *driverData)

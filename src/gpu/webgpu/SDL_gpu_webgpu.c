@@ -4099,6 +4099,44 @@ static void WEBGPU_ReleaseGraphicsPipeline(SDL_GPURenderer *device, SDL_GPUGraph
     SDL_free(pipeline);
 }
 
+typedef struct WebGPUPipelineCache
+{
+    Uint8 fingerprint[32];
+} WebGPUPipelineCache;
+
+static SDL_GPUPipelineCache *WEBGPU_CreatePipelineCache(
+    SDL_GPURenderer *driverData,
+    const SDL_GPUPipelineCacheCreateInfo *createinfo)
+{
+    WebGPUPipelineCache *cache = (WebGPUPipelineCache *)SDL_calloc(1, sizeof(WebGPUPipelineCache));
+    (void)driverData;
+    (void)createinfo;
+    return (SDL_GPUPipelineCache *)cache;
+}
+
+static void *WEBGPU_GetPipelineCacheData(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache,
+    size_t *dataSize)
+{
+    WebGPUPipelineCache *cache = (WebGPUPipelineCache *)pipelineCache;
+    (void)driverData;
+    return SDL_GPU_PackPipelineCacheBlob(
+        SDL_GPU_PIPELINECACHE_BACKEND_WGPU,
+        cache->fingerprint,
+        NULL,
+        0,
+        dataSize);
+}
+
+static void WEBGPU_ReleasePipelineCache(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache)
+{
+    (void)driverData;
+    SDL_free(pipelineCache);
+}
+
 static void WEBGPU_INTERNAL_EnsureComputePipelineExists(WebGPURenderer *renderer, WebGPUComputePipeline *pipeline)
 {
     if (pipeline->hasBeenCreated) {

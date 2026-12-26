@@ -2522,6 +2522,118 @@ static void command_pool_and_buffer_debug_names(void)
     CHECK(fake.objects == NULL);
 }
 
+static void pipeline_cache_roundtrip(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUPipelineCache *cache;
+    SDL_GPUPipelineCache *reloaded;
+    SDL_GPUPipelineCacheCreateInfo cache_info;
+    SDL_GPUShaderCreateInfo2 v_bindings, f_bindings;
+    SDL_GPUShader *v_shader, *f_shader;
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo gfx_info;
+    SDL_GPUGraphicsPipeline *gfx_pipe;
+    SDL_GPUComputePipelineCreateInfo cmp_info;
+    SDL_GPUComputePipeline *cmp_pipe;
+    SDL_PropertiesID props;
+    void *blob;
+    size_t blob_size = 0;
+
+    FakeVulkan_Init();
+    SDL_memset(fake.pipeline_cache_uuid, 0x3C, sizeof(fake.pipeline_cache_uuid));
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+
+    /* 1. Empty cache passes valid VkPipelineCache to BOTH graphics and compute pipelines */
+    cache = SDL_CreateGPUPipelineCache(device, NULL);
+    REQUIRE(cache != NULL);
+    CHECK_INT((int)fake.last_pipeline_cache_initial_size, 0);
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache));
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache));
+
+    SDL_zero(v_bindings);
+    v_bindings.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    SDL_zero(f_bindings);
+    f_bindings.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    v_shader = CreateShader(device, &v_bindings);
+    f_shader = CreateShader(device, &f_bindings);
+    REQUIRE(v_shader != NULL && f_shader != NULL);
+
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(gfx_info);
+    gfx_info.vertex_shader = v_shader;
+    gfx_info.fragment_shader = f_shader;
+    gfx_info.target_info.color_target_descriptions = &target;
+    gfx_info.target_info.num_color_targets = 1;
+    gfx_info.props = props;
+
+    fake.last_graphics_pipeline_cache = VK_NULL_HANDLE;
+    gfx_pipe = SDL_CreateGPUGraphicsPipeline(device, &gfx_info);
+    REQUIRE(gfx_pipe != NULL);
+    CHECK(fake.last_graphics_pipeline_cache != VK_NULL_HANDLE);
+
+    SDL_zero(cmp_info);
+    cmp_info.code = (const Uint8 *)spirv_code;
+    cmp_info.code_size = sizeof(spirv_code);
+    cmp_info.entrypoint = "main";
+    cmp_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    cmp_info.threadcount_x = cmp_info.threadcount_y = cmp_info.threadcount_z = 1;
+    cmp_info.props = props;
+
+    fake.last_compute_pipeline_cache = VK_NULL_HANDLE;
+    cmp_pipe = SDL_CreateGPUComputePipeline(device, &cmp_info);
+    REQUIRE(cmp_pipe != NULL);
+    CHECK(fake.last_compute_pipeline_cache != VK_NULL_HANDLE);
+    CHECK(fake.last_compute_pipeline_cache == fake.last_graphics_pipeline_cache);
+
+    /* 2. Serialize with VK_INCOMPLETE retry path exercised */
+    fake.pipeline_cache_incomplete_once = true;
+    blob = SDL_GetGPUPipelineCacheData(device, cache, &blob_size);
+    REQUIRE(blob != NULL);
+    CHECK(blob_size > 64);
+
+    /* 3. Valid blob reloads initial payload into vkCreatePipelineCache */
+    SDL_zero(cache_info);
+    cache_info.initial_data = blob;
+    cache_info.initial_data_size = blob_size;
+    reloaded = SDL_CreateGPUPipelineCache(device, &cache_info);
+    REQUIRE(reloaded != NULL);
+    CHECK_INT((int)fake.last_pipeline_cache_initial_size, (int)(blob_size - 64));
+    SDL_ReleaseGPUPipelineCache(device, reloaded);
+
+    /* 4. Corrupted blob is safely rejected (passes 0 initialDataSize to Vulkan, never OOBs) */
+    ((Uint8 *)blob)[blob_size - 1] ^= 0xFF;
+    reloaded = SDL_CreateGPUPipelineCache(device, &cache_info);
+    REQUIRE(reloaded != NULL);
+    CHECK_INT((int)fake.last_pipeline_cache_initial_size, 0);
+    SDL_ReleaseGPUPipelineCache(device, reloaded);
+    ((Uint8 *)blob)[blob_size - 1] ^= 0xFF;
+
+    /* 5. UUID mismatch (driver upgrade) safely falls back to empty cache */
+    fake.pipeline_cache_uuid[0] ^= 0x01;
+    reloaded = SDL_CreateGPUPipelineCache(device, &cache_info);
+    REQUIRE(reloaded != NULL);
+    CHECK_INT((int)fake.last_pipeline_cache_initial_size, 0);
+    SDL_ReleaseGPUPipelineCache(device, reloaded);
+
+    SDL_free(blob);
+    SDL_DestroyProperties(props);
+    SDL_ReleaseGPUComputePipeline(device, cmp_pipe);
+    SDL_ReleaseGPUGraphicsPipeline(device, gfx_pipe);
+    SDL_ReleaseGPUShader(device, v_shader);
+    SDL_ReleaseGPUShader(device, f_shader);
+    SDL_ReleaseGPUPipelineCache(device, cache);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2557,6 +2669,7 @@ static const RegressionCase cases[] = {
     { "integer_color_target_clears", integer_color_target_clears },
     { "storage_read_format_and_layout", storage_read_format_and_layout },
     { "command_pool_and_buffer_debug_names", command_pool_and_buffer_debug_names },
+    { "pipeline_cache_roundtrip", pipeline_cache_roundtrip },
     { NULL, NULL }
 };
 

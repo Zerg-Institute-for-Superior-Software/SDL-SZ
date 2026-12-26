@@ -1134,6 +1134,44 @@ static void METAL_ReleaseGraphicsPipeline(
     }
 }
 
+typedef struct MetalPipelineCache
+{
+    Uint8 fingerprint[32];
+} MetalPipelineCache;
+
+static SDL_GPUPipelineCache *METAL_CreatePipelineCache(
+    SDL_GPURenderer *driverData,
+    const SDL_GPUPipelineCacheCreateInfo *createinfo)
+{
+    MetalPipelineCache *cache = (MetalPipelineCache *)SDL_calloc(1, sizeof(MetalPipelineCache));
+    (void)driverData;
+    (void)createinfo;
+    return (SDL_GPUPipelineCache *)cache;
+}
+
+static void *METAL_GetPipelineCacheData(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache,
+    size_t *dataSize)
+{
+    MetalPipelineCache *cache = (MetalPipelineCache *)pipelineCache;
+    (void)driverData;
+    return SDL_GPU_PackPipelineCacheBlob(
+        SDL_GPU_PIPELINECACHE_BACKEND_METAL,
+        cache->fingerprint,
+        NULL,
+        0,
+        dataSize);
+}
+
+static void METAL_ReleasePipelineCache(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache)
+{
+    (void)driverData;
+    SDL_free(pipelineCache);
+}
+
 // Pipeline Creation
 
 static SDL_GPUComputePipeline *METAL_CreateComputePipeline(

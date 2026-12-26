@@ -78,6 +78,7 @@ add_sdl_regression_test(gpu_webgpu
         copy_small_sizes
         depth_download_padding
         unaligned_copy
+        pipeline_cache_noop_lifecycle
 )
 
 if(MSVC)

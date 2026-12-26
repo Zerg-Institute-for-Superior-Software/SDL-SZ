@@ -1520,6 +1520,9 @@ SDL3_0.0.0 {
     SDL_GL_MakeContextCurrentNoSurface;
     SDL_IterateMainCallbacks;
     SDL_QuitMainCallbacks;
+    SDL_CreateGPUPipelineCache;
+    SDL_GetGPUPipelineCacheData;
+    SDL_ReleaseGPUPipelineCache;
     # extra symbols go here (don't modify this line)
   local: *;
 };

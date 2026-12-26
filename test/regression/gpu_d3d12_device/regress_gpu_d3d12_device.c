@@ -2212,6 +2212,182 @@ static void wait_for_fences_timeout(void)
     DestroyDevice(device);
 }
 
+static void pipeline_cache_roundtrip(void)
+{
+    static const char vertex_source[] =
+        "float4 main(uint id : SV_VertexID) : SV_Position {\n"
+        "    float2 pos[3] = { float2(-1, -1), float2(-1, 3), float2(3, -1) };\n"
+        "    return float4(pos[id], 0, 1);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0 {\n"
+        "    return float4(0.25, 0.5, 0.75, 1.0);\n"
+        "}\n";
+    static const char compute_source[] =
+        "RWByteAddressBuffer dst : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void main(uint3 id : SV_DispatchThreadID) {\n"
+        "    dst.Store(0, 0xCAFEBABEu);\n"
+        "}\n";
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_GPUPipelineCache *cache1;
+    SDL_GPUPipelineCache *cache2;
+    SDL_GPUPipelineCache *bad_cache;
+    SDL_GPUPipelineCacheCreateInfo cache_info;
+    SDL_PropertiesID props;
+    ShaderResources empty_res;
+    SDL_GPUShader *v_shader;
+    SDL_GPUShader *f_shader;
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo gfx_info;
+    SDL_GPUGraphicsPipeline *gfx_pipe1;
+    SDL_GPUGraphicsPipeline *gfx_pipe2;
+    ID3DBlob *cs_blob;
+    SDL_GPUComputePipelineCreateInfo cmp_info;
+    SDL_GPUComputePipeline *cmp_pipe1;
+    SDL_GPUComputePipeline *cmp_pipe2;
+    SDL_GPUTexture *color_tex;
+    SDL_GPUBuffer *dst_buf;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUColorTargetInfo color_target;
+    SDL_GPURenderPass *rpass;
+    SDL_GPUStorageBufferReadWriteBinding rw_binding;
+    SDL_GPUComputePass *cpass;
+    void *blob = NULL;
+    size_t blob_size = 0;
+    Uint32 compute_val = 0;
+    Uint32 pixel_val = 0;
+
+    SDL_zero(empty_res);
+    cache1 = SDL_CreateGPUPipelineCache(device, NULL);
+    REQUIRE(cache1 != NULL);
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache1));
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache1));
+
+    v_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, empty_res);
+    f_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, empty_res);
+
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(gfx_info);
+    gfx_info.vertex_shader = v_shader;
+    gfx_info.fragment_shader = f_shader;
+    gfx_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    gfx_info.target_info.color_target_descriptions = &target;
+    gfx_info.target_info.num_color_targets = 1;
+    gfx_info.props = props;
+
+    gfx_pipe1 = SDL_CreateGPUGraphicsPipeline(device, &gfx_info);
+    REQUIRE(gfx_pipe1 != NULL);
+
+    cs_blob = CompileShader(compute_source, "cs_5_1");
+    SDL_zero(cmp_info);
+    cmp_info.code = (const Uint8 *)ID3D10Blob_GetBufferPointer(cs_blob);
+    cmp_info.code_size = ID3D10Blob_GetBufferSize(cs_blob);
+    cmp_info.entrypoint = "main";
+    cmp_info.format = SDL_GPU_SHADERFORMAT_DXBC;
+    cmp_info.num_readwrite_storage_buffers = 1;
+    cmp_info.threadcount_x = cmp_info.threadcount_y = cmp_info.threadcount_z = 1;
+    cmp_info.props = props;
+
+    cmp_pipe1 = SDL_CreateGPUComputePipeline(device, &cmp_info);
+    REQUIRE(cmp_pipe1 != NULL);
+
+    /* Serialize populated D3D12 pipeline library */
+    CHECK(((D3D12PipelineCache *)cache1)->library != NULL);
+    blob = SDL_GetGPUPipelineCacheData(device, cache1, &blob_size);
+    REQUIRE(blob != NULL);
+    CHECK(blob_size > SDL_GPU_PIPELINECACHE_HEADER_SIZE);
+
+    /* Release first cache BEFORE reloading from blob to verify self-contained backingBlob ownership */
+    SDL_ReleaseGPUPipelineCache(device, cache1);
+
+    /* Reload into a fresh cache and verify graphics + compute pipeline creation & live execution */
+    SDL_zero(cache_info);
+    cache_info.initial_data = blob;
+    cache_info.initial_data_size = blob_size;
+    cache2 = SDL_CreateGPUPipelineCache(device, &cache_info);
+    REQUIRE(cache2 != NULL);
+    CHECK(((D3D12PipelineCache *)cache2)->library != NULL);
+    CHECK(((D3D12PipelineCache *)cache2)->backingBlob != NULL);
+    CHECK_INT((int)((D3D12PipelineCache *)cache2)->backingBlobSize, (int)(blob_size - SDL_GPU_PIPELINECACHE_HEADER_SIZE));
+
+    /* Free caller's blob immediately to prove D3D12PipelineCache owns its backing copy */
+    SDL_free(blob);
+    blob = NULL;
+
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache2));
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache2));
+
+    gfx_pipe2 = SDL_CreateGPUGraphicsPipeline(device, &gfx_info);
+    REQUIRE(gfx_pipe2 != NULL);
+    cmp_pipe2 = SDL_CreateGPUComputePipeline(device, &cmp_info);
+    REQUIRE(cmp_pipe2 != NULL);
+
+    /* Execute the cache-loaded graphics and compute pipelines on WARP and verify exact output */
+    color_tex = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1, 1);
+    dst_buf = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, 16);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    SDL_zero(color_target);
+    color_target.texture = color_tex;
+    color_target.load_op = SDL_GPU_LOADOP_CLEAR;
+    color_target.store_op = SDL_GPU_STOREOP_STORE;
+    rpass = SDL_BeginGPURenderPass(cmd, &color_target, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(rpass, gfx_pipe2);
+    SDL_DrawGPUPrimitives(rpass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(rpass);
+
+    SDL_zero(rw_binding);
+    rw_binding.buffer = dst_buf;
+    cpass = SDL_BeginGPUComputePass(cmd, NULL, 0, &rw_binding, 1);
+    SDL_BindGPUComputePipeline(cpass, cmp_pipe2);
+    SDL_DispatchGPUCompute(cpass, 1, 1, 1);
+    SDL_EndGPUComputePass(cpass);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+
+    pixel_val = ReadTexture(device, color_tex, 0, 0);
+    CHECK((pixel_val & 0xFFu) >= 63u && (pixel_val & 0xFFu) <= 65u);
+    CHECK(((pixel_val >> 8) & 0xFFu) >= 127u && ((pixel_val >> 8) & 0xFFu) <= 129u);
+    CHECK(((pixel_val >> 16) & 0xFFu) >= 190u && ((pixel_val >> 16) & 0xFFu) <= 192u);
+    CHECK_INT((int)((pixel_val >> 24) & 0xFFu), 255);
+
+    ReadValues(device, dst_buf, 1, &compute_val);
+    CHECK_INT((int)compute_val, (int)0xCAFEBABEu);
+
+    /* Corrupted / truncated blob must safely fall back to an empty cache without error */
+    {
+        Uint8 garbage[96];
+        SDL_memset(garbage, 0xA5, sizeof(garbage));
+        SDL_zero(cache_info);
+        cache_info.initial_data = garbage;
+        cache_info.initial_data_size = sizeof(garbage);
+        bad_cache = SDL_CreateGPUPipelineCache(device, &cache_info);
+        REQUIRE(bad_cache != NULL);
+        SDL_ReleaseGPUPipelineCache(device, bad_cache);
+    }
+
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    SDL_ReleaseGPUBuffer(device, dst_buf);
+    SDL_ReleaseGPUTexture(device, color_tex);
+    SDL_ReleaseGPUComputePipeline(device, cmp_pipe2);
+    SDL_ReleaseGPUComputePipeline(device, cmp_pipe1);
+    SDL_ReleaseGPUGraphicsPipeline(device, gfx_pipe2);
+    SDL_ReleaseGPUGraphicsPipeline(device, gfx_pipe1);
+    SDL_ReleaseGPUShader(device, v_shader);
+    SDL_ReleaseGPUShader(device, f_shader);
+    ID3D10Blob_Release(cs_blob);
+    SDL_DestroyProperties(props);
+    SDL_ReleaseGPUPipelineCache(device, cache2);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -2234,6 +2410,7 @@ static const RegressionCase cases[] = {
     { "failed_compute_pipeline_creation", failed_compute_pipeline_creation },
     { "structured_buffer_stride", structured_buffer_stride },
     { "wait_for_fences_timeout", wait_for_fences_timeout },
+    { "pipeline_cache_roundtrip", pipeline_cache_roundtrip },
     { NULL, NULL }
 };
 

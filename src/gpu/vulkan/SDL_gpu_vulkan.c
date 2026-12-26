@@ -911,6 +911,12 @@ typedef struct VulkanComputePipeline
     struct VulkanComputePipeline *nextToDestroy;
 } VulkanComputePipeline;
 
+typedef struct VulkanPipelineCache
+{
+    VkPipelineCache pipelineCache;
+    Uint8 fingerprint[32];
+} VulkanPipelineCache;
+
 typedef struct RenderPassColorTargetDescription
 {
     VkFormat format;
@@ -7362,10 +7368,14 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     vkPipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;
     vkPipelineCreateInfo.basePipelineIndex = 0;
 
-    // TODO: enable pipeline caching
+    VulkanPipelineCache *pipelineCache = (VulkanPipelineCache *)SDL_GetPointerProperty(
+        createinfo->props,
+        SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER,
+        NULL);
+
     vulkanResult = renderer->vkCreateGraphicsPipelines(
         renderer->logicalDevice,
-        VK_NULL_HANDLE,
+        (pipelineCache != NULL) ? pipelineCache->pipelineCache : VK_NULL_HANDLE,
         1,
         &vkPipelineCreateInfo,
         NULL,
@@ -7507,9 +7517,14 @@ static SDL_GPUComputePipeline *VULKAN_CreateComputePipeline(
     vkShaderCreateInfo.basePipelineHandle = (VkPipeline)VK_NULL_HANDLE;
     vkShaderCreateInfo.basePipelineIndex = 0;
 
+    VulkanPipelineCache *pipelineCache = (VulkanPipelineCache *)SDL_GetPointerProperty(
+        createinfo->props,
+        SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER,
+        NULL);
+
     vulkanResult = renderer->vkCreateComputePipelines(
         renderer->logicalDevice,
-        (VkPipelineCache)VK_NULL_HANDLE,
+        (pipelineCache != NULL) ? pipelineCache->pipelineCache : (VkPipelineCache)VK_NULL_HANDLE,
         1,
         &vkShaderCreateInfo,
         NULL,
@@ -7545,6 +7560,150 @@ static SDL_GPUComputePipeline *VULKAN_CreateComputePipeline(
     vulkanComputePipeline->header.numUniformBuffers = vulkanComputePipeline->resourceLayout->numUniformBuffers;
 
     return (SDL_GPUComputePipeline *)vulkanComputePipeline;
+}
+
+static void VULKAN_INTERNAL_BuildPipelineCacheFingerprint(
+    VulkanRenderer *renderer,
+    Uint8 outFingerprint[32])
+{
+    VkPhysicalDeviceProperties deviceProperties;
+
+    SDL_memset(outFingerprint, 0, 32);
+    renderer->vkGetPhysicalDeviceProperties(renderer->physicalDevice, &deviceProperties);
+    SDL_GPU_WriteU32LE(outFingerprint + 0, deviceProperties.vendorID);
+    SDL_GPU_WriteU32LE(outFingerprint + 4, deviceProperties.deviceID);
+    SDL_GPU_WriteU32LE(outFingerprint + 8, deviceProperties.driverVersion);
+    SDL_GPU_WriteU32LE(outFingerprint + 12, deviceProperties.apiVersion);
+    SDL_memcpy(outFingerprint + 16, deviceProperties.pipelineCacheUUID, 16);
+}
+
+static SDL_GPUPipelineCache *VULKAN_CreatePipelineCache(
+    SDL_GPURenderer *driverData,
+    const SDL_GPUPipelineCacheCreateInfo *createinfo)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VulkanPipelineCache *cache;
+    VkPipelineCacheCreateInfo vkPipelineCacheInfo;
+    VkPipelineCache vkPipelineCache = VK_NULL_HANDLE;
+    const void *payload = NULL;
+    size_t payloadSize = 0;
+    VkResult vulkanResult;
+
+    cache = (VulkanPipelineCache *)SDL_calloc(1, sizeof(VulkanPipelineCache));
+    if (!cache) {
+        return NULL;
+    }
+
+    VULKAN_INTERNAL_BuildPipelineCacheFingerprint(renderer, cache->fingerprint);
+
+    if (createinfo->initial_data != NULL && createinfo->initial_data_size > 0) {
+        (void)SDL_GPU_ValidatePipelineCacheBlob(
+            createinfo->initial_data,
+            createinfo->initial_data_size,
+            SDL_GPU_PIPELINECACHE_BACKEND_VULK,
+            cache->fingerprint,
+            &payload,
+            &payloadSize);
+    }
+
+    vkPipelineCacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    vkPipelineCacheInfo.pNext = NULL;
+    vkPipelineCacheInfo.flags = 0;
+    vkPipelineCacheInfo.initialDataSize = payloadSize;
+    vkPipelineCacheInfo.pInitialData = payload;
+
+    vulkanResult = renderer->vkCreatePipelineCache(
+        renderer->logicalDevice,
+        &vkPipelineCacheInfo,
+        NULL,
+        &vkPipelineCache);
+
+    if (vulkanResult != VK_SUCCESS && payload != NULL) {
+        // Fallback to empty cache if the driver rejected initial data
+        vkPipelineCacheInfo.initialDataSize = 0;
+        vkPipelineCacheInfo.pInitialData = NULL;
+        vulkanResult = renderer->vkCreatePipelineCache(
+            renderer->logicalDevice,
+            &vkPipelineCacheInfo,
+            NULL,
+            &vkPipelineCache);
+    }
+
+    if (vulkanResult != VK_SUCCESS) {
+        SDL_free(cache);
+        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreatePipelineCache, NULL);
+    }
+
+    cache->pipelineCache = vkPipelineCache;
+    return (SDL_GPUPipelineCache *)cache;
+}
+
+static void *VULKAN_GetPipelineCacheData(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache,
+    size_t *dataSize)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VulkanPipelineCache *cache = (VulkanPipelineCache *)pipelineCache;
+    void *rawData = NULL;
+    size_t rawSize = 0;
+    VkResult vulkanResult = VK_SUCCESS;
+    void *packed;
+
+    for (int attempt = 0; attempt < 3; attempt += 1) {
+        size_t queriedSize = 0;
+        vulkanResult = renderer->vkGetPipelineCacheData(
+            renderer->logicalDevice,
+            cache->pipelineCache,
+            &queriedSize,
+            NULL);
+        if (vulkanResult != VK_SUCCESS) {
+            SDL_free(rawData);
+            CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetPipelineCacheData, NULL);
+        }
+
+        if (queriedSize == 0) {
+            SDL_free(rawData);
+            rawData = NULL;
+            rawSize = 0;
+            break;
+        }
+
+        void *newBuf = SDL_realloc(rawData, queriedSize);
+        if (!newBuf) {
+            SDL_free(rawData);
+            return NULL;
+        }
+        rawData = newBuf;
+        rawSize = queriedSize;
+
+        vulkanResult = renderer->vkGetPipelineCacheData(
+            renderer->logicalDevice,
+            cache->pipelineCache,
+            &rawSize,
+            rawData);
+        if (vulkanResult == VK_SUCCESS) {
+            break;
+        }
+        if (vulkanResult != VK_INCOMPLETE) {
+            SDL_free(rawData);
+            CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetPipelineCacheData, NULL);
+        }
+    }
+
+    if (vulkanResult != VK_SUCCESS) {
+        SDL_free(rawData);
+        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkGetPipelineCacheData, NULL);
+    }
+
+    packed = SDL_GPU_PackPipelineCacheBlob(
+        SDL_GPU_PIPELINECACHE_BACKEND_VULK,
+        cache->fingerprint,
+        rawData,
+        rawSize,
+        dataSize);
+    SDL_free(rawData);
+    return packed;
 }
 
 static SDL_GPUSampler *VULKAN_CreateSampler(
@@ -8008,6 +8167,20 @@ static void VULKAN_ReleaseGraphicsPipeline(
     renderer->graphicsPipelinesToDestroy = vulkanGraphicsPipeline;
 
     SDL_UnlockMutex(renderer->disposeLock);
+}
+
+static void VULKAN_ReleasePipelineCache(
+    SDL_GPURenderer *driverData,
+    SDL_GPUPipelineCache *pipelineCache)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VulkanPipelineCache *cache = (VulkanPipelineCache *)pipelineCache;
+
+    if (cache->pipelineCache != VK_NULL_HANDLE) {
+        renderer->vkDestroyPipelineCache(renderer->logicalDevice, cache->pipelineCache, NULL);
+        cache->pipelineCache = VK_NULL_HANDLE;
+    }
+    SDL_free(cache);
 }
 
 // Command Buffer render state

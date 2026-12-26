@@ -171,6 +171,32 @@ static void Fake_ReleaseGraphicsPipeline(SDL_GPURenderer *renderer, SDL_GPUGraph
 {
 }
 
+typedef struct FakePipelineCache
+{
+    size_t initial_size;
+    Uint8 fingerprint[32];
+} FakePipelineCache;
+
+static SDL_GPUPipelineCache *Fake_CreatePipelineCache(SDL_GPURenderer *renderer, const SDL_GPUPipelineCacheCreateInfo *createinfo)
+{
+    FakePipelineCache *cache = (FakePipelineCache *)SDL_calloc(1, sizeof(*cache));
+    REQUIRE(cache != NULL);
+    cache->initial_size = createinfo->initial_data_size;
+    return (SDL_GPUPipelineCache *)cache;
+}
+
+static void *Fake_GetPipelineCacheData(SDL_GPURenderer *renderer, SDL_GPUPipelineCache *pipelineCache, size_t *dataSize)
+{
+    FakePipelineCache *cache = (FakePipelineCache *)pipelineCache;
+    static const Uint8 sample_payload[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
+    return SDL_GPU_PackPipelineCacheBlob(SDL_GPU_PIPELINECACHE_BACKEND_VULK, cache->fingerprint, sample_payload, sizeof(sample_payload), dataSize);
+}
+
+static void Fake_ReleasePipelineCache(SDL_GPURenderer *renderer, SDL_GPUPipelineCache *pipelineCache)
+{
+    SDL_free(pipelineCache);
+}
+
 static SDL_GPUCommandBuffer *Fake_AcquireCommandBuffer(SDL_GPURenderer *renderer)
 {
     return (SDL_GPUCommandBuffer *)SDL_calloc(1, sizeof(FakeCommandBuffer));
@@ -471,6 +497,8 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(CreateBuffer, Fake)
     ASSIGN_DRIVER_FUNC(CreateComputePipeline, Fake)
     ASSIGN_DRIVER_FUNC(CreateGraphicsPipeline, Fake)
+    ASSIGN_DRIVER_FUNC(CreatePipelineCache, Fake)
+    ASSIGN_DRIVER_FUNC(GetPipelineCacheData, Fake)
     ASSIGN_DRIVER_FUNC(CreateShader, Fake)
     ASSIGN_DRIVER_FUNC(CreateTexture, Fake)
     ASSIGN_DRIVER_FUNC(CreateTransferBuffer, Fake)
@@ -488,6 +516,7 @@ static SDL_GPUDevice *Fake_CreateDevice(bool debug_mode, bool prefer_low_power, 
     ASSIGN_DRIVER_FUNC(ReleaseBuffer, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseComputePipeline, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseGraphicsPipeline, Fake)
+    ASSIGN_DRIVER_FUNC(ReleasePipelineCache, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseTexture, Fake)
     ASSIGN_DRIVER_FUNC(ReleaseTransferBuffer, Fake)
     ASSIGN_DRIVER_FUNC(SetScissor, Fake)
@@ -1993,6 +2022,72 @@ static void wait_timeouts(void)
     SDL_Quit();
 }
 
+static void pipeline_cache_validation(void)
+{
+    SDL_GPUDevice *device;
+    SDL_GPUPipelineCache *cache;
+    SDL_GPUPipelineCacheCreateInfo info;
+    void *blob;
+    size_t blob_size = 999;
+    const void *payload = NULL;
+    size_t payload_size = 0;
+    Uint8 zero_fp[32];
+    Uint8 wrong_fp[32];
+
+    SDL_zeroa(zero_fp);
+    SDL_memset(wrong_fp, 0x5A, sizeof(wrong_fp));
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_InitSubSystem(SDL_INIT_VIDEO));
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, DRIVER_NAME);
+    REQUIRE(device != NULL);
+
+    /* Invalid parameters must fail cleanly */
+    CHECK(SDL_CreateGPUPipelineCache(NULL, NULL) == NULL);
+    SDL_zero(info);
+    info.initial_data = NULL;
+    info.initial_data_size = 128;
+    CHECK(SDL_CreateGPUPipelineCache(device, &info) == NULL);
+
+    CHECK(SDL_GetGPUPipelineCacheData(NULL, NULL, &blob_size) == NULL);
+    CHECK_INT((int)blob_size, 0);
+
+    /* NULL createinfo creates an empty cache */
+    cache = SDL_CreateGPUPipelineCache(device, NULL);
+    REQUIRE(cache != NULL);
+
+    CHECK(SDL_GetGPUPipelineCacheData(device, NULL, &blob_size) == NULL);
+    CHECK_INT((int)blob_size, 0);
+    CHECK(SDL_GetGPUPipelineCacheData(device, cache, NULL) == NULL);
+
+    /* Serialize and validate envelope integrity */
+    blob = SDL_GetGPUPipelineCacheData(device, cache, &blob_size);
+    REQUIRE(blob != NULL);
+    CHECK_INT((int)blob_size, (int)(SDL_GPU_PIPELINECACHE_HEADER_SIZE + 4));
+    CHECK(SDL_GPU_ValidatePipelineCacheBlob(blob, blob_size, SDL_GPU_PIPELINECACHE_BACKEND_VULK, zero_fp, &payload, &payload_size));
+    CHECK_INT((int)payload_size, 4);
+
+    /* Wrong backend, wrong fingerprint, truncated blob, trailing byte, and flipped CRC bit must all fail validation */
+    CHECK(!SDL_GPU_ValidatePipelineCacheBlob(blob, blob_size, SDL_GPU_PIPELINECACHE_BACKEND_D3D12, zero_fp, &payload, &payload_size));
+    CHECK(!SDL_GPU_ValidatePipelineCacheBlob(blob, blob_size, SDL_GPU_PIPELINECACHE_BACKEND_VULK, wrong_fp, &payload, &payload_size));
+    CHECK(!SDL_GPU_ValidatePipelineCacheBlob(blob, blob_size - 1, SDL_GPU_PIPELINECACHE_BACKEND_VULK, zero_fp, &payload, &payload_size));
+    CHECK(!SDL_GPU_ValidatePipelineCacheBlob(blob, 16, SDL_GPU_PIPELINECACHE_BACKEND_VULK, zero_fp, &payload, &payload_size));
+
+    ((Uint8 *)blob)[SDL_GPU_PIPELINECACHE_HEADER_SIZE] ^= 0x01;
+    CHECK(!SDL_GPU_ValidatePipelineCacheBlob(blob, blob_size, SDL_GPU_PIPELINECACHE_BACKEND_VULK, zero_fp, &payload, &payload_size));
+    ((Uint8 *)blob)[SDL_GPU_PIPELINECACHE_HEADER_SIZE] ^= 0x01;
+    CHECK(SDL_GPU_ValidatePipelineCacheBlob(blob, blob_size, SDL_GPU_PIPELINECACHE_BACKEND_VULK, zero_fp, &payload, &payload_size));
+
+    SDL_free(blob);
+
+    /* NULL pipeline_cache release is a safe no-op */
+    SDL_ReleaseGPUPipelineCache(device, NULL);
+    SDL_ReleaseGPUPipelineCache(device, cache);
+
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -2008,6 +2103,7 @@ static const RegressionCase cases[] = {
     { "dual_source_blending_validation", dual_source_blending_validation },
     { "overflow_and_invalid_enum_guards", overflow_and_invalid_enum_guards },
     { "wait_timeouts", wait_timeouts },
+    { "pipeline_cache_validation", pipeline_cache_validation },
     { NULL, NULL }
 };
 

@@ -715,6 +715,145 @@ void SDL_GPU_BlitCommon(
     Uint32 *blitPipelineCount,
     Uint32 *blitPipelineCapacity);
 
+// Self-validating pipeline cache binary envelope helpers (64-byte LE header)
+#define SDL_GPU_PIPELINECACHE_HEADER_SIZE   64u
+#define SDL_GPU_PIPELINECACHE_MAGIC         0x504C4453u /* "SDLP" */
+#define SDL_GPU_PIPELINECACHE_VERSION       1u
+#define SDL_GPU_PIPELINECACHE_BACKEND_VULK  0x4B4C5556u /* "VULK" */
+#define SDL_GPU_PIPELINECACHE_BACKEND_D3D12 0x32313344u /* "D312" */
+#define SDL_GPU_PIPELINECACHE_BACKEND_METAL 0x4C54454Du /* "METL" */
+#define SDL_GPU_PIPELINECACHE_BACKEND_WGPU  0x55504757u /* "WGPU" */
+
+static SDL_INLINE void SDL_GPU_WriteU32LE(Uint8 *dst, Uint32 value)
+{
+    dst[0] = (Uint8)(value & 0xFFu);
+    dst[1] = (Uint8)((value >> 8) & 0xFFu);
+    dst[2] = (Uint8)((value >> 16) & 0xFFu);
+    dst[3] = (Uint8)((value >> 24) & 0xFFu);
+}
+
+static SDL_INLINE Uint32 SDL_GPU_ReadU32LE(const Uint8 *src)
+{
+    return ((Uint32)src[0]) |
+           ((Uint32)src[1] << 8) |
+           ((Uint32)src[2] << 16) |
+           ((Uint32)src[3] << 24);
+}
+
+static SDL_INLINE void SDL_GPU_WriteU64LE(Uint8 *dst, Uint64 value)
+{
+    SDL_GPU_WriteU32LE(dst, (Uint32)(value & 0xFFFFFFFFu));
+    SDL_GPU_WriteU32LE(dst + 4, (Uint32)(value >> 32));
+}
+
+static SDL_INLINE Uint64 SDL_GPU_ReadU64LE(const Uint8 *src)
+{
+    return ((Uint64)SDL_GPU_ReadU32LE(src)) |
+           (((Uint64)SDL_GPU_ReadU32LE(src + 4)) << 32);
+}
+
+static SDL_INLINE bool SDL_GPU_ValidatePipelineCacheBlob(
+    const void *blob,
+    size_t blob_size,
+    Uint32 expected_backend,
+    const Uint8 expected_fingerprint[32],
+    const void **out_payload,
+    size_t *out_payload_size)
+{
+    const Uint8 *bytes;
+    Uint32 magic, version, backend, payload_crc, reserved, header_crc;
+    Uint64 payload_size_u64;
+    size_t payload_size;
+
+    *out_payload = NULL;
+    *out_payload_size = 0;
+
+    if (!blob || blob_size < SDL_GPU_PIPELINECACHE_HEADER_SIZE) {
+        return false;
+    }
+
+    bytes = (const Uint8 *)blob;
+    header_crc = SDL_GPU_ReadU32LE(bytes + 60);
+    if (SDL_crc32(0, bytes, 60) != header_crc) {
+        return false;
+    }
+
+    magic = SDL_GPU_ReadU32LE(bytes + 0);
+    version = SDL_GPU_ReadU32LE(bytes + 4);
+    backend = SDL_GPU_ReadU32LE(bytes + 8);
+    reserved = SDL_GPU_ReadU32LE(bytes + 56);
+    if (magic != SDL_GPU_PIPELINECACHE_MAGIC ||
+        version != SDL_GPU_PIPELINECACHE_VERSION ||
+        backend != expected_backend ||
+        reserved != 0) {
+        return false;
+    }
+
+    if (SDL_memcmp(bytes + 12, expected_fingerprint, 32) != 0) {
+        return false;
+    }
+
+    payload_size_u64 = SDL_GPU_ReadU64LE(bytes + 44);
+    if (payload_size_u64 != (Uint64)(blob_size - SDL_GPU_PIPELINECACHE_HEADER_SIZE)) {
+        return false;
+    }
+
+    payload_size = (size_t)payload_size_u64;
+    payload_crc = SDL_GPU_ReadU32LE(bytes + 52);
+    if (payload_size > 0) {
+        if (SDL_crc32(0, bytes + SDL_GPU_PIPELINECACHE_HEADER_SIZE, payload_size) != payload_crc) {
+            return false;
+        }
+        *out_payload = bytes + SDL_GPU_PIPELINECACHE_HEADER_SIZE;
+    } else if (payload_crc != 0) {
+        return false;
+    }
+
+    *out_payload_size = payload_size;
+    return true;
+}
+
+static SDL_INLINE void *SDL_GPU_PackPipelineCacheBlob(
+    Uint32 backend,
+    const Uint8 fingerprint[32],
+    const void *payload,
+    size_t payload_size,
+    size_t *out_blob_size)
+{
+    Uint8 *buf;
+    Uint32 payload_crc = 0;
+    Uint32 header_crc;
+
+    *out_blob_size = 0;
+    if (payload_size > SDL_SIZE_MAX - SDL_GPU_PIPELINECACHE_HEADER_SIZE) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+
+    buf = (Uint8 *)SDL_malloc(SDL_GPU_PIPELINECACHE_HEADER_SIZE + payload_size);
+    if (!buf) {
+        return NULL;
+    }
+
+    if (payload_size > 0 && payload != NULL) {
+        SDL_memcpy(buf + SDL_GPU_PIPELINECACHE_HEADER_SIZE, payload, payload_size);
+        payload_crc = SDL_crc32(0, buf + SDL_GPU_PIPELINECACHE_HEADER_SIZE, payload_size);
+    }
+
+    SDL_GPU_WriteU32LE(buf + 0, SDL_GPU_PIPELINECACHE_MAGIC);
+    SDL_GPU_WriteU32LE(buf + 4, SDL_GPU_PIPELINECACHE_VERSION);
+    SDL_GPU_WriteU32LE(buf + 8, backend);
+    SDL_memcpy(buf + 12, fingerprint, 32);
+    SDL_GPU_WriteU64LE(buf + 44, (Uint64)payload_size);
+    SDL_GPU_WriteU32LE(buf + 52, payload_crc);
+    SDL_GPU_WriteU32LE(buf + 56, 0);
+    header_crc = SDL_crc32(0, buf, 60);
+    SDL_GPU_WriteU32LE(buf + 60, header_crc);
+
+    *out_blob_size = SDL_GPU_PIPELINECACHE_HEADER_SIZE + payload_size;
+    return buf;
+}
+
 #ifdef __cplusplus
 }
 #endif // __cplusplus
@@ -745,6 +884,15 @@ struct SDL_GPUDevice
     SDL_GPUGraphicsPipeline *(*CreateGraphicsPipeline)(
         SDL_GPURenderer *driverData,
         const SDL_GPUGraphicsPipelineCreateInfo *createinfo);
+
+    SDL_GPUPipelineCache *(*CreatePipelineCache)(
+        SDL_GPURenderer *driverData,
+        const SDL_GPUPipelineCacheCreateInfo *createinfo);
+
+    void *(*GetPipelineCacheData)(
+        SDL_GPURenderer *driverData,
+        SDL_GPUPipelineCache *pipelineCache,
+        size_t *dataSize);
 
     SDL_GPUSampler *(*CreateSampler)(
         SDL_GPURenderer *driverData,
@@ -841,6 +989,10 @@ struct SDL_GPUDevice
     void (*ReleaseGraphicsPipeline)(
         SDL_GPURenderer *driverData,
         SDL_GPUGraphicsPipeline *graphicsPipeline);
+
+    void (*ReleasePipelineCache)(
+        SDL_GPURenderer *driverData,
+        SDL_GPUPipelineCache *pipelineCache);
 
     // Render Pass
 
@@ -1346,6 +1498,8 @@ struct SDL_GPUDevice
     ASSIGN_DRIVER_FUNC(GetDeviceProperties, name)      \
     ASSIGN_DRIVER_FUNC(CreateComputePipeline, name)         \
     ASSIGN_DRIVER_FUNC(CreateGraphicsPipeline, name)        \
+    ASSIGN_DRIVER_FUNC(CreatePipelineCache, name)           \
+    ASSIGN_DRIVER_FUNC(GetPipelineCacheData, name)          \
     ASSIGN_DRIVER_FUNC(CreateSampler, name)                 \
     ASSIGN_DRIVER_FUNC(CreateShader, name)                  \
     ASSIGN_DRIVER_FUNC(CreateTexture, name)                 \
@@ -1366,6 +1520,7 @@ struct SDL_GPUDevice
     ASSIGN_DRIVER_FUNC(ReleaseShader, name)                 \
     ASSIGN_DRIVER_FUNC(ReleaseComputePipeline, name)        \
     ASSIGN_DRIVER_FUNC(ReleaseGraphicsPipeline, name)       \
+    ASSIGN_DRIVER_FUNC(ReleasePipelineCache, name)          \
     ASSIGN_DRIVER_FUNC(BeginRenderPass, name)               \
     ASSIGN_DRIVER_FUNC(BindGraphicsPipeline, name)          \
     ASSIGN_DRIVER_FUNC(SetViewport, name)                   \

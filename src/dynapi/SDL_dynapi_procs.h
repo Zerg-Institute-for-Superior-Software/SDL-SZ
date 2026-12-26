@@ -1554,3 +1554,6 @@ SDL_DYNAPI_PROC(bool,SDL_WaitForGPUFencesTimeout,(SDL_GPUDevice *a,bool b,SDL_GP
 SDL_DYNAPI_PROC(bool,SDL_GL_MakeContextCurrentNoSurface,(SDL_GLContext a),(a),return)
 SDL_DYNAPI_PROC(SDL_AppResult,SDL_IterateMainCallbacks,(bool a),(a),return)
 SDL_DYNAPI_PROC(void,SDL_QuitMainCallbacks,(SDL_AppResult a),(a),)
+SDL_DYNAPI_PROC(SDL_GPUPipelineCache*,SDL_CreateGPUPipelineCache,(SDL_GPUDevice *a,const SDL_GPUPipelineCacheCreateInfo *b),(a,b),return)
+SDL_DYNAPI_PROC(void*,SDL_GetGPUPipelineCacheData,(SDL_GPUDevice *a,SDL_GPUPipelineCache *b,size_t *c),(a,b,c),return)
+SDL_DYNAPI_PROC(void,SDL_ReleaseGPUPipelineCache,(SDL_GPUDevice *a,SDL_GPUPipelineCache *b),(a,b),)

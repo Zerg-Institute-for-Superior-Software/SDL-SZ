@@ -1519,3 +1519,6 @@ _SDL_WaitForGPUFencesTimeout
 _SDL_GL_MakeContextCurrentNoSurface
 _SDL_IterateMainCallbacks
 _SDL_QuitMainCallbacks
+_SDL_CreateGPUPipelineCache
+_SDL_GetGPUPipelineCacheData
+_SDL_ReleaseGPUPipelineCache

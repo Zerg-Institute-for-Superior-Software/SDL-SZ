@@ -4,7 +4,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const SDL_SZ_TOTAL_API_COUNT: usize = 1501;
+pub const SDL_SZ_TOTAL_API_COUNT: usize = 1504;
 pub const SDL_SZ_NATIVE_API_COUNT: usize = 142;
 
 pub const SDL_HINT_SZ_AUTOMATION_ENDPOINT: &[u8] = b"SDL_SZ_AUTOMATION_ENDPOINT\0";
@@ -66,6 +66,8 @@ pub struct SDL_GPUGraphicsPipeline { _private: [u8; 0] }
 pub struct SDL_GPUIOQueue { _private: [u8; 0] }
 #[repr(C)]
 pub struct SDL_GPUMeshPipeline { _private: [u8; 0] }
+#[repr(C)]
+pub struct SDL_GPUPipelineCache { _private: [u8; 0] }
 #[repr(C)]
 pub struct SDL_GPURenderPass { _private: [u8; 0] }
 #[repr(C)]

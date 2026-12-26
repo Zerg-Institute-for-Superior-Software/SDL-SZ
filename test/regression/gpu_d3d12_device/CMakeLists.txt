@@ -26,4 +26,5 @@ add_sdl_regression_test(gpu_d3d12_device
         failed_compute_pipeline_creation
         structured_buffer_stride
         wait_for_fences_timeout
+        pipeline_cache_roundtrip
 )

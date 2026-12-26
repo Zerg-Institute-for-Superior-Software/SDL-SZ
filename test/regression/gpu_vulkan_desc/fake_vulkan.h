@@ -96,6 +96,11 @@ static struct
     int num_named_command_buffers;
     char last_command_pool_name[256];
     char last_command_buffer_name[256];
+    VkPipelineCache last_graphics_pipeline_cache;
+    VkPipelineCache last_compute_pipeline_cache;
+    size_t last_pipeline_cache_initial_size;
+    bool pipeline_cache_incomplete_once;
+    Uint8 pipeline_cache_uuid[16];
 } fake;
 
 static void FakeError(const char *message)
@@ -315,12 +320,88 @@ static VkResult FakeCreatePipeline(const char *function, VkPipelineLayout layout
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo *infos, const VkAllocationCallbacks *allocator, VkPipeline *pipelines)
 {
     FakeFind(VK_OBJECT_TYPE_RENDER_PASS, FAKE_HANDLE(infos->renderPass));
+    if (cache != VK_NULL_HANDLE) {
+        FakeFind(VK_OBJECT_TYPE_PIPELINE_CACHE, FAKE_HANDLE(cache));
+    }
+    fake.last_graphics_pipeline_cache = cache;
     return FakeCreatePipeline("vkCreateGraphicsPipelines", infos->layout, pipelines);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateComputePipelines(VkDevice device, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo *infos, const VkAllocationCallbacks *allocator, VkPipeline *pipelines)
 {
+    if (cache != VK_NULL_HANDLE) {
+        FakeFind(VK_OBJECT_TYPE_PIPELINE_CACHE, FAKE_HANDLE(cache));
+    }
+    fake.last_compute_pipeline_cache = cache;
     return FakeCreatePipeline("vkCreateComputePipelines", infos->layout, pipelines);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreatePipelineCache(VkDevice device, const VkPipelineCacheCreateInfo *info, const VkAllocationCallbacks *allocator, VkPipelineCache *cache)
+{
+    FakeObject *object;
+    *cache = VK_NULL_HANDLE;
+    fake.last_pipeline_cache_initial_size = info ? info->initialDataSize : 0;
+    if (FakeFails("vkCreatePipelineCache")) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    object = FakeCreate(VK_OBJECT_TYPE_PIPELINE_CACHE);
+    if (info && info->initialDataSize > 0 && info->pInitialData != NULL) {
+        object->memory = SDL_malloc(info->initialDataSize);
+        if (object->memory) {
+            SDL_memcpy(object->memory, info->pInitialData, info->initialDataSize);
+            object->size = info->initialDataSize;
+        }
+    } else {
+        static const Uint8 default_data[16] = {
+            0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x42, 0x55, 0x46, 0x31, 0xAA, 0xBB, 0xCC, 0xDD
+        };
+        object->memory = SDL_malloc(sizeof(default_data));
+        if (object->memory) {
+            SDL_memcpy(object->memory, default_data, sizeof(default_data));
+            object->size = sizeof(default_data);
+        }
+    }
+    *cache = (VkPipelineCache)(uintptr_t)object;
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPipelineCacheData(VkDevice device, VkPipelineCache cache, size_t *data_size, void *data)
+{
+    FakeObject *object = FakeFind(VK_OBJECT_TYPE_PIPELINE_CACHE, FAKE_HANDLE(cache));
+    if (!object) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (FakeFails("vkGetPipelineCacheData")) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    if (data == NULL) {
+        *data_size = (size_t)object->size;
+        return VK_SUCCESS;
+    }
+    if (fake.pipeline_cache_incomplete_once) {
+        fake.pipeline_cache_incomplete_once = false;
+        *data_size = (size_t)(object->size > 4 ? object->size - 4 : object->size);
+        return VK_INCOMPLETE;
+    }
+    if (*data_size < (size_t)object->size) {
+        return VK_INCOMPLETE;
+    }
+    *data_size = (size_t)object->size;
+    if (object->size > 0 && object->memory) {
+        SDL_memcpy(data, object->memory, (size_t)object->size);
+    }
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkDestroyPipelineCache(VkDevice device, VkPipelineCache cache, const VkAllocationCallbacks *allocator)
+{
+    FakeObject *object = FakeFind(VK_OBJECT_TYPE_PIPELINE_CACHE, FAKE_HANDLE(cache));
+    if (object) {
+        SDL_free(object->memory);
+        object->memory = NULL;
+    }
+    FakeDestroy(VK_OBJECT_TYPE_PIPELINE_CACHE, FAKE_HANDLE(cache));
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkDestroyPipeline(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks *allocator)
@@ -789,6 +870,10 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceProperties(VkPhysicalD
 
     SDL_zerop(properties);
     properties->apiVersion = VK_API_VERSION_1_0;
+    properties->vendorID = 0x1234;
+    properties->deviceID = 0x5678;
+    properties->driverVersion = 0x00010002;
+    SDL_memcpy(properties->pipelineCacheUUID, fake.pipeline_cache_uuid, sizeof(properties->pipelineCacheUUID));
     properties->deviceType = fake.device_types[index];
     properties->limits.bufferImageGranularity = fake.buffer_image_granularity;
     properties->limits.maxUniformBufferRange = FakeMaxUniformBufferRange();
@@ -837,6 +922,7 @@ static const struct
     FAKE_FUNCTION(vkCreateImage),
     FAKE_FUNCTION(vkCreateImageView),
     FAKE_FUNCTION(vkCreateInstance),
+    FAKE_FUNCTION(vkCreatePipelineCache),
     FAKE_FUNCTION(vkCreatePipelineLayout),
     FAKE_FUNCTION(vkCreateQueryPool),
     FAKE_FUNCTION(vkCreateRenderPass),
@@ -853,6 +939,7 @@ static const struct
     FAKE_FUNCTION(vkDestroyImageView),
     FAKE_FUNCTION(vkDestroyInstance),
     FAKE_FUNCTION(vkDestroyPipeline),
+    FAKE_FUNCTION(vkDestroyPipelineCache),
     FAKE_FUNCTION(vkDestroyPipelineLayout),
     FAKE_FUNCTION(vkDestroyQueryPool),
     FAKE_FUNCTION(vkDestroyRenderPass),
@@ -874,6 +961,7 @@ static const struct
     FAKE_FUNCTION(vkGetPhysicalDeviceImageFormatProperties),
     FAKE_FUNCTION(vkGetPhysicalDeviceMemoryProperties),
     FAKE_FUNCTION(vkGetPhysicalDeviceProperties),
+    FAKE_FUNCTION(vkGetPipelineCacheData),
     FAKE_FUNCTION(vkGetPhysicalDeviceQueueFamilyProperties),
     FAKE_FUNCTION(vkMapMemory),
     FAKE_FUNCTION(vkQueueSubmit),

@@ -3984,6 +3984,33 @@ static void unaligned_copy(void)
     }
 }
 
+static void pipeline_cache_noop_lifecycle(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUPipelineCache *cache = SDL_CreateGPUPipelineCache(device, NULL);
+    SDL_GPUPipelineCacheCreateInfo info;
+    SDL_GPUPipelineCache *reloaded;
+    void *blob;
+    size_t blob_size = 0;
+
+    REQUIRE(cache != NULL);
+    blob = SDL_GetGPUPipelineCacheData(device, cache, &blob_size);
+    REQUIRE(blob != NULL);
+    CHECK_INT((int)blob_size, (int)SDL_GPU_PIPELINECACHE_HEADER_SIZE);
+
+    SDL_zero(info);
+    info.initial_data = blob;
+    info.initial_data_size = blob_size;
+    reloaded = SDL_CreateGPUPipelineCache(device, &info);
+    REQUIRE(reloaded != NULL);
+
+    SDL_free(blob);
+    SDL_ReleaseGPUPipelineCache(device, reloaded);
+    SDL_ReleaseGPUPipelineCache(device, cache);
+    CHECK_INT(fake.num_errors, 0);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -4062,6 +4089,7 @@ static const RegressionCase cases[] = {
     { "copy_small_sizes", copy_small_sizes },
     { "depth_download_padding", depth_download_padding },
     { "unaligned_copy", unaligned_copy },
+    { "pipeline_cache_noop_lifecycle", pipeline_cache_noop_lifecycle },
     { NULL, NULL }
 };
 

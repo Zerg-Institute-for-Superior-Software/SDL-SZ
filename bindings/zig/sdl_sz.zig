@@ -2,7 +2,7 @@
 // Licensed under the zlib license (see LICENSE.txt).
 const std = @import("std");
 
-pub const total_api_count: usize = 1501;
+pub const total_api_count: usize = 1504;
 pub const native_api_count: usize = 142;
 
 pub const Error = error{ SdlError, InvalidBufferLength };
@@ -44,6 +44,7 @@ pub const SDL_GPUFence = opaque {};
 pub const SDL_GPUGraphicsPipeline = opaque {};
 pub const SDL_GPUIOQueue = opaque {};
 pub const SDL_GPUMeshPipeline = opaque {};
+pub const SDL_GPUPipelineCache = opaque {};
 pub const SDL_GPURenderPass = opaque {};
 pub const SDL_GPURenderState = opaque {};
 pub const SDL_GPUSampler = opaque {};

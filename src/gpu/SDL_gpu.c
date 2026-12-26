@@ -1493,6 +1493,61 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
     return pipeline;
 }
 
+SDL_GPUPipelineCache *SDL_CreateGPUPipelineCache(
+    SDL_GPUDevice *device,
+    const SDL_GPUPipelineCacheCreateInfo *createinfo)
+{
+    SDL_GPUPipelineCacheCreateInfo emptyInfo;
+
+    CHECK_DEVICE_MAGIC(device, NULL);
+
+    if (createinfo == NULL) {
+        SDL_zero(emptyInfo);
+        createinfo = &emptyInfo;
+    } else {
+        CHECK_PARAM(createinfo->initial_data == NULL && createinfo->initial_data_size > 0) {
+            SDL_InvalidParamError("initial_data");
+            return NULL;
+        }
+    }
+
+    if (!device->CreatePipelineCache) {
+        SDL_Unsupported();
+        return NULL;
+    }
+
+    return device->CreatePipelineCache(device->driverData, createinfo);
+}
+
+void *SDL_GetGPUPipelineCacheData(
+    SDL_GPUDevice *device,
+    SDL_GPUPipelineCache *pipeline_cache,
+    size_t *data_size)
+{
+    if (data_size != NULL) {
+        *data_size = 0;
+    }
+
+    CHECK_DEVICE_MAGIC(device, NULL);
+
+    CHECK_PARAM(pipeline_cache == NULL) {
+        SDL_InvalidParamError("pipeline_cache");
+        return NULL;
+    }
+
+    CHECK_PARAM(data_size == NULL) {
+        SDL_InvalidParamError("data_size");
+        return NULL;
+    }
+
+    if (!device->GetPipelineCacheData) {
+        SDL_Unsupported();
+        return NULL;
+    }
+
+    return device->GetPipelineCacheData(device->driverData, pipeline_cache, data_size);
+}
+
 SDL_GPUSampler *SDL_CreateGPUSampler(
     SDL_GPUDevice *device,
     const SDL_GPUSamplerCreateInfo *createinfo)
@@ -2092,6 +2147,25 @@ void SDL_ReleaseGPUGraphicsPipeline(
     device->ReleaseGraphicsPipeline(
         device->driverData,
         graphics_pipeline);
+}
+
+void SDL_ReleaseGPUPipelineCache(
+    SDL_GPUDevice *device,
+    SDL_GPUPipelineCache *pipeline_cache)
+{
+    if (pipeline_cache == NULL) {
+        return;
+    }
+
+    CHECK_DEVICE_MAGIC(device, );
+
+    if (!device->ReleasePipelineCache) {
+        return;
+    }
+
+    device->ReleasePipelineCache(
+        device->driverData,
+        pipeline_cache);
 }
 
 // Command Buffer
