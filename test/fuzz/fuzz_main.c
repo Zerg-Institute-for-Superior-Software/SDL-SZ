@@ -294,7 +294,7 @@ int main(int argc, char **argv)
         }
     }
 
-    fprintf(stdout, "fuzz_main: OK (%zu seeds, %zu total executions)\n", corpus.count, total_execs);
+    fprintf(stdout, "fuzz_main: OK (%llu seeds, %llu total executions)\n", (unsigned long long)corpus.count, (unsigned long long)total_execs);
 
     SDL_free(mut_buf);
     for (size_t i = 0; i < corpus.count; ++i) {

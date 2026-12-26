@@ -66,18 +66,6 @@ to a situation where the program can segfault.
 */
 #define GUARD_ROWS (2)
 
-/**
-Returns colorkey info for a surface
-*/
-static Uint32 get_colorkey(SDL_Surface *src)
-{
-    Uint32 key = 0;
-    if (SDL_SurfaceHasColorKey(src)) {
-        SDL_GetSurfaceColorKey(src, &key);
-    }
-    return key;
-}
-
 // rotate (sx, sy) by (angle, center) into (dx, dy)
 static void rotate(double sx, double sy, double sinangle, double cosangle, const SDL_FPoint *center, double *dx, double *dy)
 {

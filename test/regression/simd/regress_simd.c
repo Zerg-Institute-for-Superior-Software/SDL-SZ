@@ -360,8 +360,8 @@ static void blit_swizzle_and_copy_guard_pages(void)
                                 }
                                 if (!row_ok) {
                                     CHECK(!"Blit pixel mismatch between SIMD and scalar");
-                                    printf("  tier=%s pair=%zu w=%d h=%d pad=%d edge=%d y=%d\n",
-                                           tiers[ti].name, pi, w, h, pitch_pads[ppi], (int)edge, y);
+                                    printf("  tier=%s pair=%llu w=%d h=%d pad=%d edge=%d y=%d\n",
+                                           tiers[ti].name, (unsigned long long)pi, w, h, pitch_pads[ppi], (int)edge, y);
                                     break;
                                 }
                             }
@@ -815,8 +815,8 @@ static void yuv_to_rgb_guard_pages(void)
                         CHECK(guard_buf_check_poison(&rbuf));
                         if (SDL_memcmp(rbuf.ptr, ref_rgb.ptr, rsize) != 0) {
                             CHECK(!"YUV->RGB mismatch between SIMD and scalar");
-                            printf("  tier=%s yuv=%zu rgb=%zu w=%d h=%d edge=%d\n",
-                                   tiers[ti].name, yi, ri, w, h, (int)edge);
+                            printf("  tier=%s yuv=%llu rgb=%llu w=%d h=%d edge=%d\n",
+                                   tiers[ti].name, (unsigned long long)yi, (unsigned long long)ri, w, h, (int)edge);
                         }
 
                         guard_buf_free(&ybuf);
@@ -2374,7 +2374,11 @@ static void surface_blit_yuv_new_simd_guard_pages(void)
                         REQUIRE(SDL_ConvertPixels(w, h, yuv2yuv[si], sb.ptr, (int)sp, yuv2yuv[di_f], db.ptr, (int)dp));
                         CHECK(guard_buf_check_poison(&sb));
                         CHECK(guard_buf_check_poison(&db));
-                        CHECK(SDL_memcmp(db.ptr, ref_d.ptr, dsz) == 0);
+                        if (SDL_memcmp(db.ptr, ref_d.ptr, dsz) != 0) {
+                            CHECK(!"YUV->YUV mismatch between SIMD and scalar");
+                            printf("  tier=%s src=%s dst=%s w=%d h=%d dsz=%llu\n",
+                                   tiers[ti].name, SDL_GetPixelFormatName(yuv2yuv[si]), SDL_GetPixelFormatName(yuv2yuv[di_f]), w, h, (unsigned long long)dsz);
+                        }
                         guard_buf_free(&sb);
                         guard_buf_free(&db);
                     }

@@ -521,7 +521,18 @@ int posix_fallocate(int fd, off_t offset, off_t size)
         errno = leftover_errno;
         return fallocate_error;
     }
+#ifdef SDL_PLATFORM_LINUX
     return fallocate(fd, 0, offset, size) == 0 ? 0 : errno;
+#else
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        return errno;
+    }
+    if (offset + size > st.st_size) {
+        return ftruncate(fd, offset + size) == 0 ? 0 : errno;
+    }
+    return 0;
+#endif
 }
 
 static SDL_NotificationID show_with_sound(const char *sound)

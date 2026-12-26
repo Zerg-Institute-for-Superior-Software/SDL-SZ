@@ -53,7 +53,7 @@ static void mebibytes(void)
     int i;
 
     for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
-        SDL_SystemRAM = 0; /* it is only read once */
+        SDL_SetAtomicInt(&SDL_SystemRAM, -1); /* it is only read once */
         memory_size = sizes[i] * 1024 * 1024;
         CHECK_INT(SDL_GetSystemRAM(), sizes[i]);
     }
@@ -74,12 +74,12 @@ status_t get_system_info(system_info *info)
 /* The memory that the system can't use counts as well */
 static void mebibytes(void)
 {
-    SDL_SystemRAM = 0;
+    SDL_SetAtomicInt(&SDL_SystemRAM, -1);
     fake_info.max_pages = 8192 * PAGES_PER_MIB;
     fake_info.ignored_pages = 0;
     CHECK_INT(SDL_GetSystemRAM(), 8192);
 
-    SDL_SystemRAM = 0; /* it is only read once */
+    SDL_SetAtomicInt(&SDL_SystemRAM, -1); /* it is only read once */
     fake_info.max_pages = 8000 * PAGES_PER_MIB;
     fake_info.ignored_pages = 192 * PAGES_PER_MIB;
     CHECK_INT(SDL_GetSystemRAM(), 8192);

@@ -168,7 +168,12 @@ static void large_transfers(void)
     if (sizeof(size_t) < 8) {
         SKIP("needs a 64-bit address space");
     }
-    buffer = (Uint8 *)mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#ifdef MAP_NORESERVE
+    const int map_flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#else
+    const int map_flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#endif
+    buffer = (Uint8 *)mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, map_flags, -1, 0);
     if (buffer == MAP_FAILED) {
         SKIP("can't reserve the address space");
     }

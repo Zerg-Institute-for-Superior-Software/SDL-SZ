@@ -246,6 +246,7 @@ static void report_out_of_memory(void)
 {
     bool failed = true;
     void *mem;
+    void *extra[10];
     int i;
 
     /* Initialize the process environment before tracking allocations so SDL_Log()
@@ -256,6 +257,13 @@ static void report_out_of_memory(void)
     SDLTest_TrackAllocations();
     mem = SDL_malloc(FIRST_SIZE);
     REQUIRE(mem != NULL);
+    /* Allocate enough extra blocks so the formatted report exceeds the initial
+     * 256-byte capacity even without stack symbol frames, exercising both the
+     * initial allocation failure and growth realloc() OOM cleanup paths. */
+    for (i = 0; i < (int)SDL_arraysize(extra); ++i) {
+        extra[i] = SDL_malloc(OTHER_SIZE);
+        REQUIRE(extra[i] != NULL);
+    }
 
     /* The first call may also initialize something that is kept */
     CHECK_INT(CountBlocks(FIRST_SIZE), 1);
@@ -274,8 +282,11 @@ static void report_out_of_memory(void)
         CHECK_INT(SDL_GetAtomicInt(&num_blocks), before);
     }
 
-    /* At least for the empty report, the title, the block and the total */
-    CHECK(i > 4);
+    /* At least the initial allocation and one capacity-doubling growth realloc */
+    CHECK(i >= 2);
+    for (i = 0; i < (int)SDL_arraysize(extra); ++i) {
+        SDL_free(extra[i]);
+    }
     SDL_free(mem);
 }
 

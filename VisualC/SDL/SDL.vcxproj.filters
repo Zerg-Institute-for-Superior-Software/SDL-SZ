@@ -789,6 +789,12 @@
     <ClInclude Include="..\..\src\video\yuv2rgb\yuv_rgb.h">
       <Filter>video\yuv2rgb</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\video\yuv2rgb\yuv_rgb_avx2.h">
+      <Filter>video\yuv2rgb</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\video\yuv2rgb\yuv_rgb_avx2_func.h">
+      <Filter>video\yuv2rgb</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\video\yuv2rgb\yuv_rgb_sse_func.h">
       <Filter>video\yuv2rgb</Filter>
     </ClInclude>
@@ -2168,6 +2174,9 @@
     </ClCompile>
     <ClCompile Include="..\..\src\tray\windows\SDL_tray.c">
       <Filter>tray\windows</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\video\yuv2rgb\yuv_rgb_avx2.c">
+      <Filter>video\yuv2rgb</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\video\yuv2rgb\yuv_rgb_lsx.c">
       <Filter>video\yuv2rgb</Filter>

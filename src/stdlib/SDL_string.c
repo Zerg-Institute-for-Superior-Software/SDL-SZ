@@ -2149,6 +2149,7 @@ int SDL_swprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, SDL_PRINTF_
     return result;
 }
 
+#if defined(HAVE_VSNPRINTF)
 /* Fast zero-alloc single-pass C-locale formatter for common specifiers
  * (%d/%i/%u/%x/%X/%o/%s/%c/%f/%F/%%). Returns -1 on any exotic or ambiguous
  * specifier so the caller falls back cleanly to vsnprintf / full formatter. */
@@ -2165,7 +2166,7 @@ static const char sdl_digits200[200] = {
     '9','0','9','1','9','2','9','3','9','4','9','5','9','6','9','7','9','8','9','9'
 };
 
-SDL_FORCE_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
+static SDL_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
 {
     char *p = end;
     while (val >= 100000000ULL) {
@@ -2195,7 +2196,7 @@ SDL_FORCE_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
     return (size_t)(end - p);
 }
 
-SDL_FORCE_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out_len, const char *src, size_t n)
+static SDL_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out_len, const char *src, size_t n)
 {
     const size_t pos = *out_len;
     if (pos < limit) {
@@ -2208,7 +2209,7 @@ SDL_FORCE_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out_len, c
     *out_len = pos + n;
 }
 
-SDL_FORCE_INLINE void sdl_fast_emit_rep(char *text, size_t limit, size_t *out_len, char ch, size_t n)
+static SDL_INLINE void sdl_fast_emit_rep(char *text, size_t limit, size_t *out_len, char ch, size_t n)
 {
     const size_t pos = *out_len;
     if (pos < limit) {
@@ -2677,7 +2678,6 @@ static int SDL_vsnprintf_fast(char *text, size_t maxlen, const char *fmt, va_lis
     return (int)out_len;
 }
 
-#if defined(HAVE_VSNPRINTF)
 int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, const char *fmt, va_list ap)
 {
     if (!fmt) {

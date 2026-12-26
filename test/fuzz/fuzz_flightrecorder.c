@@ -35,7 +35,9 @@ int LLVMFuzzerTestOneInput(const Uint8 *data, size_t size)
         if (io) {
             SDL_FlightRecorderStats stats;
             SDL_zero(stats);
-            (void)SDL_ValidateFlightRecordingIO(io, true, &stats);
+            if (SDL_ValidateFlightRecordingIO(io, true, &stats)) {
+                (void)stats;
+            }
         }
     }
 

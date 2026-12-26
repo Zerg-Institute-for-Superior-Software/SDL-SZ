@@ -1749,8 +1749,8 @@ static bool GPUIO_DecompressIntoStaging(
             return false;
         }
         if (actual_size != expected_uncomp) {
-            SDL_snprintf(errbuf, errbuf_size, "Custom decompressor produced %zu bytes, expected %zu",
-                         actual_size, expected_uncomp);
+            SDL_snprintf(errbuf, errbuf_size, "Custom decompressor produced %" SDL_PRIu64 " bytes, expected %" SDL_PRIu64,
+                         (Uint64)actual_size, (Uint64)expected_uncomp);
             return false;
         }
         return true;

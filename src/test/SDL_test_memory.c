@@ -451,7 +451,7 @@ void SDLTest_LogAllocations(void)
 
 #define ADD_LINE()                                                                 \
     do {                                                                           \
-        const size_t line_len = SDL_strlen(line);                                  \
+        const size_t line_len = SDL_strnlen(line, sizeof(line) - 1u);              \
         if (message_len + line_len + 1u > message_cap) {                           \
             size_t new_cap = message_cap;                                          \
             while (new_cap < message_len + line_len + 1u) {                        \
@@ -472,8 +472,11 @@ void SDLTest_LogAllocations(void)
             message = tmp;                                                         \
             message_cap = new_cap;                                                 \
         }                                                                          \
-        SDL_memcpy(message + message_len, line, line_len + 1u);                    \
+        if (line_len > 0u) {                                                       \
+            SDL_memcpy(message + message_len, line, line_len);                     \
+        }                                                                          \
         message_len += line_len;                                                   \
+        message[message_len] = '\0';                                               \
     } while (0)
 
     SDL_strlcpy(line, "Memory allocations:\n", sizeof(line));

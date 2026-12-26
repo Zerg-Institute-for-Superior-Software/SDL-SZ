@@ -42,7 +42,7 @@ static void to_date_time(void)
     int i;
 
     for (i = 0; i < SDL_arraysize(tests); ++i) {
-        printf("%" SDL_PRIs64 " ns\n", tests[i].ticks);
+        printf("%lld ns\n", (long long)tests[i].ticks);
         SDL_memset(&dt, 0xFF, sizeof(dt));
         CHECK(SDL_TimeToDateTime(tests[i].ticks, &dt, false));
         CHECK_INT(dt.year, tests[i].dt.year);
@@ -61,7 +61,7 @@ static void to_date_time(void)
         result = 0;
         if (!SDL_TimeToDateTime(ticks, &dt, false) || !SDL_DateTimeToTime(&dt, &result) || result != ticks) {
             if (wrong++ == 0) {
-                printf("%" SDL_PRIs64 " ns became %" SDL_PRIs64 " ns\n", ticks, result);
+                printf("%lld ns became %lld ns\n", (long long)ticks, (long long)result);
             }
         }
     }

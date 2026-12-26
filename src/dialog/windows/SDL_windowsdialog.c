@@ -1076,7 +1076,7 @@ void windows_ShowFolderDialog(void *ptr)
         } else {
             SDL_SetError("The selected folder isn't part of the file system");
         }
-        CoTaskMemFree(lpItem);
+        CoTaskMemFree((LPVOID)lpItem);
         const char *files[2] = { chosen_file, NULL };
         callback(userdata, chosen_file ? (const char * const *) files : NULL, -1);
         SDL_free(chosen_file);

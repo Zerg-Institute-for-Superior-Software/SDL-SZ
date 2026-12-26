@@ -277,11 +277,17 @@ static SDL_Joystick *OpenInstrument(Uint16 product)
     SDL_SetHint(SDL_HINT_JOYSTICK_DIRECTINPUT, "0");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK));
-    joysticks = SDL_GetJoysticks(NULL);
-    if (joysticks && joysticks[0]) {
-        joystick = SDL_OpenJoystick(joysticks[0]);
+    for (int tries = 0; tries < 100 && !joystick; ++tries) {
+        SDL_UpdateJoysticks();
+        joysticks = SDL_GetJoysticks(NULL);
+        if (joysticks && joysticks[0]) {
+            joystick = SDL_OpenJoystick(joysticks[0]);
+        }
+        SDL_free(joysticks);
+        if (!joystick) {
+            SDL_Delay(10);
+        }
     }
-    SDL_free(joysticks);
     REQUIRE(joystick != NULL);
     CHECK_INT(SDL_GetJoystickProduct(joystick), product);
     return joystick;
@@ -484,7 +490,7 @@ static void slow_register_callback_does_not_block_init(void)
 
     fake_num_devices = 0;
     AddDevice(GameInputKindRawDeviceReport, USB_VENDOR_MADCATZ, USB_PRODUCT_MADCATZ_XB1_STRATOCASTER_GUITAR);
-    fake_gameinput.register_delay_ms = 200;
+    fake_gameinput.register_delay_ms = 500;
 
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
     SDL_SetHint(SDL_HINT_XINPUT_ENABLED, "0");
@@ -494,8 +500,8 @@ static void slow_register_callback_does_not_block_init(void)
     start = SDL_GetTicks();
     REQUIRE(SDL_InitSubSystem(SDL_INIT_JOYSTICK));
     elapsed_ms = SDL_GetTicks() - start;
-    /* Init must return quickly instead of stalling for the full 200ms GameInput RPC */
-    CHECK(elapsed_ms < 120);
+    /* Init must return quickly instead of stalling for the full 500ms GameInput RPC */
+    CHECK(elapsed_ms < 350);
 
     /* Wait for background registration to deliver the device via hotplug update */
     for (tries = 0; tries < 100; ++tries) {

@@ -95,7 +95,11 @@ static void *SDLCALL spy_calloc(size_t nmemb, size_t size)
 
 static void calloc_overflow_and_oom(void)
 {
-    const size_t half_max = ((size_t)1 << (sizeof(size_t) * 4));
+    volatile size_t half_max = ((size_t)1 << (sizeof(size_t) * 4));
+    volatile size_t half_plus_one = (SDL_SIZE_MAX / 2u) + 1u;
+    volatile size_t two = 2u;
+    volatile size_t zero = 0u;
+    volatile size_t max_sz = SDL_SIZE_MAX;
 
     SDL_GetMemoryFunctions(&g_orig_malloc, &g_orig_calloc, &g_orig_realloc, &g_orig_free);
     SDL_SetAtomicInt(&g_custom_calloc_calls, 0);
@@ -108,18 +112,18 @@ static void calloc_overflow_and_oom(void)
     CHECK(SDL_strlen(SDL_GetError()) > 0);
 
     SDL_ClearError();
-    p = SDL_calloc((SDL_SIZE_MAX / 2u) + 1u, 2u);
+    p = SDL_calloc(half_plus_one, two);
     CHECK(p == NULL);
     CHECK_INT(SDL_GetAtomicInt(&g_custom_calloc_calls), 0);
     CHECK(SDL_strlen(SDL_GetError()) > 0);
 
     /* Zero arguments must normalize to (1, 1) and succeed cleanly */
-    p = SDL_calloc(0u, SDL_SIZE_MAX);
+    p = SDL_calloc(zero, max_sz);
     REQUIRE(p != NULL);
     CHECK_INT(SDL_GetAtomicInt(&g_custom_calloc_calls), 1);
     SDL_free(p);
 
-    p = SDL_calloc(SDL_SIZE_MAX, 0u);
+    p = SDL_calloc(max_sz, zero);
     REQUIRE(p != NULL);
     CHECK_INT(SDL_GetAtomicInt(&g_custom_calloc_calls), 2);
     SDL_free(p);
@@ -192,21 +196,45 @@ static void aligned_alloc_pow2_and_nonpow2(void)
 /* Case 4: SDL_memcmp / SDL_memmove / SDL_memcpy / unaligned memset2/memset4 */
 /* ------------------------------------------------------------------------- */
 
+#if SDL_DYNAMIC_API
+#define CALL_SDL_MEMCMP  SDL_memcmp_REAL
+#define CALL_SDL_MEMMOVE SDL_memmove_REAL
+#define CALL_SDL_MEMCPY  SDL_memcpy_REAL
+#else
+#ifdef SDL_memcmp
+#undef SDL_memcmp
+#endif
+#ifdef SDL_memmove
+#undef SDL_memmove
+#endif
+#ifdef SDL_memcpy
+#undef SDL_memcpy
+#endif
+#define CALL_SDL_MEMCMP  SDL_memcmp
+#define CALL_SDL_MEMMOVE SDL_memmove
+#define CALL_SDL_MEMCPY  SDL_memcpy
+#endif
+
 static void mem_primitives_edge_cases(void)
 {
-    /* Zero-length operations with NULL pointers must never fault or trigger UB */
-    CHECK_INT(SDL_memcmp(NULL, NULL, 0), 0);
-    CHECK(SDL_memmove(NULL, NULL, 0) == NULL);
-    CHECK(SDL_memcpy(NULL, NULL, 0) == NULL);
+    /* Zero-length operations with NULL pointers must never fault or trigger UB.
+     * Call SDL's actual exported functions (not libc memcpy/memmove/memcmp macros,
+     * which carry glibc nonnull/returns_nonnull attributes that let GCC -O2 fold
+     * NULL return checks and trip UBSan on zero-length NULL inputs). */
+    void *volatile null_ptr = NULL;
+    CHECK_INT(CALL_SDL_MEMCMP(null_ptr, null_ptr, 0), 0);
+    CHECK(CALL_SDL_MEMMOVE(null_ptr, null_ptr, 0) == NULL);
+    CHECK(CALL_SDL_MEMCPY(null_ptr, null_ptr, 0) == NULL);
 
     /* Self-copy & zero-length with valid pointers */
     Uint8 buf[512];
     for (size_t i = 0; i < sizeof(buf); ++i) {
         buf[i] = (Uint8)((i * 37u + 11u) & 0xFFu);
     }
-    CHECK(SDL_memmove(buf, buf, sizeof(buf)) == buf);
-    CHECK(SDL_memcpy(buf, buf, sizeof(buf)) == buf);
-    CHECK_INT(SDL_memcmp(buf, buf, sizeof(buf)), 0);
+    void *volatile self_ptr = buf;
+    CHECK(CALL_SDL_MEMMOVE(buf, self_ptr, sizeof(buf)) == buf);
+    CHECK(CALL_SDL_MEMCPY(buf, self_ptr, sizeof(buf)) == buf);
+    CHECK_INT(CALL_SDL_MEMCMP(buf, self_ptr, sizeof(buf)), 0);
 
     /* Overlapping forward and backward memmove across alignment offsets */
     Uint8 work[512];
@@ -434,7 +462,7 @@ static void test_memory_tracker_concurrency(void)
     SDLTest_TrackAllocations();
 
     /* Overflow under tracked calloc must return NULL cleanly */
-    const size_t half_max = ((size_t)1 << (sizeof(size_t) * 4));
+    volatile size_t half_max = ((size_t)1 << (sizeof(size_t) * 4));
     CHECK(SDL_calloc(half_max, half_max) == NULL);
 
     /* Concurrent tracked alloc/realloc/calloc/free + live snapshot logging */

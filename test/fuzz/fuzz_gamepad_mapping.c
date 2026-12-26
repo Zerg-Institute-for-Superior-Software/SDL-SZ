@@ -28,7 +28,9 @@ static bool g_initialized = false;
 int LLVMFuzzerTestOneInput(const Uint8 *data, size_t size)
 {
     if (!g_initialized) {
-        (void)SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+            return 0;
+        }
         g_initialized = true;
     }
 

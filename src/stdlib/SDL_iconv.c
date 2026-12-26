@@ -34,7 +34,22 @@ SDL_COMPILE_TIME_ASSERT(iconv_t, sizeof(iconv_t) <= sizeof(SDL_iconv_t));
 
 SDL_iconv_t SDL_iconv_open(const char *tocode, const char *fromcode)
 {
-    return (SDL_iconv_t)((uintptr_t)iconv_open(tocode, fromcode));
+    iconv_t cd = iconv_open(tocode, fromcode);
+    if (cd == (iconv_t)-1 && tocode && fromcode) {
+        /* Some system iconv implementations (e.g. FreeBSD/NetBSD Citrus iconv) do not
+         * provide GNU's "WCHAR_T" pseudo-encoding; fall back to the native fixed-width UTF. */
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+        const char *wchar_enc = (sizeof(wchar_t) == 2) ? "UTF-16BE" : "UTF-32BE";
+#else
+        const char *wchar_enc = (sizeof(wchar_t) == 2) ? "UTF-16LE" : "UTF-32LE";
+#endif
+        const char *mapped_to = (SDL_strcasecmp(tocode, "WCHAR_T") == 0) ? wchar_enc : tocode;
+        const char *mapped_from = (SDL_strcasecmp(fromcode, "WCHAR_T") == 0) ? wchar_enc : fromcode;
+        if (mapped_to != tocode || mapped_from != fromcode) {
+            cd = iconv_open(mapped_to, mapped_from);
+        }
+    }
+    return (SDL_iconv_t)((uintptr_t)cd);
 }
 
 int SDL_iconv_close(SDL_iconv_t cd)

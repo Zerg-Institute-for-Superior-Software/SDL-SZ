@@ -77,7 +77,7 @@ static void utc_offset(void)
         SDL_DateTime date;
         SDL_Time result = 0;
 
-        printf("%s, %" SDL_PRIs64 "\n", tests[i].timezone, tests[i].seconds);
+        printf("%s, %lld\n", tests[i].timezone, (long long)tests[i].seconds);
         REQUIRE(setenv("TZ", tests[i].timezone, 1) == 0);
         tzset();
 

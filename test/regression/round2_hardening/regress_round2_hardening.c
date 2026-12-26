@@ -57,7 +57,7 @@ static void check_snprintf_eq(int line, const char *fmt, ...)
             va_end(ap1);
             if (n_trunc != n_ref) {
                 ++regression_failures;
-                printf("%s:%d: fmt \"%s\" cap=%zu: return %d != %d\n", __FILE__, line, fmt, cap, n_trunc, n_ref);
+                printf("%s:%d: fmt \"%s\" cap=%llu: return %d != %d\n", __FILE__, line, fmt, (unsigned long long)cap, n_trunc, n_ref);
                 fflush(stdout);
                 return;
             }
@@ -65,14 +65,14 @@ static void check_snprintf_eq(int line, const char *fmt, ...)
                 const size_t fits = SDL_min(len, cap - 1u);
                 if (SDL_memcmp(got, ref, fits) != 0 || got[fits] != '\0') {
                     ++regression_failures;
-                    printf("%s:%d: fmt \"%s\" cap=%zu: truncated text mismatch\n", __FILE__, line, fmt, cap);
+                    printf("%s:%d: fmt \"%s\" cap=%llu: truncated text mismatch\n", __FILE__, line, fmt, (unsigned long long)cap);
                     fflush(stdout);
                     return;
                 }
             }
             if (got[cap] != '~') {
                 ++regression_failures;
-                printf("%s:%d: fmt \"%s\" cap=%zu: wrote past end of buffer\n", __FILE__, line, fmt, cap);
+                printf("%s:%d: fmt \"%s\" cap=%llu: wrote past end of buffer\n", __FILE__, line, fmt, (unsigned long long)cap);
                 fflush(stdout);
                 return;
             }

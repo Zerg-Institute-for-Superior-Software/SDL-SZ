@@ -2097,8 +2097,8 @@ static void real_gpu_e2e_and_benchmark(void)
         double sync_ms = (double)sync_ns / 1e6;
         double async_ms = (double)async_total_ns / 1e6;
         double submit_ms = (double)main_submit_ns / 1e6;
-        printf("  [GPU_IO BENCH] 16 MiB (%d x 4 MiB) on %s (backend=%d, zero_copy=%" SDL_PRIu64 "):\n",
-               bench_iters, SDL_GetGPUDeviceDriver(dev), (int)bstats.active_backend, bstats.zero_copy_direct_reads);
+        printf("  [GPU_IO BENCH] 16 MiB (%d x 4 MiB) on %s (backend=%d, zero_copy=%llu):\n",
+               bench_iters, SDL_GetGPUDeviceDriver(dev), (int)bstats.active_backend, (unsigned long long)bstats.zero_copy_direct_reads);
         printf("    Sync SDL_LoadFile+Upload : %.2f ms (%.1f MB/s, main-thread blocked %.2f ms)\n",
                sync_ms, (sync_ms > 0.0) ? (mb * 1000.0 / sync_ms) : 0.0, sync_ms);
         printf("    SDL_GPUIOQueue Zero-Copy : %.2f ms (%.1f MB/s, main-thread submit %.3f ms)\n",

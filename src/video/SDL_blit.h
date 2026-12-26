@@ -118,7 +118,7 @@ extern bool SDL_BlitNIsUnalignedSafe(SDL_BlitFunc func);
 extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
 extern bool SDL_BlitAIsUnalignedSafe(SDL_BlitFunc func);
 
-static SDL_FORCE_INLINE float SDL_ClampFloat01Safe(float v)
+SDL_FORCE_INLINE float SDL_ClampFloat01Safe(float v)
 {
     if (!(v > 0.0f)) {
         return 0.0f;

@@ -742,9 +742,13 @@ static void zenity_ignored_filter_count(void)
     }
 
     show_zenity(&filter, 1);
+    REQUIRE(!result.failed);
     CHECK_INT(result.num_files, num_arguments + 1);
+    /* Non-NULL filters with negative nfilters must be rejected cleanly via error callback. */
     show_zenity(&filter, -20);
-    CHECK_INT(result.num_files, num_arguments);
+    CHECK(result.failed);
+    CHECK_INT(result.num_files, 0);
+    CHECK(result.error[0] != '\0');
 }
 
 /* "*" stands for all files, also for those without a dot in the name */

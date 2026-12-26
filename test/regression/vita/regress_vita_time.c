@@ -206,7 +206,7 @@ static void to_date_time(void)
     int i;
 
     for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
-        printf("%" SDL_PRIs64 " ns\n", tests[i].ticks);
+        printf("%lld ns\n", (long long)tests[i].ticks);
         SDL_memset(&dt, 0xFF, sizeof(dt));
         CHECK(SDL_TimeToDateTime(tests[i].ticks, &dt, false));
         check_date_time(&dt, &tests[i].dt);

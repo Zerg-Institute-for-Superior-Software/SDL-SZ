@@ -121,16 +121,6 @@ static SDL_INLINE __m256 SDL_TARGETING("avx2") SanitizeVec8_AVX2(__m256 v)
 }
 #endif
 
-#ifdef SDL_NEON_INTRINSICS
-static SDL_INLINE float32x4_t SanitizeVec4_NEON(float32x4_t v)
-{
-    const uint32x4_t abs_u = vandq_u32(vreinterpretq_u32_f32(v), vdupq_n_u32(0x7FFFFFFFu));
-    const uint32x4_t ge_min = vcgeq_u32(abs_u, vdupq_n_u32(0x1E800000u));
-    const uint32x4_t lt_inf = vcltq_u32(abs_u, vdupq_n_u32(0x7F800000u));
-    return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(v), vandq_u32(ge_min, lt_inf)));
-}
-#endif
-
 static float DotProduct16_Scalar(const float *a, const float *b)
 {
     float s0 = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];

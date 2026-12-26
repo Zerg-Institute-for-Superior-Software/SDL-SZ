@@ -305,7 +305,7 @@ static bool ValidateYUVPitch(int width, int height, SDL_PixelFormat format, int 
         return SDL_SetError("Unsupported YUV format: %s", SDL_GetPixelFormatName(format));
     }
     if ((size_t)pitch < min_pitch) {
-        return SDL_SetError("%s is too small, expected at least %zu", param_name, min_pitch);
+        return SDL_SetError("%s is too small, expected at least %" SDL_PRIu64, param_name, (Uint64)min_pitch);
     }
     return true;
 }
@@ -339,7 +339,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
     {
         const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
         if (width > 0 && height > 0 && y_p < (size_t)width * bpp) {
-            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width * bpp);
+            return SDL_SetError("YUV pitch is too small, expected at least %" SDL_PRIu64, (Uint64)((size_t)width * bpp));
         }
         uv_p = (((y_p / bpp) + 1u) / 2u) * bpp;
         if (uv_p > SDL_MAX_UINT32) {
@@ -363,7 +363,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
     {
         const size_t min_p = (((size_t)width + 1u) / 2u) * 4u;
         if (width > 0 && height > 0 && y_p < min_p) {
-            return SDL_SetError("YUV pitch is too small, expected at least %zu", min_p);
+            return SDL_SetError("YUV pitch is too small, expected at least %" SDL_PRIu64, (Uint64)min_p);
         }
         *y_stride = (Uint32)y_p;
         *uv_stride = (Uint32)y_p;
@@ -388,7 +388,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
     case SDL_PIXELFORMAT_NV21:
     {
         if (width > 0 && height > 0 && y_p < (size_t)width) {
-            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width);
+            return SDL_SetError("YUV pitch is too small, expected at least %" SDL_PRIu64, (Uint64)(size_t)width);
         }
         uv_p = 2u * ((y_p + 1u) / 2u);
         if (uv_p > SDL_MAX_UINT32) {
@@ -412,7 +412,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
     {
         const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
         if (width > 0 && height > 0 && y_p < (size_t)width * bpp) {
-            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width * bpp);
+            return SDL_SetError("YUV pitch is too small, expected at least %" SDL_PRIu64, (Uint64)((size_t)width * bpp));
         }
         uv_p = 2u * (((y_p / bpp) + 1u) / 2u) * bpp;
         if (uv_p > SDL_MAX_UINT32) {
@@ -434,7 +434,7 @@ static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const vo
     {
         const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
         if (width > 0 && height > 0 && y_p < (size_t)width * bpp) {
-            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width * bpp);
+            return SDL_SetError("YUV pitch is too small, expected at least %" SDL_PRIu64, (Uint64)((size_t)width * bpp));
         }
         *y = base;
         *y_stride = (Uint32)y_p;
@@ -983,7 +983,7 @@ bool SDL_ConvertPixels_YUV_to_RGB(int width, int height,
         if (dst_bpp > 0) {
             size_t min_dst_pitch = 0;
             if (!SDL_size_mul_check_overflow((size_t)width, dst_bpp, &min_dst_pitch) || (size_t)dst_pitch < min_dst_pitch) {
-                return SDL_SetError("Destination pitch is too small, expected at least %zu", min_dst_pitch);
+                return SDL_SetError("Destination pitch is too small, expected at least %" SDL_PRIu64, (Uint64)min_dst_pitch);
             }
         }
     }
@@ -1099,7 +1099,7 @@ static struct RGB2YUVFactors RGB2YUVFactorTables[] = {
 
 SDL_COMPILE_TIME_ASSERT(RGB2YUVFactorTables_count, SDL_arraysize(RGB2YUVFactorTables) == 6);
 
-static SDL_FORCE_INLINE Uint32 ReadPixel32Unaligned(const Uint8 *row, size_t idx)
+SDL_FORCE_INLINE Uint32 ReadPixel32Unaligned(const Uint8 *row, size_t idx)
 {
     Uint32 p;
     SDL_memcpy(&p, row + idx * sizeof(Uint32), sizeof(p));
@@ -1139,12 +1139,12 @@ static bool GetRGB8888Shifts(SDL_PixelFormat format, int *r_shift, int *g_shift,
 }
 
 #if defined(SDL_AVX2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
-static SDL_FORCE_INLINE Sint16 RoundQ15(float v)
+SDL_FORCE_INLINE Sint16 RoundQ15(float v)
 {
     return (Sint16)(v >= 0.0f ? (int)(v * 32768.0f + 0.5f) : (int)(v * 32768.0f - 0.5f));
 }
 
-static SDL_FORCE_INLINE __m256i MakeQ15CoeffVec(const float c[3], int r_byte, int g_byte, int b_byte)
+SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") MakeQ15CoeffVec(const float c[3], int r_byte, int g_byte, int b_byte)
 {
     Sint16 arr[4] = { 0, 0, 0, 0 };
     Uint64 bits;
@@ -1155,7 +1155,7 @@ static SDL_FORCE_INLINE __m256i MakeQ15CoeffVec(const float c[3], int r_byte, in
     return _mm256_set1_epi64x((long long)bits);
 }
 
-static SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") RGB16_DotQ15_ToU8(
+SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") RGB16_DotQ15_ToU8(
     __m256i p0_lo, __m256i p0_hi, __m256i p1_lo, __m256i p1_hi, __m256i v_coeff, __m256i v_bias)
 {
     const __m256i d0 = _mm256_srai_epi32(_mm256_add_epi32(
@@ -1166,7 +1166,7 @@ static SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") RGB16_DotQ15_ToU8(
     return _mm_packus_epi16(_mm256_castsi256_si128(d16), _mm256_extracti128_si256(d16, 1));
 }
 
-static SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") Avg8_UV_Q15_ToU8(
+SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") Avg8_UV_Q15_ToU8(
     __m256i avg0, __m256i avg1, __m256i v_cu, __m256i v_cv, __m256i v_uv_bias)
 {
     const __m256i u32 = _mm256_permute4x64_epi64(_mm256_srai_epi32(_mm256_add_epi32(
@@ -1454,7 +1454,7 @@ static bool SDL_TARGETING("avx2") SDL_ConvertPixels_RGB8888_to_YUV_AVX2(
 
         if ((size_t)dst_pitch < row_size) {
             _mm256_zeroupper();
-            return SDL_SetError("Destination pitch is too small, expected at least %zu", row_size);
+            return SDL_SetError("Destination pitch is too small, expected at least %" SDL_PRIu64, (Uint64)row_size);
         }
 
         for (int j = 0; j < height; j++) {
@@ -1780,7 +1780,7 @@ static bool SDL_ConvertPixels_RGB8888_to_YUV(int width, int height, SDL_PixelFor
         size_t plane_skip;
 
         if ((size_t)dst_pitch < row_size) {
-            return SDL_SetError("Destination pitch is too small, expected at least %zu", row_size);
+            return SDL_SetError("Destination pitch is too small, expected at least %" SDL_PRIu64, (Uint64)row_size);
         }
         plane_skip = ((size_t)dst_pitch - row_size);
 
@@ -2047,7 +2047,7 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
         if (src_bpp > 0) {
             size_t min_src_pitch = 0;
             if (!SDL_size_mul_check_overflow((size_t)width, src_bpp, &min_src_pitch) || (size_t)src_pitch < min_src_pitch) {
-                return SDL_SetError("Source pitch is too small, expected at least %zu", min_src_pitch);
+                return SDL_SetError("Source pitch is too small, expected at least %" SDL_PRIu64, (Uint64)min_src_pitch);
             }
         }
     }
@@ -2947,11 +2947,14 @@ static bool SDL_TARGETING("avx2") SDL_ConvertPixels_Packed4_Shuffle_AVX2(
     const size_t dstYUVPitchLeft = (size_t)dst_pitch - YUVwidth * 4u;
     const Uint8 *srcYUV = (const Uint8 *)src;
     Uint8 *dstYUV = (Uint8 *)dst;
-    const __m256i shuf = _mm256_setr_epi8(
-        b0, b1, b2, b3, (char)(b0 + 4), (char)(b1 + 4), (char)(b2 + 4), (char)(b3 + 4),
-        (char)(b0 + 8), (char)(b1 + 8), (char)(b2 + 8), (char)(b3 + 8), (char)(b0 + 12), (char)(b1 + 12), (char)(b2 + 12), (char)(b3 + 12),
-        b0, b1, b2, b3, (char)(b0 + 4), (char)(b1 + 4), (char)(b2 + 4), (char)(b3 + 4),
-        (char)(b0 + 8), (char)(b1 + 8), (char)(b2 + 8), (char)(b3 + 8), (char)(b0 + 12), (char)(b1 + 12), (char)(b2 + 12), (char)(b3 + 12));
+    const Uint32 pat = (Uint32)(Uint8)b0 |
+                       ((Uint32)(Uint8)b1 << 8) |
+                       ((Uint32)(Uint8)b2 << 16) |
+                       ((Uint32)(Uint8)b3 << 24);
+    const __m256i shuf = _mm256_add_epi8(
+        _mm256_set1_epi32((int)pat),
+        _mm256_setr_epi32(0x00000000, 0x04040404, 0x08080808, 0x0C0C0C0C,
+                          0x00000000, 0x04040404, 0x08080808, 0x0C0C0C0C));
 
     for (int y = height; y--;) {
         size_t x = YUVwidth;
@@ -3540,7 +3543,7 @@ static bool SDL_ConvertPixels_Packed4_to_Packed4(int width, int height,
 }
 
 #ifdef SDL_AVX2_INTRINSICS
-static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") LoadUV16Interleaved_AVX2(
+SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") LoadUV16Interleaved_AVX2(
     const Uint8 *srcU, const Uint8 *srcV, bool src_is_nv, bool src_nv_swap, bool dst_swap_uv, __m128i mask_ff128)
 {
     __m128i u16, v16;

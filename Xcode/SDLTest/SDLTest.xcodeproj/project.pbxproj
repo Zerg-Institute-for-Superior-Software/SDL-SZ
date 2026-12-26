@@ -145,6 +145,7 @@
 		F35E56D72983130F00A43A5F /* testautomation_stdlib.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BE2983130C00A43A5F /* testautomation_stdlib.c */; };
 		F3A1B2C42EDC000100A14611 /* testautomation_storage.c in Sources */ = {isa = PBXBuildFile; fileRef = F3A1B2C52EDC000100A14611 /* testautomation_storage.c */; };
 		F3A1B2C62EDC000100A14611 /* testautomation_filesystem.c in Sources */ = {isa = PBXBuildFile; fileRef = F3A1B2C72EDC000100A14611 /* testautomation_filesystem.c */; };
+		F3A1B2C82EDC000100A14611 /* testautomation_flightrecorder.c in Sources */ = {isa = PBXBuildFile; fileRef = F3A1B2C92EDC000100A14611 /* testautomation_flightrecorder.c */; };
 		F35E56D82983130F00A43A5F /* testautomation_images.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56BF2983130C00A43A5F /* testautomation_images.c */; };
 		F35E56D92983130F00A43A5F /* testautomation_pixels.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56C02983130C00A43A5F /* testautomation_pixels.c */; };
 		F35E56DA2983130F00A43A5F /* testautomation_video.c in Sources */ = {isa = PBXBuildFile; fileRef = F35E56C12983130C00A43A5F /* testautomation_video.c */; };
@@ -1357,6 +1358,7 @@
 		F35E56BE2983130C00A43A5F /* testautomation_stdlib.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_stdlib.c; sourceTree = "<group>"; };
 		F3A1B2C52EDC000100A14611 /* testautomation_storage.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_storage.c; sourceTree = "<group>"; };
 		F3A1B2C72EDC000100A14611 /* testautomation_filesystem.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_filesystem.c; sourceTree = "<group>"; };
+		F3A1B2C92EDC000100A14611 /* testautomation_flightrecorder.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_flightrecorder.c; sourceTree = "<group>"; };
 		F35E56BF2983130C00A43A5F /* testautomation_images.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_images.c; sourceTree = "<group>"; };
 		F35E56C02983130C00A43A5F /* testautomation_pixels.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_pixels.c; sourceTree = "<group>"; };
 		F35E56C12983130C00A43A5F /* testautomation_video.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = testautomation_video.c; sourceTree = "<group>"; };
@@ -1849,6 +1851,7 @@
 				F35E56BC2983130B00A43A5F /* testautomation_clipboard.c */,
 				F35E56BB2983130B00A43A5F /* testautomation_events.c */,
 				F3A1B2C72EDC000100A14611 /* testautomation_filesystem.c */,
+				F3A1B2C92EDC000100A14611 /* testautomation_flightrecorder.c */,
 				F35E56C92983130E00A43A5F /* testautomation_guid.c */,
 				F35E56B72983130A00A43A5F /* testautomation_hints.c */,
 				F38908B52E81276900CE01D5 /* testautomation_images.h */,
@@ -3570,6 +3573,7 @@
 				F35E56D72983130F00A43A5F /* testautomation_stdlib.c in Sources */,
 				F3A1B2C42EDC000100A14611 /* testautomation_storage.c in Sources */,
 				F3A1B2C62EDC000100A14611 /* testautomation_filesystem.c in Sources */,
+				F3A1B2C82EDC000100A14611 /* testautomation_flightrecorder.c in Sources */,
 				F35E56D92983130F00A43A5F /* testautomation_pixels.c in Sources */,
 				F35E56E42983130F00A43A5F /* testautomation.c in Sources */,
 				F35E56CF2983130F00A43A5F /* testautomation_main.c in Sources */,

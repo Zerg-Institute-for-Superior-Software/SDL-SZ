@@ -797,7 +797,7 @@ static void SDL_TARGETING("avx2") simd_colorkey_copy32_avx2(Uint32 *dst, const U
 
 #ifdef SDL_SIMD_DISPATCH_HAS_VPCLMULQDQ
 /* 4x256-bit (128B/iter, 2x unrolled = 256B/loop) IEEE 802.3 CRC32 using VPCLMULQDQ + Barrett reduction. */
-static Uint32 SDL_TARGETING("avx2,vpclmulqdq") simd_crc32_vpclmul(Uint32 crc, const Uint8 *data, size_t len)
+static Uint32 SDL_TARGETING("avx2,vpclmulqdq,pclmul") simd_crc32_vpclmul(Uint32 crc, const Uint8 *data, size_t len)
 {
     if (len < 128u) {
         return simd_crc32_pclmul(crc, data, len);

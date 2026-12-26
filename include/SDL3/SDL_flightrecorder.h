@@ -137,7 +137,6 @@ typedef struct SDL_FlightRecorderStats
 {
     SDL_FlightRecorderMode mode;                  /**< Current mode (or RECORD/RINGBUFFER when returned by offline validation). */
     SDL_FlightRecorderFlags flags;                /**< Active or recorded domain/behavior flags. */
-    bool replay_finished;                         /**< True once replay has consumed all recorded streams. */
     Uint64 frame_count;                           /**< Number of frame boundaries recorded or replayed. */
     Uint64 event_count;                           /**< Number of SDL events recorded or replayed. */
     Uint64 clock_samples;                         /**< Number of virtualized clock queries recorded or replayed. */
@@ -152,6 +151,7 @@ typedef struct SDL_FlightRecorderStats
     Uint64 recorded_perf_frequency;               /**< Performance counter frequency stored in the trace header. */
     Uint64 initial_seed;                          /**< Initial PRNG seed stored in the trace header. */
     SDL_FlightRecorderDivergence last_divergence; /**< Details of the most recent state-hash divergence, if any. */
+    bool replay_finished;                         /**< True once replay has consumed all recorded streams. */
 } SDL_FlightRecorderStats;
 
 /**

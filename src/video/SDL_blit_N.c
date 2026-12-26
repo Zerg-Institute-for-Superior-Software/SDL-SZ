@@ -40,7 +40,7 @@
 #define HAVE_FAST_WRITE_INT8 0
 #endif
 
-static SDL_FORCE_INLINE bool SDL_BlitRangesDisjoint(const void *a, const void *b, size_t len)
+SDL_FORCE_INLINE bool SDL_BlitRangesDisjoint(const void *a, const void *b, size_t len)
 {
     const uintptr_t ua = (uintptr_t)a;
     const uintptr_t ub = (uintptr_t)b;
@@ -1257,9 +1257,9 @@ static void SDL_TARGETING("avx2") Blit_RGB565_32_AVX2(SDL_BlitInfo *info)
 
     const __m256i rb_mult = _mm256_set1_epi16(0x0108);
     const __m256i g_mult = _mm256_set1_epi16(0x2080);
-    const __m256i hi5_mask = _mm256_set1_epi16((short)0xf800);
+    const __m256i hi5_mask = _mm256_set1_epi16(-2048); /* 0xF800 */
     const __m256i g_mask = _mm256_set1_epi16(0x07e0);
-    const __m256i a_mask = _mm256_set1_epi16((short)0xff00);
+    const __m256i a_mask = _mm256_set1_epi16(-256);    /* 0xFF00 */
 
     // Byte indices in unpack(hi5_lo5, green_alpha): 0 = lo5, 1 = green, 2 = hi5, 3 = 0xFF
     const Uint32 r_src_byte = is_bgr565 ? 0u : 2u;

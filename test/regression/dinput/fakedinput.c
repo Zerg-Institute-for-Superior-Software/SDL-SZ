@@ -115,6 +115,12 @@ static void GetInstance(const FakeDevice *device, DIDEVICEINSTANCEW *instance)
 
 /* IDirectInputEffect */
 
+static ULONG WINAPI Effect_AddRef(IDirectInputEffect *iface)
+{
+    FakeEffect *effect = (FakeEffect *)iface;
+    return (ULONG)++effect->refcount;
+}
+
 static ULONG WINAPI Effect_Release(IDirectInputEffect *iface)
 {
     FakeEffect *effect = (FakeEffect *)iface;
@@ -149,6 +155,7 @@ static HRESULT WINAPI Effect_Unload(IDirectInputEffect *iface)
 }
 
 static IDirectInputEffectVtbl effect_vtbl = {
+    .AddRef = Effect_AddRef,
     .Release = Effect_Release,
     .SetParameters = Effect_SetParameters,
     .Start = Effect_Start,
@@ -161,6 +168,12 @@ static IDirectInputEffectVtbl effect_vtbl = {
 static FakeDevice *GetDevice(IDirectInputDevice8W *iface)
 {
     return ((FakeInstance *)iface)->device;
+}
+
+static ULONG WINAPI Device_AddRef(IDirectInputDevice8W *iface)
+{
+    FakeInstance *instance = (FakeInstance *)iface;
+    return (ULONG)++instance->refcount;
 }
 
 static ULONG WINAPI Device_Release(IDirectInputDevice8W *iface)
@@ -356,6 +369,7 @@ static HRESULT WINAPI Device_Poll(IDirectInputDevice8W *iface)
 }
 
 static IDirectInputDevice8WVtbl device_vtbl = {
+    .AddRef = Device_AddRef,
     .Release = Device_Release,
     .GetCapabilities = Device_GetCapabilities,
     .EnumObjects = Device_EnumObjects,

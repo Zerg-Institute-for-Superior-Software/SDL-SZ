@@ -2437,6 +2437,7 @@ bool SDL_AddFlightRecorderStateHash(Uint64 hash)
     SDL_FlightRecorderDivergenceCallback cb = NULL;
     void *cb_userdata = NULL;
     SDL_FlightRecorderDivergence div_info;
+    SDL_zero(div_info);
     bool diverged = false;
 
     SDL_LockMutex(m);

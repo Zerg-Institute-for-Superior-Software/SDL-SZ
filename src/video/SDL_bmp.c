@@ -172,10 +172,14 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
     bool hasAlpha = false;
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
     const int alphaChannelOffset = 0;
+#ifdef SDL_SSE2_INTRINSICS
     const Uint32 alpha_mask_u32 = 0x000000FFu;
+#endif
 #else
     const int alphaChannelOffset = 3;
+#ifdef SDL_SSE2_INTRINSICS
     const Uint32 alpha_mask_u32 = 0xFF000000u;
+#endif
 #endif
     Uint8 *row = (Uint8 *)surface->pixels;
     for (int y = 0; y < surface->h && !hasAlpha; ++y) {

@@ -1256,6 +1256,26 @@ static int JailedPosix_TryOpenAt2(JailedStorageData *jail, const char *rel, int 
 }
 #endif
 
+static bool JailedPosix_IsSymlinkErrno(int err)
+{
+    if (err == ELOOP) {
+        return true;
+    }
+#ifdef EMLINK
+    /* FreeBSD returns EMLINK when O_NOFOLLOW encounters a symlink. */
+    if (err == EMLINK) {
+        return true;
+    }
+#endif
+#ifdef EFTYPE
+    /* NetBSD returns EFTYPE when O_NOFOLLOW encounters a symlink. */
+    if (err == EFTYPE) {
+        return true;
+    }
+#endif
+    return false;
+}
+
 static int JailedPosix_WalkParentDirFd(JailedStorageData *jail, const JailedPathComponents *comps, Uint32 dir_count)
 {
     int cur = dup(jail->root_fd);
@@ -1268,7 +1288,7 @@ static int JailedPosix_WalkParentDirFd(JailedStorageData *jail, const JailedPath
         int next = openat(cur, comps->parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (next < 0) {
             int saved_errno = errno;
-            bool is_escape = (saved_errno == ELOOP || saved_errno == EXDEV);
+            bool is_escape = (JailedPosix_IsSymlinkErrno(saved_errno) || saved_errno == EXDEV);
             if (!is_escape && saved_errno == ENOTDIR) {
                 /* Linux returns ENOTDIR for openat(O_DIRECTORY | O_NOFOLLOW) on a symlink. */
                 struct stat lst;
@@ -1302,7 +1322,7 @@ static int JailedPosix_OpenLeaf(
     int fd = openat(parent_fd, leaf, oflags | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) {
         int saved_errno = errno;
-        if (saved_errno == ELOOP) {
+        if (JailedPosix_IsSymlinkErrno(saved_errno)) {
             jail->stats.escape_attempts_blocked++;
             SDL_SetError("Jailed storage blocked symlink leaf (O_NOFOLLOW)");
         } else if (creating && saved_errno == EEXIST) {
@@ -1349,7 +1369,7 @@ static int JailedPosix_OpenConfined(
     int saved_errno = errno;
     close(parent_fd);
     if (fd < 0) {
-        if (saved_errno == ELOOP) {
+        if (JailedPosix_IsSymlinkErrno(saved_errno)) {
             jail->stats.escape_attempts_blocked++;
             SDL_SetError("Jailed storage blocked symlink leaf (O_NOFOLLOW)");
         } else {
@@ -1605,7 +1625,7 @@ static bool JailedPosix_WriteFile(JailedStorageData *jail, const char *path, con
         int err = errno;
         close(parent_fd);
         Jailed_FreeComponents(&comps);
-        if (err == ELOOP) {
+        if (JailedPosix_IsSymlinkErrno(err)) {
             jail->stats.escape_attempts_blocked++;
             return SDL_SetError("Jailed storage blocked write through symlink");
         }

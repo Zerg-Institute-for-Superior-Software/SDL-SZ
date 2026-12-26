@@ -53,25 +53,25 @@
 #if RGB_FORMAT == RGB_FORMAT_RGBA
 #define AVX2_STORE_RGB_ROW(R8, G8, B8, PTR)                                       \
     do {                                                                          \
-        const __m256i v_alpha = _mm256_set1_epi8((char)0xFF);                     \
+        const __m256i v_alpha = _mm256_set1_epi8(-1);                     \
         AVX2_PACK_RGBA_32(v_alpha, (B8), (G8), (R8), (PTR));                      \
     } while (0)
 #elif RGB_FORMAT == RGB_FORMAT_BGRA
 #define AVX2_STORE_RGB_ROW(R8, G8, B8, PTR)                                       \
     do {                                                                          \
-        const __m256i v_alpha = _mm256_set1_epi8((char)0xFF);                     \
+        const __m256i v_alpha = _mm256_set1_epi8(-1);                     \
         AVX2_PACK_RGBA_32(v_alpha, (R8), (G8), (B8), (PTR));                      \
     } while (0)
 #elif RGB_FORMAT == RGB_FORMAT_ARGB
 #define AVX2_STORE_RGB_ROW(R8, G8, B8, PTR)                                       \
     do {                                                                          \
-        const __m256i v_alpha = _mm256_set1_epi8((char)0xFF);                     \
+        const __m256i v_alpha = _mm256_set1_epi8(-1);                     \
         AVX2_PACK_RGBA_32((B8), (G8), (R8), v_alpha, (PTR));                      \
     } while (0)
 #elif RGB_FORMAT == RGB_FORMAT_ABGR
 #define AVX2_STORE_RGB_ROW(R8, G8, B8, PTR)                                       \
     do {                                                                          \
-        const __m256i v_alpha = _mm256_set1_epi8((char)0xFF);                     \
+        const __m256i v_alpha = _mm256_set1_epi8(-1);                     \
         AVX2_PACK_RGBA_32((R8), (G8), (B8), v_alpha, (PTR));                      \
     } while (0)
 #else

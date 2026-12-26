@@ -33,13 +33,13 @@ typedef enum
     SlowBlitPixelAccess_Large,
 } SlowBlitPixelAccess;
 
-static SDL_FORCE_INLINE Uint32 SDL_Div255Fast(Uint32 x)
+SDL_FORCE_INLINE Uint32 SDL_Div255Fast(Uint32 x)
 {
     x += 1u;
     return (x + (x >> 8)) >> 8;
 }
 
-static SDL_FORCE_INLINE double SDL_ClampDouble01Safe(double v)
+SDL_FORCE_INLINE double SDL_ClampDouble01Safe(double v)
 {
     if (!(v > 0.0)) {
         return 0.0;

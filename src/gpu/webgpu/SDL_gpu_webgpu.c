@@ -6076,11 +6076,8 @@ static bool WEBGPU_Submit(SDL_GPUCommandBuffer *commandBuffer)
 
     WEBGPU_INTERNAL_UploadQueuedUniformData(wrapper);
 
-#ifdef _MSC_VER
-    WGPUCommandBuffer cmdBuf = wgpuCommandEncoderFinish((((WebGPUCommandBuffer *)commandBuffer)->encoder), &(WGPUCommandBufferDescriptor)WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT);
-#else
-    WGPUCommandBuffer cmdBuf = wgpuCommandEncoderFinish((((WebGPUCommandBuffer *)commandBuffer)->encoder), &WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT);
-#endif
+    const WGPUCommandBufferDescriptor cmdBufDesc = WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
+    WGPUCommandBuffer cmdBuf = wgpuCommandEncoderFinish((((WebGPUCommandBuffer *)commandBuffer)->encoder), &cmdBufDesc);
 
     if (!cmdBuf) {
         for (int i = 0; i < wrapper->swapchainTextureCount; i++) {

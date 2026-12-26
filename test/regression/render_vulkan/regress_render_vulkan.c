@@ -421,7 +421,14 @@ static void render_target_without_swapchain(void)
         CHECK(SDL_FlushRenderer(renderer));
         CHECK_INT(fake.num_draws, 1);
         CHECK_INT(fake.num_errors, 0);
-        CHECK(GetTargetImage() != image);
+        {
+            const Uint64 drawn_image = GetTargetImage();
+            const FakeObject *drawn_obj = FakeFind(VK_OBJECT_TYPE_IMAGE, drawn_image);
+            CHECK(drawn_obj != NULL && drawn_obj->owner != NULL && drawn_obj->owner->type == VK_OBJECT_TYPE_SWAPCHAIN_KHR);
+            if (i == 0) {
+                CHECK(drawn_image != image);
+            }
+        }
         if (i == 0) {
             DrawRect(renderer, target, 1.0f, 2.0f);
             CHECK(SDL_FlushRenderer(renderer));

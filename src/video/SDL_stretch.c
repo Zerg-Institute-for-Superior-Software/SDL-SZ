@@ -475,7 +475,7 @@ static SDL_INLINE Uint32 horiz_interp_vrow_scalar(const Uint16 *v0, const Uint16
     return c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
 }
 
-static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_direct(const Uint32 *src_h0, int idx_lo, Uint32 f_lo, int idx_hi, Uint32 f_hi, __m256i shuf_u8)
+SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_direct(const Uint32 *src_h0, int idx_lo, Uint32 f_lo, int idx_hi, Uint32 f_hi, __m256i shuf_u8)
 {
     const __m128i q_lo = _mm_loadl_epi64((const SDL_m128i_u *)(src_h0 + idx_lo));
     const __m128i q_hi = _mm_loadl_epi64((const SDL_m128i_u *)(src_h0 + idx_hi));
@@ -486,7 +486,7 @@ static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_direc
     return _mm256_srli_epi32(_mm256_madd_epi16(interleaved, w), PRECISION);
 }
 
-static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_vrow(const Uint16 *vrow, int idx_lo, Uint32 f_lo, int idx_hi, Uint32 f_hi, __m256i shuf_u16)
+SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_vrow(const Uint16 *vrow, int idx_lo, Uint32 f_lo, int idx_hi, Uint32 f_hi, __m256i shuf_u16)
 {
     const __m128i p_lo = _mm_loadu_si128((const SDL_m128i_u *)(vrow + idx_lo * 4));
     const __m128i p_hi = _mm_loadu_si128((const SDL_m128i_u *)(vrow + idx_hi * 4));
@@ -1294,56 +1294,56 @@ done:
 }
 
 #ifdef SDL_AVX2_INTRINSICS
-static void SDL_TARGETING("avx2") scale_row_nearest_4_2x_avx2(Uint32 *dst, const Uint32 *src, int src_w)
+static void SDL_TARGETING("avx2") scale_row_nearest_4_2x_avx2(Uint8 *dst, const Uint8 *src, int src_w)
 {
     int x = 0;
     if (src_w >= 8) {
         for (; x + 16 <= src_w; x += 16) {
-            const __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + x));
-            const __m256i s1 = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + x + 8));
+            const __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + (size_t)x * 4u));
+            const __m256i s1 = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + (size_t)(x + 8) * 4u));
             const __m256i u0_lo = _mm256_unpacklo_epi32(s0, s0);
             const __m256i u0_hi = _mm256_unpackhi_epi32(s0, s0);
             const __m256i u1_lo = _mm256_unpacklo_epi32(s1, s1);
             const __m256i u1_hi = _mm256_unpackhi_epi32(s1, s1);
-            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 0), _mm256_permute2x128_si256(u0_lo, u0_hi, 0x20));
-            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 8), _mm256_permute2x128_si256(u0_lo, u0_hi, 0x31));
-            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 16), _mm256_permute2x128_si256(u1_lo, u1_hi, 0x20));
-            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 24), _mm256_permute2x128_si256(u1_lo, u1_hi, 0x31));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + (size_t)x * 8u + 0u), _mm256_permute2x128_si256(u0_lo, u0_hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + (size_t)x * 8u + 32u), _mm256_permute2x128_si256(u0_lo, u0_hi, 0x31));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + (size_t)x * 8u + 64u), _mm256_permute2x128_si256(u1_lo, u1_hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + (size_t)x * 8u + 96u), _mm256_permute2x128_si256(u1_lo, u1_hi, 0x31));
         }
         for (; x + 8 <= src_w; x += 8) {
-            const __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + x));
+            const __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + (size_t)x * 4u));
             const __m256i u_lo = _mm256_unpacklo_epi32(s, s);
             const __m256i u_hi = _mm256_unpackhi_epi32(s, s);
-            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 0), _mm256_permute2x128_si256(u_lo, u_hi, 0x20));
-            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 8), _mm256_permute2x128_si256(u_lo, u_hi, 0x31));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + (size_t)x * 8u + 0u), _mm256_permute2x128_si256(u_lo, u_hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + (size_t)x * 8u + 32u), _mm256_permute2x128_si256(u_lo, u_hi, 0x31));
         }
         _mm256_zeroupper();
     }
     for (; x < src_w; ++x) {
         Uint32 p;
-        SDL_memcpy(&p, (const Uint8 *)src + (size_t)x * 4u, 4);
-        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u, &p, 4);
-        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u + 4u, &p, 4);
+        SDL_memcpy(&p, src + (size_t)x * 4u, 4);
+        SDL_memcpy(dst + (size_t)x * 8u, &p, 4);
+        SDL_memcpy(dst + (size_t)x * 8u + 4u, &p, 4);
     }
 }
 #endif
 
 #ifdef SDL_SSE2_INTRINSICS
-static void SDL_TARGETING("sse2") scale_row_nearest_4_2x_sse2(Uint32 *dst, const Uint32 *src, int src_w)
+static void SDL_TARGETING("sse2") scale_row_nearest_4_2x_sse2(Uint8 *dst, const Uint8 *src, int src_w)
 {
     int x = 0;
     for (; x + 4 <= src_w; x += 4) {
-        const __m128i s = _mm_loadu_si128((const SDL_m128i_u *)(const void *)(src + x));
+        const __m128i s = _mm_loadu_si128((const SDL_m128i_u *)(const void *)(src + (size_t)x * 4u));
         const __m128i lo = _mm_unpacklo_epi32(s, s);
         const __m128i hi = _mm_unpackhi_epi32(s, s);
-        _mm_storeu_si128((SDL_m128i_u *)(void *)(dst + x * 2), lo);
-        _mm_storeu_si128((SDL_m128i_u *)(void *)(dst + x * 2 + 4), hi);
+        _mm_storeu_si128((SDL_m128i_u *)(void *)(dst + (size_t)x * 8u), lo);
+        _mm_storeu_si128((SDL_m128i_u *)(void *)(dst + (size_t)x * 8u + 16u), hi);
     }
     for (; x < src_w; ++x) {
         Uint32 p;
-        SDL_memcpy(&p, (const Uint8 *)src + (size_t)x * 4u, 4);
-        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u, &p, 4);
-        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u + 4u, &p, 4);
+        SDL_memcpy(&p, src + (size_t)x * 4u, 4);
+        SDL_memcpy(dst + (size_t)x * 8u, &p, 4);
+        SDL_memcpy(dst + (size_t)x * 8u + 4u, &p, 4);
     }
 }
 #endif
@@ -1356,83 +1356,92 @@ static void SDL_TARGETING("sse2") scale_row_nearest_4_2x_sse2(Uint32 *dst, const
     Uint64 prev_srcy = (Uint64)-1;                      \
     const Uint8 *prev_dst_row = NULL;                   \
     const size_t row_bytes = (size_t)bpp * (size_t)dst_w; \
-    int dst_gap, n;                                     \
-    const Uint32 *src_h0;                               \
+    int n;                                              \
+    const Uint8 *src_h0;                                \
     incy = ((Uint64)src_h << 16) / dst_h;               \
     incx = ((Uint64)src_w << 16) / dst_w;               \
-    dst_gap = dst_pitch - (int)bpp * dst_w;             \
     posy = incy / 2;
 
-#define SDL_SCALE_NEAREST__ROW_BEGIN                                      \
-    srcy = (posy >> 16);                                                  \
-    posy += incy;                                                         \
-    if (srcy == prev_srcy && prev_dst_row != NULL) {                      \
-        SDL_memcpy(dst, prev_dst_row, row_bytes);                         \
-        dst = (Uint32 *)((Uint8 *)dst + dst_pitch);                       \
-        continue;                                                         \
-    }                                                                     \
-    prev_srcy = srcy;                                                     \
-    prev_dst_row = (const Uint8 *)dst;                                    \
-    src_h0 = (const Uint32 *)((const Uint8 *)src_ptr + srcy * src_pitch); \
-    posx = incx / 2;                                                      \
+#define SDL_SCALE_NEAREST__ROW_BEGIN                               \
+    srcy = (posy >> 16);                                           \
+    posy += incy;                                                  \
+    if (srcy == prev_srcy && prev_dst_row != NULL) {               \
+        SDL_memcpy(dst, prev_dst_row, row_bytes);                  \
+        dst += dst_pitch;                                          \
+        continue;                                                  \
+    }                                                              \
+    prev_srcy = srcy;                                              \
+    prev_dst_row = dst;                                            \
+    src_h0 = src_ptr + (ptrdiff_t)srcy * (ptrdiff_t)src_pitch;     \
+    posx = incx / 2;                                               \
     n = dst_w;
 
-static bool scale_mat_nearest_1(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+static bool scale_mat_nearest_1(const Uint8 *src_ptr, int src_w, int src_h, int src_pitch, Uint8 *dst, int dst_w, int dst_h, int dst_pitch)
 {
     Uint32 bpp = 1;
     SDL_SCALE_NEAREST__START
     for (i = 0; i < dst_h; i++) {
         SDL_SCALE_NEAREST__ROW_BEGIN
-        const Uint8 *src_row = (const Uint8 *)src_h0;
-        Uint8 *dst_row = (Uint8 *)dst;
+        const Uint8 *src_row = src_h0;
+        Uint8 *dst_row = dst;
         while (n--) {
             *dst_row++ = src_row[posx >> 16];
             posx += incx;
         }
-        dst = (Uint32 *)(dst_row + dst_gap);
+        dst += dst_pitch;
     }
     return true;
 }
 
-static bool scale_mat_nearest_2(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+static bool scale_mat_nearest_2(const Uint8 *src_ptr, int src_w, int src_h, int src_pitch, Uint8 *dst, int dst_w, int dst_h, int dst_pitch)
 {
     Uint32 bpp = 2;
     SDL_SCALE_NEAREST__START
     for (i = 0; i < dst_h; i++) {
         SDL_SCALE_NEAREST__ROW_BEGIN
-        const Uint16 *src_row = (const Uint16 *)src_h0;
-        Uint16 *dst_row = (Uint16 *)dst;
-        while (n--) {
-            *dst_row++ = src_row[posx >> 16];
-            posx += incx;
+        if ((((uintptr_t)src_h0 | (uintptr_t)dst) & 1u) == 0) {
+            const Uint16 *src_row = (const Uint16 *)src_h0;
+            Uint16 *dst_row = (Uint16 *)dst;
+            while (n--) {
+                *dst_row++ = src_row[posx >> 16];
+                posx += incx;
+            }
+        } else {
+            Uint8 *dst_row = dst;
+            while (n--) {
+                const Uint8 *s = src_h0 + (size_t)(posx >> 16) * 2u;
+                dst_row[0] = s[0];
+                dst_row[1] = s[1];
+                dst_row += 2;
+                posx += incx;
+            }
         }
-        dst = (Uint32 *)((Uint8 *)dst_row + dst_gap);
+        dst += dst_pitch;
     }
     return true;
 }
 
-static bool scale_mat_nearest_3(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+static bool scale_mat_nearest_3(const Uint8 *src_ptr, int src_w, int src_h, int src_pitch, Uint8 *dst, int dst_w, int dst_h, int dst_pitch)
 {
     Uint32 bpp = 3;
     SDL_SCALE_NEAREST__START
     for (i = 0; i < dst_h; i++) {
         SDL_SCALE_NEAREST__ROW_BEGIN
+        Uint8 *dst_row = dst;
         while (n--) {
-            const Uint8 *src;
-            const Uint64 srcx = bpp * (posx >> 16);
+            const Uint8 *src = src_h0 + (size_t)bpp * (size_t)(posx >> 16);
             posx += incx;
-            src = (const Uint8 *)src_h0 + srcx;
-            ((Uint8 *)dst)[0] = src[0];
-            ((Uint8 *)dst)[1] = src[1];
-            ((Uint8 *)dst)[2] = src[2];
-            dst = (Uint32 *)((Uint8 *)dst + bpp);
+            dst_row[0] = src[0];
+            dst_row[1] = src[1];
+            dst_row[2] = src[2];
+            dst_row += 3;
         }
-        dst = (Uint32 *)((Uint8 *)dst + dst_gap);
+        dst += dst_pitch;
     }
     return true;
 }
 
-static bool scale_mat_nearest_4(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
+static bool scale_mat_nearest_4(const Uint8 *src_ptr, int src_w, int src_h, int src_pitch, Uint8 *dst, int dst_w, int dst_h, int dst_pitch)
 {
     Uint32 bpp = 4;
     SDL_SCALE_NEAREST__START
@@ -1449,7 +1458,7 @@ static bool scale_mat_nearest_4(const Uint32 *src_ptr, int src_w, int src_h, int
         SDL_SCALE_NEAREST__ROW_BEGIN
         if (dst_w == src_w) {
             SDL_memcpy(dst, src_h0, row_bytes);
-            dst = (Uint32 *)((Uint8 *)dst + dst_pitch);
+            dst += dst_pitch;
             continue;
         }
         if (is_exact_2x) {
@@ -1463,63 +1472,80 @@ static bool scale_mat_nearest_4(const Uint32 *src_ptr, int src_w, int src_h, int
                 scale_row_nearest_4_2x_sse2(dst, src_h0, src_w);
             } else
 #endif
-            {
-                Uint32 *d = dst;
+            if ((((uintptr_t)src_h0 | (uintptr_t)dst) & 3u) == 0) {
+                const Uint32 *s = (const Uint32 *)src_h0;
+                Uint32 *d = (Uint32 *)dst;
                 for (int x = 0; x < src_w; ++x) {
-                    const Uint32 p = src_h0[x];
+                    const Uint32 p = s[x];
                     d[0] = p;
                     d[1] = p;
                     d += 2;
                 }
+            } else {
+                for (int x = 0; x < src_w; ++x) {
+                    Uint32 p;
+                    SDL_memcpy(&p, src_h0 + (size_t)x * 4u, 4);
+                    SDL_memcpy(dst + (size_t)x * 8u, &p, 4);
+                    SDL_memcpy(dst + (size_t)x * 8u + 4u, &p, 4);
+                }
             }
-            dst = (Uint32 *)((Uint8 *)dst + dst_pitch);
+            dst += dst_pitch;
             continue;
         }
-        if (use_u32_fp) {
-            Uint32 px = (Uint32)posx;
-            const Uint32 ix = (Uint32)incx;
-            Uint32 *d = dst;
-            while (n >= 4) {
-                d[0] = src_h0[px >> 16];
-                px += ix;
-                d[1] = src_h0[px >> 16];
-                px += ix;
-                d[2] = src_h0[px >> 16];
-                px += ix;
-                d[3] = src_h0[px >> 16];
-                px += ix;
-                d += 4;
-                n -= 4;
+        if ((((uintptr_t)src_h0 | (uintptr_t)dst) & 3u) == 0) {
+            const Uint32 *s = (const Uint32 *)src_h0;
+            Uint32 *d = (Uint32 *)dst;
+            if (use_u32_fp) {
+                Uint32 px = (Uint32)posx;
+                const Uint32 ix = (Uint32)incx;
+                while (n >= 4) {
+                    d[0] = s[px >> 16];
+                    px += ix;
+                    d[1] = s[px >> 16];
+                    px += ix;
+                    d[2] = s[px >> 16];
+                    px += ix;
+                    d[3] = s[px >> 16];
+                    px += ix;
+                    d += 4;
+                    n -= 4;
+                }
+                while (n--) {
+                    *d++ = s[px >> 16];
+                    px += ix;
+                }
+            } else {
+                while (n--) {
+                    *d++ = s[posx >> 16];
+                    posx += incx;
+                }
             }
-            while (n--) {
-                *d++ = src_h0[px >> 16];
-                px += ix;
-            }
-            dst = (Uint32 *)((Uint8 *)d + dst_gap);
         } else {
-            Uint32 *d = dst;
+            Uint8 *d = dst;
             while (n--) {
-                *d++ = src_h0[posx >> 16];
+                SDL_memcpy(d, src_h0 + (size_t)(posx >> 16) * 4u, 4);
+                d += 4;
                 posx += incx;
             }
-            dst = (Uint32 *)((Uint8 *)d + dst_gap);
         }
+        dst += dst_pitch;
     }
     return true;
 }
 
-static bool scale_mat_nearest_n(const Uint32 *src_ptr, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch, Uint32 bpp)
+static bool scale_mat_nearest_n(const Uint8 *src_ptr, int src_w, int src_h, int src_pitch, Uint8 *dst, int dst_w, int dst_h, int dst_pitch, Uint32 bpp)
 {
     SDL_SCALE_NEAREST__START
     for (i = 0; i < dst_h; i++) {
         SDL_SCALE_NEAREST__ROW_BEGIN
+        Uint8 *dst_row = dst;
         while (n--) {
             const Uint64 srcx = bpp * (posx >> 16);
             posx += incx;
-            SDL_memcpy((Uint8 *)dst, (const Uint8 *)src_h0 + srcx, bpp);
-            dst = (Uint32 *)((Uint8 *)dst + bpp);
+            SDL_memcpy(dst_row, src_h0 + srcx, bpp);
+            dst_row += bpp;
         }
-        dst = (Uint32 *)((Uint8 *)dst + dst_gap);
+        dst += dst_pitch;
     }
     return true;
 }
@@ -1534,8 +1560,8 @@ bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect,
     int dst_pitch = d->pitch;
     int bpp = SDL_BYTESPERPIXEL(d->format);
 
-    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + (size_t)srcrect->x * (size_t)bpp + (ptrdiff_t)srcrect->y * (ptrdiff_t)src_pitch);
-    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + (size_t)dstrect->x * (size_t)bpp + (ptrdiff_t)dstrect->y * (ptrdiff_t)dst_pitch);
+    const Uint8 *src = (const Uint8 *)s->pixels + (size_t)srcrect->x * (size_t)bpp + (ptrdiff_t)srcrect->y * (ptrdiff_t)src_pitch;
+    Uint8 *dst = (Uint8 *)d->pixels + (size_t)dstrect->x * (size_t)bpp + (ptrdiff_t)dstrect->y * (ptrdiff_t)dst_pitch;
 
     if (bpp == 4) {
         return scale_mat_nearest_4(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);

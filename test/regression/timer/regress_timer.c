@@ -289,7 +289,7 @@ static void very_long_delays(void)
     CHECK_INT(SDL_GetAtomicInt(&short_delay.returned), 1);
     for (i = 0; i < SDL_arraysize(delays); ++i) {
         if (SDL_GetAtomicInt(&delays[i].returned)) {
-            printf("%s(%" SDL_PRIu64 ") returned\n", (delays[i].function == SDL_DelayNS) ? "SDL_DelayNS" : "SDL_DelayPrecise", delays[i].ns);
+            printf("%s(%llu) returned\n", (delays[i].function == SDL_DelayNS) ? "SDL_DelayNS" : "SDL_DelayPrecise", (unsigned long long)delays[i].ns);
         }
         CHECK_INT(SDL_GetAtomicInt(&delays[i].returned), 0);
     }
@@ -344,7 +344,7 @@ static void first_ticks_in_two_threads(void)
     SDL_SignalSemaphore(ticks.resumed);
     SDL_WaitThread(thread, NULL);
 
-    printf("The other thread read %" SDL_PRIu64 " ns, then %" SDL_PRIu64 " ns\n", ticks.before, ticks.after);
+    printf("The other thread read %llu ns, then %llu ns\n", (unsigned long long)ticks.before, (unsigned long long)ticks.after);
     CHECK(ticks.before >= 20 * SDL_NS_PER_MS);
     CHECK(ticks.after >= ticks.before);
     CHECK(SDL_GetTicksNS() >= ticks.after);

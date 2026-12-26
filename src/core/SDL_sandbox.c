@@ -1321,6 +1321,7 @@ bool SDL_RunSandboxDecoderWorker(int argc, char *const *argv, int *out_exit_code
         }
         SDL_IOStream *mem = SDL_IOFromConstMem(in_buf, (size_t)in_sz);
         SDL_AudioSpec spec;
+        SDL_zero(spec);
         Uint8 *pcm = NULL;
         Uint32 pcm_len = 0;
         bool ok = mem ? SDL_LoadWAVInternal_IO(mem, true, &spec, &pcm, &pcm_len) : false;

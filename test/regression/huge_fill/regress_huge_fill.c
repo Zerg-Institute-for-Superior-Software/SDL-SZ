@@ -39,7 +39,12 @@ static Uint8 *MapPixels(void)
     if (!file || ftruncate(fileno(file), (off_t)(3 * WINDOW_SIZE)) != 0) {
         SKIP("can't create a temporary file");
     }
-    pixels = (Uint8 *)mmap(NULL, PIXELS_SIZE + WINDOW_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#ifdef MAP_NORESERVE
+    const int map_flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#else
+    const int map_flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#endif
+    pixels = (Uint8 *)mmap(NULL, PIXELS_SIZE + WINDOW_SIZE, PROT_NONE, map_flags, -1, 0);
     if (pixels == MAP_FAILED) {
         SKIP("can't reserve the address space");
     }

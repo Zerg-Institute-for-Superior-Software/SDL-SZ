@@ -1336,7 +1336,12 @@ static void huge_cursor_images(void)
     const int size = 16384;
     const size_t memory_size = (size_t)size * size * 4;
     /* Pages that are only read don't need memory */
-    void *pixels = mmap(NULL, memory_size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#ifdef MAP_NORESERVE
+    const int map_flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#else
+    const int map_flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#endif
+    void *pixels = mmap(NULL, memory_size, PROT_READ, map_flags, -1, 0);
     SDL_Surface *surface, *huge;
     SDL_Cursor *custom;
     int i;

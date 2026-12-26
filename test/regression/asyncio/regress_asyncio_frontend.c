@@ -114,6 +114,12 @@ static SDL_AsyncIOTask *FakeWaitResults(void *userdata, Sint32 timeoutMS)
     return task;
 }
 
+static void FakeSignalQueue(void *userdata)
+{
+    FakeQueue *queue = (FakeQueue *)userdata;
+    CHECK(!queue->destroyed);
+}
+
 static void FakeDestroyQueue(void *userdata)
 {
     FakeQueue *queue = (FakeQueue *)userdata;
@@ -129,6 +135,7 @@ bool SDL_SYS_CreateAsyncIOQueue(SDL_AsyncIOQueue *queue)
     queue->iface.queue_task = FakeQueueTask;
     queue->iface.get_results = FakeGetResults;
     queue->iface.wait_results = FakeWaitResults;
+    queue->iface.signal = FakeSignalQueue;
     queue->iface.destroy = FakeDestroyQueue;
     return true;
 }
@@ -156,6 +163,12 @@ static void FakeDestroyFile(void *userdata)
     CHECK(file->closed);
     CHECK(!file->destroyed);
     file->destroyed = true;
+}
+
+bool SDL_SYS_AsyncIOOpenFile_TryNative(SDL_AsyncIOTask *task)
+{
+    (void)task;
+    return false;
 }
 
 bool SDL_SYS_AsyncIOFromFile(const char *file, const char *mode, SDL_AsyncIO *asyncio)

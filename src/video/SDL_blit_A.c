@@ -1134,8 +1134,8 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
         (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte),       \
         (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte));      \
     const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);                         \
-    const __m256i c_ff00 = _mm256_set1_epi16((short)0xff00);                                  \
-    const __m256i c_128 = _mm256_set1_epi8((char)128);                                        \
+    const __m256i c_ff00 = _mm256_set1_epi16(-256);                                           \
+    const __m256i c_128 = _mm256_set1_epi8(-128);                                             \
     const __m256i c_bias = _mm256_set1_epi16((short)(1 + 128 * 255));                         \
     const __m256i c_257 = _mm256_set1_epi16(257);                                             \
     (void)convert_mask;                                                                       \
@@ -1260,7 +1260,7 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaSwizzleAVX2(SDL_BlitIn
 
 // Build per-128-bit-lane shuffle masks extracting 1-byte src alpha into 16-bit unsigned lanes.
 // If zero_dst_a_idx >= 0, byte lane zero_dst_a_idx within each pixel is zeroed (0x80) instead of alpha.
-static SDL_FORCE_INLINE void SDL_BuildAlpha16MasksAVX2(int a_byte, int zero_dst_a_idx, __m256i *out_lo, __m256i *out_hi)
+SDL_FORCE_INLINE void SDL_TARGETING("avx2") SDL_BuildAlpha16MasksAVX2(int a_byte, int zero_dst_a_idx, __m256i *out_lo, __m256i *out_hi)
 {
     Uint8 m_lo[32];
     Uint8 m_hi[32];
@@ -1281,7 +1281,7 @@ static SDL_FORCE_INLINE void SDL_BuildAlpha16MasksAVX2(int a_byte, int zero_dst_
     *out_hi = _mm256_loadu_si256((const SDL_m256i_u *)m_hi);
 }
 
-static SDL_FORCE_INLINE __m256i SDL_BuildSwizzleMaskAVX2(const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, bool copy_alpha)
+SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") SDL_BuildSwizzleMaskAVX2(const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, bool copy_alpha)
 {
     Uint32 dstAmask, dstAshift;
     Uint8 mask[32];
@@ -1338,7 +1338,7 @@ static void SDL_TARGETING("avx2") Blit888to888SurfaceAlphaAVX2(SDL_BlitInfo *inf
     const __m256i convert_mask = SDL_BuildSwizzleMaskAVX2(srcfmt, dstfmt, false);
     const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);
     const __m256i a_pair = _mm256_set1_epi16((short)(((255u - (Uint32)alpha) << 8) | (Uint32)alpha));
-    const __m256i c_128 = _mm256_set1_epi8((char)128);
+    const __m256i c_128 = _mm256_set1_epi8(-128);
     const __m256i c_bias = _mm256_set1_epi16((short)(1 + 128 * 255));
     const __m256i c_257 = _mm256_set1_epi16(257);
 

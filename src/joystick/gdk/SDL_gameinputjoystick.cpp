@@ -693,7 +693,7 @@ static bool GAMEINPUT_JoystickInit(void)
     }
 
     if (g_GameInputInitThread) {
-        if (SDL_WaitSemaphoreTimeout(g_GameInputInitDone, 10)) {
+        if (SDL_WaitSemaphoreTimeout(g_GameInputInitDone, 50)) {
             SDL_WaitThread(g_GameInputInitThread, NULL);
             g_GameInputInitThread = NULL;
             SDL_DestroySemaphore(g_GameInputInitDone);

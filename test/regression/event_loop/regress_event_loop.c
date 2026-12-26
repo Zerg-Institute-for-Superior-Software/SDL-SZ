@@ -1221,7 +1221,8 @@ static int TakeEvents(Uint32 type, SDL_Event *last)
 static void CheckDropWithUnwantedEvents(SDL_Window *window)
 {
     Uint32 unwanted;
-    SDL_Event event = { 0 };
+    SDL_Event event;
+    SDL_zero(event);
 
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     DropFile(window);

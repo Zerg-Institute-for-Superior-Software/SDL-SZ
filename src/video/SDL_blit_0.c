@@ -52,7 +52,7 @@ SDL_FORCE_INLINE void BlitBto1(SDL_BlitInfo *info, const Uint32 srcbpp)
         if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -75,7 +75,7 @@ SDL_FORCE_INLINE void BlitBto1(SDL_BlitInfo *info, const Uint32 srcbpp)
         } else {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -100,7 +100,7 @@ SDL_FORCE_INLINE void BlitBto1(SDL_BlitInfo *info, const Uint32 srcbpp)
         if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -123,7 +123,7 @@ SDL_FORCE_INLINE void BlitBto1(SDL_BlitInfo *info, const Uint32 srcbpp)
         } else {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -172,7 +172,7 @@ SDL_FORCE_INLINE void BlitBto2(SDL_BlitInfo *info, const Uint32 srcbpp)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -195,7 +195,7 @@ SDL_FORCE_INLINE void BlitBto2(SDL_BlitInfo *info, const Uint32 srcbpp)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -243,7 +243,7 @@ SDL_FORCE_INLINE void BlitBto3(SDL_BlitInfo *info, const Uint32 srcbpp)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -269,7 +269,7 @@ SDL_FORCE_INLINE void BlitBto3(SDL_BlitInfo *info, const Uint32 srcbpp)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -320,7 +320,7 @@ SDL_FORCE_INLINE void BlitBto4(SDL_BlitInfo *info, const Uint32 srcbpp)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -343,7 +343,7 @@ SDL_FORCE_INLINE void BlitBto4(SDL_BlitInfo *info, const Uint32 srcbpp)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -385,7 +385,7 @@ SDL_FORCE_INLINE void BlitBto1Key(SDL_BlitInfo *info, const Uint32 srcbpp)
         if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -408,7 +408,7 @@ SDL_FORCE_INLINE void BlitBto1Key(SDL_BlitInfo *info, const Uint32 srcbpp)
         } else {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -433,7 +433,7 @@ SDL_FORCE_INLINE void BlitBto1Key(SDL_BlitInfo *info, const Uint32 srcbpp)
         if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -456,7 +456,7 @@ SDL_FORCE_INLINE void BlitBto1Key(SDL_BlitInfo *info, const Uint32 srcbpp)
         } else {
             while (height--) {
                 Uint8 byte = 0, bit;
-                for (c = 0; c < info->leading_skip; ++c) {
+                for (c = 0; c < (size_t)info->leading_skip; ++c) {
                     if (!(c & align)) {
                         byte = *src++;
                     }
@@ -500,7 +500,7 @@ SDL_FORCE_INLINE void BlitBto2Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -523,7 +523,7 @@ SDL_FORCE_INLINE void BlitBto2Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -564,7 +564,7 @@ SDL_FORCE_INLINE void BlitBto3Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -587,7 +587,7 @@ SDL_FORCE_INLINE void BlitBto3Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -630,7 +630,7 @@ SDL_FORCE_INLINE void BlitBto4Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -653,7 +653,7 @@ SDL_FORCE_INLINE void BlitBto4Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -723,7 +723,7 @@ static void BlitBtoNAlpha(SDL_BlitInfo *info)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -752,7 +752,7 @@ static void BlitBtoNAlpha(SDL_BlitInfo *info)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -810,7 +810,7 @@ static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }
@@ -839,7 +839,7 @@ static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
     } else {
         while (height--) {
             Uint8 byte = 0, bit;
-            for (c = 0; c < info->leading_skip; ++c) {
+            for (c = 0; c < (size_t)info->leading_skip; ++c) {
                 if (!(c & align)) {
                     byte = *src++;
                 }

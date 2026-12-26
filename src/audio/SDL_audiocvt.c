@@ -1515,6 +1515,7 @@ static void InterleaveAudioChannels(void *output, const void * const *channel_bu
             default: SDL_assert(!"Missing needed generic audio interleave function!"); SDL_memset(output, 0, (size_t)SDL_AUDIO_FRAMESIZE(*spec) * (size_t)num_samples); break;
         }
     } else {
+#if defined(SDL_AVX2_INTRINSICS) || defined(SDL_SSE2_INTRINSICS) || defined(SDL_NEON_INTRINSICS)
         if (channels == 2) {
             const void *src_l = channel_buffers[0];
             const void *src_r = channel_buffers[1];
@@ -1540,6 +1541,7 @@ static void InterleaveAudioChannels(void *output, const void * const *channel_bu
             }
 #endif
         }
+#endif
         switch (bitsize) {
             case 8: InterleaveAudioChannelsGeneric8(output, channel_buffers, channels, num_samples); break;
             case 16: InterleaveAudioChannelsGeneric16(output, channel_buffers, channels, num_samples); break;

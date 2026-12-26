@@ -792,7 +792,18 @@ int posix_fallocate(int fd, off_t offset, off_t size)
         errno = leftover_errno;
         return fallocate_error;
     }
+#ifdef SDL_PLATFORM_LINUX
     return fallocate(fd, 0, offset, size) == 0 ? 0 : errno;
+#else
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        return errno;
+    }
+    if (offset + size > st.st_size) {
+        return ftruncate(fd, offset + size) == 0 ? 0 : errno;
+    }
+    return 0;
+#endif
 }
 
 /* The memory for the frames can also be there if the file system can't reserve it, but not if it's full. */

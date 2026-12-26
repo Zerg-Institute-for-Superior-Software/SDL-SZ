@@ -58,6 +58,8 @@ static void OpenRenderer(const char *name)
     output = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, OUTPUT_WIDTH, OUTPUT_HEIGHT);
     REQUIRE(output != NULL);
     REQUIRE(SDL_SetRenderTarget(renderer, output));
+    REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+    REQUIRE(SDL_RenderClear(renderer));
 }
 
 static void CloseRenderer(void)
