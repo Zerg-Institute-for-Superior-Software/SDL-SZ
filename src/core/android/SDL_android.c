@@ -23,6 +23,7 @@
 #ifdef SDL_PLATFORM_ANDROID
 
 #include "SDL_android.h"
+#include "SDL_android_mutf8.h"
 
 #include "../../events/SDL_events_c.h"
 #ifndef SDL_VIDEO_DISABLED
@@ -71,6 +72,51 @@
  This file links the Java side of Android with libsdl
 *******************************************************************************/
 #include <jni.h>
+
+static char *Android_JNI_GetStringUTF8(JNIEnv *env, jstring jstr)
+{
+    if (!jstr) {
+        return NULL;
+    }
+
+    const char *mutf8 = (*env)->GetStringUTFChars(env, jstr, NULL);
+    if (!mutf8) {
+        return NULL;
+    }
+
+    size_t mutf8_len;
+    if ((*env)->GetStringUTFLength) {
+        const jsize jlen = (*env)->GetStringUTFLength(env, jstr);
+        mutf8_len = (jlen > 0) ? (size_t)jlen : 0;
+    } else {
+        mutf8_len = SDL_strlen(mutf8);
+    }
+
+    char *utf8 = SDL_Android_MUTF8ToUTF8(mutf8, mutf8_len, NULL);
+    (*env)->ReleaseStringUTFChars(env, jstr, mutf8);
+    return utf8;
+}
+
+static jstring Android_JNI_NewStringUTF8(JNIEnv *env, const char *utf8)
+{
+    if (!utf8) {
+        return NULL;
+    }
+
+    const size_t len = SDL_strlen(utf8);
+    if (SDL_Android_IsValidMUTF8(utf8, len)) {
+        return (*env)->NewStringUTF(env, utf8);
+    }
+
+    char *mutf8 = SDL_Android_UTF8ToMUTF8(utf8, len, NULL);
+    if (!mutf8) {
+        return NULL;
+    }
+
+    jstring result = (*env)->NewStringUTF(env, mutf8);
+    SDL_free(mutf8);
+    return result;
+}
 
 /*******************************************************************************
                                Globals
@@ -615,7 +661,7 @@ JNIEXPORT jstring JNICALL SDL_JAVA_INTERFACE(nativeGetVersion)(JNIEnv *env, jcla
 
     SDL_snprintf(version, sizeof(version), "%d.%d.%d", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION);
 
-    return (*env)->NewStringUTF(env, version);
+    return Android_JNI_NewStringUTF8(env, version);
 }
 
 // Activity initialization -- called before SDL_main() to initialize JNI bindings
@@ -823,9 +869,11 @@ JNIEXPORT void JNICALL SDL_JAVA_AUDIO_INTERFACE(nativeAddAudioDevice)(JNIEnv *en
     if (SDL_GetCurrentAudioDriver() != NULL) {
         void *handle = (void *)((size_t)device_id);
         if (!SDL_FindPhysicalAudioDeviceByHandle(handle)) {
-            const char *utf8name = (*env)->GetStringUTFChars(env, name, NULL);
-            SDL_AddAudioDevice(recording, utf8name, NULL, NULL, NULL, handle);
-            (*env)->ReleaseStringUTFChars(env, name, utf8name);
+            char *utf8name = Android_JNI_GetStringUTF8(env, name);
+            if (utf8name) {
+                SDL_AddAudioDevice(recording, utf8name, NULL, NULL, NULL, handle);
+                SDL_free(utf8name);
+            }
         }
     }
 #endif
@@ -900,7 +948,9 @@ static void parse_args(JNIEnv *env, jobject array, const char *argv0,
         if (string) {
             const char *utf = (*env)->GetStringUTFChars(env, string, 0);
             if (utf) {
-                total_alloc_len += SDL_strlen(utf) + 1;
+                const jsize jlen = (*env)->GetStringUTFLength ? (*env)->GetStringUTFLength(env, string) : (jsize)SDL_strlen(utf);
+                const size_t mutf8_len = (jlen > 0) ? (size_t)jlen : 0;
+                total_alloc_len += mutf8_len + 1;
                 (*env)->ReleaseStringUTFChars(env, string, utf);
             }
             (*env)->DeleteLocalRef(env, string);
@@ -918,14 +968,23 @@ static void parse_args(JNIEnv *env, jobject array, const char *argv0,
         for (int i = 0; i < len; ++i) {
             jstring string = (*env)->GetObjectArrayElement(env, array, i);
             const char *utf = string ? (*env)->GetStringUTFChars(env, string, 0) : NULL;
-            cpy = SDL_strlcpy(ptr, utf ? utf : "", remain) + 1;
-            if (cpy < remain) {
-                argv[argc++] = ptr;
-                remain -= cpy;
-                ptr += cpy;
-            }
             if (utf) {
+                const jsize jlen = (*env)->GetStringUTFLength ? (*env)->GetStringUTFLength(env, string) : (jsize)SDL_strlen(utf);
+                const size_t mutf8_len = (jlen > 0) ? (size_t)jlen : 0;
+                if (mutf8_len < remain) {
+                    cpy = SDL_Android_MUTF8ToUTF8_Into(utf, mutf8_len, ptr) + 1;
+                    argv[argc++] = ptr;
+                    remain -= cpy;
+                    ptr += cpy;
+                }
                 (*env)->ReleaseStringUTFChars(env, string, utf);
+            } else {
+                cpy = SDL_strlcpy(ptr, "", remain) + 1;
+                if (cpy <= remain) {
+                    argv[argc++] = ptr;
+                    remain -= cpy;
+                    ptr += cpy;
+                }
             }
             if (string) {
                 (*env)->DeleteLocalRef(env, string);
@@ -990,30 +1049,34 @@ JNIEXPORT int JNICALL SDL_JAVA_INTERFACE(nativeRunMain)(JNIEnv *env, jclass cls,
 
     // load the main function from user shared library
     if (!sdlmain) {
-        const char *library_file = (*env)->GetStringUTFChars(env, library, NULL);
-        library_handle = dlopen(library_file, RTLD_GLOBAL);
+        char *library_file = Android_JNI_GetStringUTF8(env, library);
+        if (library_file) {
+            library_handle = dlopen(library_file, RTLD_GLOBAL);
 
-        if (library_handle == NULL) {
-            /* When deploying android app bundle format uncompressed native libs may not extract from apk to filesystem.
-               In this case we should use lib name without path. https://bugzilla.libsdl.org/show_bug.cgi?id=4739 */
-            const char *library_name = SDL_strrchr(library_file, '/');
-            if (library_name && *library_name) {
-                library_name += 1;
-                library_handle = dlopen(library_name, RTLD_GLOBAL);
+            if (library_handle == NULL) {
+                /* When deploying android app bundle format uncompressed native libs may not extract from apk to filesystem.
+                   In this case we should use lib name without path. https://bugzilla.libsdl.org/show_bug.cgi?id=4739 */
+                const char *library_name = SDL_strrchr(library_file, '/');
+                if (library_name && *library_name) {
+                    library_name += 1;
+                    library_handle = dlopen(library_name, RTLD_GLOBAL);
+                }
             }
-        }
 
-        if (library_handle) {
-            const char *function_name = (*env)->GetStringUTFChars(env, function, NULL);
-            sdlmain = (SDL_main_func)dlsym(library_handle, function_name);
-            if (!sdlmain) {
-                __android_log_print(ANDROID_LOG_ERROR, "SDL", "nativeRunMain(): Couldn't find function %s in library %s", function_name, library_file);
+            if (library_handle) {
+                char *function_name = Android_JNI_GetStringUTF8(env, function);
+                if (function_name) {
+                    sdlmain = (SDL_main_func)dlsym(library_handle, function_name);
+                    if (!sdlmain) {
+                        __android_log_print(ANDROID_LOG_ERROR, "SDL", "nativeRunMain(): Couldn't find function %s in library %s", function_name, library_file);
+                    }
+                    SDL_free(function_name);
+                }
+            } else {
+                __android_log_print(ANDROID_LOG_ERROR, "SDL", "nativeRunMain(): Couldn't load library %s", library_file);
             }
-            (*env)->ReleaseStringUTFChars(env, function, function_name);
-        } else {
-            __android_log_print(ANDROID_LOG_ERROR, "SDL", "nativeRunMain(): Couldn't load library %s", library_file);
+            SDL_free(library_file);
         }
-        (*env)->ReleaseStringUTFChars(env, library, library_file);
     }
 
     if (sdlmain) {
@@ -1127,14 +1190,14 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeAddJoystick)(
     jboolean has_accelerometer, jboolean has_gyroscope, jboolean is_usb)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    const char *name = (*env)->GetStringUTFChars(env, device_name, NULL);
-    const char *desc = (*env)->GetStringUTFChars(env, device_desc, NULL);
+    char *name = Android_JNI_GetStringUTF8(env, device_name);
+    char *desc = Android_JNI_GetStringUTF8(env, device_desc);
 
     Android_AddJoystick(device_id, name, desc, vendor_id, product_id, button_mask, naxes, axis_mask, nhats,
         can_rumble, has_rgb_led, has_accelerometer, has_gyroscope, is_usb);
 
-    (*env)->ReleaseStringUTFChars(env, device_name, name);
-    (*env)->ReleaseStringUTFChars(env, device_desc, desc);
+    SDL_free(name);
+    SDL_free(desc);
 #endif // SDL_JOYSTICK_ANDROID
 }
 
@@ -1153,11 +1216,11 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeAddHaptic)(
     JNIEnv *env, jclass jcls, jint device_id, jstring device_name)
 {
 #ifdef SDL_HAPTIC_ANDROID
-    const char *name = (*env)->GetStringUTFChars(env, device_name, NULL);
+    char *name = Android_JNI_GetStringUTF8(env, device_name);
 
     Android_AddHaptic(device_id, name);
 
-    (*env)->ReleaseStringUTFChars(env, device_name, name);
+    SDL_free(name);
 #endif // SDL_HAPTIC_ANDROID
 }
 
@@ -1176,9 +1239,11 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeDropFile)(
     JNIEnv *env, jclass jcls,
     jstring filename)
 {
-    const char *path = (*env)->GetStringUTFChars(env, filename, NULL);
-    SDL_SendDropFile(NULL, NULL, path);
-    (*env)->ReleaseStringUTFChars(env, filename, path);
+    char *path = Android_JNI_GetStringUTF8(env, filename);
+    if (path) {
+        SDL_SendDropFile(NULL, NULL, path);
+        SDL_free(path);
+    }
     SDL_SendDropComplete(NULL);
 }
 
@@ -1275,12 +1340,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeAddTouch)(
     JNIEnv *env, jclass cls,
     jint touchId, jstring name)
 {
-    const char *utfname = (*env)->GetStringUTFChars(env, name, NULL);
+    char *utfname = Android_JNI_GetStringUTF8(env, name);
 
     SDL_AddTouch(Android_ConvertJavaTouchID(touchId),
             SDL_TOUCH_DEVICE_DIRECT, utfname);
 
-    (*env)->ReleaseStringUTFChars(env, name, utfname);
+    SDL_free(utfname);
 }
 
 // Called from surfaceCreated()
@@ -1621,11 +1686,11 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(
     JNIEnv *env, jclass cls,
     jstring text, jint newCursorPosition)
 {
-    const char *utftext = (*env)->GetStringUTFChars(env, text, NULL);
-
-    SDL_SendKeyboardText(utftext);
-
-    (*env)->ReleaseStringUTFChars(env, text, utftext);
+    char *utftext = Android_JNI_GetStringUTF8(env, text);
+    if (utftext) {
+        SDL_SendKeyboardText(utftext);
+        SDL_free(utftext);
+    }
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeGenerateScancodeForUnichar)(
@@ -1639,11 +1704,11 @@ JNIEXPORT jstring JNICALL SDL_JAVA_INTERFACE(nativeGetHint)(
     JNIEnv *env, jclass cls,
     jstring name)
 {
-    const char *utfname = (*env)->GetStringUTFChars(env, name, NULL);
-    const char *hint = SDL_GetHint(utfname);
+    char *utfname = Android_JNI_GetStringUTF8(env, name);
+    const char *hint = utfname ? SDL_GetHint(utfname) : NULL;
 
-    jstring result = (*env)->NewStringUTF(env, hint);
-    (*env)->ReleaseStringUTFChars(env, name, utfname);
+    jstring result = Android_JNI_NewStringUTF8(env, hint);
+    SDL_free(utfname);
 
     return result;
 }
@@ -1652,11 +1717,13 @@ JNIEXPORT jboolean JNICALL SDL_JAVA_INTERFACE(nativeGetHintBoolean)(
     JNIEnv *env, jclass cls,
     jstring name, jboolean default_value)
 {
-    jboolean result;
+    jboolean result = default_value;
 
-    const char *utfname = (*env)->GetStringUTFChars(env, name, NULL);
-    result = SDL_GetHintBoolean(utfname, default_value);
-    (*env)->ReleaseStringUTFChars(env, name, utfname);
+    char *utfname = Android_JNI_GetStringUTF8(env, name);
+    if (utfname) {
+        result = SDL_GetHintBoolean(utfname, default_value);
+        SDL_free(utfname);
+    }
 
     return result;
 }
@@ -1665,23 +1732,25 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetenv)(
     JNIEnv *env, jclass cls,
     jstring name, jstring value)
 {
-    const char *utfname = (*env)->GetStringUTFChars(env, name, NULL);
-    const char *utfvalue = (*env)->GetStringUTFChars(env, value, NULL);
+    char *utfname = Android_JNI_GetStringUTF8(env, name);
+    char *utfvalue = Android_JNI_GetStringUTF8(env, value);
 
-    // This is only called at startup, to initialize the environment
-    // Note that we call setenv() directly to avoid affecting SDL environments
-    setenv(utfname, utfvalue, 1); // This should NOT be SDL_setenv()
+    if (utfname && utfvalue) {
+        // This is only called at startup, to initialize the environment
+        // Note that we call setenv() directly to avoid affecting SDL environments
+        setenv(utfname, utfvalue, 1); // This should NOT be SDL_setenv()
 
-    if (SDL_strcmp(utfname, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
-        // Special handling for this hint, which needs to persist outside the normal application flow
-        // Only set this the first time we run, in case it's been set by the application via SDL_SetHint()
-        if (!allow_recreate_activity_set) {
-            Android_SetAllowRecreateActivity(SDL_GetStringBoolean(utfvalue, false));
+        if (SDL_strcmp(utfname, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
+            // Special handling for this hint, which needs to persist outside the normal application flow
+            // Only set this the first time we run, in case it's been set by the application via SDL_SetHint()
+            if (!allow_recreate_activity_set) {
+                Android_SetAllowRecreateActivity(SDL_GetStringBoolean(utfvalue, false));
+            }
         }
     }
 
-    (*env)->ReleaseStringUTFChars(env, name, utfname);
-    (*env)->ReleaseStringUTFChars(env, value, utfvalue);
+    SDL_free(utfname);
+    SDL_free(utfvalue);
 }
 
 /*******************************************************************************
@@ -1764,12 +1833,12 @@ static bool Android_JNI_ExceptionOccurred(bool silent)
             jclass exceptionClass = (*env)->GetObjectClass(env, exception);
             jclass classClass = (*env)->FindClass(env, "java/lang/Class");
             jstring exceptionName;
-            const char *exceptionNameUTF8;
+            char *exceptionNameUTF8;
             jstring exceptionMessage;
 
             mid = (*env)->GetMethodID(env, classClass, "getName", "()Ljava/lang/String;");
             exceptionName = (jstring)(*env)->CallObjectMethod(env, exceptionClass, mid);
-            exceptionNameUTF8 = (*env)->GetStringUTFChars(env, exceptionName, 0);
+            exceptionNameUTF8 = Android_JNI_GetStringUTF8(env, exceptionName);
 
             (*env)->DeleteLocalRef(env, classClass);
 
@@ -1779,15 +1848,15 @@ static bool Android_JNI_ExceptionOccurred(bool silent)
             (*env)->DeleteLocalRef(env, exceptionClass);
 
             if (exceptionMessage != NULL) {
-                const char *exceptionMessageUTF8 = (*env)->GetStringUTFChars(env, exceptionMessage, 0);
-                SDL_SetError("%s: %s", exceptionNameUTF8, exceptionMessageUTF8);
-                (*env)->ReleaseStringUTFChars(env, exceptionMessage, exceptionMessageUTF8);
+                char *exceptionMessageUTF8 = Android_JNI_GetStringUTF8(env, exceptionMessage);
+                SDL_SetError("%s: %s", exceptionNameUTF8 ? exceptionNameUTF8 : "(unknown)", exceptionMessageUTF8 ? exceptionMessageUTF8 : "");
+                SDL_free(exceptionMessageUTF8);
                 (*env)->DeleteLocalRef(env, exceptionMessage);
             } else {
-                SDL_SetError("%s", exceptionNameUTF8);
+                SDL_SetError("%s", exceptionNameUTF8 ? exceptionNameUTF8 : "(unknown)");
             }
 
-            (*env)->ReleaseStringUTFChars(env, exceptionName, exceptionNameUTF8);
+            SDL_free(exceptionNameUTF8);
             (*env)->DeleteLocalRef(env, exceptionName);
         }
 
@@ -2260,17 +2329,19 @@ static bool PrepareAPK(void)
             if (jexception != NULL) {
                 (*env)->ExceptionClear(env);  // oh well
             } else {
-                const char *apkpath = (*env)->GetStringUTFChars(env, jstr, NULL);
-                SDL_PathInfo apkinfo;
-                SDL_assert(apkpath[0] == '/');  // So SDL_GetPathInfo goes through the `stat` path and doesn't try to dig into the APK.
-                if (SDL_GetPathInfo(apkpath, &apkinfo)) {   // we just want the file times here, so oh well if it fails.
-                    APKRootNode->info.create_time = apkinfo.create_time;
-                    APKRootNode->info.modify_time = apkinfo.modify_time;
-                    APKRootNode->info.access_time = apkinfo.access_time;
+                char *apkpath = Android_JNI_GetStringUTF8(env, jstr);
+                if (apkpath) {
+                    SDL_PathInfo apkinfo;
+                    SDL_assert(apkpath[0] == '/');  // So SDL_GetPathInfo goes through the `stat` path and doesn't try to dig into the APK.
+                    if (SDL_GetPathInfo(apkpath, &apkinfo)) {   // we just want the file times here, so oh well if it fails.
+                        APKRootNode->info.create_time = apkinfo.create_time;
+                        APKRootNode->info.modify_time = apkinfo.modify_time;
+                        APKRootNode->info.access_time = apkinfo.access_time;
+                    }
+                    CreateAPKNodes(apkpath);
+                    SDL_free(apkpath);
+                    retval = true;
                 }
-                CreateAPKNodes(apkpath);
-                (*env)->ReleaseStringUTFChars(env, jstr, apkpath);
-                retval = true;
             }
         }
         LocalReferenceHolder_Cleanup(&refs);
@@ -2414,7 +2485,6 @@ static char *GetAndroidAppContextPath(const char *method)
     jobject context;
     jobject fileObject;
     jstring pathString;
-    const char *path;
 
     JNIEnv *env = Android_JNI_GetEnv();
     if (!LocalReferenceHolder_Init(&refs, env)) {
@@ -2447,9 +2517,7 @@ static char *GetAndroidAppContextPath(const char *method)
         return NULL;
     }
 
-    path = (*env)->GetStringUTFChars(env, pathString, NULL);
-    char *retval = SDL_strdup(path);
-    (*env)->ReleaseStringUTFChars(env, pathString, path);
+    char *retval = Android_JNI_GetStringUTF8(env, pathString);
 
     LocalReferenceHolder_Cleanup(&refs);
 
@@ -2480,8 +2548,8 @@ Uint32 SDL_GetAndroidExternalStorageState(void)
     jmethodID mid;
     jclass cls;
     jstring stateString;
-    const char *state_string;
-    Uint32 stateFlags;
+    char *state_string;
+    Uint32 stateFlags = 0;
 
     JNIEnv *env = Android_JNI_GetEnv();
     if (!LocalReferenceHolder_Init(&refs, env)) {
@@ -2494,20 +2562,19 @@ Uint32 SDL_GetAndroidExternalStorageState(void)
                                     "getExternalStorageState", "()Ljava/lang/String;");
     stateString = (jstring)(*env)->CallStaticObjectMethod(env, cls, mid);
 
-    state_string = (*env)->GetStringUTFChars(env, stateString, NULL);
+    state_string = Android_JNI_GetStringUTF8(env, stateString);
+    if (state_string) {
+        // Print an info message so people debugging know the storage state
+        __android_log_print(ANDROID_LOG_INFO, "SDL", "external storage state: %s", state_string);
 
-    // Print an info message so people debugging know the storage state
-    __android_log_print(ANDROID_LOG_INFO, "SDL", "external storage state: %s", state_string);
-
-    if (SDL_strcmp(state_string, "mounted") == 0) {
-        stateFlags = SDL_ANDROID_EXTERNAL_STORAGE_READ |
-                     SDL_ANDROID_EXTERNAL_STORAGE_WRITE;
-    } else if (SDL_strcmp(state_string, "mounted_ro") == 0) {
-        stateFlags = SDL_ANDROID_EXTERNAL_STORAGE_READ;
-    } else {
-        stateFlags = 0;
+        if (SDL_strcmp(state_string, "mounted") == 0) {
+            stateFlags = SDL_ANDROID_EXTERNAL_STORAGE_READ |
+                         SDL_ANDROID_EXTERNAL_STORAGE_WRITE;
+        } else if (SDL_strcmp(state_string, "mounted_ro") == 0) {
+            stateFlags = SDL_ANDROID_EXTERNAL_STORAGE_READ;
+        }
+        SDL_free(state_string);
     }
-    (*env)->ReleaseStringUTFChars(env, stateString, state_string);
 
     LocalReferenceHolder_Cleanup(&refs);
 
@@ -2524,7 +2591,6 @@ const char *SDL_GetAndroidExternalStoragePath(void)
         jobject context;
         jobject fileObject;
         jstring pathString;
-        const char *path;
 
         JNIEnv *env = Android_JNI_GetEnv();
         if (!LocalReferenceHolder_Init(&refs, env)) {
@@ -2550,9 +2616,7 @@ const char *SDL_GetAndroidExternalStoragePath(void)
                                   "getAbsolutePath", "()Ljava/lang/String;");
         pathString = (jstring)(*env)->CallObjectMethod(env, fileObject, mid);
 
-        path = (*env)->GetStringUTFChars(env, pathString, NULL);
-        s_AndroidExternalFilesPath = SDL_strdup(path);
-        (*env)->ReleaseStringUTFChars(env, pathString, path);
+        s_AndroidExternalFilesPath = Android_JNI_GetStringUTF8(env, pathString);
 
         LocalReferenceHolder_Cleanup(&refs);
     }
@@ -2570,7 +2634,6 @@ const char *SDL_GetAndroidCachePath(void)
         jobject context;
         jobject fileObject;
         jstring pathString;
-        const char *path;
 
         JNIEnv *env = Android_JNI_GetEnv();
         if (!LocalReferenceHolder_Init(&refs, env)) {
@@ -2596,9 +2659,7 @@ const char *SDL_GetAndroidCachePath(void)
                                   "getAbsolutePath", "()Ljava/lang/String;");
         pathString = (jstring)(*env)->CallObjectMethod(env, fileObject, mid);
 
-        path = (*env)->GetStringUTFChars(env, pathString, NULL);
-        s_AndroidCachePath = SDL_strdup(path);
-        (*env)->ReleaseStringUTFChars(env, pathString, path);
+        s_AndroidCachePath = Android_JNI_GetStringUTF8(env, pathString);
 
         LocalReferenceHolder_Cleanup(&refs);
     }
@@ -2674,7 +2735,7 @@ bool SDL_RequestAndroidPermission(const char *permission, SDL_RequestAndroidPerm
     SDL_UnlockMutex(SDL_event_lock);
 
     JNIEnv *env = Android_JNI_GetEnv();
-    jstring jpermission = (*env)->NewStringUTF(env, permission);
+    jstring jpermission = Android_JNI_NewStringUTF8(env, permission);
     (*env)->CallStaticVoidMethod(env, mActivityClass, midRequestPermission, jpermission, info->request_code);
     (*env)->DeleteLocalRef(env, jpermission);
 
@@ -2711,23 +2772,15 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeFileDialog)(
             return;
         }
 
-        // Convert to UTF-8
-        // TODO: Fix modified UTF-8 to classic UTF-8
+        // Convert from JNI Modified UTF-8 to standard UTF-8
         for (int i = 0; i < count; i++) {
             jstring string = (*env)->GetObjectArrayElement(env, fileList, i);
             if (!string) {
                 continue;
             }
 
-            const char *utf8string = (*env)->GetStringUTFChars(env, string, NULL);
-            if (!utf8string) {
-                (*env)->DeleteLocalRef(env, string);
-                continue;
-            }
-
-            char *newFile = SDL_strdup(utf8string);
+            char *newFile = Android_JNI_GetStringUTF8(env, string);
             if (!newFile) {
-                (*env)->ReleaseStringUTFChars(env, string, utf8string);
                 (*env)->DeleteLocalRef(env, string);
                 mAndroidFileDialogData.callback(mAndroidFileDialogData.userdata, NULL, -1);
                 mAndroidFileDialogData.callback = NULL;
@@ -2741,7 +2794,6 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeFileDialog)(
             }
 
             charFileList[i] = newFile;
-            (*env)->ReleaseStringUTFChars(env, string, utf8string);
             (*env)->DeleteLocalRef(env, string);
         }
 
@@ -2902,7 +2954,7 @@ void Android_JNI_SetActivityTitle(const char *title)
 {
     JNIEnv *env = Android_JNI_GetEnv();
 
-    jstring jtitle = (*env)->NewStringUTF(env, title);
+    jstring jtitle = Android_JNI_NewStringUTF8(env, title);
     (*env)->CallStaticBooleanMethod(env, mActivityClass, midSetActivityTitle, jtitle);
     (*env)->DeleteLocalRef(env, jtitle);
 }
@@ -2917,7 +2969,7 @@ void Android_JNI_SetOrientation(int w, int h, int resizable, const char *hint)
 {
     JNIEnv *env = Android_JNI_GetEnv();
 
-    jstring jhint = (*env)->NewStringUTF(env, (hint ? hint : ""));
+    jstring jhint = Android_JNI_NewStringUTF8(env, (hint ? hint : ""));
     (*env)->CallStaticVoidMethod(env, mActivityClass, midSetOrientation, w, h, (resizable ? 1 : 0), jhint);
     (*env)->DeleteLocalRef(env, jhint);
 }
@@ -2992,7 +3044,7 @@ SDL_DisplayOrientation Android_JNI_GetDisplayCurrentOrientation(void)
 bool Android_JNI_SetClipboardText(const char *text)
 {
     JNIEnv *env = Android_JNI_GetEnv();
-    jstring string = (*env)->NewStringUTF(env, text);
+    jstring string = Android_JNI_NewStringUTF8(env, text);
     (*env)->CallStaticVoidMethod(env, mActivityClass, midClipboardSetText, string);
     (*env)->DeleteLocalRef(env, string);
     return true;
@@ -3006,11 +3058,7 @@ char *Android_JNI_GetClipboardText(void)
 
     string = (*env)->CallStaticObjectMethod(env, mActivityClass, midClipboardGetText);
     if (string) {
-        const char *utf = (*env)->GetStringUTFChars(env, string, 0);
-        if (utf) {
-            text = SDL_strdup(utf);
-            (*env)->ReleaseStringUTFChars(env, string, utf);
-        }
+        text = Android_JNI_GetStringUTF8(env, string);
         (*env)->DeleteLocalRef(env, string);
     }
 
@@ -3101,8 +3149,8 @@ bool Android_JNI_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *b
 
     clazz = (*env)->FindClass(env, "java/lang/String");
 
-    title = (*env)->NewStringUTF(env, messageboxdata->title);
-    message = (*env)->NewStringUTF(env, messageboxdata->message);
+    title = Android_JNI_NewStringUTF8(env, messageboxdata->title);
+    message = Android_JNI_NewStringUTF8(env, messageboxdata->message);
 
     button_flags = (*env)->NewIntArray(env, messageboxdata->numbuttons);
     button_ids = (*env)->NewIntArray(env, messageboxdata->numbuttons);
@@ -3121,7 +3169,7 @@ bool Android_JNI_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *b
         (*env)->SetIntArrayRegion(env, button_flags, i, 1, &temp);
         temp = sdlButton->buttonID;
         (*env)->SetIntArrayRegion(env, button_ids, i, 1, &temp);
-        text = (*env)->NewStringUTF(env, sdlButton->text);
+        text = Android_JNI_NewStringUTF8(env, sdlButton->text);
         (*env)->SetObjectArrayElement(env, button_texts, i, text);
         (*env)->DeleteLocalRef(env, text);
     }
@@ -3430,7 +3478,7 @@ static char *GetDocumentURIFromTreeURI(JNIEnv *env, const char *uri)
         return NULL;
     }
 
-    jstring juri = (*env)->NewStringUTF(env, uri);
+    jstring juri = Android_JNI_NewStringUTF8(env, uri);
     if (Android_JNI_ExceptionOccurred(false) || !juri) {
         return NULL;
     }
@@ -3453,8 +3501,9 @@ static char *GetDocumentURIFromTreeURI(JNIEnv *env, const char *uri)
         return NULL;
     }
 
-    const char *document_uri = (*env)->GetStringUTFChars(env, jdocument_uri, NULL);
+    char *document_uri = Android_JNI_GetStringUTF8(env, jdocument_uri);
     if (Android_JNI_ExceptionOccurred(false) || !document_uri) {
+        SDL_free(document_uri);
         (*env)->DeleteLocalRef(env, jdocument_uri);
         (*env)->DeleteLocalRef(env, jSAFDocument);
         return NULL;
@@ -3465,7 +3514,7 @@ static char *GetDocumentURIFromTreeURI(JNIEnv *env, const char *uri)
     char *final_uri = (char *)SDL_malloc(doc_len + 4);
     if (!final_uri) {
         SDL_OutOfMemory();
-        (*env)->ReleaseStringUTFChars(env, jdocument_uri, document_uri);
+        SDL_free(document_uri);
         (*env)->DeleteLocalRef(env, jdocument_uri);
         (*env)->DeleteLocalRef(env, jSAFDocument);
         return NULL;
@@ -3474,7 +3523,7 @@ static char *GetDocumentURIFromTreeURI(JNIEnv *env, const char *uri)
     SDL_memcpy(final_uri, document_uri, doc_len);
     SDL_memcpy(final_uri + doc_len, "%2F", 4);
 
-    (*env)->ReleaseStringUTFChars(env, jdocument_uri, document_uri);
+    SDL_free(document_uri);
     (*env)->DeleteLocalRef(env, jdocument_uri);
     (*env)->DeleteLocalRef(env, jSAFDocument);
 
@@ -3513,7 +3562,7 @@ bool Android_JNI_EnumerateContentDirectory(const char *uri, SDL_EnumerateDirecto
         return false;
     }
 
-    jstring juri = (*env)->NewStringUTF(env, dirname);
+    jstring juri = Android_JNI_NewStringUTF8(env, dirname);
     if (Android_JNI_ExceptionOccurred(false) || !juri) {
         SDL_free(dirname);
         LocalReferenceHolder_Cleanup(&refs);
@@ -3546,8 +3595,9 @@ bool Android_JNI_EnumerateContentDirectory(const char *uri, SDL_EnumerateDirecto
             continue;
         }
 
-        const char *filename = (*env)->GetStringUTFChars(env, jFileName, NULL);
+        char *filename = Android_JNI_GetStringUTF8(env, jFileName);
         if (Android_JNI_ExceptionOccurred(false) || !filename) {
+            SDL_free(filename);
             (*env)->DeleteLocalRef(env, jFileName);
             success = false;
             break;
@@ -3555,7 +3605,7 @@ bool Android_JNI_EnumerateContentDirectory(const char *uri, SDL_EnumerateDirecto
 
         SDL_EnumerationResult result = cb(userdata, dirname, filename);
 
-        (*env)->ReleaseStringUTFChars(env, jFileName, filename);
+        SDL_free(filename);
         (*env)->DeleteLocalRef(env, jFileName);
 
         if (result != SDL_ENUM_CONTINUE) {
@@ -3593,7 +3643,7 @@ bool Android_JNI_GetContentInfo(const char *uri, SDL_PathInfo *info)
         return false;
     }
 
-    jstring juri = (*env)->NewStringUTF(env, normalizedUri);
+    jstring juri = Android_JNI_NewStringUTF8(env, normalizedUri);
     if (Android_JNI_ExceptionOccurred(false) || !juri) {
         SDL_free(normalizedUri);
         LocalReferenceHolder_Cleanup(&refs);
@@ -3738,14 +3788,14 @@ int Android_JNI_OpenFileDescriptor(const char *uri, const char *mode)
         return -1;
     }
 
-    jstring jstringUri = (*env)->NewStringUTF(env, normalizedUri);
+    jstring jstringUri = Android_JNI_NewStringUTF8(env, normalizedUri);
     if (Android_JNI_ExceptionOccurred(false) || !jstringUri) {
         SDL_free(normalizedUri);
         LocalReferenceHolder_Cleanup(&refs);
         return -1;
     }
 
-    jstring jstringMode = (*env)->NewStringUTF(env, contentResolverMode);
+    jstring jstringMode = Android_JNI_NewStringUTF8(env, contentResolverMode);
     if (Android_JNI_ExceptionOccurred(false) || !jstringMode) {
         SDL_free(normalizedUri);
         LocalReferenceHolder_Cleanup(&refs);
@@ -3792,7 +3842,7 @@ int Android_JNI_GetPowerInfo(int *plugged, int *charged, int *battery, int *seco
     // context = SDLActivity.getContext();
     context = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetContext);
 
-    action = (*env)->NewStringUTF(env, "android.intent.action.BATTERY_CHANGED");
+    action = Android_JNI_NewStringUTF8(env, "android.intent.action.BATTERY_CHANGED");
 
     cls = (*env)->FindClass(env, "android/content/IntentFilter");
 
@@ -3813,7 +3863,7 @@ int Android_JNI_GetPowerInfo(int *plugged, int *charged, int *battery, int *seco
     // Watch out for C89 scoping rules because of the macro
 #define GET_INT_EXTRA(var, key)                                  \
     int var;                                                     \
-    iname = (*env)->NewStringUTF(env, key);                      \
+    iname = Android_JNI_NewStringUTF8(env, key);                 \
     (var) = (*env)->CallIntMethod(env, intent, imid, iname, -1); \
     (*env)->DeleteLocalRef(env, iname);
 
@@ -3822,7 +3872,7 @@ int Android_JNI_GetPowerInfo(int *plugged, int *charged, int *battery, int *seco
     // Watch out for C89 scoping rules because of the macro
 #define GET_BOOL_EXTRA(var, key)                                            \
     int var;                                                                \
-    bname = (*env)->NewStringUTF(env, key);                                 \
+    bname = Android_JNI_NewStringUTF8(env, key);                            \
     (var) = (*env)->CallBooleanMethod(env, intent, bmid, bname, JNI_FALSE); \
     (*env)->DeleteLocalRef(env, bname);
 
@@ -4009,11 +4059,11 @@ bool Android_JNI_GetLocale(char *buf, size_t buflen)
         JNIEnv *env = Android_JNI_GetEnv();
         jstring string = (jstring)(*env)->CallStaticObjectMethod(env, mActivityClass, midGetPreferredLocales);
         if (string) {
-            const char *utf8string = (*env)->GetStringUTFChars(env, string, NULL);
+            char *utf8string = Android_JNI_GetStringUTF8(env, string);
             if (utf8string) {
                 result = true;
                 SDL_strlcpy(buf, utf8string, buflen);
-                (*env)->ReleaseStringUTFChars(env, string, utf8string);
+                SDL_free(utf8string);
             }
             (*env)->DeleteLocalRef(env, string);
         }
@@ -4034,7 +4084,7 @@ bool Android_JNI_ShowToast(const char *message, int duration, int gravity, int x
 {
     bool result;
     JNIEnv *env = Android_JNI_GetEnv();
-    jstring jmessage = (*env)->NewStringUTF(env, message);
+    jstring jmessage = Android_JNI_NewStringUTF8(env, message);
     result = (*env)->CallStaticBooleanMethod(env, mActivityClass, midShowToast, jmessage, duration, gravity, xOffset, yOffset);
     (*env)->DeleteLocalRef(env, jmessage);
     return result;
@@ -4044,7 +4094,7 @@ bool Android_JNI_OpenURL(const char *url)
 {
     bool result;
     JNIEnv *env = Android_JNI_GetEnv();
-    jstring jurl = (*env)->NewStringUTF(env, url);
+    jstring jurl = Android_JNI_NewStringUTF8(env, url);
     result = (*env)->CallStaticBooleanMethod(env, mActivityClass, midOpenURL, jurl);
     (*env)->DeleteLocalRef(env, jurl);
     return result;
@@ -4082,7 +4132,7 @@ SDL_FormFactor SDL_GetAndroidDeviceFormFactor(void)
 
     string = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetDeviceFormFactor);
     if (string) {
-        const char *utf = (*env)->GetStringUTFChars(env, string, 0);
+        char *utf = Android_JNI_GetStringUTF8(env, string);
         if (utf) {
             if (SDL_strcmp(utf, "desktop") == 0) {
                 form_factor = SDL_FORMFACTOR_DESKTOP;
@@ -4101,7 +4151,7 @@ SDL_FormFactor SDL_GetAndroidDeviceFormFactor(void)
             } else {
                 form_factor = SDL_FORMFACTOR_UNKNOWN;
             }
-            (*env)->ReleaseStringUTFChars(env, string, utf);
+            SDL_free(utf);
         }
         (*env)->DeleteLocalRef(env, string);
     }
@@ -4136,9 +4186,7 @@ char *SDL_GetAndroidPackageName(void)
         return NULL;
     }
 
-    const char *cstr = (*env)->GetStringUTFChars(env, jstr, NULL);
-    char *retval = cstr ? SDL_strdup(cstr) : NULL;
-    (*env)->ReleaseStringUTFChars(env, jstr, cstr);
+    char *retval = Android_JNI_GetStringUTF8(env, jstr);
 
     LocalReferenceHolder_Cleanup(&refs);
 
@@ -4187,7 +4235,7 @@ bool Android_JNI_ShowFileDialog(
 
         // Convert to string
         for (int i = 0; i < nfilters; i++) {
-            jstring str = (*env)->NewStringUTF(env, filters[i].pattern);
+            jstring str = Android_JNI_NewStringUTF8(env, filters[i].pattern);
             (*env)->SetObjectArrayElement(env, filtersArray, i, str);
             (*env)->DeleteLocalRef(env, str);
         }
@@ -4199,7 +4247,7 @@ bool Android_JNI_ShowFileDialog(
     if (initialPath && *initialPath) {
         normalizedInitialPath = GetURIWithNormalizedPath(initialPath, false);
         if (normalizedInitialPath && *normalizedInitialPath) {
-            initialPathString = (*env)->NewStringUTF(env, normalizedInitialPath);
+            initialPathString = Android_JNI_NewStringUTF8(env, normalizedInitialPath);
         }
     }
 

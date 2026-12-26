@@ -55,6 +55,7 @@ extern "C" {
 #include "../SDL_hidapi_c.h"
 }
 #include "../../core/android/SDL_android.h"
+#include "../../core/android/SDL_android_mutf8.h"
 
 #define hid_close                    PLATFORM_hid_close
 #define hid_device                   PLATFORM_hid_device
@@ -334,26 +335,59 @@ static jbyteArray NewByteArray( JNIEnv *env, const uint8_t *pData, size_t nDataL
 
 static char *CreateStringFromJString( JNIEnv *env, const jstring &sString )
 {
-	size_t nLength = env->GetStringUTFLength( sString );
+	if ( !sString )
+	{
+		return NULL;
+	}
+	jsize jLength = env->GetStringUTFLength( sString );
+	size_t nLength = ( jLength > 0 ) ? (size_t)jLength : 0;
 	const char *pjChars = env->GetStringUTFChars( sString, NULL );
+	if ( !pjChars )
+	{
+		return NULL;
+	}
 	char *psString = (char *)malloc( nLength + 1 );
-	SDL_memcpy( psString, pjChars, nLength );
-	psString[ nLength ] = '\0';
+	if ( psString )
+	{
+		SDL_Android_MUTF8ToUTF8_Into( pjChars, nLength, psString );
+	}
 	env->ReleaseStringUTFChars( sString, pjChars );
 	return psString;
 }
 
 static wchar_t *CreateWStringFromJString( JNIEnv *env, const jstring &sString )
 {
-	size_t nLength = env->GetStringLength( sString );
-	const jchar *pjChars = env->GetStringChars( sString, NULL );
-	wchar_t *pwString = (wchar_t *)malloc( ( nLength + 1 ) * sizeof( wchar_t ) );
-	wchar_t *pwChars = pwString;
-	for ( size_t iIndex = 0; iIndex < nLength; ++iIndex )
+	if ( !sString )
 	{
-		pwChars[ iIndex ] = pjChars[ iIndex ];
+		return NULL;
 	}
-	pwString[ nLength ] = '\0';
+	jsize jLength = env->GetStringLength( sString );
+	size_t nLength = ( jLength > 0 ) ? (size_t)jLength : 0;
+	const jchar *pjChars = env->GetStringChars( sString, NULL );
+	if ( !pjChars )
+	{
+		return NULL;
+	}
+	wchar_t *pwString = (wchar_t *)malloc( ( nLength + 1 ) * sizeof( wchar_t ) );
+	if ( pwString )
+	{
+		size_t outIndex = 0;
+		for ( size_t iIndex = 0; iIndex < nLength; ++iIndex )
+		{
+			uint32_t ch = pjChars[ iIndex ];
+			if ( sizeof( wchar_t ) >= 4 && ch >= 0xD800u && ch <= 0xDBFFu && ( iIndex + 1 ) < nLength )
+			{
+				uint32_t low = pjChars[ iIndex + 1 ];
+				if ( low >= 0xDC00u && low <= 0xDFFFu )
+				{
+					ch = 0x10000u + ( ( ( ch - 0xD800u ) << 10 ) | ( low - 0xDC00u ) );
+					++iIndex;
+				}
+			}
+			pwString[ outIndex++ ] = (wchar_t)ch;
+		}
+		pwString[ outIndex ] = '\0';
+	}
 	env->ReleaseStringChars( sString, pjChars );
 	return pwString;
 }
@@ -415,17 +449,20 @@ static void ExceptionCheck( JNIEnv *env, const char *pszClassName, const char *p
 		jclass jExceptClass = env->GetObjectClass( jExcept );
 		jmethodID jMessageMethod = env->GetMethodID( jExceptClass, "getMessage", "()Ljava/lang/String;" );
 		jstring jMessage = (jstring)( env->CallObjectMethod( jExcept, jMessageMethod ) );
-		const char *pszMessage = env->GetStringUTFChars( jMessage, NULL );
+		char *pszMessage = jMessage ? CreateStringFromJString( env, jMessage ) : NULL;
 
 		// ...and log it.
 		LOGE( "%s%s%s threw an exception: %s",
 			pszClassName ? pszClassName : "",
 			pszClassName ? "::" : "",
-			pszMethodName, pszMessage );
+			pszMethodName, pszMessage ? pszMessage : "(no message)" );
 
 		// Cleanup
-		env->ReleaseStringUTFChars( jMessage, pszMessage );
-		env->DeleteLocalRef( jMessage );
+		free( pszMessage );
+		if ( jMessage )
+		{
+			env->DeleteLocalRef( jMessage );
+		}
 		env->DeleteLocalRef( jExceptClass );
 		env->DeleteLocalRef( jExcept );
 	}

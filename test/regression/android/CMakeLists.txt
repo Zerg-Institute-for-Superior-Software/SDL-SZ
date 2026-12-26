@@ -26,6 +26,7 @@ add_android_regression_test(core
         content_uri_normalization
         content_enumerate_and_info
         missing_package
+        mutf8_utf8_conversion
         open_file_descriptor
 )
 
@@ -47,6 +48,7 @@ if(SDL_HIDAPI AND CMAKE_CXX_COMPILER)
         CASES
             enumeration_allocator
             get_input_report
+            mutf8_device_strings
             read_buffer_size
             short_string_buffer
     )

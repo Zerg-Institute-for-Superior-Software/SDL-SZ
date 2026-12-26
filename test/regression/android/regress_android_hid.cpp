@@ -129,10 +129,22 @@ static const jchar *JavaGetStringChars(JNIEnv *env, jstring string, jboolean *is
     static jchar chars[256];
     const JavaObject *object = (JavaObject *)string;
 
+    if (object->length < 0) {
+        /* Negative length encodes raw UTF-16 code units stored in bytes[]. */
+        const int nchars = -object->length;
+        SDL_memcpy(chars, object->bytes, (size_t)nchars * sizeof(jchar));
+        return chars;
+    }
     for (int i = 0; i < object->length; ++i) {
-        chars[i] = (jchar)object->bytes[i];
+        chars[i] = (jchar)(unsigned char)object->bytes[i];
     }
     return chars;
+}
+
+static jsize JavaGetStringLength(JNIEnv *env, jobject object)
+{
+    const jsize len = ((JavaObject *)object)->length;
+    return (len < 0) ? -len : len;
 }
 
 static void JavaReleaseStringChars(JNIEnv *env, jstring string, const jchar *chars)
@@ -223,7 +235,7 @@ static void start_manager(void)
     java_functions.GetObjectClass = JavaGetObjectClass;
     java_functions.ExceptionCheck = JavaExceptionCheck;
     java_functions.GetMethodID = JavaGetMethodID;
-    java_functions.GetStringLength = JavaGetLength;
+    java_functions.GetStringLength = JavaGetStringLength;
     java_functions.GetStringChars = JavaGetStringChars;
     java_functions.ReleaseStringChars = JavaReleaseStringChars;
     java_functions.GetStringUTFLength = JavaGetLength;
@@ -449,9 +461,45 @@ static void test_short_string_buffer(void)
     hid_close(usb);
 }
 
+static void test_mutf8_device_strings(void)
+{
+    static const char mutf8_path[] = "/dev/bus/usb/\xED\xA0\xBD\xED\xB8\x80/002";
+    static const char utf8_path[] = "/dev/bus/usb/\xF0\x9F\x98\x80/002";
+    static const jchar utf16_product[] = { 'P', 'a', 'd', ' ', 0xD83D, 0xDE00 };
+    JavaObject identifier = new_string(mutf8_path);
+    JavaObject serial = new_string("SN01");
+    JavaObject manufacturer = new_string("Mfg");
+    JavaObject name;
+    hid_device_info *devices;
+    hid_device *dev;
+
+    SDL_zero(name);
+    name.length = -(jsize)SDL_arraysize(utf16_product);
+    SDL_memcpy(name.bytes, utf16_product, sizeof(utf16_product));
+
+    start_manager();
+    NATIVE(HIDDeviceConnected)(&java_env, &manager, 7, &identifier, 0x1234, 0x5678, &serial, 1, &manufacturer, &name, 0, 3, 0, 0, JNI_FALSE, 0);
+
+    devices = hid_enumerate(0x1234, 0x5678);
+    REQUIRE(devices != NULL);
+    CHECK(SDL_strcmp(devices->path, utf8_path) == 0);
+    if (sizeof(wchar_t) >= 4) {
+        CHECK(devices->product_string != NULL);
+        CHECK_INT((int)SDL_wcslen(devices->product_string), 5);
+        CHECK_INT((int)devices->product_string[4], 0x1F600);
+    }
+    hid_free_enumeration(devices);
+
+    dev = hid_open_path(utf8_path);
+    REQUIRE(dev != NULL);
+    hid_close(dev);
+    NATIVE(HIDDeviceDisconnected)(&java_env, &manager, 7);
+}
+
 static const RegressionCase cases[] = {
     { "enumeration_allocator", test_enumeration_allocator },
     { "get_input_report", test_get_input_report },
+    { "mutf8_device_strings", test_mutf8_device_strings },
     { "read_buffer_size", test_read_buffer_size },
     { "short_string_buffer", test_short_string_buffer },
     { NULL, NULL }

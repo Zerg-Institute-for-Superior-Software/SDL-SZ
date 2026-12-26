@@ -334,10 +334,26 @@ static jint JavaCallStaticIntMethod(JNIEnv *env, jclass cls, jmethodID method, .
     return descriptor;
 }
 
+static char fake_jni_strings[16][512];
+static int fake_jni_string_index;
+
 static jstring JavaNewStringUTF(JNIEnv *env, const char *chars)
 {
+    char *slot;
+
     CHECK_NO_EXCEPTION();
-    return (jstring)chars;
+    if (!chars) {
+        return NULL;
+    }
+    slot = fake_jni_strings[fake_jni_string_index++ % SDL_arraysize(fake_jni_strings)];
+    SDL_strlcpy(slot, chars, sizeof(fake_jni_strings[0]));
+    return (jstring)slot;
+}
+
+static jsize JavaGetStringUTFLength(JNIEnv *env, jstring string)
+{
+    CHECK_NO_EXCEPTION();
+    return string ? (jsize)SDL_strlen((const char *)string) : 0;
 }
 
 static const char *JavaGetStringUTFChars(JNIEnv *env, jstring string, jboolean *is_copy)
@@ -410,6 +426,7 @@ static void start_activity(void)
     java_functions.CallStaticObjectMethod = JavaCallStaticObjectMethod;
     java_functions.CallStaticIntMethod = JavaCallStaticIntMethod;
     java_functions.NewStringUTF = JavaNewStringUTF;
+    java_functions.GetStringUTFLength = JavaGetStringUTFLength;
     java_functions.GetStringUTFChars = JavaGetStringUTFChars;
     java_functions.ReleaseStringUTFChars = JavaReleaseStringUTFChars;
 
@@ -780,12 +797,108 @@ static void test_missing_package(void)
     SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
 }
 
+static void test_mutf8_utf8_conversion(void)
+{
+    /* Standard UTF-8 for "hi 😀 \U0010FFFF café 日本語" */
+    static const char utf8_mixed[] =
+        "hi \xF0\x9F\x98\x80 \xF4\x8F\xBF\xBF caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E";
+    /* Exact JNI Modified UTF-8 (CESU-8 surrogate pairs for U+1F600 and U+10FFFF) */
+    static const char mutf8_mixed[] =
+        "hi \xED\xA0\xBD\xED\xB8\x80 \xED\xAF\xBF\xED\xBF\xBF caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E";
+    static const char utf8_embedded_nul[] = { 'a', '\0', 'b', (char)0xF0, (char)0x9F, (char)0x98, (char)0x80, '!' };
+    static const char mutf8_embedded_nul[] = { 'a', (char)0xC0, (char)0x80, 'b', (char)0xED, (char)0xA0, (char)0xBD, (char)0xED, (char)0xB8, (char)0x80, '!' };
+    static const char invalid_utf8[] = { 'X', (char)0xFF, (char)0xED, (char)0xA0, (char)0x80, (char)0xC0, (char)0xAF, 'Y' };
+    char *encoded;
+    char *decoded;
+    size_t enc_len = 0;
+    size_t dec_len = 0;
+
+    /* 1. Fast-path validity checks */
+    CHECK(SDL_Android_IsValidMUTF8("plain ASCII 123", 15));
+    CHECK(SDL_Android_IsValidMUTF8("caf\xC3\xA9 \xE6\x97\xA5", 9));
+    CHECK(!SDL_Android_IsValidMUTF8(utf8_mixed, sizeof(utf8_mixed) - 1));
+    CHECK(!SDL_Android_IsValidMUTF8(utf8_embedded_nul, sizeof(utf8_embedded_nul)));
+    CHECK(!SDL_Android_IsValidMUTF8(invalid_utf8, sizeof(invalid_utf8)));
+
+    /* 2. Astral supplementary characters round-trip (UTF-8 <-> Modified UTF-8) */
+    encoded = SDL_Android_UTF8ToMUTF8(utf8_mixed, sizeof(utf8_mixed) - 1, &enc_len);
+    REQUIRE(encoded != NULL);
+    CHECK_INT(enc_len, sizeof(mutf8_mixed) - 1);
+    CHECK(SDL_memcmp(encoded, mutf8_mixed, enc_len + 1) == 0);
+
+    decoded = SDL_Android_MUTF8ToUTF8(encoded, enc_len, &dec_len);
+    REQUIRE(decoded != NULL);
+    CHECK_INT(dec_len, sizeof(utf8_mixed) - 1);
+    CHECK(SDL_memcmp(decoded, utf8_mixed, dec_len + 1) == 0);
+    SDL_free(decoded);
+    SDL_free(encoded);
+
+    /* 3. Embedded NUL + astral character round-trip */
+    encoded = SDL_Android_UTF8ToMUTF8(utf8_embedded_nul, sizeof(utf8_embedded_nul), &enc_len);
+    REQUIRE(encoded != NULL);
+    CHECK_INT(enc_len, sizeof(mutf8_embedded_nul));
+    CHECK(SDL_memcmp(encoded, mutf8_embedded_nul, enc_len) == 0);
+    CHECK(encoded[enc_len] == '\0');
+
+    decoded = SDL_Android_MUTF8ToUTF8(encoded, enc_len, &dec_len);
+    REQUIRE(decoded != NULL);
+    CHECK_INT(dec_len, sizeof(utf8_embedded_nul));
+    CHECK(SDL_memcmp(decoded, utf8_embedded_nul, dec_len) == 0);
+    SDL_free(decoded);
+    SDL_free(encoded);
+
+    /* 4. Malformed / overlong / lone-surrogate UTF-8 is sanitized to U+FFFD so ART CheckJNI never aborts */
+    encoded = SDL_Android_UTF8ToMUTF8(invalid_utf8, sizeof(invalid_utf8), &enc_len);
+    REQUIRE(encoded != NULL);
+    CHECK(SDL_Android_IsValidMUTF8(encoded, enc_len));
+    CHECK(encoded[0] == 'X');
+    CHECK(encoded[enc_len - 1] == 'Y');
+    CHECK(SDL_strstr(encoded, "\xEF\xBF\xBD") != NULL);
+    SDL_free(encoded);
+
+    /* 5. End-to-end JNI boundary checks through SDL_android.c */
+    start_activity();
+
+    /* nativeGetHint receives MUTF-8 name from Java and returns MUTF-8 value to Java */
+    REQUIRE(SDL_SetHint("SDL_TEST_EMOJI_\xF0\x9F\x98\x80", "val_\xF0\x9F\x98\x80"));
+    {
+        jstring jval = SDL_JAVA_INTERFACE(nativeGetHint)(&java_env, activity, (jstring)"SDL_TEST_EMOJI_\xED\xA0\xBD\xED\xB8\x80");
+        REQUIRE(jval != NULL);
+        CHECK(SDL_strcmp((const char *)jval, "val_\xED\xA0\xBD\xED\xB8\x80") == 0);
+    }
+    SDL_ResetHint("SDL_TEST_EMOJI_\xF0\x9F\x98\x80");
+
+    /* Android_JNI_OpenFileDescriptor converts standard UTF-8 URI to Modified UTF-8 before passing to Java */
+    descriptor = 77;
+    CHECK_INT(Android_JNI_OpenFileDescriptor("content://tree#\xF0\x9F\x98\x80.txt", "rb"), 77);
+    CHECK(SDL_strcmp(last_open_uri, "content://tree#\xED\xA0\xBD\xED\xB8\x80.txt") == 0);
+
+    /* Android_JNI_EnumerateContentDirectory converts Modified UTF-8 filenames from Java to standard UTF-8 */
+    {
+        const char *mutf8_items[1] = { "doc_\xED\xA0\xBD\xED\xB8\x80.dat" };
+        EnumCapture cap;
+
+        return_null_children_array = false;
+        fake_children_array.length = 1;
+        fake_children_array.items = mutf8_items;
+        SDL_zero(cap);
+        cap.stop_after = SDL_ENUM_CONTINUE;
+        CHECK(Android_JNI_EnumerateContentDirectory("content://auth/tree/root#", capture_content_cb, &cap));
+        CHECK_INT(cap.count, 1);
+        CHECK(SDL_strcmp(cap.names[0], "doc_\xF0\x9F\x98\x80.dat") == 0);
+    }
+
+    CHECK_INT(SDL_GetAtomicInt(&num_local_frames), 0);
+    SDL_JAVA_INTERFACE(nativeQuit)(&java_env, activity);
+}
+
 static const RegressionCase cases[] = {
     { "asset_times", test_asset_times },
     { "assets_on_two_threads", test_assets_on_two_threads },
     { "content_uri_normalization", test_content_uri_normalization },
     { "content_enumerate_and_info", test_content_enumerate_and_info },
     { "missing_package", test_missing_package },
+    { "mutf8_utf8_conversion", test_mutf8_utf8_conversion },
     { "open_file_descriptor", test_open_file_descriptor },
     { NULL, NULL }
 };
