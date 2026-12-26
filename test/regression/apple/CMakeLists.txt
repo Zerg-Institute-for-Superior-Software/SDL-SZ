@@ -96,6 +96,8 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
                 channel_order_playback
                 channel_order_recording
                 device_name_without_memory
+                replug_recording_recovers_from_66681
+                combo_device_readds_recording_independently
         )
     endif()
 

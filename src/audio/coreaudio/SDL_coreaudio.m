@@ -53,6 +53,9 @@ typedef struct SDLCoreAudioHandle
 
 static bool TestCoreAudioDeviceHandleCallback(void *handle, SDL_AudioDevice *device)
 {
+    if (SDL_GetAtomicInt(&device->zombie) != 0) {
+        return false;  // Ignore disconnected zombie devices so a rapidly replugged device is re-added (#60).
+    }
     const SDLCoreAudioHandle *a = (const SDLCoreAudioHandle *) device->handle;
     const SDLCoreAudioHandle *b = (const SDLCoreAudioHandle *) handle;
     return (a->devid == b->devid) && (!!a->recording == !!b->recording);
@@ -92,6 +95,9 @@ static const AudioObjectPropertyAddress alive_address = {
 static OSStatus DeviceAliveNotification(AudioObjectID devid, UInt32 num_addr, const AudioObjectPropertyAddress *addrs, void *data)
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *)data;
+    if (!device || !device->handle) {
+        return noErr;
+    }
     SDL_assert(((const SDLCoreAudioHandle *) device->handle)->devid == devid);
 
     UInt32 alive = 1;
@@ -199,13 +205,9 @@ static void RefreshPhysicalDevices(void)
     }
 
     const UInt32 total_devices = (UInt32) (size / sizeof(AudioDeviceID));
-    for (UInt32 i = 0; i < total_devices; i++) {
-        if (FindCoreAudioDeviceByHandle(devs[i], true) || FindCoreAudioDeviceByHandle(devs[i], false)) {
-            devs[i] = 0;  // The system and SDL both agree it's already here, don't check it again.
-        }
-    }
 
-    // any non-zero items remaining in `devs` are new devices to be added.
+    // Check playback and recording directions independently so a combo device
+    // (e.g. USB headset) that lost/reconnected only one direction is still re-added (#60).
     for (int recording = 0; recording < 2; recording++) {
         AudioObjectPropertyAddress addr = {
             0,
@@ -216,7 +218,17 @@ static void RefreshPhysicalDevices(void)
         for (UInt32 i = 0; i < total_devices; i++) {
             const AudioDeviceID dev = devs[i];
             if (!dev) {
-                continue;  // already added.
+                continue;
+            }
+            if (FindCoreAudioDeviceByHandle(dev, recording != 0)) {
+                continue;  // The system and SDL both agree this direction is already here.
+            }
+
+            UInt32 alive = 1;
+            UInt32 alive_size = sizeof(alive);
+            const OSStatus alive_res = AudioObjectGetPropertyData(dev, &alive_address, 0, NULL, &alive_size, &alive);
+            if (alive_res == kAudioHardwareBadDeviceError || (alive_res == kAudioHardwareNoError && !alive)) {
+                continue;  // Device is already dead/unplugged; don't re-add it.
             }
 
             AudioBufferList *buflist = NULL;
@@ -296,20 +308,27 @@ static void RefreshPhysicalDevices(void)
     SDL_small_free(devs, isstack);
 }
 
-// this is called when the system's list of available audio devices changes.
-static OSStatus DeviceListChangedNotification(AudioObjectID systemObj, UInt32 num_addr, const AudioObjectPropertyAddress *addrs, void *data)
-{
-    RefreshPhysicalDevices();
-    return noErr;
-}
-
 static OSStatus DefaultAudioDeviceChangedNotification(const bool recording, AudioObjectID inObjectID, const AudioObjectPropertyAddress *addr)
 {
     AudioDeviceID devid;
     UInt32 size = sizeof(devid);
     if (AudioObjectGetPropertyData(inObjectID, addr, 0, NULL, &size, &devid) == noErr) {
-        SDL_DefaultAudioDeviceChanged(FindCoreAudioDeviceByHandle(devid, recording));
+        SDL_AudioDevice *device = FindCoreAudioDeviceByHandle(devid, recording);
+        if (device) {
+            SDL_DefaultAudioDeviceChanged(device);
+        }
     }
+    return noErr;
+}
+
+// this is called when the system's list of available audio devices changes.
+static OSStatus DeviceListChangedNotification(AudioObjectID systemObj, UInt32 num_addr, const AudioObjectPropertyAddress *addrs, void *data)
+{
+    RefreshPhysicalDevices();
+    // Re-sync defaults in case a previously unplugged default device was replugged
+    // without macOS emitting a separate default-device-changed callback (#60).
+    DefaultAudioDeviceChangedNotification(false, kAudioObjectSystemObject, &default_playback_device_address);
+    DefaultAudioDeviceChangedNotification(true, kAudioObjectSystemObject, &default_recording_device_address);
     return noErr;
 }
 
@@ -705,10 +724,16 @@ static void COREAUDIO_CloseDevice(SDL_AudioDevice *device)
     #endif
 
     // dispose of the audio queue before waiting on the thread, or it might stall for a long time!
+    // Recording queues and disconnected/zombie devices must stop and dispose immediately
+    // (inImmediate = true) so macOS CoreAudio releases the HAL input unit immediately
+    // instead of wedging HAL and causing AudioQueueStart -66681 on replug (#60).
     if (device->hidden->audioQueue) {
-        AudioQueueFlush(device->hidden->audioQueue);
-        AudioQueueStop(device->hidden->audioQueue, 0);
-        AudioQueueDispose(device->hidden->audioQueue, 0);
+        const Boolean immediate = (device->recording || SDL_GetAtomicInt(&device->zombie) != 0) ? 1 : 0;
+        if (!immediate) {
+            AudioQueueFlush(device->hidden->audioQueue);
+        }
+        AudioQueueStop(device->hidden->audioQueue, immediate);
+        AudioQueueDispose(device->hidden->audioQueue, immediate);
         device->hidden->audioQueue = NULL;
     }
 
@@ -743,6 +768,7 @@ static void COREAUDIO_CloseDevice(SDL_AudioDevice *device)
     SDL_free(device->hidden->audioBuffer);
     SDL_free(device->hidden->thread_error);
     SDL_free(device->hidden);
+    device->hidden = NULL;
 }
 
 #ifdef MACOSX_COREAUDIO
@@ -805,10 +831,26 @@ static bool AssignDeviceToAudioQueue(SDL_AudioDevice *device)
 }
 #endif
 
-static bool PrepareAudioQueue(SDL_AudioDevice *device)
+static void DisposeFailedAudioQueue(SDL_AudioDevice *device)
+{
+    if (device->hidden->audioQueue) {
+        AudioQueueStop(device->hidden->audioQueue, 1);
+        AudioQueueDispose(device->hidden->audioQueue, 1);
+        device->hidden->audioQueue = NULL;
+    }
+    SDL_free(device->hidden->audioBuffer);
+    device->hidden->audioBuffer = NULL;
+    device->hidden->numAudioBuffers = 0;
+}
+
+static bool PrepareAudioQueueAttempt(SDL_AudioDevice *device, OSStatus *out_start_result)
 {
     const bool recording = device->recording;
     OSStatus result;
+
+    if (out_start_result) {
+        *out_start_result = noErr;
+    }
 
     // Setup a AudioStreamBasicDescription with the requested format
     AudioStreamBasicDescription *strdesc = &device->hidden->strdesc;
@@ -869,6 +911,7 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
 
     #ifdef MACOSX_COREAUDIO
     if (!AssignDeviceToAudioQueue(device)) {
+        DisposeFailedAudioQueue(device);
         return false;
     }
     #endif
@@ -918,8 +961,10 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
             static const int recording_map[7] = {
                 0, 1, 2, 3, 6, 4, 5
             };
+            SDL_free(device->chmap);
             device->chmap = SDL_ChannelMapDup(recording ? recording_map : playback_map, 7);
             if (!device->chmap) {
+                DisposeFailedAudioQueue(device);
                 return false;
             }
         }
@@ -936,18 +981,24 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
             static const int swizzle_map[8] = {
                 0, 1, 2, 3, 6, 7, 4, 5
             };
+            SDL_free(device->chmap);
             device->chmap = SDL_ChannelMapDup(swizzle_map, SDL_arraysize(swizzle_map));
             if (!device->chmap) {
+                DisposeFailedAudioQueue(device);
                 return false;
             }
         }
         break;
     default:
+        DisposeFailedAudioQueue(device);
         return SDL_SetError("Unsupported audio channels");
     }
     if (layout.mChannelLayoutTag != 0) {
         result = AudioQueueSetProperty(device->hidden->audioQueue, kAudioQueueProperty_ChannelLayout, &layout, sizeof(layout));
-        CHECK_RESULT("AudioQueueSetProperty(kAudioQueueProperty_ChannelLayout)");
+        if (result != noErr) {
+            DisposeFailedAudioQueue(device);
+            CHECK_RESULT("AudioQueueSetProperty(kAudioQueueProperty_ChannelLayout)");
+        }
     }
 
     // Make sure we can feed the device a minimum amount of time
@@ -972,6 +1023,7 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
     device->hidden->numAudioBuffers = numAudioBuffers;
     device->hidden->audioBuffer = SDL_calloc(numAudioBuffers, sizeof(AudioQueueBufferRef));
     if (device->hidden->audioBuffer == NULL) {
+        DisposeFailedAudioQueue(device);
         return false;
     }
 
@@ -981,18 +1033,61 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
 
     for (int i = 0; i < numAudioBuffers; i++) {
         result = AudioQueueAllocateBuffer(device->hidden->audioQueue, device->buffer_size, &device->hidden->audioBuffer[i]);
-        CHECK_RESULT("AudioQueueAllocateBuffer");
+        if (result != noErr) {
+            DisposeFailedAudioQueue(device);
+            CHECK_RESULT("AudioQueueAllocateBuffer");
+        }
         SDL_memset(device->hidden->audioBuffer[i]->mAudioData, device->silence_value, device->hidden->audioBuffer[i]->mAudioDataBytesCapacity);
         device->hidden->audioBuffer[i]->mAudioDataByteSize = device->hidden->audioBuffer[i]->mAudioDataBytesCapacity;
         // !!! FIXME: should we use AudioQueueEnqueueBufferWithParameters and specify all frames be "trimmed" so these are immediately ready to refill with SDL callback data?
         result = AudioQueueEnqueueBuffer(device->hidden->audioQueue, device->hidden->audioBuffer[i], 0, NULL);
-        CHECK_RESULT("AudioQueueEnqueueBuffer");
+        if (result != noErr) {
+            DisposeFailedAudioQueue(device);
+            CHECK_RESULT("AudioQueueEnqueueBuffer");
+        }
     }
 
     result = AudioQueueStart(device->hidden->audioQueue, NULL);
-    CHECK_RESULT("AudioQueueStart");
+    if (out_start_result) {
+        *out_start_result = result;
+    }
+    if (result != noErr) {
+        DisposeFailedAudioQueue(device);
+        CHECK_RESULT("AudioQueueStart");
+    }
 
     return true;  // We're running!
+}
+
+static bool PrepareAudioQueue(SDL_AudioDevice *device)
+{
+    OSStatus start_result = noErr;
+    if (PrepareAudioQueueAttempt(device, &start_result)) {
+        return true;
+    }
+
+#ifdef MACOSX_COREAUDIO
+    // Right after replugging a USB/Bluetooth audio device on macOS, CoreAudio's HAL
+    // can transiently return kAudioQueueErr_CannotStart (-66681) while the prior
+    // hardware session finishes settling. Dispose cleanly and retry briefly while
+    // the device remains alive (#60).
+    const OSStatus SDL_kAudioQueueErr_CannotStart = -66681;
+    for (int attempt = 0; attempt < 3 && start_result == SDL_kAudioQueueErr_CannotStart; ++attempt) {
+        if (SDL_GetAtomicInt(&device->shutdown) != 0 || SDL_GetAtomicInt(&device->zombie) != 0) {
+            break;
+        }
+        SDL_Delay(50);
+        if (!PrepareDevice(device)) {
+            break;
+        }
+        start_result = noErr;
+        if (PrepareAudioQueueAttempt(device, &start_result)) {
+            return true;
+        }
+    }
+#endif
+
+    return false;
 }
 
 static int AudioQueueThreadEntry(void *arg)
