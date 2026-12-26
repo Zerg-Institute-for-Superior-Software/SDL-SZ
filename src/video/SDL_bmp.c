@@ -166,6 +166,37 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
     }
 }
 
+#ifdef SDL_SSE2_INTRINSICS
+static bool SDL_TARGETING("sse2") CorrectAlphaChannel_RowHasAlpha_SSE2(const Uint8 *row, int w, Uint32 alpha_mask_u32, int *out_x)
+{
+    const __m128i amask = _mm_set1_epi32((int)alpha_mask_u32);
+    const __m128i zero = _mm_setzero_si128();
+    int x = 0;
+    for (; x + 4 <= w; x += 4) {
+        const __m128i v = _mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u));
+        const __m128i a = _mm_and_si128(v, amask);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) != 0xFFFF) {
+            *out_x = x;
+            return true;
+        }
+    }
+    *out_x = x;
+    return false;
+}
+
+static int SDL_TARGETING("sse2") CorrectAlphaChannel_FillOpaqueRow_SSE2(Uint8 *row, int w, Uint32 alpha_mask_u32)
+{
+    const __m128i amask = _mm_set1_epi32((int)alpha_mask_u32);
+    int x = 0;
+    for (; x + 4 <= w; x += 4) {
+        __m128i v = _mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u));
+        v = _mm_or_si128(v, amask);
+        _mm_storeu_si128((SDL_m128i_u *)(row + (size_t)x * 4u), v);
+    }
+    return x;
+}
+#endif
+
 static void CorrectAlphaChannel(SDL_Surface *surface)
 {
     // Check to see if there is any alpha channel data without forming past-the-end pointers.
@@ -181,22 +212,16 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
     const Uint32 alpha_mask_u32 = 0xFF000000u;
 #endif
 #endif
+#ifdef SDL_SSE2_INTRINSICS
+    const bool use_sse2 = (surface->w >= 4 && SDL_HasSSE2());
+#endif
     Uint8 *row = (Uint8 *)surface->pixels;
     for (int y = 0; y < surface->h && !hasAlpha; ++y) {
         int x = 0;
 #ifdef SDL_SSE2_INTRINSICS
-        if (surface->w >= 4 && SDL_HasSSE2()) {
-            const __m128i amask = _mm_set1_epi32((int)alpha_mask_u32);
-            const __m128i zero = _mm_setzero_si128();
-            for (; x + 4 <= surface->w; x += 4) {
-                const __m128i v = _mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u));
-                const __m128i a = _mm_and_si128(v, amask);
-                if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) != 0xFFFF) {
-                    hasAlpha = true;
-                    break;
-                }
-            }
-            if (hasAlpha) {
+        if (use_sse2) {
+            if (CorrectAlphaChannel_RowHasAlpha_SSE2(row, surface->w, alpha_mask_u32, &x)) {
+                hasAlpha = true;
                 break;
             }
         }
@@ -215,13 +240,8 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
         for (int y = 0; y < surface->h; ++y) {
             int x = 0;
 #ifdef SDL_SSE2_INTRINSICS
-            if (surface->w >= 4 && SDL_HasSSE2()) {
-                const __m128i amask = _mm_set1_epi32((int)alpha_mask_u32);
-                for (; x + 4 <= surface->w; x += 4) {
-                    __m128i v = _mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u));
-                    v = _mm_or_si128(v, amask);
-                    _mm_storeu_si128((SDL_m128i_u *)(row + (size_t)x * 4u), v);
-                }
+            if (use_sse2) {
+                x = CorrectAlphaChannel_FillOpaqueRow_SSE2(row, surface->w, alpha_mask_u32);
             }
 #endif
             for (; x < surface->w; ++x) {

@@ -3511,6 +3511,29 @@ static bool SDL_TARGETING("avx2") SDL_RowHasUniformAlpha8888_AVX2(const Uint8 *r
 }
 #endif
 
+#ifdef SDL_SSE2_INTRINSICS
+static bool SDL_TARGETING("sse2") SDL_RowHasUniformAlpha8888_SSE2(const Uint8 *row, int w, Uint32 Amask, Uint32 alpha)
+{
+    const __m128i vmask = _mm_set1_epi32((int)Amask);
+    const __m128i valpha = _mm_set1_epi32((int)alpha);
+    int x = 0;
+    for (; x + 4 <= w; x += 4) {
+        const __m128i v = _mm_and_si128(_mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u)), vmask);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, valpha)) != 0xFFFF) {
+            return false;
+        }
+    }
+    for (; x < w; ++x) {
+        Uint32 px;
+        SDL_memcpy(&px, row + (size_t)x * 4u, 4u);
+        if ((px & Amask) != alpha) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static bool SDL_SurfaceHasUniformAlpha8888(SDL_Surface *surface)
 {
     bool uniform = true;
@@ -3531,6 +3554,9 @@ static bool SDL_SurfaceHasUniformAlpha8888(SDL_Surface *surface)
 #ifdef SDL_AVX2_INTRINSICS
     const bool use_avx2 = (surface->w >= 8 && SDL_HasAVX2());
 #endif
+#ifdef SDL_SSE2_INTRINSICS
+    const bool use_sse2 = (surface->w >= 4 && SDL_HasSSE2());
+#endif
     for (int y = 0; y < surface->h && uniform; ++y) {
 #ifdef SDL_AVX2_INTRINSICS
         if (use_avx2) {
@@ -3542,21 +3568,17 @@ static bool SDL_SurfaceHasUniformAlpha8888(SDL_Surface *surface)
             continue;
         }
 #endif
-        int x = 0;
 #ifdef SDL_SSE2_INTRINSICS
-        if (surface->w >= 4 && SDL_HasSSE2()) {
-            const __m128i vmask = _mm_set1_epi32((int)Amask);
-            const __m128i valpha = _mm_set1_epi32((int)alpha);
-            for (; x + 4 <= surface->w; x += 4) {
-                const __m128i v = _mm_and_si128(_mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u)), vmask);
-                if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, valpha)) != 0xFFFF) {
-                    uniform = false;
-                    break;
-                }
+        if (use_sse2) {
+            if (!SDL_RowHasUniformAlpha8888_SSE2(row, surface->w, Amask, alpha)) {
+                uniform = false;
+                break;
             }
+            row += surface->pitch;
+            continue;
         }
 #endif
-        for (; x < surface->w && uniform; ++x) {
+        for (int x = 0; x < surface->w && uniform; ++x) {
             Uint32 px;
             SDL_memcpy(&px, row + (size_t)x * 4u, 4u);
             if ((px & Amask) != alpha) {
