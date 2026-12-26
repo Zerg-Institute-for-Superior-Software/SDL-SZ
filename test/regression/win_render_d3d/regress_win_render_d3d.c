@@ -17,6 +17,9 @@
 #include "video/directx/SDL_d3d12.h"
 #include <d3d9.h>
 #include <d3d11.h>
+#ifdef HAVE_DXGI1_6_H
+#include <dxgi1_6.h>
+#endif
 #include <winternl.h>
 #include "render/SDL_sysrender.h"
 #include "video/SDL_surface_c.h"
@@ -1742,6 +1745,120 @@ static void gpu_generate_texture_mipmap(void)
     CloseRenderer();
 }
 
+/* Verify SDL_HINT_RENDER_DIRECT3D11_GPU_PREFERENCE selects the DXGI 1.6 preferred adapter */
+static void d3d11_gpu_preference_selection(void)
+{
+    static const struct
+    {
+        const char *hint_value;
+#ifdef HAVE_DXGI1_6_H
+        DXGI_GPU_PREFERENCE expected_pref;
+#endif
+    } modes[] = {
+        { NULL
+#ifdef HAVE_DXGI1_6_H
+          , DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE
+#endif
+        },
+        { "high_performance"
+#ifdef HAVE_DXGI1_6_H
+          , DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE
+#endif
+        },
+        { "minimum_power"
+#ifdef HAVE_DXGI1_6_H
+          , DXGI_GPU_PREFERENCE_MINIMUM_POWER
+#endif
+        },
+        { "unspecified"
+#ifdef HAVE_DXGI1_6_H
+          , DXGI_GPU_PREFERENCE_UNSPECIFIED
+#endif
+        }
+    };
+    size_t i;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "windows", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_RENDER_DIRECT3D11_WARP, "0", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    window = SDL_CreateWindow("", IMAGE_W, IMAGE_H, SDL_WINDOW_HIDDEN);
+    REQUIRE(window != NULL);
+
+    for (i = 0; i < SDL_arraysize(modes); ++i) {
+        ID3D11Device *d3d_device;
+
+        if (modes[i].hint_value) {
+            CHECK(SDL_SetHintWithPriority(SDL_HINT_RENDER_DIRECT3D11_GPU_PREFERENCE, modes[i].hint_value, SDL_HINT_OVERRIDE));
+        } else {
+            SDL_ResetHint(SDL_HINT_RENDER_DIRECT3D11_GPU_PREFERENCE);
+        }
+
+        renderer = SDL_CreateRenderer(window, "direct3d11");
+        if (!renderer) {
+            if (i == 0) {
+                SDL_DestroyWindow(window);
+                window = NULL;
+                SDL_Quit();
+                SKIP("direct3d11 non-WARP adapter is not available");
+            }
+            REQUIRE(renderer != NULL);
+        }
+
+        d3d_device = (ID3D11Device *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D11_DEVICE_POINTER, NULL);
+        REQUIRE(d3d_device != NULL);
+
+#ifdef HAVE_DXGI1_6_H
+        {
+            static const GUID iid_IDXGIDevice = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
+            static const GUID iid_IDXGIAdapter = { 0x2411e7e1, 0x12ac, 0x4ccf, { 0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0 } };
+            static const GUID iid_IDXGIFactory6 = { 0xc1b6694f, 0xff09, 0x44a9, { 0xb0, 0x3c, 0x77, 0x90, 0x0a, 0x0a, 0x1d, 0x17 } };
+            IDXGIDevice *dxgi_device = NULL;
+            IDXGIAdapter *actual_adapter = NULL;
+            IDXGIFactory6 *factory6 = NULL;
+
+            if (SUCCEEDED(ID3D11Device_QueryInterface(d3d_device, &iid_IDXGIDevice, (void **)&dxgi_device)) && dxgi_device) {
+                if (SUCCEEDED(IDXGIDevice_GetAdapter(dxgi_device, &actual_adapter)) && actual_adapter) {
+                    if (SUCCEEDED(IDXGIAdapter_GetParent(actual_adapter, &iid_IDXGIFactory6, (void **)&factory6)) && factory6) {
+                        IDXGIAdapter *expected_adapter = NULL;
+                        if (SUCCEEDED(IDXGIFactory6_EnumAdapterByGpuPreference(factory6, 0, modes[i].expected_pref, &iid_IDXGIAdapter, (void **)&expected_adapter)) && expected_adapter) {
+                            DXGI_ADAPTER_DESC actual_desc;
+                            DXGI_ADAPTER_DESC expected_desc;
+                            if (SUCCEEDED(IDXGIAdapter_GetDesc(actual_adapter, &actual_desc)) &&
+                                SUCCEEDED(IDXGIAdapter_GetDesc(expected_adapter, &expected_desc))) {
+                                CHECK(actual_desc.AdapterLuid.LowPart == expected_desc.AdapterLuid.LowPart);
+                                CHECK(actual_desc.AdapterLuid.HighPart == expected_desc.AdapterLuid.HighPart);
+                            }
+                            IDXGIAdapter_Release(expected_adapter);
+                        }
+                        IDXGIFactory6_Release(factory6);
+                    }
+                    IDXGIAdapter_Release(actual_adapter);
+                }
+                IDXGIDevice_Release(dxgi_device);
+            }
+        }
+#endif
+
+        /* Smoke-test rendering and readback on the chosen adapter */
+        {
+            SDL_Surface *surface;
+            Clear(0, 128, 255);
+            surface = ReadPixels();
+            CHECK_INT(GetSurfacePixel(surface, 2, 2), 0x0080FF);
+            SDL_DestroySurface(surface);
+        }
+
+        SDL_DestroyRenderer(renderer);
+        renderer = NULL;
+    }
+
+    SDL_ResetHint(SDL_HINT_RENDER_DIRECT3D11_GPU_PREFERENCE);
+    SDL_DestroyWindow(window);
+    window = NULL;
+    SDL_Quit();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1776,6 +1893,7 @@ int main(int argc, char *argv[])
         { "d3d12_viewport_resets_scissor_rect", d3d12_viewport_resets_scissor_rect },
         { "d3d11_generate_texture_mipmap", d3d11_generate_texture_mipmap },
         { "gpu_generate_texture_mipmap", gpu_generate_texture_mipmap },
+        { "d3d11_gpu_preference_selection", d3d11_gpu_preference_selection },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

@@ -1318,27 +1318,59 @@ bool X11_GetDisplayUsableBounds(SDL_VideoDevice *_this, SDL_VideoDisplay *sdl_di
     SDL_VideoData *data = _this->internal;
     Display *display = data->display;
     Atom _NET_WORKAREA;
+    Atom _NET_CURRENT_DESKTOP;
     int real_format;
     Atom real_type;
     unsigned long items_read = 0, items_left = 0;
     unsigned char *propdata = NULL;
+    unsigned long desktop = 0;
     bool result = false;
 
     if (!X11_GetDisplayBounds(_this, sdl_display, rect)) {
         return false;
     }
 
+    _NET_CURRENT_DESKTOP = X11_XInternAtom(display, "_NET_CURRENT_DESKTOP", False);
+    if (X11_XGetWindowProperty(display, DefaultRootWindow(display),
+                               _NET_CURRENT_DESKTOP, 0L, 1L, False, XA_CARDINAL,
+                               &real_type, &real_format, &items_read,
+                               &items_left, &propdata) == Success) {
+        if (real_format == 32 && items_read >= 1 && propdata) {
+            const long d = *(const long *)propdata;
+            if (d > 0 && d < 1024) {
+                desktop = (unsigned long)d;
+            }
+        }
+        if (propdata) {
+            X11_XFree(propdata);
+            propdata = NULL;
+        }
+    }
+
     _NET_WORKAREA = X11_XInternAtom(display, "_NET_WORKAREA", False);
-    int status = X11_XGetWindowProperty(display, DefaultRootWindow(display),
-                                    _NET_WORKAREA, 0L, 4L, False, XA_CARDINAL,
-                                    &real_type, &real_format, &items_read,
-                                    &items_left, &propdata);
-    if ((status == Success) && (real_format == 32) && (items_read >= 4)) {
-        const long *p = (long *)propdata;
+    items_read = 0;
+    items_left = 0;
+    // Always query from offset 0 (a non-zero offset past the end of the property triggers
+    // an X11 BadValue protocol error) and index the active desktop's 4-tuple if present.
+    const unsigned long req_items = (desktop + 1UL) * 4UL;
+    const int status = X11_XGetWindowProperty(display, DefaultRootWindow(display),
+                                              _NET_WORKAREA, 0L, (long)req_items, False, XA_CARDINAL,
+                                              &real_type, &real_format, &items_read,
+                                              &items_left, &propdata);
+
+    if ((status == Success) && (real_format == 32) && (items_read >= 4) && propdata) {
+        const long *p = (const long *)propdata;
+        if (items_read >= req_items) {
+            p += desktop * 4UL;
+        }
         const SDL_Rect usable = { (int)p[0], (int)p[1], (int)p[2], (int)p[3] };
+        SDL_Rect clipped;
         result = true;
-        if (!SDL_GetRectIntersection(rect, &usable, rect)) {
-            SDL_zerop(rect);
+        // _NET_WORKAREA is a single global bounding rectangle across all monitors; a dock on an
+        // inner monitor edge can exclude an outer monitor completely. Preserve the display's full
+        // bounds instead of zeroing out *rect when _NET_WORKAREA does not intersect this display.
+        if (SDL_GetRectIntersection(rect, &usable, &clipped)) {
+            *rect = clipped;
         }
     }
 

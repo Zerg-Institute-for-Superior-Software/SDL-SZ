@@ -105,6 +105,13 @@ static struct
     size_t last_pipeline_cache_initial_size;
     bool pipeline_cache_incomplete_once;
     Uint8 pipeline_cache_uuid[16];
+    VkImageUsageFlags last_image_usage;
+    Uint32 last_allocated_memory_type;
+    bool enable_lazily_allocated_memory;
+    bool enable_validation_layer;
+    bool enable_validation_features;
+    bool last_instance_gpu_validation_enabled;
+    bool last_instance_had_validation_features_ext;
 } fake;
 
 static void FakeError(const char *message)
@@ -317,7 +324,7 @@ FAKE_CREATE_FUNCTION(DescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, FakeRecordP
 FAKE_CREATE_FUNCTION(DescriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, FakeRecordSetLayout(object, info))
 FAKE_CREATE_FUNCTION(Fence, VK_OBJECT_TYPE_FENCE, object->signaled = ((info->flags & VK_FENCE_CREATE_SIGNALED_BIT) != 0))
 FAKE_CREATE_FUNCTION(Framebuffer, VK_OBJECT_TYPE_FRAMEBUFFER, FakeRecordAttachments(object, info->attachmentCount, info->pAttachments))
-FAKE_CREATE_FUNCTION(Image, VK_OBJECT_TYPE_IMAGE, (object->format = info->format, object->size = (VkDeviceSize)info->extent.width * info->extent.height * info->extent.depth * info->arrayLayers * 32))
+FAKE_CREATE_FUNCTION(Image, VK_OBJECT_TYPE_IMAGE, (object->format = info->format, object->size = (VkDeviceSize)info->extent.width * info->extent.height * info->extent.depth * info->arrayLayers * 32, fake.last_image_usage = info->usage))
 FAKE_CREATE_FUNCTION(ImageView, VK_OBJECT_TYPE_IMAGE_VIEW, FakeRecordImageView(object, info))
 FAKE_CREATE_FUNCTION(PipelineLayout, VK_OBJECT_TYPE_PIPELINE_LAYOUT, FakeRecordPipelineLayout(object, info))
 FAKE_CREATE_FUNCTION(QueryPool, VK_OBJECT_TYPE_QUERY_POOL, (void)0)
@@ -445,6 +452,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAllocateMemory(VkDevice device, con
     }
     object = FakeCreate(VK_OBJECT_TYPE_DEVICE_MEMORY);
     object->size = info->allocationSize;
+    fake.last_allocated_memory_type = info->memoryTypeIndex;
     *memory = (VkDeviceMemory)(uintptr_t)object;
     return VK_SUCCESS;
 }
@@ -473,7 +481,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetBufferMemoryRequirements(VkDevice de
     const FakeObject *object = FakeFind(VK_OBJECT_TYPE_BUFFER, FAKE_HANDLE(buffer));
     requirements->size = object ? object->size : 0;
     requirements->alignment = 256;
-    requirements->memoryTypeBits = 1;
+    requirements->memoryTypeBits = fake.enable_lazily_allocated_memory ? 0x3u : 0x1u;
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkGetImageMemoryRequirements(VkDevice device, VkImage image, VkMemoryRequirements *requirements)
@@ -481,7 +489,7 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetImageMemoryRequirements(VkDevice dev
     const FakeObject *object = FakeFind(VK_OBJECT_TYPE_IMAGE, FAKE_HANDLE(image));
     requirements->size = object ? object->size : 0;
     requirements->alignment = 256;
-    requirements->memoryTypeBits = 1;
+    requirements->memoryTypeBits = fake.enable_lazily_allocated_memory ? 0x3u : 0x1u;
 }
 
 static VkResult FakeBindMemory(const char *function, VkObjectType type, Uint64 handle, VkDeviceMemory memory, VkDeviceSize offset)
@@ -743,8 +751,30 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkResetFences(VkDevice device, uint32
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator, VkInstance *instance)
 {
+    Uint32 i;
+    const VkBaseInStructure *node;
+
     if (FakeFails("vkCreateInstance")) {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    fake.last_instance_gpu_validation_enabled = false;
+    fake.last_instance_had_validation_features_ext = false;
+    if (info) {
+        for (i = 0; i < info->enabledExtensionCount; ++i) {
+            if (SDL_strcmp(info->ppEnabledExtensionNames[i], VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) == 0) {
+                fake.last_instance_had_validation_features_ext = true;
+            }
+        }
+        for (node = (const VkBaseInStructure *)info->pNext; node; node = node->pNext) {
+            if (node->sType == VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT) {
+                const VkValidationFeaturesEXT *vf = (const VkValidationFeaturesEXT *)node;
+                for (i = 0; i < vf->enabledValidationFeatureCount; ++i) {
+                    if (vf->pEnabledValidationFeatures[i] == VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT) {
+                        fake.last_instance_gpu_validation_enabled = true;
+                    }
+                }
+            }
+        }
     }
     ++fake.num_instances_created;
     *instance = (VkInstance)FakeCreate(VK_OBJECT_TYPE_INSTANCE);
@@ -790,8 +820,14 @@ static VkResult FakeExtensions(const char *const *names, Uint32 num_names, uint3
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *count, VkExtensionProperties *properties)
 {
-    const char *names[4];
+    const char *names[5];
     Uint32 n = 0;
+    if (layer) {
+        if (fake.enable_validation_features && SDL_strcmp(layer, "VK_LAYER_KHRONOS_validation") == 0) {
+            names[n++] = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+        }
+        return FakeExtensions(names, n, count, properties);
+    }
     names[n++] = "VK_KHR_surface";
     if (fake.enable_debug_utils) {
         names[n++] = "VK_EXT_debug_utils";
@@ -856,7 +892,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateDeviceExtensionProperties(
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceLayerProperties(uint32_t *count, VkLayerProperties *properties)
 {
-    *count = 0;
+    if (!fake.enable_validation_layer) {
+        *count = 0;
+        return VK_SUCCESS;
+    }
+    if (!properties) {
+        *count = 1;
+        return VK_SUCCESS;
+    }
+    if (*count >= 1) {
+        SDL_zerop(&properties[0]);
+        SDL_strlcpy(properties[0].layerName, "VK_LAYER_KHRONOS_validation", sizeof(properties[0].layerName));
+        *count = 1;
+    }
     return VK_SUCCESS;
 }
 
@@ -925,8 +973,11 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceMemoryProperties(VkPhy
     properties->memoryHeapCount = 1;
     properties->memoryHeaps[0].size = *(const VkDeviceSize *)device;
     properties->memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
-    properties->memoryTypeCount = 1;
+    properties->memoryTypeCount = fake.enable_lazily_allocated_memory ? 2 : 1;
     properties->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if (fake.enable_lazily_allocated_memory) {
+        properties->memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+    }
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceProperties(VkPhysicalDevice device, VkPhysicalDeviceProperties *properties)

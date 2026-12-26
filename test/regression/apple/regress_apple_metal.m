@@ -1730,6 +1730,68 @@ static void display_link_frame_pacing(void)
     SDL_Quit();
 }
 
+/* Transient textures use MTLStorageModeMemoryless on Apple Silicon (MTLGPUFamilyApple1)
+ * and safely stay MTLStorageModePrivate on non-Apple (Intel/AMD) Macs (#16203). */
+static void transient_texture_memoryless_storage_mode(void)
+{
+    SDL_GPUDevice *device;
+    SDL_PropertiesID props;
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *normal_tex;
+    SDL_GPUTexture *transient_color;
+    SDL_GPUTexture *transient_depth;
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN, true));
+
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 64;
+    info.height = 64;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+
+    /* Non-Apple Mac GPU: transient textures must remain MTLStorageModePrivate */
+    fake_metal.apple_gpu_family = NO;
+    device = CreateDevice();
+    info.props = props;
+    transient_color = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(transient_color != NULL);
+    CHECK_INT((int)fake_metal.last_texture_storage_mode, (int)MTLStorageModePrivate);
+    SDL_ReleaseGPUTexture(device, transient_color);
+    DestroyDevice(device);
+
+    /* Apple Silicon GPU (MTLGPUFamilyApple1): transient attachments use MTLStorageModeMemoryless */
+    fake_metal.apple_gpu_family = YES;
+    device = CreateDevice();
+
+    info.props = 0;
+    normal_tex = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(normal_tex != NULL);
+    CHECK_INT((int)fake_metal.last_texture_storage_mode, (int)MTLStorageModePrivate);
+
+    info.props = props;
+    transient_color = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(transient_color != NULL);
+    CHECK_INT((int)fake_metal.last_texture_storage_mode, (int)MTLStorageModeMemoryless);
+
+    info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    transient_depth = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(transient_depth != NULL);
+    CHECK_INT((int)fake_metal.last_texture_storage_mode, (int)MTLStorageModeMemoryless);
+
+    SDL_ReleaseGPUTexture(device, transient_depth);
+    SDL_ReleaseGPUTexture(device, transient_color);
+    SDL_ReleaseGPUTexture(device, normal_tex);
+    SDL_DestroyProperties(props);
+    fake_metal.apple_gpu_family = NO;
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
@@ -1760,6 +1822,7 @@ static const RegressionCase cases[] = {
     { "command_buffers_after_failures", command_buffers_after_failures },
     { "low_latency_presented_handler_pacing", low_latency_presented_handler_pacing },
     { "display_link_frame_pacing", display_link_frame_pacing },
+    { "transient_texture_memoryless_storage_mode", transient_texture_memoryless_storage_mode },
     { NULL, NULL }
 };
 

@@ -1227,6 +1227,73 @@ static void unfocusable_popup_of_inactive_app(void)
     stop_video();
 }
 
+/* During interactive resize, Wayland defers applying the new geometry until the next frame callback
+ * so the compositor does not stretch old-sized frames into the new viewport, and emits EXPOSED so
+ * the application commits a frame to trigger the callback. */
+static void interactive_resize_defers_geometry_until_frame(void)
+{
+    SDL_Window *window;
+    struct wl_array states;
+    int w = 0, h = 0;
+
+    start_video();
+    window = SDL_CreateWindow("test", 320, 240, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    show_first_frame(window);
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, 320);
+    CHECK_INT(h, 240);
+
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    /* Hold frame callbacks and send an interactive resize configure */
+    LockCompositor();
+    HoldFrames(true);
+    wl_array_init(&states);
+    *(uint32_t *)wl_array_add(&states, sizeof(uint32_t)) = 3u; /* XDG_TOPLEVEL_STATE_RESIZING */
+    *(uint32_t *)wl_array_add(&states, sizeof(uint32_t)) = 4u; /* XDG_TOPLEVEL_STATE_ACTIVATED */
+    SendEvent(FindObject("xdg_toplevel", 0), "configure", 500, 400, &states);
+    SendEvent(FindObject("xdg_surface", 0), "configure", NextSerial());
+    wl_array_release(&states);
+    UnlockCompositor();
+    settle();
+
+    /* Geometry must remain deferred at 320x240 until the frame callback fires, and EXPOSED is sent */
+    CHECK(take_events(SDL_EVENT_WINDOW_EXPOSED) >= 1);
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, 320);
+    CHECK_INT(h, 240);
+
+    /* Commit a frame and release held callbacks -> deferred geometry applies */
+    draw(window);
+    LockCompositor();
+    HoldFrames(false);
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, 500);
+    CHECK_INT(h, 400);
+
+    /* Ending interactive resize (no RESIZING state) applies geometry immediately */
+    LockCompositor();
+    HoldFrames(true);
+    wl_array_init(&states);
+    *(uint32_t *)wl_array_add(&states, sizeof(uint32_t)) = 4u; /* XDG_TOPLEVEL_STATE_ACTIVATED */
+    SendEvent(FindObject("xdg_toplevel", 0), "configure", 420, 310, &states);
+    SendEvent(FindObject("xdg_surface", 0), "configure", NextSerial());
+    wl_array_release(&states);
+    UnlockCompositor();
+    settle();
+    CHECK(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, 420);
+    CHECK_INT(h, 310);
+
+    LockCompositor();
+    HoldFrames(false);
+    UnlockCompositor();
+    stop_video();
+}
+
 static const RegressionCase cases[] = {
     { "leave_removed_output", leave_removed_output },
     { "enter_removed_output", enter_removed_output },
@@ -1256,6 +1323,7 @@ static const RegressionCase cases[] = {
     { "context_without_window", context_without_window },
     { "surfaceless_worker_thread", surfaceless_worker_thread },
     { "unfocusable_popup_of_inactive_app", unfocusable_popup_of_inactive_app },
+    { "interactive_resize_defers_geometry_until_frame", interactive_resize_defers_geometry_until_frame },
     { NULL, NULL }
 };
 

@@ -721,6 +721,51 @@ static void playback_prefills_two_periods(void)
     QuitAudio();
 }
 
+/* Windows microphone privacy revocation returns E_ACCESSDENIED on capture streams and IMMDevice::Activate().
+   Keep the physical recording device enumerated instead of disconnecting it permanently, and resume capture
+   automatically once permission is granted again. */
+static void recording_permission_revoked_preserves_device(void)
+{
+    FakeEndpoint *microphone = FakeAddEndpoint(eCapture, L"Microphone");
+    SDL_AudioDevice *device;
+    SDL_AudioStream *stream;
+
+    InitAudio();
+    device = FindDevice("Microphone", true);
+    stream = SDL_OpenAudioDeviceStream(device->instance_id, NULL, NULL, NULL);
+    REQUIRE(stream != NULL);
+    REQUIRE(SDL_ResumeAudioStreamDevice(stream));
+    WAIT_FOR(SDL_GetAudioStreamAvailable(stream) > 0);
+    CHECK_INT(SDL_GetAtomicInt(&microphone->started), 1);
+
+    /* Revoke microphone privacy permission: active capture fails with E_ACCESSDENIED and
+       subsequent IMMDevice::Activate() attempts also return E_ACCESSDENIED. */
+    SDL_SetAtomicInt(&microphone->activate_error, (int)E_ACCESSDENIED);
+    SDL_SetAtomicInt(&microphone->error, (int)E_ACCESSDENIED);
+
+    /* Wait until the active WASAPI client has been torn down and recovery enters retry mode. */
+    WAIT_FOR(SDL_GetAtomicInt(&fake_num_clients) == 0);
+    SDL_Delay(120);
+    SDL_PumpEvents();
+
+    /* Physical recording device must stay alive, non-zombie, and enumerable. */
+    CHECK_INT(SDL_GetAtomicInt(&device->zombie), 0);
+    CHECK(UsesDriver(device));
+    CHECK_INT(CountDevices(true, "Microphone"), 1);
+
+    /* Re-grant microphone permission: WASAPI recovery must automatically reactivate and resume capture. */
+    SDL_SetAtomicInt(&microphone->error, 0);
+    SDL_SetAtomicInt(&microphone->activate_error, 0);
+    WAIT_FOR(SDL_GetAtomicInt(&microphone->started) >= 2);
+    CHECK(SDL_ClearAudioStream(stream));
+    WAIT_FOR(SDL_GetAudioStreamAvailable(stream) > 0);
+    SDL_PumpEvents();
+    CHECK_INT(CountDevices(true, "Microphone"), 1);
+
+    SDL_DestroyAudioStream(stream);
+    QuitAudio();
+}
+
 static const RegressionCase cases[] = {
     { "open_during_default_change", open_during_default_change },
     { "default_change_during_recovery", default_change_during_recovery },
@@ -731,6 +776,7 @@ static const RegressionCase cases[] = {
     { "quit_during_recovery", quit_during_recovery },
     { "recording_fails_after_wait", recording_fails_after_wait },
     { "playback_prefills_two_periods", playback_prefills_two_periods },
+    { "recording_permission_revoked_preserves_device", recording_permission_revoked_preserves_device },
     { NULL, NULL }
 };
 

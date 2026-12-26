@@ -44,6 +44,8 @@ struct SDL_PrivateAudioData
     UINT32 buffer_frames;
     int framesize;
     SDL_AtomicInt device_disconnecting;
+    HRESULT last_activate_hr;
+    bool permission_denied;
     bool device_lost;
     bool device_dead;
     bool isplayback;

@@ -25,12 +25,14 @@ typedef struct FakeMetal
     NSUInteger max_buffer_length; /* larger buffers can't be created */
     BOOL fail_textures;           /* textures can't be created */
     BOOL has_timestamps;
+    BOOL apple_gpu_family;        /* device supports MTLGPUFamilyApple1 (Apple Silicon / TBDR) */
     void (*wait_hook)(void);      /* called at the end of a wait for a command buffer, which is completed then */
 
     /* What the driver did */
     int num_errors; /* things that a real device doesn't allow */
     int num_draws;
     int num_dispatches;
+    MTLStorageMode last_texture_storage_mode;
     const uint8_t *compute_buffers[31]; /* what the last dispatch had in the buffer argument table */
 } FakeMetal;
 

@@ -2130,6 +2130,70 @@ static void optional_fragment_shader(void)
     SDL_Quit();
 }
 
+static void transient_texture_validation(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *tex;
+    SDL_AssertionHandler old_handler;
+
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN, true));
+
+    old_handler = SDL_GetAssertionHandler(NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    /* Transient color target succeeds with zero assertions */
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 16;
+    info.height = 16;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    info.props = props;
+    assertion_count = 0;
+    tex = SDL_CreateGPUTexture(device, &info);
+    CHECK(tex != NULL);
+    CHECK_INT(assertion_count, 0);
+    if (tex) {
+        SDL_ReleaseGPUTexture(device, tex);
+    }
+
+    /* Transient depth-stencil target succeeds with zero assertions */
+    info.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    assertion_count = 0;
+    tex = SDL_CreateGPUTexture(device, &info);
+    CHECK(tex != NULL);
+    CHECK_INT(assertion_count, 0);
+    if (tex) {
+        SDL_ReleaseGPUTexture(device, tex);
+    }
+
+    /* Transient texture with SAMPLER usage must fail debug validation */
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    assertion_count = 0;
+    tex = SDL_CreateGPUTexture(device, &info);
+    CHECK(tex == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    /* Transient texture with COMPUTE_STORAGE_WRITE usage must fail debug validation */
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
+    assertion_count = 0;
+    tex = SDL_CreateGPUTexture(device, &info);
+    CHECK(tex == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    SDL_SetAssertionHandler(old_handler, NULL);
+    SDL_DestroyProperties(props);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -2147,6 +2211,7 @@ static const RegressionCase cases[] = {
     { "wait_timeouts", wait_timeouts },
     { "pipeline_cache_validation", pipeline_cache_validation },
     { "optional_fragment_shader", optional_fragment_shader },
+    { "transient_texture_validation", transient_texture_validation },
     { NULL, NULL }
 };
 

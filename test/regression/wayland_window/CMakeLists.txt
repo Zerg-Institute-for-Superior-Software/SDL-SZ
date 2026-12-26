@@ -48,4 +48,5 @@ add_sdl_regression_test(wayland_window
         context_without_window
         surfaceless_worker_thread
         unfocusable_popup_of_inactive_app
+        interactive_resize_defers_geometry_until_frame
 )

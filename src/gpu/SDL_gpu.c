@@ -1736,6 +1736,11 @@ SDL_GPUTexture *SDL_CreateGPUTexture(
             SDL_assert_release(!"For any texture: usage cannot contain SAMPLER for textures with an integer format");
             failed = true;
         }
+        if (SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN, false) &&
+            (createinfo->usage & ~(SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))) {
+            SDL_assert_release(!"For transient textures: usage may only contain COLOR_TARGET and/or DEPTH_STENCIL_TARGET");
+            failed = true;
+        }
 
         if (createinfo->type == SDL_GPU_TEXTURETYPE_CUBE) {
             // Cubemap validation

@@ -36,4 +36,5 @@ add_sdl_regression_test(win_render_d3d
         d3d12_viewport_resets_scissor_rect
         d3d11_generate_texture_mipmap
         gpu_generate_texture_mipmap
+        d3d11_gpu_preference_selection
 )

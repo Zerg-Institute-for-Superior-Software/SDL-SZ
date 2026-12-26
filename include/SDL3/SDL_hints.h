@@ -3605,6 +3605,23 @@ extern "C" {
 #define SDL_HINT_RENDER_DIRECT3D11_DEBUG "SDL_RENDER_DIRECT3D11_DEBUG"
 
 /**
+ * A variable controlling the DXGI GPU adapter preference used by the
+ * Direct3D 11 renderer when `IDXGIFactory6::EnumAdapterByGpuPreference` is
+ * available.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "high_performance": Prefer the highest performance GPU. (default)
+ * - "minimum_power": Prefer the most power-efficient GPU.
+ * - "unspecified": Use the default DXGI enumeration order.
+ *
+ * This hint should be set before creating a Direct3D 11 renderer.
+ *
+ * \since This hint is available since SDL-SZ 3.6.0.
+ */
+#define SDL_HINT_RENDER_DIRECT3D11_GPU_PREFERENCE "SDL_RENDER_DIRECT3D11_GPU_PREFERENCE"
+
+/**
  * A variable controlling whether to use the Direct3D 11 WARP software
  * rasterizer.
  *

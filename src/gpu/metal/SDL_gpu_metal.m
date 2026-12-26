@@ -1780,7 +1780,21 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
             ? createinfo->layer_count_or_depth
             : 1;
     if (surface == NULL) {
+        const bool isTransient =
+            SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN, false) &&
+            ((createinfo->usage & ~(SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) == 0);
         textureDescriptor.storageMode = MTLStorageModePrivate;
+        if (isTransient) {
+#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)
+            textureDescriptor.storageMode = MTLStorageModeMemoryless;
+#else
+            if (@available(macOS 11.0, *)) {
+                if ([renderer->device supportsFamily:MTLGPUFamilyApple1]) {
+                    textureDescriptor.storageMode = MTLStorageModeMemoryless;
+                }
+            }
+#endif
+        }
     }
 
     textureDescriptor.usage = 0;

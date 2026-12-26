@@ -559,6 +559,12 @@ static HRESULT STDMETHODCALLTYPE Device_Activate(IMMDevice *iface, REFIID iid, D
     if (fake_hooks.activate) {
         fake_hooks.activate(endpoint);
     }
+    {
+        const HRESULT activate_err = (HRESULT)SDL_GetAtomicInt(&endpoint->activate_error);
+        if (FAILED(activate_err)) {
+            return activate_err;
+        }
+    }
     if (SDL_GetAtomicInt(&endpoint->unplugged)) {
         return AUDCLNT_E_DEVICE_INVALIDATED;
     }

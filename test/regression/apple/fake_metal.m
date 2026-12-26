@@ -736,6 +736,9 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 - (BOOL)supportsFamily:(MTLGPUFamily)family
 {
+    if (fake_metal.apple_gpu_family && family == MTLGPUFamilyApple1) {
+        return YES;
+    }
     return family == MTLGPUFamilyMac1 || family == MTLGPUFamilyMac2 || family == MTLGPUFamilyCommon2;
 }
 
@@ -780,6 +783,7 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 {
     FakeMetalTexture *texture = nil;
 
+    fake_metal.last_texture_storage_mode = descriptor.storageMode;
     if (!fake_metal.fail_textures) {
         texture = [FakeMetalTexture new];
         texture.pixelFormat = descriptor.pixelFormat;

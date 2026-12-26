@@ -81,6 +81,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
             command_buffers_after_failures
             low_latency_presented_handler_pacing
             display_link_frame_pacing
+            transient_texture_memoryless_storage_mode
     )
 
     # This only needs the syntax of Objective-C

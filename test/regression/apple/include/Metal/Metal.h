@@ -340,7 +340,8 @@ typedef enum MTLStorageMode : NSUInteger
 {
     MTLStorageModeShared,
     MTLStorageModeManaged,
-    MTLStorageModePrivate
+    MTLStorageModePrivate,
+    MTLStorageModeMemoryless
 } MTLStorageMode;
 
 typedef NSUInteger MTLResourceOptions;

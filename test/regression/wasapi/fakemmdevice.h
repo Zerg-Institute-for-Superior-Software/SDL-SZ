@@ -33,11 +33,12 @@ typedef struct FakeEndpoint
     EDataFlow flow;
 
     /* The state of the hardware, which can change at any time */
-    SDL_AtomicInt unplugged;   /* streams fail with AUDCLNT_E_DEVICE_INVALIDATED */
-    SDL_AtomicInt not_found;   /* IMMDeviceEnumerator::GetDevice() fails with E_NOTFOUND */
-    SDL_AtomicInt error;       /* streams fail with this HRESULT */
+    SDL_AtomicInt unplugged;      /* streams fail with AUDCLNT_E_DEVICE_INVALIDATED */
+    SDL_AtomicInt not_found;      /* IMMDeviceEnumerator::GetDevice() fails with E_NOTFOUND */
+    SDL_AtomicInt error;          /* streams fail with this HRESULT */
+    SDL_AtomicInt activate_error; /* IMMDevice::Activate() fails with this HRESULT */
     SDL_AtomicInt channels;
-    SDL_AtomicInt generation;  /* increase this to invalidate the streams that are open now */
+    SDL_AtomicInt generation;     /* increase this to invalidate the streams that are open now */
 
     /* What the driver did */
     SDL_AtomicInt activated;   /* successful calls of IMMDevice::Activate() */

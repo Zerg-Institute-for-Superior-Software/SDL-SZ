@@ -3236,6 +3236,34 @@ static void low_latency_property_pins_dxgi_latency_to_one(void)
     DestroyDevice(device);
 }
 
+static void gpu_based_validation_property(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_GPUCommandBuffer *cmd;
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "direct3d12");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN, true);
+
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!device) {
+        SDL_Quit();
+        SKIP(SDL_GetError());
+    }
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -3264,6 +3292,7 @@ static const RegressionCase cases[] = {
     { "shared_dxgi_nv12_plane_slice", shared_dxgi_nv12_plane_slice },
     { "allowed_frames_in_flight_one_paces_swapchain", allowed_frames_in_flight_one_paces_swapchain },
     { "low_latency_property_pins_dxgi_latency_to_one", low_latency_property_pins_dxgi_latency_to_one },
+    { "gpu_based_validation_property", gpu_based_validation_property },
     { NULL, NULL }
 };
 

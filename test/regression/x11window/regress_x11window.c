@@ -363,6 +363,68 @@ static void workarea_format(void)
     QuitPeer();
 }
 
+/* _NET_WORKAREA is a single global bounding rectangle that can exclude an outer monitor when a dock
+ * sits on an inner edge. SDL_GetDisplayUsableBounds() must preserve full display bounds instead of
+ * zeroing them out, and must index _NET_WORKAREA using _NET_CURRENT_DESKTOP. */
+static void workarea_non_intersecting_preserves_display_bounds(void)
+{
+    SDL_Rect bounds, usable;
+    SDL_DisplayID display;
+    long disjoint[4];
+    long multi_desktop[8];
+    long desktop_idx;
+
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    display = SDL_GetPrimaryDisplay();
+    REQUIRE(SDL_GetDisplayBounds(display, &bounds));
+
+    X11_XDeleteProperty(peer, root, PeerAtom("_NET_CURRENT_DESKTOP"));
+    disjoint[0] = (long)(bounds.x + bounds.w + 500);
+    disjoint[1] = (long)(bounds.y + bounds.h + 500);
+    disjoint[2] = 100L;
+    disjoint[3] = 100L;
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_WORKAREA"), XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)disjoint, 4);
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK(SDL_RectsEqual(&usable, &bounds));
+
+    /* Two virtual desktops: _NET_CURRENT_DESKTOP = 1 selects the second 4-element tuple */
+    multi_desktop[0] = (long)(bounds.x + 10);
+    multi_desktop[1] = (long)(bounds.y + 20);
+    multi_desktop[2] = 100L;
+    multi_desktop[3] = 50L;
+    multi_desktop[4] = (long)(bounds.x + 30);
+    multi_desktop[5] = (long)(bounds.y + 40);
+    multi_desktop[6] = 120L;
+    multi_desktop[7] = 60L;
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_WORKAREA"), XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)multi_desktop, 8);
+    desktop_idx = 1L;
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_CURRENT_DESKTOP"), XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)&desktop_idx, 1);
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK_INT(usable.x, bounds.x + 30);
+    CHECK_INT(usable.y, bounds.y + 40);
+    CHECK_INT(usable.w, 120);
+    CHECK_INT(usable.h, 60);
+
+    /* Out-of-range desktop index falls back cleanly to desktop 0 */
+    desktop_idx = 5L;
+    X11_XChangeProperty(peer, root, PeerAtom("_NET_CURRENT_DESKTOP"), XA_CARDINAL, 32, PropModeReplace, (const unsigned char *)&desktop_idx, 1);
+    X11_XSync(peer, False);
+    CHECK(SDL_GetDisplayUsableBounds(display, &usable));
+    CHECK_INT(usable.x, bounds.x + 10);
+    CHECK_INT(usable.y, bounds.y + 20);
+    CHECK_INT(usable.w, 100);
+    CHECK_INT(usable.h, 50);
+
+    X11_XDeleteProperty(peer, root, PeerAtom("_NET_WORKAREA"));
+    X11_XDeleteProperty(peer, root, PeerAtom("_NET_CURRENT_DESKTOP"));
+    X11_XSync(peer, False);
+
+    QuitPeer();
+}
+
 /* Any client can set the state of a window, and it can choose the size of the items */
 static void net_wm_state_format(void)
 {
@@ -2169,6 +2231,7 @@ static const RegressionCase cases[] = {
     { "framebuffer_rects_shm", framebuffer_rects_shm },
     { "framebuffer_memory_functions", framebuffer_memory_functions },
     { "workarea_format", workarea_format },
+    { "workarea_non_intersecting_preserves_display_bounds", workarea_non_intersecting_preserves_display_bounds },
     { "net_wm_state_format", net_wm_state_format },
     { "destroy_confined_window", destroy_confined_window },
     { "mouse_rect_without_xfixes", mouse_rect_without_xfixes },

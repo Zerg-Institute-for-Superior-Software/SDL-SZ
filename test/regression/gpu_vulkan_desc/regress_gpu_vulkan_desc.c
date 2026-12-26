@@ -2634,6 +2634,122 @@ static void pipeline_cache_roundtrip(void)
     SDL_Quit();
 }
 
+/* Transient GPU textures use VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT and prefer lazily-allocated memory (#16203). */
+static void transient_texture_usage_and_memory(void)
+{
+    SDL_GPUDevice *device;
+    SDL_PropertiesID props;
+    SDL_GPUTextureCreateInfo info;
+    SDL_GPUTexture *normal_tex;
+    SDL_GPUTexture *transient_tex;
+
+    FakeVulkan_Init();
+    fake.enable_lazily_allocated_memory = true;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+
+    /* Non-transient color target keeps transfer flags and selects memory type 0 */
+    SDL_zero(info);
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = 16;
+    info.height = 16;
+    info.layer_count_or_depth = 1;
+    info.num_levels = 1;
+    normal_tex = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(normal_tex != NULL);
+    CHECK((fake.last_image_usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) == 0);
+    CHECK((fake.last_image_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
+    CHECK_INT((int)fake.last_allocated_memory_type, 0);
+
+    /* Transient color target sets TRANSIENT_ATTACHMENT_BIT, omits transfer flags, and picks LAZILY_ALLOCATED type 1 */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN, true));
+    info.props = props;
+    transient_tex = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(transient_tex != NULL);
+    CHECK((fake.last_image_usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) != 0);
+    CHECK((fake.last_image_usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) == 0);
+    CHECK_INT((int)fake.last_allocated_memory_type, 1);
+
+    SDL_ReleaseGPUTexture(device, transient_tex);
+    SDL_ReleaseGPUTexture(device, normal_tex);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+
+    /* Fallback when GPU does not expose LAZILY_ALLOCATED memory type */
+    FakeVulkan_Init();
+    fake.enable_lazily_allocated_memory = false;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    transient_tex = SDL_CreateGPUTexture(device, &info);
+    REQUIRE(transient_tex != NULL);
+    CHECK((fake.last_image_usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) != 0);
+    CHECK_INT((int)fake.last_allocated_memory_type, 0);
+
+    SDL_DestroyProperties(props);
+    SDL_ReleaseGPUTexture(device, transient_tex);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+    SDL_Quit();
+}
+
+/* Opt-in GPU-based validation chains VkValidationFeaturesEXT with GPU_ASSISTED_EXT (#12028). */
+static void gpu_based_validation_instance_feature(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+
+    /* Case 1: debug + gpu_based_validation with validation layer & VK_EXT_validation_features enabled */
+    FakeVulkan_Init();
+    fake.enable_validation_layer = true;
+    fake.enable_validation_features = true;
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true));
+    REQUIRE(SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan"));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true));
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN, true));
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+    CHECK(fake.last_instance_had_validation_features_ext);
+    CHECK(fake.last_instance_gpu_validation_enabled);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+
+    /* Case 2: debug enabled, gpu_based_validation false -> no VkValidationFeaturesEXT chained */
+    FakeVulkan_Init();
+    fake.enable_validation_layer = true;
+    fake.enable_validation_features = true;
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN, false));
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+    CHECK(!fake.last_instance_had_validation_features_ext);
+    CHECK(!fake.last_instance_gpu_validation_enabled);
+    SDL_DestroyGPUDevice(device);
+
+    /* Case 3: VK_EXT_validation_features absent -> device creation still succeeds cleanly */
+    FakeVulkan_Init();
+    fake.enable_validation_layer = true;
+    fake.enable_validation_features = false;
+    REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN, true));
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    REQUIRE(device != NULL);
+    CHECK(!fake.last_instance_had_validation_features_ext);
+    CHECK(!fake.last_instance_gpu_validation_enabled);
+    SDL_DestroyGPUDevice(device);
+
+    SDL_DestroyProperties(props);
+    CHECK_INT(fake.num_errors, 0);
+    CHECK(fake.objects == NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "shader_binding_order", shader_binding_order },
     { "pipelines_with_different_write_bindings", pipelines_with_different_write_bindings },
@@ -2670,6 +2786,8 @@ static const RegressionCase cases[] = {
     { "storage_read_format_and_layout", storage_read_format_and_layout },
     { "command_pool_and_buffer_debug_names", command_pool_and_buffer_debug_names },
     { "pipeline_cache_roundtrip", pipeline_cache_roundtrip },
+    { "transient_texture_usage_and_memory", transient_texture_usage_and_memory },
+    { "gpu_based_validation_instance_feature", gpu_based_validation_instance_feature },
     { NULL, NULL }
 };
 

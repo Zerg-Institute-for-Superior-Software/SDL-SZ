@@ -21,4 +21,5 @@ add_sdl_regression_test(gpu_frontend
         wait_timeouts
         pipeline_cache_validation
         optional_fragment_shader
+        transient_texture_validation
 )

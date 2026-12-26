@@ -1246,6 +1246,7 @@ struct VulkanRenderer
 #endif
 
     bool debugMode;
+    bool enableGPUBasedValidation;
     bool preferLowPower;
     bool requireHardwareAcceleration;
     bool lowLatency;
@@ -1961,27 +1962,6 @@ static Uint32 *VULKAN_INTERNAL_FindBestBufferMemoryTypes(
         pCount);
 }
 
-static Uint32 *VULKAN_INTERNAL_FindBestImageMemoryTypes(
-    VulkanRenderer *renderer,
-    VkImage image,
-    VkMemoryPropertyFlags preferredMemoryPropertyFlags,
-    VkMemoryRequirements *pMemoryRequirements,
-    Uint32 *pCount)
-{
-    renderer->vkGetImageMemoryRequirements(
-        renderer->logicalDevice,
-        image,
-        pMemoryRequirements);
-
-    return VULKAN_INTERNAL_FindBestMemoryTypes(
-        renderer,
-        pMemoryRequirements->memoryTypeBits,
-        0,
-        preferredMemoryPropertyFlags,
-        0,
-        pCount);
-}
-
 static void VULKAN_INTERNAL_DeallocateMemory(
     VulkanRenderer *renderer,
     VulkanMemorySubAllocator *allocator,
@@ -2426,6 +2406,7 @@ static Uint8 VULKAN_INTERNAL_BindResourceMemory(
 static Uint8 VULKAN_INTERNAL_BindMemoryForImage(
     VulkanRenderer *renderer,
     VkImage image,
+    bool preferLazilyAllocated,
     VulkanMemoryUsedRegion **usedRegion)
 {
     Uint8 bindResult = 0;
@@ -2433,26 +2414,13 @@ static Uint8 VULKAN_INTERNAL_BindMemoryForImage(
     Uint32 *memoryTypesToTry = NULL;
     Uint32 selectedMemoryTypeIndex = 0;
     Uint32 i;
-    VkMemoryPropertyFlags preferredMemoryPropertyFlags;
     VkMemoryRequirements memoryRequirements;
     const VkDeviceSize granularity = renderer->physicalDeviceProperties.properties.limits.bufferImageGranularity;
 
-    /* Vulkan memory types have several memory properties.
-     *
-     * Unlike buffers, images are always optimally stored device-local,
-     * so that is the only property we prefer here.
-     *
-     * If memory is constrained, it is fine for the texture to not
-     * be device-local.
-     */
-    preferredMemoryPropertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-
-    memoryTypesToTry = VULKAN_INTERNAL_FindBestImageMemoryTypes(
-        renderer,
+    renderer->vkGetImageMemoryRequirements(
+        renderer->logicalDevice,
         image,
-        preferredMemoryPropertyFlags,
-        &memoryRequirements,
-        &memoryTypeCount);
+        &memoryRequirements);
 
     /* A buffer and an image alias if they share a page of this size,
      * so the image gets whole pages.
@@ -2462,24 +2430,77 @@ static Uint8 VULKAN_INTERNAL_BindMemoryForImage(
         memoryRequirements.size = VULKAN_INTERNAL_NextHighestAlignment(memoryRequirements.size, granularity);
     }
 
-    for (i = 0; i < memoryTypeCount; i += 1) {
-        bindResult = VULKAN_INTERNAL_BindResourceMemory(
+    /* For transient attachments, try lazily-allocated memory first (preferring
+     * device-local + lazily-allocated), then fall back cleanly to standard
+     * device-local image memory on GPUs that do not expose lazy memory types.
+     */
+    if (preferLazilyAllocated) {
+        memoryTypesToTry = VULKAN_INTERNAL_FindBestMemoryTypes(
             renderer,
-            memoryTypesToTry[i],
-            &memoryRequirements,
-            memoryRequirements.size,
-            false,
-            VK_NULL_HANDLE,
-            image,
-            usedRegion);
+            memoryRequirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            0,
+            &memoryTypeCount);
 
-        if (bindResult == 1) {
-            selectedMemoryTypeIndex = memoryTypesToTry[i];
-            break;
+        for (i = 0; i < memoryTypeCount; i += 1) {
+            bindResult = VULKAN_INTERNAL_BindResourceMemory(
+                renderer,
+                memoryTypesToTry[i],
+                &memoryRequirements,
+                memoryRequirements.size,
+                false,
+                VK_NULL_HANDLE,
+                image,
+                usedRegion);
+
+            if (bindResult == 1) {
+                selectedMemoryTypeIndex = memoryTypesToTry[i];
+                break;
+            }
         }
+
+        SDL_free(memoryTypesToTry);
+        memoryTypesToTry = NULL;
+        memoryTypeCount = 0;
     }
 
-    SDL_free(memoryTypesToTry);
+    if (bindResult != 1) {
+        /* Vulkan memory types have several memory properties.
+         *
+         * Unlike buffers, images are always optimally stored device-local,
+         * so that is the only property we prefer here.
+         *
+         * If memory is constrained, it is fine for the texture to not
+         * be device-local.
+         */
+        memoryTypesToTry = VULKAN_INTERNAL_FindBestMemoryTypes(
+            renderer,
+            memoryRequirements.memoryTypeBits,
+            0,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            0,
+            &memoryTypeCount);
+
+        for (i = 0; i < memoryTypeCount; i += 1) {
+            bindResult = VULKAN_INTERNAL_BindResourceMemory(
+                renderer,
+                memoryTypesToTry[i],
+                &memoryRequirements,
+                memoryRequirements.size,
+                false,
+                VK_NULL_HANDLE,
+                image,
+                usedRegion);
+
+            if (bindResult == 1) {
+                selectedMemoryTypeIndex = memoryTypesToTry[i];
+                break;
+            }
+        }
+
+        SDL_free(memoryTypesToTry);
+    }
 
     // Check for warnings on success
     if (bindResult == 1) {
@@ -6809,7 +6830,12 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     VkImageCreateFlags imageCreateFlags = 0;
     VkImageViewCreateInfo imageViewCreateInfo;
     Uint8 bindResult;
-    VkImageUsageFlags vkUsageFlags = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const bool isTransient =
+        SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN, false) &&
+        ((createinfo->usage & ~(SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) == 0);
+    VkImageUsageFlags vkUsageFlags = isTransient
+                                         ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT
+                                         : (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     Uint32 layerCount = (createinfo->type == SDL_GPU_TEXTURETYPE_3D) ? 1 : createinfo->layer_count_or_depth;
     Uint32 depth = (createinfo->type == SDL_GPU_TEXTURETYPE_3D) ? createinfo->layer_count_or_depth : 1;
 
@@ -6891,6 +6917,7 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     bindResult = VULKAN_INTERNAL_BindMemoryForImage(
         renderer,
         texture->image,
+        isTransient,
         &texture->usedRegion);
 
     if (bindResult != 1) {
@@ -15178,6 +15205,28 @@ static void VULKAN_INTERNAL_AddOptInVulkanOptions(SDL_PropertiesID props, Vulkan
     }
 }
 
+static bool VULKAN_INTERNAL_SupportsLayerExtension(
+    const char *layerName,
+    const char *extensionName)
+{
+    Uint32 extensionCount = 0;
+    VkExtensionProperties *availableExtensions;
+    bool supported = false;
+
+    if (vkEnumerateInstanceExtensionProperties(layerName, &extensionCount, NULL) != VK_SUCCESS || extensionCount == 0) {
+        return false;
+    }
+    availableExtensions = (VkExtensionProperties *)SDL_malloc(extensionCount * sizeof(VkExtensionProperties));
+    if (!availableExtensions) {
+        return false;
+    }
+    if (vkEnumerateInstanceExtensionProperties(layerName, &extensionCount, availableExtensions) == VK_SUCCESS) {
+        supported = SupportsInstanceExtension(extensionName, availableExtensions, extensionCount);
+    }
+    SDL_free(availableExtensions);
+    return supported;
+}
+
 static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeatures *features)
 {
     VkResult vulkanResult;
@@ -15218,12 +15267,13 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
      * VK_KHR_get_physical_device_properties2
      * VK_EXT_swapchain_colorspace
      * VK_EXT_debug_utils
+     * VK_EXT_validation_features (optional when GPU-based validation is requested)
      *
      * Plus additional opt-in extensions.
      */
     instanceExtensionNames = SDL_stack_alloc(
         const char *,
-        instanceExtensionCount + 3 + extraInstanceExtensionCount);
+        instanceExtensionCount + 4 + extraInstanceExtensionCount);
     const char** nextInstanceExtensionNamePtr = instanceExtensionNames;
     SDL_memcpy((void *)nextInstanceExtensionNamePtr, originalInstanceExtensionNames, instanceExtensionCount * sizeof(const char *));
     nextInstanceExtensionNamePtr += instanceExtensionCount;
@@ -15280,6 +15330,11 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
         instanceExtensionCount++;
     }
 
+    VkValidationFeaturesEXT validationFeatures;
+    static const VkValidationFeatureEnableEXT gpuValidationEnables[] = {
+        VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT
+    };
+
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pNext = NULL;
     createInfo.flags = createFlags;
@@ -15296,6 +15351,24 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
             createInfo.enabledLayerCount = 0;
         } else {
             SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "Validation layers enabled, expect debug level performance!");
+            if (renderer->enableGPUBasedValidation) {
+                const bool hasValExt =
+                    VULKAN_INTERNAL_SupportsLayerExtension(layerNames[0], VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) ||
+                    VULKAN_INTERNAL_SupportsLayerExtension(NULL, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                if (hasValExt) {
+                    *nextInstanceExtensionNamePtr++ = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+                    createInfo.enabledExtensionCount++;
+                    SDL_zero(validationFeatures);
+                    validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+                    validationFeatures.pNext = createInfo.pNext;
+                    validationFeatures.enabledValidationFeatureCount = SDL_arraysize(gpuValidationEnables);
+                    validationFeatures.pEnabledValidationFeatures = gpuValidationEnables;
+                    createInfo.pNext = &validationFeatures;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "Vulkan GPU-assisted validation enabled!");
+                } else {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "%s not supported; continuing without GPU-assisted validation", VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                }
+            }
         }
     } else {
         createInfo.enabledLayerCount = 0;
@@ -16710,6 +16783,10 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     }
 
     renderer->debugMode = debugMode;
+    renderer->enableGPUBasedValidation = debugMode && SDL_GetBooleanProperty(
+        props,
+        SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN,
+        false);
     renderer->preferLowPower = preferLowPower;
     renderer->lowLatency = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, false);
     renderer->asyncPresent = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN, false);

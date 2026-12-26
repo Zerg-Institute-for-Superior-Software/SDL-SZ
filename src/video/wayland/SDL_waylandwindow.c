@@ -955,11 +955,18 @@ static void surface_frame_done(void *data, struct wl_callback *cb, uint32_t time
 
     wind->pending_state_commit = false;
 
-    // Send deferred resize events.
+    // Apply the deferred geometry and send the resize events.
     if (wind->resizing) {
+        const int old_logical_width = wind->current.logical_width;
+        const int old_logical_height = wind->current.logical_height;
+
         wind->resizing = false;
         ConfigureWindowGeometry(wind->sdlwindow);
         wind->resizing = true;
+
+        if (wind->current.logical_width != old_logical_width || wind->current.logical_height != old_logical_height) {
+            CommitLibdecorFrame(wind->sdlwindow);
+        }
     }
 
     if (wind->shell_surface_status == WAYLAND_SHELL_SURFACE_STATUS_WAITING_FOR_FRAME) {
@@ -1007,7 +1014,17 @@ static void handle_xdg_surface_configure(void *data, struct xdg_surface *xdg, ui
     SDL_WindowData *wind = (SDL_WindowData *)data;
     SDL_Window *window = wind->sdlwindow;
 
-    ConfigureWindowGeometry(window);
+    // During an interactive resize, the new geometry is applied at the next frame callback, along with the
+    // throttled resize events. Applying it now would set the viewport and EGL window to the new size while
+    // the application is still rendering at the old size, and the compositor would stretch those frames.
+    //
+    // The configure is still acked immediately, as the size is only a maximum while resizing. An exposure
+    // event is sent to make sure that a frame is committed, so that the frame callback fires.
+    if (wind->resizing && wind->shell_surface_status == WAYLAND_SHELL_SURFACE_STATUS_SHOWN) {
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+    } else {
+        ConfigureWindowGeometry(window);
+    }
     xdg_surface_ack_configure(xdg, serial);
 
     if (wind->shell_surface_status == WAYLAND_SHELL_SURFACE_STATUS_WAITING_FOR_CONFIGURE) {
@@ -1859,7 +1876,14 @@ static void decoration_frame_configure(struct libdecor_frame *frame,
 #endif
 
     // Calculate the new window geometry and commit the changes on the libdecor side.
-    ConfigureWindowGeometry(window);
+    //
+    // During an interactive resize, the geometry is applied at the next frame callback,
+    // see handle_xdg_surface_configure() for details.
+    if (resizing && wind->shell_surface_status == WAYLAND_SHELL_SURFACE_STATUS_SHOWN) {
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+    } else {
+        ConfigureWindowGeometry(window);
+    }
     struct libdecor_state *state = libdecor_state_new(wind->current.logical_width, wind->current.logical_height);
     libdecor_frame_commit(frame, state, configuration);
     libdecor_state_free(state);

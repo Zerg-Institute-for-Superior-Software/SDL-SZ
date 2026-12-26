@@ -205,6 +205,11 @@ static const IID D3D_IID_ID3D12RootSignature = { 0xc54a6b66, 0x72df, 0x4ee8, { 0
 static const IID D3D_IID_ID3D12CommandSignature = { 0xc36a797c, 0xec80, 0x4f0a, { 0x89, 0x85, 0xa7, 0xb2, 0x47, 0x50, 0x82, 0xd1 } };
 static const IID D3D_IID_ID3D12PipelineState = { 0x765a30f3, 0xf624, 0x4c6f, { 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45 } };
 static const IID D3D_IID_ID3D12Debug = { 0x344488b7, 0x6846, 0x474b, { 0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0 } };
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+#ifdef __ID3D12Debug1_INTERFACE_DEFINED__
+static const IID D3D_IID_ID3D12Debug1 = { 0xaffaa4ca, 0x63fe, 0x4d8e, { 0xb8, 0xad, 0x15, 0x90, 0x00, 0xaf, 0x43, 0x04 } };
+#endif
+#endif
 static const IID D3D_IID_ID3D12InfoQueue = { 0x0742a90b, 0xc387, 0x483f, { 0xb9, 0x46, 0x30, 0xa7, 0xe4, 0xe6, 0x14, 0x58 } };
 static const IID D3D_IID_ID3D12InfoQueue1 = { 0x2852dd88, 0xb484, 0x4c0c, { 0xb6, 0xb1, 0x67, 0x16, 0x85, 0x00, 0xe6, 0x00 } };
 static const IID D3D_IID_ID3D12QueryHeap = { 0x0d9658ae, 0xed45, 0x469e, {0xa6, 0x1d, 0x97, 0x0e, 0xc5, 0x83, 0xca, 0xb4 } };
@@ -11981,7 +11986,7 @@ static bool D3D12_INTERNAL_TryInitializeDXGIDebug(D3D12Renderer *renderer)
 }
 #endif
 
-static bool D3D12_INTERNAL_TryInitializeD3D12Debug(D3D12Renderer *renderer
+static bool D3D12_INTERNAL_TryInitializeD3D12Debug(D3D12Renderer *renderer, bool gpuBasedValidation
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     , ID3D12DeviceFactory * factory
 #endif
@@ -11998,6 +12003,16 @@ static bool D3D12_INTERNAL_TryInitializeD3D12Debug(D3D12Renderer *renderer
         }
 
         ID3D12Debug_EnableDebugLayer(renderer->d3d12Debug);
+#ifdef __ID3D12Debug1_INTERFACE_DEFINED__
+        if (gpuBasedValidation) {
+            ID3D12Debug1 *debug1 = NULL;
+            if (SUCCEEDED(ID3D12Debug_QueryInterface(renderer->d3d12Debug, D3D_GUID(D3D_IID_ID3D12Debug1), (void **)&debug1)) && debug1) {
+                ID3D12Debug1_SetEnableGPUBasedValidation(debug1, TRUE);
+                ID3D12Debug1_Release(debug1);
+                SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "D3D12 GPU-based validation enabled!");
+            }
+        }
+#endif
         return true;
     }
 #endif
@@ -12015,6 +12030,20 @@ static bool D3D12_INTERNAL_TryInitializeD3D12Debug(D3D12Renderer *renderer
     }
 
     ID3D12Debug_EnableDebugLayer(renderer->d3d12Debug);
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+#ifdef __ID3D12Debug1_INTERFACE_DEFINED__
+    if (gpuBasedValidation) {
+        ID3D12Debug1 *debug1 = NULL;
+        if (SUCCEEDED(ID3D12Debug_QueryInterface(renderer->d3d12Debug, D3D_GUID(D3D_IID_ID3D12Debug1), (void **)&debug1)) && debug1) {
+            ID3D12Debug1_SetEnableGPUBasedValidation(debug1, TRUE);
+            ID3D12Debug1_Release(debug1);
+            SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "D3D12 GPU-based validation enabled!");
+        }
+    }
+#endif
+#else
+    (void)gpuBasedValidation;
+#endif
     return true;
 }
 
@@ -13396,7 +13425,11 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
 
     // Initialize the D3D12 debug layer, if applicable
     if (debugMode) {
-        bool hasD3d12Debug = D3D12_INTERNAL_TryInitializeD3D12Debug(renderer
+        bool gpuBasedValidation = SDL_GetBooleanProperty(
+            props,
+            SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN,
+            false);
+        bool hasD3d12Debug = D3D12_INTERNAL_TryInitializeD3D12Debug(renderer, gpuBasedValidation
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
             , factory
 #endif

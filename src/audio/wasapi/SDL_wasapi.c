@@ -479,7 +479,7 @@ static bool WasapiFailed(SDL_AudioDevice *device, const HRESULT err)
 {
     if (err == S_OK) {
         return false;
-    } else if (err == AUDCLNT_E_DEVICE_INVALIDATED) {
+    } else if (err == AUDCLNT_E_DEVICE_INVALIDATED || (err == E_ACCESSDENIED && device->recording)) {
         device->hidden->device_lost = true;
     } else {
         device->hidden->device_dead = true;
@@ -578,6 +578,7 @@ static bool mgmtthrtask_ActivateDevice(void *userdata)
 
     if (FAILED(ret)) {
         SDL_assert(device->hidden->client == NULL);
+        device->hidden->last_activate_hr = ret;
         return WIN_SetErrorFromHRESULT("WASAPI can't activate audio endpoint", ret);
     }
 
@@ -602,9 +603,23 @@ static bool ActivateWasapiDevice(SDL_AudioDevice *device)
 static bool RecoverWasapiDevice(SDL_AudioDevice *device)
 {
     ResetWasapiDevice(device); // dump the lost device's handles.
+    device->hidden->last_activate_hr = S_OK;
 
     // This handles a non-default device that simply had its format changed in the Windows Control Panel.
-    if (!ActivateWasapiDevice(device) || !SDL_AudioDeviceFormatChanged(device, &device->hidden->newspec, device->hidden->new_sample_frames)) {
+    if (!ActivateWasapiDevice(device)) {
+        if (device->recording && device->hidden->last_activate_hr == E_ACCESSDENIED) {
+            // Microphone privacy permission was revoked; keep the physical device alive
+            // so SDL_GetAudioRecordingDevices() still enumerates it and recording recovers
+            // automatically once permission is re-granted.
+            device->hidden->permission_denied = true;
+            return false;
+        }
+        WASAPI_DisconnectDevice(device);
+        return false;
+    }
+
+    device->hidden->permission_denied = false;
+    if (!SDL_AudioDeviceFormatChanged(device, &device->hidden->newspec, device->hidden->new_sample_frames)) {
         WASAPI_DisconnectDevice(device);
         return false;
     }
@@ -630,6 +645,14 @@ static bool RecoverWasapiIfLost(SDL_AudioDevice *device)
         return false; // already failed.
     } else if (SDL_GetAtomicInt(&device->zombie)) {
         return false;  // we're already dead, so just leave and let the Zombie implementations take over.
+    } else if (device->hidden->permission_denied) {
+        if (!RecoverWasapiDevice(device)) {
+            if (!SDL_GetAtomicInt(&device->shutdown)) {
+                SDL_Delay(50);
+            }
+            return false;
+        }
+        return true;
     } else if (!device->hidden->client) {
         return true; // still waiting for activation.
     }
@@ -729,6 +752,10 @@ static int WASAPI_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen
     BYTE *ptr = NULL;
     UINT32 frames = 0;
     DWORD flags = 0;
+
+    if (device->hidden->permission_denied) {
+        return 0; // microphone privacy revoked; keep physical device enumerable while waiting for permission recovery.
+    }
 
     if (device->hidden->capture && !SDL_GetAtomicInt(&device->hidden->device_disconnecting)) {
         const HRESULT ret = IAudioCaptureClient_GetBuffer(device->hidden->capture, &ptr, &frames, &flags, NULL, NULL);
@@ -967,6 +994,7 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
         ret = IAudioClient_Initialize(client, sharemode, streamflags, 0, 0, waveformat, NULL);
 
     if (FAILED(ret)) {
+        device->hidden->last_activate_hr = ret;
         return WIN_SetErrorFromHRESULT("WASAPI can't initialize audio client", ret);
     }
 

@@ -2553,6 +2553,10 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDevice(
  *
  * - `SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN`: enable debug mode
  *   properties and validations, defaults to true.
+ * - `SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN`:
+ *   enable GPU-based shader/resource validation when debug mode is enabled
+ *   (Direct3D 12 `SetEnableGPUBasedValidation` and Vulkan
+ *   `VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT`), defaults to false.
  * - `SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN`: enable to prefer
  *   energy efficiency over maximum GPU performance, defaults to false.
  * - `SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN`: enable to automatically log
@@ -2694,6 +2698,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDeviceWit
     SDL_PropertiesID props);
 
 #define SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN                            "SDL.gpu.device.create.debugmode"
+#define SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_GPU_BASED_VALIDATION_BOOLEAN       "SDL.gpu.device.create.debugmode.gpu_based_validation"
 #define SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN                       "SDL.gpu.device.create.preferlowpower"
 #define SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN                              "SDL.gpu.device.create.verbose"
 #define SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING                                  "SDL.gpu.device.create.name"
@@ -3917,6 +3922,12 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader2(
  *   Shared textures are not cycled.
  * - `SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING`: a name that can be displayed
  *   in debugging tools.
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN`: promise that the texture
+ *   is only used as a transient color or depth-stencil attachment within render
+ *   passes (never sampled, bound as storage, or transferred), allowing Metal
+ *   TBDR GPUs to use `MTLStorageModeMemoryless` and Vulkan to use
+ *   `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` with lazily allocated memory.
+ *   Defaults to false.
  *
  * \param device a GPU Context.
  * \param createinfo a struct describing the state of the texture to create.
@@ -3955,6 +3966,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUTexture * SDLCALL SDL_CreateGPUTexture(
 #define SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER   "SDL.gpu.texture.create.metal.iosurface.plane"
 #define SDL_PROP_GPU_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER      "SDL.gpu.texture.create.metal.pixelbuffer"
 #define SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING                    "SDL.gpu.texture.create.name"
+#define SDL_PROP_GPU_TEXTURE_CREATE_TRANSIENT_BOOLEAN              "SDL.gpu.texture.create.transient"
 
 /**
  * Creates a buffer object to be used in graphics or compute workflows.

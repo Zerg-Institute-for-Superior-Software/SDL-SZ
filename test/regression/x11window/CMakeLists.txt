@@ -9,6 +9,7 @@ add_sdl_regression_test(x11window
         framebuffer_rects_shm
         framebuffer_memory_functions
         workarea_format
+        workarea_non_intersecting_preserves_display_bounds
         net_wm_state_format
         destroy_confined_window
         mouse_rect_without_xfixes

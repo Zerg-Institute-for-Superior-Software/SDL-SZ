@@ -31,7 +31,9 @@
 #include "../../video/SDL_yuv_c.h"
 
 #include <d3d11_1.h>
-#ifdef HAVE_DXGI1_5_H
+#ifdef HAVE_DXGI1_6_H
+#include <dxgi1_6.h>
+#elif defined(HAVE_DXGI1_5_H)
 #include <dxgi1_5.h>
 #else
 #include <dxgi1_4.h>
@@ -221,6 +223,10 @@ typedef struct
 #pragma GCC diagnostic ignored "-Wunused-const-variable"
 #endif
 
+#ifdef HAVE_DXGI1_6_H
+static const GUID SDL_IID_IDXGIFactory6 = { 0xc1b6694f, 0xff09, 0x44a9, { 0xb0, 0x3c, 0x77, 0x90, 0x0a, 0x0a, 0x1d, 0x17 } };
+static const GUID SDL_IID_IDXGIAdapter = { 0x2411e7e1, 0x12ac, 0x4ccf, { 0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0 } };
+#endif
 #ifdef HAVE_DXGI1_5_H
 static const GUID SDL_IID_IDXGIFactory5 = { 0x7632e1f5, 0xee65, 0x4dca, { 0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d } };
 #endif
@@ -647,9 +653,29 @@ static HRESULT D3D11_CreateDeviceResources(SDL_Renderer *renderer)
         dxgiAdapter = NULL;
     } else {
         driverType = D3D_DRIVER_TYPE_UNKNOWN;
+        result = E_FAIL;
 
-        // FIXME: Should we use the default adapter?
-        result = IDXGIFactory2_EnumAdapters(data->dxgiFactory, 0, &dxgiAdapter);
+#ifdef HAVE_DXGI1_6_H
+        {
+            IDXGIFactory6 *dxgiFactory6 = NULL;
+            if (SUCCEEDED(IDXGIFactory2_QueryInterface(data->dxgiFactory, &SDL_IID_IDXGIFactory6, (void **)&dxgiFactory6)) && dxgiFactory6) {
+                DXGI_GPU_PREFERENCE gpuPreference = DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+                const char *prefHint = SDL_GetHint(SDL_HINT_RENDER_DIRECT3D11_GPU_PREFERENCE);
+                if (prefHint && *prefHint) {
+                    if (SDL_strcasecmp(prefHint, "minimum_power") == 0) {
+                        gpuPreference = DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+                    } else if (SDL_strcasecmp(prefHint, "unspecified") == 0) {
+                        gpuPreference = DXGI_GPU_PREFERENCE_UNSPECIFIED;
+                    }
+                }
+                result = IDXGIFactory6_EnumAdapterByGpuPreference(dxgiFactory6, 0, gpuPreference, &SDL_IID_IDXGIAdapter, (void **)&dxgiAdapter);
+                IDXGIFactory6_Release(dxgiFactory6);
+            }
+        }
+#endif
+        if (FAILED(result) || !dxgiAdapter) {
+            result = IDXGIFactory2_EnumAdapters(data->dxgiFactory, 0, &dxgiAdapter);
+        }
         if (FAILED(result)) {
             WIN_SetErrorFromHRESULT("EnumAdapters", result);
             goto done;
