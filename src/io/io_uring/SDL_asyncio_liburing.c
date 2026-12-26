@@ -105,6 +105,10 @@ typedef struct SDL_LibUringFunctions
 } SDL_LibUringFunctions;
 
 static SDL_LibUringFunctions liburing;
+typedef void (*SDL_fntype_io_uring_prep_openat)(struct io_uring_sqe *sqe, int dfd, const char *path, int flags, mode_t mode);
+static SDL_fntype_io_uring_prep_openat liburing_prep_openat = NULL;
+static bool liburing_supports_openat = false;
+static void InitLibUringAsyncIOHandle(SDL_AsyncIO *asyncio, int fd);
 
 
 // The kernel doesn't read or write more than about 2 gigabytes at once, so larger tasks are done in several parts of this size.
@@ -128,6 +132,8 @@ static void UnloadLibUringLibrary(void)
     }
 #endif
     SDL_zero(liburing);
+    liburing_prep_openat = NULL;
+    liburing_supports_openat = false;
 }
 
 static bool LoadLibUringSyms(void)
@@ -184,6 +190,19 @@ static bool LoadLibUring(void)
                 if (!io_uring_opcode_supported(probe, needed_ops[i])) {
                     result = false;
                     break;
+                }
+            }
+            if (result) {
+                liburing_supports_openat = (io_uring_opcode_supported(probe, IORING_OP_OPENAT) != 0);
+                if (liburing_supports_openat) {
+#ifdef SDL_LIBURING_DYNAMIC
+                    liburing_prep_openat = (SDL_fntype_io_uring_prep_openat)SDL_LoadFunction(liburing_handle, "io_uring_prep_openat");
+                    if (!liburing_prep_openat) {
+                        liburing_supports_openat = false;
+                    }
+#else
+                    liburing_prep_openat = io_uring_prep_openat;
+#endif
                 }
             }
             liburing.io_uring_free_probe(probe);
@@ -276,10 +295,18 @@ static SDL_AsyncIOTask *ProcessCQE(LibUringAsyncIOQueueData *queuedata, struct i
                 task = NULL; // it already finished or was too far along to cancel, so we'll pick up the actual results later.
             }
         } else if (cqe->res < 0) {
+            if (task->type == SDL_ASYNCIO_TASK_OPEN) {
+                SDL_free(task->open_path);
+                task->open_path = NULL;
+            }
             task->result = SDL_ASYNCIO_FAILURE;
             // !!! FIXME: fill in task->error.
         } else {
-            if ((task->type == SDL_ASYNCIO_TASK_READ) || (task->type == SDL_ASYNCIO_TASK_WRITE)) {
+            if (task->type == SDL_ASYNCIO_TASK_OPEN) {
+                SDL_free(task->open_path);
+                task->open_path = NULL;
+                InitLibUringAsyncIOHandle(task->asyncio, cqe->res);
+            } else if ((task->type == SDL_ASYNCIO_TASK_READ) || (task->type == SDL_ASYNCIO_TASK_WRITE)) {
                 task->result_size += (Uint64) cqe->res;
                 if ((cqe->res == LIBURING_MAX_PART_SIZE) && (task->result_size < task->requested_size)) {
                     SDL_AsyncIO *asyncio = task->asyncio;
@@ -566,6 +593,20 @@ static int PosixOpenModeFromString(const char *mode)
     return 0;
 }
 
+static const SDL_AsyncIOInterface SDL_AsyncIOFile_liburing = {
+    liburing_asyncio_size,
+    liburing_asyncio_read,
+    liburing_asyncio_write,
+    liburing_asyncio_close,
+    liburing_asyncio_destroy
+};
+
+static void InitLibUringAsyncIOHandle(SDL_AsyncIO *asyncio, int fd)
+{
+    SDL_copyp(&asyncio->iface, &SDL_AsyncIOFile_liburing);
+    asyncio->userdata = (void *) (intptr_t) fd;
+}
+
 static bool SDL_SYS_AsyncIOFromFile_liburing(const char *file, const char *mode, SDL_AsyncIO *asyncio)
 {
     const int fd = open(file, PosixOpenModeFromString(mode), 0644);
@@ -573,16 +614,7 @@ static bool SDL_SYS_AsyncIOFromFile_liburing(const char *file, const char *mode,
         return SDL_SetError("open failed: %s", strerror(errno));
     }
 
-    static const SDL_AsyncIOInterface SDL_AsyncIOFile_liburing = {
-        liburing_asyncio_size,
-        liburing_asyncio_read,
-        liburing_asyncio_write,
-        liburing_asyncio_close,
-        liburing_asyncio_destroy
-    };
-
-    SDL_copyp(&asyncio->iface, &SDL_AsyncIOFile_liburing);
-    asyncio->userdata = (void *) (intptr_t) fd;
+    InitLibUringAsyncIOHandle(asyncio, fd);
     return true;
 }
 
@@ -608,6 +640,32 @@ static void MaybeInitializeLibUring(void)
         }
         SDL_SetInitialized(&liburing_init, true);
     }
+}
+
+bool SDL_SYS_AsyncIOOpenFile_TryNative(SDL_AsyncIOTask *task)
+{
+    MaybeInitializeLibUring();
+    if (!liburing_supports_openat || !liburing_prep_openat ||
+        AsyncIOFromFile != SDL_SYS_AsyncIOFromFile_liburing ||
+        task->queue->iface.queue_task != liburing_asyncioqueue_queue_task) {
+        return false;
+    }
+
+    LibUringAsyncIOQueueData *queuedata = (LibUringAsyncIOQueueData *)task->queue->userdata;
+    const int flags = PosixOpenModeFromString(task->open_mode);
+    SDL_LockMutex(queuedata->sqe_lock);
+    bool retval = false;
+    struct io_uring_sqe *sqe = liburing.io_uring_get_sqe(&queuedata->ring);
+    if (sqe) {
+        liburing_prep_openat(sqe, AT_FDCWD, task->open_path, flags, 0644);
+        liburing.io_uring_sqe_set_data(sqe, task);
+        retval = task->queue->iface.queue_task(task->queue->userdata, task);
+        if (!retval) {
+            liburing_neutralize_sqe(sqe);
+        }
+    }
+    SDL_UnlockMutex(queuedata->sqe_lock);
+    return retval;
 }
 
 bool SDL_SYS_CreateAsyncIOQueue(SDL_AsyncIOQueue *queue)

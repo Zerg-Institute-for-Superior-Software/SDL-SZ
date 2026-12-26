@@ -621,6 +621,12 @@ bool SDL_SYS_CreateAsyncIOQueue(SDL_AsyncIOQueue *queue)
     return CreateAsyncIOQueue(queue);
 }
 
+bool SDL_SYS_AsyncIOOpenFile_TryNative(SDL_AsyncIOTask *task)
+{
+    (void)task;
+    return false;
+}
+
 bool SDL_SYS_AsyncIOFromFile(const char *file, const char *mode, SDL_AsyncIO *asyncio)
 {
     MaybeInitializeWinIoRing();

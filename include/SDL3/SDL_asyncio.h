@@ -132,7 +132,8 @@ typedef enum SDL_AsyncIOTaskType
 {
     SDL_ASYNCIO_TASK_READ,   /**< A read operation. */
     SDL_ASYNCIO_TASK_WRITE,  /**< A write operation. */
-    SDL_ASYNCIO_TASK_CLOSE   /**< A close operation. */
+    SDL_ASYNCIO_TASK_CLOSE,  /**< A close operation. */
+    SDL_ASYNCIO_TASK_OPEN    /**< An asynchronous file open operation. */
 } SDL_AsyncIOTaskType;
 
 /**
@@ -222,6 +223,37 @@ typedef struct SDL_AsyncIOQueue SDL_AsyncIOQueue;
  * \sa SDL_WriteAsyncIO
  */
 extern SDL_DECLSPEC SDL_AsyncIO * SDLCALL SDL_AsyncIOFromFile(const char *file, const char *mode);
+
+/**
+ * Start an asynchronous file open to create a new SDL_AsyncIO object.
+ *
+ * Unlike SDL_AsyncIOFromFile(), this function queues the file open operation
+ * asynchronously (using `io_uring` `IORING_OP_OPENAT` on supported Linux
+ * kernels or a background worker queue on other platforms) and returns
+ * immediately without blocking the caller on disk or network latency.
+ *
+ * When the open completes, a task with `outcome.type == SDL_ASYNCIO_TASK_OPEN`
+ * is delivered to `queue`. If `outcome.result == SDL_ASYNCIO_COMPLETE`,
+ * `outcome.asyncio` holds the opened SDL_AsyncIO handle ready for
+ * SDL_ReadAsyncIO(), SDL_WriteAsyncIO(), and SDL_CloseAsyncIO(). If opening
+ * fails, `outcome.result == SDL_ASYNCIO_FAILURE` and `outcome.asyncio` is NULL.
+ *
+ * \param file a UTF-8 string representing the filename to open.
+ * \param mode an ASCII string representing the mode ("r", "w", "r+", or "w+").
+ * \param queue a queue to receive the completion outcome.
+ * \param userdata an app-defined pointer delivered in `outcome.userdata`.
+ * \returns true if the open request was queued, or false on immediate error;
+ *          call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_AsyncIOFromFile
+ * \sa SDL_CloseAsyncIO
+ * \sa SDL_CreateAsyncIOQueue
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_AsyncIOFromFileAsync(const char *file, const char *mode, SDL_AsyncIOQueue *queue, void *userdata);
 
 /**
  * Use this function to get the size of the data stream in an SDL_AsyncIO.
