@@ -15285,12 +15285,14 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
 #ifdef HAVE_GPU_OPENXR
     if (renderer->xrInstance) {
         XrResult xrResult;
-        PFN_xrCreateVulkanInstanceKHR xrCreateVulkanInstanceKHR;
-        if ((xrResult = xrGetInstanceProcAddr(renderer->xrInstance, "xrCreateVulkanInstanceKHR", (PFN_xrVoidFunction *)&xrCreateVulkanInstanceKHR)) != XR_SUCCESS) {
+        PFN_xrVoidFunction pfn = NULL;
+        PFN_xrCreateVulkanInstanceKHR xrCreateVulkanInstanceKHR = NULL;
+        if ((xrResult = xrGetInstanceProcAddr(renderer->xrInstance, "xrCreateVulkanInstanceKHR", &pfn)) != XR_SUCCESS) {
             SDL_LogDebug(SDL_LOG_CATEGORY_GPU, "Failed to get xrCreateVulkanInstanceKHR");
             SDL_stack_free((char *)instanceExtensionNames);
             return 0;
         }
+        SDL_memcpy(&xrCreateVulkanInstanceKHR, &pfn, sizeof(xrCreateVulkanInstanceKHR));
 
         XrVulkanInstanceCreateInfoKHR xrCreateInfo;
         SDL_zero(xrCreateInfo);
@@ -15611,14 +15613,16 @@ static Uint8 VULKAN_INTERNAL_DeterminePhysicalDevice(VulkanRenderer *renderer, V
         Uint32 queueFamilyIndex;
         PFN_xrGetVulkanGraphicsDevice2KHR xrGetVulkanGraphicsDevice2KHR;
 
+        PFN_xrVoidFunction pfn = NULL;
         xrResult = xrGetInstanceProcAddr(
             renderer->xrInstance,
             "xrGetVulkanGraphicsDevice2KHR",
-            (PFN_xrVoidFunction *)&xrGetVulkanGraphicsDevice2KHR);
+            &pfn);
         if (xrResult != XR_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to get xrGetVulkanGraphicsDevice2KHR, result: %d", xrResult);
             return 0;
         }
+        SDL_memcpy(&xrGetVulkanGraphicsDevice2KHR, &pfn, sizeof(xrGetVulkanGraphicsDevice2KHR));
 
         XrVulkanGraphicsDeviceGetInfoKHR graphicsDeviceGetInfo;
         SDL_zero(graphicsDeviceGetInfo);
@@ -15997,12 +16001,14 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
 #ifdef HAVE_GPU_OPENXR
     if (renderer->xrInstance) {
         XrResult xrResult;
-        PFN_xrCreateVulkanDeviceKHR xrCreateVulkanDeviceKHR;
-        if ((xrResult = xrGetInstanceProcAddr(renderer->xrInstance, "xrCreateVulkanDeviceKHR", (PFN_xrVoidFunction *)&xrCreateVulkanDeviceKHR)) != XR_SUCCESS) {
+        PFN_xrVoidFunction pfn = NULL;
+        PFN_xrCreateVulkanDeviceKHR xrCreateVulkanDeviceKHR = NULL;
+        if ((xrResult = xrGetInstanceProcAddr(renderer->xrInstance, "xrCreateVulkanDeviceKHR", &pfn)) != XR_SUCCESS) {
             SDL_LogDebug(SDL_LOG_CATEGORY_GPU, "Failed to get xrCreateVulkanDeviceKHR");
             SDL_stack_free((void *)deviceExtensions);
             return 0;
         }
+        SDL_memcpy(&xrCreateVulkanDeviceKHR, &pfn, sizeof(xrCreateVulkanDeviceKHR));
 
         XrVulkanDeviceCreateInfoKHR xrDeviceCreateInfo;
         SDL_zero(xrDeviceCreateInfo);
@@ -16208,11 +16214,13 @@ static XrResult VULKAN_INTERNAL_GetXrMinimumVulkanApiVersion(XrVersion *minimumV
 {
     XrResult xrResult;
 
-    PFN_xrGetVulkanGraphicsRequirements2KHR xrGetVulkanGraphicsRequirements2KHR;
-    if ((xrResult = xrGetInstanceProcAddr(instance, "xrGetVulkanGraphicsRequirements2KHR", (PFN_xrVoidFunction *)&xrGetVulkanGraphicsRequirements2KHR)) != XR_SUCCESS) {
+    PFN_xrVoidFunction pfn = NULL;
+    PFN_xrGetVulkanGraphicsRequirements2KHR xrGetVulkanGraphicsRequirements2KHR = NULL;
+    if ((xrResult = xrGetInstanceProcAddr(instance, "xrGetVulkanGraphicsRequirements2KHR", &pfn)) != XR_SUCCESS) {
         SDL_LogDebug(SDL_LOG_CATEGORY_GPU, "Failed to get xrGetVulkanGraphicsRequirements2KHR");
         return xrResult;
     }
+    SDL_memcpy(&xrGetVulkanGraphicsRequirements2KHR, &pfn, sizeof(xrGetVulkanGraphicsRequirements2KHR));
 
     XrGraphicsRequirementsVulkanKHR graphicsRequirementsVulkan;
     SDL_zero(graphicsRequirementsVulkan);

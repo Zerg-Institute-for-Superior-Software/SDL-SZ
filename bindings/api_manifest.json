@@ -2,11 +2,11 @@
   "schema_version": 1,
   "generator": "build-scripts/gen-bindings.py",
   "summary": {
-    "total_functions": 1532,
-    "native_sdl_sz_functions": 142,
+    "total_functions": 1535,
+    "native_sdl_sz_functions": 145,
     "nodiscard_functions": 67,
     "total_enums": 124,
-    "total_structs": 219,
+    "total_structs": 222,
     "opaque_handles": 51,
     "raii_handle_aliases": 25
   },
@@ -1918,6 +1918,58 @@
         {
           "name": "stats",
           "type": "SDL_RawInputStats *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_InitFramePacer",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "pacer",
+          "type": "SDL_FramePacer *"
+        },
+        {
+          "name": "config",
+          "type": "const SDL_FramePacerConfig *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_ResetFramePacer",
+      "header": "SDL_latency.h",
+      "return_type": "void",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "pacer",
+          "type": "SDL_FramePacer *"
+        }
+      ]
+    },
+    {
+      "name": "SDL_AdvanceFramePacer",
+      "header": "SDL_latency.h",
+      "return_type": "bool",
+      "nodiscard": false,
+      "params": [
+        {
+          "name": "pacer",
+          "type": "SDL_FramePacer *"
+        },
+        {
+          "name": "window",
+          "type": "SDL_Window *"
+        },
+        {
+          "name": "now_ns",
+          "type": "Uint64"
+        },
+        {
+          "name": "out_step",
+          "type": "SDL_FramePacerStep *"
         }
       ]
     },

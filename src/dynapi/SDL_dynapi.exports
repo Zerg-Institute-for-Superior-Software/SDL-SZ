@@ -1550,3 +1550,6 @@ _SDL_GenerateTextureMipmap
 _SDL_StartLocation
 _SDL_StopLocation
 _SDL_GetPhysicalAudioDevice
+_SDL_InitFramePacer
+_SDL_ResetFramePacer
+_SDL_AdvanceFramePacer

@@ -68,7 +68,8 @@ float X11_GetGlobalContentScale(Display *display, XSettingsClient *client)
         Atom real_type;
         Atom res_mgr;
         unsigned long items_read, items_left;
-        char *resource_manager;
+        unsigned char *resource_manager_prop = NULL;
+        char *resource_manager = NULL;
         bool owns_resource_manager = false;
 
         X11_XrmInitialize();
@@ -76,9 +77,10 @@ float X11_GetGlobalContentScale(Display *display, XSettingsClient *client)
         status = X11_XGetWindowProperty(display, RootWindow(display, DefaultScreen(display)),
                                         res_mgr, 0L, 8192L, False, XA_STRING,
                                         &real_type, &real_format, &items_read, &items_left,
-                                        (unsigned char **)&resource_manager);
+                                        &resource_manager_prop);
 
-        if (status == Success && resource_manager) {
+        if (status == Success && resource_manager_prop) {
+            resource_manager = (char *)resource_manager_prop;
             owns_resource_manager = true;
         } else {
             // Fall back to XResourceManagerString. This will not be updated if the

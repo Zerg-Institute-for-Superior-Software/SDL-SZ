@@ -6459,44 +6459,12 @@ int SDL_GetMessageBoxCount(void)
     return SDL_GetAtomicInt(&SDL_messagebox_count);
 }
 
-bool SDL_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
+static bool SDL_ShowMessageBox_Internal(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 {
     int dummybutton;
     bool result = false;
     bool show_cursor_prev;
     SDL_Window *current_window;
-    SDL_MessageBoxData mbdata;
-
-    CHECK_PARAM(!messageboxdata) {
-        return SDL_InvalidParamError("messageboxdata");
-    }
-    CHECK_PARAM(messageboxdata->numbuttons < 0) {
-        return SDL_SetError("Invalid number of buttons");
-    }
-
-    // in case either the title or message was a pointer from SDL_GetError(), make a copy
-    // now, as we'll likely overwrite error state in here.
-    bool titleisstack = false, msgisstack = false;
-    char *titlecpy = NULL;
-    char *msgcpy = NULL;
-    if (messageboxdata->title) {
-        const size_t slen = SDL_strlen(messageboxdata->title) + 1;
-        titlecpy = SDL_small_alloc(char, slen, &titleisstack);
-        if (!titlecpy) {
-            return false;
-        }
-        SDL_memcpy(titlecpy, messageboxdata->title, slen);
-    }
-
-    if (messageboxdata->message) {
-        const size_t slen = SDL_strlen(messageboxdata->message) + 1;
-        msgcpy = SDL_small_alloc(char, slen, &msgisstack);
-        if (!msgcpy) {
-            SDL_small_free(titlecpy, titleisstack);
-            return false;
-        }
-        SDL_memcpy(msgcpy, messageboxdata->message, slen);
-    }
 
     (void)SDL_AtomicIncRef(&SDL_messagebox_count);
 
@@ -6510,17 +6478,6 @@ bool SDL_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
     if (!buttonID) {
         buttonID = &dummybutton;
     }
-
-    SDL_memcpy(&mbdata, messageboxdata, sizeof(*messageboxdata));
-    mbdata.title = titlecpy;
-    if (!mbdata.title) {
-        mbdata.title = "";
-    }
-    mbdata.message = msgcpy;
-    if (!mbdata.message) {
-        mbdata.message = "";
-    }
-    messageboxdata = &mbdata;
 
     SDL_ClearError();
 
@@ -6578,6 +6535,84 @@ bool SDL_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
     }
     SDL_UpdateRelativeMouseMode();
     SDL_UpdateMouseCapture(false);
+
+    return result;
+}
+
+typedef struct SDL_ShowMessageBoxMainThreadData
+{
+    const SDL_MessageBoxData *messageboxdata;
+    int *buttonID;
+    bool result;
+    char error[256];
+} SDL_ShowMessageBoxMainThreadData;
+
+static void SDLCALL SDL_ShowMessageBox_OnMainThread(void *userdata)
+{
+    SDL_ShowMessageBoxMainThreadData *dispatch = (SDL_ShowMessageBoxMainThreadData *)userdata;
+    dispatch->result = SDL_ShowMessageBox_Internal(dispatch->messageboxdata, dispatch->buttonID);
+    if (!dispatch->result) {
+        const char *err = SDL_GetError();
+        if (err && *err) {
+            SDL_strlcpy(dispatch->error, err, sizeof(dispatch->error));
+        }
+    }
+}
+
+bool SDL_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
+{
+    bool result = false;
+    SDL_MessageBoxData mbdata;
+
+    CHECK_PARAM(!messageboxdata) {
+        return SDL_InvalidParamError("messageboxdata");
+    }
+    CHECK_PARAM(messageboxdata->numbuttons < 0) {
+        return SDL_SetError("Invalid number of buttons");
+    }
+
+    // in case either the title or message was a pointer from SDL_GetError(), make a copy
+    // now, as we'll likely overwrite error state in here (and may marshal across threads).
+    bool titleisstack = false, msgisstack = false;
+    char *titlecpy = NULL;
+    char *msgcpy = NULL;
+    if (messageboxdata->title) {
+        const size_t slen = SDL_strlen(messageboxdata->title) + 1;
+        titlecpy = SDL_small_alloc(char, slen, &titleisstack);
+        if (!titlecpy) {
+            return false;
+        }
+        SDL_memcpy(titlecpy, messageboxdata->title, slen);
+    }
+
+    if (messageboxdata->message) {
+        const size_t slen = SDL_strlen(messageboxdata->message) + 1;
+        msgcpy = SDL_small_alloc(char, slen, &msgisstack);
+        if (!msgcpy) {
+            SDL_small_free(titlecpy, titleisstack);
+            return false;
+        }
+        SDL_memcpy(msgcpy, messageboxdata->message, slen);
+    }
+
+    SDL_memcpy(&mbdata, messageboxdata, sizeof(*messageboxdata));
+    mbdata.title = titlecpy ? titlecpy : "";
+    mbdata.message = msgcpy ? msgcpy : "";
+
+    if (!SDL_IsMainThread() && SDL_WasInit(SDL_INIT_EVENTS)) {
+        SDL_ShowMessageBoxMainThreadData dispatch;
+        SDL_zero(dispatch);
+        dispatch.messageboxdata = &mbdata;
+        dispatch.buttonID = buttonID;
+        if (SDL_RunOnMainThread(SDL_ShowMessageBox_OnMainThread, &dispatch, true)) {
+            result = dispatch.result;
+            if (!result && dispatch.error[0]) {
+                SDL_SetError("%s", dispatch.error);
+            }
+        }
+    } else {
+        result = SDL_ShowMessageBox_Internal(&mbdata, buttonID);
+    }
 
     SDL_small_free(msgcpy, msgisstack);
     SDL_small_free(titlecpy, titleisstack);

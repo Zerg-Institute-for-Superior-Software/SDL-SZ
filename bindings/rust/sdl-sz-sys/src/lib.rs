@@ -4,8 +4,8 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const SDL_SZ_TOTAL_API_COUNT: usize = 1532;
-pub const SDL_SZ_NATIVE_API_COUNT: usize = 142;
+pub const SDL_SZ_TOTAL_API_COUNT: usize = 1535;
+pub const SDL_SZ_NATIVE_API_COUNT: usize = 145;
 
 pub const SDL_HINT_SZ_AUTOMATION_ENDPOINT: &[u8] = b"SDL_SZ_AUTOMATION_ENDPOINT\0";
 pub const SDL_HINT_SZ_AUTOMATION_TOKEN: &[u8] = b"SDL_SZ_AUTOMATION_TOKEN\0";
@@ -260,6 +260,9 @@ extern "C" {
     pub fn SDL_ReadRawInputHistory(out_packets: *mut c_void, max_packets: u32) -> u32;
     pub fn SDL_FlushRawInputHistory();
     pub fn SDL_GetRawInputHistoryStats(stats: *mut c_void) -> bool;
+    pub fn SDL_InitFramePacer(pacer: *mut c_void, config: *const c_void) -> bool;
+    pub fn SDL_ResetFramePacer(pacer: *mut c_void);
+    pub fn SDL_AdvanceFramePacer(pacer: *mut c_void, window: *mut SDL_Window, now_ns: u64, out_step: *mut c_void) -> bool;
     #[must_use]
     pub fn SDL_CreateProperties() -> u32;
     pub fn SDL_SetStringProperty(props: u32, name: *const c_char, value: *const c_char) -> bool;

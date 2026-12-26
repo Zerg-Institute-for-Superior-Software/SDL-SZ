@@ -83,10 +83,7 @@ function(SDL_AddCommonCompilerFlags TARGET)
       sdl_target_compile_option_all_languages(${TARGET} "-Wfloat-conversion")
     endif()
 
-    cached_check_c_compiler_flag(-fno-strict-aliasing HAVE_GCC_NO_STRICT_ALIASING)
-    if(HAVE_GCC_NO_STRICT_ALIASING)
-      sdl_target_compile_option_all_languages(${TARGET} "-fno-strict-aliasing")
-    endif()
+    # Strict aliasing is enabled (-fno-strict-aliasing removed; -Wall checks strict-aliasing rules).
 
     cached_check_c_compiler_flag(-Wdocumentation HAVE_GCC_WDOCUMENTATION)
     if(HAVE_GCC_WDOCUMENTATION)

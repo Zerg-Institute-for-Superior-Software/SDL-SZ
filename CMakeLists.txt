@@ -472,6 +472,7 @@ set_option(SDL_FUZZERS_LIBFUZZER  "Link fuzz targets with Clang -fsanitize=fuzze
 set_option(SDL_BENCHMARKS         "Build the microbenchmark suite under test/bench" OFF)
 set_option(SDL_SZ_XRAY            "Enable SDL-SZ X-Ray diagnostic overlay and Perfetto/Tracy trace exporter" ON)
 set_option(SDL_SZ_AUTOMATION_BRIDGE "Enable opt-in headless Automation/AI-Agent local IPC bridge" OFF)
+set_option(SDL_CPP_MODULE         "Build optional C++20/23 module target (SDL3::cpp-module) from bindings/cpp23/sdl.sz.cppm" OFF)
 
 if(VITA)
   set_option(VIDEO_VITA_PIB  "Build with PSVita piglet gles2 support" OFF)
@@ -4858,6 +4859,29 @@ if(SDL_UNINSTALL)
 
     add_custom_target(uninstall
         COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake")
+  endif()
+endif()
+
+##### Optional C++20/23 module target #####
+
+if(SDL_CPP_MODULE)
+  if(CMAKE_VERSION VERSION_LESS 3.28)
+    message(FATAL_ERROR "SDL_CPP_MODULE requires CMake 3.28 or newer for native C++20 module file sets")
+  endif()
+  enable_language(CXX)
+  add_library(SDL3-cpp-module STATIC)
+  add_library(SDL3::cpp-module ALIAS SDL3-cpp-module)
+  target_compile_features(SDL3-cpp-module PUBLIC cxx_std_20)
+  target_sources(SDL3-cpp-module PUBLIC
+    FILE_SET CXX_MODULES
+    BASE_DIRS "${SDL3_SOURCE_DIR}/bindings/cpp23"
+    FILES "${SDL3_SOURCE_DIR}/bindings/cpp23/sdl.sz.cppm"
+  )
+  target_link_libraries(SDL3-cpp-module PUBLIC SDL3::Headers)
+  if(TARGET SDL3::SDL3)
+    target_link_libraries(SDL3-cpp-module PUBLIC SDL3::SDL3)
+  elseif(TARGET SDL3::SDL3-static)
+    target_link_libraries(SDL3-cpp-module PUBLIC SDL3::SDL3-static)
   endif()
 endif()
 

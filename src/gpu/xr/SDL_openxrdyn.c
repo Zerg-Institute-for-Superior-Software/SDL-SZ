@@ -393,11 +393,15 @@ XrInstancePfns *SDL_OPENXR_LoadInstanceSymbols(XrInstance instance)
         return NULL;
     }
 
-#define SDL_OPENXR_INSTANCE_SYM(name)                                                   \
-    result = xrGetInstanceProcAddr(instance, #name, (PFN_xrVoidFunction *)&pfns->name); \
-    if (result != XR_SUCCESS) {                                                         \
-        SDL_free(pfns);                                                                 \
-        return NULL;                                                                    \
+#define SDL_OPENXR_INSTANCE_SYM(name)                          \
+    {                                                          \
+        PFN_xrVoidFunction pfn = NULL;                         \
+        result = xrGetInstanceProcAddr(instance, #name, &pfn); \
+        if (result != XR_SUCCESS) {                            \
+            SDL_free(pfns);                                    \
+            return NULL;                                       \
+        }                                                      \
+        SDL_memcpy(&pfns->name, &pfn, sizeof(pfns->name));     \
     }
 #include "SDL_openxrsym.h"
 

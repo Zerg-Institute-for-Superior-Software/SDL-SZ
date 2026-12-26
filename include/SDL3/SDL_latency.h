@@ -405,6 +405,101 @@ extern SDL_DECLSPEC void SDLCALL SDL_FlushRawInputHistory(void);
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRawInputHistoryStats(SDL_RawInputStats *stats);
 
+/**
+ * Configuration for the standardized fixed-timestep and refresh-snapped
+ * frame pacer (`SDL_FramePacer`).
+ *
+ * Zero-initializing this struct selects sensible 60 Hz defaults
+ * (16.666 ms fixed step, 250 ms spiral-of-death clamp, 2 ms refresh snap
+ * tolerance, max 8 substeps per frame, refresh snapping enabled).
+ *
+ * \since This struct is available since SDL-SZ 3.6.0.
+ */
+typedef struct SDL_FramePacerConfig
+{
+    Uint64 fixed_step_ns;          /**< Fixed simulation step duration in nanoseconds (0 = 1/60s = 16666667 ns). */
+    Uint64 max_frame_delta_ns;     /**< Maximum clamped frame delta in ns to prevent spiral of death (0 = 250 ms). */
+    Uint64 snap_tolerance_ns;      /**< Jitter window in ns for snapping deltas to multiples of display refresh (0 = 2 ms). */
+    Uint32 max_substeps;           /**< Maximum fixed simulation substeps returned per frame (0 = 8). */
+    bool snap_to_display_refresh;  /**< When true, snap noisy frame deltas near integer multiples of display refresh period. */
+} SDL_FramePacerConfig;
+
+/**
+ * Per-frame pacing output computed by `SDL_AdvanceFramePacer()`.
+ *
+ * \since This struct is available since SDL-SZ 3.6.0.
+ */
+typedef struct SDL_FramePacerStep
+{
+    Uint64 raw_delta_ns;         /**< Unmodified elapsed monotonic nanoseconds since the previous frame. */
+    Uint64 paced_delta_ns;       /**< Snapped and clamped frame delta in nanoseconds added to the accumulator. */
+    Uint64 display_interval_ns;  /**< Active display refresh interval in nanoseconds (or fixed_step_ns if unknown). */
+    Uint64 accumulator_ns;       /**< Remaining sub-step accumulator in nanoseconds after stepping. */
+    Uint32 num_steps;            /**< Number of fixed simulation substeps to execute this frame. */
+    double interpolation_alpha;  /**< Normalized render interpolation factor in `[0.0, 1.0)`. */
+    bool snapped_to_refresh;     /**< True if `raw_delta_ns` was snapped to an integer multiple of display refresh. */
+    bool clamped_delta;          /**< True if `raw_delta_ns` exceeded `max_frame_delta_ns` and was clamped. */
+} SDL_FramePacerStep;
+
+/**
+ * Caller-owned, zero-allocation fixed-timestep and vsync frame pacer state.
+ *
+ * \since This struct is available since SDL-SZ 3.6.0.
+ */
+typedef struct SDL_FramePacer
+{
+    SDL_FramePacerConfig config; /**< Active pacer configuration. */
+    Uint64 last_timestamp_ns;    /**< Monotonic timestamp of the previous `SDL_AdvanceFramePacer()` call. */
+    Uint64 accumulator_ns;       /**< Accumulated simulation time carried across frames. */
+    Uint64 total_frames;         /**< Total frames advanced since init/reset. */
+    Uint64 total_steps;          /**< Total fixed simulation steps emitted since init/reset. */
+    bool initialized;            /**< True once at least one timestamp has been observed. */
+} SDL_FramePacer;
+
+/**
+ * Initialize a standardized frame pacer with the given configuration.
+ *
+ * \param pacer caller-owned `SDL_FramePacer` struct to initialize (must not be NULL).
+ * \param config optional configuration (NULL selects 60 Hz defaults with refresh snapping enabled).
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread on distinct `SDL_FramePacer` instances.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_InitFramePacer(SDL_FramePacer *pacer, const SDL_FramePacerConfig *config);
+
+/**
+ * Reset a frame pacer's accumulated time and timestamp history while preserving its configuration.
+ *
+ * Useful after scene loads, window drags, or debugger pauses.
+ *
+ * \param pacer `SDL_FramePacer` instance to reset (no-op if NULL).
+ *
+ * \threadsafety It is safe to call this function from any thread on distinct `SDL_FramePacer` instances.
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_ResetFramePacer(SDL_FramePacer *pacer);
+
+/**
+ * Advance a frame pacer by one frame using display refresh timing and fixed-timestep accumulation.
+ *
+ * Hot-path safe: performs zero heap allocations and takes zero locks.
+ *
+ * \param pacer initialized `SDL_FramePacer` instance (must not be NULL).
+ * \param window optional window used to query the current display refresh interval (may be NULL).
+ * \param now_ns current monotonic timestamp in nanoseconds (pass 0 to sample `SDL_GetTicksNS()`).
+ * \param out_step pointer filled with fixed-step count and render interpolation alpha (must not be NULL).
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread on distinct `SDL_FramePacer` instances
+ *               (when `window` is non-NULL, query display mode from the video thread).
+ *
+ * \since This function is available since SDL-SZ 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_AdvanceFramePacer(SDL_FramePacer *pacer, SDL_Window *window, Uint64 now_ns, SDL_FramePacerStep *out_step);
+
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus
 }

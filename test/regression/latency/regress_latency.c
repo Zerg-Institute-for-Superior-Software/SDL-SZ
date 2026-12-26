@@ -470,6 +470,210 @@ static void test_raw_input_ring_64bit_timestamp_no_wrap(void)
     SDL_Quit();
 }
 
+#include "video/SDL_sysvideo.h"
+
+static void test_frame_pacer_fixed_step_and_refresh_snap(void)
+{
+    SDL_FramePacer pacer;
+    SDL_FramePacerConfig cfg;
+    SDL_FramePacerStep step;
+
+    CHECK(!SDL_InitFramePacer(NULL, NULL));
+    CHECK(!SDL_AdvanceFramePacer(NULL, NULL, 1000, &step));
+    CHECK(!SDL_AdvanceFramePacer(&pacer, NULL, 1000, NULL));
+
+    SDL_zero(cfg);
+    cfg.fixed_step_ns = 16666667ULL;       /* 60 Hz */
+    cfg.max_frame_delta_ns = 100000000ULL; /* 100 ms clamp */
+    cfg.snap_tolerance_ns = 1500000ULL;    /* 1.5 ms tolerance */
+    cfg.max_substeps = 4;
+    cfg.snap_to_display_refresh = true;
+    REQUIRE(SDL_InitFramePacer(&pacer, &cfg));
+
+    install_counting_allocator();
+    SDL_SetAtomicInt(&g_alloc_count, 0);
+    SDL_SetAtomicInt(&g_alloc_armed, 1);
+
+    /* First frame seeds baseline timestamp with 0 steps */
+    const Uint64 t0 = 1000000000ULL;
+    REQUIRE(SDL_AdvanceFramePacer(&pacer, NULL, t0, &step));
+    CHECK_INT((int)step.num_steps, 0);
+    CHECK(!step.snapped_to_refresh);
+    CHECK(!step.clamped_delta);
+    CHECK(step.interpolation_alpha == 0.0);
+
+    /* Slightly jittered 60 Hz frame (+0.8ms) snaps cleanly to exact 1x interval -> 1 step, 0 alpha */
+    const Uint64 t1 = t0 + 17466667ULL;
+    REQUIRE(SDL_AdvanceFramePacer(&pacer, NULL, t1, &step));
+    CHECK(step.snapped_to_refresh);
+    CHECK(!step.clamped_delta);
+    CHECK_INT((int)step.num_steps, 1);
+    CHECK_INT((Sint64)step.paced_delta_ns, (Sint64)cfg.fixed_step_ns);
+    CHECK(step.interpolation_alpha == 0.0);
+
+    /* Non-snapped half-step delta (8.333ms) leaves 0 steps and ~0.5 interpolation alpha */
+    const Uint64 t2 = t1 + 8333333ULL;
+    REQUIRE(SDL_AdvanceFramePacer(&pacer, NULL, t2, &step));
+    CHECK(!step.snapped_to_refresh);
+    CHECK_INT((int)step.num_steps, 0);
+    CHECK(step.interpolation_alpha > 0.49 && step.interpolation_alpha < 0.51);
+
+    /* Massive stall (500ms) clamps to 100ms and caps substeps at max_substeps=4 */
+    const Uint64 t3 = t2 + 500000000ULL;
+    REQUIRE(SDL_AdvanceFramePacer(&pacer, NULL, t3, &step));
+    CHECK(step.clamped_delta);
+    CHECK_INT((Sint64)step.paced_delta_ns, (Sint64)cfg.max_frame_delta_ns);
+    CHECK_INT((int)step.num_steps, 4);
+    CHECK(step.interpolation_alpha >= 0.0 && step.interpolation_alpha < 1.0);
+
+    /* Zero heap allocations during frame pacing */
+    CHECK_INT(SDL_GetAtomicInt(&g_alloc_count), 0);
+    SDL_SetAtomicInt(&g_alloc_armed, 0);
+
+    SDL_ResetFramePacer(&pacer);
+    CHECK(!pacer.initialized);
+    CHECK_INT((Sint64)pacer.total_frames, 0);
+    CHECK_INT((Sint64)pacer.total_steps, 0);
+}
+
+typedef struct TestFixedHashKey
+{
+    Uint32 a;
+    Uint32 b;
+    Uint64 c;
+} TestFixedHashKey;
+
+static void test_hashtable_fixed_key_and_shared_hashers(void)
+{
+    CHECK(SDL_CreateFixedKeyHashTable(0, false, 0, NULL, NULL) == NULL);
+
+    SDL_HashTable *ht = SDL_CreateFixedKeyHashTable(8, true, sizeof(TestFixedHashKey), NULL, NULL);
+    REQUIRE(ht != NULL);
+
+    TestFixedHashKey k1 = { 10u, 20u, 300ULL };
+    TestFixedHashKey k1_copy = { 10u, 20u, 300ULL };
+    TestFixedHashKey k2 = { 10u, 21u, 300ULL };
+    const void *val = NULL;
+
+    CHECK(SDL_InsertIntoHashTable(ht, &k1, (const void *)(uintptr_t)0x1111, false));
+    CHECK(SDL_InsertIntoHashTable(ht, &k2, (const void *)(uintptr_t)0x2222, false));
+    CHECK(SDL_FindInHashTable(ht, &k1_copy, &val));
+    CHECK(val == (const void *)(uintptr_t)0x1111);
+    CHECK(SDL_FindInHashTable(ht, &k2, &val));
+    CHECK(val == (const void *)(uintptr_t)0x2222);
+    CHECK(SDL_RemoveFromHashTable(ht, &k1_copy));
+    CHECK(!SDL_FindInHashTable(ht, &k1, &val));
+    CHECK(SDL_FindInHashTable(ht, &k2, &val));
+    SDL_DestroyHashTable(ht);
+
+    /* Verify shared pointer hasher round-trip */
+    SDL_HashTable *pht = SDL_CreateHashTable(4, false, SDL_HashPointer, SDL_KeyMatchPointer, NULL, NULL);
+    REQUIRE(pht != NULL);
+    int obj1 = 1, obj2 = 2;
+    CHECK(SDL_InsertIntoHashTable(pht, &obj1, (const void *)(uintptr_t)101, false));
+    CHECK(SDL_InsertIntoHashTable(pht, &obj2, (const void *)(uintptr_t)202, false));
+    CHECK(SDL_FindInHashTable(pht, &obj1, &val) && val == (const void *)(uintptr_t)101);
+    CHECK(SDL_FindInHashTable(pht, &obj2, &val) && val == (const void *)(uintptr_t)202);
+    SDL_DestroyHashTable(pht);
+}
+
+typedef struct MsgBoxWorkerState
+{
+    SDL_AtomicInt started;
+    SDL_AtomicInt done;
+    bool ok;
+    int button_id;
+    char error[128];
+} MsgBoxWorkerState;
+
+static SDL_AtomicInt g_msgbox_ran_on_main;
+static bool g_msgbox_should_fail = false;
+
+static bool FakeShowMessageBox(SDL_VideoDevice *_this, const SDL_MessageBoxData *messageboxdata, int *buttonID)
+{
+    (void)_this;
+    (void)messageboxdata;
+    SDL_SetAtomicInt(&g_msgbox_ran_on_main, SDL_IsMainThread() ? 1 : 0);
+    if (g_msgbox_should_fail) {
+        return SDL_SetError("synthetic main-thread messagebox error");
+    }
+    if (buttonID) {
+        *buttonID = 42;
+    }
+    return true;
+}
+
+static int SDLCALL MsgBoxWorkerThread(void *userdata)
+{
+    MsgBoxWorkerState *st = (MsgBoxWorkerState *)userdata;
+    SDL_MessageBoxButtonData btn;
+    SDL_MessageBoxData data;
+    SDL_zero(btn);
+    SDL_zero(data);
+    btn.buttonID = 42;
+    btn.text = "OK";
+    data.title = "Worker Title";
+    data.message = "Worker Message";
+    data.numbuttons = 1;
+    data.buttons = &btn;
+
+    SDL_SetAtomicInt(&st->started, 1);
+    st->button_id = -1;
+    st->ok = SDL_ShowMessageBox(&data, &st->button_id);
+    SDL_strlcpy(st->error, SDL_GetError(), sizeof(st->error));
+    SDL_SetAtomicInt(&st->done, 1);
+    return 0;
+}
+
+static void test_messagebox_dispatched_to_main_thread(void)
+{
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_VideoDevice *vd = SDL_GetVideoDevice();
+    REQUIRE(vd != NULL);
+
+    bool (*orig_show)(SDL_VideoDevice *, const SDL_MessageBoxData *, int *) = vd->ShowMessageBox;
+    vd->ShowMessageBox = FakeShowMessageBox;
+
+    /* 1. Worker thread ShowMessageBox marshals to main thread and returns button ID. */
+    MsgBoxWorkerState st;
+    SDL_zero(st);
+    g_msgbox_should_fail = false;
+    SDL_SetAtomicInt(&g_msgbox_ran_on_main, -1);
+    SDL_Thread *worker = SDL_CreateThread(MsgBoxWorkerThread, "mb_worker_ok", &st);
+    REQUIRE(worker != NULL);
+    const Uint64 deadline1 = SDL_GetTicks() + 5000;
+    while (!SDL_GetAtomicInt(&st.done) && SDL_GetTicks() < deadline1) {
+        SDL_PumpEvents();
+        SDL_Delay(2);
+    }
+    SDL_WaitThread(worker, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&st.done), 1);
+    CHECK(st.ok);
+    CHECK_INT(st.button_id, 42);
+    CHECK_INT(SDL_GetAtomicInt(&g_msgbox_ran_on_main), 1);
+
+    /* 2. Error strings from main-thread ShowMessageBox propagate cleanly back to worker thread. */
+    SDL_zero(st);
+    g_msgbox_should_fail = true;
+    SDL_SetAtomicInt(&g_msgbox_ran_on_main, -1);
+    worker = SDL_CreateThread(MsgBoxWorkerThread, "mb_worker_err", &st);
+    REQUIRE(worker != NULL);
+    const Uint64 deadline2 = SDL_GetTicks() + 5000;
+    while (!SDL_GetAtomicInt(&st.done) && SDL_GetTicks() < deadline2) {
+        SDL_PumpEvents();
+        SDL_Delay(2);
+    }
+    SDL_WaitThread(worker, NULL);
+    CHECK_INT(SDL_GetAtomicInt(&st.done), 1);
+    CHECK(!st.ok);
+    CHECK_INT(SDL_GetAtomicInt(&g_msgbox_ran_on_main), 1);
+    CHECK(SDL_strstr(st.error, "synthetic main-thread messagebox error") != NULL);
+
+    vd->ShowMessageBox = orig_show;
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "marker_lifecycle_and_percentiles", test_marker_lifecycle_and_percentiles },
     { "wait_latency_sleep_pacing_and_vrr", test_wait_latency_sleep_pacing_and_vrr },
@@ -477,6 +681,9 @@ static const RegressionCase cases[] = {
     { "raw_input_ring_8khz_multithread_zero_alloc", test_raw_input_ring_8khz_multithread_zero_alloc },
     { "hint_auto_enable_and_window_cleanup", test_hint_auto_enable_and_window_cleanup },
     { "raw_input_ring_64bit_timestamp_no_wrap", test_raw_input_ring_64bit_timestamp_no_wrap },
+    { "frame_pacer_fixed_step_and_refresh_snap", test_frame_pacer_fixed_step_and_refresh_snap },
+    { "hashtable_fixed_key_and_shared_hashers", test_hashtable_fixed_key_and_shared_hashers },
+    { "messagebox_dispatched_to_main_thread", test_messagebox_dispatched_to_main_thread },
     { NULL, NULL }
 };
 

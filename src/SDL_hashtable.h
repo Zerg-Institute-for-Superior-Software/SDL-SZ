@@ -293,6 +293,26 @@ extern SDL_HashTable * SDL_CreateHashTable(int estimated_capacity,
                                            SDL_HashDestroyCallback destroy,
                                            void *userdata);
 
+/**
+ * Create a new hash table keyed by fixed-size byte structures.
+ *
+ * Uses built-in inline Murmur3 hashing and bytewise comparison without
+ * indirect function-pointer calls or duplicated per-callsite callback glue.
+ * Keys must be deterministic (zero-initialized padding if structs).
+ *
+ * \param estimated_capacity the approximate maximum number of items, or 0.
+ * \param threadsafe true to create an internal rwlock for this table.
+ * \param key_size byte length of each key pointed to by key pointers (must be > 0).
+ * \param destroy optional cleanup callback for removed keys/values, or NULL.
+ * \param userdata opaque pointer passed to destroy callback.
+ * \returns a newly-created hash table, or NULL on error.
+ */
+extern SDL_HashTable * SDL_CreateFixedKeyHashTable(int estimated_capacity,
+                                                   bool threadsafe,
+                                                   size_t key_size,
+                                                   SDL_HashDestroyCallback destroy,
+                                                   void *userdata);
+
 
 /**
  * Destroy a hash table.

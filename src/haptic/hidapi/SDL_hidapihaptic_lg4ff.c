@@ -448,7 +448,7 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
 */
 static Sint32 lg4ff_calculate_constant(struct lg4ff_effect_state *state)
 {
-    SDL_HapticConstant *constant = (SDL_HapticConstant *)&state->effect;
+    SDL_HapticConstant *constant = &state->effect.constant;
     Sint32 level_sign;
     Sint32 level = constant->level;
     Sint32 d;
@@ -478,7 +478,7 @@ static Sint32 lg4ff_calculate_constant(struct lg4ff_effect_state *state)
 */
 static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
 {
-    SDL_HapticRamp *ramp = (SDL_HapticRamp *)&state->effect;
+    SDL_HapticRamp *ramp = &state->effect.ramp;
     Sint32 level_sign;
     Sint32 level;
     Sint32 d;
@@ -511,7 +511,7 @@ static Sint32 lg4ff_calculate_ramp(struct lg4ff_effect_state *state)
 */
 static Sint32 lg4ff_calculate_periodic(struct lg4ff_effect_state *state)
 {
-    SDL_HapticPeriodic *periodic = (SDL_HapticPeriodic *)&state->effect;
+    SDL_HapticPeriodic *periodic = &state->effect.periodic;
     Sint32 magnitude = abs32(periodic->magnitude);
     Sint32 phase = (Sint32)state->phase;
     Sint32 level = periodic->offset;
@@ -565,7 +565,7 @@ static Sint32 lg4ff_calculate_periodic(struct lg4ff_effect_state *state)
 */
 static void lg4ff_calculate_spring(struct lg4ff_effect_state *state, struct lg4ff_effect_parameters *parameters)
 {
-    SDL_HapticCondition *condition = (SDL_HapticCondition *)&state->effect;
+    SDL_HapticCondition *condition = &state->effect.condition;
 
     parameters->d1 = ((Sint32)condition->center[0]) - condition->deadband[0] / 2;
     parameters->d2 = ((Sint32)condition->center[0]) + condition->deadband[0] / 2;
@@ -582,7 +582,7 @@ static void lg4ff_calculate_spring(struct lg4ff_effect_state *state, struct lg4f
 */
 static void lg4ff_calculate_resistance(struct lg4ff_effect_state *state, struct lg4ff_effect_parameters *parameters)
 {
-    SDL_HapticCondition *condition = (SDL_HapticCondition *)&state->effect;
+    SDL_HapticCondition *condition = &state->effect.condition;
 
     parameters->k1 = condition->left_coeff[0];
     parameters->k2 = condition->right_coeff[0];

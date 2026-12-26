@@ -498,7 +498,7 @@ static Wayland_CachedSystemCursor *CacheSystemCursor(SDL_CursorData *cdata, stru
         }
 
         cache->size = size;
-        cache->animation.frame_durations_ms = (Uint32 *)&cache->buffers[num_frames];
+        cache->animation.frame_durations_ms = (Uint32 *)(void *)((Uint8 *)cache->buffers + (size_t)num_frames * sizeof(cache->buffers[0]));
         cache->animation.num_frames = num_frames;
         for (int i = 0; i < num_frames; ++i) {
             cache->buffers[i] = WAYLAND_wl_cursor_image_get_buffer(cursor->images[i]);

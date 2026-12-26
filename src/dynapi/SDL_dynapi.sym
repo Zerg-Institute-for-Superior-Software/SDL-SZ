@@ -1551,6 +1551,9 @@ SDL3_0.0.0 {
     SDL_StartLocation;
     SDL_StopLocation;
     SDL_GetPhysicalAudioDevice;
+    SDL_InitFramePacer;
+    SDL_ResetFramePacer;
+    SDL_AdvanceFramePacer;
     # extra symbols go here (don't modify this line)
   local: *;
 };

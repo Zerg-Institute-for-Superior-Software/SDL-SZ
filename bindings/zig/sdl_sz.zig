@@ -2,8 +2,8 @@
 // Licensed under the zlib license (see LICENSE.txt).
 const std = @import("std");
 
-pub const total_api_count: usize = 1532;
-pub const native_api_count: usize = 142;
+pub const total_api_count: usize = 1535;
+pub const native_api_count: usize = 145;
 
 pub const Error = error{ SdlError, InvalidBufferLength };
 
@@ -200,6 +200,9 @@ pub extern fn SDL_PushRawInputPacket(packet: ?*const anyopaque) bool;
 pub extern fn SDL_ReadRawInputHistory(out_packets: ?*anyopaque, max_packets: u32) u32;
 pub extern fn SDL_FlushRawInputHistory() void;
 pub extern fn SDL_GetRawInputHistoryStats(stats: ?*anyopaque) bool;
+pub extern fn SDL_InitFramePacer(pacer: ?*anyopaque, config: ?*const anyopaque) bool;
+pub extern fn SDL_ResetFramePacer(pacer: ?*anyopaque) void;
+pub extern fn SDL_AdvanceFramePacer(pacer: ?*anyopaque, window: ?*SDL_Window, now_ns: u64, out_step: ?*anyopaque) bool;
 pub extern fn SDL_CreateProperties() u32;
 pub extern fn SDL_SetStringProperty(props: u32, name: ?[*:0]const u8, value: ?[*:0]const u8) bool;
 pub extern fn SDL_SetNumberProperty(props: u32, name: ?[*:0]const u8, value: i64) bool;

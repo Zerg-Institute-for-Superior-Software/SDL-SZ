@@ -27,17 +27,6 @@
 
 #include "../SDL_sysrender.h"
 
-static Uint32 SDLCALL HashPipelineCacheKey(void *userdata, const void *key)
-{
-    const GPU_PipelineParameters *params = (const GPU_PipelineParameters *) key;
-    return SDL_murmur3_32(params, sizeof(*params), 0);
-}
-
-static bool SDLCALL MatchPipelineCacheKey(void *userdata, const void *a, const void *b)
-{
-    return (SDL_memcmp(a, b, sizeof (GPU_PipelineParameters)) == 0);
-}
-
 static void SDLCALL DestroyPipelineCacheHashItem(void *userdata, const void *key, const void *value)
 {
     SDL_GPUGraphicsPipeline *pipeline = (SDL_GPUGraphicsPipeline *) value;
@@ -48,7 +37,7 @@ static void SDLCALL DestroyPipelineCacheHashItem(void *userdata, const void *key
 
 bool GPU_InitPipelineCache(GPU_PipelineCache *cache, SDL_GPUDevice *device)
 {
-    cache->table = SDL_CreateHashTable(0, false, HashPipelineCacheKey, MatchPipelineCacheKey, DestroyPipelineCacheHashItem, device);
+    cache->table = SDL_CreateFixedKeyHashTable(0, false, sizeof(GPU_PipelineParameters), DestroyPipelineCacheHashItem, device);
     return (cache->table != NULL);
 }
 

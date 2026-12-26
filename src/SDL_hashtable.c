@@ -42,14 +42,16 @@ typedef enum SDL_HashKind
     SDL_HASH_KIND_CUSTOM = 0,
     SDL_HASH_KIND_ID,
     SDL_HASH_KIND_STRING,
-    SDL_HASH_KIND_POINTER
+    SDL_HASH_KIND_POINTER,
+    SDL_HASH_KIND_BYTES
 } SDL_HashKind;
 
 typedef enum SDL_KeyMatchKind
 {
     SDL_KEYMATCH_KIND_CUSTOM = 0,
     SDL_KEYMATCH_KIND_DIRECT,
-    SDL_KEYMATCH_KIND_STRING
+    SDL_KEYMATCH_KIND_STRING,
+    SDL_KEYMATCH_KIND_BYTES
 } SDL_KeyMatchKind;
 
 struct SDL_HashTable
@@ -60,6 +62,7 @@ struct SDL_HashTable
     SDL_HashKeyMatchCallback keymatch;
     SDL_HashDestroyCallback destroy;
     void *userdata;
+    size_t fixed_key_size;
     Uint32 hash_mask;
     Uint32 max_probe_len;
     Uint32 num_occupied_slots;
@@ -128,6 +131,23 @@ SDL_HashTable *SDL_CreateHashTable(int estimated_capacity, bool threadsafe, SDL_
     } else {
         table->keymatch_kind = SDL_KEYMATCH_KIND_CUSTOM;
     }
+    return table;
+}
+
+SDL_HashTable *SDL_CreateFixedKeyHashTable(int estimated_capacity, bool threadsafe, size_t key_size,
+                                           SDL_HashDestroyCallback destroy, void *userdata)
+{
+    if (key_size == 0) {
+        SDL_InvalidParamError("key_size");
+        return NULL;
+    }
+    SDL_HashTable *table = SDL_CreateHashTable(estimated_capacity, threadsafe, NULL, NULL, destroy, userdata);
+    if (!table) {
+        return NULL;
+    }
+    table->fixed_key_size = key_size;
+    table->hash_kind = SDL_HASH_KIND_BYTES;
+    table->keymatch_kind = SDL_KEYMATCH_KIND_BYTES;
     return table;
 }
 
@@ -212,6 +232,9 @@ SDL_FORCE_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void *key)
     case SDL_HASH_KIND_POINTER:
         h = hash_pointer_inline(key);
         break;
+    case SDL_HASH_KIND_BYTES:
+        h = key ? SDL_murmur3_32(key, table->fixed_key_size, 0) : 0u;
+        break;
     default:
         h = table->hash(table->userdata, key);
         break;
@@ -234,6 +257,15 @@ SDL_FORCE_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const v
         const char *sa = (const char *)a;
         const char *sb = (const char *)b;
         return (sa[0] == sb[0]) && (SDL_strcmp(sa, sb) == 0);
+    }
+    if (ht->keymatch_kind == SDL_KEYMATCH_KIND_BYTES) {
+        if (a == b) {
+            return true;
+        }
+        if (!a || !b) {
+            return false;
+        }
+        return (SDL_memcmp(a, b, ht->fixed_key_size) == 0);
     }
     return ht->keymatch(ht->userdata, a, b);
 }

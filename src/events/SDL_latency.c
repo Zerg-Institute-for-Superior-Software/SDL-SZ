@@ -1402,6 +1402,160 @@ void SDL_LatencyPushRawKey(Uint64 timestamp_ns, Uint32 keyboard_id, Uint32 scanc
 }
 
 /* ========================================================================= */
+/* Standardized Fixed-Timestep & Display-Refresh-Snapped Frame Pacer         */
+/* ========================================================================= */
+
+#define SDL_FRAME_PACER_DEFAULT_STEP_NS    16666667ULL   /* ~60 Hz */
+#define SDL_FRAME_PACER_DEFAULT_CLAMP_NS   250000000ULL  /* 250 ms spiral-of-death cap */
+#define SDL_FRAME_PACER_DEFAULT_SNAP_NS    2000000ULL    /* 2 ms vsync jitter tolerance */
+#define SDL_FRAME_PACER_DEFAULT_MAX_STEPS  8u
+
+static Uint64 QueryWindowDisplayIntervalNS(SDL_Window *window, Uint64 fallback_ns)
+{
+    if (window && SDL_WasInit(SDL_INIT_VIDEO)) {
+        const SDL_DisplayID display_id = SDL_GetDisplayForWindow(window);
+        if (display_id != 0) {
+            const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(display_id);
+            if (mode) {
+                if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0) {
+                    const Uint64 num = (Uint64)mode->refresh_rate_denominator * 1000000000ULL;
+                    const Uint64 interval = num / (Uint64)mode->refresh_rate_numerator;
+                    if (interval >= 1000000ULL && interval <= 100000000ULL) {
+                        return interval;
+                    }
+                } else if (mode->refresh_rate >= 10.0f && mode->refresh_rate <= 1000.0f) {
+                    return (Uint64)(1000000000.0 / (double)mode->refresh_rate);
+                }
+            }
+        }
+    }
+    return fallback_ns;
+}
+
+bool SDL_InitFramePacer(SDL_FramePacer *pacer, const SDL_FramePacerConfig *config)
+{
+    CHECK_PARAM(!pacer) {
+        return SDL_InvalidParamError("pacer");
+    }
+
+    SDL_zerop(pacer);
+    if (config) {
+        pacer->config = *config;
+    } else {
+        pacer->config.snap_to_display_refresh = true;
+    }
+
+    if (pacer->config.fixed_step_ns == 0) {
+        pacer->config.fixed_step_ns = SDL_FRAME_PACER_DEFAULT_STEP_NS;
+    }
+    if (pacer->config.max_frame_delta_ns == 0) {
+        pacer->config.max_frame_delta_ns = SDL_FRAME_PACER_DEFAULT_CLAMP_NS;
+    }
+    if (pacer->config.max_frame_delta_ns < pacer->config.fixed_step_ns) {
+        pacer->config.max_frame_delta_ns = pacer->config.fixed_step_ns;
+    }
+    if (pacer->config.snap_tolerance_ns == 0) {
+        pacer->config.snap_tolerance_ns = SDL_FRAME_PACER_DEFAULT_SNAP_NS;
+    }
+    if (pacer->config.max_substeps == 0) {
+        pacer->config.max_substeps = SDL_FRAME_PACER_DEFAULT_MAX_STEPS;
+    }
+
+    return true;
+}
+
+void SDL_ResetFramePacer(SDL_FramePacer *pacer)
+{
+    if (!pacer) {
+        return;
+    }
+    pacer->last_timestamp_ns = 0;
+    pacer->accumulator_ns = 0;
+    pacer->total_frames = 0;
+    pacer->total_steps = 0;
+    pacer->initialized = false;
+}
+
+bool SDL_AdvanceFramePacer(SDL_FramePacer *pacer, SDL_Window *window, Uint64 now_ns, SDL_FramePacerStep *out_step)
+{
+    CHECK_PARAM(!pacer) {
+        return SDL_InvalidParamError("pacer");
+    }
+    CHECK_PARAM(!out_step) {
+        return SDL_InvalidParamError("out_step");
+    }
+
+    if (pacer->config.fixed_step_ns == 0) {
+        (void)SDL_InitFramePacer(pacer, NULL);
+    }
+
+    if (now_ns == 0) {
+        now_ns = SDL_GetTicksNS();
+    }
+
+    SDL_zerop(out_step);
+    const Uint64 step_ns = pacer->config.fixed_step_ns;
+    const Uint64 display_interval_ns = QueryWindowDisplayIntervalNS(window, step_ns);
+    out_step->display_interval_ns = display_interval_ns;
+
+    if (!pacer->initialized) {
+        pacer->initialized = true;
+        pacer->last_timestamp_ns = now_ns;
+        pacer->total_frames = 1;
+        out_step->accumulator_ns = pacer->accumulator_ns;
+        out_step->interpolation_alpha = 0.0;
+        return true;
+    }
+
+    Uint64 raw_delta_ns = 0;
+    if (now_ns > pacer->last_timestamp_ns) {
+        raw_delta_ns = now_ns - pacer->last_timestamp_ns;
+    }
+    pacer->last_timestamp_ns = now_ns;
+    out_step->raw_delta_ns = raw_delta_ns;
+
+    Uint64 paced_delta_ns = raw_delta_ns;
+    if (paced_delta_ns > pacer->config.max_frame_delta_ns) {
+        paced_delta_ns = pacer->config.max_frame_delta_ns;
+        out_step->clamped_delta = true;
+    }
+
+    if (pacer->config.snap_to_display_refresh && !out_step->clamped_delta && display_interval_ns > 0 && paced_delta_ns > 0) {
+        const Uint64 tol = pacer->config.snap_tolerance_ns;
+        for (Uint64 mult = 1; mult <= 4; ++mult) {
+            const Uint64 target = display_interval_ns * mult;
+            const Uint64 diff = (paced_delta_ns >= target) ? (paced_delta_ns - target) : (target - paced_delta_ns);
+            if (diff <= tol) {
+                paced_delta_ns = target;
+                out_step->snapped_to_refresh = true;
+                break;
+            }
+        }
+    }
+
+    out_step->paced_delta_ns = paced_delta_ns;
+    pacer->accumulator_ns += paced_delta_ns;
+
+    Uint32 steps = 0;
+    while (pacer->accumulator_ns >= step_ns && steps < pacer->config.max_substeps) {
+        pacer->accumulator_ns -= step_ns;
+        ++steps;
+    }
+    if (pacer->accumulator_ns >= step_ns) {
+        /* Drop excess backlog beyond max_substeps to prevent unbounded catch-up lag. */
+        pacer->accumulator_ns = pacer->accumulator_ns % step_ns;
+    }
+
+    pacer->total_frames += 1;
+    pacer->total_steps += steps;
+
+    out_step->num_steps = steps;
+    out_step->accumulator_ns = pacer->accumulator_ns;
+    out_step->interpolation_alpha = (double)pacer->accumulator_ns / (double)step_ns;
+    return true;
+}
+
+/* ========================================================================= */
 /* Subsystem Lifecycle                                                       */
 /* ========================================================================= */
 
