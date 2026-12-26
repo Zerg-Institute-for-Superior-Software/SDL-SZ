@@ -124,6 +124,9 @@ typedef struct SDL_HIDAPI_Device
     // Used to flag children whose parent has been removed
     bool orphaned;
 
+    // True while an async open request for this device is in flight
+    bool opening;
+
     struct SDL_HIDAPI_Device *parent;
     int num_children;
     struct SDL_HIDAPI_Device **children;

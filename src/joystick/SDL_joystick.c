@@ -146,6 +146,7 @@ typedef struct SDL_JoystickUpdateThread
     SDL_Thread *thread;
     SDL_Mutex *lock;
     SDL_Condition *wake;
+    SDL_AtomicInt active;
     bool running SDL_GUARDED_BY(lock);
     Uint32 passes_requested SDL_GUARDED_BY(lock);
     Uint32 passes_started SDL_GUARDED_BY(lock);
@@ -1799,6 +1800,8 @@ static void SDL_DestroyJoystickUpdateThread(void)
         thread->thread = NULL;
     }
 
+    SDL_SetAtomicInt(&thread->active, 0);
+
     if (thread->lock) {
         SDL_DestroyMutex(thread->lock);
         thread->lock = NULL;
@@ -1825,8 +1828,10 @@ static bool SDL_CreateJoystickUpdateThread(void)
     thread->running = true;
     thread->passes_requested = 0;
     thread->passes_started = 0;
+    SDL_SetAtomicInt(&thread->active, 1);
     thread->thread = SDL_CreateThread(JoystickUpdateThread, "SDLJoystickThread", thread);
     if (!thread->thread) {
+        SDL_SetAtomicInt(&thread->active, 0);
         SDL_DestroyJoystickUpdateThread();
         return false;
     }
@@ -1837,11 +1842,7 @@ static bool SDL_CreateJoystickUpdateThread(void)
 
 bool SDL_JoystickUpdateThreadRunning(void)
 {
-    if (SDL_joystick_device_thread.thread) {
-        return true;
-    } else {
-        return false;
-    }
+    return SDL_GetAtomicInt(&SDL_joystick_device_thread.active) != 0;
 }
 
 bool SDL_InitJoysticks(void)

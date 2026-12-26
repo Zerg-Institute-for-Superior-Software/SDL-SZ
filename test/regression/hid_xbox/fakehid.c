@@ -29,6 +29,7 @@ static struct
     SDL_hid_device_info info;
     Uint8 filler;
 
+    SDL_SpinLock packet_lock;
     Uint8 packets[MAX_PACKETS][128];
     int packet_sizes[MAX_PACKETS];
     int first_packet;
@@ -41,6 +42,8 @@ static struct
     FakeHidWriteHook write_hook;
 
     FakeHidFeatureReader feature_reader;
+    FakeHidEnumerateHook enumerate_hook;
+    FakeHidOpenHook open_hook;
 } fake;
 
 void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int interface_subclass, int interface_protocol)
@@ -55,11 +58,17 @@ void FakeHid_Plug(Uint16 vendor_id, Uint16 product_id, int interface_class, int 
     }
 }
 
-static int num_fake_devices = 1;
+static SDL_AtomicInt num_fake_devices = { 1 };
+static SDL_AtomicInt fake_change_count = { 1 };
 
 void FakeHid_SetNumDevices(int num_devices)
 {
-    num_fake_devices = num_devices;
+    SDL_SetAtomicInt(&num_fake_devices, num_devices);
+}
+
+void FakeHid_BumpChangeCount(void)
+{
+    SDL_AddAtomicInt(&fake_change_count, 1);
 }
 
 void FakeHid_SetBusType(SDL_hid_bus_type bus_type)
@@ -74,15 +83,20 @@ SDL_hid_device_info *FakeHid_GetInfo(void)
 
 void FakeHid_QueuePacket(const void *data, int size)
 {
-    int i = (fake.first_packet + fake.num_packets) % MAX_PACKETS;
+    int i;
+
+    SDL_LockSpinlock(&fake.packet_lock);
+    i = (fake.first_packet + fake.num_packets) % MAX_PACKETS;
 
     if (fake.num_packets == MAX_PACKETS || size > (int)sizeof(fake.packets[i])) {
+        SDL_UnlockSpinlock(&fake.packet_lock);
         SDL_Log("The test queued too much");
         SDL_abort();
     }
     SDL_memcpy(fake.packets[i], data, size);
     fake.packet_sizes[i] = size;
     ++fake.num_packets;
+    SDL_UnlockSpinlock(&fake.packet_lock);
 }
 
 void FakeHid_SetFiller(Uint8 filler)
@@ -113,6 +127,16 @@ void FakeHid_SetWriteHook(FakeHidWriteHook hook)
 void FakeHid_SetFeatureReader(FakeHidFeatureReader reader)
 {
     fake.feature_reader = reader;
+}
+
+void FakeHid_SetEnumerateHook(FakeHidEnumerateHook hook)
+{
+    fake.enumerate_hook = hook;
+}
+
+void FakeHid_SetOpenHook(FakeHidOpenHook hook)
+{
+    fake.open_hook = hook;
 }
 
 #ifdef HAVE_LIBUSB
@@ -221,13 +245,18 @@ int SDL_hid_exit(void)
 
 Uint32 SDL_hid_device_change_count(void)
 {
-    return 1;
+    return (Uint32)SDL_GetAtomicInt(&fake_change_count);
 }
 
 SDL_hid_device_info *SDL_hid_enumerate(unsigned short vendor_id, unsigned short product_id)
 {
     SDL_hid_device_info *devs = NULL;
     int i;
+    int count;
+
+    if (fake.enumerate_hook) {
+        fake.enumerate_hook();
+    }
 
     if (!fake.info.vendor_id ||
         (vendor_id && vendor_id != fake.info.vendor_id) ||
@@ -235,7 +264,8 @@ SDL_hid_device_info *SDL_hid_enumerate(unsigned short vendor_id, unsigned short 
         return NULL;
     }
 
-    for (i = num_fake_devices; i > 0; --i) {
+    count = SDL_GetAtomicInt(&num_fake_devices);
+    for (i = count; i > 0; --i) {
         SDL_hid_device_info *info = (SDL_hid_device_info *)SDL_malloc(sizeof(*info));
         if (info) {
             char path[32];
@@ -269,6 +299,9 @@ SDL_hid_device *SDL_hid_open(unsigned short vendor_id, unsigned short product_id
 
 SDL_hid_device *SDL_hid_open_path(const char *path)
 {
+    if (fake.open_hook) {
+        fake.open_hook(path);
+    }
     if (SDL_strncmp(path, FAKEHID_PATH, SDL_strlen(FAKEHID_PATH)) != 0) {
         SDL_SetError("No such device");
         return NULL;
@@ -315,7 +348,9 @@ int SDL_hid_read_timeout(SDL_hid_device *device, unsigned char *data, size_t len
 {
     int size;
 
+    SDL_LockSpinlock(&fake.packet_lock);
     if (!fake.num_packets) {
+        SDL_UnlockSpinlock(&fake.packet_lock);
         return 0;
     }
     size = SDL_min(fake.packet_sizes[fake.first_packet], (int)length);
@@ -323,6 +358,7 @@ int SDL_hid_read_timeout(SDL_hid_device *device, unsigned char *data, size_t len
     SDL_memcpy(data, fake.packets[fake.first_packet], size);
     fake.first_packet = (fake.first_packet + 1) % MAX_PACKETS;
     --fake.num_packets;
+    SDL_UnlockSpinlock(&fake.packet_lock);
     return size;
 }
 

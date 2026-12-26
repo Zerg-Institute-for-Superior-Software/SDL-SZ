@@ -219,10 +219,141 @@ static void add_device_with_full_object_table(void)
     SDL_Quit();
 }
 
+static SDL_Semaphore *enum_entered_sem;
+static SDL_Semaphore *enum_release_sem;
+static SDL_AtomicInt block_next_enum;
+static SDL_Semaphore *open_entered_sem;
+static SDL_Semaphore *open_release_sem;
+static SDL_AtomicInt block_second_open;
+
+static void BlockingEnumerateHook(void)
+{
+    if (SDL_CompareAndSwapAtomicInt(&block_next_enum, 1, 0)) {
+        SDL_SignalSemaphore(enum_entered_sem);
+        SDL_WaitSemaphoreTimeout(enum_release_sem, 5000);
+    }
+}
+
+static void BlockingOpenHook(const char *path)
+{
+    if (path && SDL_strcmp(path, FAKEHID_PATH "-2") == 0 &&
+        SDL_CompareAndSwapAtomicInt(&block_second_open, 1, 0)) {
+        SDL_SignalSemaphore(open_entered_sem);
+        SDL_WaitSemaphoreTimeout(open_release_sem, 5000);
+    }
+}
+
+static bool WaitForDevice(const char *path, Uint64 timeout_ms)
+{
+    Uint64 deadline = SDL_GetTicks() + timeout_ms;
+    while (SDL_GetTicks() < deadline) {
+        if (HasDevice(path)) {
+            return true;
+        }
+        SDL_Delay(1);
+    }
+    return HasDevice(path);
+}
+
+static bool WaitForGuideButton(SDL_Joystick *joystick, bool expected, Uint64 timeout_ms)
+{
+    Uint64 deadline = SDL_GetTicks() + timeout_ms;
+    while (SDL_GetTicks() < deadline) {
+        if (SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE) == expected) {
+            return true;
+        }
+        SDL_WakeJoystickUpdateThread();
+        SDL_Delay(1);
+    }
+    return SDL_GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_GUIDE) == expected;
+}
+
+static void async_enumeration_and_open_do_not_stall_updates(void)
+{
+    static const Uint8 guide_down[2] = { 0x02, 0x01 };
+    static const Uint8 guide_up[2] = { 0x02, 0x00 };
+    SDL_JoystickID id1;
+    SDL_Joystick *js1;
+    SDL_JoystickID id2;
+    SDL_Joystick *js2;
+
+    enum_entered_sem = SDL_CreateSemaphore(0);
+    enum_release_sem = SDL_CreateSemaphore(0);
+    open_entered_sem = SDL_CreateSemaphore(0);
+    open_release_sem = SDL_CreateSemaphore(0);
+    REQUIRE(enum_entered_sem && enum_release_sem && open_entered_sem && open_release_sem);
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ASYNC, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ASYNC_UPDATE_INTERVAL, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_LUNA, "1");
+
+    FakeHid_Plug(0x0171, 0x0419, 3, 0, 0);
+    FakeHid_SetNumDevices(1);
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+
+    REQUIRE(WaitForDevice(FAKEHID_PATH, 5000));
+    id1 = FindDevice(FAKEHID_PATH);
+    REQUIRE(id1 != 0);
+    js1 = SDL_OpenJoystick(id1);
+    REQUIRE(js1 != NULL);
+
+    /* Phase 1: Block inside SDL_hid_enumerate() while hotplugging a second controller,
+     * and verify the already-connected controller keeps processing input packets. */
+    SDL_SetAtomicInt(&block_next_enum, 1);
+    SDL_SetAtomicInt(&block_second_open, 1);
+    FakeHid_SetEnumerateHook(BlockingEnumerateHook);
+    FakeHid_SetOpenHook(BlockingOpenHook);
+
+    FakeHid_SetNumDevices(2);
+    FakeHid_BumpChangeCount();
+    SDL_RequestJoystickDeviceUpdate(true);
+    SDL_WakeJoystickUpdateThread();
+
+    REQUIRE(SDL_WaitSemaphoreTimeout(enum_entered_sem, 5000));
+
+    FakeHid_QueuePacket(guide_down, sizeof(guide_down));
+    CHECK(WaitForGuideButton(js1, true, 2000));
+    FakeHid_QueuePacket(guide_up, sizeof(guide_up));
+    CHECK(WaitForGuideButton(js1, false, 2000));
+
+    /* Phase 2: Release enumeration and block inside SDL_hid_open_path() for device #2,
+     * and verify controller #1 still updates freely without stalling. */
+    SDL_SignalSemaphore(enum_release_sem);
+    REQUIRE(SDL_WaitSemaphoreTimeout(open_entered_sem, 5000));
+
+    FakeHid_QueuePacket(guide_down, sizeof(guide_down));
+    CHECK(WaitForGuideButton(js1, true, 2000));
+    FakeHid_QueuePacket(guide_up, sizeof(guide_up));
+    CHECK(WaitForGuideButton(js1, false, 2000));
+
+    /* Release the second controller open and verify it is discovered and usable. */
+    SDL_SignalSemaphore(open_release_sem);
+    REQUIRE(WaitForDevice(FAKEHID_PATH "-2", 5000));
+    id2 = FindDevice(FAKEHID_PATH "-2");
+    REQUIRE(id2 != 0);
+    REQUIRE(id2 != id1);
+    js2 = SDL_OpenJoystick(id2);
+    REQUIRE(js2 != NULL);
+
+    FakeHid_SetEnumerateHook(NULL);
+    FakeHid_SetOpenHook(NULL);
+    SDL_CloseJoystick(js2);
+    SDL_CloseJoystick(js1);
+    SDL_Quit();
+
+    SDL_DestroySemaphore(open_release_sem);
+    SDL_DestroySemaphore(open_entered_sem);
+    SDL_DestroySemaphore(enum_release_sem);
+    SDL_DestroySemaphore(enum_entered_sem);
+}
+
 static const RegressionCase cases[] = {
     { "change_ignored_devices", change_ignored_devices },
     { "failed_open", failed_open },
     { "add_device_with_full_object_table", add_device_with_full_object_table },
+    { "async_enumeration_and_open_do_not_stall_updates", async_enumeration_and_open_do_not_stall_updates },
     { NULL, NULL }
 };
 

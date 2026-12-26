@@ -25,6 +25,7 @@
 #include "../SDL_sysjoystick.h"
 #include "SDL_hidapijoystick_c.h"
 #include "SDL_hidapi_rumble.h"
+#include "../../hidapi/SDL_hidapi_c.h"
 #include "../../SDL_hints_c.h"
 #if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
 #include "../../core/windows/SDL_hid.h"
@@ -130,6 +131,311 @@ static bool SDL_HIDAPI_querying_devices = false;
 static SDL_HIDAPI_Device *SDL_HIDAPI_devices SDL_GUARDED_BY(SDL_joystick_lock);
 static bool SDL_HIDAPI_combine_joycons = true;
 static bool initialized = false;
+
+typedef struct HIDAPI_PendingOpen
+{
+    char *path;
+    SDL_hid_device *dev;
+    struct HIDAPI_PendingOpen *next;
+} HIDAPI_PendingOpen;
+
+typedef struct HIDAPI_DiscoveryState
+{
+    SDL_Mutex *lock;
+    SDL_Condition *cond;
+    SDL_Thread *thread;
+    bool running;
+
+    Uint64 enum_requested;
+    Uint64 enum_started;
+    bool has_snapshot;
+    Uint32 snapshot_change_count;
+    struct SDL_hid_device_info *snapshot;
+
+    HIDAPI_PendingOpen *open_requests;
+    HIDAPI_PendingOpen *open_requests_tail;
+    HIDAPI_PendingOpen *open_results;
+    HIDAPI_PendingOpen *open_results_tail;
+    bool wake_pending;
+} HIDAPI_DiscoveryState;
+
+static HIDAPI_DiscoveryState SDL_HIDAPI_discovery;
+
+static bool HIDAPI_DiscoveryActive(void)
+{
+    return SDL_HIDAPI_discovery.thread != NULL;
+}
+
+static void HIDAPI_FreePendingOpens(HIDAPI_PendingOpen *list)
+{
+    while (list) {
+        HIDAPI_PendingOpen *next = list->next;
+        if (list->dev) {
+            SDL_hid_close(list->dev);
+        }
+        SDL_free(list->path);
+        SDL_free(list);
+        list = next;
+    }
+}
+
+static bool HIDAPI_DiscoveryQueueOpen(const char *path)
+{
+    HIDAPI_PendingOpen *req;
+
+    if (!SDL_HIDAPI_discovery.lock || !path) {
+        return false;
+    }
+
+    req = (HIDAPI_PendingOpen *)SDL_calloc(1, sizeof(*req));
+    if (!req) {
+        return false;
+    }
+    req->path = SDL_strdup(path);
+    if (!req->path) {
+        SDL_free(req);
+        return false;
+    }
+
+    SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+    if (!SDL_HIDAPI_discovery.running) {
+        SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+        SDL_free(req->path);
+        SDL_free(req);
+        return false;
+    }
+    if (SDL_HIDAPI_discovery.open_requests_tail) {
+        SDL_HIDAPI_discovery.open_requests_tail->next = req;
+    } else {
+        SDL_HIDAPI_discovery.open_requests = req;
+    }
+    SDL_HIDAPI_discovery.open_requests_tail = req;
+    SDL_SignalCondition(SDL_HIDAPI_discovery.cond);
+    SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+    return true;
+}
+
+static bool HIDAPI_DiscoveryPoll(struct SDL_hid_device_info **out_devs, HIDAPI_PendingOpen **out_opens, bool drivers_enabled)
+{
+    bool have_snapshot = false;
+    bool request_enum = false;
+    bool from_discovery = false;
+
+    *out_devs = NULL;
+    *out_opens = NULL;
+
+    SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+    if (SDL_HIDAPI_discovery.has_snapshot) {
+        *out_devs = SDL_HIDAPI_discovery.snapshot;
+        SDL_HIDAPI_discovery.snapshot = NULL;
+        SDL_HIDAPI_discovery.has_snapshot = false;
+        have_snapshot = true;
+    }
+    if (SDL_HIDAPI_discovery.open_results) {
+        *out_opens = SDL_HIDAPI_discovery.open_results;
+        SDL_HIDAPI_discovery.open_results = NULL;
+        SDL_HIDAPI_discovery.open_results_tail = NULL;
+    }
+    from_discovery = SDL_HIDAPI_discovery.wake_pending;
+    SDL_HIDAPI_discovery.wake_pending = false;
+
+    if (drivers_enabled && SDL_HIDAPI_discovery.running) {
+        if (!have_snapshot && !(*out_opens)) {
+            request_enum = true;
+        } else if (!from_discovery && !have_snapshot) {
+            request_enum = true;
+        } else if (have_snapshot && SDL_HIDAPI_HasDeviceNotifications() &&
+                   SDL_hid_device_change_count() != SDL_HIDAPI_discovery.snapshot_change_count) {
+            request_enum = true;
+        }
+    }
+
+    if (request_enum) {
+        if (SDL_HIDAPI_discovery.enum_requested == SDL_HIDAPI_discovery.enum_started) {
+            ++SDL_HIDAPI_discovery.enum_requested;
+        }
+        SDL_SignalCondition(SDL_HIDAPI_discovery.cond);
+    }
+    SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+
+    return have_snapshot;
+}
+
+static int SDLCALL HIDAPI_DiscoveryThread(void *data)
+{
+    (void)data;
+
+    SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+    while (SDL_HIDAPI_discovery.running) {
+        if (SDL_HIDAPI_discovery.open_requests) {
+            HIDAPI_PendingOpen *req = SDL_HIDAPI_discovery.open_requests;
+            SDL_HIDAPI_discovery.open_requests = req->next;
+            if (!SDL_HIDAPI_discovery.open_requests) {
+                SDL_HIDAPI_discovery.open_requests_tail = NULL;
+            }
+            req->next = NULL;
+
+            // Wait briefly for the newly enumerated device to finish initializing,
+            // waking immediately if shutdown is requested.
+            const Uint64 deadline = SDL_GetTicks() + 10;
+            while (SDL_HIDAPI_discovery.running) {
+                Uint64 now = SDL_GetTicks();
+                if (now >= deadline) {
+                    break;
+                }
+                SDL_WaitConditionTimeout(SDL_HIDAPI_discovery.cond, SDL_HIDAPI_discovery.lock, (Sint32)(deadline - now));
+            }
+            if (!SDL_HIDAPI_discovery.running) {
+                SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+                SDL_free(req->path);
+                SDL_free(req);
+                SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+                break;
+            }
+            SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+
+            SDL_hid_device *dev = SDL_hid_open_path(req->path);
+            if (dev) {
+                SDL_hid_set_nonblocking(dev, 1);
+            } else {
+                SDL_LogDebug(SDL_LOG_CATEGORY_INPUT,
+                             "HIDAPI_DiscoveryThread() couldn't open %s: %s",
+                             req->path, SDL_GetError());
+            }
+
+            SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+            if (!SDL_HIDAPI_discovery.running) {
+                SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+                if (dev) {
+                    SDL_hid_close(dev);
+                }
+                SDL_free(req->path);
+                SDL_free(req);
+                SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+                break;
+            }
+            req->dev = dev;
+            if (SDL_HIDAPI_discovery.open_results_tail) {
+                SDL_HIDAPI_discovery.open_results_tail->next = req;
+            } else {
+                SDL_HIDAPI_discovery.open_results = req;
+            }
+            SDL_HIDAPI_discovery.open_results_tail = req;
+            SDL_HIDAPI_discovery.wake_pending = true;
+            SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+
+            SDL_RequestJoystickDeviceUpdate(true);
+            SDL_WakeJoystickUpdateThread();
+
+            SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+            continue;
+        }
+
+        if (SDL_HIDAPI_discovery.enum_requested != SDL_HIDAPI_discovery.enum_started) {
+            SDL_HIDAPI_discovery.enum_started = SDL_HIDAPI_discovery.enum_requested;
+            SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+
+            Uint32 start_change_count = SDL_HIDAPI_HasDeviceNotifications() ? SDL_hid_device_change_count() : 0;
+            struct SDL_hid_device_info *devs = SDL_hid_enumerate(0, 0);
+
+            SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+            if (!SDL_HIDAPI_discovery.running) {
+                SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+                if (devs) {
+                    SDL_hid_free_enumeration(devs);
+                }
+                SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+                break;
+            }
+            if (SDL_HIDAPI_discovery.snapshot) {
+                SDL_hid_free_enumeration(SDL_HIDAPI_discovery.snapshot);
+            }
+            SDL_HIDAPI_discovery.snapshot = devs;
+            SDL_HIDAPI_discovery.snapshot_change_count = start_change_count;
+            SDL_HIDAPI_discovery.has_snapshot = true;
+            SDL_HIDAPI_discovery.wake_pending = true;
+            SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+
+            SDL_RequestJoystickDeviceUpdate(true);
+            SDL_WakeJoystickUpdateThread();
+
+            SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+            continue;
+        }
+
+        SDL_WaitCondition(SDL_HIDAPI_discovery.cond, SDL_HIDAPI_discovery.lock);
+    }
+    SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+    return 0;
+}
+
+static void HIDAPI_StopDiscoveryThread(void)
+{
+    if (SDL_HIDAPI_discovery.thread) {
+        SDL_LockMutex(SDL_HIDAPI_discovery.lock);
+        SDL_HIDAPI_discovery.running = false;
+        SDL_SignalCondition(SDL_HIDAPI_discovery.cond);
+        SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
+
+        SDL_WaitThread(SDL_HIDAPI_discovery.thread, NULL);
+        SDL_HIDAPI_discovery.thread = NULL;
+    }
+
+    if (SDL_HIDAPI_discovery.snapshot) {
+        SDL_hid_free_enumeration(SDL_HIDAPI_discovery.snapshot);
+        SDL_HIDAPI_discovery.snapshot = NULL;
+    }
+    SDL_HIDAPI_discovery.has_snapshot = false;
+    SDL_HIDAPI_discovery.wake_pending = false;
+    SDL_HIDAPI_discovery.enum_requested = 0;
+    SDL_HIDAPI_discovery.enum_started = 0;
+
+    HIDAPI_FreePendingOpens(SDL_HIDAPI_discovery.open_requests);
+    SDL_HIDAPI_discovery.open_requests = NULL;
+    SDL_HIDAPI_discovery.open_requests_tail = NULL;
+
+    HIDAPI_FreePendingOpens(SDL_HIDAPI_discovery.open_results);
+    SDL_HIDAPI_discovery.open_results = NULL;
+    SDL_HIDAPI_discovery.open_results_tail = NULL;
+
+    if (SDL_HIDAPI_discovery.cond) {
+        SDL_DestroyCondition(SDL_HIDAPI_discovery.cond);
+        SDL_HIDAPI_discovery.cond = NULL;
+    }
+    if (SDL_HIDAPI_discovery.lock) {
+        SDL_DestroyMutex(SDL_HIDAPI_discovery.lock);
+        SDL_HIDAPI_discovery.lock = NULL;
+    }
+}
+
+static void HIDAPI_JoystickInitUpdates(void)
+{
+    if (!SDL_JoystickUpdateThreadRunning() || SDL_HIDAPI_discovery.thread) {
+        return;
+    }
+
+    SDL_HIDAPI_discovery.lock = SDL_CreateMutex();
+    SDL_HIDAPI_discovery.cond = SDL_CreateCondition();
+    if (!SDL_HIDAPI_discovery.lock || !SDL_HIDAPI_discovery.cond) {
+        HIDAPI_StopDiscoveryThread();
+        return;
+    }
+
+    SDL_HIDAPI_discovery.running = true;
+    SDL_HIDAPI_discovery.enum_requested = 0;
+    SDL_HIDAPI_discovery.enum_started = 0;
+    SDL_HIDAPI_discovery.has_snapshot = false;
+    SDL_HIDAPI_discovery.wake_pending = false;
+    SDL_HIDAPI_discovery.thread = SDL_CreateThread(HIDAPI_DiscoveryThread, "SDLHIDAPIDiscovery", NULL);
+    if (!SDL_HIDAPI_discovery.thread) {
+        HIDAPI_StopDiscoveryThread();
+    }
+}
+
+static void HIDAPI_JoystickQuitUpdates(void)
+{
+    HIDAPI_StopDiscoveryThread();
+}
 
 static char *HIDAPI_ConvertString(const wchar_t *wide_string)
 {
@@ -514,8 +820,15 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed)
 
     if (HIDAPI_GetDeviceDriver(device)) {
         // We might have a device driver for this device, try opening it and see
-        if (device->num_children == 0) {
+        if (device->num_children == 0 && !device->dev) {
             SDL_hid_device *dev;
+
+            if (HIDAPI_DiscoveryActive()) {
+                if (!device->opening) {
+                    device->opening = HIDAPI_DiscoveryQueueOpen(device->path);
+                }
+                return;
+            }
 
             // Wait a little bit for the device to initialize
             SDL_Delay(10);
@@ -545,6 +858,10 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed)
             SDL_hid_close(device->dev);
             device->dev = NULL;
         }
+    } else if (device->dev) {
+        // Device became ignored or driver disabled while async open was in flight
+        SDL_hid_close(device->dev);
+        device->dev = NULL;
     }
 }
 
@@ -1151,7 +1468,10 @@ static bool HIDAPI_CreateCombinedJoyCons(void)
 static void HIDAPI_UpdateDeviceList(void)
 {
     SDL_HIDAPI_Device *device;
-    struct SDL_hid_device_info *devs, *info;
+    struct SDL_hid_device_info *devs = NULL, *info;
+    HIDAPI_PendingOpen *open_results = NULL;
+    bool async_discovery;
+    bool have_snapshot = false;
 
     SDL_LockJoysticks();
 
@@ -1160,18 +1480,27 @@ static void HIDAPI_UpdateDeviceList(void)
         SDL_HIDAPI_hints_changed = false;
     }
 
-    // Prepare the existing device list
-    for (device = SDL_HIDAPI_devices; device; device = device->next) {
-        if (device->children) {
-            continue;
+    async_discovery = HIDAPI_DiscoveryActive();
+    if (async_discovery) {
+        have_snapshot = HIDAPI_DiscoveryPoll(&devs, &open_results, SDL_HIDAPI_numdrivers > 0);
+    } else {
+        have_snapshot = true;
+        if (SDL_HIDAPI_numdrivers > 0) {
+            devs = SDL_hid_enumerate(0, 0);
         }
-        device->seen = false;
     }
 
-    // Enumerate the devices
-    if (SDL_HIDAPI_numdrivers > 0) {
-        devs = SDL_hid_enumerate(0, 0);
-        if (devs) {
+    if (have_snapshot) {
+        // Prepare the existing device list
+        for (device = SDL_HIDAPI_devices; device; device = device->next) {
+            if (device->children) {
+                continue;
+            }
+            device->seen = false;
+        }
+
+        // Reconcile the enumerated devices
+        if (SDL_HIDAPI_numdrivers > 0 && devs) {
             for (info = devs; info; info = info->next) {
                 if (!info->path) {
                     // We can't open this, ignore it
@@ -1183,15 +1512,48 @@ static void HIDAPI_UpdateDeviceList(void)
                     device->seen = true;
 
                     // Check to see if the serial number is available now
-                    if(HIDAPI_SerialIsEmpty(device)) {
+                    if (HIDAPI_SerialIsEmpty(device)) {
                         HIDAPI_SetDeviceSerialW(device, info->serial_number);
                     }
                 } else {
                     HIDAPI_AddDevice(info, 0, NULL);
                 }
             }
+        }
+        if (devs) {
             SDL_hid_free_enumeration(devs);
         }
+    }
+
+    // Attach any asynchronously opened HID handles
+    while (open_results) {
+        HIDAPI_PendingOpen *res = open_results;
+        open_results = res->next;
+
+        SDL_HIDAPI_Device *match = NULL;
+        for (device = SDL_HIDAPI_devices; device; device = device->next) {
+            if (!device->children && !device->driver && !device->dev && device->opening &&
+                SDL_strcmp(device->path, res->path) == 0) {
+                match = device;
+                break;
+            }
+        }
+
+        if (match) {
+            match->opening = false;
+            if (res->dev) {
+                bool removed = false;
+                match->dev = res->dev;
+                res->dev = NULL;
+                HIDAPI_SetupDeviceDriver(match, &removed);
+            }
+        }
+
+        if (res->dev) {
+            SDL_hid_close(res->dev);
+        }
+        SDL_free(res->path);
+        SDL_free(res);
     }
 
     // Remove any devices that weren't seen or have been disconnected due to read errors
@@ -1200,7 +1562,7 @@ check_removed:
     while (device) {
         SDL_HIDAPI_Device *next = device->next;
 
-        if (!device->seen || device->lost ||
+        if ((have_snapshot && !device->seen) || device->lost ||
             ((device->driver || device->children) && device->num_joysticks == 0 && !device->dev)) {
             if (device->parent) {
                 HIDAPI_DelDevice(device);
@@ -1477,7 +1839,7 @@ static SDL_JoystickDevice *HIDAPI_JoystickQueryDevices(void)
     }
 
     for (entry = SDL_HIDAPI_devices; entry; entry = entry->next) {
-        if (entry->parent || !entry->driver) {
+        if (entry->parent || (!entry->driver && !entry->opening)) {
             continue;
         }
 
@@ -1767,6 +2129,8 @@ static void HIDAPI_JoystickQuit(void)
 
 SDL_JoystickDriver SDL_HIDAPI_JoystickDriver = {
     .Init = HIDAPI_JoystickInit,
+    .InitUpdates = HIDAPI_JoystickInitUpdates,
+    .QuitUpdates = HIDAPI_JoystickQuitUpdates,
     .QueryDevices = HIDAPI_JoystickQueryDevices,
     .PrepareDevice = HIDAPI_JoystickPrepareDevice,
     .Open = HIDAPI_JoystickOpen,

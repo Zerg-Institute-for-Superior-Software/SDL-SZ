@@ -63,6 +63,16 @@ extern void FakeHid_SetWriteHook(FakeHidWriteHook hook);
 typedef int (*FakeHidFeatureReader)(Uint8 *data, int size);
 extern void FakeHid_SetFeatureReader(FakeHidFeatureReader reader);
 
+/* Hooks called during SDL_hid_enumerate() and SDL_hid_open_path() */
+typedef void (*FakeHidEnumerateHook)(void);
+extern void FakeHid_SetEnumerateHook(FakeHidEnumerateHook hook);
+
+typedef void (*FakeHidOpenHook)(const char *path);
+extern void FakeHid_SetOpenHook(FakeHidOpenHook hook);
+
+/* Increments the value returned by SDL_hid_device_change_count() */
+extern void FakeHid_BumpChangeCount(void);
+
 #ifdef HAVE_LIBUSB
 /* The device also has a libusb handle. Its interface 0 describes the guitar of an Xbox 360. */
 
