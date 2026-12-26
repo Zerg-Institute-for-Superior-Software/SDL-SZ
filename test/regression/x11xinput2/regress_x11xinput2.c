@@ -26,7 +26,9 @@ enum
 {
     MASTER_POINTER = 2,
     MOUSE_DEVICE = 10,
-    PEN_DEVICE = 11
+    PEN_DEVICE = 11,
+    TOUCH_DEVICE = 12,
+    TOUCHPAD_DEVICE = 13
 };
 
 enum
@@ -56,13 +58,122 @@ static const struct
     { ATOM_ABS_TILT_Y, -64.0, 63.0 }
 };
 
+typedef struct RecordedXISelection
+{
+    int deviceid;
+    unsigned char mask[5];
+} RecordedXISelection;
+
+static RecordedXISelection recorded_xi_selections[16];
+static int recorded_xi_selection_count;
+static bool query_all_devices_mode;
+
+static int FakeXISelectEvents(Display *display, Window win, XIEventMask *masks, int num_masks)
+{
+    (void)display;
+    (void)win;
+    for (int i = 0; i < num_masks; ++i) {
+        int slot = -1;
+        for (int j = 0; j < recorded_xi_selection_count; ++j) {
+            if (recorded_xi_selections[j].deviceid == masks[i].deviceid) {
+                slot = j;
+                break;
+            }
+        }
+        if (slot < 0) {
+            REQUIRE(recorded_xi_selection_count < (int)SDL_arraysize(recorded_xi_selections));
+            slot = recorded_xi_selection_count++;
+            recorded_xi_selections[slot].deviceid = masks[i].deviceid;
+        }
+        SDL_zeroa(recorded_xi_selections[slot].mask);
+        const int copy_len = SDL_min(masks[i].mask_len, (int)sizeof(recorded_xi_selections[slot].mask));
+        if (copy_len > 0 && masks[i].mask) {
+            SDL_memcpy(recorded_xi_selections[slot].mask, masks[i].mask, (size_t)copy_len);
+        }
+    }
+    return Success;
+}
+
+static const RecordedXISelection *FindSelection(int deviceid)
+{
+    for (int i = 0; i < recorded_xi_selection_count; ++i) {
+        if (recorded_xi_selections[i].deviceid == deviceid) {
+            return &recorded_xi_selections[i];
+        }
+    }
+    return NULL;
+}
+
 static XIDeviceInfo *FakeXIQueryDevice(Display *display, int deviceid, int *count)
 {
-    static char name[] = "Test Pen";
+    static char pen_name[] = "Test Pen";
+    static char mouse_name[] = "Test Mouse";
+    static char touch_name[] = "Test Touchscreen";
+    static char touchpad_name[] = "Test Touchpad";
     static XIValuatorClassInfo valuators[SDL_arraysize(pen_axes)];
     static XIAnyClassInfo *classes[SDL_arraysize(pen_axes)];
     static XIDeviceInfo info;
+    static XITouchClassInfo direct_touch_class;
+    static XIAnyClassInfo *touch_classes[1];
+    static XITouchClassInfo dep_touch_class;
+    static XIScrollClassInfo scroll_class;
+    static XIAnyClassInfo *touchpad_classes[2];
+    static XIDeviceInfo all_devices[4];
     int i;
+
+    (void)display;
+    if (query_all_devices_mode && deviceid == XIAllDevices) {
+        SDL_zeroa(all_devices);
+        all_devices[0].deviceid = MOUSE_DEVICE;
+        all_devices[0].name = mouse_name;
+        all_devices[0].use = XISlavePointer;
+        all_devices[0].attachment = MASTER_POINTER;
+        all_devices[0].enabled = True;
+
+        all_devices[1].deviceid = PEN_DEVICE;
+        all_devices[1].name = pen_name;
+        all_devices[1].use = XISlavePointer;
+        all_devices[1].attachment = MASTER_POINTER;
+        all_devices[1].enabled = True;
+
+        SDL_zero(direct_touch_class);
+        direct_touch_class.type = XITouchClass;
+        direct_touch_class.sourceid = TOUCH_DEVICE;
+        direct_touch_class.mode = XIDirectTouch;
+        direct_touch_class.num_touches = 10;
+        touch_classes[0] = (XIAnyClassInfo *)&direct_touch_class;
+        all_devices[2].deviceid = TOUCH_DEVICE;
+        all_devices[2].name = touch_name;
+        all_devices[2].use = XISlavePointer;
+        all_devices[2].attachment = MASTER_POINTER;
+        all_devices[2].enabled = True;
+        all_devices[2].num_classes = 1;
+        all_devices[2].classes = touch_classes;
+
+        SDL_zero(dep_touch_class);
+        dep_touch_class.type = XITouchClass;
+        dep_touch_class.sourceid = TOUCHPAD_DEVICE;
+        dep_touch_class.mode = XIDependentTouch;
+        dep_touch_class.num_touches = 5;
+        SDL_zero(scroll_class);
+        scroll_class.type = XIScrollClass;
+        scroll_class.sourceid = TOUCHPAD_DEVICE;
+        scroll_class.number = 2;
+        scroll_class.scroll_type = XIScrollTypeVertical;
+        scroll_class.increment = 15.0;
+        touchpad_classes[0] = (XIAnyClassInfo *)&dep_touch_class;
+        touchpad_classes[1] = (XIAnyClassInfo *)&scroll_class;
+        all_devices[3].deviceid = TOUCHPAD_DEVICE;
+        all_devices[3].name = touchpad_name;
+        all_devices[3].use = XISlavePointer;
+        all_devices[3].attachment = MASTER_POINTER;
+        all_devices[3].enabled = True;
+        all_devices[3].num_classes = 2;
+        all_devices[3].classes = touchpad_classes;
+
+        *count = 4;
+        return all_devices;
+    }
 
     REQUIRE(deviceid == PEN_DEVICE);
     for (i = 0; i < SDL_arraysize(pen_axes); ++i) {
@@ -76,7 +187,7 @@ static XIDeviceInfo *FakeXIQueryDevice(Display *display, int deviceid, int *coun
         classes[i] = (XIAnyClassInfo *)&valuators[i];
     }
     info.deviceid = PEN_DEVICE;
-    info.name = name;
+    info.name = pen_name;
     info.use = XISlavePointer;
     info.attachment = MASTER_POINTER;
     info.enabled = True;
@@ -681,6 +792,114 @@ static void pen_evdev_pressure_and_proximity(void)
     pen_properties[0] = saved_serial;
 }
 
+static void touch_selection_not_stolen_by_all_devices(void)
+{
+    const RecordedXISelection *sel;
+    XIDeviceEvent xev;
+    SDL_Event event;
+    int down_count = 0, motion_count = 0, up_count = 0;
+
+    StartXInput2();
+    recorded_xi_selection_count = 0;
+    SDL_zeroa(recorded_xi_selections);
+    query_all_devices_mode = true;
+    X11_XISelectEvents = FakeXISelectEvents;
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH
+    xinput2_multitouch_supported = true;
+#endif
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO
+    xinput2_scrolling_supported = true;
+#endif
+
+    /* Simulate X11 SetupWindowInput calling X11_Xinput2Select then X11_Xinput2SelectMouseAndKeyboard */
+    X11_Xinput2Select(&x11_device, window);
+    CHECK(X11_Xinput2SelectMouseAndKeyboard(&x11_device, window));
+
+    /* Master mask must preserve touch + pointer bits together */
+    sel = FindSelection(XIAllMasterDevices);
+    REQUIRE(sel != NULL);
+    CHECK(XIMaskIsSet(sel->mask, XI_ButtonPress));
+    CHECK(XIMaskIsSet(sel->mask, XI_ButtonRelease));
+    CHECK(XIMaskIsSet(sel->mask, XI_Motion));
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH
+    CHECK(XIMaskIsSet(sel->mask, XI_TouchBegin));
+    CHECK(XIMaskIsSet(sel->mask, XI_TouchUpdate));
+    CHECK(XIMaskIsSet(sel->mask, XI_TouchEnd));
+#endif
+
+    /* XIAllDevices must NOT select XI_ButtonPress/XI_ButtonRelease/XI_Motion (which steals pointer-emulating touch) */
+    sel = FindSelection(XIAllDevices);
+    REQUIRE(sel != NULL);
+    CHECK(!XIMaskIsSet(sel->mask, XI_ButtonPress));
+    CHECK(!XIMaskIsSet(sel->mask, XI_ButtonRelease));
+    CHECK(!XIMaskIsSet(sel->mask, XI_Motion));
+    CHECK(XIMaskIsSet(sel->mask, XI_HierarchyChanged));
+
+    /* Non-touch mouse and pen slave devices must still receive slave button/motion events */
+    sel = FindSelection(MOUSE_DEVICE);
+    REQUIRE(sel != NULL);
+    CHECK(XIMaskIsSet(sel->mask, XI_ButtonPress));
+    CHECK(XIMaskIsSet(sel->mask, XI_Motion));
+
+    sel = FindSelection(PEN_DEVICE);
+    REQUIRE(sel != NULL);
+    CHECK(XIMaskIsSet(sel->mask, XI_ButtonPress));
+    CHECK(XIMaskIsSet(sel->mask, XI_Motion));
+
+    /* Direct touchscreen must NOT have a slave button mask */
+    CHECK(FindSelection(TOUCH_DEVICE) == NULL);
+
+    /* Scrollable touchpad must have XI_Motion for smooth scroll, but NO slave XI_ButtonPress */
+    sel = FindSelection(TOUCHPAD_DEVICE);
+    REQUIRE(sel != NULL);
+    CHECK(!XIMaskIsSet(sel->mask, XI_ButtonPress));
+    CHECK(!XIMaskIsSet(sel->mask, XI_ButtonRelease));
+    CHECK(XIMaskIsSet(sel->mask, XI_Motion));
+
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH
+    /* Register touch devices via X11_Xinput2UpdateDevices and verify full touch lifecycle */
+    X11_Xinput2UpdateDevices(&x11_device);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    SDL_zero(xev);
+    xev.type = GenericEvent;
+    xev.extension = xinput2_opcode;
+    xev.deviceid = MASTER_POINTER;
+    xev.sourceid = TOUCH_DEVICE;
+    xev.detail = 366;
+    xev.event = KNOWN_WINDOW;
+    xev.event_x = 160.0;
+    xev.event_y = 120.0;
+    xev.evtype = XI_TouchBegin;
+    SendXIEvent(XI_TouchBegin, &xev);
+    xev.event_x = 200.0;
+    xev.evtype = XI_TouchUpdate;
+    SendXIEvent(XI_TouchUpdate, &xev);
+    xev.evtype = XI_TouchEnd;
+    SendXIEvent(XI_TouchEnd, &xev);
+
+    /* Extra unmatched XI_TouchEnd must never underflow xinput2_active_touch_count */
+    SendXIEvent(XI_TouchEnd, &xev);
+    CHECK_INT(xinput2_active_touch_count, 0);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_FINGER_DOWN) {
+            ++down_count;
+        } else if (event.type == SDL_EVENT_FINGER_MOTION) {
+            ++motion_count;
+        } else if (event.type == SDL_EVENT_FINGER_UP) {
+            ++up_count;
+        }
+    }
+    CHECK_INT(down_count, 1);
+    CHECK_INT(motion_count, 1);
+    CHECK_INT(up_count, 1);
+#endif
+
+    query_all_devices_mode = false;
+    QuitXInput2();
+}
+
 static const RegressionCase cases[] = {
     { "click_in_forgotten_window", click_in_forgotten_window },
     { "pen_tilt_in_degrees", pen_tilt_in_degrees },
@@ -689,6 +908,7 @@ static const RegressionCase cases[] = {
     { "pen_eraser_tool_type", pen_eraser_tool_type },
     { "pen_properties_are_freed", pen_properties_are_freed },
     { "pen_evdev_pressure_and_proximity", pen_evdev_pressure_and_proximity },
+    { "touch_selection_not_stolen_by_all_devices", touch_selection_not_stolen_by_all_devices },
     { NULL, NULL }
 };
 

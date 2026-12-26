@@ -12,4 +12,5 @@ add_sdl_regression_test(x11xinput2
         pen_eraser_tool_type
         pen_properties_are_freed
         pen_evdev_pressure_and_proximity
+        touch_selection_not_stolen_by_all_devices
 )

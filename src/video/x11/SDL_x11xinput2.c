@@ -99,6 +99,7 @@ typedef struct SDL_XInput2DeviceInfo
 #ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO
     SDL_XInput2ScrollableDevice scroll;
 #endif
+    bool is_touch_device;
     struct SDL_XInput2DeviceInfo *next;
 } SDL_XInput2DeviceInfo;
 
@@ -471,6 +472,7 @@ static void xinput2_update_device_info(SDL_XInput2DeviceInfo *devinfo, XIAnyClas
     int rel_axis_index = 0;
 
     SDL_zero(devinfo->relative);
+    devinfo->is_touch_device = false;
 
 #ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO
     // Don't unnecessarily reallocate the array.
@@ -479,6 +481,12 @@ static void xinput2_update_device_info(SDL_XInput2DeviceInfo *devinfo, XIAnyClas
 #endif
 
     for (int i = 0; i < num_classes; ++i) {
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH
+        if (classes[i]->type == XITouchClass) {
+            devinfo->is_touch_device = true;
+            continue;
+        }
+#endif
         if (classes[i]->type == XIValuatorClass) {
             /* Search for relative axes with the following priority:
              *  - Labelled 'Rel X'/'Rel Y'
@@ -830,9 +838,14 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
 
             /* Discard wheel events from "Master" devices to avoid duplicates,
              * as coarse wheel events are stateless and can't be deduplicated.
+             * Touch slave devices do not select XI_ButtonPress (to avoid stealing
+             * pointer-emulating touch events), so keep master wheel events from them.
              */
             if (xev->deviceid != xev->sourceid && X11_IsWheelEvent(button, &x_ticks, &y_ticks)) {
-                break;
+                const SDL_XInput2DeviceInfo *srcinfo = xinput2_get_cached_device_info(xev->sourceid);
+                if (!srcinfo || !srcinfo->is_touch_device) {
+                    break;
+                }
             }
 
             if (down) {
@@ -943,7 +956,7 @@ void X11_HandleXinput2Event(SDL_VideoDevice *_this, XGenericEventCookie *cookie)
         const XIDeviceEvent *xev = (const XIDeviceEvent *)cookie->data;
         float x, y;
         SDL_Window *window = xinput2_get_sdlwindow(videodata, xev->event);
-        if (!--xinput2_active_touch_count && window && window->internal->mouse_grabbed) {
+        if (xinput2_active_touch_count > 0 && !--xinput2_active_touch_count && window && window->internal->mouse_grabbed) {
             xinput2_grabbed_touch_raised = true;
         }
         xinput2_normalize_touch_coordinates(window, xev->event_x, xev->event_y, &x, &y);
@@ -1009,22 +1022,20 @@ bool X11_Xinput2HandlesMotionForWindow(SDL_WindowData *window_data)
 #endif // SDL_VIDEO_DRIVER_X11_XINPUT2
 }
 
-void X11_Xinput2Select(SDL_VideoDevice *_this, SDL_Window *window)
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2
+static void xinput2_fill_master_mask(unsigned char mask[5], bool include_pointer)
 {
-#if defined(SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO) || defined(SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH)
-    SDL_VideoData *data = _this->internal;
-    SDL_WindowData *window_data = window->internal;
-    XIEventMask eventmask;
-    unsigned char mask[5] = { 0, 0, 0, 0, 0 };
+    SDL_memset(mask, 0, 5);
 
-    if (!xinput2_scrolling_supported && !xinput2_multitouch_supported) {
-        return;
+    if (include_pointer) {
+        XISetMask(mask, XI_ButtonPress);
+        XISetMask(mask, XI_ButtonRelease);
+        XISetMask(mask, XI_Motion);
+        XISetMask(mask, XI_Enter);
+        XISetMask(mask, XI_Leave);
     }
 
-    eventmask.deviceid = XIAllMasterDevices;
-    eventmask.mask_len = sizeof(mask);
-    eventmask.mask = mask;
-
+#if defined(SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO) || defined(SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH)
     if (xinput2_scrolling_supported) {
         /* Track enter events that inform us that we need to update
          * the previous scroll coordinates since we cannot track
@@ -1039,6 +1050,7 @@ void X11_Xinput2Select(SDL_VideoDevice *_this, SDL_Window *window)
         XISetMask(mask, XI_TouchEnd);
         XISetMask(mask, XI_Motion);
     }
+#endif
 
 #ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_GESTURE
     if (xinput2_gesture_supported) {
@@ -1047,6 +1059,85 @@ void X11_Xinput2Select(SDL_VideoDevice *_this, SDL_Window *window)
         XISetMask(mask, XI_GesturePinchEnd);
     }
 #endif
+}
+
+static void xinput2_select_slave_pointer_events_for_list(Display *display, Window xwindow, const XIDeviceInfo *info, int ndevices)
+{
+    if (!info || ndevices <= 0) {
+        return;
+    }
+
+    /* Selecting XI_ButtonPress on XIAllDevices registers a slave-device button
+     * listener on touchscreens, causing Xorg's XI2.2 TouchAddRegularListener to
+     * intercept pointer-emulating touches as XIPointerEmulated button presses
+     * instead of delivering XI_TouchBegin/Update/End on XIAllMasterDevices.
+     * Select slave button/motion events per non-touch pointer device instead.
+     */
+    for (int i = 0; i < ndevices; ++i) {
+        const XIDeviceInfo *dev = &info[i];
+        if (dev->use != XISlavePointer && dev->use != XIFloatingSlave) {
+            continue;
+        }
+
+        bool has_touch = false;
+        bool has_scroll = false;
+        for (int j = 0; j < dev->num_classes; ++j) {
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH
+            if (dev->classes[j]->type == XITouchClass) {
+                has_touch = true;
+            }
+#endif
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO
+            if (dev->classes[j]->type == XIScrollClass) {
+                has_scroll = true;
+            }
+#endif
+        }
+
+        unsigned char slave_mask[5] = { 0, 0, 0, 0, 0 };
+        XIEventMask eventmask;
+        eventmask.deviceid = dev->deviceid;
+        eventmask.mask_len = sizeof(slave_mask);
+        eventmask.mask = slave_mask;
+
+        if (!has_touch) {
+            XISetMask(slave_mask, XI_ButtonPress);
+            XISetMask(slave_mask, XI_ButtonRelease);
+            XISetMask(slave_mask, XI_Motion);
+            XISetMask(slave_mask, XI_Enter);
+            XISetMask(slave_mask, XI_Leave);
+        } else if (has_scroll) {
+            /* Touchpads with smooth scrolling still need slave XI_Motion valuators,
+             * without selecting XI_ButtonPress/XI_ButtonRelease on the touch slave.
+             */
+            XISetMask(slave_mask, XI_Motion);
+        } else {
+            continue;
+        }
+
+        XErrorHandler prev_handler = X11_Xinput2SetBadDeviceHandler();
+        X11_XISelectEvents(display, xwindow, &eventmask, 1);
+        X11_XSetErrorHandler(prev_handler);
+    }
+}
+#endif
+
+void X11_Xinput2Select(SDL_VideoDevice *_this, SDL_Window *window)
+{
+#if defined(SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_SCROLLINFO) || defined(SDL_VIDEO_DRIVER_X11_XINPUT2_SUPPORTS_MULTITOUCH)
+    SDL_VideoData *data = _this->internal;
+    SDL_WindowData *window_data = window->internal;
+    XIEventMask eventmask;
+    unsigned char mask[5];
+
+    if (!xinput2_scrolling_supported && !xinput2_multitouch_supported) {
+        return;
+    }
+
+    xinput2_fill_master_mask(mask, window_data->xinput2_mouse_enabled);
+    eventmask.deviceid = XIAllMasterDevices;
+    eventmask.mask_len = sizeof(mask);
+    eventmask.mask = mask;
 
     X11_XISelectEvents(data->display, window_data->xwindow, &eventmask, 1);
 #endif
@@ -1069,37 +1160,46 @@ bool X11_Xinput2SelectMouseAndKeyboard(SDL_VideoDevice *_this, SDL_Window *windo
     const SDL_VideoData *data = _this->internal;
 
     if (X11_Xinput2IsInitialized()) {
-        XIEventMask eventmask;
-        unsigned char mask[4] = { 0, 0, 0, 0 };
+        XIEventMask masks[2];
+        unsigned char master_mask[5];
+        unsigned char all_mask[5] = { 0, 0, 0, 0, 0 };
 
-        eventmask.mask_len = sizeof(mask);
-        eventmask.mask = mask;
-        eventmask.deviceid = XIAllDevices;
+        xinput2_fill_master_mask(master_mask, true);
+        masks[0].deviceid = XIAllMasterDevices;
+        masks[0].mask_len = sizeof(master_mask);
+        masks[0].mask = master_mask;
+
+        masks[1].deviceid = XIAllDevices;
+        masks[1].mask_len = sizeof(all_mask);
+        masks[1].mask = all_mask;
 
 // This is not enabled by default because these events are only delivered to the window with mouse focus, not keyboard focus
 #ifdef USE_XINPUT2_KEYBOARD
-        XISetMask(mask, XI_KeyPress);
-        XISetMask(mask, XI_KeyRelease);
+        XISetMask(all_mask, XI_KeyPress);
+        XISetMask(all_mask, XI_KeyRelease);
         windowdata->xinput2_keyboard_enabled = true;
 #endif
 
-        XISetMask(mask, XI_ButtonPress);
-        XISetMask(mask, XI_ButtonRelease);
-        XISetMask(mask, XI_Motion);
         windowdata->xinput2_mouse_enabled = true;
 
-        XISetMask(mask, XI_Enter);
-        XISetMask(mask, XI_Leave);
+        // Hotplugging & property updates apply globally without stealing touch events
+        XISetMask(all_mask, XI_DeviceChanged);
+        XISetMask(all_mask, XI_HierarchyChanged);
+        XISetMask(all_mask, XI_PropertyEvent); // E.g., when swapping tablet pens
 
-        // Hotplugging:
-        XISetMask(mask, XI_DeviceChanged);
-        XISetMask(mask, XI_HierarchyChanged);
-        XISetMask(mask, XI_PropertyEvent); // E.g., when swapping tablet pens
-
-        if (X11_XISelectEvents(data->display, windowdata->xwindow, &eventmask, 1) != Success) {
+        if (X11_XISelectEvents(data->display, windowdata->xwindow, masks, 2) != Success) {
             SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Could not enable XInput2 event handling");
             windowdata->xinput2_keyboard_enabled = false;
             windowdata->xinput2_mouse_enabled = false;
+        } else {
+            int ndevices = 0;
+            XErrorHandler prev_handler = X11_Xinput2SetBadDeviceHandler();
+            XIDeviceInfo *info = X11_XIQueryDevice(data->display, XIAllDevices, &ndevices);
+            X11_XSetErrorHandler(prev_handler);
+            if (info) {
+                xinput2_select_slave_pointer_events_for_list(data->display, windowdata->xwindow, info, ndevices);
+                X11_XIFreeDeviceInfo(info);
+            }
         }
     }
 #endif
@@ -1329,7 +1429,18 @@ void X11_Xinput2UpdateDevices(SDL_VideoDevice *_this)
     SDL_free(old_touch_devices);
     SDL_free(new_touch_devices);
 
-    X11_XIFreeDeviceInfo(info);
+    if (info && data->windowlist) {
+        for (int i = 0; i < data->numwindows; ++i) {
+            SDL_WindowData *windowdata = data->windowlist[i];
+            if (windowdata && windowdata->xinput2_mouse_enabled) {
+                xinput2_select_slave_pointer_events_for_list(data->display, windowdata->xwindow, info, ndevices);
+            }
+        }
+    }
+
+    if (info) {
+        X11_XIFreeDeviceInfo(info);
+    }
 
 #endif // SDL_VIDEO_DRIVER_X11_XINPUT2
 }
