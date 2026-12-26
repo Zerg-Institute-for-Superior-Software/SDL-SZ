@@ -25,11 +25,10 @@
 
 #include <Metal/Metal.h>
 #include <QuartzCore/CoreAnimation.h>
+#include <CoreVideo/CoreVideo.h>
 #if defined(SDL_PLATFORM_MACOS) && !defined(SDL_GPU_NO_DISPLAYLINK)
 #define SDL_GPU_METAL_DISPLAY_LINK
-#include <CoreVideo/CoreVideo.h>
 #endif
-#include <CoreVideo/CoreVideo.h>
 
 #include "../../video/SDL_sysvideo.h" // For SDL_IsWindowLiveResizing()
 

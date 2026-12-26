@@ -968,7 +968,7 @@ void FakeMetal_CompletePresentedHandlers(void)
 - (void)addPresentedHandler:(void (^)(id<MTLDrawable>))block
 {
     if (block && num_pending_presented_handlers < (int)(sizeof(pending_presented_handlers) / sizeof(pending_presented_handlers[0]))) {
-        pending_presented_handlers[num_pending_presented_handlers++] = [block copy];
+        pending_presented_handlers[num_pending_presented_handlers++] = block;
     }
 }
 

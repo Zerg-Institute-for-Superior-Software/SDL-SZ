@@ -1625,7 +1625,6 @@ static void low_latency_presented_handler_pacing(void)
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUTexture *tex = NULL;
 
-    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
     props = SDL_CreateProperties();
     REQUIRE(props != 0);
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_LOW_LATENCY_BOOLEAN, true);
@@ -1635,9 +1634,7 @@ static void low_latency_presented_handler_pacing(void)
     device->backend = MetalDriver.name;
     device->debug_mode = true;
 
-    window = SDL_CreateWindow("metal-low-latency", 64, 64, SDL_WINDOW_HIDDEN);
-    REQUIRE(window != NULL);
-    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    window = CreateClaimedWindow(device);
 
     /* Present frame 0: presented handler has not fired yet */
     PresentFrame(device, window);
@@ -1674,7 +1671,6 @@ static void display_link_frame_pacing(void)
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUTexture *tex = NULL;
 
-    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
     props = SDL_CreateProperties();
     REQUIRE(props != 0);
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_METAL_USE_DISPLAY_LINK_BOOLEAN, true);
@@ -1684,9 +1680,7 @@ static void display_link_frame_pacing(void)
     device->backend = MetalDriver.name;
     device->debug_mode = true;
 
-    window = SDL_CreateWindow("metal-display-link", 64, 64, SDL_WINDOW_HIDDEN);
-    REQUIRE(window != NULL);
-    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    window = CreateClaimedWindow(device);
     CHECK_INT(FakeMetal_CountDisplayLinks(), 1);
     REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 1));
 
@@ -1706,8 +1700,9 @@ static void display_link_frame_pacing(void)
     CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, NULL, NULL));
     REQUIRE(tex != NULL);
     CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
 
-    /* Even after another display link tick, allowedFramesInFlight=1 holds until previous drawable presents */
+    /* Even after the GPU finishes and another display link tick arrives, allowedFramesInFlight=1 holds until previous drawable presents */
     FakeMetal_TickDisplayLink();
     CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
     FakeMetal_CompletePresentedHandlers();
