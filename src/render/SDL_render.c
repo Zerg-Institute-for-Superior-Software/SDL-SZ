@@ -1698,6 +1698,10 @@ static bool HasApplicationTexture(SDL_Renderer *renderer, SDL_PropertiesID props
             return true;
         }
     }
+    if (SDL_strcmp(renderer->name, "opengles2") == 0 &&
+        SDL_HasProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER)) {
+        return true;
+    }
     return false;
 }
 

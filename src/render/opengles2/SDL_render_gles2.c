@@ -23,6 +23,9 @@
 #ifdef SDL_VIDEO_RENDER_OGL_ES2
 
 #include "../../video/SDL_sysvideo.h" // For SDL_RecreateWindow
+#ifdef SDL_VIDEO_OPENGL_EGL
+#include "../../video/SDL_egl_c.h"
+#endif
 #include <SDL3/SDL_opengles2.h>
 #include "../SDL_sysrender.h"
 #include "../../video/SDL_pixels_c.h"
@@ -86,6 +89,10 @@ typedef struct
     SDL_TextureAddressMode texture_address_mode_u;
     SDL_TextureAddressMode texture_address_mode_v;
     bool has_mipmaps;
+    bool is_dmabuf;
+#ifdef SDL_VIDEO_OPENGL_EGL
+    EGLImageKHR egl_image;
+#endif
 } GLES2_TextureData;
 
 typedef enum
@@ -184,9 +191,11 @@ typedef struct GLES2_RenderData
 
     bool debug_enabled;
 
+    bool GL_OES_EGL_image_supported;
     bool GL_OES_EGL_image_external_supported;
     bool GL_EXT_blend_minmax_supported;
     bool GL_EXT_texture_format_BGRA8888_supported;
+    void (APIENTRY *glEGLImageTargetTexture2DOES)(GLenum target, GLvoid *image);
 
 #define SDL_PROC(ret, func, params) ret (APIENTRY *func) params;
 #include "SDL_gles2funcs.h"
@@ -1683,16 +1692,62 @@ static bool GLES2_ChangeTexturePalette(SDL_Renderer *renderer, SDL_Texture *text
     return true;
 }
 
+#ifdef SDL_VIDEO_OPENGL_EGL
+static Uint32 GLES2_PixelFormatToDRMFourCC(SDL_PixelFormat format)
+{
+#define GLES2_DRM_FOURCC(a, b, c, d) \
+    ((Uint32)(Uint8)(a) | ((Uint32)(Uint8)(b) << 8) | ((Uint32)(Uint8)(c) << 16) | ((Uint32)(Uint8)(d) << 24))
+    switch (format) {
+    case SDL_PIXELFORMAT_RGBA32:
+        return GLES2_DRM_FOURCC('A', 'B', '2', '4'); // DRM_FORMAT_ABGR8888
+    case SDL_PIXELFORMAT_RGBX32:
+        return GLES2_DRM_FOURCC('X', 'B', '2', '4'); // DRM_FORMAT_XBGR8888
+    case SDL_PIXELFORMAT_BGRA32:
+        return GLES2_DRM_FOURCC('A', 'R', '2', '4'); // DRM_FORMAT_ARGB8888
+    case SDL_PIXELFORMAT_BGRX32:
+        return GLES2_DRM_FOURCC('X', 'R', '2', '4'); // DRM_FORMAT_XRGB8888
+    case SDL_PIXELFORMAT_RGB565:
+        return GLES2_DRM_FOURCC('R', 'G', '1', '6'); // DRM_FORMAT_RGB565
+    case SDL_PIXELFORMAT_NV12:
+        return GLES2_DRM_FOURCC('N', 'V', '1', '2'); // DRM_FORMAT_NV12
+    case SDL_PIXELFORMAT_NV21:
+        return GLES2_DRM_FOURCC('N', 'V', '2', '1'); // DRM_FORMAT_NV21
+    case SDL_PIXELFORMAT_IYUV:
+        return GLES2_DRM_FOURCC('Y', 'U', '1', '2'); // DRM_FORMAT_YUV420
+    case SDL_PIXELFORMAT_YV12:
+        return GLES2_DRM_FOURCC('Y', 'V', '1', '2'); // DRM_FORMAT_YVU420
+    default:
+        return 0;
+    }
+#undef GLES2_DRM_FOURCC
+}
+#endif
+
 static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
     GLES2_RenderData *renderdata = (GLES2_RenderData *)renderer->internal;
     GLES2_TextureData *data;
     GLenum format;
     GLenum type;
+    const bool has_dmabuf = SDL_HasProperty(create_props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER);
 
     if (SDL_ISPIXELFORMAT_FOURCC(texture->format) &&
         SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_TRANSFER_CHARACTERISTICS_PQ) {
         return SDL_SetError("Unsupported YUV colorspace");
+    }
+
+    if (has_dmabuf) {
+        if (texture->access != SDL_TEXTUREACCESS_STATIC) {
+            return SDL_SetError("DMA-BUF imported textures require SDL_TEXTUREACCESS_STATIC");
+        }
+        if (SDL_GetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_NUMBER, 0) != 0) {
+            return SDL_SetError("Cannot combine DMA-BUF import with an existing OpenGLES2 texture ID");
+        }
+        if (texture->format == SDL_PIXELFORMAT_IYUV || texture->format == SDL_PIXELFORMAT_YV12 ||
+            texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_NV12 ||
+            texture->format == SDL_PIXELFORMAT_NV21 || texture->format == SDL_PIXELFORMAT_INDEX8) {
+            return SDL_SetError("Use SDL_PIXELFORMAT_EXTERNAL_OES with SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_FOURCC_NUMBER for multi-plane/YUV DMA-BUF import");
+        }
     }
 
     GLES2_ActivateRenderer(renderer);
@@ -1901,7 +1956,83 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     }
     renderdata->glActiveTexture(GL_TEXTURE0);
     renderdata->glBindTexture(data->texture_type, data->texture);
-    if (texture->format != SDL_PIXELFORMAT_EXTERNAL_OES && !data->texture_external) {
+    if (has_dmabuf) {
+#ifdef SDL_VIDEO_OPENGL_EGL
+        static const struct
+        {
+            const char *fd_prop;
+            const char *offset_prop;
+            const char *pitch_prop;
+        } plane_props[4] = {
+            { SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER },
+            { SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD1_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET1_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH1_NUMBER },
+            { SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD2_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET2_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH2_NUMBER },
+            { SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD3_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET3_NUMBER,
+              SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH3_NUMBER }
+        };
+        SDL_EGL_DMABufImportInfo dmabuf_info;
+        int p;
+
+        if (!renderdata->glEGLImageTargetTexture2DOES) {
+            return SDL_SetError("glEGLImageTargetTexture2DOES is not available");
+        }
+        if (data->texture_type == GL_TEXTURE_2D && !renderdata->GL_OES_EGL_image_supported) {
+            return SDL_SetError("GL_OES_EGL_image is required to import DMA-BUF into GL_TEXTURE_2D");
+        }
+
+        SDL_zero(dmabuf_info);
+        dmabuf_info.width = texture->w;
+        dmabuf_info.height = texture->h;
+        dmabuf_info.colorspace = texture->colorspace;
+        dmabuf_info.drm_fourcc = (Uint32)SDL_GetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_FOURCC_NUMBER, 0);
+        if (dmabuf_info.drm_fourcc == 0) {
+            dmabuf_info.drm_fourcc = GLES2_PixelFormatToDRMFourCC(texture->format);
+        }
+        if (dmabuf_info.drm_fourcc == 0) {
+            return SDL_SetError("SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_FOURCC_NUMBER is required for this texture format");
+        }
+        if (SDL_HasProperty(create_props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_MODIFIER_NUMBER)) {
+            const Uint64 mod = (Uint64)SDL_GetNumberProperty(create_props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_MODIFIER_NUMBER, 0);
+            if (mod != 0x00ffffffffffffffULL) { // DRM_FORMAT_MOD_INVALID
+                dmabuf_info.has_modifier = true;
+                dmabuf_info.modifier = mod;
+            }
+        }
+        for (p = 0; p < 4; ++p) {
+            if (!SDL_HasProperty(create_props, plane_props[p].fd_prop)) {
+                break;
+            }
+            const Sint64 fd_val = SDL_GetNumberProperty(create_props, plane_props[p].fd_prop, -1);
+            if (fd_val < 0 || fd_val > SDL_MAX_SINT32) {
+                return SDL_SetError("Invalid DMA-BUF file descriptor for plane %d", p);
+            }
+            dmabuf_info.planes[p].fd = (int)fd_val;
+            dmabuf_info.planes[p].offset = SDL_GetNumberProperty(create_props, plane_props[p].offset_prop, 0);
+            dmabuf_info.planes[p].pitch = SDL_GetNumberProperty(create_props, plane_props[p].pitch_prop, 0);
+            dmabuf_info.num_planes = p + 1;
+        }
+
+        data->egl_image = SDL_EGL_CreateDMABufImage(SDL_GetVideoDevice(), &dmabuf_info);
+        if (data->egl_image == EGL_NO_IMAGE_KHR) {
+            return false;
+        }
+        renderdata->glEGLImageTargetTexture2DOES(data->texture_type, data->egl_image);
+        if (!GL_CheckError("glEGLImageTargetTexture2DOES()", renderer)) {
+            return false;
+        }
+        data->is_dmabuf = true;
+        SDL_SetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_OPENGLES2_DMABUF_EGL_IMAGE_POINTER, data->egl_image);
+#else
+        return SDL_SetError("DMA-BUF texture import requires EGL support");
+#endif
+    } else if (texture->format != SDL_PIXELFORMAT_EXTERNAL_OES && !data->texture_external) {
         renderdata->glTexImage2D(data->texture_type, 0, format, texture->w, texture->h, 0, format, type, NULL);
         if (!GL_CheckError("glTexImage2D()", renderer)) {
             return false;
@@ -1974,6 +2105,10 @@ static bool GLES2_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture, co
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
+
+    if (tdata->is_dmabuf) {
+        return SDL_SetError("Cannot update an imported DMA-BUF texture");
+    }
 
     GLES2_ActivateRenderer(renderer);
 
@@ -2075,6 +2210,10 @@ static bool GLES2_UpdateTextureYUV(SDL_Renderer *renderer, SDL_Texture *texture,
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
+    if (tdata->is_dmabuf) {
+        return SDL_SetError("Cannot update an imported DMA-BUF texture");
+    }
+
     GLES2_ActivateRenderer(renderer);
 
     // Bail out if we're supposed to update an empty rectangle
@@ -2143,6 +2282,10 @@ static bool GLES2_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
+    if (tdata->is_dmabuf) {
+        return SDL_SetError("Cannot update an imported DMA-BUF texture");
+    }
+
     GLES2_ActivateRenderer(renderer);
 
     // Bail out if we're supposed to update an empty rectangle
@@ -2180,6 +2323,10 @@ static bool GLES2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
 {
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
+    if (tdata->is_dmabuf) {
+        return SDL_SetError("Cannot lock an imported DMA-BUF texture");
+    }
+
     // Retrieve the buffer/pitch for the specified region
     tdata->locked_rect = *rect;
     if (tdata->yuv || tdata->nv12) {
@@ -2212,7 +2359,7 @@ static bool GLES2_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *tex
     GLES2_RenderData *renderdata = (GLES2_RenderData *)renderer->internal;
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
 
-    if (tdata->texture_type != GL_TEXTURE_2D || texture->format == SDL_PIXELFORMAT_INDEX8 || tdata->yuv || tdata->nv12) {
+    if (tdata->is_dmabuf || tdata->texture_type != GL_TEXTURE_2D || texture->format == SDL_PIXELFORMAT_INDEX8 || tdata->yuv || tdata->nv12) {
         return SDL_Unsupported();
     }
     if (renderer->npot_texture_wrap_unsupported &&
@@ -2278,6 +2425,12 @@ static void GLES2_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
         if (tdata->texture_u && !tdata->texture_u_external) {
             data->glDeleteTextures(1, &tdata->texture_u);
         }
+#ifdef SDL_VIDEO_OPENGL_EGL
+        if (tdata->egl_image != EGL_NO_IMAGE_KHR) {
+            SDL_EGL_DestroyImage(SDL_GetVideoDevice(), tdata->egl_image);
+            tdata->egl_image = EGL_NO_IMAGE_KHR;
+        }
+#endif
         SDL_free(tdata->pixel_data);
         SDL_free(tdata);
         texture->internal = NULL;
@@ -2512,6 +2665,10 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_I444);
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_NV12);
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_NV21);
+    if (SDL_GL_ExtensionSupported("GL_OES_EGL_image")) {
+        data->GL_OES_EGL_image_supported = true;
+    }
+    data->glEGLImageTargetTexture2DOES = (void (APIENTRY *)(GLenum, GLvoid *))SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
 #ifdef GL_TEXTURE_EXTERNAL_OES
     if (SDL_GL_ExtensionSupported("GL_OES_EGL_image_external")) {
         data->GL_OES_EGL_image_external_supported = true;

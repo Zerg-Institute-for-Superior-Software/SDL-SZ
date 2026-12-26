@@ -18,6 +18,16 @@
 #include "SDL_internal.h"
 #include "render/SDL_sysrender.h"
 #include "video/SDL_sysvideo.h"
+#ifdef SDL_VIDEO_OPENGL_EGL
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wtypedef-redefinition"
+#endif
+#include "video/SDL_egl_c.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+#endif
 #include <SDL3/SDL_opengl.h>
 
 #include "regression.h"
@@ -2257,6 +2267,284 @@ static void generate_texture_mipmap(void)
     RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckGenerateTextureMipmap);
 }
 
+#ifdef SDL_VIDEO_OPENGL_EGL
+static struct
+{
+    bool advertise_dmabuf;
+    bool advertise_modifiers;
+    bool fail_create_image;
+    bool fail_target_tex;
+    int create_calls;
+    int destroy_calls;
+    int target_calls;
+    GLenum last_target;
+    EGLImageKHR last_target_image;
+    EGLint last_width;
+    EGLint last_height;
+    EGLint last_fourcc;
+    EGLint last_plane_fd[4];
+    EGLint last_plane_offset[4];
+    EGLint last_plane_pitch[4];
+    Uint64 last_plane_mod[4];
+    int last_plane_mod_seen;
+    EGLint last_yuv_cs;
+    EGLint last_yuv_range;
+    PFNEGLQUERYSTRINGPROC real_query_string;
+    PFNEGLCREATEIMAGEKHRPROC real_create_image;
+    PFNEGLDESTROYIMAGEKHRPROC real_destroy_image;
+    SDL_FunctionPointer (*real_gl_get_proc)(SDL_VideoDevice *_this, const char *proc);
+} dmabuf_mock;
+
+static const char *EGLAPIENTRY MockEglQueryString(EGLDisplay dpy, EGLint name)
+{
+    if (name == EGL_EXTENSIONS && dpy != EGL_NO_DISPLAY) {
+        if (dmabuf_mock.advertise_dmabuf && dmabuf_mock.advertise_modifiers) {
+            return "EGL_KHR_image_base EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers";
+        }
+        if (dmabuf_mock.advertise_dmabuf) {
+            return "EGL_KHR_image_base EGL_EXT_image_dma_buf_import";
+        }
+        return "EGL_KHR_image_base";
+    }
+    return dmabuf_mock.real_query_string ? dmabuf_mock.real_query_string(dpy, name) : NULL;
+}
+
+static EGLImageKHR EGLAPIENTRY MockEglCreateImageKHR(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer, const EGLint *attribs)
+{
+    int i;
+    (void)dpy;
+    (void)ctx;
+    (void)buffer;
+
+    ++dmabuf_mock.create_calls;
+    CHECK_INT((int)target, EGL_LINUX_DMA_BUF_EXT);
+    dmabuf_mock.last_width = 0;
+    dmabuf_mock.last_height = 0;
+    dmabuf_mock.last_fourcc = 0;
+    dmabuf_mock.last_plane_mod_seen = 0;
+    dmabuf_mock.last_yuv_cs = 0;
+    dmabuf_mock.last_yuv_range = 0;
+    for (i = 0; i < 4; ++i) {
+        dmabuf_mock.last_plane_fd[i] = -1;
+        dmabuf_mock.last_plane_offset[i] = -1;
+        dmabuf_mock.last_plane_pitch[i] = -1;
+        dmabuf_mock.last_plane_mod[i] = 0;
+    }
+
+    for (i = 0; attribs && attribs[i] != EGL_NONE; i += 2) {
+        const EGLint k = attribs[i];
+        const EGLint v = attribs[i + 1];
+        switch (k) {
+        case EGL_WIDTH: dmabuf_mock.last_width = v; break;
+        case EGL_HEIGHT: dmabuf_mock.last_height = v; break;
+        case EGL_LINUX_DRM_FOURCC_EXT: dmabuf_mock.last_fourcc = v; break;
+        case EGL_DMA_BUF_PLANE0_FD_EXT: dmabuf_mock.last_plane_fd[0] = v; break;
+        case EGL_DMA_BUF_PLANE0_OFFSET_EXT: dmabuf_mock.last_plane_offset[0] = v; break;
+        case EGL_DMA_BUF_PLANE0_PITCH_EXT: dmabuf_mock.last_plane_pitch[0] = v; break;
+        case EGL_DMA_BUF_PLANE1_FD_EXT: dmabuf_mock.last_plane_fd[1] = v; break;
+        case EGL_DMA_BUF_PLANE1_OFFSET_EXT: dmabuf_mock.last_plane_offset[1] = v; break;
+        case EGL_DMA_BUF_PLANE1_PITCH_EXT: dmabuf_mock.last_plane_pitch[1] = v; break;
+        case EGL_DMA_BUF_PLANE2_FD_EXT: dmabuf_mock.last_plane_fd[2] = v; break;
+        case EGL_DMA_BUF_PLANE2_OFFSET_EXT: dmabuf_mock.last_plane_offset[2] = v; break;
+        case EGL_DMA_BUF_PLANE2_PITCH_EXT: dmabuf_mock.last_plane_pitch[2] = v; break;
+        case EGL_DMA_BUF_PLANE3_FD_EXT: dmabuf_mock.last_plane_fd[3] = v; break;
+        case EGL_DMA_BUF_PLANE3_OFFSET_EXT: dmabuf_mock.last_plane_offset[3] = v; break;
+        case EGL_DMA_BUF_PLANE3_PITCH_EXT: dmabuf_mock.last_plane_pitch[3] = v; break;
+        case EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT:
+            dmabuf_mock.last_plane_mod[0] = (dmabuf_mock.last_plane_mod[0] & 0xFFFFFFFF00000000ULL) | (Uint32)v;
+            ++dmabuf_mock.last_plane_mod_seen;
+            break;
+        case EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT:
+            dmabuf_mock.last_plane_mod[0] = (dmabuf_mock.last_plane_mod[0] & 0x00000000FFFFFFFFULL) | ((Uint64)(Uint32)v << 32);
+            break;
+        case EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT:
+            dmabuf_mock.last_plane_mod[1] = (dmabuf_mock.last_plane_mod[1] & 0xFFFFFFFF00000000ULL) | (Uint32)v;
+            ++dmabuf_mock.last_plane_mod_seen;
+            break;
+        case EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT:
+            dmabuf_mock.last_plane_mod[1] = (dmabuf_mock.last_plane_mod[1] & 0x00000000FFFFFFFFULL) | ((Uint64)(Uint32)v << 32);
+            break;
+        case EGL_YUV_COLOR_SPACE_HINT_EXT: dmabuf_mock.last_yuv_cs = v; break;
+        case EGL_SAMPLE_RANGE_HINT_EXT: dmabuf_mock.last_yuv_range = v; break;
+        default: break;
+        }
+    }
+
+    if (dmabuf_mock.fail_create_image) {
+        return EGL_NO_IMAGE_KHR;
+    }
+    return (EGLImageKHR)(uintptr_t)(0x1000u + (uintptr_t)dmabuf_mock.create_calls);
+}
+
+static EGLBoolean EGLAPIENTRY MockEglDestroyImageKHR(EGLDisplay dpy, EGLImageKHR image)
+{
+    (void)dpy;
+    (void)image;
+    ++dmabuf_mock.destroy_calls;
+    return EGL_TRUE;
+}
+
+static void APIENTRY MockGlEGLImageTargetTexture2DOES(GLenum target, GLvoid *image)
+{
+    ++dmabuf_mock.target_calls;
+    dmabuf_mock.last_target = target;
+    dmabuf_mock.last_target_image = (EGLImageKHR)image;
+    if (dmabuf_mock.fail_target_tex) {
+        /* Force a GL error via an invalid enum on real GL context if needed; our mock checks fail_create_image too */
+    }
+}
+
+static SDL_FunctionPointer MockDMABufGetProcAddress(SDL_VideoDevice *_this, const char *proc)
+{
+    if (SDL_strcmp(proc, "glEGLImageTargetTexture2DOES") == 0) {
+        return (SDL_FunctionPointer)MockGlEGLImageTargetTexture2DOES;
+    }
+    return dmabuf_mock.real_gl_get_proc(_this, proc);
+}
+
+/* OpenGLES2 zero-copy DMA-BUF texture import via EGL_EXT_image_dma_buf_import (#150). */
+static void CheckGLES2DMABufImport(void)
+{
+    SDL_VideoDevice *device = SDL_GetVideoDevice();
+    SDL_Renderer *renderer;
+    SDL_PropertiesID props;
+    SDL_Texture *tex;
+    Uint32 dummy_pixels[4] = { 0 };
+
+    SDL_zero(dmabuf_mock);
+    dmabuf_mock.advertise_dmabuf = true;
+    dmabuf_mock.advertise_modifiers = true;
+    dmabuf_mock.real_gl_get_proc = device->GL_GetProcAddress;
+    device->GL_GetProcAddress = MockDMABufGetProcAddress;
+
+    renderer = CreateRenderer();
+    REQUIRE(device->egl_data != NULL);
+
+    dmabuf_mock.real_query_string = device->egl_data->eglQueryString;
+    dmabuf_mock.real_create_image = device->egl_data->eglCreateImageKHR;
+    dmabuf_mock.real_destroy_image = device->egl_data->eglDestroyImageKHR;
+    device->egl_data->eglQueryString = MockEglQueryString;
+    device->egl_data->eglCreateImageKHR = MockEglCreateImageKHR;
+    device->egl_data->eglDestroyImageKHR = MockEglDestroyImageKHR;
+
+    /* 1) Single-plane RGBA32 DMA-BUF into GL_TEXTURE_2D (inferred ABGR8888 fourcc) */
+    if (SDL_GL_ExtensionSupported("GL_OES_EGL_image")) {
+        props = SDL_CreateProperties();
+        REQUIRE(props != 0);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 32);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER, 42);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET_NUMBER, 64);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER, 128);
+        tex = SDL_CreateTextureWithProperties(renderer, props);
+        SDL_DestroyProperties(props);
+        REQUIRE(tex != NULL);
+        CHECK_INT(dmabuf_mock.create_calls, 1);
+        CHECK_INT(dmabuf_mock.target_calls, 1);
+        CHECK_INT((int)dmabuf_mock.last_target, GL_TEXTURE_2D);
+        CHECK_INT(dmabuf_mock.last_width, 32);
+        CHECK_INT(dmabuf_mock.last_height, 16);
+        CHECK_INT(dmabuf_mock.last_fourcc, (EGLint)((Uint32)'A' | ((Uint32)'B' << 8) | ((Uint32)'2' << 16) | ((Uint32)'4' << 24)));
+        CHECK_INT(dmabuf_mock.last_plane_fd[0], 42);
+        CHECK_INT(dmabuf_mock.last_plane_offset[0], 64);
+        CHECK_INT(dmabuf_mock.last_plane_pitch[0], 128);
+        CHECK(SDL_GetPointerProperty(SDL_GetTextureProperties(tex), SDL_PROP_TEXTURE_OPENGLES2_DMABUF_EGL_IMAGE_POINTER, NULL) == dmabuf_mock.last_target_image);
+        /* Imported DMA-BUF textures must reject CPU updates & mipmaps */
+        CHECK(!SDL_UpdateTexture(tex, NULL, dummy_pixels, 128));
+        CHECK(!SDL_GenerateTextureMipmap(tex));
+        SDL_DestroyTexture(tex);
+        CHECK_INT(dmabuf_mock.destroy_calls, 1);
+    }
+
+    /* 2) Multi-plane NV12 DMA-BUF with modifier & BT.709 limited colorspace via EXTERNAL_OES */
+#ifdef GL_TEXTURE_EXTERNAL_OES
+    if (SDL_GL_ExtensionSupported("GL_OES_EGL_image_external")) {
+        const Uint32 nv12_fourcc = ((Uint32)'N' | ((Uint32)'V' << 8) | ((Uint32)'1' << 16) | ((Uint32)'2' << 24));
+        const Uint64 test_mod = 0x0100000000000001ULL;
+        const int prev_create = dmabuf_mock.create_calls;
+        const int prev_destroy = dmabuf_mock.destroy_calls;
+        props = SDL_CreateProperties();
+        REQUIRE(props != 0);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_EXTERNAL_OES);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_BT709_LIMITED);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 64);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 48);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_FOURCC_NUMBER, nv12_fourcc);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_MODIFIER_NUMBER, (Sint64)test_mod);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER, 10);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET_NUMBER, 0);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER, 64);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD1_NUMBER, 11);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET1_NUMBER, 3072);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH1_NUMBER, 64);
+        tex = SDL_CreateTextureWithProperties(renderer, props);
+        SDL_DestroyProperties(props);
+        REQUIRE(tex != NULL);
+        CHECK_INT(dmabuf_mock.create_calls, prev_create + 1);
+        CHECK_INT((int)dmabuf_mock.last_target, GL_TEXTURE_EXTERNAL_OES);
+        CHECK_INT(dmabuf_mock.last_fourcc, (EGLint)nv12_fourcc);
+        CHECK_INT(dmabuf_mock.last_plane_fd[0], 10);
+        CHECK_INT(dmabuf_mock.last_plane_fd[1], 11);
+        CHECK_INT(dmabuf_mock.last_plane_offset[1], 3072);
+        CHECK_INT(dmabuf_mock.last_plane_mod_seen, 2);
+        CHECK(dmabuf_mock.last_plane_mod[0] == test_mod);
+        CHECK(dmabuf_mock.last_plane_mod[1] == test_mod);
+        CHECK_INT(dmabuf_mock.last_yuv_cs, EGL_ITU_REC709_EXT);
+        CHECK_INT(dmabuf_mock.last_yuv_range, EGL_YUV_NARROW_RANGE_EXT);
+        SDL_DestroyTexture(tex);
+        CHECK_INT(dmabuf_mock.destroy_calls, prev_destroy + 1);
+    }
+#endif
+
+    /* 3) Negative validation checks: bad FD, zero pitch, render target access, missing extension */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER, -1);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER, 64);
+    CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER, 5);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER, 0);
+    CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER, 64);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_TARGET);
+    CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+    dmabuf_mock.advertise_dmabuf = false;
+    CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+
+    dmabuf_mock.advertise_dmabuf = true;
+    dmabuf_mock.fail_create_image = true;
+    CHECK(SDL_CreateTextureWithProperties(renderer, props) == NULL);
+    SDL_DestroyProperties(props);
+
+    /* Restore EGL/GL hooks cleanly before destroying renderer */
+    device->egl_data->eglQueryString = dmabuf_mock.real_query_string;
+    device->egl_data->eglCreateImageKHR = dmabuf_mock.real_create_image;
+    device->egl_data->eglDestroyImageKHR = dmabuf_mock.real_destroy_image;
+    device->GL_GetProcAddress = dmabuf_mock.real_gl_get_proc;
+
+    DestroyRenderer(renderer);
+}
+#endif
+
+static void gles2_dmabuf_texture_import(void)
+{
+#ifdef SDL_VIDEO_OPENGL_EGL
+    RunWithDrivers(OPENGLES2, CheckGLES2DMABufImport);
+#else
+    SKIP("EGL is not enabled on this platform");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -2289,6 +2577,7 @@ int main(int argc, char *argv[])
         { "streaming_vbo_rendering_and_fallback", streaming_vbo_rendering_and_fallback },
         { "gles2_extra_texture_formats", gles2_extra_texture_formats },
         { "generate_texture_mipmap", generate_texture_mipmap },
+        { "gles2_dmabuf_texture_import", gles2_dmabuf_texture_import },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

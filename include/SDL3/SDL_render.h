@@ -856,6 +856,43 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSur
  * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_V_NUMBER`: the GLuint texture
  *   associated with the V plane of a YUV texture, if you want to wrap an
  *   existing texture.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER`: a Linux DMA-BUF file
+ *   descriptor for plane 0 to import zero-copy as an EGLImage via
+ *   `EGL_EXT_image_dma_buf_import` and `glEGLImageTargetTexture2DOES`. The
+ *   caller retains ownership of the file descriptor and may close it after
+ *   SDL_CreateTextureWithProperties() returns. Requires
+ *   SDL_TEXTUREACCESS_STATIC; use SDL_PIXELFORMAT_EXTERNAL_OES for multi-plane
+ *   YUV buffers.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET_NUMBER`: byte offset for
+ *   DMA-BUF plane 0 (defaults to 0).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER`: row stride in
+ *   bytes for DMA-BUF plane 0 (required when importing a DMA-BUF).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD1_NUMBER`: optional DMA-BUF
+ *   file descriptor for plane 1.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET1_NUMBER`: byte offset for
+ *   DMA-BUF plane 1 (defaults to 0).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH1_NUMBER`: row stride in
+ *   bytes for DMA-BUF plane 1.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD2_NUMBER`: optional DMA-BUF
+ *   file descriptor for plane 2.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET2_NUMBER`: byte offset for
+ *   DMA-BUF plane 2 (defaults to 0).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH2_NUMBER`: row stride in
+ *   bytes for DMA-BUF plane 2.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD3_NUMBER`: optional DMA-BUF
+ *   file descriptor for plane 3 (requires
+ *   `EGL_EXT_image_dma_buf_import_modifiers`).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET3_NUMBER`: byte offset for
+ *   DMA-BUF plane 3 (defaults to 0).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH3_NUMBER`: row stride in
+ *   bytes for DMA-BUF plane 3.
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_FOURCC_NUMBER`: optional
+ *   32-bit DRM fourcc pixel format for DMA-BUF import (inferred from
+ *   `SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER` for common RGB formats if omitted;
+ *   required for `SDL_PIXELFORMAT_EXTERNAL_OES`).
+ * - `SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_MODIFIER_NUMBER`: optional
+ *   64-bit DRM format modifier applied to imported DMA-BUF planes (requires
+ *   `EGL_EXT_image_dma_buf_import_modifiers`).
  *
  * With the vulkan renderer:
  *
@@ -947,6 +984,20 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithPro
 #define SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_UV_NUMBER     "SDL.texture.create.opengles2.texture_uv"
 #define SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_U_NUMBER      "SDL.texture.create.opengles2.texture_u"
 #define SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_V_NUMBER      "SDL.texture.create.opengles2.texture_v"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD_NUMBER      "SDL.texture.create.opengles2.dmabuf.fd"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET_NUMBER  "SDL.texture.create.opengles2.dmabuf.offset"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH_NUMBER   "SDL.texture.create.opengles2.dmabuf.pitch"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD1_NUMBER     "SDL.texture.create.opengles2.dmabuf.fd1"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET1_NUMBER "SDL.texture.create.opengles2.dmabuf.offset1"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH1_NUMBER  "SDL.texture.create.opengles2.dmabuf.pitch1"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD2_NUMBER     "SDL.texture.create.opengles2.dmabuf.fd2"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET2_NUMBER "SDL.texture.create.opengles2.dmabuf.offset2"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH2_NUMBER  "SDL.texture.create.opengles2.dmabuf.pitch2"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_FD3_NUMBER     "SDL.texture.create.opengles2.dmabuf.fd3"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_OFFSET3_NUMBER "SDL.texture.create.opengles2.dmabuf.offset3"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_PITCH3_NUMBER  "SDL.texture.create.opengles2.dmabuf.pitch3"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_FOURCC_NUMBER   "SDL.texture.create.opengles2.dmabuf.drm_fourcc"
+#define SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_DRM_MODIFIER_NUMBER "SDL.texture.create.opengles2.dmabuf.drm_modifier"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER           "SDL.texture.create.vulkan.texture"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_U_NUMBER         "SDL.texture.create.vulkan.texture_u"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_UV_NUMBER        "SDL.texture.create.vulkan.texture_uv"
@@ -1056,6 +1107,8 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithPro
  *   associated with the V plane of a YUV texture
  * - `SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_TARGET_NUMBER`: the GLenum for the
  *   texture target (`GL_TEXTURE_2D`, `GL_TEXTURE_EXTERNAL_OES`, etc)
+ * - `SDL_PROP_TEXTURE_OPENGLES2_DMABUF_EGL_IMAGE_POINTER`: the EGLImageKHR
+ *   associated with a texture imported from a DMA-BUF, if applicable
  *
  * With the gpu renderer:
  *
@@ -1107,6 +1160,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetTextureProperties(SDL_Textur
 #define SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_U_NUMBER         "SDL.texture.opengles2.texture_u"
 #define SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_V_NUMBER         "SDL.texture.opengles2.texture_v"
 #define SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_TARGET_NUMBER    "SDL.texture.opengles2.target"
+#define SDL_PROP_TEXTURE_OPENGLES2_DMABUF_EGL_IMAGE_POINTER "SDL.texture.opengles2.dmabuf.egl_image"
 #define SDL_PROP_TEXTURE_VULKAN_TEXTURE_NUMBER              "SDL.texture.vulkan.texture"
 #define SDL_PROP_TEXTURE_VULKAN_TEXTURE_UV_NUMBER           "SDL.texture.vulkan.texture_uv"
 #define SDL_PROP_TEXTURE_VULKAN_TEXTURE_U_NUMBER            "SDL.texture.vulkan.texture_u"
