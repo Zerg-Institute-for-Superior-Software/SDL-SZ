@@ -39,4 +39,5 @@ add_sdl_regression_test(render_gl
         window_shape_with_viewport
         streaming_vbo_rendering_and_fallback
         gles2_extra_texture_formats
+        generate_texture_mipmap
 )

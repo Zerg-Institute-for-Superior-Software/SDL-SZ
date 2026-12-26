@@ -963,6 +963,67 @@ static void live_resize_syncs_backbuffer_and_swapchain(void)
     DestroyRenderer(renderer);
 }
 
+static void generate_texture_mipmap(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_PropertiesID props;
+    SDL_Texture *plain;
+    SDL_Texture *mip_tex;
+    SDL_Texture *one_by_one;
+    SDL_Texture *stream_mip;
+    Uint32 pixels[16 * 16];
+    void *locked_pixels = NULL;
+    int locked_pitch = 0;
+
+    CHECK(!SDL_GenerateTextureMipmap(NULL));
+
+    plain = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    REQUIRE(plain != NULL);
+    CHECK(!SDL_GenerateTextureMipmap(plain));
+    SDL_DestroyTexture(plain);
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+    SDL_SetBooleanProperty(props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, true);
+    mip_tex = SDL_CreateTextureWithProperties(renderer, props);
+    REQUIRE(mip_tex != NULL);
+
+    SDL_memset(pixels, 0x80, sizeof(pixels));
+    REQUIRE(SDL_UpdateTexture(mip_tex, NULL, pixels, 16 * 4));
+    CHECK(SDL_GenerateTextureMipmap(mip_tex));
+    CHECK(SDL_RenderTexture(renderer, mip_tex, NULL, NULL));
+    CHECK(SDL_RenderPresent(renderer));
+
+    /* 1x1 mipmapped texture succeeds cleanly */
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 1);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 1);
+    one_by_one = SDL_CreateTextureWithProperties(renderer, props);
+    REQUIRE(one_by_one != NULL);
+    CHECK(SDL_GenerateTextureMipmap(one_by_one));
+
+    /* Locked streaming mipmapped texture must fail cleanly, then succeed after unlock */
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 8);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 8);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+    stream_mip = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    REQUIRE(stream_mip != NULL);
+    REQUIRE(SDL_LockTexture(stream_mip, NULL, &locked_pixels, &locked_pitch));
+    CHECK(!SDL_GenerateTextureMipmap(stream_mip));
+    SDL_memset(locked_pixels, 0xFF, (size_t)locked_pitch * 8);
+    SDL_UnlockTexture(stream_mip);
+    CHECK(SDL_GenerateTextureMipmap(stream_mip));
+
+    SDL_DestroyTexture(stream_mip);
+    SDL_DestroyTexture(one_by_one);
+    SDL_DestroyTexture(mip_tex);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -980,6 +1041,7 @@ static const RegressionCase cases[] = {
     { "dual_source_blend_mode", dual_source_blend_mode },
     { "borrow_external_gpu_device", borrow_external_gpu_device },
     { "live_resize_syncs_backbuffer_and_swapchain", live_resize_syncs_backbuffer_and_swapchain },
+    { "generate_texture_mipmap", generate_texture_mipmap },
     { NULL, NULL }
 };
 

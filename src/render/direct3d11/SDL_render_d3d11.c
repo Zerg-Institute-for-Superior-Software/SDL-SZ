@@ -128,6 +128,7 @@ typedef struct
     ID3D11ShaderResourceView *mainTextureResourceView;
     ID3D11RenderTargetView *mainTextureRenderTargetView;
     bool srgb_view;
+    bool has_mipmaps;
     ID3D11Texture2D *stagingTexture;
     int lockedTexturePositionX;
     int lockedTexturePositionY;
@@ -1352,7 +1353,29 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         textureDesc.Height = (textureDesc.Height + 1) & ~1;
     }
 
-    if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
+    const bool is_planar_or_indexed =
+        (texture->format == SDL_PIXELFORMAT_INDEX8 ||
+         texture->format == SDL_PIXELFORMAT_YV12 ||
+         texture->format == SDL_PIXELFORMAT_IYUV ||
+         texture->format == SDL_PIXELFORMAT_I0FL ||
+         texture->format == SDL_PIXELFORMAT_I444 ||
+         texture->format == SDL_PIXELFORMAT_I4FL ||
+         texture->format == SDL_PIXELFORMAT_NV12 ||
+         texture->format == SDL_PIXELFORMAT_NV21 ||
+         texture->format == SDL_PIXELFORMAT_P010);
+    bool want_mipmaps = !is_planar_or_indexed &&
+                        SDL_GetBooleanProperty(create_props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, false);
+
+    if (want_mipmaps) {
+        UINT fmt_support = 0;
+        if (FAILED(ID3D11Device_CheckFormatSupport(rendererData->d3dDevice, textureFormat, &fmt_support)) ||
+            !(fmt_support & D3D11_FORMAT_SUPPORT_MIP_AUTOGEN) ||
+            !(fmt_support & D3D11_FORMAT_SUPPORT_RENDER_TARGET)) {
+            want_mipmaps = false;
+        }
+    }
+
+    if (texture->access == SDL_TEXTUREACCESS_STREAMING && !want_mipmaps) {
         textureDesc.Usage = D3D11_USAGE_DYNAMIC;
         textureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     } else {
@@ -1360,7 +1383,12 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         textureDesc.CPUAccessFlags = 0;
     }
 
-    if (texture->access == SDL_TEXTUREACCESS_TARGET) {
+    if (want_mipmaps) {
+        textureDesc.MipLevels = 0;
+        textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        textureDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        textureData->has_mipmaps = true;
+    } else if (texture->access == SDL_TEXTUREACCESS_TARGET) {
         textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     } else {
         textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1475,7 +1503,7 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     resourceViewDesc.Format = SDLPixelFormatToDXGIMainResourceViewFormat(texture->format, format_colorspace);
     resourceViewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     resourceViewDesc.Texture2D.MostDetailedMip = 0;
-    resourceViewDesc.Texture2D.MipLevels = textureDesc.MipLevels;
+    resourceViewDesc.Texture2D.MipLevels = textureData->has_mipmaps ? (UINT)-1 : textureDesc.MipLevels;
     result = ID3D11Device_CreateShaderResourceView(rendererData->d3dDevice,
                                                    (ID3D11Resource *)textureData->mainTexture,
                                                    &resourceViewDesc,
@@ -1963,6 +1991,7 @@ static bool D3D11_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     ID3D11Texture2D_GetDesc(textureData->mainTexture, &stagingTextureDesc);
     stagingTextureDesc.Width = rect->w;
     stagingTextureDesc.Height = rect->h;
+    stagingTextureDesc.MipLevels = 1;
     stagingTextureDesc.BindFlags = 0;
     stagingTextureDesc.MiscFlags = 0;
     stagingTextureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -2030,6 +2059,22 @@ static void D3D11_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
                                               NULL);
 
     SAFE_RELEASE(textureData->stagingTexture);
+}
+
+static bool D3D11_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    D3D11_RenderData *rendererData = (D3D11_RenderData *)renderer->internal;
+    D3D11_TextureData *textureData = (D3D11_TextureData *)texture->internal;
+
+    if (!rendererData->d3dContext) {
+        return SDL_SetError("Device lost and couldn't be recovered");
+    }
+    if (!textureData || !textureData->has_mipmaps || !textureData->mainTextureResourceView) {
+        return SDL_SetError("Texture was not created with SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN");
+    }
+
+    ID3D11DeviceContext_GenerateMips(rendererData->d3dContext, textureData->mainTextureResourceView);
+    return true;
 }
 
 static bool D3D11_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
@@ -3219,6 +3264,7 @@ static bool D3D11_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
     renderer->UpdateTextureNV = D3D11_UpdateTextureNV;
     renderer->LockTexture = D3D11_LockTexture;
     renderer->UnlockTexture = D3D11_UnlockTexture;
+    renderer->GenerateTextureMipmap = D3D11_GenerateTextureMipmap;
     renderer->SetRenderTarget = D3D11_SetRenderTarget;
     renderer->QueueSetViewport = D3D11_QueueNoOp;
     renderer->QueueSetDrawColor = D3D11_QueueNoOp;

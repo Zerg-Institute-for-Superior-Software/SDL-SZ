@@ -1581,3 +1581,4 @@ SDL_DYNAPI_PROC(bool,SDL_GetMenuItemEnabled,(SDL_MenuItem *a,bool *b),(a,b),retu
 SDL_DYNAPI_PROC(bool,SDL_SetMenuItemEnabled,(SDL_MenuItem *a,bool b),(a,b),return)
 SDL_DYNAPI_PROC(bool,SDL_DestroyMenuItem,(SDL_MenuItem *a),(a),return)
 SDL_DYNAPI_PROC(bool,SDL_SetmacOSAnimationCallback,(SDL_Window *a,int b,SDL_macOSAnimationCallback c,void *d),(a,b,c,d),return)
+SDL_DYNAPI_PROC(bool,SDL_GenerateTextureMipmap,(SDL_Texture *a),(a),return)

@@ -85,6 +85,7 @@ typedef struct
     SDL_ScaleMode texture_scale_mode;
     SDL_TextureAddressMode texture_address_mode_u;
     SDL_TextureAddressMode texture_address_mode_v;
+    bool has_mipmaps;
 } GLES2_TextureData;
 
 typedef enum
@@ -1143,11 +1144,11 @@ static bool SetDrawState(GLES2_RenderData *data, const SDL_RenderCommand *cmd, c
     return true;
 }
 
-static bool SetTextureScaleMode(GLES2_RenderData *data, GLenum textype, SDL_PixelFormat format, SDL_ScaleMode scaleMode)
+static bool SetTextureScaleModeMipmaps(GLES2_RenderData *data, GLenum textype, SDL_PixelFormat format, SDL_ScaleMode scaleMode, bool has_mipmaps)
 {
     switch (scaleMode) {
     case SDL_SCALEMODE_NEAREST:
-        data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, has_mipmaps ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST);
         data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         break;
     case SDL_SCALEMODE_LINEAR:
@@ -1156,7 +1157,7 @@ static bool SetTextureScaleMode(GLES2_RenderData *data, GLenum textype, SDL_Pixe
             data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         } else {
-            data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, has_mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
             data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         }
         break;
@@ -1179,6 +1180,11 @@ static bool SetTextureScaleMode(GLES2_RenderData *data, GLenum textype, SDL_Pixe
         return SDL_SetError("Unknown texture scale mode: %d", scaleMode);
     }
     return true;
+}
+
+static bool SetTextureScaleMode(GLES2_RenderData *data, GLenum textype, SDL_PixelFormat format, SDL_ScaleMode scaleMode)
+{
+    return SetTextureScaleModeMipmaps(data, textype, format, scaleMode, false);
 }
 
 static GLint TranslateAddressMode(SDL_TextureAddressMode addressMode)
@@ -1306,7 +1312,7 @@ static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, v
 
             data->glActiveTexture(GL_TEXTURE0);
         }
-        if (!SetTextureScaleMode(data, tdata->texture_type, texture->format, cmd->data.draw.texture_scale_mode)) {
+        if (!SetTextureScaleModeMipmaps(data, tdata->texture_type, texture->format, cmd->data.draw.texture_scale_mode, tdata->has_mipmaps)) {
             return false;
         }
 
@@ -2201,6 +2207,34 @@ static void GLES2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     GLES2_UpdateTexture(renderer, texture, rect, pixels, tdata->pitch);
 }
 
+static bool GLES2_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GLES2_RenderData *renderdata = (GLES2_RenderData *)renderer->internal;
+    GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
+
+    if (tdata->texture_type != GL_TEXTURE_2D || texture->format == SDL_PIXELFORMAT_INDEX8) {
+        return SDL_Unsupported();
+    }
+    if (renderer->npot_texture_wrap_unsupported &&
+        ((texture->w & (texture->w - 1)) != 0 || (texture->h & (texture->h - 1)) != 0)) {
+        return SDL_SetError("OpenGL ES 2 requires power-of-two texture dimensions for mipmaps");
+    }
+
+    GLES2_ActivateRenderer(renderer);
+
+    if (texture != renderdata->drawstate.texture) {
+        renderdata->glActiveTexture(GL_TEXTURE0);
+        renderdata->glBindTexture(tdata->texture_type, tdata->texture);
+        renderdata->drawstate.texture = texture;
+    }
+
+    renderdata->glGenerateMipmap(tdata->texture_type);
+    tdata->has_mipmaps = true;
+    SetTextureScaleModeMipmaps(renderdata, tdata->texture_type, texture->format, tdata->texture_scale_mode, true);
+
+    return GL_CheckError("glGenerateMipmap()", renderer);
+}
+
 static bool GLES2_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
@@ -2399,6 +2433,7 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
     renderer->UpdateTextureNV = GLES2_UpdateTextureNV;
     renderer->LockTexture = GLES2_LockTexture;
     renderer->UnlockTexture = GLES2_UnlockTexture;
+    renderer->GenerateTextureMipmap = GLES2_GenerateTextureMipmap;
     renderer->SetRenderTarget = GLES2_SetRenderTarget;
     renderer->QueueSetViewport = GLES2_QueueNoOp;
     renderer->QueueSetDrawColor = GLES2_QueueNoOp;

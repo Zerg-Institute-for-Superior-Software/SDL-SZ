@@ -124,6 +124,7 @@ struct SDL_Texture
     SDL_Rect locked_rect;
     SDL_Surface *locked_surface; // Locked region exposed as a SDL surface
     void *locked_outside;        // Memory for a locked region without pixels of the texture, which the renderer doesn't know about
+    bool locked;                 // True while locked via SDL_LockTexture() / SDL_LockTextureToSurface()
 
     Uint32 last_command_generation; // last command queue generation this texture was in.
 
@@ -278,6 +279,7 @@ struct SDL_Renderer
     bool (*LockTexture)(SDL_Renderer *renderer, SDL_Texture *texture,
                        const SDL_Rect *rect, void **pixels, int *pitch);
     void (*UnlockTexture)(SDL_Renderer *renderer, SDL_Texture *texture);
+    bool (*GenerateTextureMipmap)(SDL_Renderer *renderer, SDL_Texture *texture);
     bool (*SetRenderTarget)(SDL_Renderer *renderer, SDL_Texture *texture);
     SDL_Surface *(*RenderReadPixels)(SDL_Renderer *renderer, const SDL_Rect *rect);
     bool (*RenderPresent)(SDL_Renderer *renderer);

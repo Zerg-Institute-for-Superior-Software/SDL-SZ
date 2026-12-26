@@ -2158,6 +2158,96 @@ static void gles2_extra_texture_formats(void)
     RunWithDrivers(OPENGLES2, CheckGLES2ExtraTextureFormats);
 }
 
+static void CheckGenerateTextureMipmap(void)
+{
+    SDL_Renderer *renderer = CreateRenderer();
+    SDL_PropertiesID props;
+    SDL_Texture *tex;
+    SDL_Texture *stream_tex;
+    SDL_Texture *target_tex;
+    Uint32 pixels[16 * 16];
+    int x, y;
+    void *locked_pixels = NULL;
+    int locked_pitch = 0;
+
+    /* NULL texture must fail cleanly */
+    CHECK(!SDL_GenerateTextureMipmap(NULL));
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+    SDL_SetBooleanProperty(props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, true);
+    tex = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    REQUIRE(tex != NULL);
+
+    if (SDL_strcmp(driver, "software") == 0) {
+        CHECK(!SDL_GenerateTextureMipmap(tex));
+        SDL_DestroyTexture(tex);
+        DestroyRenderer(renderer);
+        return;
+    }
+
+    /* Fill 16x16 alternating red/blue checkerboard (little-endian RGBA32 bytes: R,G,B,A) */
+    for (y = 0; y < 16; ++y) {
+        for (x = 0; x < 16; ++x) {
+            const bool red = (((x + y) & 1) == 0);
+            pixels[y * 16 + x] = red ? 0xFF0000FFu : 0xFFFF0000u;
+        }
+    }
+    REQUIRE(SDL_UpdateTexture(tex, NULL, pixels, 16 * 4));
+    REQUIRE(SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR));
+    REQUIRE(SDL_GenerateTextureMipmap(tex));
+
+    /* Draw 16x16 checkerboard downscaled to 1x1 and verify mipmap averaging (~purple) */
+    {
+        SDL_FRect dst = { 4.0f, 4.0f, 1.0f, 1.0f };
+        SDL_Rect sample = { 4, 4, 1, 1 };
+        SDL_Surface *readback;
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+
+        Clear(renderer, 0x00FF00);
+        REQUIRE(SDL_RenderTexture(renderer, tex, NULL, &dst));
+        readback = SDL_RenderReadPixels(renderer, &sample);
+        REQUIRE(readback != NULL);
+        REQUIRE(SDL_ReadSurfacePixel(readback, 0, 0, &r, &g, &b, &a));
+        CHECK(r >= 100 && r <= 155);
+        CHECK(g <= 20);
+        CHECK(b >= 100 && b <= 155);
+        SDL_DestroySurface(readback);
+    }
+
+    /* Streaming texture: locked must fail, unlocked must succeed */
+    stream_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 8, 8);
+    REQUIRE(stream_tex != NULL);
+    REQUIRE(SDL_LockTexture(stream_tex, NULL, &locked_pixels, &locked_pitch));
+    CHECK(!SDL_GenerateTextureMipmap(stream_tex));
+    SDL_memset(locked_pixels, 0xFF, (size_t)locked_pitch * 8);
+    SDL_UnlockTexture(stream_tex);
+    CHECK(SDL_GenerateTextureMipmap(stream_tex));
+
+    /* Target texture: drawing then generating mipmaps must flush and succeed */
+    target_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 8, 8);
+    REQUIRE(target_tex != NULL);
+    REQUIRE(SDL_SetRenderTarget(renderer, target_tex));
+    Clear(renderer, 0xFF00FF);
+    CHECK(SDL_GenerateTextureMipmap(target_tex));
+    REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+
+    SDL_DestroyTexture(target_tex);
+    SDL_DestroyTexture(stream_tex);
+    SDL_DestroyTexture(tex);
+    DestroyRenderer(renderer);
+}
+
+static void generate_texture_mipmap(void)
+{
+    RunWithDrivers(SOFTWARE | OPENGL | OPENGLES2, CheckGenerateTextureMipmap);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -2189,6 +2279,7 @@ int main(int argc, char *argv[])
         { "window_shape_with_viewport", window_shape_with_viewport },
         { "streaming_vbo_rendering_and_fallback", streaming_vbo_rendering_and_fallback },
         { "gles2_extra_texture_formats", gles2_extra_texture_formats },
+        { "generate_texture_mipmap", generate_texture_mipmap },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

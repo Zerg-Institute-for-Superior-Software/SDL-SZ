@@ -114,6 +114,7 @@ typedef struct
     PFNGLFRAMEBUFFERTEXTURE2DEXTPROC glFramebufferTexture2DEXT;
     PFNGLBINDFRAMEBUFFEREXTPROC glBindFramebufferEXT;
     PFNGLCHECKFRAMEBUFFERSTATUSEXTPROC glCheckFramebufferStatusEXT;
+    void (APIENTRY *glGenerateMipmap)(GLenum target);
 
     // Shader support
     GL_ShaderContext *shaders;
@@ -163,6 +164,7 @@ typedef struct
     SDL_ScaleMode texture_scale_mode;
     SDL_TextureAddressMode texture_address_mode_u;
     SDL_TextureAddressMode texture_address_mode_v;
+    bool has_mipmaps;
 } GL_TextureData;
 
 static const char *GL_TranslateError(GLenum error)
@@ -427,11 +429,11 @@ static bool convert_format(Uint32 pixel_format, GLint *internalFormat, GLenum *f
     return true;
 }
 
-static bool SetTextureScaleMode(GL_RenderData *data, GLenum textype, SDL_PixelFormat format, SDL_ScaleMode scaleMode)
+static bool SetTextureScaleModeMipmaps(GL_RenderData *data, GLenum textype, SDL_PixelFormat format, SDL_ScaleMode scaleMode, bool has_mipmaps)
 {
     switch (scaleMode) {
     case SDL_SCALEMODE_NEAREST:
-        data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, has_mipmaps ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST);
         data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         break;
     case SDL_SCALEMODE_PIXELART:    // Uses linear sampling if supported
@@ -440,10 +442,7 @@ static bool SetTextureScaleMode(GL_RenderData *data, GLenum textype, SDL_PixelFo
             data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             break;
         }
-        SDL_FALLTHROUGH;
-    case SDL_SCALEMODE_LINEAR:
         if (format == SDL_PIXELFORMAT_INDEX8) {
-            // We'll do linear sampling in the shader
             data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         } else {
@@ -451,10 +450,25 @@ static bool SetTextureScaleMode(GL_RenderData *data, GLenum textype, SDL_PixelFo
             data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         }
         break;
+    case SDL_SCALEMODE_LINEAR:
+        if (format == SDL_PIXELFORMAT_INDEX8) {
+            // We'll do linear sampling in the shader
+            data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        } else {
+            data->glTexParameteri(textype, GL_TEXTURE_MIN_FILTER, has_mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+            data->glTexParameteri(textype, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        }
+        break;
     default:
         return SDL_SetError("Unknown texture scale mode: %d", scaleMode);
     }
     return true;
+}
+
+static bool SetTextureScaleMode(GL_RenderData *data, GLenum textype, SDL_PixelFormat format, SDL_ScaleMode scaleMode)
+{
+    return SetTextureScaleModeMipmaps(data, textype, format, scaleMode, false);
 }
 
 static GLint TranslateAddressMode(SDL_TextureAddressMode addressMode)
@@ -1025,6 +1039,39 @@ static void GL_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     GL_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
 }
 
+static bool GL_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GL_RenderData *renderdata = (GL_RenderData *)renderer->internal;
+    GL_TextureData *data = (GL_TextureData *)texture->internal;
+    const GLenum textype = renderdata->textype;
+
+    if (!renderdata->glGenerateMipmap) {
+        return SDL_Unsupported();
+    }
+    if (textype != GL_TEXTURE_2D) {
+        return SDL_SetError("Mipmaps are not supported for non-2D OpenGL texture targets");
+    }
+    if (texture->format == SDL_PIXELFORMAT_INDEX8) {
+        return SDL_Unsupported();
+    }
+
+    GL_ActivateRenderer(renderer);
+
+    if (texture != renderdata->drawstate.texture) {
+        if (renderdata->GL_ARB_multitexture_supported) {
+            renderdata->glActiveTextureARB(GL_TEXTURE0_ARB);
+        }
+        renderdata->glBindTexture(textype, data->texture);
+        renderdata->drawstate.texture = texture;
+    }
+
+    renderdata->glGenerateMipmap(textype);
+    data->has_mipmaps = true;
+    SetTextureScaleModeMipmaps(renderdata, textype, texture->format, data->texture_scale_mode, true);
+
+    return GL_CheckError("glGenerateMipmap()", renderer);
+}
+
 static bool GL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     GL_RenderData *data = (GL_RenderData *)renderer->internal;
@@ -1370,7 +1417,7 @@ static bool SetCopyState(GL_RenderData *data, const SDL_RenderCommand *cmd)
 
             data->glActiveTextureARB(GL_TEXTURE0);
         }
-        if (!SetTextureScaleMode(data, textype, texture->format, cmd->data.draw.texture_scale_mode)) {
+        if (!SetTextureScaleModeMipmaps(data, textype, texture->format, cmd->data.draw.texture_scale_mode, texturedata->has_mipmaps)) {
             return false;
         }
 
@@ -2143,6 +2190,16 @@ static bool GL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Pr
     } else {
         SDL_SetError("Can't create render targets, GL_EXT_framebuffer_object not available");
         goto error;
+    }
+
+    if (real_major >= 3 || SDL_GL_ExtensionSupported("GL_ARB_framebuffer_object")) {
+        data->glGenerateMipmap = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glGenerateMipmap");
+    }
+    if (!data->glGenerateMipmap && data->GL_EXT_framebuffer_object_supported) {
+        data->glGenerateMipmap = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glGenerateMipmapEXT");
+    }
+    if (data->glGenerateMipmap) {
+        renderer->GenerateTextureMipmap = GL_GenerateTextureMipmap;
     }
 
     if ((real_major >= 3) || SDL_GL_ExtensionSupported("GL_EXT_framebuffer_sRGB") || SDL_GL_ExtensionSupported("GL_ARB_framebuffer_sRGB")) {

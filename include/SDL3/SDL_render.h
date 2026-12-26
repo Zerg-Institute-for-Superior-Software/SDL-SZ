@@ -779,6 +779,12 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSur
  *   to maxCLL / SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT for HDR10
  *   content. If this is defined and larger than the output HDR headroom, the
  *   content will be tone mapped to fit.
+ * - `SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN`: true if the texture should
+ *   allocate mipmap levels for use with SDL_GenerateTextureMipmap(). Default
+ *   is false. Note that OpenGL and OpenGL ES 2 also support generating
+ *   mipmaps without setting this property, while explicit backends such as
+ *   Direct3D 11, Metal, and GPU require it at texture creation time. (since
+ *   SDL 3.6.0)
  *
  * With the direct3d11 renderer:
  *
@@ -920,6 +926,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithPro
 #define SDL_PROP_TEXTURE_CREATE_PALETTE_POINTER                 "SDL.texture.create.palette"
 #define SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT           "SDL.texture.create.SDR_white_point"
 #define SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT              "SDL.texture.create.HDR_headroom"
+#define SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN                 "SDL.texture.create.mipmaps"
 #define SDL_PROP_TEXTURE_CREATE_D3D11_TEXTURE_POINTER           "SDL.texture.create.d3d11.texture"
 #define SDL_PROP_TEXTURE_CREATE_D3D11_TEXTURE_U_POINTER         "SDL.texture.create.d3d11.texture_u"
 #define SDL_PROP_TEXTURE_CREATE_D3D11_TEXTURE_V_POINTER         "SDL.texture.create.d3d11.texture_v"
@@ -1632,6 +1639,32 @@ extern SDL_DECLSPEC bool SDLCALL SDL_LockTextureToSurface(SDL_Texture *texture, 
  * \sa SDL_LockTexture
  */
 extern SDL_DECLSPEC void SDLCALL SDL_UnlockTexture(SDL_Texture *texture);
+
+/**
+ * Generate mipmaps for a texture.
+ *
+ * This generates a mipmap chain from the base level of the texture, which can
+ * improve visual quality when downscaling the texture in subsequent draw
+ * calls. After updating the texture contents, call this function again to
+ * regenerate mipmaps.
+ *
+ * On explicit GPU backends (such as Direct3D 11, Metal, and GPU), the texture
+ * must be created with `SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN` set to true.
+ * Not every renderer supports mipmap generation; unsupported renderers return
+ * false and set the error string accordingly.
+ *
+ * \param texture the texture to generate mipmaps for.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateTextureWithProperties
+ * \sa SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GenerateTextureMipmap(SDL_Texture *texture);
 
 /**
  * Set a texture as the current rendering target.

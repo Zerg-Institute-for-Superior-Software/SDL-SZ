@@ -173,6 +173,7 @@ typedef struct METAL_ShaderPipelines
 @property(nonatomic, assign) BOOL nv12;
 @property(nonatomic, assign) size_t conversionBufferOffset;
 @property(nonatomic, assign) BOOL hasdata;
+@property(nonatomic, assign) BOOL has_mipmaps;
 @property(nonatomic, retain) id<MTLBuffer> lockedbuffer;
 @property(nonatomic, assign) SDL_Rect lockedrect;
 @end
@@ -791,10 +792,15 @@ static bool METAL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
             return SDL_SetError("Texture format %s not supported by Metal", SDL_GetPixelFormatName(texture->format));
         }
 
+        BOOL yuv = (texture->format == SDL_PIXELFORMAT_YV12 || texture->format == SDL_PIXELFORMAT_IYUV || texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_I0FL || texture->format == SDL_PIXELFORMAT_I4FL);
+        BOOL nv12 = (texture->format == SDL_PIXELFORMAT_NV12 || texture->format == SDL_PIXELFORMAT_NV21 || texture->format == SDL_PIXELFORMAT_P010);
+        BOOL want_mipmaps = (!yuv && !nv12 && texture->format != SDL_PIXELFORMAT_INDEX8 && !surface &&
+                             SDL_GetBooleanProperty(create_props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, false)) ? YES : NO;
+
         mtltexdesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixfmt
                                                                         width:(NSUInteger)texture->w
                                                                        height:(NSUInteger)texture->h
-                                                                    mipmapped:NO];
+                                                                    mipmapped:want_mipmaps];
 
         if (texture->access == SDL_TEXTUREACCESS_TARGET) {
             mtltexdesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
@@ -815,10 +821,8 @@ static bool METAL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
             return SDL_SetError("Texture allocation failed");
         }
         texturedata.mtltexture = mtltexture;
+        texturedata.has_mipmaps = (want_mipmaps || mtltexture.mipmapLevelCount > 1) ? YES : NO;
         SDL_SetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_METAL_TEXTURE_POINTER, (__bridge void *)mtltexture);
-
-        BOOL yuv = (texture->format == SDL_PIXELFORMAT_YV12 || texture->format == SDL_PIXELFORMAT_IYUV || texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_I0FL || texture->format == SDL_PIXELFORMAT_I4FL);
-        BOOL nv12 = (texture->format == SDL_PIXELFORMAT_NV12 || texture->format == SDL_PIXELFORMAT_NV21 || texture->format == SDL_PIXELFORMAT_P010);
 
         if (yuv) {
             mtltexdesc.pixelFormat = pixfmt;
@@ -1251,6 +1255,41 @@ static void METAL_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 
         texturedata.lockedbuffer = nil; // Retained property, so it calls release.
         texturedata.hasdata = YES;
+    }
+}
+
+static bool METAL_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    @autoreleasepool {
+        SDL3METAL_RenderData *data = (__bridge SDL3METAL_RenderData *)renderer->internal;
+        SDL3METAL_TextureData *texturedata = (__bridge SDL3METAL_TextureData *)texture->internal;
+
+        if (!texturedata || !texturedata.mtltexture || !texturedata.has_mipmaps) {
+            return SDL_SetError("Texture was not created with SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN");
+        }
+        if (texturedata.mtltexture.mipmapLevelCount <= 1) {
+            return true;
+        }
+
+        if (data.mtlcmdencoder != nil) {
+            [data.mtlcmdencoder endEncoding];
+            data.mtlcmdencoder = nil;
+        }
+        if (data.mtlcmdbuffer == nil) {
+            data.mtlcmdbuffer = [data.mtlcmdqueue commandBuffer];
+        }
+        if (data.mtlcmdbuffer == nil) {
+            return SDL_SetError("Failed to create Metal command buffer");
+        }
+
+        id<MTLBlitCommandEncoder> blitcmd = [data.mtlcmdbuffer blitCommandEncoder];
+        if (blitcmd == nil) {
+            return SDL_SetError("Failed to create Metal blit command encoder");
+        }
+        [blitcmd generateMipmapsForTexture:texturedata.mtltexture];
+        [blitcmd endEncoding];
+        texturedata.hasdata = YES;
+        return true;
     }
 }
 
@@ -1759,11 +1798,17 @@ static id<MTLSamplerState> GetSampler(SDL3METAL_RenderData *data, SDL_PixelForma
         case SDL_SCALEMODE_NEAREST:
             samplerdesc.minFilter = MTLSamplerMinMagFilterNearest;
             samplerdesc.magFilter = MTLSamplerMinMagFilterNearest;
+            samplerdesc.mipFilter = MTLSamplerMipFilterNearest;
             break;
         case SDL_SCALEMODE_PIXELART:    // Uses linear sampling
+            samplerdesc.minFilter = MTLSamplerMinMagFilterLinear;
+            samplerdesc.magFilter = MTLSamplerMinMagFilterLinear;
+            samplerdesc.mipFilter = MTLSamplerMipFilterNotMipmapped;
+            break;
         case SDL_SCALEMODE_LINEAR:
             samplerdesc.minFilter = MTLSamplerMinMagFilterLinear;
             samplerdesc.magFilter = MTLSamplerMinMagFilterLinear;
+            samplerdesc.mipFilter = MTLSamplerMipFilterLinear;
             break;
         default:
             SDL_SetError("Unknown scale mode: %d", scale_mode);
@@ -2712,6 +2757,7 @@ static bool METAL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
         renderer->UpdateTextureNV = METAL_UpdateTextureNV;
         renderer->LockTexture = METAL_LockTexture;
         renderer->UnlockTexture = METAL_UnlockTexture;
+        renderer->GenerateTextureMipmap = METAL_GenerateTextureMipmap;
         renderer->SetRenderTarget = METAL_SetRenderTarget;
         renderer->QueueSetViewport = METAL_QueueSetViewport;
         renderer->QueueSetDrawColor = METAL_QueueNoOp;

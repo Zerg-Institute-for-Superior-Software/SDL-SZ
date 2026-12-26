@@ -1594,6 +1594,86 @@ static void d3d11_live_resize_and_flip_discard(void)
     CloseRenderer();
 }
 
+static void d3d11_generate_texture_mipmap(void)
+{
+    SDL_PropertiesID props;
+    SDL_Texture *plain;
+    SDL_Texture *mip_tex;
+    SDL_Texture *stream_mip;
+    Uint8 pixels[16 * 16 * 4];
+    int x, y;
+    void *locked_pixels = NULL;
+    int locked_pitch = 0;
+
+    OpenRenderer("direct3d11");
+    if (!renderer) {
+        SKIP("direct3d11 renderer is not available");
+    }
+
+    /* Without SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, D3D11 rejects mipmap generation cleanly */
+    plain = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 16, 16);
+    REQUIRE(plain != NULL);
+    CHECK(!SDL_GenerateTextureMipmap(plain));
+    SDL_DestroyTexture(plain);
+
+    /* With SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, D3D11 generates full mip chain and samples it */
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, 16);
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, 16);
+    SDL_SetBooleanProperty(props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, true);
+    mip_tex = SDL_CreateTextureWithProperties(renderer, props);
+    REQUIRE(mip_tex != NULL);
+
+    for (y = 0; y < 16; ++y) {
+        for (x = 0; x < 16; ++x) {
+            Uint8 *p = &pixels[(y * 16 + x) * 4];
+            const bool red = (((x + y) & 1) == 0);
+            p[0] = red ? 255 : 0;
+            p[1] = 0;
+            p[2] = red ? 0 : 255;
+            p[3] = 255;
+        }
+    }
+    REQUIRE(SDL_UpdateTexture(mip_tex, NULL, pixels, 16 * 4));
+    REQUIRE(SDL_SetTextureScaleMode(mip_tex, SDL_SCALEMODE_LINEAR));
+    REQUIRE(SDL_GenerateTextureMipmap(mip_tex));
+
+    {
+        SDL_FRect dst = { 4.0f, 4.0f, 1.0f, 1.0f };
+        SDL_Rect sample = { 4, 4, 1, 1 };
+        SDL_Surface *readback;
+        Uint8 r = 0, g = 0, b = 0, a = 0;
+
+        Clear(0, 255, 0);
+        REQUIRE(SDL_RenderTexture(renderer, mip_tex, NULL, &dst));
+        readback = SDL_RenderReadPixels(renderer, &sample);
+        REQUIRE(readback != NULL);
+        REQUIRE(SDL_ReadSurfacePixel(readback, 0, 0, &r, &g, &b, &a));
+        CHECK(r >= 100 && r <= 155);
+        CHECK(g <= 20);
+        CHECK(b >= 100 && b <= 155);
+        SDL_DestroySurface(readback);
+    }
+
+    /* Streaming mipmapped texture: lock rejects mipmap generation, unlock + generate succeeds */
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+    stream_mip = SDL_CreateTextureWithProperties(renderer, props);
+    SDL_DestroyProperties(props);
+    REQUIRE(stream_mip != NULL);
+    REQUIRE(SDL_LockTexture(stream_mip, NULL, &locked_pixels, &locked_pitch));
+    CHECK(!SDL_GenerateTextureMipmap(stream_mip));
+    SDL_memset(locked_pixels, 0xFF, (size_t)locked_pitch * 16);
+    SDL_UnlockTexture(stream_mip);
+    CHECK(SDL_GenerateTextureMipmap(stream_mip));
+
+    SDL_DestroyTexture(stream_mip);
+    SDL_DestroyTexture(mip_tex);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1626,6 +1706,7 @@ int main(int argc, char *argv[])
         { "d3d12_update_after_failed_present", d3d12_update_after_failed_present },
         { "d3d12_failed_present_with_debug_layer", d3d12_failed_present_with_debug_layer },
         { "d3d12_viewport_resets_scissor_rect", d3d12_viewport_resets_scissor_rect },
+        { "d3d11_generate_texture_mipmap", d3d11_generate_texture_mipmap },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

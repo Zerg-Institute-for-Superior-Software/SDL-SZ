@@ -157,6 +157,8 @@ typedef struct GPU_TextureData
     SDL_GPUTransferBuffer *transfer_buffer;
     Uint32 transfer_buffer_size;
     SDL_GPUTransferBuffer *locked_transfer_buffer;
+    Uint32 num_levels;
+    bool mipmaps_enabled;
     int pitch;
     SDL_Rect locked_rect;
     const float *YCbCr_matrix;
@@ -408,6 +410,17 @@ static void GPU_DestroyPalette(SDL_Renderer *renderer, SDL_TexturePalette *palet
     }
 }
 
+static Uint32 GPU_CalcMipLevels(int w, int h)
+{
+    Uint32 levels = 1;
+    int dim = SDL_max(w, h);
+    while (dim > 1) {
+        dim >>= 1;
+        levels++;
+    }
+    return levels;
+}
+
 static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_PropertiesID create_props)
 {
     GPU_RenderData *renderdata = (GPU_RenderData *)renderer->internal;
@@ -476,7 +489,20 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
         }
     }
 
-    if (texture->access == SDL_TEXTUREACCESS_TARGET) {
+    const bool is_planar_or_indexed =
+        (texture->format == SDL_PIXELFORMAT_INDEX8 ||
+         texture->format == SDL_PIXELFORMAT_YV12 ||
+         texture->format == SDL_PIXELFORMAT_IYUV ||
+         texture->format == SDL_PIXELFORMAT_I0FL ||
+         texture->format == SDL_PIXELFORMAT_I444 ||
+         texture->format == SDL_PIXELFORMAT_I4FL ||
+         texture->format == SDL_PIXELFORMAT_NV12 ||
+         texture->format == SDL_PIXELFORMAT_NV21 ||
+         texture->format == SDL_PIXELFORMAT_P010);
+    const bool want_mipmaps = !is_planar_or_indexed &&
+                              SDL_GetBooleanProperty(create_props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, false);
+
+    if (texture->access == SDL_TEXTUREACCESS_TARGET || want_mipmaps) {
         usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     }
 
@@ -484,7 +510,7 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
     SDL_zero(tci);
     tci.format = format;
     tci.layer_count_or_depth = 1;
-    tci.num_levels = 1;
+    tci.num_levels = want_mipmaps ? GPU_CalcMipLevels(texture->w, texture->h) : 1;
     tci.usage = usage;
     tci.width = texture->w;
     tci.height = texture->h;
@@ -494,11 +520,15 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
     data->texture = SDL_GetPointerProperty(create_props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, NULL);
     if (data->texture) {
         data->external_texture = true;
+        data->num_levels = tci.num_levels;
+        data->mipmaps_enabled = want_mipmaps;
     } else {
         data->texture = SDL_CreateGPUTexture(renderdata->device, &tci);
         if (!data->texture) {
             return false;
         }
+        data->num_levels = tci.num_levels;
+        data->mipmaps_enabled = want_mipmaps;
     }
 
     SDL_PropertiesID props = SDL_GetTextureProperties(texture);
@@ -1146,6 +1176,31 @@ static void GPU_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     if (tbuf != data->transfer_buffer) {
         SDL_ReleaseGPUTransferBuffer(renderdata->device, tbuf);
     }
+}
+
+static bool GPU_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    GPU_RenderData *renderdata = (GPU_RenderData *)renderer->internal;
+    GPU_TextureData *data = (GPU_TextureData *)texture->internal;
+
+    if (!data->mipmaps_enabled) {
+        return SDL_SetError("Texture was not created with SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN");
+    }
+    if (data->num_levels <= 1) {
+        return true;
+    }
+    if (renderdata->state.render_pass) {
+        SDL_EndGPURenderPass(renderdata->state.render_pass);
+        renderdata->state.render_pass = NULL;
+    }
+
+    SDL_GPUCommandBuffer *cbuf = GPU_GetCommandBuffer(renderdata);
+    if (!cbuf) {
+        return false;
+    }
+
+    SDL_GenerateMipmapsForGPUTexture(cbuf, data->texture);
+    return true;
 }
 
 static bool GPU_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
@@ -2479,6 +2534,7 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
     renderer->UpdateTextureNV = GPU_UpdateTextureNV;
     renderer->LockTexture = GPU_LockTexture;
     renderer->UnlockTexture = GPU_UnlockTexture;
+    renderer->GenerateTextureMipmap = GPU_GenerateTextureMipmap;
     renderer->SetRenderTarget = GPU_SetRenderTarget;
     renderer->QueueSetViewport = GPU_QueueNoOp;
     renderer->QueueSetDrawColor = GPU_QueueNoOp;

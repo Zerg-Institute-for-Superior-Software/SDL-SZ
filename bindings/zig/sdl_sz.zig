@@ -2,7 +2,7 @@
 // Licensed under the zlib license (see LICENSE.txt).
 const std = @import("std");
 
-pub const total_api_count: usize = 1528;
+pub const total_api_count: usize = 1529;
 pub const native_api_count: usize = 142;
 
 pub const Error = error{ SdlError, InvalidBufferLength };

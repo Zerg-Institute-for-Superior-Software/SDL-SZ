@@ -1573,3 +1573,4 @@
 #define SDL_SetMenuItemEnabled SDL_SetMenuItemEnabled_REAL
 #define SDL_DestroyMenuItem SDL_DestroyMenuItem_REAL
 #define SDL_SetmacOSAnimationCallback SDL_SetmacOSAnimationCallback_REAL
+#define SDL_GenerateTextureMipmap SDL_GenerateTextureMipmap_REAL

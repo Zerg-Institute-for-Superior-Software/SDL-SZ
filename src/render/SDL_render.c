@@ -1916,7 +1916,9 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
             SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, closest_format) &&
             SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, native_access) &&
             SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, texture->w) &&
-            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, texture->h)) {
+            SDL_SetNumberProperty(native_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, texture->h) &&
+            (!SDL_GetBooleanProperty(props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, false) ||
+             SDL_SetBooleanProperty(native_props, SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN, true))) {
             texture->native = SDL_CreateTextureWithProperties(renderer, native_props);
         }
         SDL_DestroyProperties(native_props);
@@ -3078,7 +3080,11 @@ bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, 
         rect->x < 0 || rect->y < 0 ||
         rect->w > texture->w || rect->h > texture->h ||
         rect->x > texture->w - rect->w || rect->y > texture->h - rect->h) {
-        return SDL_LockTextureOutside(texture, rect, pixels, pitch);
+        if (SDL_LockTextureOutside(texture, rect, pixels, pitch)) {
+            texture->locked = true;
+            return true;
+        }
+        return false;
     }
 
 #ifdef SDL_HAVE_YUV
@@ -3086,20 +3092,36 @@ bool SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect, void **pixels, 
         if (!FlushRenderCommandsIfTextureNeeded(texture)) {
             return false;
         }
-        return SDL_LockTextureYUV(texture, rect, pixels, pitch);
+        if (SDL_LockTextureYUV(texture, rect, pixels, pitch)) {
+            texture->locked = true;
+            return true;
+        }
+        return false;
     } else
 #endif
     if (texture->palette_surface) {
-        return SDL_LockTexturePaletteSurface(texture, rect, pixels, pitch);
+        if (SDL_LockTexturePaletteSurface(texture, rect, pixels, pitch)) {
+            texture->locked = true;
+            return true;
+        }
+        return false;
     } else if (texture->native) {
         // Calls a real SDL_LockTexture/SDL_UnlockTexture on unlock, flushing then.
-        return SDL_LockTextureNative(texture, rect, pixels, pitch);
+        if (SDL_LockTextureNative(texture, rect, pixels, pitch)) {
+            texture->locked = true;
+            return true;
+        }
+        return false;
     } else {
         SDL_Renderer *renderer = texture->renderer;
         if (!FlushRenderCommandsIfTextureNeeded(texture)) {
             return false;
         }
-        return renderer->LockTexture(renderer, texture, rect, pixels, pitch);
+        if (renderer->LockTexture(renderer, texture, rect, pixels, pitch)) {
+            texture->locked = true;
+            return true;
+        }
+        return false;
     }
 }
 
@@ -3225,6 +3247,37 @@ void SDL_UnlockTexture(SDL_Texture *texture)
     }
     SDL_free(texture->locked_outside);
     texture->locked_outside = NULL;
+    texture->locked = false;
+}
+
+bool SDL_GenerateTextureMipmap(SDL_Texture *texture)
+{
+    SDL_Renderer *renderer;
+
+    CHECK_TEXTURE_MAGIC(texture, false);
+
+    if (texture->locked) {
+        return SDL_SetError("Cannot generate mipmaps while texture is locked");
+    }
+
+    if (texture->native) {
+        return SDL_GenerateTextureMipmap(texture->native);
+    }
+
+    renderer = texture->renderer;
+    if (!renderer->GenerateTextureMipmap) {
+        return SDL_Unsupported();
+    }
+
+    if (renderer->target == texture) {
+        if (!FlushRenderCommands(renderer)) {
+            return false;
+        }
+    } else if (!FlushRenderCommandsIfTextureNeeded(texture)) {
+        return false;
+    }
+
+    return renderer->GenerateTextureMipmap(renderer, texture);
 }
 
 static bool SetRenderTargetInternal(SDL_Renderer *renderer, SDL_Texture *texture)
