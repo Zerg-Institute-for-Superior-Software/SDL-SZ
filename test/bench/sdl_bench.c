@@ -221,6 +221,13 @@ static void run_memcpy_64k(BenchContext *ctx)
     ctx->sink ^= st->dst[st->size - 1u];
 }
 
+static void run_crc32_64k(BenchContext *ctx)
+{
+    MemBenchState *st = (MemBenchState *)ctx->state;
+    const Uint32 crc = SDL_crc32(0u, st->src, st->size);
+    ctx->sink ^= (Uint64)crc;
+}
+
 typedef struct QSortBenchState
 {
     Sint32 *src;
@@ -724,6 +731,7 @@ typedef struct RenderBenchState
     SDL_Surface *target;
     SDL_Renderer *renderer;
     SDL_FRect rects[64];
+    SDL_Vertex verts[64 * 3];
 } RenderBenchState;
 
 static bool setup_render_batch(BenchContext *ctx)
@@ -744,10 +752,23 @@ static bool setup_render_batch(BenchContext *ctx)
         return false;
     }
     for (int i = 0; i < 64; ++i) {
-        st->rects[i].x = (float)((i * 19) % 220);
-        st->rects[i].y = (float)((i * 31) % 220);
+        const float bx = (float)((i * 19) % 210);
+        const float by = (float)((i * 31) % 210);
+        st->rects[i].x = bx;
+        st->rects[i].y = by;
         st->rects[i].w = 24.0f;
         st->rects[i].h = 24.0f;
+
+        SDL_FColor c = { 0.85f, 0.31f, 0.16f, 1.0f };
+        st->verts[i * 3 + 0].position.x = bx;
+        st->verts[i * 3 + 0].position.y = by;
+        st->verts[i * 3 + 0].color = c;
+        st->verts[i * 3 + 1].position.x = bx + 36.0f;
+        st->verts[i * 3 + 1].position.y = by + 10.0f;
+        st->verts[i * 3 + 1].color = c;
+        st->verts[i * 3 + 2].position.x = bx + 12.0f;
+        st->verts[i * 3 + 2].position.y = by + 36.0f;
+        st->verts[i * 3 + 2].color = c;
     }
     ctx->state = st;
     ctx->bytes_per_iter = 256u * 256u * 4u;
@@ -762,6 +783,16 @@ static void run_render_batch(BenchContext *ctx)
     (void)SDL_RenderClear(st->renderer);
     (void)SDL_SetRenderDrawColor(st->renderer, 220, 80, 40, 255);
     (void)SDL_RenderFillRects(st->renderer, st->rects, 64);
+    (void)SDL_RenderPresent(st->renderer);
+    ctx->sink ^= ((const Uint8 *)st->target->pixels)[0];
+}
+
+static void run_render_triangles(BenchContext *ctx)
+{
+    RenderBenchState *st = (RenderBenchState *)ctx->state;
+    (void)SDL_SetRenderDrawColor(st->renderer, 16, 24, 32, 255);
+    (void)SDL_RenderClear(st->renderer);
+    (void)SDL_RenderGeometry(st->renderer, NULL, st->verts, 64 * 3, NULL, 0);
     (void)SDL_RenderPresent(st->renderer);
     ctx->sink ^= ((const Uint8 *)st->target->pixels)[0];
 }
@@ -787,6 +818,7 @@ static const BenchCase g_cases[] = {
     { "memcpy_64k", "memory", setup_mem_64k, run_memcpy_64k, teardown_mem, 200 },
     { "memset4_1m", "memory", setup_mem_1m, run_memset4_64k, teardown_mem, 100 },
     { "memcpy_1m", "memory", setup_mem_1m, run_memcpy_64k, teardown_mem, 100 },
+    { "crc32_64k", "stdlib", setup_mem_64k, run_crc32_64k, teardown_mem, 200 },
     { "surface_fill_rgb565_256", "surface", setup_fill_rgb565_256, run_surface_fill_rgb565, teardown_surface, 200 },
     { "surface_blit_copy_256", "surface", setup_blit_copy, run_surface_blit, teardown_surface, 100 },
     { "surface_blit_copy_1080p", "surface", setup_blit_copy_1080p, run_surface_blit, teardown_surface, 40 },
@@ -797,6 +829,7 @@ static const BenchCase g_cases[] = {
     { "surface_yuv_to_rgb_256", "surface", setup_yuv_to_rgb, run_yuv_to_rgb, teardown_surface, 100 },
     { "surface_nv12_to_rgb_720p", "surface", setup_nv12_to_rgb_720p, run_nv12_to_rgb, teardown_surface, 50 },
     { "render_software_batch_64", "render", setup_render_batch, run_render_batch, teardown_render_batch, 80 },
+    { "render_software_triangles_64", "render", setup_render_batch, run_render_triangles, teardown_render_batch, 80 },
     { "audio_mix_f32_4096", "audio", setup_audio_mix, run_audio_mix, teardown_audio, 200 },
     { "audio_convert_s16_f32_4096", "audio", setup_audio_convert_s16_to_f32, run_audio_convert_s16_to_f32, teardown_audio, 150 },
     { "audio_resample_44k_to_48k", "audio", setup_audio_resample, run_audio_resample, teardown_audio, 100 },
