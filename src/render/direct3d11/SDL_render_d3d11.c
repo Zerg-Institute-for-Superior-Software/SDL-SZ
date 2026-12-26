@@ -181,6 +181,8 @@ typedef struct
     ID3D11SamplerState *samplers[RENDER_SAMPLER_COUNT];
     D3D_FEATURE_LEVEL featureLevel;
     bool pixelSizeChanged;
+    int backBufferWidth;
+    int backBufferHeight;
 
     // Rasterizers
     ID3D11RasterizerState *mainRasterizer;
@@ -385,6 +387,8 @@ static void D3D11_ReleaseAll(SDL_Renderer *renderer)
 
         data->swapEffect = (DXGI_SWAP_EFFECT)0;
         data->rotation = DXGI_MODE_ROTATION_UNSPECIFIED;
+        data->backBufferWidth = 0;
+        data->backBufferHeight = 0;
         data->currentOffscreenRenderTargetView = NULL;
         data->currentRenderTargetView = NULL;
         data->currentRasterizerState = NULL;
@@ -887,6 +891,10 @@ static HRESULT D3D11_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
     if (SDL_GetWindowFlags(renderer->window) & SDL_WINDOW_TRANSPARENT) {
         swapChainDesc.Scaling = DXGI_SCALING_STRETCH;
         swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    } else if (WIN_IsWindows10OrGreater()) {
+        /* Prefer FLIP_DISCARD on Windows 10+ so DWM can discard intermediate frames
+         * during live window moves/resizes and use Independent Flip without stalling. */
+        swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     } else {
         swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; // All Windows Store apps must use this SwapEffect.
     }
@@ -899,6 +907,15 @@ static HRESULT D3D11_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
                                                             &swapChainDesc,
                                                             NULL, // Allow on all displays.
                                                             &data->swapChain);
+        if (FAILED(result) && swapChainDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
+            swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            result = IDXGIFactory2_CreateSwapChainForCoreWindow(data->dxgiFactory,
+                                                                (IUnknown *)data->d3dDevice,
+                                                                coreWindow,
+                                                                &swapChainDesc,
+                                                                NULL,
+                                                                &data->swapChain);
+        }
         if (FAILED(result)) {
             WIN_SetErrorFromHRESULT("IDXGIFactory2::CreateSwapChainForCoreWindow", result);
             goto done;
@@ -919,6 +936,16 @@ static HRESULT D3D11_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
                                                       NULL,
                                                       NULL, // Allow on all displays.
                                                       &data->swapChain);
+        if (FAILED(result) && swapChainDesc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
+            swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            result = IDXGIFactory2_CreateSwapChainForHwnd(data->dxgiFactory,
+                                                          (IUnknown *)data->d3dDevice,
+                                                          hwnd,
+                                                          &swapChainDesc,
+                                                          NULL,
+                                                          NULL,
+                                                          &data->swapChain);
+        }
         if (FAILED(result)) {
             WIN_SetErrorFromHRESULT("IDXGIFactory2::CreateSwapChainForHwnd", result);
             goto done;
@@ -1010,9 +1037,6 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
     HRESULT result = S_OK;
     int w, h;
 
-    // Release the previous render target view
-    D3D11_ReleaseMainRenderTargetView(renderer);
-
     /* The width and height of the swap chain must be based on the display's
      * non-rotated size.
      */
@@ -1025,7 +1049,22 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
         h = tmp;
     }
 
+    if (data->swapChain && data->mainRenderTargetView &&
+        w > 0 && h > 0 &&
+        w == data->backBufferWidth && h == data->backBufferHeight) {
+        // Avoid redundant IDXGISwapChain::ResizeBuffers GPU stalls when dimensions did not change
+        data->pixelSizeChanged = false;
+        return S_OK;
+    }
+
+    // Release the previous render target view
+    D3D11_ReleaseMainRenderTargetView(renderer);
+    data->backBufferWidth = 0;
+    data->backBufferHeight = 0;
+
     if (data->swapChain) {
+        // Flush deferred RTV unbind so ResizeBuffers does not see stale references
+        ID3D11DeviceContext_Flush(data->d3dContext);
         // If the swap chain already exists, resize it.
         result = IDXGISwapChain_ResizeBuffers(data->swapChain,
                                               0,
@@ -1047,7 +1086,8 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
 
     // Set the proper rotation for the swap chain.
     if (WIN_IsWindows8OrGreater()) {
-        if (data->swapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) {
+        if (data->swapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL ||
+            data->swapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
             result = IDXGISwapChain1_SetRotation(data->swapChain, data->rotation);
             if (FAILED(result)) {
                 WIN_SetErrorFromHRESULT("IDXGISwapChain1::SetRotation", result);
@@ -1074,6 +1114,9 @@ static HRESULT D3D11_CreateWindowSizeDependentResources(SDL_Renderer *renderer)
         WIN_SetErrorFromHRESULT("ID3D11Device::CreateRenderTargetView", result);
         goto done;
     }
+
+    data->backBufferWidth = w;
+    data->backBufferHeight = h;
 
     /* Set the swap chain target immediately, so that a target is always set
      * even before we get to SetDrawState. Without this it's possible to hit
@@ -1127,7 +1170,8 @@ static void D3D11_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *eve
 {
     D3D11_RenderData *data = (D3D11_RenderData *)renderer->internal;
 
-    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+        event->type == SDL_EVENT_WINDOW_RESIZED) {
         data->pixelSizeChanged = true;
     }
 }
@@ -2733,6 +2777,20 @@ static bool D3D11_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
 
     if (!rendererData->d3dDevice) {
         return SDL_SetError("Device lost and couldn't be recovered");
+    }
+
+    if (!rendererData->pixelSizeChanged && renderer->window) {
+        int cur_w = 0, cur_h = 0;
+        SDL_GetWindowSizeInPixels(renderer->window, &cur_w, &cur_h);
+        if (D3D11_IsDisplayRotated90Degrees(rendererData->rotation)) {
+            int tmp = cur_w;
+            cur_w = cur_h;
+            cur_h = tmp;
+        }
+        if (cur_w > 0 && cur_h > 0 &&
+            (cur_w != rendererData->backBufferWidth || cur_h != rendererData->backBufferHeight)) {
+            rendererData->pixelSizeChanged = true;
+        }
     }
 
     if (rendererData->pixelSizeChanged) {

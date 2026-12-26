@@ -1502,6 +1502,98 @@ static void d3d12_viewport_resets_scissor_rect(void)
     CloseRenderer();
 }
 
+/* D3D11 must use FLIP_DISCARD on Windows 10+, skip redundant ResizeBuffers, and
+ * resize synchronously when an application draws inside a resize event watch registered
+ * before the renderer was created. */
+typedef struct D3D11LiveResizeCtx
+{
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    int callback_draws;
+    int bad_dimensions;
+} D3D11LiveResizeCtx;
+
+static bool SDLCALL D3D11LiveResizeWatch(void *userdata, SDL_Event *event)
+{
+    D3D11LiveResizeCtx *ctx = (D3D11LiveResizeCtx *)userdata;
+    if ((event->type == SDL_EVENT_WINDOW_RESIZED || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) &&
+        ctx->renderer && event->window.windowID == SDL_GetWindowID(ctx->window)) {
+        int expected_w = 0, expected_h = 0;
+        SDL_Surface *surface;
+
+        SDL_GetWindowSizeInPixels(ctx->window, &expected_w, &expected_h);
+        SDL_SetRenderDrawColor(ctx->renderer, 0, 200, 100, 255);
+        SDL_RenderClear(ctx->renderer);
+        surface = SDL_RenderReadPixels(ctx->renderer, NULL);
+        if (!surface || surface->w != expected_w || surface->h != expected_h) {
+            ++ctx->bad_dimensions;
+        }
+        SDL_DestroySurface(surface);
+        SDL_RenderPresent(ctx->renderer);
+        ++ctx->callback_draws;
+    }
+    return true;
+}
+
+static void d3d11_live_resize_and_flip_discard(void)
+{
+    static const int sizes[][2] = { { 128, 96 }, { 200, 140 }, { 96, 72 }, { 160, 120 } };
+    D3D11LiveResizeCtx ctx;
+    IDXGISwapChain1 *swapchain;
+    DXGI_SWAP_CHAIN_DESC1 desc;
+    int i;
+
+    SDL_zero(ctx);
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "windows", SDL_HINT_OVERRIDE);
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D11_WARP, "1");
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    window = SDL_CreateWindow("", IMAGE_W, IMAGE_H, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    ctx.window = window;
+
+    /* Register the app event watch BEFORE creating the renderer so the app sees
+     * resize events before SDL_RendererEventWatch does. */
+    REQUIRE(SDL_AddEventWatch(D3D11LiveResizeWatch, &ctx));
+
+    renderer = SDL_CreateRenderer(window, "direct3d11");
+    if (!renderer) {
+        SDL_RemoveEventWatch(D3D11LiveResizeWatch, &ctx);
+        SDL_DestroyWindow(window);
+        window = NULL;
+        SDL_Quit();
+        SKIP("direct3d11 renderer is not available");
+    }
+    ctx.renderer = renderer;
+
+    swapchain = (IDXGISwapChain1 *)SDL_GetPointerProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, NULL);
+    REQUIRE(swapchain != NULL);
+    SDL_zero(desc);
+    REQUIRE(SUCCEEDED(IDXGISwapChain1_GetDesc1(swapchain, &desc)));
+    CHECK_INT((int)desc.SwapEffect, (int)DXGI_SWAP_EFFECT_FLIP_DISCARD);
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        REQUIRE(SDL_SetWindowSize(window, sizes[i][0], sizes[i][1]));
+        REQUIRE(SDL_SyncWindow(window));
+        SDL_zero(desc);
+        REQUIRE(SUCCEEDED(IDXGISwapChain1_GetDesc1(swapchain, &desc)));
+        CHECK_INT((int)desc.Width, sizes[i][0]);
+        CHECK_INT((int)desc.Height, sizes[i][1]);
+    }
+    CHECK(ctx.callback_draws >= (int)SDL_arraysize(sizes));
+    CHECK_INT(ctx.bad_dimensions, 0);
+
+    CHECK(SDL_SetRenderVSync(renderer, 0));
+    Clear(10, 20, 30);
+    CHECK(SDL_RenderPresent(renderer));
+    CHECK(SDL_SetRenderVSync(renderer, 1));
+    Clear(30, 40, 50);
+    CHECK(SDL_RenderPresent(renderer));
+
+    SDL_RemoveEventWatch(D3D11LiveResizeWatch, &ctx);
+    CloseRenderer();
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1523,6 +1615,7 @@ int main(int argc, char *argv[])
         { "d3d11_resize_after_device_lost", d3d11_resize_after_device_lost },
         { "d3d11_failed_resize", d3d11_failed_resize },
         { "d3d11_resize_during_render_target", d3d11_resize_during_render_target },
+        { "d3d11_live_resize_and_flip_discard", d3d11_live_resize_and_flip_discard },
         { "d3d12_textures_after_failed_creation", d3d12_textures_after_failed_creation },
         { "d3d12_too_many_textures", d3d12_too_many_textures },
         { "d3d9_palette_scale_modes", d3d9_palette_scale_modes },
