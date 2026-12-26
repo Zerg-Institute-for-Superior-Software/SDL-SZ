@@ -263,8 +263,13 @@ extern NSApplication *NSApp;
 @property CGFloat contentsScale;
 @end
 
+@interface NSTextInputContext : NSObject
+- (BOOL)handleEvent:(NSEvent *)event;
+@end
+
 @interface NSView : NSResponder
 - (instancetype)initWithFrame:(NSRect)frame;
+- (NSTextInputContext *)inputContext;
 @property BOOL wantsBestResolutionOpenGLSurface;
 @property BOOL wantsLayer;
 @property(strong) CALayer *layer;

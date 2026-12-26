@@ -98,6 +98,7 @@ add_cocoa_regression_test(clipboard
 add_cocoa_regression_test(keyboard
     CASES
         option_as_alt_hint
+        ime_cjk_reconversion
 )
 
 add_cocoa_regression_test(messagebox

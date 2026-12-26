@@ -281,11 +281,26 @@ static NSArray<NSScreen *> *fake_screens;
 
 @end
 
+@implementation NSTextInputContext
+
+- (BOOL)handleEvent:(NSEvent *)event
+{
+    (void)event;
+    return NO;
+}
+
+@end
+
 @implementation NSView
 
 - (instancetype)initWithFrame:(NSRect)frame
 {
     return [super init];
+}
+
+- (NSTextInputContext *)inputContext
+{
+    return nil;
 }
 
 @end
