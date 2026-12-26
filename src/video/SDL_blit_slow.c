@@ -388,11 +388,11 @@ static float half_to_float(Uint16 unValue)
     FP32 o;
 
     h.u = unValue;
-    o.u = (h.u & 0x7fff) << 13;     // exponent/mantissa bits
-    o.f *= magic.f;                 // exponent adjust
-    if (o.f >= was_infnan.f)        // make sure Inf/NaN survive
-        o.u |= 255 << 23;
-    o.u |= (h.u & 0x8000) << 16;    // sign bit
+    o.u = ((Uint32)(h.u & 0x7fffu)) << 13;    // exponent/mantissa bits
+    o.f *= magic.f;                           // exponent adjust
+    if (o.f >= was_infnan.f)                  // make sure Inf/NaN survive
+        o.u |= 255u << 23;
+    o.u |= ((Uint32)(h.u & 0x8000u)) << 16;   // sign bit
     return o.f;
 }
 
