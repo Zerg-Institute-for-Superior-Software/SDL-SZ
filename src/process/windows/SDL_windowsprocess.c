@@ -175,6 +175,10 @@ static bool join_arguments(const char * const *args, LPWSTR *args_out)
         *args_out = NULL;
         return SDL_SetError("Executable path can't contain double quotes");
     }
+    if (batch_file && SDL_strchr(args[0], '%') != NULL) {
+        *args_out = NULL;
+        return SDL_SetError("Batch file path can't contain percent signs");
+    }
 
     len = 0;
     for (i = 0; args[i]; i++) {
@@ -585,15 +589,18 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID 
     result = true;
 
 done:
-    if (startup_info.hStdInput != INVALID_HANDLE_VALUE &&
+    if (startup_info.hStdInput != NULL &&
+        startup_info.hStdInput != INVALID_HANDLE_VALUE &&
         startup_info.hStdInput != stdin_pipe[READ_END]) {
         CloseHandle(startup_info.hStdInput);
     }
-    if (startup_info.hStdOutput != INVALID_HANDLE_VALUE &&
+    if (startup_info.hStdOutput != NULL &&
+        startup_info.hStdOutput != INVALID_HANDLE_VALUE &&
         startup_info.hStdOutput != stdout_pipe[WRITE_END]) {
         CloseHandle(startup_info.hStdOutput);
     }
-    if (startup_info.hStdError != INVALID_HANDLE_VALUE &&
+    if (startup_info.hStdError != NULL &&
+        startup_info.hStdError != INVALID_HANDLE_VALUE &&
         startup_info.hStdError != stderr_pipe[WRITE_END]) {
         CloseHandle(startup_info.hStdError);
     }

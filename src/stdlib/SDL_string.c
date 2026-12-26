@@ -1082,11 +1082,10 @@ size_t SDL_utf8strlcpy(SDL_OUT_Z_CAP(dst_bytes) char *dst, const char *src, size
     size_t bytes = 0;
 
 	if (dst_bytes > 0) {
-		size_t src_bytes = SDL_strlen(src);
 		size_t i = 0;
 		size_t trailing_bytes = 0;
 
-		bytes = SDL_min(src_bytes, dst_bytes - 1);
+		bytes = SDL_strnlen(src, dst_bytes - 1);
 		if (bytes) {
 			unsigned char c = (unsigned char)src[bytes - 1];
 			if (UTF8_IsLeadByte(c)) {
@@ -1100,6 +1099,9 @@ size_t SDL_utf8strlcpy(SDL_OUT_Z_CAP(dst_bytes) char *dst, const char *src, size
 							bytes = i;
 						}
 
+						break;
+					}
+					if (!UTF8_IsTrailingByte(c)) {
 						break;
 					}
 				}
@@ -1720,7 +1722,16 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                 suppress = true;
                 ++fmt;
             }
-            fmt += SDL_ScanLong(fmt, 0, 10, &count);
+            count = 0;
+            while (*fmt >= '0' && *fmt <= '9') {
+                int digit = *fmt - '0';
+                if (count <= (SDL_MAX_SINT32 - digit) / 10) {
+                    count = count * 10 + digit;
+                } else {
+                    count = SDL_MAX_SINT32;
+                }
+                ++fmt;
+            }
 
             if (*fmt == 'c') {
                 if (!count) {
@@ -1988,37 +1999,39 @@ int SDL_vsscanf(const char *text, SDL_SCANF_FORMAT_STRING const char *fmt, va_li
                     break;
                 case 'n':
                     text = before_space;
-                    switch (inttype) {
-                    case DO_CHAR:
-                    {
-                        signed char *valuep = va_arg(ap, signed char *);
-                        *valuep = (signed char)(text - start);
-                    } break;
-                    case DO_SHORT:
-                    {
-                        short *valuep = va_arg(ap, short *);
-                        *valuep = (short)(text - start);
-                    } break;
-                    case DO_INT:
-                    {
-                        int *valuep = va_arg(ap, int *);
-                        *valuep = (int)(text - start);
-                    } break;
-                    case DO_LONG:
-                    {
-                        long *valuep = va_arg(ap, long *);
-                        *valuep = (long)(text - start);
-                    } break;
-                    case DO_LONGLONG:
-                    {
-                        long long *valuep = va_arg(ap, long long *);
-                        *valuep = (long long)(text - start);
-                    } break;
-                    case DO_SIZE_T:
-                    {
-                        size_t *valuep = va_arg(ap, size_t *);
-                        *valuep = (size_t)(text - start);
-                    } break;
+                    if (!suppress) {
+                        switch (inttype) {
+                        case DO_CHAR:
+                        {
+                            signed char *valuep = va_arg(ap, signed char *);
+                            *valuep = (signed char)(text - start);
+                        } break;
+                        case DO_SHORT:
+                        {
+                            short *valuep = va_arg(ap, short *);
+                            *valuep = (short)(text - start);
+                        } break;
+                        case DO_INT:
+                        {
+                            int *valuep = va_arg(ap, int *);
+                            *valuep = (int)(text - start);
+                        } break;
+                        case DO_LONG:
+                        {
+                            long *valuep = va_arg(ap, long *);
+                            *valuep = (long)(text - start);
+                        } break;
+                        case DO_LONGLONG:
+                        {
+                            long long *valuep = va_arg(ap, long long *);
+                            *valuep = (long long)(text - start);
+                        } break;
+                        case DO_SIZE_T:
+                        {
+                            size_t *valuep = va_arg(ap, size_t *);
+                            *valuep = (size_t)(text - start);
+                        } break;
+                        }
                     }
                     done = true;
                     break;
@@ -3100,15 +3113,21 @@ int SDL_vswprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, const wcha
     char *utf8buf;
     int result;
 
-    if (utf8len < sizeof (tinybuf)) {   // whole thing fit in the stack buffer, just use that copy.
+    if ((size_t)utf8len < sizeof (tinybuf)) {   // whole thing fit in the stack buffer, just use that copy.
         utf8buf = tinybuf;
     } else {  // didn't fit in the stack buffer, allocate the needed space and run it again.
-        utf8buf = smallbuf = SDL_small_alloc(char, utf8len + 1, &isstack);
+        if (utf8len == SDL_MAX_SINT32) {
+            SDL_free(fmt_utf8);
+            SDL_OutOfMemory();
+            return -1;
+        }
+        const size_t utf8cap = (size_t)utf8len + 1;
+        utf8buf = smallbuf = SDL_small_alloc(char, utf8cap, &isstack);
         if (!smallbuf) {
             SDL_free(fmt_utf8);
             return -1;  // oh well.
         }
-        const int utf8len2 = SDL_vsnprintf_utf8(smallbuf, utf8len + 1, fmt_utf8, ap);
+        const int utf8len2 = SDL_vsnprintf_utf8(smallbuf, utf8cap, fmt_utf8, ap);
         if (utf8len2 < 0) {
             SDL_small_free(smallbuf, isstack);
             SDL_free(fmt_utf8);
@@ -3204,9 +3223,14 @@ int SDL_vasprintf(char **strp, SDL_PRINTF_FORMAT_STRING const char *fmt, va_list
         }
 
         // Else try again with more space
+        if (result == SDL_MAX_SINT32) {
+            SDL_free(p);
+            SDL_OutOfMemory();
+            return -1;
+        }
         size = result + 1; // Precisely what is needed
 
-        np = (char *)SDL_realloc(p, size);
+        np = (char *)SDL_realloc(p, (size_t)size);
         if (!np) {
             SDL_free(p);
             return -1;

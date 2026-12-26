@@ -39,7 +39,7 @@ SDL_iconv_t SDL_iconv_open(const char *tocode, const char *fromcode)
 
 int SDL_iconv_close(SDL_iconv_t cd)
 {
-    if ((size_t)cd == SDL_ICONV_ERROR) {
+    if (!cd || (size_t)cd == SDL_ICONV_ERROR) {
         return -1;
     }
     return iconv_close((iconv_t)((uintptr_t)cd));
@@ -49,7 +49,7 @@ size_t SDL_iconv(SDL_iconv_t cd,
           const char **inbuf, size_t *inbytesleft,
           char **outbuf, size_t *outbytesleft)
 {
-    if ((size_t)cd == SDL_ICONV_ERROR) {
+    if (!cd || (size_t)cd == SDL_ICONV_ERROR) {
         return SDL_ICONV_ERROR;
     }
     /* iconv's second parameter may or may not be `const char const *` depending on the
@@ -238,7 +238,7 @@ size_t SDL_iconv(SDL_iconv_t cd,
     Uint32 ch = 0;
     size_t total;
 
-    if ((size_t)cd == SDL_ICONV_ERROR) {
+    if (!cd || (size_t)cd == SDL_ICONV_ERROR) {
         return SDL_ICONV_ERROR;
     }
     if (!inbuf || !*inbuf) {
@@ -255,60 +255,60 @@ size_t SDL_iconv(SDL_iconv_t cd,
 
     switch (cd->src_fmt) {
     case ENCODING_UTF16:
-        // Scan for a byte order marker
+        // Inspect leading byte order marker at offset 0 only
+        if (srclen < 2) {
+            return srclen == 0 ? 0 : SDL_ICONV_EINVAL;
+        }
         {
-            Uint8 *p = (Uint8 *)src;
-            size_t n = srclen / 2;
-            while (n) {
-                if (p[0] == 0xFF && p[1] == 0xFE) {
-                    cd->src_fmt = ENCODING_UTF16LE;
-                    break;
-                } else if (p[0] == 0xFE && p[1] == 0xFF) {
-                    cd->src_fmt = ENCODING_UTF16BE;
-                    break;
-                }
-                p += 2;
-                --n;
-            }
-            if (n == 0) {
-                // We can't tell, default to host order
-                cd->src_fmt = ENCODING_UTF16NATIVE;
-            } else if (p == (Uint8 *)src) {
-                // The byte order marker is not a part of the text
+            const Uint8 *p = (const Uint8 *)src;
+            if (p[0] == 0xFF && p[1] == 0xFE) {
+                cd->src_fmt = ENCODING_UTF16LE;
                 src += 2;
                 srclen -= 2;
                 *inbuf = src;
-                *inbytesleft = srclen;
+                if (inbytesleft) {
+                    *inbytesleft = srclen;
+                }
+            } else if (p[0] == 0xFE && p[1] == 0xFF) {
+                cd->src_fmt = ENCODING_UTF16BE;
+                src += 2;
+                srclen -= 2;
+                *inbuf = src;
+                if (inbytesleft) {
+                    *inbytesleft = srclen;
+                }
+            } else {
+                // No leading BOM, default to host order
+                cd->src_fmt = ENCODING_UTF16NATIVE;
             }
         }
         break;
     case ENCODING_UTF32:
-        // Scan for a byte order marker
+        // Inspect leading byte order marker at offset 0 only
+        if (srclen < 4) {
+            return srclen == 0 ? 0 : SDL_ICONV_EINVAL;
+        }
         {
-            Uint8 *p = (Uint8 *)src;
-            size_t n = srclen / 4;
-            while (n) {
-                if (p[0] == 0xFF && p[1] == 0xFE &&
-                    p[2] == 0x00 && p[3] == 0x00) {
-                    cd->src_fmt = ENCODING_UTF32LE;
-                    break;
-                } else if (p[0] == 0x00 && p[1] == 0x00 &&
-                           p[2] == 0xFE && p[3] == 0xFF) {
-                    cd->src_fmt = ENCODING_UTF32BE;
-                    break;
-                }
-                p += 4;
-                --n;
-            }
-            if (n == 0) {
-                // We can't tell, default to host order
-                cd->src_fmt = ENCODING_UTF32NATIVE;
-            } else if (p == (Uint8 *)src) {
-                // The byte order marker is not a part of the text
+            const Uint8 *p = (const Uint8 *)src;
+            if (p[0] == 0xFF && p[1] == 0xFE && p[2] == 0x00 && p[3] == 0x00) {
+                cd->src_fmt = ENCODING_UTF32LE;
                 src += 4;
                 srclen -= 4;
                 *inbuf = src;
-                *inbytesleft = srclen;
+                if (inbytesleft) {
+                    *inbytesleft = srclen;
+                }
+            } else if (p[0] == 0x00 && p[1] == 0x00 && p[2] == 0xFE && p[3] == 0xFF) {
+                cd->src_fmt = ENCODING_UTF32BE;
+                src += 4;
+                srclen -= 4;
+                *inbuf = src;
+                if (inbytesleft) {
+                    *inbytesleft = srclen;
+                }
+            } else {
+                // No leading BOM, default to host order
+                cd->src_fmt = ENCODING_UTF32NATIVE;
             }
         }
         break;
@@ -320,7 +320,10 @@ size_t SDL_iconv(SDL_iconv_t cd,
         if (dstlen < 2) {
             return SDL_ICONV_E2BIG;
         }
-        *(Uint16 *)dst = UNICODE_BOM;
+        {
+            const Uint16 bom16 = UNICODE_BOM;
+            SDL_memcpy(dst, &bom16, sizeof(bom16));
+        }
         dst += 2;
         dstlen -= 2;
         cd->dst_fmt = ENCODING_UTF16NATIVE;
@@ -332,7 +335,10 @@ size_t SDL_iconv(SDL_iconv_t cd,
         if (dstlen < 4) {
             return SDL_ICONV_E2BIG;
         }
-        *(Uint32 *)dst = UNICODE_BOM;
+        {
+            const Uint32 bom32 = UNICODE_BOM;
+            SDL_memcpy(dst, &bom32, sizeof(bom32));
+        }
         dst += 4;
         dstlen -= 4;
         cd->dst_fmt = ENCODING_UTF32NATIVE;
@@ -790,7 +796,7 @@ size_t SDL_iconv(SDL_iconv_t cd,
 
 int SDL_iconv_close(SDL_iconv_t cd)
 {
-    if (cd == (SDL_iconv_t)-1) {
+    if (!cd || cd == (SDL_iconv_t)-1) {
         return -1;
     }
     SDL_free(cd);
@@ -804,6 +810,7 @@ char *SDL_iconv_string(const char *tocode, const char *fromcode, const char *inb
     SDL_iconv_t cd;
     char *string;
     size_t stringsize;
+    size_t allocsize;
     char *outbuf;
     size_t outbytesleft;
     size_t retCode = 0;
@@ -819,8 +826,13 @@ char *SDL_iconv_string(const char *tocode, const char *fromcode, const char *inb
         return NULL;
     }
 
-    stringsize = inbytesleft;
-    string = (char *)SDL_malloc(stringsize + sizeof(Uint32));
+    stringsize = (inbytesleft > 16) ? inbytesleft : 16;
+    if (!SDL_size_add_check_overflow(stringsize, sizeof(Uint32), &allocsize)) {
+        SDL_iconv_close(cd);
+        SDL_OutOfMemory();
+        return NULL;
+    }
+    string = (char *)SDL_malloc(allocsize);
     if (!string) {
         SDL_iconv_close(cd);
         return NULL;
@@ -835,15 +847,23 @@ char *SDL_iconv_string(const char *tocode, const char *fromcode, const char *inb
         switch (retCode) {
         case SDL_ICONV_E2BIG:
         {
-            const ptrdiff_t diff = (ptrdiff_t) (outbuf - string);
+            const size_t diff = (size_t)(outbuf - string);
             char *oldstring = string;
-            stringsize *= 2;
-            string = (char *)SDL_realloc(string, stringsize + sizeof(Uint32));
+            size_t newsize;
+            if (!SDL_size_mul_check_overflow(stringsize, 2, &newsize) ||
+                !SDL_size_add_check_overflow(newsize, sizeof(Uint32), &allocsize)) {
+                SDL_free(oldstring);
+                SDL_iconv_close(cd);
+                SDL_OutOfMemory();
+                return NULL;
+            }
+            string = (char *)SDL_realloc(string, allocsize);
             if (!string) {
                 SDL_free(oldstring);
                 SDL_iconv_close(cd);
                 return NULL;
             }
+            stringsize = newsize;
             outbuf = string + diff;
             outbytesleft = stringsize - diff;
             SDL_memset(outbuf, 0, sizeof(Uint32));

@@ -57,7 +57,11 @@ bool SDL_SetErrorV(SDL_PRINTF_FORMAT_STRING const char *fmt, va_list ap)
         result = SDL_vsnprintf(errinfo->str, errinfo->len, fmt, ap2);
         va_end(ap2);
 
-        if (result >= 0 && (size_t)result >= errinfo->len && error->realloc_func) {
+        if (result < 0) {
+            if (!errinfo->str) {
+                errinfo->error = SDL_ErrorCodeNone;
+            }
+        } else if ((size_t)result >= errinfo->len && error->realloc_func) {
             size_t len = (size_t)result + 1;
             char *str = (char *)error->realloc_func(errinfo->str, len);
             if (str) {
@@ -94,7 +98,7 @@ const char *SDL_GetError(void)
     const SDL_ErrorInfo *errinfo = &error->info[error->current];
     switch (errinfo->error) {
     case SDL_ErrorCodeGeneric:
-        return errinfo->str;
+        return errinfo->str ? errinfo->str : "";
     case SDL_ErrorCodeOutOfMemory:
         return "Out of memory";
     default:

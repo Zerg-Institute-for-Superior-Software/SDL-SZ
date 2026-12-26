@@ -94,6 +94,8 @@ Sint64 SDL_GetAsyncIOSize(SDL_AsyncIO *asyncio)
     return asyncio->iface.size(asyncio->userdata);
 }
 
+static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue);
+
 static bool RequestAsyncIO(bool reading, SDL_AsyncIO *asyncio, void *ptr, Uint64 offset, Uint64 size, SDL_AsyncIOQueue *queue, void *userdata)
 {
     CHECK_PARAM(!asyncio) {
@@ -137,7 +139,22 @@ static bool RequestAsyncIO(bool reading, SDL_AsyncIO *asyncio, void *ptr, Uint64
         SDL_AddAtomicInt(&queue->tasks_inflight, -1);
         SDL_LockMutex(asyncio->lock);
         LINKED_LIST_UNLINK(task, asyncio);
+        SDL_AsyncIOTask *closing = asyncio->closing;
+        SDL_AsyncIOQueue *closing_queue = NULL;
+        if (closing && (LINKED_LIST_START(asyncio->tasks, asyncio) == NULL)) {
+            closing_queue = closing->queue;
+            LINKED_LIST_PREPEND(closing, asyncio->tasks, asyncio);
+            SDL_AddAtomicInt(&closing_queue->tasks_inflight, 1);
+            const bool async_close_task_was_queued = asyncio->iface.close(asyncio->userdata, closing);
+            if (!async_close_task_was_queued) {
+                SDL_AddAtomicInt(&closing_queue->tasks_inflight, -1);
+                LINKED_LIST_UNLINK(closing, asyncio);
+            }
+        }
         SDL_UnlockMutex(asyncio->lock);
+        if (closing_queue) {
+            UnrefAsyncIOQueue(closing_queue);
+        }
         SDL_free(task);
         task = NULL;
     }
@@ -217,8 +234,6 @@ SDL_AsyncIOQueue *SDL_CreateAsyncIOQueue(void)
     return queue;
 }
 
-static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue);
-
 static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *outcome)
 {
     if (!task || !outcome) {
@@ -252,6 +267,7 @@ static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *out
         SDL_assert(async_close_task_was_queued);  // !!! FIXME: if this fails to queue the task, we're leaking resources!
         if (!async_close_task_was_queued) {
             SDL_AddAtomicInt(&closing_queue->tasks_inflight, -1);
+            LINKED_LIST_UNLINK(closing, asyncio);
         }
     }
     SDL_UnlockMutex(lock);
@@ -279,6 +295,7 @@ static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *out
 
 static void StashAsyncIOTask(SDL_AsyncIOQueue *queue, SDL_AsyncIOTask *task)
 {
+    SDL_LockSpinlock(&queue->flight_stash_lock);
     task->flight_next = NULL;
     if (queue->flight_stashed_tail) {
         queue->flight_stashed_tail->flight_next = task;
@@ -287,10 +304,13 @@ static void StashAsyncIOTask(SDL_AsyncIOQueue *queue, SDL_AsyncIOTask *task)
         queue->flight_stashed_head = task;
         queue->flight_stashed_tail = task;
     }
+    SDL_UnlockSpinlock(&queue->flight_stash_lock);
 }
 
 static SDL_AsyncIOTask *PopStashedAsyncIOTask(SDL_AsyncIOQueue *queue, Uint64 seq_id)
 {
+    SDL_AsyncIOTask *found = NULL;
+    SDL_LockSpinlock(&queue->flight_stash_lock);
     SDL_AsyncIOTask *prev = NULL;
     for (SDL_AsyncIOTask *cur = queue->flight_stashed_head; cur; prev = cur, cur = cur->flight_next) {
         if (seq_id == 0 || cur->flight_seq_id == seq_id) {
@@ -303,10 +323,12 @@ static SDL_AsyncIOTask *PopStashedAsyncIOTask(SDL_AsyncIOQueue *queue, Uint64 se
                 queue->flight_stashed_tail = prev;
             }
             cur->flight_next = NULL;
-            return cur;
+            found = cur;
+            break;
         }
     }
-    return NULL;
+    SDL_UnlockSpinlock(&queue->flight_stash_lock);
+    return found;
 }
 
 // block until any pending tasks complete.

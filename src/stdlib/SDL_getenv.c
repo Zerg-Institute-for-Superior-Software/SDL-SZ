@@ -260,8 +260,15 @@ char **SDL_GetEnvironmentVariables(SDL_Environment *env)
         CountEnvStringsData countdata = { 0, 0 };
         SDL_IterateHashTable(env->strings, CountEnvStrings, &countdata);
 
-        // Allocate memory for the strings
-        result = (char **)SDL_malloc((countdata.count + 1) * sizeof(*result) + countdata.length);
+        // Allocate memory for the strings with overflow guards
+        size_t ptrs_size = 0, total_size = 0;
+        if (SDL_size_add_check_overflow(countdata.count, 1, &ptrs_size) &&
+            SDL_size_mul_check_overflow(ptrs_size, sizeof(*result), &ptrs_size) &&
+            SDL_size_add_check_overflow(ptrs_size, countdata.length, &total_size)) {
+            result = (char **)SDL_malloc(total_size);
+        } else {
+            SDL_OutOfMemory();
+        }
         if (result) {
             // Second pass, copy the strings
             char *string = (char *)(result + countdata.count + 1);
@@ -344,7 +351,7 @@ bool SDL_UnsetEnvironmentVariable(SDL_Environment *env, const char *name)
 
 void SDL_DestroyEnvironment(SDL_Environment *env)
 {
-    if (!env || env == SDL_environment) {
+    if (!env || env == (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment)) {
         return;
     }
 
@@ -600,7 +607,8 @@ const char *SDL_getenv_unsafe(const char *name)
 
         if (length > maxlen) {
             char *temp = (char *)SDL_realloc(string, length);
-            if (!temp)  {
+            if (!temp) {
+                SDL_free(string);
                 return NULL;
             }
             string = temp;

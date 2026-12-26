@@ -55,12 +55,18 @@ static HANDLE SDL_GetWaitableEvent(void)
     if (!event) {
         event = CreateEvent(NULL, FALSE, FALSE, NULL);
         if (event) {
-            SDL_SetTLS(&TLS_event_handle, event, SDL_CleanupWaitableHandle);
+            if (!SDL_SetTLS(&TLS_event_handle, event, SDL_CleanupWaitableHandle)) {
+                CloseHandle(event);
+                return NULL;
+            }
         }
     }
     return event;
 }
 
+#ifndef CREATE_WAITABLE_TIMER_MANUAL_RESET
+#define CREATE_WAITABLE_TIMER_MANUAL_RESET 0x1
+#endif
 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION flag was added in Windows 10 version 1803. */
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
@@ -86,37 +92,65 @@ static HANDLE SDL_GetWaitableTimer(void)
 {
     static SDL_TLSID TLS_timer_handle;
     HANDLE timer;
-    static bool initialized;
+    static SDL_AtomicInt init_state; // 0 = uninit, 1 = initializing, 2 = ready, -1 = unavailable
+    static SDL_AtomicInt high_res_supported; // 0 = unknown, 1 = yes, -1 = no
 
-    if (!initialized) {
-        HMODULE module = GetModuleHandle(TEXT("kernel32.dll"));
-        if (module) {
-            pCreateWaitableTimerExW = (pfnCreateWaitableTimerExW)GetProcAddress(module, "CreateWaitableTimerExW"); // Windows 7 and up
-            if (!pCreateWaitableTimerExW) {
-                pCreateWaitableTimerW = (pfnCreateWaitableTimerW)GetProcAddress(module, "CreateWaitableTimerW");
-            }
-            pSetWaitableTimerEx = (pfnSetWaitableTimerEx)GetProcAddress(module, "SetWaitableTimerEx"); // Windows Vista and up
-            if (!pSetWaitableTimerEx) {
-                pSetWaitableTimer = (pfnSetWaitableTimer)GetProcAddress(module, "SetWaitableTimer");
-            }
-            initialized =
-                (pCreateWaitableTimerExW || pCreateWaitableTimerW) &&
-                (pSetWaitableTimerEx || pSetWaitableTimer);
-        }
-        if (!initialized) {
+    int state = SDL_GetAtomicInt(&init_state);
+    if (state != 2) {
+        if (state == -1) {
             return NULL;
+        }
+        if (SDL_CompareAndSwapAtomicInt(&init_state, 0, 1)) {
+            bool ok = false;
+            HMODULE module = GetModuleHandle(TEXT("kernel32.dll"));
+            if (module) {
+                pCreateWaitableTimerExW = (pfnCreateWaitableTimerExW)GetProcAddress(module, "CreateWaitableTimerExW"); // Windows 7 and up
+                if (!pCreateWaitableTimerExW) {
+                    pCreateWaitableTimerW = (pfnCreateWaitableTimerW)GetProcAddress(module, "CreateWaitableTimerW");
+                }
+                pSetWaitableTimerEx = (pfnSetWaitableTimerEx)GetProcAddress(module, "SetWaitableTimerEx"); // Windows Vista and up
+                if (!pSetWaitableTimerEx) {
+                    pSetWaitableTimer = (pfnSetWaitableTimer)GetProcAddress(module, "SetWaitableTimer");
+                }
+                ok = (pCreateWaitableTimerExW || pCreateWaitableTimerW) &&
+                     (pSetWaitableTimerEx || pSetWaitableTimer);
+            }
+            SDL_SetAtomicInt(&init_state, ok ? 2 : -1);
+            if (!ok) {
+                return NULL;
+            }
+        } else {
+            while ((state = SDL_GetAtomicInt(&init_state)) == 1) {
+                SwitchToThread();
+            }
+            if (state != 2) {
+                return NULL;
+            }
         }
     }
 
     timer = SDL_GetTLS(&TLS_timer_handle);
     if (!timer) {
         if (pCreateWaitableTimerExW) {
-            timer = pCreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            if (SDL_GetAtomicInt(&high_res_supported) != -1) {
+                timer = pCreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                if (timer) {
+                    SDL_SetAtomicInt(&high_res_supported, 1);
+                } else {
+                    SDL_SetAtomicInt(&high_res_supported, -1);
+                }
+            }
+            if (!timer) {
+                timer = pCreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_MANUAL_RESET, TIMER_ALL_ACCESS);
+            }
         } else {
             timer = pCreateWaitableTimerW(NULL, TRUE, NULL);
         }
         if (timer) {
-            SDL_SetTLS(&TLS_timer_handle, timer, SDL_CleanupWaitableHandle);
+            if (!SDL_SetTLS(&TLS_timer_handle, timer, SDL_CleanupWaitableHandle)) {
+                CloseHandle(timer);
+                return NULL;
+            }
         }
     }
     return timer;

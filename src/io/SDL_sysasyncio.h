@@ -58,7 +58,7 @@
     if (item->prefix##next) { \
         item->prefix##next->prefix##prev = item->prefix##prev; \
     } \
-    item->prefix##prev->prefix##next = task->prefix##next; \
+    item->prefix##prev->prefix##next = item->prefix##next; \
     item->prefix##prev = item->prefix##next = NULL; \
 } while (false)
 
@@ -106,6 +106,7 @@ struct SDL_AsyncIOQueue
     SDL_AtomicInt refcount;  // the app has one until it destroys the queue, and each close task that waits for other tasks of its file has one.
     SDL_AsyncIOTask *flight_stashed_head;
     SDL_AsyncIOTask *flight_stashed_tail;
+    SDL_SpinLock flight_stash_lock;
 };
 
 // this interface is kept per-object, even though generally it's going to decide

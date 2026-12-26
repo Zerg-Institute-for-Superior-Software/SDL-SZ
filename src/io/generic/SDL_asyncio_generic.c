@@ -71,24 +71,28 @@ static void SynchronousIO(SDL_AsyncIOTask *task)
     SDL_assert(task->result != SDL_ASYNCIO_CANCELED);  // shouldn't have gotten in here if canceled!
 
     GenericAsyncIOData *data = (GenericAsyncIOData *) task->asyncio->userdata;
-    SDL_IOStream *io = data->io;
-    const size_t size = (size_t) task->requested_size;
     void *ptr = task->buffer;
 
     // this seek won't work if two tasks are reading from the same file at the same time,
     // so we lock here. This makes multiple reads from a single file serialize, but different
     // files will still run in parallel. An app can also open the same file twice to avoid this.
     SDL_LockMutex(data->lock);
-    if (task->type == SDL_ASYNCIO_TASK_CLOSE) {
+    SDL_IOStream *io = data->io;
+    if (!io) {
+        task->result = SDL_ASYNCIO_FAILURE;
+    } else if (task->type == SDL_ASYNCIO_TASK_CLOSE) {
         bool okay = true;
         if (task->flush) {
-            okay = SDL_FlushIO(data->io);
+            okay = SDL_FlushIO(io);
         }
-        okay = SDL_CloseIO(data->io) && okay;
+        okay = SDL_CloseIO(io) && okay;
+        data->io = NULL;
         task->result = okay ? SDL_ASYNCIO_COMPLETE : SDL_ASYNCIO_FAILURE;
-    } else if (SDL_SeekIO(io, (Sint64) task->offset, SDL_IO_SEEK_SET) < 0) {
+    } else if (task->offset > (Uint64)SDL_MAX_SINT64 || task->requested_size > (Uint64)SDL_SIZE_MAX ||
+               SDL_SeekIO(io, (Sint64) task->offset, SDL_IO_SEEK_SET) < 0) {
         task->result = SDL_ASYNCIO_FAILURE;
     } else {
+        const size_t size = (size_t) task->requested_size;
         const bool writing = (task->type == SDL_ASYNCIO_TASK_WRITE);
         task->result_size = (Uint64) (writing ? SDL_WriteIO(io, ptr, size) : SDL_ReadIO(io, ptr, size));
         if (task->result_size == task->requested_size) {
@@ -276,7 +280,7 @@ static Sint64 generic_asyncio_size(void *userdata)
 {
     GenericAsyncIOData *data = (GenericAsyncIOData *) userdata;
     SDL_LockMutex(data->lock);  // this might seek, so it can't run while a task uses the stream.
-    const Sint64 retval = SDL_GetIOSize(data->io);
+    const Sint64 retval = data->io ? SDL_GetIOSize(data->io) : -1;
     SDL_UnlockMutex(data->lock);
     return retval;
 }

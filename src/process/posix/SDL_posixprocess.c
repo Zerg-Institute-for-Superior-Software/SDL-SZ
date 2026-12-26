@@ -260,11 +260,15 @@ static bool GetStreamFD(SDL_PropertiesID props, const char *property, int *resul
 static bool AddFileDescriptorCloseActions(posix_spawn_file_actions_t *fa)
 {
     DIR *dir = opendir("/proc/self/fd");
+    if (!dir) {
+        dir = opendir("/dev/fd");
+    }
     if (dir) {
+        int dir_fd = dirfd(dir);
         struct dirent *entry;
         while ((entry = readdir(dir)) != NULL) {
             int fd = SDL_atoi(entry->d_name);
-            if (fd <= STDERR_FILENO) {
+            if (fd <= STDERR_FILENO || fd == dir_fd) {
                 continue;
             }
 
@@ -279,7 +283,13 @@ static bool AddFileDescriptorCloseActions(posix_spawn_file_actions_t *fa)
         }
         closedir(dir);
     } else {
-        for (int fd = (int)(sysconf(_SC_OPEN_MAX) - 1); fd > STDERR_FILENO; --fd) {
+        long max_fd = sysconf(_SC_OPEN_MAX);
+        if (max_fd <= 0) {
+            max_fd = 1024;
+        } else if (max_fd > 65536) {
+            max_fd = 65536;
+        }
+        for (int fd = (int)(max_fd - 1); fd > STDERR_FILENO; --fd) {
             int flags = fcntl(fd, F_GETFD);
             if (flags < 0 || (flags & FD_CLOEXEC)) {
                 continue;

@@ -549,6 +549,7 @@ bool SDL_SetLogPriorityPrefix(SDL_LogPriority priority, const char *prefix)
         return false;
     }
 
+    SDL_CheckInitLog();
     SDL_LockMutex(SDL_log_function_lock);
     {
         if (SDL_priority_prefixes[priority]) {
@@ -645,10 +646,10 @@ void SDL_LogMessage(int category, SDL_LogPriority priority, SDL_PRINTF_FORMAT_ST
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_OPENHARMONY)
 static const char *GetCategoryPrefix(int category)
 {
-    if (category < SDL_LOG_CATEGORY_RESERVED2) {
+    if (category >= 0 && category < SDL_LOG_CATEGORY_RESERVED2) {
         return SDL_category_names[category];
     }
-    if (category < SDL_LOG_CATEGORY_CUSTOM) {
+    if (category >= 0 && category < SDL_LOG_CATEGORY_CUSTOM) {
         return "RESERVED";
     }
     return "CUSTOM";
@@ -678,8 +679,8 @@ void SDL_LogMessageV(int category, SDL_LogPriority priority, SDL_PRINTF_FORMAT_S
     }
 
     // If message truncated, allocate and re-render
-    if (len >= sizeof(stack_buf)) {
-        if (SDL_size_add_check_overflow(len, 1, &len_plus_term)) {
+    if ((size_t)len >= sizeof(stack_buf)) {
+        if (SDL_size_add_check_overflow((size_t)len, 1, &len_plus_term)) {
             // Allocate exactly what we need, including the zero-terminator
             message = (char *)SDL_malloc(len_plus_term);
             if (!message) {
@@ -688,10 +689,17 @@ void SDL_LogMessageV(int category, SDL_LogPriority priority, SDL_PRINTF_FORMAT_S
             va_copy(aq, ap);
             len = SDL_vsnprintf(message, len_plus_term, fmt, aq);
             va_end(aq);
+            if (len < 0) {
+                SDL_free(message);
+                return;
+            }
+            if ((size_t)len >= len_plus_term) {
+                len = (int)(len_plus_term - 1);
+            }
         } else {
             // Allocation would overflow, use truncated message
             message = stack_buf;
-            len = sizeof(stack_buf);
+            len = (int)SDL_strlen(stack_buf);
         }
     } else {
         message = stack_buf;
@@ -792,27 +800,29 @@ static void SDLCALL SDL_LogOutput(void *userdata, int category, SDL_LogPriority 
         (void)SDL_snprintf(output, length, "%s%s\r\n", GetLogPriorityPrefix(priority), message);
         tstr = WIN_UTF8ToString(output);
 
-        // Output to debugger
-        OutputDebugString(tstr);
+        if (tstr) {
+            // Output to debugger
+            OutputDebugString(tstr);
 
 #if !defined(SDL_PLATFORM_GDK)
-        // Screen output to stderr, if console was attached.
-        if (consoleAttached == CONSOLE_ATTACHED_CONSOLE) {
-            if (!WriteConsole(stderrHandle, tstr, (DWORD)SDL_tcslen(tstr), &charsWritten, NULL)) {
-                OutputDebugString(TEXT("Error calling WriteConsole\r\n"));
-                if (GetLastError() == ERROR_NOT_ENOUGH_MEMORY) {
-                    OutputDebugString(TEXT("Insufficient heap memory to write message\r\n"));
+            // Screen output to stderr, if console was attached.
+            if (consoleAttached == CONSOLE_ATTACHED_CONSOLE) {
+                if (!WriteConsole(stderrHandle, tstr, (DWORD)SDL_tcslen(tstr), &charsWritten, NULL)) {
+                    OutputDebugString(TEXT("Error calling WriteConsole\r\n"));
+                    if (GetLastError() == ERROR_NOT_ENOUGH_MEMORY) {
+                        OutputDebugString(TEXT("Insufficient heap memory to write message\r\n"));
+                    }
+                }
+
+            } else if (consoleAttached == CONSOLE_ATTACHED_FILE) {
+                if (!WriteFile(stderrHandle, output, (DWORD)SDL_strlen(output), &charsWritten, NULL)) {
+                    OutputDebugString(TEXT("Error calling WriteFile\r\n"));
                 }
             }
-
-        } else if (consoleAttached == CONSOLE_ATTACHED_FILE) {
-            if (!WriteFile(stderrHandle, output, (DWORD)SDL_strlen(output), &charsWritten, NULL)) {
-                OutputDebugString(TEXT("Error calling WriteFile\r\n"));
-            }
-        }
 #endif // !defined(SDL_PLATFORM_GDK)
 
-        SDL_free(tstr);
+            SDL_free(tstr);
+        }
         SDL_small_free(output, isstack);
     }
 #elif defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_OPENHARMONY)
@@ -888,6 +898,7 @@ SDL_LogOutputFunction SDL_GetDefaultLogOutputFunction(void)
 
 void SDL_GetLogOutputFunction(SDL_LogOutputFunction *callback, void **userdata)
 {
+    SDL_CheckInitLog();
     SDL_LockMutex(SDL_log_function_lock);
     {
         if (callback) {
@@ -902,6 +913,7 @@ void SDL_GetLogOutputFunction(SDL_LogOutputFunction *callback, void **userdata)
 
 void SDL_SetLogOutputFunction(SDL_LogOutputFunction callback, void *userdata)
 {
+    SDL_CheckInitLog();
     SDL_LockMutex(SDL_log_function_lock);
     {
         SDL_log_function = callback;

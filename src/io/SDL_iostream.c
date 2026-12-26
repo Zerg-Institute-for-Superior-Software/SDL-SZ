@@ -1359,8 +1359,9 @@ static bool dynamic_mem_realloc(IOStreamDynamicMemData *iodata, size_t size)
     }
 
     // We're intentionally allocating more memory than needed so it can be null terminated
-    chunks = (needed / chunksize) + 1;
-    if (!SDL_size_mul_check_overflow(chunks, chunksize, &length)) {
+    if (!SDL_size_add_check_overflow(needed / chunksize, 1, &chunks) ||
+        !SDL_size_mul_check_overflow(chunks, chunksize, &length) ||
+        length <= needed) {
         return SDL_OutOfMemory();
     }
 
@@ -1375,7 +1376,12 @@ static bool dynamic_mem_realloc(IOStreamDynamicMemData *iodata, size_t size)
     iodata->data.here = base + here_offset;
     iodata->data.stop = base + stop_offset;
     iodata->end = base + length;
-    return iodata->props ? SDL_SetPointerProperty(iodata->props, SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, base) : true;
+    if (iodata->props && !SDL_SetPointerProperty(iodata->props, SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, base)) {
+        SDL_ClearProperty(iodata->props, SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER);
+        iodata->props = 0;
+        return false;
+    }
+    return true;
 }
 
 static size_t SDLCALL dynamic_mem_write(void *userdata, const void *ptr, size_t size, SDL_IOStatus *status)
@@ -1502,7 +1508,8 @@ void *SDL_LoadFile_IO(SDL_IOStream *src, size_t *datasize, bool closeio)
         size = FILE_CHUNK_SIZE;
         loading_chunks = true;
     }
-    if (size >= SDL_SIZE_MAX - 1) {
+    if ((Uint64)size >= SDL_SIZE_MAX - 1) {
+        SDL_OutOfMemory();
         goto done;
     }
     data = (char *)SDL_malloc((size_t)(size + 1));
@@ -1513,20 +1520,24 @@ void *SDL_LoadFile_IO(SDL_IOStream *src, size_t *datasize, bool closeio)
     size_total = 0;
     for (;;) {
         if (loading_chunks) {
-            if ((size_total + FILE_CHUNK_SIZE) > size) {
-                size = (size_total + FILE_CHUNK_SIZE);
-                if (size >= SDL_SIZE_MAX - 1) {
+            if (size_total > size - FILE_CHUNK_SIZE) {
+                if ((Uint64)size_total >= SDL_SIZE_MAX - 1 - FILE_CHUNK_SIZE) {
+                    SDL_OutOfMemory();
                     newdata = NULL;
                 } else {
+                    size = (size_total + FILE_CHUNK_SIZE);
                     newdata = (char *)SDL_realloc(data, (size_t)(size + 1));
                 }
                 if (!newdata) {
                     SDL_free(data);
                     data = NULL;
+                    size_total = 0;
                     goto done;
                 }
                 data = newdata;
             }
+        } else if (size_total >= size) {
+            break;
         }
 
         size_read = SDL_ReadIO(src, data + size_total, (size_t)(size - size_total));

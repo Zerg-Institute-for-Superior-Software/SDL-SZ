@@ -535,7 +535,7 @@ static void *SDL_aligned_alloc_internal(size_t alignment, size_t size, bool clea
     if (alignment < sizeof(void *)) {
         alignment = sizeof(void *);
     }
-    padding = (alignment - (size % alignment));
+    padding = (alignment - (size % alignment)) % alignment;
 
     if (SDL_size_add_check_overflow(size, alignment, &size) &&
         SDL_size_add_check_overflow(size, sizeof(void *), &size) &&
@@ -546,13 +546,13 @@ static void *SDL_aligned_alloc_internal(size_t alignment, size_t size, bool clea
             result = (Uint8 *)original + sizeof(original);
 
             // Align the pointer we're going to return
-            result += alignment - (((size_t)result) % alignment);
+            result += (alignment - (((size_t)result) % alignment)) % alignment;
 
             // Store the original pointer right before the returned value
             SDL_memcpy(result - sizeof(original), &original, sizeof(original));
 
-            // Initialize the padding to zero
-            if (padding > 0) {
+            // Initialize the padding to zero (already zeroed when clear_memory is set)
+            if (!clear_memory && padding > 0) {
                 SDL_memset(result + requested_size, 0, padding);
             }
         }
