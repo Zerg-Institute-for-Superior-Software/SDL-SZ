@@ -842,6 +842,55 @@ static void out_of_memory_draws(void)
     DestroyRenderer(renderer);
 }
 
+/* With VSync enabled, vkAcquireNextImageKHR must not spin-wait with UINT64_MAX when
+ * an image isn't ready yet, and must pace via VK_KHR_present_wait when available. */
+static void vsync_acquire_avoids_busy_spin(void)
+{
+    SDL_Renderer *renderer;
+    Uint64 start_ns, elapsed_ns;
+    int frame;
+
+    /* Path 1: Driver without VK_KHR_present_wait returning VK_NOT_READY under VSync */
+    fake.enable_present_wait = false;
+    renderer = CreateRenderer();
+    CHECK(SDL_SetRenderVSync(renderer, 1));
+    DrawRect(renderer, NULL, 1.0f, 2.0f);
+    CHECK(SDL_RenderPresent(renderer));
+
+    fake_queue.num_acquire_calls = 0;
+    fake_queue.last_acquire_timeout = UINT64_MAX;
+    fake_queue.acquire_not_ready_count = 3;
+    start_ns = SDL_GetTicksNS();
+    DrawRect(renderer, NULL, 2.0f, 3.0f);
+    CHECK(SDL_RenderPresent(renderer));
+    elapsed_ns = SDL_GetTicksNS() - start_ns;
+
+    CHECK_INT(fake_queue.acquire_not_ready_count, 0);
+    CHECK_INT(fake_queue.num_acquire_calls, 4);
+    CHECK(fake_queue.last_acquire_timeout == 0);
+    CHECK(elapsed_ns >= 1000000); /* slept during backoff instead of busy-spinning */
+    CHECK_INT(fake.num_errors, 0);
+    DestroyRenderer(renderer);
+
+    /* Path 2: Driver exposing VK_KHR_present_id + VK_KHR_present_wait */
+    SDL_zero(fake);
+    SDL_zero(fake_queue);
+    SDL_zero(fake_render);
+    fake.enable_present_wait = true;
+    renderer = CreateRenderer();
+    CHECK(SDL_SetRenderVSync(renderer, 1));
+    for (frame = 0; frame < 4; ++frame) {
+        DrawRect(renderer, NULL, (float)frame, 1.0f);
+        CHECK(SDL_RenderPresent(renderer));
+    }
+    CHECK_INT((int)fake_queue.last_present_id, 4);
+    CHECK(fake_queue.num_present_waits >= 3);
+    CHECK_INT((int)fake_queue.last_waited_present_id, 3);
+    CHECK(fake_queue.last_acquire_timeout == 0);
+    CHECK_INT(fake.num_errors, 0);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -860,6 +909,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_create", out_of_memory_create },
     { "out_of_memory_swapchain", out_of_memory_swapchain },
     { "out_of_memory_draws", out_of_memory_draws },
+    { "vsync_acquire_avoids_busy_spin", vsync_acquire_avoids_busy_spin },
     { NULL, NULL }
 };
 

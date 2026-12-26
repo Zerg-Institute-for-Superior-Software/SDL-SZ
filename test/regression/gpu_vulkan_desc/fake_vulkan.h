@@ -70,6 +70,7 @@ static struct
     const char *missing_function; /* the library doesn't have this function */
     bool busy; /* nothing that was submitted finishes until SDL waits for it */
     bool enable_debug_utils;
+    bool enable_present_wait;
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
@@ -764,8 +765,16 @@ static VkResult FakeExtensions(const char *const *names, Uint32 num_names, uint3
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *count, VkExtensionProperties *properties)
 {
-    static const char *const names[] = { "VK_KHR_surface", "VK_EXT_debug_utils" };
-    return FakeExtensions(names, fake.enable_debug_utils ? 2 : 1, count, properties);
+    const char *names[4];
+    Uint32 n = 0;
+    names[n++] = "VK_KHR_surface";
+    if (fake.enable_debug_utils) {
+        names[n++] = "VK_EXT_debug_utils";
+    }
+    if (fake.enable_present_wait) {
+        names[n++] = "VK_KHR_get_physical_device_properties2";
+    }
+    return FakeExtensions(names, n, count, properties);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkSetDebugUtilsObjectNameEXT(VkDevice device, const VkDebugUtilsObjectNameInfoEXT *info)
@@ -802,8 +811,15 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdInsertDebugUtilsLabelEXT(VkCommandBu
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice device, const char *layer, uint32_t *count, VkExtensionProperties *properties)
 {
-    static const char *const names[] = { "VK_KHR_swapchain", "VK_KHR_maintenance1" };
-    return FakeExtensions(names, SDL_arraysize(names), count, properties);
+    const char *names[5];
+    Uint32 n = 0;
+    names[n++] = "VK_KHR_swapchain";
+    names[n++] = "VK_KHR_maintenance1";
+    if (fake.enable_present_wait) {
+        names[n++] = "VK_KHR_present_id";
+        names[n++] = "VK_KHR_present_wait";
+    }
+    return FakeExtensions(names, n, count, properties);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceLayerProperties(uint32_t *count, VkLayerProperties *properties)
@@ -831,6 +847,19 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceFeatures(VkPhysicalDev
     size_t i;
     for (i = 0; i < sizeof(*features) / sizeof(*feature); ++i) {
         feature[i] = VK_TRUE;
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceFeatures2KHR(VkPhysicalDevice device, VkPhysicalDeviceFeatures2 *features)
+{
+    VkBaseOutStructure *node;
+    fake_vkGetPhysicalDeviceFeatures(device, &features->features);
+    for (node = (VkBaseOutStructure *)features->pNext; node; node = node->pNext) {
+        if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR) {
+            ((VkPhysicalDevicePresentIdFeaturesKHR *)node)->presentId = fake.enable_present_wait ? VK_TRUE : VK_FALSE;
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR) {
+            ((VkPhysicalDevicePresentWaitFeaturesKHR *)node)->presentWait = fake.enable_present_wait ? VK_TRUE : VK_FALSE;
+        }
     }
 }
 
@@ -958,6 +987,7 @@ static const struct
     FAKE_FUNCTION(vkGetFenceStatus),
     FAKE_FUNCTION(vkGetImageMemoryRequirements),
     FAKE_FUNCTION(vkGetPhysicalDeviceFeatures),
+    FAKE_FUNCTION(vkGetPhysicalDeviceFeatures2KHR),
     FAKE_FUNCTION(vkGetPhysicalDeviceImageFormatProperties),
     FAKE_FUNCTION(vkGetPhysicalDeviceMemoryProperties),
     FAKE_FUNCTION(vkGetPhysicalDeviceProperties),

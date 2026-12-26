@@ -18,4 +18,5 @@ add_sdl_regression_test(render_vulkan
         out_of_memory_create
         out_of_memory_swapchain
         out_of_memory_draws
+        vsync_acquire_avoids_busy_spin
 )

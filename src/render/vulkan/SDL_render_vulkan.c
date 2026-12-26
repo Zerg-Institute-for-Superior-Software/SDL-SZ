@@ -158,8 +158,10 @@ typedef void (*pfnAHardwareBuffer_describe)(const AHardwareBuffer *, AHardwareBu
     VULKAN_INSTANCE_FUNCTION(vkGetPhysicalDeviceSurfacePresentModesKHR) \
     VULKAN_INSTANCE_FUNCTION(vkGetPhysicalDeviceSurfaceSupportKHR)      \
     VULKAN_INSTANCE_FUNCTION(vkQueueWaitIdle)                           \
+    VULKAN_OPTIONAL_INSTANCE_FUNCTION(vkGetPhysicalDeviceFeatures2KHR)              \
     VULKAN_OPTIONAL_DEVICE_FUNCTION(vkDestroySamplerYcbcrConversionKHR)             \
     VULKAN_OPTIONAL_DEVICE_FUNCTION(vkSetHdrMetadataEXT)                            \
+    VULKAN_OPTIONAL_DEVICE_FUNCTION(vkWaitForPresentKHR)                            \
     ANDROID_OPTIONAL_DEVICE_FUNCTION(vkCreateSamplerYcbcrConversionKHR)             \
     ANDROID_OPTIONAL_DEVICE_FUNCTION(vkGetAndroidHardwareBufferPropertiesANDROID)   \
 
@@ -423,6 +425,9 @@ typedef struct
     bool supportsKHRSamplerYCbCrConversion;
     bool supportsKHRExternalMemoryCapabilities;
     bool supportsANDROIDExternalMemoryAndroidHardwareBuffer;
+    bool supportsKHRPresentWait;
+    uint64_t nextPresentId;
+    uint64_t lastPresentedId;
     uint32_t surfaceFormatsAllocatedCount;
     uint32_t surfaceFormatsCount;
     uint32_t swapchainDesiredImageCount;
@@ -1210,8 +1215,43 @@ static VkResult VULKAN_AcquireNextSwapchainImage(SDL_Renderer *renderer)
     VkResult result;
 
     rendererData->currentImageAvailableSemaphore = VK_NULL_HANDLE;
-    result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, UINT64_MAX,
-        rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
+    if (rendererData->vsync != 0) {
+        /* With VSync enabled, avoid entering a driver-internal busy-wait spin inside
+         * vkAcquireNextImageKHR(..., UINT64_MAX) (observed on Linux X11 drivers).
+         * Probe non-blocking first, pace via VK_KHR_present_wait when available,
+         * and fall back to short sleeping backoff before blocking. */
+        result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, 0,
+            rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
+        if (result == VK_NOT_READY || result == VK_TIMEOUT) {
+            if (rendererData->supportsKHRPresentWait && vkWaitForPresentKHR && rendererData->lastPresentedId > 0) {
+                VkResult waitResult = vkWaitForPresentKHR(rendererData->device, rendererData->swapchain, rendererData->lastPresentedId, UINT64_MAX);
+                if (waitResult == VK_ERROR_DEVICE_LOST) {
+                    SET_ERROR_CODE("vkWaitForPresentKHR()", waitResult);
+                    return waitResult;
+                }
+                if (waitResult == VK_ERROR_OUT_OF_DATE_KHR || waitResult == VK_ERROR_SURFACE_LOST_KHR) {
+                    if (!(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
+                        return VULKAN_CreateWindowSizeDependentResources(renderer);
+                    }
+                    return waitResult;
+                }
+                result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, 0,
+                    rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
+            }
+            for (int attempt = 0; (result == VK_NOT_READY || result == VK_TIMEOUT) && attempt < 50; ++attempt) {
+                SDL_DelayNS((attempt < 4) ? 500000 : 1000000);
+                result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, 0,
+                    rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
+            }
+            if (result == VK_NOT_READY || result == VK_TIMEOUT) {
+                result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, UINT64_MAX,
+                    rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
+            }
+        }
+    } else {
+        result = vkAcquireNextImageKHR(rendererData->device, rendererData->swapchain, UINT64_MAX,
+            rendererData->imageAvailableSemaphores[rendererData->currentCommandBufferIndex], VK_NULL_HANDLE, &rendererData->currentSwapchainImageIndex);
+    }
     if ((result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) &&
         !(renderer->window->flags & SDL_WINDOW_MINIMIZED)) {
         return VULKAN_CreateWindowSizeDependentResources(renderer);
@@ -2095,6 +2135,10 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
     static const char *const HdrMetadataExtensionNames[] = {
         VK_EXT_HDR_METADATA_EXTENSION_NAME
     };
+    static const char *const PresentWaitDeviceExtensionNames[] = {
+        VK_KHR_PRESENT_ID_EXTENSION_NAME,
+        VK_KHR_PRESENT_WAIT_EXTENSION_NAME
+    };
 
     VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
     VkResult result = VK_SUCCESS;
@@ -2235,12 +2279,36 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         rendererData->supportsEXTHdrMetadata = true;
     }
 
+    // Check for VK_KHR_present_id + VK_KHR_present_wait for blocking VSync pacing
+    rendererData->supportsKHRPresentWait = false;
+    if (rendererData->supportsKHRGetPhysicalDeviceProperties2 &&
+        vkGetPhysicalDeviceFeatures2KHR &&
+        VULKAN_DeviceExtensionsFound(rendererData, SDL_arraysize(PresentWaitDeviceExtensionNames), PresentWaitDeviceExtensionNames)) {
+        VkPhysicalDevicePresentWaitFeaturesKHR queryPresentWait = { 0 };
+        VkPhysicalDevicePresentIdFeaturesKHR queryPresentId = { 0 };
+        VkPhysicalDeviceFeatures2KHR queryFeatures2 = { 0 };
+
+        queryPresentWait.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+        queryPresentId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+        queryPresentId.pNext = &queryPresentWait;
+        queryFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR;
+        queryFeatures2.pNext = &queryPresentId;
+        vkGetPhysicalDeviceFeatures2KHR(rendererData->physicalDevice, &queryFeatures2);
+        if (queryPresentId.presentId == VK_TRUE && queryPresentWait.presentWait == VK_TRUE) {
+            rendererData->supportsKHRPresentWait = true;
+        }
+    }
+
     // Create Vulkan device
     rendererData->device = (VkDevice)SDL_GetPointerProperty(create_props, SDL_PROP_RENDERER_CREATE_VULKAN_DEVICE_POINTER, NULL);
     if (rendererData->device) {
         rendererData->device_external = true;
+        // Do not assume external devices enabled VK_KHR_present_id/VK_KHR_present_wait features
+        rendererData->supportsKHRPresentWait = false;
     } else {
         VkPhysicalDeviceSamplerYcbcrConversionFeatures deviceSamplerYcbcrConversionFeatures = { 0 };
+        VkPhysicalDevicePresentIdFeaturesKHR devicePresentIdFeatures = { 0 };
+        VkPhysicalDevicePresentWaitFeaturesKHR devicePresentWaitFeatures = { 0 };
         VkDeviceQueueCreateInfo deviceQueueCreateInfo[2] = { { 0 }, { 0 } };
         static const float queuePriority[] = { 1.0f };
 
@@ -2251,7 +2319,7 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         deviceCreateInfo.pEnabledFeatures = NULL;
 
         uint32_t enabledExtensionCount = 0;
-        const char *enabledExtensionNames[1 + SDL_arraysize(YCbCrDeviceExtensionNames) + ANDROID_EXTENSION_COUNT + SDL_arraysize(HdrMetadataExtensionNames)];
+        const char *enabledExtensionNames[1 + SDL_arraysize(YCbCrDeviceExtensionNames) + ANDROID_EXTENSION_COUNT + SDL_arraysize(HdrMetadataExtensionNames) + SDL_arraysize(PresentWaitDeviceExtensionNames)];
         enabledExtensionNames[enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         if (rendererData->supportsKHRSamplerYCbCrConversion) {
             for (int i = 0; i < SDL_arraysize(YCbCrDeviceExtensionNames); ++i) {
@@ -2268,6 +2336,11 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
         if (rendererData->supportsEXTHdrMetadata) {
             for (int i = 0; i < SDL_arraysize(HdrMetadataExtensionNames); ++i) {
                 enabledExtensionNames[enabledExtensionCount++] = HdrMetadataExtensionNames[i];
+            }
+        }
+        if (rendererData->supportsKHRPresentWait) {
+            for (int i = 0; i < SDL_arraysize(PresentWaitDeviceExtensionNames); ++i) {
+                enabledExtensionNames[enabledExtensionCount++] = PresentWaitDeviceExtensionNames[i];
             }
         }
         SDL_assert(enabledExtensionCount <= SDL_arraysize(enabledExtensionNames));
@@ -2294,6 +2367,17 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
             deviceSamplerYcbcrConversionFeatures.pNext = (void *)deviceCreateInfo.pNext;
             deviceCreateInfo.pNext = &deviceSamplerYcbcrConversionFeatures;
         }
+        if (rendererData->supportsKHRPresentWait) {
+            devicePresentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+            devicePresentIdFeatures.presentId = VK_TRUE;
+            devicePresentIdFeatures.pNext = (void *)deviceCreateInfo.pNext;
+            deviceCreateInfo.pNext = &devicePresentIdFeatures;
+
+            devicePresentWaitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+            devicePresentWaitFeatures.presentWait = VK_TRUE;
+            devicePresentWaitFeatures.pNext = (void *)deviceCreateInfo.pNext;
+            deviceCreateInfo.pNext = &devicePresentWaitFeatures;
+        }
 
         result = vkCreateDevice(rendererData->physicalDevice, &deviceCreateInfo, NULL, &rendererData->device);
         if (result != VK_SUCCESS) {
@@ -2306,6 +2390,10 @@ static VkResult VULKAN_CreateDeviceResources(SDL_Renderer *renderer, SDL_Propert
     if (!VULKAN_LoadDeviceFunctions(rendererData)) {
         VULKAN_DestroyAll(renderer);
         return VK_ERROR_UNKNOWN;
+    }
+
+    if (!vkWaitForPresentKHR) {
+        rendererData->supportsKHRPresentWait = false;
     }
 
 #ifdef SDL_PLATFORM_ANDROID
@@ -2476,6 +2564,8 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
 
     // clean up previous swapchain resources
     rendererData->swapchainImageAcquired = false;
+    rendererData->nextPresentId = 0;
+    rendererData->lastPresentedId = 0;
     if (rendererData->swapchainImageViews) {
         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
             vkDestroyImageView(rendererData->device, rendererData->swapchainImageViews[i], NULL);
@@ -5511,7 +5601,16 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         rendererData->currentImageAvailableSemaphore = VK_NULL_HANDLE;
 
         VkPresentInfoKHR presentInfo = { 0 };
+        VkPresentIdKHR presentIdInfo = { 0 };
+        uint64_t presentIdValue = 0;
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        if (rendererData->supportsKHRPresentWait && vkWaitForPresentKHR && rendererData->vsync != 0) {
+            presentIdValue = ++rendererData->nextPresentId;
+            presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+            presentIdInfo.swapchainCount = 1;
+            presentIdInfo.pPresentIds = &presentIdValue;
+            presentInfo.pNext = &presentIdInfo;
+        }
         presentInfo.waitSemaphoreCount = 1;
         presentInfo.pWaitSemaphores = &rendererData->renderingFinishedSemaphores[rendererData->currentSwapchainImageIndex];
         presentInfo.swapchainCount = 1;
@@ -5523,6 +5622,9 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
         }
         const bool presented = (result == VK_SUCCESS) || (result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_ERROR_SURFACE_LOST_KHR) || (result == VK_SUBOPTIMAL_KHR);
         rendererData->swapchainImageAcquired = !presented;
+        if (presented && presentIdValue > 0) {
+            rendererData->lastPresentedId = presentIdValue;
+        }
         if (!presented) {
             SET_ERROR_CODE("vkQueuePresentKHR()", result);
 
@@ -5549,6 +5651,19 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
 
         if (!presented) {
             return false;
+        }
+
+        if (rendererData->supportsKHRPresentWait && vkWaitForPresentKHR && rendererData->vsync != 0 &&
+            rendererData->lastPresentedId > 1 && !rendererData->recreateSwapchain) {
+            VkResult waitResult = vkWaitForPresentKHR(rendererData->device, rendererData->swapchain, rendererData->lastPresentedId - 1, UINT64_MAX);
+            if (waitResult == VK_ERROR_OUT_OF_DATE_KHR || waitResult == VK_SUBOPTIMAL_KHR || waitResult == VK_ERROR_SURFACE_LOST_KHR) {
+                rendererData->recreateSwapchain = true;
+            } else if (waitResult == VK_ERROR_DEVICE_LOST) {
+                if (VULKAN_HandleDeviceLost(renderer)) {
+                    SDL_SetError("Present wait failed, device lost");
+                }
+                return false;
+            }
         }
 
         VULKAN_AcquireNextSwapchainImage(renderer);

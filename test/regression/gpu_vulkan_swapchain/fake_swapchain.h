@@ -42,6 +42,7 @@ static struct
 {
     /* Set these to change the behavior of the driver */
     VkResult acquire_result; /* what the next vkAcquireNextImageKHR() returns */
+    int acquire_not_ready_count; /* number of consecutive VK_NOT_READY results before succeeding */
     VkResult present_result; /* what the next vkQueuePresentKHR() returns */
     int surface_calls;       /* if this isn't 0, a surface is lost when it is used this many times */
     bool minimized;          /* the surfaces have no size, like those of a minimized window with some drivers */
@@ -56,6 +57,11 @@ static struct
     int num_presents;
     int num_new_swapchains;
     int num_new_surfaces;
+    int num_acquire_calls;
+    int num_present_waits;
+    Uint64 last_present_id;
+    Uint64 last_waited_present_id;
+    VkExtent2D last_swapchain_extent;
     Uint64 last_wait_timeout;
     Uint64 last_acquire_timeout;
 } fake_queue;
@@ -236,6 +242,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
         FakeCreate(VK_OBJECT_TYPE_IMAGE)->owner = object;
     }
     *swapchain = (VkSwapchainKHR)(uintptr_t)object;
+    fake_queue.last_swapchain_extent = info->imageExtent;
     ++fake_queue.num_new_swapchains;
     return VK_SUCCESS;
 }
@@ -285,6 +292,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkAcquireNextImageKHR(VkDevice device
     }
     FakeFind(VK_OBJECT_TYPE_SEMAPHORE, FAKE_HANDLE(semaphore));
     fake_queue.last_acquire_timeout = timeout;
+    ++fake_queue.num_acquire_calls;
+    if (fake_queue.acquire_not_ready_count > 0) {
+        --fake_queue.acquire_not_ready_count;
+        return VK_NOT_READY;
+    }
     fake_queue.acquire_result = VK_SUCCESS;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         return result;
@@ -328,8 +340,34 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
         }
         ++fake_queue.num_presents;
     }
+    {
+        const VkBaseInStructure *ext;
+        for (ext = (const VkBaseInStructure *)info->pNext; ext; ext = ext->pNext) {
+            if (ext->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR) {
+                const VkPresentIdKHR *pid = (const VkPresentIdKHR *)ext;
+                if (pid->swapchainCount > 0 && pid->pPresentIds) {
+                    fake_queue.last_present_id = pid->pPresentIds[0];
+                }
+            }
+        }
+    }
     fake_queue.present_result = VK_SUCCESS;
     return result;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForPresentKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t presentId, uint64_t timeout)
+{
+    (void)device;
+    (void)timeout;
+    if (!FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain))) {
+        return VK_ERROR_UNKNOWN;
+    }
+    if (fake_queue.device_lost) {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    ++fake_queue.num_present_waits;
+    fake_queue.last_waited_present_id = presentId;
+    return VK_SUCCESS;
 }
 
 static VKAPI_ATTR void VKAPI_CALL fake_swapchain_vkDestroyImageView(VkDevice device, VkImageView view, const VkAllocationCallbacks *allocator)
@@ -513,7 +551,8 @@ static const struct
     { "vkQueuePresentKHR", (PFN_vkVoidFunction)fake_vkQueuePresentKHR },
     { "vkQueueSubmit", (PFN_vkVoidFunction)fake_swapchain_vkQueueSubmit },
     { "vkResetFences", (PFN_vkVoidFunction)fake_swapchain_vkResetFences },
-    { "vkWaitForFences", (PFN_vkVoidFunction)fake_vkWaitForFences }
+    { "vkWaitForFences", (PFN_vkVoidFunction)fake_vkWaitForFences },
+    { "vkWaitForPresentKHR", (PFN_vkVoidFunction)fake_vkWaitForPresentKHR }
 };
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_swapchain_vkGetDeviceProcAddr(VkDevice device, const char *name)
