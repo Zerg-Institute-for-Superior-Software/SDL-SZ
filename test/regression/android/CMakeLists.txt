@@ -35,6 +35,7 @@ add_android_regression_test(lifecycle
     CASES
         messagebox_null_context_and_exception
         create_window_waits_for_recreated_surface
+        destroy_while_paused_skips_audio_resume_and_delivers_quit
 )
 
 if(SDL_HAPTIC)

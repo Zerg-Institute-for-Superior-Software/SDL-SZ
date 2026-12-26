@@ -777,21 +777,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         notifyMessageBoxDone();
 
-        if (mHIDDeviceManager != null) {
-            HIDDeviceManager.release(mHIDDeviceManager);
-            mHIDDeviceManager = null;
-        }
-
-        SDLAudioManager.release(this);
-
-        if (SDLActivity.mBrokenLibraries) {
-           super.onDestroy();
-           return;
-        }
-
-        if (SDLActivity.mSDLThread != null) {
-
-            // Send Quit event to "SDLThread" thread
+        if (!SDLActivity.mBrokenLibraries && SDLActivity.mSDLThread != null) {
+            // Send Quit event to "SDLThread" thread first so native teardown begins
+            // immediately within Android's tight onDestroy() window while Java audio/HID
+            // managers are still valid.
             SDLActivity.nativeSendQuit();
 
             // Wait for "SDLThread" thread to end
@@ -806,7 +795,16 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         }
 
-        SDLActivity.nativeQuit();
+        if (mHIDDeviceManager != null) {
+            HIDDeviceManager.release(mHIDDeviceManager);
+            mHIDDeviceManager = null;
+        }
+
+        SDLAudioManager.release(this);
+
+        if (!SDLActivity.mBrokenLibraries) {
+            SDLActivity.nativeQuit();
+        }
 
         super.onDestroy();
     }

@@ -163,8 +163,11 @@ static void Android_OnLowMemory(void)
 
 static void Android_OnDestroy(void)
 {
-    // Make sure we unblock any audio processing before we quit
-    Android_ResumeAudio();
+    /* Do not restart paused AAudio/OpenSLES streams during Activity destruction:
+     * resuming audio streams while tearing down can stall long enough for Android to
+     * kill the process before clean shutdown completes, and SDL_CloseAudioDevice()
+     * already unblocks audio wait semaphores via UnblockWaitDevice(). */
+    Android_PausedAudio = false;
 
     /* Discard previous events. The user should have handled state storage
      * in SDL_EVENT_WILL_ENTER_BACKGROUND. After nativeSendQuit() is called, no

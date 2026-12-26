@@ -18,6 +18,8 @@
 #undef SDL_PLATFORM_LINUX
 #define SDL_PLATFORM_ANDROID 1
 #define SDL_VIDEO_DRIVER_ANDROID 1
+#define SDL_AUDIO_DRIVER_OPENSLES 1
+#define SDL_AUDIO_DRIVER_AAUDIO 1
 #undef SDL_VIDEO_OPENGL_EGL
 #define SDL_AUDIO_DISABLED 1
 #define SDL_DIALOG_DISABLED 1
@@ -146,6 +148,18 @@ void ANativeWindow_release(ANativeWindow *window)
     if (window) {
         --window->refcount;
     }
+}
+
+int32_t ANativeWindow_getWidth(ANativeWindow *window)
+{
+    (void)window;
+    return Android_SurfaceWidth;
+}
+
+int32_t ANativeWindow_getHeight(ANativeWindow *window)
+{
+    (void)window;
+    return Android_SurfaceHeight;
 }
 
 AAssetManager *AAssetManager_fromJava(JNIEnv *env, jobject assetManager) { (void)env; (void)assetManager; return NULL; }
@@ -549,9 +563,83 @@ static void test_create_window_waits_for_recreated_surface(void)
     SDL_Quit();
 }
 
+static int SDLCALL destroy_while_paused_worker(void *userdata)
+{
+    (void)userdata;
+    SDL_Delay(20);
+    SDL_JAVA_INTERFACE(nativeSendQuit)(&fake_env, fake_activity);
+    return 0;
+}
+
+static bool SDLCALL terminating_event_watch(void *userdata, SDL_Event *event)
+{
+    bool *saw_terminating = (bool *)userdata;
+    if (event->type == SDL_EVENT_TERMINATING) {
+        *saw_terminating = true;
+    }
+    return true;
+}
+
+/* Android_OnDestroy() while paused must not call Android_ResumeAudio() (which can stall
+ * restarting AAudio/OpenSLES streams during Android's tight onDestroy window), must flush
+ * stale events, and must deliver SDL_EVENT_QUIT and SDL_EVENT_TERMINATING promptly (#39). */
+static void test_destroy_while_paused_skips_audio_resume_and_delivers_quit(void)
+{
+    SDL_Event ev;
+    SDL_Thread *worker;
+    bool saw_quit = false;
+    bool saw_terminating = false;
+    bool saw_stale_user = false;
+
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    REQUIRE(SDL_AddEventWatch(terminating_event_watch, &saw_terminating));
+    init_fake_android();
+    Android_InitEvents();
+
+    /* Pause the app first (this pauses OpenSLES + AAudio when SDL_HINT_ANDROID_BLOCK_ON_PAUSE is true) */
+    SDL_JAVA_INTERFACE(nativePause)(&fake_env, fake_activity);
+    Android_PumpEvents(0);
+    CHECK_INT(opensles_pause_calls, 1);
+    CHECK_INT(aaudio_pause_calls, 1);
+    CHECK_INT(opensles_resume_calls, 0);
+    CHECK_INT(aaudio_resume_calls, 0);
+
+    /* Push a stale event to confirm Android_OnDestroy flushes pre-destroy events */
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_USER;
+    CHECK(SDL_PushEvent(&ev));
+
+    /* Block in paused Android_PumpEvents and deliver nativeSendQuit() from another thread */
+    worker = SDL_CreateThread(destroy_while_paused_worker, "DestroyPaused", NULL);
+    REQUIRE(worker != NULL);
+    Android_PumpEvents(0);
+    SDL_WaitThread(worker, NULL);
+
+    CHECK(Android_IsDestroyed());
+    CHECK_INT(opensles_resume_calls, 0);
+    CHECK_INT(aaudio_resume_calls, 0);
+
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_QUIT) {
+            saw_quit = true;
+        } else if (ev.type == SDL_EVENT_USER) {
+            saw_stale_user = true;
+        }
+    }
+    CHECK(saw_quit);
+    CHECK(saw_terminating);
+    CHECK(!saw_stale_user);
+
+    SDL_RemoveEventWatch(terminating_event_watch, &saw_terminating);
+    Android_QuitEvents();
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_null_context_and_exception", test_messagebox_null_context_and_exception },
     { "create_window_waits_for_recreated_surface", test_create_window_waits_for_recreated_surface },
+    { "destroy_while_paused_skips_audio_resume_and_delivers_quit", test_destroy_while_paused_skips_audio_resume_and_delivers_quit },
     { NULL, NULL }
 };
 

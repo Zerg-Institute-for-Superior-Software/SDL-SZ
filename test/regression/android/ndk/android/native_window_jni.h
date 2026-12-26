@@ -20,5 +20,7 @@ typedef struct ANativeWindow ANativeWindow;
 
 extern ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface);
 extern void ANativeWindow_release(ANativeWindow *window);
+extern int32_t ANativeWindow_getWidth(ANativeWindow *window);
+extern int32_t ANativeWindow_getHeight(ANativeWindow *window);
 
 #endif /* fake_android_native_window_jni_h_ */
