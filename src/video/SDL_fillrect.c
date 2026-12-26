@@ -110,6 +110,41 @@ static void SDL_FillSurfaceRect2(Uint8 *pixels, int pitch, Uint32 color, int w, 
     }
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") SDL_FillSpan3AVX2(Uint8 *p, size_t pixels_count, Uint8 b1, Uint8 b2, Uint8 b3)
+{
+    Uint8 pat96[96];
+    for (int k = 0; k < 96; k += 3) {
+        pat96[k + 0] = b1;
+        pat96[k + 1] = b2;
+        pat96[k + 2] = b3;
+    }
+    const __m256i v0 = _mm256_loadu_si256((const SDL_m256i_u *)(pat96 + 0));
+    const __m256i v1 = _mm256_loadu_si256((const SDL_m256i_u *)(pat96 + 32));
+    const __m256i v2 = _mm256_loadu_si256((const SDL_m256i_u *)(pat96 + 64));
+
+    while (pixels_count >= 32u) {
+        _mm256_storeu_si256((SDL_m256i_u *)(p + 0), v0);
+        _mm256_storeu_si256((SDL_m256i_u *)(p + 32), v1);
+        _mm256_storeu_si256((SDL_m256i_u *)(p + 64), v2);
+        p += 96u;
+        pixels_count -= 32u;
+    }
+    if (pixels_count >= 16u) {
+        _mm_storeu_si128((SDL_m128i_u *)(p + 0), _mm256_castsi256_si128(v0));
+        _mm_storeu_si128((SDL_m128i_u *)(p + 16), _mm256_extracti128_si256(v0, 1));
+        _mm_storeu_si128((SDL_m128i_u *)(p + 32), _mm256_castsi256_si128(v1));
+        p += 48u;
+        pixels_count -= 16u;
+    }
+    _mm256_zeroupper();
+
+    if (pixels_count > 0u) {
+        SDL_memcpy(p, pat96, pixels_count * 3u);
+    }
+}
+#endif
+
 static void SDL_FillSurfaceRect3(Uint8 *pixels, int pitch, Uint32 color, int w, int h)
 {
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
@@ -140,6 +175,16 @@ static void SDL_FillSurfaceRect3(Uint8 *pixels, int pitch, Uint32 color, int w, 
         }
         return;
     }
+
+#ifdef SDL_AVX2_INTRINSICS
+    if (row_pixels >= 32u && SDL_HasAVX2()) {
+        while (rows--) {
+            SDL_FillSpan3AVX2(pixels, row_pixels, b1, b2, b3);
+            pixels += pitch;
+        }
+        return;
+    }
+#endif
 
     /* Pre-tile 16 pixels (48 bytes = 3x16-byte SIMD vectors) so bulk copies compile to vector moves */
     Uint8 pat48[48];
@@ -184,6 +229,129 @@ static void SDL_FillSurfaceRect4(Uint8 *pixels, int pitch, Uint32 color, int w, 
     }
 }
 
+static bool SDL_FillSurfaceRectsInternal(SDL_Surface *dst, const SDL_Rect *rects, int count, Uint32 color, bool already_clipped)
+{
+    SDL_Rect clipped;
+    Uint8 *pixels;
+    const SDL_Rect *rect;
+    void (*fill_function)(Uint8 * pixels, int pitch, Uint32 color, int w, int h) = NULL;
+    int i;
+
+    if (!dst->pixels && (dst->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
+        return SDL_SetError("SDL_FillSurfaceRects(): You must lock the surface");
+    }
+
+    // Nothing to do
+    if (dst->w == 0 || dst->h == 0 || !dst->pixels || count <= 0) {
+        return true;
+    }
+
+    // An RLE encoded surface with preallocated pixels has to be encoded again after this
+    if (SDL_MUSTLOCK(dst)) {
+        if (!SDL_LockSurface(dst)) {
+            return false;
+        }
+        SDL_UnlockSurface(dst);
+    }
+
+    /* This function doesn't usually work on surfaces < 8 bpp
+     * Except: support for 4bits, when filling full size.
+     */
+    if (SDL_BITSPERPIXEL(dst->format) < 8) {
+        bool any_non_empty = false;
+        for (i = 0; i < count; ++i) {
+            const SDL_Rect *r = already_clipped ? &rects[i] : (SDL_ClipRect(&rects[i], &dst->clip_rect, &clipped) ? &clipped : NULL);
+            if (!r) {
+                continue;
+            }
+            any_non_empty = true;
+            if (count == 1 && r->x == 0 && r->y == 0 && r->w == dst->w && r->h == dst->h &&
+                SDL_BITSPERPIXEL(dst->format) == 4) {
+                const Uint8 c4 = (Uint8)(color & 0x0Fu);
+                const Uint8 b = (Uint8)((c4 << 4) | c4);
+                const int bytes = dst->w / 2;
+                const Uint8 last_mask = (SDL_PIXELORDER(dst->format) == SDL_BITMAPORDER_1234) ? 0xF0 : 0x0F;
+
+                pixels = (Uint8 *)dst->pixels;
+                for (int y = 0; y < dst->h; ++y) {
+                    SDL_memset(pixels, b, (size_t)bytes);
+                    if (dst->w & 1) {
+                        // The other half of this byte isn't part of the surface
+                        pixels[bytes] = (Uint8)((pixels[bytes] & ~last_mask) | (b & last_mask));
+                    }
+                    pixels += dst->pitch;
+                }
+                return true;
+            }
+            break;
+        }
+        if (!any_non_empty) {
+            return true;
+        }
+        return SDL_SetError("SDL_FillSurfaceRects(): Unsupported surface format");
+    }
+
+    const size_t bpp = (size_t)SDL_BYTESPERPIXEL(dst->format);
+    switch (bpp) {
+    case 1:
+    {
+        color &= 0xFFu;
+        color |= (color << 8);
+        color |= (color << 16);
+        fill_function = SDL_FillSurfaceRect1;
+        break;
+    }
+
+    case 2:
+    {
+        color &= 0xFFFFu;
+        color |= (color << 16);
+        fill_function = SDL_FillSurfaceRect2;
+        break;
+    }
+
+    case 3:
+    {
+        fill_function = SDL_FillSurfaceRect3;
+        break;
+    }
+
+    case 4:
+    {
+#ifdef SDL_LSX_INTRINSICS
+        if (SDL_HasLSX() && (((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) == 0) {
+            fill_function = SDL_FillSurfaceRect4LSX;
+            break;
+        }
+#endif
+        fill_function = SDL_FillSurfaceRect4;
+        break;
+    }
+
+    default:
+        return SDL_SetError("Unsupported pixel format");
+    }
+
+    for (i = 0; i < count; ++i) {
+        if (already_clipped) {
+            rect = &rects[i];
+        } else {
+            if (!SDL_ClipRect(&rects[i], &dst->clip_rect, &clipped)) {
+                continue;
+            }
+            rect = &clipped;
+        }
+
+        pixels = (Uint8 *)dst->pixels + (ptrdiff_t)rect->y * (ptrdiff_t)dst->pitch +
+                 (size_t)rect->x * bpp;
+
+        fill_function(pixels, dst->pitch, color, rect->w, rect->h);
+    }
+
+    // We're done!
+    return true;
+}
+
 /*
  * This function performs a fast fill of the given rectangle with 'color'
  */
@@ -200,19 +368,14 @@ bool SDL_FillSurfaceRect(SDL_Surface *dst, const SDL_Rect *rect, Uint32 color)
         if (SDL_RectEmpty(rect)) {
             return true;
         }
+        return SDL_FillSurfaceRectsInternal(dst, rect, 1, color, true);
     }
 
-    return SDL_FillSurfaceRects(dst, rect, 1, color);
+    return SDL_FillSurfaceRectsInternal(dst, rect, 1, color, false);
 }
 
 bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Uint32 color)
 {
-    SDL_Rect clipped;
-    Uint8 *pixels;
-    const SDL_Rect *rect;
-    void (*fill_function)(Uint8 * pixels, int pitch, Uint32 color, int w, int h) = NULL;
-    int i;
-
     CHECK_PARAM(!SDL_SurfaceValid(dst)) {
         return SDL_InvalidParamError("SDL_FillSurfaceRects(): dst");
     }
@@ -221,105 +384,5 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         return SDL_InvalidParamError("SDL_FillSurfaceRects(): rects");
     }
 
-    if (!dst->pixels && (dst->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) {
-        return SDL_SetError("SDL_FillSurfaceRects(): You must lock the surface");
-    }
-
-    // Nothing to do
-    if (dst->w == 0 || dst->h == 0 || !dst->pixels) {
-        return true;
-    }
-
-    // An RLE encoded surface with preallocated pixels has to be encoded again after this
-    if (SDL_MUSTLOCK(dst)) {
-        if (!SDL_LockSurface(dst)) {
-            return false;
-        }
-        SDL_UnlockSurface(dst);
-    }
-
-    /* This function doesn't usually work on surfaces < 8 bpp
-     * Except: support for 4bits, when filling full size.
-     */
-    if (SDL_BITSPERPIXEL(dst->format) < 8) {
-        if (count == 1 && SDL_ClipRect(&rects[0], &dst->clip_rect, &clipped)) {
-            const SDL_Rect *r = &clipped;
-            if (r->x == 0 && r->y == 0 && r->w == dst->w && r->h == dst->h) {
-                if (SDL_BITSPERPIXEL(dst->format) == 4) {
-                    Uint8 b = (((Uint8)color << 4) | (Uint8)color);
-                    const int bytes = dst->w / 2;
-                    const Uint8 last_mask = (SDL_PIXELORDER(dst->format) == SDL_BITMAPORDER_1234) ? 0xF0 : 0x0F;
-
-                    pixels = (Uint8 *)dst->pixels;
-                    for (i = 0; i < dst->h; ++i) {
-                        SDL_memset(pixels, b, bytes);
-                        if (dst->w & 1) {
-                            // The other half of this byte isn't part of the surface
-                            pixels[bytes] = (Uint8)((pixels[bytes] & ~last_mask) | (b & last_mask));
-                        }
-                        pixels += dst->pitch;
-                    }
-                    return true;
-                }
-            }
-        }
-        return SDL_SetError("SDL_FillSurfaceRects(): Unsupported surface format");
-    }
-
-    if (fill_function == NULL) {
-        switch (SDL_BYTESPERPIXEL(dst->format)) {
-        case 1:
-        {
-            color |= (color << 8);
-            color |= (color << 16);
-            fill_function = SDL_FillSurfaceRect1;
-            break;
-        }
-
-        case 2:
-        {
-            color |= (color << 16);
-            fill_function = SDL_FillSurfaceRect2;
-            break;
-        }
-
-        case 3:
-        {
-            fill_function = SDL_FillSurfaceRect3;
-            break;
-        }
-
-        case 4:
-        {
-#ifdef SDL_LSX_INTRINSICS
-            if (SDL_HasLSX() && (((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) == 0) {
-                fill_function = SDL_FillSurfaceRect4LSX;
-                break;
-            }
-#endif
-            fill_function = SDL_FillSurfaceRect4;
-            break;
-        }
-
-        default:
-            return SDL_SetError("Unsupported pixel format");
-        }
-    }
-
-    for (i = 0; i < count; ++i) {
-        rect = &rects[i];
-        // Perform clipping
-        if (!SDL_ClipRect(rect, &dst->clip_rect, &clipped)) {
-            continue;
-        }
-        rect = &clipped;
-
-        pixels = (Uint8 *)dst->pixels + (ptrdiff_t)rect->y * (ptrdiff_t)dst->pitch +
-                 (size_t)rect->x * (size_t)SDL_BYTESPERPIXEL(dst->format);
-
-        fill_function(pixels, dst->pitch, color, rect->w, rect->h);
-    }
-
-    // We're done!
-    return true;
+    return SDL_FillSurfaceRectsInternal(dst, rects, count, color, false);
 }

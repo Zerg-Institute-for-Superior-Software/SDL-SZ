@@ -74,6 +74,54 @@
 #define RGB_FORMAT         RGB_FORMAT_ABGR
 #include "yuv_rgb_avx2_func.h"
 
+#define AVX2_FUNCTION_NAME yuv422_rgba_avx2
+#define STD_FUNCTION_NAME  yuv422_rgba_std
+#define YUV_FORMAT         YUV_FORMAT_422
+#define RGB_FORMAT         RGB_FORMAT_RGBA
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv422_bgra_avx2
+#define STD_FUNCTION_NAME  yuv422_bgra_std
+#define YUV_FORMAT         YUV_FORMAT_422
+#define RGB_FORMAT         RGB_FORMAT_BGRA
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv422_argb_avx2
+#define STD_FUNCTION_NAME  yuv422_argb_std
+#define YUV_FORMAT         YUV_FORMAT_422
+#define RGB_FORMAT         RGB_FORMAT_ARGB
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv422_abgr_avx2
+#define STD_FUNCTION_NAME  yuv422_abgr_std
+#define YUV_FORMAT         YUV_FORMAT_422
+#define RGB_FORMAT         RGB_FORMAT_ABGR
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv444_rgba_avx2
+#define STD_FUNCTION_NAME  yuv444_rgba_std
+#define YUV_FORMAT         YUV_FORMAT_444
+#define RGB_FORMAT         RGB_FORMAT_RGBA
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv444_bgra_avx2
+#define STD_FUNCTION_NAME  yuv444_bgra_std
+#define YUV_FORMAT         YUV_FORMAT_444
+#define RGB_FORMAT         RGB_FORMAT_BGRA
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv444_argb_avx2
+#define STD_FUNCTION_NAME  yuv444_argb_std
+#define YUV_FORMAT         YUV_FORMAT_444
+#define RGB_FORMAT         RGB_FORMAT_ARGB
+#include "yuv_rgb_avx2_func.h"
+
+#define AVX2_FUNCTION_NAME yuv444_abgr_avx2
+#define STD_FUNCTION_NAME  yuv444_abgr_std
+#define YUV_FORMAT         YUV_FORMAT_444
+#define RGB_FORMAT         RGB_FORMAT_ABGR
+#include "yuv_rgb_avx2_func.h"
+
 #endif // SDL_AVX2_INTRINSICS
 
 #endif // SDL_HAVE_YUV

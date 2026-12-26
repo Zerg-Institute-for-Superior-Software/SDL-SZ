@@ -244,6 +244,22 @@ bool SDL_GetMasksForPixelFormat(SDL_PixelFormat format, int *bpp, Uint32 *Rmask,
 {
     Uint32 masks[4];
 
+    CHECK_PARAM(!bpp) {
+        return SDL_InvalidParamError("bpp");
+    }
+    CHECK_PARAM(!Rmask) {
+        return SDL_InvalidParamError("Rmask");
+    }
+    CHECK_PARAM(!Gmask) {
+        return SDL_InvalidParamError("Gmask");
+    }
+    CHECK_PARAM(!Bmask) {
+        return SDL_InvalidParamError("Bmask");
+    }
+    CHECK_PARAM(!Amask) {
+        return SDL_InvalidParamError("Amask");
+    }
+
 #ifdef SDL_HAVE_YUV
     // Partial support for SDL_Surface with FOURCC
     if (SDL_ISPIXELFORMAT_FOURCC(format)) {
@@ -867,8 +883,75 @@ static bool SDL_InitPixelFormatDetails(SDL_PixelFormatDetails *details, SDL_Pixe
     return true;
 }
 
+static const SDL_PixelFormatDetails *SDL_GetStaticPixelFormatDetails(SDL_PixelFormat format)
+{
+    static const SDL_PixelFormatDetails fmt_argb8888 = { SDL_PIXELFORMAT_ARGB8888, 32, 4, { 0, 0 }, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u, 8, 8, 8, 8, 16, 8, 0, 24 };
+    static const SDL_PixelFormatDetails fmt_abgr8888 = { SDL_PIXELFORMAT_ABGR8888, 32, 4, { 0, 0 }, 0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0xFF000000u, 8, 8, 8, 8, 0, 8, 16, 24 };
+    static const SDL_PixelFormatDetails fmt_rgba8888 = { SDL_PIXELFORMAT_RGBA8888, 32, 4, { 0, 0 }, 0xFF000000u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 8, 8, 8, 8, 24, 16, 8, 0 };
+    static const SDL_PixelFormatDetails fmt_bgra8888 = { SDL_PIXELFORMAT_BGRA8888, 32, 4, { 0, 0 }, 0x0000FF00u, 0x00FF0000u, 0xFF000000u, 0x000000FFu, 8, 8, 8, 8, 8, 16, 24, 0 };
+    static const SDL_PixelFormatDetails fmt_xrgb8888 = { SDL_PIXELFORMAT_XRGB8888, 32, 4, { 0, 0 }, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00000000u, 8, 8, 8, 0, 16, 8, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_xbgr8888 = { SDL_PIXELFORMAT_XBGR8888, 32, 4, { 0, 0 }, 0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0x00000000u, 8, 8, 8, 0, 0, 8, 16, 0 };
+    static const SDL_PixelFormatDetails fmt_rgbx8888 = { SDL_PIXELFORMAT_RGBX8888, 32, 4, { 0, 0 }, 0xFF000000u, 0x00FF0000u, 0x0000FF00u, 0x00000000u, 8, 8, 8, 0, 24, 16, 8, 0 };
+    static const SDL_PixelFormatDetails fmt_bgrx8888 = { SDL_PIXELFORMAT_BGRX8888, 32, 4, { 0, 0 }, 0x0000FF00u, 0x00FF0000u, 0xFF000000u, 0x00000000u, 8, 8, 8, 0, 8, 16, 24, 0 };
+    static const SDL_PixelFormatDetails fmt_rgb565 = { SDL_PIXELFORMAT_RGB565, 16, 2, { 0, 0 }, 0x0000F800u, 0x000007E0u, 0x0000001Fu, 0x00000000u, 5, 6, 5, 0, 11, 5, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_bgr565 = { SDL_PIXELFORMAT_BGR565, 16, 2, { 0, 0 }, 0x0000001Fu, 0x000007E0u, 0x0000F800u, 0x00000000u, 5, 6, 5, 0, 0, 5, 11, 0 };
+    static const SDL_PixelFormatDetails fmt_index8 = { SDL_PIXELFORMAT_INDEX8, 8, 1, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    static const SDL_PixelFormatDetails fmt_rgb24 = { SDL_PIXELFORMAT_RGB24, 24, 3, { 0, 0 }, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00000000u, 8, 8, 8, 0, 16, 8, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_bgr24 = { SDL_PIXELFORMAT_BGR24, 24, 3, { 0, 0 }, 0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0x00000000u, 8, 8, 8, 0, 0, 8, 16, 0 };
+#else
+    static const SDL_PixelFormatDetails fmt_rgb24 = { SDL_PIXELFORMAT_RGB24, 24, 3, { 0, 0 }, 0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0x00000000u, 8, 8, 8, 0, 0, 8, 16, 0 };
+    static const SDL_PixelFormatDetails fmt_bgr24 = { SDL_PIXELFORMAT_BGR24, 24, 3, { 0, 0 }, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00000000u, 8, 8, 8, 0, 16, 8, 0, 0 };
+#endif
+    static const SDL_PixelFormatDetails fmt_rgba64_float = { SDL_PIXELFORMAT_RGBA64_FLOAT, 64, 8, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_rgba128_float = { SDL_PIXELFORMAT_RGBA128_FLOAT, 128, 16, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+#ifdef SDL_HAVE_YUV
+    static const SDL_PixelFormatDetails fmt_nv12 = { SDL_PIXELFORMAT_NV12, 0, 0, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_nv21 = { SDL_PIXELFORMAT_NV21, 0, 0, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_iyuv = { SDL_PIXELFORMAT_IYUV, 0, 0, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_yv12 = { SDL_PIXELFORMAT_YV12, 0, 0, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_yuy2 = { SDL_PIXELFORMAT_YUY2, 32, 4, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_uyvy = { SDL_PIXELFORMAT_UYVY, 32, 4, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const SDL_PixelFormatDetails fmt_yvyu = { SDL_PIXELFORMAT_YVYU, 32, 4, { 0, 0 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+#endif
+
+    switch (format) {
+    case SDL_PIXELFORMAT_ARGB8888: return &fmt_argb8888;
+    case SDL_PIXELFORMAT_ABGR8888: return &fmt_abgr8888;
+    case SDL_PIXELFORMAT_RGBA8888: return &fmt_rgba8888;
+    case SDL_PIXELFORMAT_BGRA8888: return &fmt_bgra8888;
+    case SDL_PIXELFORMAT_XRGB8888: return &fmt_xrgb8888;
+    case SDL_PIXELFORMAT_XBGR8888: return &fmt_xbgr8888;
+    case SDL_PIXELFORMAT_RGBX8888: return &fmt_rgbx8888;
+    case SDL_PIXELFORMAT_BGRX8888: return &fmt_bgrx8888;
+    case SDL_PIXELFORMAT_RGB565: return &fmt_rgb565;
+    case SDL_PIXELFORMAT_BGR565: return &fmt_bgr565;
+    case SDL_PIXELFORMAT_INDEX8: return &fmt_index8;
+    case SDL_PIXELFORMAT_RGB24: return &fmt_rgb24;
+    case SDL_PIXELFORMAT_BGR24: return &fmt_bgr24;
+    case SDL_PIXELFORMAT_RGBA64_FLOAT: return &fmt_rgba64_float;
+    case SDL_PIXELFORMAT_RGBA128_FLOAT: return &fmt_rgba128_float;
+#ifdef SDL_HAVE_YUV
+    case SDL_PIXELFORMAT_NV12: return &fmt_nv12;
+    case SDL_PIXELFORMAT_NV21: return &fmt_nv21;
+    case SDL_PIXELFORMAT_IYUV: return &fmt_iyuv;
+    case SDL_PIXELFORMAT_YV12: return &fmt_yv12;
+    case SDL_PIXELFORMAT_YUY2: return &fmt_yuy2;
+    case SDL_PIXELFORMAT_UYVY: return &fmt_uyvy;
+    case SDL_PIXELFORMAT_YVYU: return &fmt_yvyu;
+#endif
+    default:
+        return NULL;
+    }
+}
+
 const SDL_PixelFormatDetails *SDL_GetPixelFormatDetails(SDL_PixelFormat format)
 {
+    const SDL_PixelFormatDetails *static_details = SDL_GetStaticPixelFormatDetails(format);
+    if (static_details) {
+        return static_details;
+    }
+
     SDL_PixelFormatDetails *details;
 
     if (SDL_ShouldInit(&SDL_format_details_init)) {
@@ -913,34 +996,6 @@ void SDL_QuitPixelFormatDetails(void)
         SDL_DestroyHashTable(SDL_format_details);
         SDL_format_details = NULL;
         SDL_SetInitialized(&SDL_format_details_init, false);
-    }
-}
-
-void SDL_Get8888AlphaMaskAndShift(const SDL_PixelFormatDetails *fmt, Uint32 *mask, Uint32 *shift)
-{
-    if (fmt->Amask) {
-        *mask = fmt->Amask;
-        *shift = fmt->Ashift;
-    } else {
-        *mask = ~(fmt->Rmask | fmt->Gmask | fmt->Bmask);
-        switch (*mask) {
-        case 0x000000FF:
-            *shift = 0;
-            break;
-        case 0x0000FF00:
-            *shift = 8;
-            break;
-        case 0x00FF0000:
-            *shift = 16;
-            break;
-        case 0xFF000000:
-            *shift = 24;
-            break;
-        default:
-            // Should never happen
-            *shift = 0;
-            break;
-        }
     }
 }
 
@@ -991,8 +1046,18 @@ float SDL_PQtoNits(float v)
     const float oo_m1 = 1.0f / 0.1593017578125f;
     const float oo_m2 = 1.0f / 78.84375f;
 
-    float num = SDL_max(SDL_powf(v, oo_m2) - c1, 0.0f);
-    float den = c2 - c3 * SDL_powf(v, oo_m2);
+    if (!(v > 0.0f)) {
+        return 0.0f;
+    }
+    if (v > 1.0f) {
+        v = 1.0f;
+    }
+    const float vp = SDL_powf(v, oo_m2);
+    const float num = SDL_max(vp - c1, 0.0f);
+    const float den = c2 - c3 * vp;
+    if (!(den > 0.0f)) {
+        return 10000.0f;
+    }
     return 10000.0f * SDL_powf(num / den, oo_m1);
 }
 
@@ -1004,9 +1069,16 @@ float SDL_PQfromNits(float v)
     const float m1 = 0.1593017578125f;
     const float m2 = 78.84375f;
 
-    float y = SDL_clamp(v / 10000.0f, 0.0f, 1.0f);
-    float num = c1 + c2 * SDL_powf(y, m1);
-    float den = 1.0f + c3 * SDL_powf(y, m1);
+    if (!(v > 0.0f)) {
+        return 0.0f;
+    }
+    float y = v / 10000.0f;
+    if (y > 1.0f) {
+        y = 1.0f;
+    }
+    const float ym1 = SDL_powf(y, m1);
+    const float num = c1 + c2 * ym1;
+    const float den = 1.0f + c3 * ym1;
     return SDL_powf(num / den, m2);
 }
 
@@ -1307,8 +1379,8 @@ SDL_Palette *SDL_CreatePalette(int ncolors)
 bool SDL_SetPaletteColors(SDL_Palette *palette, const SDL_Color *colors, int firstcolor, int ncolors)
 {
     // Verify the parameters
-    if (!palette) {
-        return false;
+    CHECK_PARAM(!palette) {
+        return SDL_InvalidParamError("palette");
     }
     CHECK_PARAM(firstcolor < 0) {
         return SDL_InvalidParamError("firstcolor");
@@ -1427,47 +1499,33 @@ Uint8 SDL_LookupRGBAColor(SDL_HashTable *palette_map, Uint32 pixelvalue, const S
 // Tell whether palette is opaque, and if it has an alpha_channel
 void SDL_DetectPalette(const SDL_Palette *pal, bool *is_opaque, bool *has_alpha_channel)
 {
-    int i;
+    bool all_opaque = true;
+    bool all_transparent = true;
 
-    {
-        bool all_opaque = true;
-        for (i = 0; i < pal->ncolors; i++) {
-            Uint8 alpha_value = pal->colors[i].a;
-            if (alpha_value != SDL_ALPHA_OPAQUE) {
-                all_opaque = false;
-                break;
-            }
+    for (int i = 0; i < pal->ncolors; i++) {
+        const Uint8 alpha_value = pal->colors[i].a;
+        if (alpha_value != SDL_ALPHA_OPAQUE) {
+            all_opaque = false;
         }
-
-        if (all_opaque) {
-            // Palette is opaque, with an alpha channel
-            *is_opaque = true;
+        if (alpha_value != SDL_ALPHA_TRANSPARENT) {
+            all_transparent = false;
+        }
+        if (!all_opaque && !all_transparent) {
+            *is_opaque = false;
             *has_alpha_channel = true;
             return;
         }
     }
 
-    {
-        bool all_transparent = true;
-        for (i = 0; i < pal->ncolors; i++) {
-            Uint8 alpha_value = pal->colors[i].a;
-            if (alpha_value != SDL_ALPHA_TRANSPARENT) {
-                all_transparent = false;
-                break;
-            }
-        }
-
-        if (all_transparent) {
-            // Palette is opaque, without an alpha channel
-            *is_opaque = true;
-            *has_alpha_channel = false;
-            return;
-        }
+    if (all_opaque) {
+        // Palette is opaque, with an alpha channel
+        *is_opaque = true;
+        *has_alpha_channel = true;
+    } else {
+        // Palette is opaque, without an alpha channel
+        *is_opaque = true;
+        *has_alpha_channel = false;
     }
-
-    // Palette has alpha values
-    *is_opaque = false;
-    *has_alpha_channel = true;
 }
 
 // Tell whether blending with a palette is the same as copying, if the pixels with the colorkey aren't drawn
@@ -1501,16 +1559,18 @@ Uint32 SDL_MapRGB(const SDL_PixelFormatDetails *format, const SDL_Palette *palet
         return SDL_FindColor(palette, r, g, b, SDL_ALPHA_OPAQUE);
     }
 
-    if (SDL_ISPIXELFORMAT_10BIT(format->format)) {
+    if (SDL_ISPIXELFORMAT_PACKED_10BIT(format->format)) {
         return (((Uint32)SDL_expand_byte_10[r]) << format->Rshift) |
                (((Uint32)SDL_expand_byte_10[g]) << format->Gshift) |
                (((Uint32)SDL_expand_byte_10[b]) << format->Bshift) |
                format->Amask;
-    } else {
+    } else if (format->Rbits <= 8 && format->Gbits <= 8 && format->Bbits <= 8) {
         return ((Uint32)(r >> (8 - format->Rbits))) << format->Rshift |
                ((Uint32)(g >> (8 - format->Gbits))) << format->Gshift |
                ((Uint32)(b >> (8 - format->Bbits))) << format->Bshift |
                format->Amask;
+    } else {
+        return 0;
     }
 }
 
@@ -1530,16 +1590,18 @@ Uint32 SDL_MapRGBA(const SDL_PixelFormatDetails *format, const SDL_Palette *pale
         return SDL_FindColor(palette, r, g, b, a);
     }
 
-    if (SDL_ISPIXELFORMAT_10BIT(format->format)) {
+    if (SDL_ISPIXELFORMAT_PACKED_10BIT(format->format)) {
         return (((Uint32)SDL_expand_byte_10[r]) << format->Rshift) |
                (((Uint32)SDL_expand_byte_10[g]) << format->Gshift) |
                (((Uint32)SDL_expand_byte_10[b]) << format->Bshift) |
                ((((Uint32)(a >> (8 - format->Abits))) << format->Ashift) & format->Amask);
-    } else {
+    } else if (format->Rbits <= 8 && format->Gbits <= 8 && format->Bbits <= 8 && format->Abits <= 8) {
         return ((Uint32)(r >> (8 - format->Rbits))) << format->Rshift |
                ((Uint32)(g >> (8 - format->Gbits))) << format->Gshift |
                ((Uint32)(b >> (8 - format->Bbits))) << format->Bshift |
                ((((Uint32)(a >> (8 - format->Abits))) << format->Ashift) & format->Amask);
+    } else {
+        return 0;
     }
 }
 
@@ -1573,7 +1635,7 @@ void SDL_GetRGB(Uint32 pixelvalue, const SDL_PixelFormatDetails *format, const S
         return;
     }
 
-    if (SDL_ISPIXELFORMAT_10BIT(format->format)) {
+    if (SDL_ISPIXELFORMAT_PACKED_10BIT(format->format)) {
         unsigned v;
         v = (pixelvalue & format->Rmask) >> format->Rshift;
         *r = (Uint8)(v >> 2);
@@ -1581,7 +1643,7 @@ void SDL_GetRGB(Uint32 pixelvalue, const SDL_PixelFormatDetails *format, const S
         *g = (Uint8)(v >> 2);
         v = (pixelvalue & format->Bmask) >> format->Bshift;
         *b = (Uint8)(v >> 2);
-    } else {
+    } else if (format->Rbits <= 8 && format->Gbits <= 8 && format->Bbits <= 8) {
         unsigned v;
         v = (pixelvalue & format->Rmask) >> format->Rshift;
         *r = SDL_expand_byte[format->Rbits][v];
@@ -1589,6 +1651,8 @@ void SDL_GetRGB(Uint32 pixelvalue, const SDL_PixelFormatDetails *format, const S
         *g = SDL_expand_byte[format->Gbits][v];
         v = (pixelvalue & format->Bmask) >> format->Bshift;
         *b = SDL_expand_byte[format->Bbits][v];
+    } else {
+        *r = *g = *b = 0;
     }
 }
 
@@ -1626,7 +1690,7 @@ void SDL_GetRGBA(Uint32 pixelvalue, const SDL_PixelFormatDetails *format, const 
         return;
     }
 
-    if (SDL_ISPIXELFORMAT_10BIT(format->format)) {
+    if (SDL_ISPIXELFORMAT_PACKED_10BIT(format->format)) {
         unsigned v;
         v = (pixelvalue & format->Rmask) >> format->Rshift;
         *r = (Uint8)(v >> 2);
@@ -1636,7 +1700,7 @@ void SDL_GetRGBA(Uint32 pixelvalue, const SDL_PixelFormatDetails *format, const 
         *b = (Uint8)(v >> 2);
         v = (pixelvalue & format->Amask) >> format->Ashift;
         *a = SDL_expand_byte[format->Abits][v];
-    } else {
+    } else if (format->Rbits <= 8 && format->Gbits <= 8 && format->Bbits <= 8 && format->Abits <= 8) {
         unsigned v;
         v = (pixelvalue & format->Rmask) >> format->Rshift;
         *r = SDL_expand_byte[format->Rbits][v];
@@ -1646,6 +1710,8 @@ void SDL_GetRGBA(Uint32 pixelvalue, const SDL_PixelFormatDetails *format, const 
         *b = SDL_expand_byte[format->Bbits][v];
         v = (pixelvalue & format->Amask) >> format->Ashift;
         *a = SDL_expand_byte[format->Abits][v];
+    } else {
+        *r = *g = *b = *a = 0;
     }
 }
 
@@ -1803,7 +1869,7 @@ bool SDL_MapSurface(SDL_Surface *src, SDL_Surface *dst)
             if (srcfmt->bits_per_pixel != dstfmt->bits_per_pixel) {
                 map->identity = 0;
             }
-        } else {
+        } else if (!SDL_ISPIXELFORMAT_ARRAY_WIDE(dstfmt->format) && !SDL_ISPIXELFORMAT_FOURCC(dstfmt->format)) {
             // Palette --> BitField
             map->info.table =
                 Map1toN(srcpal, src->map.info.r, src->map.info.g,
@@ -1811,6 +1877,8 @@ bool SDL_MapSurface(SDL_Surface *src, SDL_Surface *dst)
             if (!map->info.table) {
                 return false;
             }
+        } else if (!srcpal) {
+            return SDL_SetError("src does not have a palette set");
         }
     } else {
         if (SDL_ISPIXELFORMAT_INDEXED(dstfmt->format)) {

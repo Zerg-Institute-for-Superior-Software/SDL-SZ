@@ -172,12 +172,32 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
     bool hasAlpha = false;
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
     const int alphaChannelOffset = 0;
+    const Uint32 alpha_mask_u32 = 0x000000FFu;
 #else
     const int alphaChannelOffset = 3;
+    const Uint32 alpha_mask_u32 = 0xFF000000u;
 #endif
     Uint8 *row = (Uint8 *)surface->pixels;
     for (int y = 0; y < surface->h && !hasAlpha; ++y) {
-        for (int x = 0; x < surface->w; ++x) {
+        int x = 0;
+#ifdef SDL_SSE2_INTRINSICS
+        if (surface->w >= 4 && SDL_HasSSE2()) {
+            const __m128i amask = _mm_set1_epi32((int)alpha_mask_u32);
+            const __m128i zero = _mm_setzero_si128();
+            for (; x + 4 <= surface->w; x += 4) {
+                const __m128i v = _mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u));
+                const __m128i a = _mm_and_si128(v, amask);
+                if (_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) != 0xFFFF) {
+                    hasAlpha = true;
+                    break;
+                }
+            }
+            if (hasAlpha) {
+                break;
+            }
+        }
+#endif
+        for (; x < surface->w; ++x) {
             if (row[(size_t)x * 4u + (size_t)alphaChannelOffset] != 0) {
                 hasAlpha = true;
                 break;
@@ -189,7 +209,18 @@ static void CorrectAlphaChannel(SDL_Surface *surface)
     if (!hasAlpha) {
         row = (Uint8 *)surface->pixels;
         for (int y = 0; y < surface->h; ++y) {
-            for (int x = 0; x < surface->w; ++x) {
+            int x = 0;
+#ifdef SDL_SSE2_INTRINSICS
+            if (surface->w >= 4 && SDL_HasSSE2()) {
+                const __m128i amask = _mm_set1_epi32((int)alpha_mask_u32);
+                for (; x + 4 <= surface->w; x += 4) {
+                    __m128i v = _mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u));
+                    v = _mm_or_si128(v, amask);
+                    _mm_storeu_si128((SDL_m128i_u *)(row + (size_t)x * 4u), v);
+                }
+            }
+#endif
+            for (; x < surface->w; ++x) {
                 row[(size_t)x * 4u + (size_t)alphaChannelOffset] = SDL_ALPHA_OPAQUE;
             }
             row += surface->pitch;
@@ -369,10 +400,16 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
         }
 
         // skip any header bytes we didn't handle...
-        headerSize = (Uint32)(SDL_TellIO(src) - (fp_offset + 14));
-        if (biSize > headerSize) {
-            if (SDL_SeekIO(src, (biSize - headerSize), SDL_IO_SEEK_CUR) < 0) {
+        {
+            const Sint64 cur_pos = SDL_TellIO(src);
+            if (cur_pos < 0 || cur_pos < fp_offset + 14 || (Uint64)(cur_pos - (fp_offset + 14)) > SDL_MAX_UINT32) {
                 goto done;
+            }
+            headerSize = (Uint32)(cur_pos - (fp_offset + 14));
+            if (biSize > headerSize) {
+                if (SDL_SeekIO(src, (Sint64)(biSize - headerSize), SDL_IO_SEEK_CUR) < 0) {
+                    goto done;
+                }
             }
         }
     }
@@ -516,23 +553,27 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
         palette->ncolors = biClrUsed;
 
         if (biSize == 12) {
+            Uint8 pal_buf[256 * 3];
+            const size_t pal_bytes = (size_t)palette->ncolors * 3u;
+            if (pal_bytes > sizeof(pal_buf) || SDL_ReadIO(src, pal_buf, pal_bytes) != pal_bytes) {
+                goto done;
+            }
             for (i = 0; i < palette->ncolors; ++i) {
-                if (!SDL_ReadU8(src, &palette->colors[i].b) ||
-                    !SDL_ReadU8(src, &palette->colors[i].g) ||
-                    !SDL_ReadU8(src, &palette->colors[i].r)) {
-                    goto done;
-                }
+                palette->colors[i].b = pal_buf[i * 3 + 0];
+                palette->colors[i].g = pal_buf[i * 3 + 1];
+                palette->colors[i].r = pal_buf[i * 3 + 2];
                 palette->colors[i].a = SDL_ALPHA_OPAQUE;
             }
         } else {
+            Uint8 pal_buf[256 * 4];
+            const size_t pal_bytes = (size_t)palette->ncolors * 4u;
+            if (pal_bytes > sizeof(pal_buf) || SDL_ReadIO(src, pal_buf, pal_bytes) != pal_bytes) {
+                goto done;
+            }
             for (i = 0; i < palette->ncolors; ++i) {
-                if (!SDL_ReadU8(src, &palette->colors[i].b) ||
-                    !SDL_ReadU8(src, &palette->colors[i].g) ||
-                    !SDL_ReadU8(src, &palette->colors[i].r) ||
-                    !SDL_ReadU8(src, &palette->colors[i].a)) {
-                    goto done;
-                }
-
+                palette->colors[i].b = pal_buf[i * 4 + 0];
+                palette->colors[i].g = pal_buf[i * 4 + 1];
+                palette->colors[i].r = pal_buf[i * 4 + 2];
                 /* According to Microsoft documentation, the fourth element
                    is reserved and must be zero, so we shouldn't treat it as
                    alpha.
@@ -605,6 +646,7 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
         /* Byte-swap the pixels if needed. Note that the 24bpp
            case has already been taken care of above. */
         switch (biBitCount) {
+        case 12:
         case 15:
         case 16:
         {
@@ -615,6 +657,7 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
             break;
         }
 
+        case 30:
         case 32:
         {
             Uint32 *pix = (Uint32 *)bits;
@@ -648,7 +691,7 @@ done:
         if (*SDL_GetError() == '\0') {
             SDL_SetError("Error reading from datastream");
         }
-        if (src) {
+        if (src && fp_offset >= 0) {
             SDL_SeekIO(src, fp_offset, SDL_IO_SEEK_SET);
         }
         SDL_DestroySurface(surface);
@@ -828,6 +871,10 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
         biPlanes = 1;
         biBitCount = state->intermediate_surface->fmt->bits_per_pixel;
         biCompression = BI_RGB;
+        if (image_size > SDL_MAX_UINT32) {
+            SDL_SetError("Surface is too large for a BMP file");
+            goto done;
+        }
         biSizeImage = (Uint32)image_size;
         biXPelsPerMeter = 0;
         biYPelsPerMeter = 0;
@@ -922,14 +969,15 @@ static bool SDL_SaveBMP_IO_Internal(BMPSaveState *state, SDL_IOStream *dst, bool
 
         // Write the bitmap offset
         new_offset = SDL_TellIO(dst);
-        if (new_offset < 0) {
+        if (new_offset < fp_offset) {
             goto done;
         }
-        bfOffBits = (Uint32)(new_offset - fp_offset);
-        if (bfOffBits + image_size > SDL_MAX_UINT32) {
+        if ((Uint64)(new_offset - fp_offset) > SDL_MAX_UINT32 ||
+            (Uint64)(new_offset - fp_offset) + image_size > SDL_MAX_UINT32) {
             SDL_SetError("Surface is too large for a BMP file");
             goto done;
         }
+        bfOffBits = (Uint32)(new_offset - fp_offset);
         if (SDL_SeekIO(dst, fp_offset + 10, SDL_IO_SEEK_SET) < 0) {
             goto done;
         }
@@ -999,18 +1047,22 @@ bool SDL_SaveBMP_IO(SDL_Surface *surface, SDL_IOStream *dst, bool closeio)
 {
     bool result = true;
     BMPSaveState state;
+    CHECK_PARAM(!SDL_SurfaceValid(surface)) {
+        if (closeio && dst) {
+            SDL_CloseIO(dst);
+        }
+        return SDL_InvalidParamError("surface");
+    }
+    CHECK_PARAM(!dst) {
+        return SDL_InvalidParamError("dst");
+    }
     if (!InitBMPSaveState(&state, surface)) {
         if (closeio && dst) {
             SDL_CloseIO(dst);
         }
         return false;
     }
-    CHECK_PARAM(!dst) {
-        result = SDL_InvalidParamError("dst");
-        goto done;
-    }
     result = SDL_SaveBMP_IO_Internal(&state, dst, closeio);
-done:
     FreeBMPSaveState(&state);
     return result;
 }

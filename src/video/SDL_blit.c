@@ -50,7 +50,7 @@ bool SDL_PixelsAligned(SDL_PixelFormat format, const void *pixels, int pitch)
     return ((((uintptr_t)pixels | (uintptr_t)pitch) & (alignment - 1)) == 0);
 }
 
-static void SDL_CopyRows(Uint8 *dst, int dst_pitch, const Uint8 *src, int src_pitch, int length, int rows)
+static void SDL_CopyRows(Uint8 *dst, ptrdiff_t dst_pitch, const Uint8 *src, ptrdiff_t src_pitch, size_t length, int rows)
 {
     while (rows--) {
         SDL_memcpy(dst, src, length);
@@ -59,11 +59,11 @@ static void SDL_CopyRows(Uint8 *dst, int dst_pitch, const Uint8 *src, int src_pi
     }
 }
 
-static Uint8 *SDL_AllocateRows(int length, int rows)
+static Uint8 *SDL_AllocateRows(size_t length, int rows)
 {
     size_t size;
 
-    if (!SDL_size_mul_check_overflow(length, rows, &size)) {
+    if (rows <= 0 || !SDL_size_mul_check_overflow(length, (size_t)rows, &size)) {
         SDL_OutOfMemory();
         return NULL;
     }
@@ -75,6 +75,11 @@ static bool SDL_BlitSupportsUnaligned(SDL_BlitFunc RunBlit)
     if (RunBlit == SDL_BlitCopy) {
         return true;
     }
+#ifdef SDL_HAVE_BLIT_A
+    if (SDL_BlitAIsUnalignedSafe(RunBlit)) {
+        return true;
+    }
+#endif
 #ifdef SDL_HAVE_BLIT_N
     if (SDL_BlitNIsUnalignedSafe(RunBlit)) {
         return true;
@@ -103,11 +108,15 @@ static bool SDL_RunBlit(SDL_BlitFunc RunBlit, SDL_BlitInfo *info)
     const bool scaled = (info->src_w != info->dst_w || info->src_h != info->dst_h);
     const int src_rows = scaled ? info->src_h : 1;
     const int dst_rows = scaled ? info->dst_h : 1;
-    const int src_length = info->src_w * info->src_fmt->bytes_per_pixel;
-    const int dst_length = info->dst_w * info->dst_fmt->bytes_per_pixel;
+    const size_t src_length = (size_t)info->src_w * (size_t)info->src_fmt->bytes_per_pixel;
+    const size_t dst_length = (size_t)info->dst_w * (size_t)info->dst_fmt->bytes_per_pixel;
     Uint8 *src = NULL;
     Uint8 *dst = NULL;
     bool result = false;
+
+    if (src_length > (size_t)SDL_MAX_SINT32 || dst_length > (size_t)SDL_MAX_SINT32) {
+        return SDL_OutOfMemory();
+    }
 
     if (!src_aligned) {
         src = SDL_AllocateRows(src_length, src_rows);
@@ -126,24 +135,24 @@ static bool SDL_RunBlit(SDL_BlitFunc RunBlit, SDL_BlitInfo *info)
         SDL_BlitInfo rows = *info;
 
         rows.src_h = src_rows;
-        rows.src += (size_t)y * info->src_pitch;
+        rows.src += (ptrdiff_t)y * (ptrdiff_t)info->src_pitch;
         if (src) {
-            SDL_CopyRows(src, src_length, rows.src, info->src_pitch, src_length, src_rows);
+            SDL_CopyRows(src, (ptrdiff_t)src_length, rows.src, (ptrdiff_t)info->src_pitch, src_length, src_rows);
             rows.src = src;
-            rows.src_pitch = src_length;
+            rows.src_pitch = (int)src_length;
             rows.src_skip = 0;
         }
         rows.dst_h = dst_rows;
-        rows.dst += (size_t)y * info->dst_pitch;
+        rows.dst += (ptrdiff_t)y * (ptrdiff_t)info->dst_pitch;
         if (dst) {
-            SDL_CopyRows(dst, dst_length, rows.dst, info->dst_pitch, dst_length, dst_rows);
+            SDL_CopyRows(dst, (ptrdiff_t)dst_length, rows.dst, (ptrdiff_t)info->dst_pitch, dst_length, dst_rows);
             rows.dst = dst;
-            rows.dst_pitch = dst_length;
+            rows.dst_pitch = (int)dst_length;
             rows.dst_skip = 0;
         }
         RunBlit(&rows);
         if (dst) {
-            SDL_CopyRows(info->dst + (size_t)y * info->dst_pitch, info->dst_pitch, dst, dst_length, dst_length, dst_rows);
+            SDL_CopyRows(info->dst + (ptrdiff_t)y * (ptrdiff_t)info->dst_pitch, (ptrdiff_t)info->dst_pitch, dst, (ptrdiff_t)dst_length, dst_length, dst_rows);
         }
     }
     result = true;
@@ -238,42 +247,46 @@ static bool SDLCALL SDL_SoftBlit(SDL_Surface *src, const SDL_Rect *srcrect,
         SDL_BlitInfo *info = &src->map.info;
 
         // Set up the blit information
-        if (info->src_fmt->bits_per_pixel >= 8) {
-            info->src = (Uint8 *)src->pixels +
-                        (size_t)srcrect->y * src->pitch +
-                        srcrect->x * info->src_fmt->bytes_per_pixel;
+        if (info->src_fmt->bits_per_pixel == 0) {
+            okay = SDL_SetError("Invalid source pixel format");
         } else {
-            info->src = (Uint8 *)src->pixels +
-                        (size_t)srcrect->y * src->pitch +
-                        ((size_t)srcrect->x * info->src_fmt->bits_per_pixel) / 8;
-            info->leading_skip =
-                        (((size_t)srcrect->x * info->src_fmt->bits_per_pixel) % 8) /
-                        info->src_fmt->bits_per_pixel;
-        }
-        info->src_w = srcrect->w;
-        info->src_h = srcrect->h;
-        info->src_pitch = src->pitch;
-        info->src_skip =
-            info->src_pitch - (info->leading_skip + info->src_w) * info->src_fmt->bytes_per_pixel;
-        info->dst = (Uint8 *)dst->pixels +
-                    (size_t)dstrect->y * dst->pitch +
-                    dstrect->x * info->dst_fmt->bytes_per_pixel;
-        info->dst_w = dstrect->w;
-        info->dst_h = dstrect->h;
-        info->dst_pitch = dst->pitch;
-        info->dst_skip =
-            info->dst_pitch - info->dst_w * info->dst_fmt->bytes_per_pixel;
-        RunBlit = (SDL_BlitFunc)src->map.data;
+            if (info->src_fmt->bits_per_pixel >= 8) {
+                info->src = (Uint8 *)src->pixels +
+                            (ptrdiff_t)srcrect->y * (ptrdiff_t)src->pitch +
+                            (size_t)srcrect->x * (size_t)info->src_fmt->bytes_per_pixel;
+                info->leading_skip = 0;
+            } else {
+                info->src = (Uint8 *)src->pixels +
+                            (ptrdiff_t)srcrect->y * (ptrdiff_t)src->pitch +
+                            ((size_t)srcrect->x * (size_t)info->src_fmt->bits_per_pixel) / 8;
+                info->leading_skip = (int)((((size_t)srcrect->x * (size_t)info->src_fmt->bits_per_pixel) % 8) /
+                                           (size_t)info->src_fmt->bits_per_pixel);
+            }
+            info->src_w = srcrect->w;
+            info->src_h = srcrect->h;
+            info->src_pitch = src->pitch;
+            info->src_skip = (int)((ptrdiff_t)info->src_pitch -
+                                   (ptrdiff_t)(((size_t)info->leading_skip + (size_t)info->src_w) * (size_t)info->src_fmt->bytes_per_pixel));
+            info->dst = (Uint8 *)dst->pixels +
+                        (ptrdiff_t)dstrect->y * (ptrdiff_t)dst->pitch +
+                        (size_t)dstrect->x * (size_t)info->dst_fmt->bytes_per_pixel;
+            info->dst_w = dstrect->w;
+            info->dst_h = dstrect->h;
+            info->dst_pitch = dst->pitch;
+            info->dst_skip = (int)((ptrdiff_t)info->dst_pitch -
+                                   (ptrdiff_t)((size_t)info->dst_w * (size_t)info->dst_fmt->bytes_per_pixel));
+            RunBlit = (SDL_BlitFunc)src->map.data;
 
-        // Run the actual software blit
-        if (info->src_fmt->bits_per_pixel < 8 &&
-            (RunBlit == SDL_Blit_Slow || RunBlit == SDL_Blit_Slow_Float)) {
-            okay = SDL_RunSlowBitmapBlit(RunBlit, info);
-        } else if ((((uintptr_t)info->src | (uintptr_t)info->src_pitch | (uintptr_t)info->dst | (uintptr_t)info->dst_pitch) & 3) == 0) {
-            // Fast path: 4-byte aligned pointers and pitches are aligned for all pixel formats
-            RunBlit(info);
-        } else {
-            okay = SDL_RunBlit(RunBlit, info);
+            // Run the actual software blit
+            if (info->src_fmt->bits_per_pixel < 8 &&
+                (RunBlit == SDL_Blit_Slow || RunBlit == SDL_Blit_Slow_Float)) {
+                okay = SDL_RunSlowBitmapBlit(RunBlit, info);
+            } else if ((((uintptr_t)info->src | (uintptr_t)info->src_pitch | (uintptr_t)info->dst | (uintptr_t)info->dst_pitch) & 3) == 0) {
+                // Fast path: 4-byte aligned pointers and pitches are aligned for all pixel formats
+                RunBlit(info);
+            } else {
+                okay = SDL_RunBlit(RunBlit, info);
+            }
         }
     }
 
@@ -324,14 +337,14 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
     SDL_Colorspace src_colorspace = surface->colorspace;
     SDL_Colorspace dst_colorspace = dst->colorspace;
 
-    // We don't currently support blitting to < 8 bpp surfaces
-    if (SDL_BITSPERPIXEL(dst->format) < 8) {
+    // We don't currently support blitting to < 8 bpp surfaces or from 0 bpp formats
+    if (SDL_BITSPERPIXEL(dst->format) < 8 || SDL_BITSPERPIXEL(surface->format) == 0) {
         SDL_InvalidateMap(map);
         return SDL_SetError("Blit combination not supported");
     }
 
-    // YUV surfaces have to be converted first
-    if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+    // YUV/FOURCC surfaces have to be converted first
+    if (SDL_ISPIXELFORMAT_FOURCC(surface->format) || SDL_ISPIXELFORMAT_FOURCC(dst->format)) {
         SDL_InvalidateMap(map);
         return SDL_SetError("Blit combination not supported");
     }
@@ -358,6 +371,18 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
 
     // Choose a standard blit function
     if (!blit) {
+        // Identity copy with matching colorspace/HDR parameters bypasses float conversion
+        // (preserving exact 32-bit integer bits, self-overlap safety, and full copy bandwidth).
+        if (map->identity && !(map->info.flags & ~SDL_COPY_RLE_DESIRED) && src_colorspace == dst_colorspace) {
+            if (!SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format) ||
+                (surface->props == 0 && dst->props == 0) ||
+                (SDL_GetSurfaceSDRWhitePoint(surface, src_colorspace) == SDL_GetSurfaceSDRWhitePoint(dst, dst_colorspace) &&
+                 SDL_GetSurfaceHDRHeadroom(surface, src_colorspace) == SDL_GetSurfaceHDRHeadroom(dst, dst_colorspace))) {
+                blit = SDL_BlitCopy;
+            }
+        }
+    }
+    if (!blit) {
         if (src_colorspace != dst_colorspace ||
             SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format) ||
             SDL_ISPIXELFORMAT_ARRAY_WIDE(dst->format)) {
@@ -365,10 +390,8 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
         }
     }
     if (!blit) {
-        if (map->identity && !(map->info.flags & ~SDL_COPY_RLE_DESIRED)) {
-            blit = SDL_BlitCopy;
-        } else if (SDL_ISPIXELFORMAT_10BIT(surface->format) ||
-                   SDL_ISPIXELFORMAT_10BIT(dst->format)) {
+        if (SDL_ISPIXELFORMAT_PACKED_10BIT(surface->format) ||
+            SDL_ISPIXELFORMAT_PACKED_10BIT(dst->format)) {
             blit = SDL_Blit_Slow;
         }
 #ifdef SDL_HAVE_BLIT_0
@@ -384,7 +407,7 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
         }
 #endif
 #ifdef SDL_HAVE_BLIT_A
-        else if (map->info.flags & SDL_COPY_BLEND) {
+        else if (map->info.flags & SDL_COPY_BLEND_MASK) {
             blit = SDL_CalculateBlitA(surface);
         }
 #endif
@@ -412,8 +435,7 @@ bool SDL_CalculateBlit(SDL_Surface *surface, SDL_Surface *dst)
         SDL_PixelFormat src_format = surface->format;
         SDL_PixelFormat dst_format = dst->format;
 
-        if ((!SDL_ISPIXELFORMAT_INDEXED(src_format) ||
-             (src_format == SDL_PIXELFORMAT_INDEX8 && surface->palette)) &&
+        if ((!SDL_ISPIXELFORMAT_INDEXED(src_format) || surface->palette) &&
             !SDL_ISPIXELFORMAT_FOURCC(src_format) &&
             (!SDL_ISPIXELFORMAT_INDEXED(dst_format) ||
              (dst_format == SDL_PIXELFORMAT_INDEX8 && dst->palette)) &&

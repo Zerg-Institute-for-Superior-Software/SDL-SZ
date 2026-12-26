@@ -85,6 +85,9 @@
 #ifdef SDL_HAVE_STB
 static bool SDL_ConvertPixels_MJPG_to_NV12(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+    if (width <= 0 || height <= 0 || src_pitch <= 0 || dst_pitch < width) {
+        return SDL_InvalidParamError("pitch");
+    }
     int w = 0, h = 0, format = 0;
     stbi__context s;
     stbi__start_mem(&s, src, src_pitch);
@@ -100,10 +103,13 @@ static bool SDL_ConvertPixels_MJPG_to_NV12(int width, int height, const void *sr
     nv12.h = height;
     nv12.pitch = dst_pitch;
     nv12.y = (stbi_uc *)dst;
-    nv12.uv = nv12.y + (nv12.h * nv12.pitch);
+    nv12.uv = nv12.y + (size_t)nv12.h * (size_t)nv12.pitch;
 
     void *pixels = stbi__jpeg_load(&s, &w, &h, &format, 4, &nv12, &ri);
     if (!pixels) {
+        if (*SDL_GetError() == '\0') {
+            SDL_SetError("MJPG decode failed");
+        }
         return false;
     }
     return true;
@@ -115,6 +121,13 @@ bool SDL_ConvertPixels_STB(int width, int height,
                            SDL_PixelFormat dst_format, SDL_Colorspace dst_colorspace, SDL_PropertiesID dst_properties, void *dst, int dst_pitch)
 {
 #ifdef SDL_HAVE_STB
+    if (width < 0 || height < 0 || src_pitch <= 0) {
+        return SDL_InvalidParamError("pitch");
+    }
+    if (width == 0 || height == 0) {
+        return true;
+    }
+
     if (src_format == SDL_PIXELFORMAT_MJPG) {
         if (dst_format == SDL_PIXELFORMAT_NV12) {
             return SDL_ConvertPixels_MJPG_to_NV12(width, height, src, src_pitch, dst, dst_pitch);
@@ -124,8 +137,7 @@ bool SDL_ConvertPixels_STB(int width, int height,
             dst_format == SDL_PIXELFORMAT_YUY2 ||
             dst_format == SDL_PIXELFORMAT_UYVY ||
             dst_format == SDL_PIXELFORMAT_YVYU ||
-            dst_format == SDL_PIXELFORMAT_NV21 ||
-            dst_format == SDL_PIXELFORMAT_P010
+            dst_format == SDL_PIXELFORMAT_NV21
         ) {
             size_t temp_size = 0;
             size_t temp_pitch = 0;
@@ -150,9 +162,15 @@ bool SDL_ConvertPixels_STB(int width, int height,
 
     bool result;
     int w = 0, h = 0, format = 0;
-    int len = (src_format == SDL_PIXELFORMAT_MJPG) ? src_pitch : (height * src_pitch);
-    void *pixels = stbi_load_from_memory(src, len, &w, &h, &format, 4);
+    size_t len_sz = (src_format == SDL_PIXELFORMAT_MJPG) ? (size_t)src_pitch : ((size_t)height * (size_t)src_pitch);
+    if (len_sz > (size_t)SDL_MAX_SINT32) {
+        return SDL_SetError("Source image size overflow");
+    }
+    void *pixels = stbi_load_from_memory(src, (int)len_sz, &w, &h, &format, 4);
     if (!pixels) {
+        if (*SDL_GetError() == '\0') {
+            SDL_SetError("Image decode failed");
+        }
         return false;
     }
 

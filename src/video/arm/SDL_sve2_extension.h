@@ -101,7 +101,7 @@
         for (size_t SVE_SAFE_NAME(n) = 0,                                 \
                     sve_iteration_advance = svlenu32();                   \
              ({                                                           \
-                 ma_pred_name = svwhilelt_b16((int32_t)SVE_SAFE_NAME(n),  \
+                 ma_pred_name = svwhilelt_b32((int32_t)SVE_SAFE_NAME(n),  \
                                               (int32_t)(ma_stride_size)); \
                  SVE_SAFE_NAME(n) < (ma_stride_size);                     \
              });                                                          \

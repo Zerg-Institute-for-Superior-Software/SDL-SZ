@@ -55,10 +55,10 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
 
         for (; i + 4 <= width; i += 4) {
             // Load 4 src pixels
-            __m128i src128 = _mm_loadu_si128((__m128i *)src);
+            __m128i src128 = _mm_loadu_si128((const SDL_m128i_u *)src);
 
             // Load 4 dst pixels
-            __m128i dst128 = _mm_loadu_si128((__m128i *)dst);
+            __m128i dst128 = _mm_loadu_si128((const SDL_m128i_u *)dst);
 
             // The source is opaque
             src128 = _mm_or_si128(src128, src_alpha_mask);
@@ -88,7 +88,7 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
             // Set the unused channels of dst to 255
             dst128 = _mm_or_si128(dst128, alpha_fill_mask);
 
-            _mm_storeu_si128((__m128i *)dst, dst128);
+            _mm_storeu_si128((SDL_m128i_u *)dst, dst128);
 
             src += 16;
             dst += 16;
@@ -295,38 +295,23 @@ static void Blit16to16SurfaceAlpha128(SDL_BlitInfo *info, Uint32 mask)
 
     while (height--) {
         if (((uintptr_t)srcp ^ (uintptr_t)dstp) & 2) {
-            /*
-             * Source and destination not aligned, pipeline it.
-             * This is mostly a win for big blits but no loss for
-             * small ones
-             */
-            Uint32 prev_sw;
+            // Source and destination have different 32-bit parity; align dstp and load srcp safely via memcpy.
             int w = width;
 
             // handle odd destination
-            if ((uintptr_t)dstp & 2) {
+            if (w > 0 && ((uintptr_t)dstp & 2)) {
                 Uint16 d = *dstp, s = *srcp;
                 *dstp = BLEND16_50(d, s, mask);
                 dstp++;
                 srcp++;
                 w--;
             }
-            srcp++; // srcp is now 32-bit aligned
-
-            // bootstrap pipeline with first halfword
-            prev_sw = ((Uint32 *)srcp)[-1];
 
             while (w > 1) {
-                Uint32 sw, dw, s;
-                sw = *(Uint32 *)srcp;
+                Uint32 sw, dw;
+                SDL_memcpy(&sw, srcp, sizeof(sw));
                 dw = *(Uint32 *)dstp;
-#if SDL_BYTEORDER == SDL_BIG_ENDIAN
-                s = (prev_sw << 16) + (sw >> 16);
-#else
-                s = (prev_sw >> 16) + (sw << 16);
-#endif
-                prev_sw = sw;
-                *(Uint32 *)dstp = BLEND2x16_50(dw, s, mask);
+                *(Uint32 *)dstp = BLEND2x16_50(dw, sw, mask);
                 dstp += 2;
                 srcp += 2;
                 w -= 2;
@@ -334,24 +319,19 @@ static void Blit16to16SurfaceAlpha128(SDL_BlitInfo *info, Uint32 mask)
 
             // final pixel if any
             if (w) {
-                Uint16 d = *dstp, s;
-#if SDL_BYTEORDER == SDL_BIG_ENDIAN
-                s = (Uint16)prev_sw;
-#else
-                s = (Uint16)(prev_sw >> 16);
-#endif
+                Uint16 d = *dstp, s = *srcp;
                 *dstp = BLEND16_50(d, s, mask);
                 srcp++;
                 dstp++;
             }
-            srcp += srcskip - 1;
+            srcp += srcskip;
             dstp += dstskip;
         } else {
             // source and destination are aligned
             int w = width;
 
             // first odd pixel?
-            if ((uintptr_t)srcp & 2) {
+            if (w > 0 && ((uintptr_t)srcp & 2)) {
                 Uint16 d = *dstp, s = *srcp;
                 *dstp = BLEND16_50(d, s, mask);
                 srcp++;
@@ -459,8 +439,8 @@ static void SDL_TARGETING("mmx") Blit565to565SurfaceAlphaMMX(SDL_BlitInfo *info)
                 d &= 0x07e0f81f;
                 *dstp++ = (Uint16)(d | d >> 16);
             },{
-                src1 = *(__m64 *)srcp; // 4 src pixels -> src1
-                dst1 = *(__m64 *)dstp; // 4 dst pixels -> dst1
+                SDL_memcpy(&src1, srcp, sizeof(src1)); // 4 src pixels -> src1
+                SDL_memcpy(&dst1, dstp, sizeof(dst1)); // 4 dst pixels -> dst1
 
                 // red
                 src2 = src1;
@@ -509,7 +489,7 @@ static void SDL_TARGETING("mmx") Blit565to565SurfaceAlphaMMX(SDL_BlitInfo *info)
 
                 mm_res = _mm_or_si64(mm_res, dst2); // RED | GREEN | BLUE -> mm_res
 
-                *(__m64 *)dstp = mm_res; // mm_res -> 4 dst pixels
+                SDL_memcpy(dstp, &mm_res, sizeof(mm_res)); // mm_res -> 4 dst pixels
 
                 srcp += 4;
                 dstp += 4;
@@ -597,8 +577,8 @@ static void SDL_TARGETING("mmx") Blit555to555SurfaceAlphaMMX(SDL_BlitInfo *info)
                 d &= 0x03e07c1f;
                 *dstp++ = (Uint16)(d | d >> 16);
             },{
-                src1 = *(__m64 *)srcp; // 4 src pixels -> src1
-                dst1 = *(__m64 *)dstp; // 4 dst pixels -> dst1
+                SDL_memcpy(&src1, srcp, sizeof(src1)); // 4 src pixels -> src1
+                SDL_memcpy(&dst1, dstp, sizeof(dst1)); // 4 dst pixels -> dst1
 
                 // red -- process the bits in place
                 src2 = src1;
@@ -647,7 +627,7 @@ static void SDL_TARGETING("mmx") Blit555to555SurfaceAlphaMMX(SDL_BlitInfo *info)
 
                 mm_res = _mm_or_si64(mm_res, dst2); // RED | GREEN | BLUE -> mm_res
 
-                *(__m64 *)dstp = mm_res; // mm_res -> 4 dst pixels
+                SDL_memcpy(dstp, &mm_res, sizeof(mm_res)); // mm_res -> 4 dst pixels
 
                 srcp += 4;
                 dstp += 4;
@@ -1004,10 +984,10 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
 
         for (; i + 4 <= width; i += 4) {
             // Load 4 src pixels
-            __m128i src128 = _mm_loadu_si128((__m128i *)src);
+            __m128i src128 = _mm_loadu_si128((const SDL_m128i_u *)src);
 
             // Load 4 dst pixels
-            __m128i dst128 = _mm_loadu_si128((__m128i *)dst);
+            __m128i dst128 = _mm_loadu_si128((const SDL_m128i_u *)dst);
 
             // Extract the alpha from each pixel and splat it into all the channels
             __m128i srcA = _mm_shuffle_epi8(src128, alpha_splat_mask);
@@ -1047,7 +1027,7 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
             if (fill_alpha) {
                 dst128 = _mm_or_si128(dst128, alpha_fill_mask);
             }
-            _mm_storeu_si128((__m128i *)dst, dst128);
+            _mm_storeu_si128((SDL_m128i_u *)dst, dst128);
 
             src += 16;
             dst += 16;
@@ -1088,7 +1068,9 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
         if (DO_SWIZZLE) {                                                                   \
             _s = _mm256_shuffle_epi8(_s, convert_mask);                                     \
         }                                                                                   \
-        _s = _mm256_or_si256(_s, alpha_fill_mask);                                          \
+        if (!DO_FILL_ALPHA) {                                                               \
+            _s = _mm256_or_si256(_s, alpha_fill_mask);                                      \
+        }                                                                                   \
         _s = _mm256_sub_epi8(_s, c_128);                                                    \
         _d = _mm256_sub_epi8(_d, c_128);                                                    \
         __m256i _d_lo = _mm256_maddubs_epi16(_a_lo, _mm256_unpacklo_epi8(_s, _d));          \
@@ -1276,9 +1258,732 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaSwizzleAVX2(SDL_BlitIn
 #undef BLIT_ALPHA_AVX2_STEP
 #undef BLIT_ALPHA_AVX2_CORE
 
+// Build per-128-bit-lane shuffle masks extracting 1-byte src alpha into 16-bit unsigned lanes.
+// If zero_dst_a_idx >= 0, byte lane zero_dst_a_idx within each pixel is zeroed (0x80) instead of alpha.
+static SDL_FORCE_INLINE void SDL_BuildAlpha16MasksAVX2(int a_byte, int zero_dst_a_idx, __m256i *out_lo, __m256i *out_hi)
+{
+    Uint8 m_lo[32];
+    Uint8 m_hi[32];
+    SDL_memset(m_lo, 0x80, sizeof(m_lo));
+    SDL_memset(m_hi, 0x80, sizeof(m_hi));
+    for (int lane = 0; lane < 2; ++lane) {
+        const int base = lane * 16;
+        for (int p = 0; p < 2; ++p) {
+            for (int c = 0; c < 4; ++c) {
+                if (c != zero_dst_a_idx) {
+                    m_lo[base + p * 8 + c * 2] = (Uint8)(p * 4 + a_byte);
+                    m_hi[base + p * 8 + c * 2] = (Uint8)((p + 2) * 4 + a_byte);
+                }
+            }
+        }
+    }
+    *out_lo = _mm256_loadu_si256((const SDL_m256i_u *)m_lo);
+    *out_hi = _mm256_loadu_si256((const SDL_m256i_u *)m_hi);
+}
+
+static SDL_FORCE_INLINE __m256i SDL_BuildSwizzleMaskAVX2(const SDL_PixelFormatDetails *srcfmt, const SDL_PixelFormatDetails *dstfmt, bool copy_alpha)
+{
+    Uint32 dstAmask, dstAshift;
+    Uint8 mask[32];
+    SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
+    SDL_memset(mask, 0x80, sizeof(mask));
+    const int sr = (int)(srcfmt->Rshift >> 3);
+    const int sg = (int)(srcfmt->Gshift >> 3);
+    const int sb = (int)(srcfmt->Bshift >> 3);
+    const int sa = (int)(srcfmt->Ashift >> 3);
+    const int dr = (int)(dstfmt->Rshift >> 3);
+    const int dg = (int)(dstfmt->Gshift >> 3);
+    const int db = (int)(dstfmt->Bshift >> 3);
+    const int da = (int)(dstAshift >> 3);
+    for (int lane = 0; lane < 2; ++lane) {
+        const int base = lane * 16;
+        for (int p = 0; p < 4; ++p) {
+            mask[base + p * 4 + dr] = (Uint8)(p * 4 + sr);
+            mask[base + p * 4 + dg] = (Uint8)(p * 4 + sg);
+            mask[base + p * 4 + db] = (Uint8)(p * 4 + sb);
+            if (copy_alpha && srcfmt->Amask) {
+                mask[base + p * 4 + da] = (Uint8)(p * 4 + sa);
+            }
+        }
+    }
+    return _mm256_loadu_si256((const SDL_m256i_u *)mask);
+}
+
+// Fast AVX2 888->8888 per-surface alpha blend (supports both same-order and swizzled 8888)
+static void SDL_TARGETING("avx2") Blit888to888SurfaceAlphaAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const Uint8 alpha = info->a;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const bool fill_alpha = !dstfmt->Amask;
+    const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                           srcfmt->Gshift == dstfmt->Gshift &&
+                           srcfmt->Bshift == dstfmt->Bshift);
+    Uint32 dstAmask, dstAshift;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
+
+    const __m256i convert_mask = SDL_BuildSwizzleMaskAVX2(srcfmt, dstfmt, false);
+    const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);
+    const __m256i a_pair = _mm256_set1_epi16((short)(((255u - (Uint32)alpha) << 8) | (Uint32)alpha));
+    const __m256i c_128 = _mm256_set1_epi8((char)128);
+    const __m256i c_bias = _mm256_set1_epi16((short)(1 + 128 * 255));
+    const __m256i c_257 = _mm256_set1_epi16(257);
+
+    while (height--) {
+        int i = 0;
+
+        if (same_rgb) {
+            if (((uintptr_t)dst - (uintptr_t)src + (uintptr_t)63u) >= (uintptr_t)127u) {
+                for (; i + 16 <= width; i += 16) {
+                    __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
+                    __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 0));
+                    __m256i s1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
+                    __m256i d1 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 32));
+
+                    if (!fill_alpha) {
+                        s0 = _mm256_or_si256(s0, alpha_fill_mask);
+                        s1 = _mm256_or_si256(s1, alpha_fill_mask);
+                    }
+                    s0 = _mm256_sub_epi8(s0, c_128);
+                    d0 = _mm256_sub_epi8(d0, c_128);
+                    __m256i lo0 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpacklo_epi8(s0, d0)), c_bias), c_257);
+                    __m256i hi0 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpackhi_epi8(s0, d0)), c_bias), c_257);
+                    d0 = _mm256_packus_epi16(lo0, hi0);
+                    if (fill_alpha) {
+                        d0 = _mm256_or_si256(d0, alpha_fill_mask);
+                    }
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), d0);
+
+                    s1 = _mm256_sub_epi8(s1, c_128);
+                    d1 = _mm256_sub_epi8(d1, c_128);
+                    __m256i lo1 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpacklo_epi8(s1, d1)), c_bias), c_257);
+                    __m256i hi1 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpackhi_epi8(s1, d1)), c_bias), c_257);
+                    d1 = _mm256_packus_epi16(lo1, hi1);
+                    if (fill_alpha) {
+                        d1 = _mm256_or_si256(d1, alpha_fill_mask);
+                    }
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), d1);
+
+                    src += 64;
+                    dst += 64;
+                }
+            }
+            for (; i + 8 <= width; i += 8) {
+                __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)src);
+                __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+                if (!fill_alpha) {
+                    s0 = _mm256_or_si256(s0, alpha_fill_mask);
+                }
+                s0 = _mm256_sub_epi8(s0, c_128);
+                d0 = _mm256_sub_epi8(d0, c_128);
+                __m256i lo0 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpacklo_epi8(s0, d0)), c_bias), c_257);
+                __m256i hi0 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpackhi_epi8(s0, d0)), c_bias), c_257);
+                d0 = _mm256_packus_epi16(lo0, hi0);
+                if (fill_alpha) {
+                    d0 = _mm256_or_si256(d0, alpha_fill_mask);
+                }
+                _mm256_storeu_si256((SDL_m256i_u *)dst, d0);
+                src += 32;
+                dst += 32;
+            }
+        } else {
+            for (; i + 8 <= width; i += 8) {
+                __m256i s0 = _mm256_shuffle_epi8(_mm256_loadu_si256((const SDL_m256i_u *)src), convert_mask);
+                __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+                if (!fill_alpha) {
+                    s0 = _mm256_or_si256(s0, alpha_fill_mask);
+                }
+                s0 = _mm256_sub_epi8(s0, c_128);
+                d0 = _mm256_sub_epi8(d0, c_128);
+                __m256i lo0 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpacklo_epi8(s0, d0)), c_bias), c_257);
+                __m256i hi0 = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_maddubs_epi16(a_pair, _mm256_unpackhi_epi8(s0, d0)), c_bias), c_257);
+                d0 = _mm256_packus_epi16(lo0, hi0);
+                if (fill_alpha) {
+                    d0 = _mm256_or_si256(d0, alpha_fill_mask);
+                }
+                _mm256_storeu_si256((SDL_m256i_u *)dst, d0);
+                src += 32;
+                dst += 32;
+            }
+        }
+
+        for (; i < width; ++i) {
+            Uint32 src32, dst32, tmp;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
+            if (same_rgb) {
+                tmp = src32 | dstAmask;
+            } else {
+                tmp = (((src32 >> srcfmt->Rshift) & 0xFFu) << dstfmt->Rshift) |
+                      (((src32 >> srcfmt->Gshift) & 0xFFu) << dstfmt->Gshift) |
+                      (((src32 >> srcfmt->Bshift) & 0xFFu) << dstfmt->Bshift) |
+                      dstAmask;
+            }
+            FACTOR_BLEND_8888(tmp, dst32, alpha);
+            if (fill_alpha) {
+                dst32 |= dstAmask;
+            }
+            SDL_memcpy(dst, &dst32, 4);
+            src += 4;
+            dst += 4;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
+// Fast AVX2 8888->8888 pixel-alpha + surface-alpha modulation blend (SDL_COPY_MODULATE_ALPHA | SDL_COPY_BLEND)
+static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaModAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const Uint32 modA = info->a;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                           srcfmt->Gshift == dstfmt->Gshift &&
+                           srcfmt->Bshift == dstfmt->Bshift);
+    Uint32 dstAmask, dstAshift;
+    const Uint32 dst_out_mask = dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask | dstfmt->Amask;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
+
+    __m256i a_lo_mask, a_hi_mask;
+    SDL_BuildAlpha16MasksAVX2((int)(srcfmt->Ashift >> 3), -1, &a_lo_mask, &a_hi_mask);
+    const __m256i convert_mask = SDL_BuildSwizzleMaskAVX2(srcfmt, dstfmt, false);
+    const __m256i v_dst_amask = _mm256_set1_epi32((int)dstAmask);
+    const __m256i v_dst_out_mask = _mm256_set1_epi32((int)dst_out_mask);
+    const __m256i v_modA = _mm256_set1_epi16((short)modA);
+    const __m256i v_zero = _mm256_setzero_si256();
+    const __m256i v_one = _mm256_set1_epi16(1);
+    const __m256i v_255 = _mm256_set1_epi16(255);
+    const __m256i v_257 = _mm256_set1_epi16(257);
+
+    while (height--) {
+        int i = 0;
+
+        for (; i + 8 <= width; i += 8) {
+            __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src);
+            __m256i d = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+
+            __m256i sa_lo = _mm256_shuffle_epi8(s, a_lo_mask);
+            __m256i sa_hi = _mm256_shuffle_epi8(s, a_hi_mask);
+            sa_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(sa_lo, v_modA), v_one), v_257);
+            sa_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(sa_hi, v_modA), v_one), v_257);
+
+            const __m256i invA_lo = _mm256_sub_epi16(v_255, sa_lo);
+            const __m256i invA_hi = _mm256_sub_epi16(v_255, sa_hi);
+
+            if (!same_rgb) {
+                s = _mm256_shuffle_epi8(s, convert_mask);
+            }
+            // Set src alpha byte to 255 so MULT_DIV_255(255, sA) == sA in the A lane
+            s = _mm256_or_si256(s, v_dst_amask);
+
+            __m256i s_lo = _mm256_unpacklo_epi8(s, v_zero);
+            __m256i s_hi = _mm256_unpackhi_epi8(s, v_zero);
+            __m256i d_lo = _mm256_unpacklo_epi8(d, v_zero);
+            __m256i d_hi = _mm256_unpackhi_epi8(d, v_zero);
+
+            s_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(s_lo, sa_lo), v_one), v_257);
+            s_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(s_hi, sa_hi), v_one), v_257);
+            d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(d_lo, invA_lo), v_one), v_257);
+            d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(d_hi, invA_hi), v_one), v_257);
+
+            __m256i res = _mm256_packus_epi16(_mm256_add_epi16(s_lo, d_lo), _mm256_add_epi16(s_hi, d_hi));
+            if (!dstfmt->Amask) {
+                res = _mm256_and_si256(res, v_dst_out_mask);
+            }
+            _mm256_storeu_si256((SDL_m256i_u *)dst, res);
+            src += 32;
+            dst += 32;
+        }
+
+        for (; i < width; ++i) {
+            Uint32 src32, dst32;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
+            Uint32 sR = (src32 >> srcfmt->Rshift) & 0xFFu;
+            Uint32 sG = (src32 >> srcfmt->Gshift) & 0xFFu;
+            Uint32 sB = (src32 >> srcfmt->Bshift) & 0xFFu;
+            Uint32 sA = (src32 >> srcfmt->Ashift) & 0xFFu;
+            Uint32 dR = (dst32 >> dstfmt->Rshift) & 0xFFu;
+            Uint32 dG = (dst32 >> dstfmt->Gshift) & 0xFFu;
+            Uint32 dB = (dst32 >> dstfmt->Bshift) & 0xFFu;
+            Uint32 dA = dstfmt->Amask ? ((dst32 >> dstfmt->Ashift) & 0xFFu) : 0u;
+            MULT_DIV_255(sA, modA, sA);
+            MULT_DIV_255(sR, sA, sR);
+            MULT_DIV_255(sG, sA, sG);
+            MULT_DIV_255(sB, sA, sB);
+            MULT_DIV_255((255u - sA), dR, dR);
+            MULT_DIV_255((255u - sA), dG, dG);
+            MULT_DIV_255((255u - sA), dB, dB);
+            dR += sR;
+            dG += sG;
+            dB += sB;
+            if (dstfmt->Amask) {
+                MULT_DIV_255((255u - sA), dA, dA);
+                dA += sA;
+                dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift) | (dA << dstfmt->Ashift);
+            } else {
+                dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift);
+            }
+            SDL_memcpy(dst, &dst32, 4);
+            src += 4;
+            dst += 4;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
+// Fast AVX2 8888->8888 premultiplied alpha blend (SDL_COPY_BLEND_PREMULTIPLIED)
+static void SDL_TARGETING("avx2") Blit8888to8888PremulAlphaAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const bool same_fmt = (srcfmt->format == dstfmt->format);
+    const Uint32 dst_out_mask = dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask | dstfmt->Amask;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    const __m256i convert_mask = SDL_BuildSwizzleMaskAVX2(srcfmt, dstfmt, true);
+    const __m256i v_dst_out_mask = _mm256_set1_epi32((int)dst_out_mask);
+
+    if (!srcfmt->Amask) {
+        // Source alpha is constant 0xFF => dst = src (with dst alpha = 0xFF if present, else 0)
+        const __m256i v_dst_amask = _mm256_set1_epi32((int)dstfmt->Amask);
+        const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                               srcfmt->Gshift == dstfmt->Gshift &&
+                               srcfmt->Bshift == dstfmt->Bshift);
+        while (height--) {
+            int i = 0;
+            for (; i + 8 <= width; i += 8) {
+                __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src);
+                if (!same_rgb) {
+                    s = _mm256_shuffle_epi8(s, convert_mask);
+                }
+                s = _mm256_and_si256(s, v_dst_out_mask);
+                if (dstfmt->Amask) {
+                    s = _mm256_or_si256(s, v_dst_amask);
+                }
+                _mm256_storeu_si256((SDL_m256i_u *)dst, s);
+                src += 32;
+                dst += 32;
+            }
+            for (; i < width; ++i) {
+                Uint32 src32, dst32;
+                SDL_memcpy(&src32, src, 4);
+                dst32 = (((src32 >> srcfmt->Rshift) & 0xFFu) << dstfmt->Rshift) |
+                        (((src32 >> srcfmt->Gshift) & 0xFFu) << dstfmt->Gshift) |
+                        (((src32 >> srcfmt->Bshift) & 0xFFu) << dstfmt->Bshift) |
+                        dstfmt->Amask;
+                SDL_memcpy(dst, &dst32, 4);
+                src += 4;
+                dst += 4;
+            }
+            src += srcskip;
+            dst += dstskip;
+        }
+        _mm256_zeroupper();
+        return;
+    }
+
+    __m256i a_lo_mask, a_hi_mask;
+    SDL_BuildAlpha16MasksAVX2((int)(srcfmt->Ashift >> 3), -1, &a_lo_mask, &a_hi_mask);
+    const __m256i v_zero = _mm256_setzero_si256();
+    const __m256i v_one = _mm256_set1_epi16(1);
+    const __m256i v_255 = _mm256_set1_epi16(255);
+    const __m256i v_257 = _mm256_set1_epi16(257);
+
+    while (height--) {
+        int i = 0;
+
+        for (; i + 8 <= width; i += 8) {
+            __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src);
+            __m256i d = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+
+            const __m256i invA_lo = _mm256_sub_epi16(v_255, _mm256_shuffle_epi8(s, a_lo_mask));
+            const __m256i invA_hi = _mm256_sub_epi16(v_255, _mm256_shuffle_epi8(s, a_hi_mask));
+
+            if (!same_fmt) {
+                s = _mm256_shuffle_epi8(s, convert_mask);
+            }
+
+            __m256i d_lo = _mm256_unpacklo_epi8(d, v_zero);
+            __m256i d_hi = _mm256_unpackhi_epi8(d, v_zero);
+            d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(d_lo, invA_lo), v_one), v_257);
+            d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(d_hi, invA_hi), v_one), v_257);
+
+            __m256i res = _mm256_adds_epu8(_mm256_packus_epi16(d_lo, d_hi), s);
+            if (!dstfmt->Amask) {
+                res = _mm256_and_si256(res, v_dst_out_mask);
+            }
+            _mm256_storeu_si256((SDL_m256i_u *)dst, res);
+            src += 32;
+            dst += 32;
+        }
+
+        for (; i < width; ++i) {
+            Uint32 src32, dst32;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
+            Uint32 sR = (src32 >> srcfmt->Rshift) & 0xFFu;
+            Uint32 sG = (src32 >> srcfmt->Gshift) & 0xFFu;
+            Uint32 sB = (src32 >> srcfmt->Bshift) & 0xFFu;
+            Uint32 sA = (src32 >> srcfmt->Ashift) & 0xFFu;
+            Uint32 dR = (dst32 >> dstfmt->Rshift) & 0xFFu;
+            Uint32 dG = (dst32 >> dstfmt->Gshift) & 0xFFu;
+            Uint32 dB = (dst32 >> dstfmt->Bshift) & 0xFFu;
+            Uint32 dA = dstfmt->Amask ? ((dst32 >> dstfmt->Ashift) & 0xFFu) : 0u;
+            MULT_DIV_255((255u - sA), dR, dR);
+            dR = SDL_min(255u, dR + sR);
+            MULT_DIV_255((255u - sA), dG, dG);
+            dG = SDL_min(255u, dG + sG);
+            MULT_DIV_255((255u - sA), dB, dB);
+            dB = SDL_min(255u, dB + sB);
+            if (dstfmt->Amask) {
+                MULT_DIV_255((255u - sA), dA, dA);
+                dA = SDL_min(255u, dA + sA);
+                dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift) | (dA << dstfmt->Ashift);
+            } else {
+                dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift);
+            }
+            SDL_memcpy(dst, &dst32, 4);
+            src += 4;
+            dst += 4;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
+// Fast AVX2 8888->8888 additive blend (SDL_COPY_ADD and SDL_COPY_ADD_PREMULTIPLIED)
+static void SDL_TARGETING("avx2") Blit8888to8888AddAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const bool premul = ((info->flags & SDL_COPY_ADD_PREMULTIPLIED) != 0) || !srcfmt->Amask;
+    const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                           srcfmt->Gshift == dstfmt->Gshift &&
+                           srcfmt->Bshift == dstfmt->Bshift);
+    const Uint32 dst_rgb_mask = dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    const __m256i convert_mask = SDL_BuildSwizzleMaskAVX2(srcfmt, dstfmt, false);
+    const __m256i v_dst_rgb_mask = _mm256_set1_epi32((int)dst_rgb_mask);
+
+    if (premul) {
+        while (height--) {
+            int i = 0;
+            for (; i + 16 <= width; i += 16) {
+                __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
+                __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 0));
+                __m256i s1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
+                __m256i d1 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 32));
+                if (same_rgb) {
+                    s0 = _mm256_and_si256(s0, v_dst_rgb_mask);
+                    s1 = _mm256_and_si256(s1, v_dst_rgb_mask);
+                } else {
+                    s0 = _mm256_shuffle_epi8(s0, convert_mask);
+                    s1 = _mm256_shuffle_epi8(s1, convert_mask);
+                }
+                d0 = _mm256_adds_epu8(s0, d0);
+                d1 = _mm256_adds_epu8(s1, d1);
+                if (!dstfmt->Amask) {
+                    d0 = _mm256_and_si256(d0, v_dst_rgb_mask);
+                    d1 = _mm256_and_si256(d1, v_dst_rgb_mask);
+                }
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), d0);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), d1);
+                src += 64;
+                dst += 64;
+            }
+            for (; i + 8 <= width; i += 8) {
+                __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)src);
+                __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+                s0 = same_rgb ? _mm256_and_si256(s0, v_dst_rgb_mask) : _mm256_shuffle_epi8(s0, convert_mask);
+                d0 = _mm256_adds_epu8(s0, d0);
+                if (!dstfmt->Amask) {
+                    d0 = _mm256_and_si256(d0, v_dst_rgb_mask);
+                }
+                _mm256_storeu_si256((SDL_m256i_u *)dst, d0);
+                src += 32;
+                dst += 32;
+            }
+            for (; i < width; ++i) {
+                Uint32 src32, dst32;
+                SDL_memcpy(&src32, src, 4);
+                SDL_memcpy(&dst32, dst, 4);
+                Uint32 sR = (src32 >> srcfmt->Rshift) & 0xFFu;
+                Uint32 sG = (src32 >> srcfmt->Gshift) & 0xFFu;
+                Uint32 sB = (src32 >> srcfmt->Bshift) & 0xFFu;
+                Uint32 dR = SDL_min(255u, sR + ((dst32 >> dstfmt->Rshift) & 0xFFu));
+                Uint32 dG = SDL_min(255u, sG + ((dst32 >> dstfmt->Gshift) & 0xFFu));
+                Uint32 dB = SDL_min(255u, sB + ((dst32 >> dstfmt->Bshift) & 0xFFu));
+                dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift) | (dst32 & dstfmt->Amask);
+                SDL_memcpy(dst, &dst32, 4);
+                src += 4;
+                dst += 4;
+            }
+            src += srcskip;
+            dst += dstskip;
+        }
+        _mm256_zeroupper();
+        return;
+    }
+
+    __m256i a_lo_mask, a_hi_mask;
+    SDL_BuildAlpha16MasksAVX2((int)(srcfmt->Ashift >> 3), -1, &a_lo_mask, &a_hi_mask);
+    const __m256i v_zero = _mm256_setzero_si256();
+    const __m256i v_one = _mm256_set1_epi16(1);
+    const __m256i v_257 = _mm256_set1_epi16(257);
+
+    while (height--) {
+        int i = 0;
+
+        for (; i + 8 <= width; i += 8) {
+            __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src);
+            __m256i d = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+
+            const __m256i sa_lo = _mm256_shuffle_epi8(s, a_lo_mask);
+            const __m256i sa_hi = _mm256_shuffle_epi8(s, a_hi_mask);
+            s = same_rgb ? _mm256_and_si256(s, v_dst_rgb_mask) : _mm256_shuffle_epi8(s, convert_mask);
+
+            __m256i s_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(s, v_zero), sa_lo), v_one), v_257);
+            __m256i s_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(s, v_zero), sa_hi), v_one), v_257);
+
+            __m256i res = _mm256_adds_epu8(_mm256_packus_epi16(s_lo, s_hi), d);
+            if (!dstfmt->Amask) {
+                res = _mm256_and_si256(res, v_dst_rgb_mask);
+            }
+            _mm256_storeu_si256((SDL_m256i_u *)dst, res);
+            src += 32;
+            dst += 32;
+        }
+
+        for (; i < width; ++i) {
+            Uint32 src32, dst32;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
+            Uint32 sR = (src32 >> srcfmt->Rshift) & 0xFFu;
+            Uint32 sG = (src32 >> srcfmt->Gshift) & 0xFFu;
+            Uint32 sB = (src32 >> srcfmt->Bshift) & 0xFFu;
+            Uint32 sA = (src32 >> srcfmt->Ashift) & 0xFFu;
+            MULT_DIV_255(sR, sA, sR);
+            MULT_DIV_255(sG, sA, sG);
+            MULT_DIV_255(sB, sA, sB);
+            Uint32 dR = SDL_min(255u, sR + ((dst32 >> dstfmt->Rshift) & 0xFFu));
+            Uint32 dG = SDL_min(255u, sG + ((dst32 >> dstfmt->Gshift) & 0xFFu));
+            Uint32 dB = SDL_min(255u, sB + ((dst32 >> dstfmt->Bshift) & 0xFFu));
+            dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift) | (dst32 & dstfmt->Amask);
+            SDL_memcpy(dst, &dst32, 4);
+            src += 4;
+            dst += 4;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
+// Fast AVX2 8888->8888 modulate / multiply blend (SDL_COPY_MOD and SDL_COPY_MUL)
+static void SDL_TARGETING("avx2") Blit8888to8888ModMulAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const bool do_mul = ((info->flags & SDL_COPY_MUL) != 0) && (srcfmt->Amask != 0);
+    const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                           srcfmt->Gshift == dstfmt->Gshift &&
+                           srcfmt->Bshift == dstfmt->Bshift);
+    const Uint32 dst_rgb_mask = dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask;
+    Uint32 dstAmask, dstAshift;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
+
+    const __m256i convert_mask = SDL_BuildSwizzleMaskAVX2(srcfmt, dstfmt, false);
+    const __m256i v_dst_rgb_mask = _mm256_set1_epi32((int)dst_rgb_mask);
+    const __m256i v_dst_amask = _mm256_set1_epi32((int)dstfmt->Amask);
+    const __m256i v_zero = _mm256_setzero_si256();
+    const __m256i v_one = _mm256_set1_epi16(1);
+    const __m256i v_257 = _mm256_set1_epi16(257);
+
+    if (!do_mul) {
+        while (height--) {
+            int i = 0;
+            for (; i + 8 <= width; i += 8) {
+                __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src);
+                __m256i d = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+                s = same_rgb ? _mm256_and_si256(s, v_dst_rgb_mask) : _mm256_shuffle_epi8(s, convert_mask);
+                // Put 0xFF in dstA lane when dst has alpha so MULT_DIV_255(255, dA) == dA
+                if (dstfmt->Amask) {
+                    s = _mm256_or_si256(s, v_dst_amask);
+                }
+                __m256i lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(s, v_zero), _mm256_unpacklo_epi8(d, v_zero)), v_one), v_257);
+                __m256i hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(s, v_zero), _mm256_unpackhi_epi8(d, v_zero)), v_one), v_257);
+                _mm256_storeu_si256((SDL_m256i_u *)dst, _mm256_packus_epi16(lo, hi));
+                src += 32;
+                dst += 32;
+            }
+            for (; i < width; ++i) {
+                Uint32 src32, dst32;
+                SDL_memcpy(&src32, src, 4);
+                SDL_memcpy(&dst32, dst, 4);
+                Uint32 sR = (src32 >> srcfmt->Rshift) & 0xFFu;
+                Uint32 sG = (src32 >> srcfmt->Gshift) & 0xFFu;
+                Uint32 sB = (src32 >> srcfmt->Bshift) & 0xFFu;
+                Uint32 dR = (dst32 >> dstfmt->Rshift) & 0xFFu;
+                Uint32 dG = (dst32 >> dstfmt->Gshift) & 0xFFu;
+                Uint32 dB = (dst32 >> dstfmt->Bshift) & 0xFFu;
+                MULT_DIV_255(sR, dR, dR);
+                MULT_DIV_255(sG, dG, dG);
+                MULT_DIV_255(sB, dB, dB);
+                dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift) | (dst32 & dstfmt->Amask);
+                SDL_memcpy(dst, &dst32, 4);
+                src += 4;
+                dst += 4;
+            }
+            src += srcskip;
+            dst += dstskip;
+        }
+        _mm256_zeroupper();
+        return;
+    }
+
+    // Zero dstA lane in sa_lo/sa_hi so invA = 255 - 0 = 255 in dstA lane => MULT_DIV_255(dA, 255) == dA
+    __m256i a_lo_mask, a_hi_mask;
+    SDL_BuildAlpha16MasksAVX2((int)(srcfmt->Ashift >> 3), (int)(dstAshift >> 3), &a_lo_mask, &a_hi_mask);
+    const __m256i v_255 = _mm256_set1_epi16(255);
+
+    while (height--) {
+        int i = 0;
+
+        for (; i + 8 <= width; i += 8) {
+            __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src);
+            __m256i d = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+
+            const __m256i invA_lo = _mm256_sub_epi16(v_255, _mm256_shuffle_epi8(s, a_lo_mask));
+            const __m256i invA_hi = _mm256_sub_epi16(v_255, _mm256_shuffle_epi8(s, a_hi_mask));
+            s = same_rgb ? _mm256_and_si256(s, v_dst_rgb_mask) : _mm256_shuffle_epi8(s, convert_mask);
+
+            const __m256i s_lo = _mm256_unpacklo_epi8(s, v_zero);
+            const __m256i s_hi = _mm256_unpackhi_epi8(s, v_zero);
+            const __m256i d_lo = _mm256_unpacklo_epi8(d, v_zero);
+            const __m256i d_hi = _mm256_unpackhi_epi8(d, v_zero);
+
+            const __m256i t1_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(s_lo, d_lo), v_one), v_257);
+            const __m256i t1_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(s_hi, d_hi), v_one), v_257);
+            const __m256i t2_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(d_lo, invA_lo), v_one), v_257);
+            const __m256i t2_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_mm256_mullo_epi16(d_hi, invA_hi), v_one), v_257);
+
+            __m256i res = _mm256_adds_epu8(_mm256_packus_epi16(t1_lo, t1_hi), _mm256_packus_epi16(t2_lo, t2_hi));
+            if (!dstfmt->Amask) {
+                res = _mm256_and_si256(res, v_dst_rgb_mask);
+            }
+            _mm256_storeu_si256((SDL_m256i_u *)dst, res);
+            src += 32;
+            dst += 32;
+        }
+
+        for (; i < width; ++i) {
+            Uint32 src32, dst32;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
+            Uint32 sR = (src32 >> srcfmt->Rshift) & 0xFFu;
+            Uint32 sG = (src32 >> srcfmt->Gshift) & 0xFFu;
+            Uint32 sB = (src32 >> srcfmt->Bshift) & 0xFFu;
+            Uint32 sA = (src32 >> srcfmt->Ashift) & 0xFFu;
+            Uint32 dR = (dst32 >> dstfmt->Rshift) & 0xFFu;
+            Uint32 dG = (dst32 >> dstfmt->Gshift) & 0xFFu;
+            Uint32 dB = (dst32 >> dstfmt->Bshift) & 0xFFu;
+            Uint32 t1, t2;
+            MULT_DIV_255(sR, dR, t1);
+            MULT_DIV_255(dR, (255u - sA), t2);
+            dR = SDL_min(255u, t1 + t2);
+            MULT_DIV_255(sG, dG, t1);
+            MULT_DIV_255(dG, (255u - sA), t2);
+            dG = SDL_min(255u, t1 + t2);
+            MULT_DIV_255(sB, dB, t1);
+            MULT_DIV_255(dB, (255u - sA), t2);
+            dB = SDL_min(255u, t1 + t2);
+            dst32 = (dR << dstfmt->Rshift) | (dG << dstfmt->Gshift) | (dB << dstfmt->Bshift) | (dst32 & dstfmt->Amask);
+            SDL_memcpy(dst, &dst32, 4);
+            src += 4;
+            dst += 4;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
 #endif
 
-#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64)) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
 
 static void Blit8888to8888PixelAlphaSwizzleNEON(SDL_BlitInfo *info)
 {
@@ -1365,9 +2070,12 @@ static void Blit8888to8888PixelAlphaSwizzleNEON(SDL_BlitInfo *info)
 
         // Process 1 pixel per iteration, max 3 iterations, same calculations as above
         for (; i < width; ++i) {
+            Uint32 src_px, dst_px;
+            SDL_memcpy(&src_px, src, sizeof(src_px));
+            SDL_memcpy(&dst_px, dst, sizeof(dst_px));
             // Top 32-bits will be not used in src32 & dst32
-            uint8x8_t src32 = vreinterpret_u8_u32(vld1_dup_u32((Uint32 *)src));
-            uint8x8_t dst32 = vreinterpret_u8_u32(vld1_dup_u32((Uint32 *)dst));
+            uint8x8_t src32 = vreinterpret_u8_u32(vdup_n_u32(src_px));
+            uint8x8_t dst32 = vreinterpret_u8_u32(vdup_n_u32(dst_px));
 
             uint8x8_t srcA = vtbl1_u8(src32, vget_low_u8(alpha_splat_mask));
             src32 = vtbl1_u8(src32, vget_low_u8(convert_mask));
@@ -1385,7 +2093,8 @@ static void Blit8888to8888PixelAlphaSwizzleNEON(SDL_BlitInfo *info)
             }
 
             // Save the result, only low 32-bits
-            vst1_lane_u32((Uint32 *)dst, vreinterpret_u32_u8(dst32), 0);
+            dst_px = vget_lane_u32(vreinterpret_u32_u8(dst32), 0);
+            SDL_memcpy(dst, &dst_px, sizeof(dst_px));
 
             src += 4;
             dst += 4;
@@ -1511,7 +2220,7 @@ SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface)
                     return Blit8888to8888PixelAlphaSwizzleSVE2;
                 }
 #endif
-#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64)) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
                 if (SDL_HasNEON()) {
                     return Blit8888to8888PixelAlphaSwizzleNEON;
                 }
@@ -1571,6 +2280,13 @@ SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface)
                 return BlitNtoNSurfaceAlpha;
 
             case 4:
+#ifdef SDL_AVX2_INTRINSICS
+                if (SDL_PIXELLAYOUT(sf->format) == SDL_PACKEDLAYOUT_8888 &&
+                    SDL_PIXELLAYOUT(df->format) == SDL_PACKEDLAYOUT_8888 &&
+                    SDL_HasAVX2()) {
+                    return Blit888to888SurfaceAlphaAVX2;
+                }
+#endif
                 if (sf->Rmask == df->Rmask && sf->Gmask == df->Gmask && sf->Bmask == df->Bmask && sf->bytes_per_pixel == 4) {
 #ifdef SDL_SSE2_INTRINSICS
                     if (sf->Rshift % 8 == 0 && sf->Gshift % 8 == 0 && sf->Bshift % 8 == 0 && SDL_HasSSE2()) {
@@ -1588,6 +2304,45 @@ SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface)
                 return BlitNtoNSurfaceAlpha;
             }
         }
+#ifdef SDL_AVX2_INTRINSICS
+        if (SDL_PIXELLAYOUT(sf->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_PIXELLAYOUT(df->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_HasAVX2()) {
+            return Blit8888to8888PixelAlphaModAVX2;
+        }
+#endif
+        break;
+
+    case SDL_COPY_BLEND_PREMULTIPLIED:
+#ifdef SDL_AVX2_INTRINSICS
+        if (SDL_PIXELLAYOUT(sf->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_PIXELLAYOUT(df->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_HasAVX2()) {
+            return Blit8888to8888PremulAlphaAVX2;
+        }
+#endif
+        break;
+
+    case SDL_COPY_ADD:
+    case SDL_COPY_ADD_PREMULTIPLIED:
+#ifdef SDL_AVX2_INTRINSICS
+        if (SDL_PIXELLAYOUT(sf->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_PIXELLAYOUT(df->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_HasAVX2()) {
+            return Blit8888to8888AddAVX2;
+        }
+#endif
+        break;
+
+    case SDL_COPY_MOD:
+    case SDL_COPY_MUL:
+#ifdef SDL_AVX2_INTRINSICS
+        if (SDL_PIXELLAYOUT(sf->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_PIXELLAYOUT(df->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_HasAVX2()) {
+            return Blit8888to8888ModMulAVX2;
+        }
+#endif
         break;
 
     case SDL_COPY_COLORKEY | SDL_COPY_MODULATE_ALPHA | SDL_COPY_BLEND:
@@ -1602,6 +2357,37 @@ SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface)
     }
 
     return NULL;
+}
+
+bool SDL_BlitAIsUnalignedSafe(SDL_BlitFunc func)
+{
+#ifdef SDL_AVX2_INTRINSICS
+    if (func == Blit8888to8888PixelAlphaSwizzleAVX2 ||
+        func == Blit888to888SurfaceAlphaAVX2 ||
+        func == Blit8888to8888PixelAlphaModAVX2 ||
+        func == Blit8888to8888PremulAlphaAVX2 ||
+        func == Blit8888to8888AddAVX2 ||
+        func == Blit8888to8888ModMulAVX2) {
+        return true;
+    }
+#endif
+#ifdef SDL_SSE4_1_INTRINSICS
+    if (func == Blit8888to8888PixelAlphaSwizzleSSE41) {
+        return true;
+    }
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+    if (func == Blit888to888SurfaceAlphaSSE2) {
+        return true;
+    }
+#endif
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64)) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+    if (func == Blit8888to8888PixelAlphaSwizzleNEON) {
+        return true;
+    }
+#endif
+    (void)func;
+    return false;
 }
 
 #endif // SDL_HAVE_BLIT_A

@@ -36,6 +36,12 @@
 #define SDL_ISPIXELFORMAT_PACKED_8888(format) \
     (SDL_ISPIXELFORMAT_PACKED(format) && SDL_PIXELLAYOUT(format) == SDL_PACKEDLAYOUT_8888)
 
+#define SDL_ISPIXELFORMAT_PACKED_10BIT(format) \
+    (!SDL_ISPIXELFORMAT_FOURCC(format) && \
+     (SDL_PIXELTYPE(format) == SDL_PIXELTYPE_PACKED32) && \
+     ((SDL_PIXELLAYOUT(format) == SDL_PACKEDLAYOUT_2101010) || \
+      (SDL_PIXELLAYOUT(format) == SDL_PACKEDLAYOUT_1010102)))
+
 #define SDL_ISPIXELFORMAT_ARRAY_WIDE(format) \
     (SDL_BYTESPERPIXEL(format) > 4 || \
      (SDL_ISPIXELFORMAT_ARRAY(format) && SDL_PIXELTYPE(format) != SDL_PIXELTYPE_ARRAYU8))
@@ -44,7 +50,35 @@
 // Pixel format functions
 extern SDL_PixelFormat SDL_PromotePixelFormatToAlpha(SDL_PixelFormat format);
 extern SDL_PixelFormat SDL_PromotePixelFormatTo8888(SDL_PixelFormat format);
-extern void SDL_Get8888AlphaMaskAndShift(const SDL_PixelFormatDetails *fmt, Uint32 *mask, Uint32 *shift);
+
+static SDL_FORCE_INLINE void SDL_Get8888AlphaMaskAndShift(const SDL_PixelFormatDetails *fmt, Uint32 *mask, Uint32 *shift)
+{
+    if (fmt->Amask) {
+        *mask = fmt->Amask;
+        *shift = fmt->Ashift;
+    } else {
+        const Uint32 amask = ~(fmt->Rmask | fmt->Gmask | fmt->Bmask);
+        *mask = amask;
+        switch (amask) {
+        case 0x000000FFu:
+            *shift = 0;
+            break;
+        case 0x0000FF00u:
+            *shift = 8;
+            break;
+        case 0x00FF0000u:
+            *shift = 16;
+            break;
+        case 0xFF000000u:
+            *shift = 24;
+            break;
+        default:
+            *shift = 0;
+            break;
+        }
+    }
+}
+
 extern SDL_Colorspace SDL_GetDefaultColorspaceForFormat(SDL_PixelFormat pixel_format);
 extern void SDL_QuitPixelFormatDetails(void);
 

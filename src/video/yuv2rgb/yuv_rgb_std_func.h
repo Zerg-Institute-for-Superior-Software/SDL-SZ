@@ -163,24 +163,28 @@ void STD_FUNCTION_NAME(
 	#define uv_y_sample_interval 2
 #endif
 
+	if (width == 0 || height == 0) {
+		return;
+	}
+
 	Y_stride /= sizeof(YUV_TYPE);
 	UV_stride /= sizeof(YUV_TYPE);
 
 	uint32_t x, y;
 	for(y=0; y<(height-(uv_y_sample_interval-1)); y+=uv_y_sample_interval)
 	{
-		const YUV_TYPE *y_ptr1=Y+y*Y_stride,
-			*u_ptr=U+(y/uv_y_sample_interval)*UV_stride,
-			*v_ptr=V+(y/uv_y_sample_interval)*UV_stride;
+		const YUV_TYPE *y_ptr1=Y+(size_t)y*(size_t)Y_stride,
+			*u_ptr=U+(size_t)(y/uv_y_sample_interval)*(size_t)UV_stride,
+			*v_ptr=V+(size_t)(y/uv_y_sample_interval)*(size_t)UV_stride;
 
 		#if uv_y_sample_interval > 1
-		const YUV_TYPE *y_ptr2=Y+(y+1)*Y_stride;
+		const YUV_TYPE *y_ptr2=Y+(size_t)(y+1)*(size_t)Y_stride;
 		#endif
 
-		uint8_t *rgb_ptr1=RGB+y*RGB_stride;
+		uint8_t *rgb_ptr1=RGB+(size_t)y*(size_t)RGB_stride;
 
 		#if uv_y_sample_interval > 1
-		uint8_t *rgb_ptr2=RGB+(y+1)*RGB_stride;
+		uint8_t *rgb_ptr2=RGB+(size_t)(y+1)*(size_t)RGB_stride;
 		#endif
 
 		for(x=0; x<(width-(uv_x_sample_interval-1)); x+=uv_x_sample_interval)
@@ -259,11 +263,11 @@ void STD_FUNCTION_NAME(
 #if uv_y_sample_interval == 2
 	if (y == (height-1))
 	{
-		const YUV_TYPE *y_ptr1=Y+y*Y_stride,
-			*u_ptr=U+(y/uv_y_sample_interval)*UV_stride,
-			*v_ptr=V+(y/uv_y_sample_interval)*UV_stride;
+		const YUV_TYPE *y_ptr1=Y+(size_t)y*(size_t)Y_stride,
+			*u_ptr=U+(size_t)(y/uv_y_sample_interval)*(size_t)UV_stride,
+			*v_ptr=V+(size_t)(y/uv_y_sample_interval)*(size_t)UV_stride;
 
-		uint8_t *rgb_ptr1=RGB+y*RGB_stride;
+		uint8_t *rgb_ptr1=RGB+(size_t)y*(size_t)RGB_stride;
 
 		for(x=0; x<(width-(uv_x_sample_interval-1)); x+=uv_x_sample_interval)
 		{

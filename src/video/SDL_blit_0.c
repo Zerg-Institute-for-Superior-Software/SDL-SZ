@@ -32,28 +32,21 @@ SDL_FORCE_INLINE void BlitBto1(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int c;
-    int width, height;
+    size_t c;
+    size_t width;
+    int height;
     Uint8 *src, *map, *dst;
-    int srcskip, dstskip;
+    ptrdiff_t srcskip;
+    int dstskip;
 
     // Set up some basic variables
-    width = info->dst_w;
+    width = (size_t)info->dst_w + (size_t)info->leading_skip;
     height = info->dst_h;
     src = info->src;
-    srcskip = info->src_skip;
+    srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     dst = info->dst;
     dstskip = info->dst_skip;
     map = info->table;
-
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
 
     if (map) {
         if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
@@ -159,29 +152,22 @@ SDL_FORCE_INLINE void BlitBto2(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int c;
-    int width, height;
+    size_t c;
+    size_t width;
+    int height;
     Uint8 *src;
     Uint16 *map, *dst;
-    int srcskip, dstskip;
+    ptrdiff_t srcskip;
+    int dstskip;
 
     // Set up some basic variables
-    width = info->dst_w;
+    width = (size_t)info->dst_w + (size_t)info->leading_skip;
     height = info->dst_h;
     src = info->src;
-    srcskip = info->src_skip;
+    srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     dst = (Uint16 *)info->dst;
     dstskip = info->dst_skip / 2;
     map = (Uint16 *)info->table;
-
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
@@ -237,28 +223,22 @@ SDL_FORCE_INLINE void BlitBto3(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int c, o;
-    int width, height;
+    size_t c;
+    int o;
+    size_t width;
+    int height;
     Uint8 *src, *map, *dst;
-    int srcskip, dstskip;
+    ptrdiff_t srcskip;
+    int dstskip;
 
     // Set up some basic variables
-    width = info->dst_w;
+    width = (size_t)info->dst_w + (size_t)info->leading_skip;
     height = info->dst_h;
     src = info->src;
-    srcskip = info->src_skip;
+    srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     dst = info->dst;
     dstskip = info->dst_skip;
     map = info->table;
-
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
@@ -320,29 +300,22 @@ SDL_FORCE_INLINE void BlitBto4(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int width, height;
+    size_t width;
+    int height;
     Uint8 *src;
     Uint32 *map, *dst;
-    int srcskip, dstskip;
-    int c;
+    ptrdiff_t srcskip;
+    int dstskip;
+    size_t c;
 
     // Set up some basic variables
-    width = info->dst_w;
+    width = (size_t)info->dst_w + (size_t)info->leading_skip;
     height = info->dst_h;
     src = info->src;
-    srcskip = info->src_skip;
+    srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     dst = (Uint32 *)info->dst;
     dstskip = info->dst_skip / 4;
     map = (Uint32 *)info->table;
-
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
@@ -398,24 +371,15 @@ SDL_FORCE_INLINE void BlitBto1Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int width = info->dst_w;
+    size_t width = (size_t)info->dst_w + (size_t)info->leading_skip;
     int height = info->dst_h;
     Uint8 *src = info->src;
     Uint8 *dst = info->dst;
-    int srcskip = info->src_skip;
+    ptrdiff_t srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     int dstskip = info->dst_skip;
     Uint32 ckey = info->colorkey;
     Uint8 *palmap = info->table;
-    int c;
-
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
+    size_t c;
 
     if (palmap) {
         if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
@@ -521,24 +485,16 @@ SDL_FORCE_INLINE void BlitBto2Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int width = info->dst_w;
+    size_t width = (size_t)info->dst_w + (size_t)info->leading_skip;
     int height = info->dst_h;
     Uint8 *src = info->src;
     Uint16 *dstp = (Uint16 *)info->dst;
-    int srcskip = info->src_skip;
+    ptrdiff_t srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     int dstskip = info->dst_skip;
     Uint32 ckey = info->colorkey;
     Uint8 *palmap = info->table;
-    int c;
+    size_t c;
 
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
     dstskip /= 2;
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
@@ -595,24 +551,15 @@ SDL_FORCE_INLINE void BlitBto3Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int width = info->dst_w;
+    size_t width = (size_t)info->dst_w + (size_t)info->leading_skip;
     int height = info->dst_h;
     Uint8 *src = info->src;
     Uint8 *dst = info->dst;
-    int srcskip = info->src_skip;
+    ptrdiff_t srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     int dstskip = info->dst_skip;
     Uint32 ckey = info->colorkey;
     Uint8 *palmap = info->table;
-    int c;
-
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
+    size_t c;
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
@@ -668,24 +615,16 @@ SDL_FORCE_INLINE void BlitBto4Key(SDL_BlitInfo *info, const Uint32 srcbpp)
     const Uint32 mask = (1 << srcbpp) - 1;
     const Uint32 align = (8 / srcbpp) - 1;
 
-    int width = info->dst_w;
+    size_t width = (size_t)info->dst_w + (size_t)info->leading_skip;
     int height = info->dst_h;
     Uint8 *src = info->src;
     Uint32 *dstp = (Uint32 *)info->dst;
-    int srcskip = info->src_skip;
+    ptrdiff_t srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
     int dstskip = info->dst_skip;
     Uint32 ckey = info->colorkey;
     Uint8 *palmap = info->table;
-    int c;
+    size_t c;
 
-    width += info->leading_skip;
-
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
     dstskip /= 4;
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
@@ -758,35 +697,28 @@ static void GetBitmapColors(const SDL_Palette *palette, Uint8 alpha, SDL_Color c
 
 static void BlitBtoNAlpha(SDL_BlitInfo *info)
 {
-    int width = info->dst_w;
+    size_t width = (size_t)info->dst_w + (size_t)info->leading_skip;
     int height = info->dst_h;
     Uint8 *src = info->src;
     Uint8 *dst = info->dst;
-    int srcskip = info->src_skip;
+    ptrdiff_t srcskip;
     int dstskip = info->dst_skip;
     SDL_Color srcpal[16];
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
     int srcbpp, dstbpp;
-    int c;
+    size_t c;
     Uint32 pixelvalue, mask, align;
     unsigned sR, sG, sB, sA;
     unsigned dR, dG, dB, dA;
 
     GetBitmapColors(info->src_pal, info->a, srcpal);
 
-    width += info->leading_skip;
-
     srcbpp = srcfmt->bits_per_pixel;
     dstbpp = dstfmt->bytes_per_pixel;
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
-    mask = (1 << srcbpp) - 1;
-    align = (8 / srcbpp) - 1;
+    mask = (1u << srcbpp) - 1u;
+    align = (8u / (Uint32)srcbpp) - 1u;
+    srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {
@@ -851,17 +783,17 @@ static void BlitBtoNAlpha(SDL_BlitInfo *info)
 
 static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
 {
-    int width = info->dst_w;
+    size_t width = (size_t)info->dst_w + (size_t)info->leading_skip;
     int height = info->dst_h;
     Uint8 *src = info->src;
     Uint8 *dst = info->dst;
-    int srcskip = info->src_skip;
+    ptrdiff_t srcskip;
     int dstskip = info->dst_skip;
     const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
     const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
     SDL_Color srcpal[16];
     int srcbpp, dstbpp;
-    int c;
+    size_t c;
     Uint32 pixelvalue, mask, align;
     unsigned sR, sG, sB, sA;
     unsigned dR, dG, dB, dA;
@@ -869,18 +801,11 @@ static void BlitBtoNAlphaKey(SDL_BlitInfo *info)
 
     GetBitmapColors(info->src_pal, info->a, srcpal);
 
-    width += info->leading_skip;
-
     srcbpp = srcfmt->bits_per_pixel;
     dstbpp = dstfmt->bytes_per_pixel;
-    if (srcbpp == 4)
-        srcskip += width - (width + 1) / 2;
-    else if (srcbpp == 2)
-        srcskip += width - (width + 3) / 4;
-    else if (srcbpp == 1)
-        srcskip += width - (width + 7) / 8;
-    mask = (1 << srcbpp) - 1;
-    align = (8 / srcbpp) - 1;
+    mask = (1u << srcbpp) - 1u;
+    align = (8u / (Uint32)srcbpp) - 1u;
+    srcskip = (ptrdiff_t)info->src_pitch - (ptrdiff_t)((width + (size_t)align) / ((size_t)align + 1u));
 
     if (SDL_PIXELORDER(info->src_fmt->format) == SDL_BITMAPORDER_4321) {
         while (height--) {

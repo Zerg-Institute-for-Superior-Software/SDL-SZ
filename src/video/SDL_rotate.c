@@ -172,7 +172,7 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
     *cangle = cosangle;
 
     {
-        // The trig code below gets the wrong size (due to FP inaccuracy?) when angle is a multiple of 90 degrees
+        // The trig code above gets the wrong size/origin (due to FP inaccuracy) when angle is a multiple of 90 degrees
         int angle90 = (int)(angle / 90);
         if (angle90 == angle / 90) { // if the angle is a multiple of 90 degrees
             angle90 %= 4;
@@ -191,6 +191,15 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
                 *cangle = angle90 == 0 ? 1 : -1;
                 *sangle = 0;
             }
+            // Recompute rect_dest->x/y using exact integer sin/cos to avoid -1e-16 floor off-by-1
+            const double esin = -(*sangle);
+            const double ecos = *cangle;
+            rotate(0.5, 0.5, esin, ecos, center, &x0, &y0);
+            rotate(width - 0.5, 0.5, esin, ecos, center, &x1, &y1);
+            rotate(0.5, height - 0.5, esin, ecos, center, &x2, &y2);
+            rotate(width - 0.5, height - 0.5, esin, ecos, center, &x3, &y3);
+            rect_dest->x = (int)SDL_floor(SDL_min(SDL_min(x0, x1), SDL_min(x2, x3)));
+            rect_dest->y = (int)SDL_floor(SDL_min(SDL_min(y0, y1), SDL_min(y2, y3)));
         }
     }
 }
@@ -264,8 +273,163 @@ static void computeSourceIncrements90(SDL_Surface *src, int bpp, int angle, int 
         }                                                                                                   \
     }
 
+#ifdef SDL_SSE2_INTRINSICS
+static void SDL_TARGETING("sse2") reverseRow32SSE2(Uint8 *dst, const Uint8 *src, int w)
+{
+    // Copy w 32-bit pixels from src[0..w-1] reversed into dst[0..w-1] (dst[0] = src[w-1], ...)
+    const Uint8 *sp = src + (size_t)w * 4u;
+    Uint8 *dp = dst;
+    int x = 0;
+    for (; x + 4 <= w; x += 4) {
+        sp -= 16;
+        __m128i v = _mm_loadu_si128((const SDL_m128i_u *)sp);
+        v = _mm_shuffle_epi32(v, _MM_SHUFFLE(0, 1, 2, 3));
+        _mm_storeu_si128((SDL_m128i_u *)dp, v);
+        dp += 16;
+    }
+    for (; x < w; ++x) {
+        sp -= 4;
+        SDL_memcpy(dp, sp, 4);
+        dp += 4;
+    }
+}
+
+static void SDL_TARGETING("sse2") transpose4x4_u32_sse2(
+    const Uint8 *r0, const Uint8 *r1, const Uint8 *r2, const Uint8 *r3,
+    Uint8 *d0, Uint8 *d1, Uint8 *d2, Uint8 *d3)
+{
+    __m128i a0 = _mm_loadu_si128((const SDL_m128i_u *)r0);
+    __m128i a1 = _mm_loadu_si128((const SDL_m128i_u *)r1);
+    __m128i a2 = _mm_loadu_si128((const SDL_m128i_u *)r2);
+    __m128i a3 = _mm_loadu_si128((const SDL_m128i_u *)r3);
+    __m128i t0 = _mm_unpacklo_epi32(a0, a1);
+    __m128i t1 = _mm_unpacklo_epi32(a2, a3);
+    __m128i t2 = _mm_unpackhi_epi32(a0, a1);
+    __m128i t3 = _mm_unpackhi_epi32(a2, a3);
+    _mm_storeu_si128((SDL_m128i_u *)d0, _mm_unpacklo_epi64(t0, t1));
+    _mm_storeu_si128((SDL_m128i_u *)d1, _mm_unpackhi_epi64(t0, t1));
+    _mm_storeu_si128((SDL_m128i_u *)d2, _mm_unpacklo_epi64(t2, t3));
+    _mm_storeu_si128((SDL_m128i_u *)d3, _mm_unpackhi_epi64(t2, t3));
+}
+#endif
+
 static void transformSurfaceRGBA90(SDL_Surface *src, SDL_Surface *dst, int angle, int flipx, int flipy)
 {
+    if (src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0) {
+        return;
+    }
+
+    // Fast cache-blocked SIMD path for unflipped 90/180/270 rotations (the common SDL_RotateSurface path)
+    if (!flipx && !flipy && angle != 0) {
+        const Uint8 *src_base = (const Uint8 *)src->pixels;
+        Uint8 *dst_base = (Uint8 *)dst->pixels;
+        const ptrdiff_t spitch = (ptrdiff_t)src->pitch;
+        const ptrdiff_t dpitch = (ptrdiff_t)dst->pitch;
+        const int sw = src->w;
+        const int sh = src->h;
+
+        if (angle == 2 && dst->w == sw && dst->h == sh) {
+            // 180 deg: dst(dx, dy) = src(sw - 1 - dx, sh - 1 - dy)
+            for (int dy = 0; dy < sh; ++dy) {
+                const Uint8 *srow = src_base + (ptrdiff_t)(sh - 1 - dy) * spitch;
+                Uint8 *drow = dst_base + (ptrdiff_t)dy * dpitch;
+#ifdef SDL_SSE2_INTRINSICS
+                if (sw >= 4 && SDL_HasSSE2()) {
+                    reverseRow32SSE2(drow, srow, sw);
+                    continue;
+                }
+#endif
+                const Uint8 *sp = srow + (size_t)sw * 4u;
+                for (int dx = 0; dx < sw; ++dx) {
+                    sp -= 4;
+                    SDL_memcpy(drow + (size_t)dx * 4u, sp, 4);
+                }
+            }
+            return;
+        }
+
+        if ((angle == 1 || angle == 3) && dst->w == sh && dst->h == sw) {
+            // angle == 1 (90 deg CW):  dst(dx, dy) = src(dy, sh - 1 - dx)
+            // angle == 3 (270 deg CW): dst(dx, dy) = src(sw - 1 - dy, dx)
+            const int tile = 16;
+#ifdef SDL_SSE2_INTRINSICS
+            const bool use_sse2 = SDL_HasSSE2();
+#endif
+            for (int sy0 = 0; sy0 < sh; sy0 += tile) {
+                const int sy_end = SDL_min(sy0 + tile, sh);
+                for (int sx0 = 0; sx0 < sw; sx0 += tile) {
+                    const int sx_end = SDL_min(sx0 + tile, sw);
+                    int sy = sy0;
+#ifdef SDL_SSE2_INTRINSICS
+                    if (use_sse2) {
+                        for (; sy + 4 <= sy_end; sy += 4) {
+                            int sx = sx0;
+                            const Uint8 *sr0 = src_base + (ptrdiff_t)(sy + 0) * spitch;
+                            const Uint8 *sr1 = src_base + (ptrdiff_t)(sy + 1) * spitch;
+                            const Uint8 *sr2 = src_base + (ptrdiff_t)(sy + 2) * spitch;
+                            const Uint8 *sr3 = src_base + (ptrdiff_t)(sy + 3) * spitch;
+                            if (angle == 1) {
+                                // dst(dx = sh-1-sy, dy = sx): rows sy+3, sy+2, sy+1, sy+0 map to dx = sh-4-sy .. sh-1-sy
+                                const size_t dx_off = (size_t)(sh - 4 - sy) * 4u;
+                                for (; sx + 4 <= sx_end; sx += 4) {
+                                    const size_t sx_off = (size_t)sx * 4u;
+                                    Uint8 *d0 = dst_base + (ptrdiff_t)(sx + 0) * dpitch + dx_off;
+                                    Uint8 *d1 = dst_base + (ptrdiff_t)(sx + 1) * dpitch + dx_off;
+                                    Uint8 *d2 = dst_base + (ptrdiff_t)(sx + 2) * dpitch + dx_off;
+                                    Uint8 *d3 = dst_base + (ptrdiff_t)(sx + 3) * dpitch + dx_off;
+                                    transpose4x4_u32_sse2(sr3 + sx_off, sr2 + sx_off, sr1 + sx_off, sr0 + sx_off, d0, d1, d2, d3);
+                                }
+                                for (; sx < sx_end; ++sx) {
+                                    const size_t sx_off = (size_t)sx * 4u;
+                                    Uint8 *dr = dst_base + (ptrdiff_t)sx * dpitch + dx_off;
+                                    SDL_memcpy(dr + 0, sr3 + sx_off, 4);
+                                    SDL_memcpy(dr + 4, sr2 + sx_off, 4);
+                                    SDL_memcpy(dr + 8, sr1 + sx_off, 4);
+                                    SDL_memcpy(dr + 12, sr0 + sx_off, 4);
+                                }
+                            } else {
+                                // angle == 3: dst(dx = sy, dy = sw - 1 - sx)
+                                const size_t dx_off = (size_t)sy * 4u;
+                                for (; sx + 4 <= sx_end; sx += 4) {
+                                    const size_t sx_off = (size_t)sx * 4u;
+                                    Uint8 *d0 = dst_base + (ptrdiff_t)(sw - 1 - sx) * dpitch + dx_off;
+                                    Uint8 *d1 = dst_base + (ptrdiff_t)(sw - 2 - sx) * dpitch + dx_off;
+                                    Uint8 *d2 = dst_base + (ptrdiff_t)(sw - 3 - sx) * dpitch + dx_off;
+                                    Uint8 *d3 = dst_base + (ptrdiff_t)(sw - 4 - sx) * dpitch + dx_off;
+                                    transpose4x4_u32_sse2(sr0 + sx_off, sr1 + sx_off, sr2 + sx_off, sr3 + sx_off, d0, d1, d2, d3);
+                                }
+                                for (; sx < sx_end; ++sx) {
+                                    const size_t sx_off = (size_t)sx * 4u;
+                                    Uint8 *dr = dst_base + (ptrdiff_t)(sw - 1 - sx) * dpitch + dx_off;
+                                    SDL_memcpy(dr + 0, sr0 + sx_off, 4);
+                                    SDL_memcpy(dr + 4, sr1 + sx_off, 4);
+                                    SDL_memcpy(dr + 8, sr2 + sx_off, 4);
+                                    SDL_memcpy(dr + 12, sr3 + sx_off, 4);
+                                }
+                            }
+                        }
+                    }
+#endif
+                    for (; sy < sy_end; ++sy) {
+                        const Uint8 *sr = src_base + (ptrdiff_t)sy * spitch;
+                        if (angle == 1) {
+                            const size_t dx_off = (size_t)(sh - 1 - sy) * 4u;
+                            for (int sx = sx0; sx < sx_end; ++sx) {
+                                SDL_memcpy(dst_base + (ptrdiff_t)sx * dpitch + dx_off, sr + (size_t)sx * 4u, 4);
+                            }
+                        } else {
+                            const size_t dx_off = (size_t)sy * 4u;
+                            for (int sx = sx0; sx < sx_end; ++sx) {
+                                SDL_memcpy(dst_base + (ptrdiff_t)(sw - 1 - sx) * dpitch + dx_off, sr + (size_t)sx * 4u, 4);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
+
     TRANSFORM_SURFACE_90(tColorRGBA);
 }
 
@@ -301,11 +465,13 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                                  const SDL_FPoint *center)
 {
     int sw, sh;
-    int cx, cy;
+    Sint64 cx, cy;
     tColorRGBA c00, c01, c10, c11, cswap;
     tColorRGBA *pc, *sp;
-    int gap;
-    const int fp_half = (1 << 15);
+    ptrdiff_t gap;
+    const Sint64 fp_half = (1LL << 15);
+    const Sint64 icos64 = (Sint64)icos;
+    const Sint64 isin64 = (Sint64)isin;
 
     /*
      * Variable setup
@@ -316,16 +482,16 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
     sw = src->w - 1;
     sh = src->h - 1;
     pc = (tColorRGBA *)dst->pixels;
-    gap = dst->pitch - dst->w * 4;
+    gap = (ptrdiff_t)dst->pitch - (ptrdiff_t)dst->w * 4;
     {
         const double dcx = center->x * 65536.0;
         const double dcy = center->y * 65536.0;
-        const double fp_limit = (double)(SDL_MAX_SINT32 / 2);
+        const double fp_limit = 4503599627370496.0; // 2^52 (exact in IEEE-754 double, safe in Sint64)
         if (SDL_isnan(dcx) || SDL_isinf(dcx) || SDL_isnan(dcy) || SDL_isinf(dcy) || SDL_fabs(dcx) > fp_limit || SDL_fabs(dcy) > fp_limit) {
             return;
         }
-        cx = (int)dcx;
-        cy = (int)dcy;
+        cx = (Sint64)dcx;
+        cy = (Sint64)dcy;
     }
 
     /*
@@ -338,11 +504,11 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
             int x;
             double src_x = ((double)rect_dest->x + 0 + 0.5 - center->x);
             double src_y = ((double)rect_dest->y + y + 0.5 - center->y);
-            int sdx = (int)((icos * src_x - isin * src_y) + cx - fp_half);
-            int sdy = (int)((isin * src_x + icos * src_y) + cy - fp_half);
+            Sint64 sdx = (Sint64)((icos * src_x - isin * src_y) + (double)cx - (double)fp_half);
+            Sint64 sdy = (Sint64)((isin * src_x + icos * src_y) + (double)cy - (double)fp_half);
             for (x = 0; x < dst->w; x++) {
-                int dx = (sdx >> 16);
-                int dy = (sdy >> 16);
+                Sint64 dx = (sdx >> 16);
+                Sint64 dy = (sdy >> 16);
                 // The pixels dx + 1 and dy + 1 are used too, so they are the first ones if the image is flipped
                 if (flipx) {
                     dx = sw - 1 - dx;
@@ -353,7 +519,7 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                 if ((dx > -1) && (dy > -1) && (dx < (src->w - 1)) && (dy < (src->h - 1))) {
                     int ex, ey;
                     int t1, t2;
-                    sp = (tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * dy) + dx;
+                    sp = (tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * (size_t)dy) + dx;
                     c00 = *sp;
                     sp += 1;
                     c01 = *sp;
@@ -380,8 +546,8 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                     /*
                      * Interpolate colors
                      */
-                    ex = (sdx & 0xffff);
-                    ey = (sdy & 0xffff);
+                    ex = (int)(sdx & 0xffff);
+                    ey = (int)(sdy & 0xffff);
                     t1 = ((((c01.r - c00.r) * ex) >> 16) + c00.r) & 0xff;
                     t2 = ((((c11.r - c10.r) * ex) >> 16) + c10.r) & 0xff;
                     pc->r = (Uint8)((((t2 - t1) * ey) >> 16) + t1);
@@ -395,8 +561,8 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
                     t2 = ((((c11.a - c10.a) * ex) >> 16) + c10.a) & 0xff;
                     pc->a = (Uint8)((((t2 - t1) * ey) >> 16) + t1);
                 }
-                sdx += icos;
-                sdy += isin;
+                sdx += icos64;
+                sdy += isin64;
                 pc++;
             }
             pc = (tColorRGBA *)((Uint8 *)pc + gap);
@@ -407,22 +573,22 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
             int x;
             double src_x = ((double)rect_dest->x + 0 + 0.5 - center->x);
             double src_y = ((double)rect_dest->y + y + 0.5 - center->y);
-            int sdx = (int)((icos * src_x - isin * src_y) + cx - fp_half);
-            int sdy = (int)((isin * src_x + icos * src_y) + cy - fp_half);
+            Sint64 sdx = (Sint64)((icos * src_x - isin * src_y) + (double)cx - (double)fp_half);
+            Sint64 sdy = (Sint64)((isin * src_x + icos * src_y) + (double)cy - (double)fp_half);
             for (x = 0; x < dst->w; x++) {
-                int dx = (sdx >> 16);
-                int dy = (sdy >> 16);
-                if ((unsigned)dx < (unsigned)src->w && (unsigned)dy < (unsigned)src->h) {
+                Sint64 dx = (sdx >> 16);
+                Sint64 dy = (sdy >> 16);
+                if (dx >= 0 && dx < src->w && dy >= 0 && dy < src->h) {
                     if (flipx) {
                         dx = sw - dx;
                     }
                     if (flipy) {
                         dy = sh - dy;
                     }
-                    *pc = *((tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * dy) + dx);
+                    *pc = *((tColorRGBA *)((Uint8 *)src->pixels + (size_t)src->pitch * (size_t)dy) + dx);
                 }
-                sdx += icos;
-                sdy += isin;
+                sdx += icos64;
+                sdy += isin64;
                 pc++;
             }
             pc = (tColorRGBA *)((Uint8 *)pc + gap);
@@ -453,49 +619,58 @@ static void transformSurfaceY(SDL_Surface *src, SDL_Surface *dst, int isin, int 
                               const SDL_FPoint *center)
 {
     int sw, sh;
-    int cx, cy;
+    Sint64 cx, cy;
     tColorY *pc;
-    int gap;
-    const int fp_half = (1 << 15);
+    ptrdiff_t gap;
+    const Sint64 fp_half = (1LL << 15);
+    const Sint64 icos64 = (Sint64)icos;
+    const Sint64 isin64 = (Sint64)isin;
     int y;
 
     /*
      * Variable setup
      */
+    if (src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0) {
+        return;
+    }
     sw = src->w - 1;
     sh = src->h - 1;
     pc = (tColorY *)dst->pixels;
-    gap = dst->pitch - dst->w;
-    cx = (int)(center->x * 65536.0);
-    cy = (int)(center->y * 65536.0);
+    gap = (ptrdiff_t)dst->pitch - (ptrdiff_t)dst->w;
+    {
+        const double dcx = center->x * 65536.0;
+        const double dcy = center->y * 65536.0;
+        const double fp_limit = 4503599627370496.0;
+        if (SDL_isnan(dcx) || SDL_isinf(dcx) || SDL_isnan(dcy) || SDL_isinf(dcy) || SDL_fabs(dcx) > fp_limit || SDL_fabs(dcy) > fp_limit) {
+            return;
+        }
+        cx = (Sint64)dcx;
+        cy = (Sint64)dcy;
+    }
 
     /*
-     * Clear surface to colorkey
-     */
-    SDL_memset(pc, (int)(get_colorkey(src) & 0xff), (size_t)dst->pitch * dst->h);
-    /*
-     * Iterate through destination surface
+     * Iterate through destination surface (caller already filled dst with colorkey)
      */
     for (y = 0; y < dst->h; y++) {
         int x;
         double src_x = ((double)rect_dest->x + 0 + 0.5 - center->x);
         double src_y = ((double)rect_dest->y + y + 0.5 - center->y);
-        int sdx = (int)((icos * src_x - isin * src_y) + cx - fp_half);
-        int sdy = (int)((isin * src_x + icos * src_y) + cy - fp_half);
+        Sint64 sdx = (Sint64)((icos * src_x - isin * src_y) + (double)cx - (double)fp_half);
+        Sint64 sdy = (Sint64)((isin * src_x + icos * src_y) + (double)cy - (double)fp_half);
         for (x = 0; x < dst->w; x++) {
-            int dx = (sdx >> 16);
-            int dy = (sdy >> 16);
-            if ((unsigned)dx < (unsigned)src->w && (unsigned)dy < (unsigned)src->h) {
+            Sint64 dx = (sdx >> 16);
+            Sint64 dy = (sdy >> 16);
+            if (dx >= 0 && dx < src->w && dy >= 0 && dy < src->h) {
                 if (flipx) {
                     dx = sw - dx;
                 }
                 if (flipy) {
                     dy = sh - dy;
                 }
-                *pc = *((tColorY *)src->pixels + (size_t)src->pitch * dy + dx);
+                *pc = *((tColorY *)src->pixels + (size_t)src->pitch * (size_t)dy + dx);
             }
-            sdx += icos;
-            sdy += isin;
+            sdx += icos64;
+            sdy += isin64;
             pc++;
         }
         pc += gap;
@@ -539,6 +714,7 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
 
     // Sanity check
     if (!SDL_SurfaceValid(src)) {
+        SDL_InvalidParamError("src");
         return NULL;
     }
 
@@ -551,6 +727,7 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
     is8bit = (src->format == SDL_PIXELFORMAT_INDEX8) && colorKeyAvailable;
     if (!is8bit &&
         !(SDL_BITSPERPIXEL(src->format) == 32 && SDL_PIXELLAYOUT(src->format) == SDL_PACKEDLAYOUT_8888)) {
+        SDL_SetError("Unsupported surface format for rotation");
         return NULL;
     }
 
@@ -559,22 +736,43 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
     cangleinv = cangle * 65536.0;
 
     // Alloc space to completely contain the rotated surface
-    if (rect_dest->w < 0 || rect_dest->h < 0 || rect_dest->h > SDL_MAX_SINT32 - GUARD_ROWS ||
+    if (!rect_dest || rect_dest->w < 0 || rect_dest->h < 0 || rect_dest->h > SDL_MAX_SINT32 - GUARD_ROWS ||
         !center || SDL_isnanf(center->x) || SDL_isinff(center->x) || SDL_isnanf(center->y) || SDL_isinff(center->y) ||
+        SDL_isnan(angle) || SDL_isinf(angle) ||
         SDL_isnan(sangle) || SDL_isinf(sangle) || SDL_isnan(cangle) || SDL_isinf(cangle)) {
         SDL_InvalidParamError("rect_dest");
         return NULL;
     }
-    rz_dst = NULL;
-    if (is8bit) {
-        // Target surface is 8 bit
-        rz_dst = SDL_CreateSurfaceZeroed(rect_dest->w, rect_dest->h + GUARD_ROWS, src->format);
-        if (rz_dst) {
-            SDL_SetSurfacePalette(rz_dst, src->palette);
+
+    /* check if the rotation is a multiple of 90 degrees so we can take a fast path and also somewhat reduce
+     * the off-by-one problem in transformSurfaceRGBA that expresses itself when the rotation is near
+     * multiples of 90 degrees.
+     */
+    angle = SDL_fmod(angle, 360.0);
+    angle90 = (int)(angle / 90);
+    if (angle90 == angle / 90) {
+        angle90 %= 4;
+        if (angle90 < 0) {
+            angle90 += 4; // 0:0 deg, 1:90 deg, 2:180 deg, 3:270 deg
         }
     } else {
-        // Target surface is 32 bit with source RGBA ordering
-        rz_dst = SDL_CreateSurfaceZeroed(rect_dest->w, rect_dest->h + GUARD_ROWS, src->format);
+        angle90 = -1;
+    }
+
+    SDL_GetSurfaceBlendMode(src, &blendmode);
+
+    // Avoid redundant full-buffer zeroing when every destination pixel will be overwritten or explicitly filled
+    const bool will_overwrite_all = (angle90 >= 0 &&
+        ((angle90 & 1) ? (rect_dest->w == src->h && rect_dest->h == src->w)
+                       : (rect_dest->w == src->w && rect_dest->h == src->h)));
+    const bool will_fill_bg = colorKeyAvailable || (blendmode == SDL_BLENDMODE_MOD);
+    const bool need_zeroed = !(will_overwrite_all || will_fill_bg);
+
+    rz_dst = need_zeroed
+        ? SDL_CreateSurfaceZeroed(rect_dest->w, rect_dest->h + GUARD_ROWS, src->format)
+        : SDL_CreateSurfaceUninitialized(rect_dest->w, rect_dest->h + GUARD_ROWS, src->format);
+    if (is8bit && rz_dst) {
+        SDL_SetSurfacePalette(rz_dst, src->palette);
     }
 
     // Check target
@@ -588,12 +786,12 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
 
     SDL_SetSurfaceColorspace(rz_dst, src->colorspace);
 
-    SDL_GetSurfaceBlendMode(src, &blendmode);
-
     if (colorKeyAvailable) {
         // If available, the colorkey will be used to discard the pixels that are outside of the rotated area.
         SDL_SetSurfaceColorKey(rz_dst, true, colorkey);
-        SDL_FillSurfaceRect(rz_dst, NULL, colorkey);
+        if (!will_overwrite_all) {
+            SDL_FillSurfaceRect(rz_dst, NULL, colorkey);
+        }
     } else if (blendmode == SDL_BLENDMODE_NONE) {
         blendmode = SDL_BLENDMODE_BLEND;
     } else if (blendmode == SDL_BLENDMODE_MOD) {
@@ -602,7 +800,9 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
          * For the MUL blend mode they are transparent black, white pixels aren't a no-op there.
          */
         colorkey = SDL_MapSurfaceRGBA(rz_dst, 255, 255, 255, 0);
-        SDL_FillSurfaceRect(rz_dst, NULL, colorkey);
+        if (!will_overwrite_all) {
+            SDL_FillSurfaceRect(rz_dst, NULL, colorkey);
+        }
         /* Setting a white colorkey for the destination surface makes the final blit discard
          * all pixels outside of the rotated area. This doesn't interfere with anything because
          * white pixels are already a no-op and the MOD blend mode does not interact with alpha.
@@ -618,22 +818,6 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
             SDL_DestroySurface(rz_dst);
             return NULL;
         }
-    }
-
-    /* check if the rotation is a multiple of 90 degrees so we can take a fast path and also somewhat reduce
-     * the off-by-one problem in transformSurfaceRGBA that expresses itself when the rotation is near
-     * multiples of 90 degrees.
-     */
-    angle = SDL_fmod(angle, 360.0);
-    angle90 = (int)(angle / 90);
-    if (angle90 == angle / 90) {
-        angle90 %= 4;
-        if (angle90 < 0) {
-            angle90 += 4; // 0:0 deg, 1:90 deg, 2:180 deg, 3:270 deg
-        }
-
-    } else {
-        angle90 = -1;
     }
 
     if (is8bit) {

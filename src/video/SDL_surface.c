@@ -112,6 +112,10 @@ bool SDL_CalculateSurfaceSize(SDL_PixelFormat format, int width, int height, siz
         *pitch = 0;
     }
 
+    if (width < 0 || height < 0) {
+        return SDL_SetError("Invalid surface dimensions (%dx%d)", width, height);
+    }
+
     if (SDL_ISPIXELFORMAT_FOURCC(format)) {
         if (format == SDL_PIXELFORMAT_MJPG) {
             // We don't know in advance what it will be, we'll figure it out later.
@@ -143,7 +147,7 @@ bool SDL_CalculateSurfaceSize(SDL_PixelFormat format, int width, int height, siz
 // Returns the bits in the last byte of a row that don't belong to its pixels
 static Uint8 SDL_GetUnusedRowBits(SDL_PixelFormat format, int width)
 {
-    if (SDL_BITSPERPIXEL(format) < 8) {
+    if (width > 0 && SDL_BITSPERPIXEL(format) < 8) {
         const int used = ((width % 8) * SDL_BITSPERPIXEL(format)) % 8;
         if (used) {
             return (SDL_PIXELORDER(format) == SDL_BITMAPORDER_4321) ? (Uint8)(0xFF << used) : (Uint8)(0xFF >> used);
@@ -159,13 +163,20 @@ static bool SDL_CopyPixels(int width, int height, SDL_PixelFormat format, const 
     Uint8 *dst_row = (Uint8 *)dst;
     size_t length;
 
+    if (width < 0 || height < 0) {
+        return SDL_InvalidParamError("dimensions");
+    }
+    if (width == 0 || height == 0) {
+        return true;
+    }
+
     if (!SDL_CalculateSurfaceSize(format, width, height, NULL, &length, true /* minimal pitch */)) {
         return false;
     }
 
     if (height > 1 && !unused_bits && src_pitch == dst_pitch && length == (size_t)src_pitch) {
         // There's nothing between the rows
-        length *= height;
+        length *= (size_t)height;
         height = 1;
     }
 
@@ -618,7 +629,7 @@ bool SDL_AddSurfaceAlternateImage(SDL_Surface *surface, SDL_Surface *image)
         return SDL_InvalidParamError("surface");
     }
 
-    CHECK_PARAM(!SDL_SurfaceValid(image)) {
+    CHECK_PARAM(!SDL_SurfaceValid(image) || surface == image) {
         return SDL_InvalidParamError("image");
     }
 
@@ -692,9 +703,21 @@ SDL_Surface *SDL_GetSurfaceImage(SDL_Surface *surface, float display_scale)
 
     // Find closest image. Images that are larger than the
     // desired size are preferred over images that are smaller.
+    if (SDL_isnanf(display_scale) || SDL_isinff(display_scale) || display_scale <= 0.0f) {
+        SDL_free(images);
+        SDL_AddSurfaceReference(surface);
+        return surface;
+    }
+    const double desired_w_d = SDL_round((double)surface->w * (double)display_scale);
+    const double desired_h_d = SDL_round((double)surface->h * (double)display_scale);
+    if (desired_w_d > (double)SDL_MAX_SINT32 || desired_h_d > (double)SDL_MAX_SINT32) {
+        SDL_free(images);
+        SDL_AddSurfaceReference(surface);
+        return surface;
+    }
     SDL_Surface *closest = NULL;
-    int desired_w = (int)SDL_round(surface->w * display_scale);
-    int desired_h = (int)SDL_round(surface->h * display_scale);
+    int desired_w = (int)desired_w_d;
+    int desired_h = (int)desired_h_d;
     Sint64 desired_size = (Sint64)desired_w * (Sint64)desired_h;
     Sint64 closest_distance = -1;
     Sint64 closest_size = -1;
@@ -1233,6 +1256,23 @@ bool SDL_BlitSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst
         return SDL_SetError("Surfaces must not be locked during blit");
     }
 
+    // Fast path for unclipped full-surface blits (avoids 64-bit SDL_ClipRect work on the hot path)
+    if (!srcrect && !dstrect &&
+        src->w > 0 && src->h > 0 &&
+        dst->clip_rect.x == 0 && dst->clip_rect.y == 0 &&
+        dst->clip_rect.w == dst->w && dst->clip_rect.h == dst->h &&
+        src->w <= dst->w && src->h <= dst->h) {
+        r_src.x = 0;
+        r_src.y = 0;
+        r_src.w = src->w;
+        r_src.h = src->h;
+        if (src->map.info.flags & SDL_COPY_NEAREST) {
+            src->map.info.flags &= ~SDL_COPY_NEAREST;
+            SDL_InvalidateMap(&src->map);
+        }
+        return SDL_BlitSurfaceUnchecked(src, &r_src, dst, &r_src);
+    }
+
     // Full src surface
     r_src.x = 0;
     r_src.y = 0;
@@ -1255,8 +1295,8 @@ bool SDL_BlitSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst
         }
 
         // Shift dstrect, if srcrect origin has changed
-        r_dst.x = (int)SDL_min((Sint64)r_dst.x + tmp.x - srcrect->x, SDL_MAX_SINT32);
-        r_dst.y = (int)SDL_min((Sint64)r_dst.y + tmp.y - srcrect->y, SDL_MAX_SINT32);
+        r_dst.x = (int)SDL_clamp((Sint64)r_dst.x + (Sint64)tmp.x - (Sint64)srcrect->x, SDL_MIN_SINT32, SDL_MAX_SINT32);
+        r_dst.y = (int)SDL_clamp((Sint64)r_dst.y + (Sint64)tmp.y - (Sint64)srcrect->y, SDL_MIN_SINT32, SDL_MAX_SINT32);
 
         // Update srcrect
         r_src = tmp;
@@ -1351,6 +1391,7 @@ static SDL_Surface *SDL_ConvertSurfaceForScaling(SDL_Surface *surface, SDL_Pixel
 }
 
 static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, int height, SDL_ScaleMode scaleMode);
+static bool SDL_CopyColorPropertiesToSurface(SDL_PropertiesID props, SDL_Surface *surface);
 
 static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *dst, const SDL_Rect *dstrect, SDL_ScaleMode scaleMode)
 {
@@ -1376,17 +1417,29 @@ static bool SDL_BlitSurfaceClippedScaled(SDL_Surface *src, const SDL_Rect *srcre
         SDL_UnlockSurface(src);
     }
 
-    int saved_w = src->w;
-    int saved_h = src->h;
-    void *saved_pixels = src->pixels;
-    src->w = srcrect->w;
-    src->h = srcrect->h;
-    src->pixels = (Uint8 *)src->pixels + (size_t)srcrect->y * src->pitch + srcrect->x * SDL_BYTESPERPIXEL(src->format);
-    SDL_Surface *scaled = SDL_ScaleSurfaceInternal(src, dstrect->w, dstrect->h, scaleMode);
-    // Restore the source before the blit, dst can be the same surface
-    src->w = saved_w;
-    src->h = saved_h;
-    src->pixels = saved_pixels;
+    // Use a read-only stack view of the source sub-rectangle rather than mutating src->w/h/pixels in place
+    SDL_Surface sub_src;
+    Uint8 *sub_pixels = (Uint8 *)src->pixels + (size_t)srcrect->y * (size_t)src->pitch +
+                        (size_t)srcrect->x * (size_t)SDL_BYTESPERPIXEL(src->format);
+    if (!SDL_InitializeSurface(&sub_src, srcrect->w, srcrect->h, src->format, src->colorspace, 0, sub_pixels, src->pitch, true)) {
+        return false;
+    }
+    if (src->palette) {
+        SDL_SetSurfacePalette(&sub_src, src->palette);
+    }
+    if (src->props && !SDL_CopyColorPropertiesToSurface(src->props, &sub_src)) {
+        SDL_DestroySurface(&sub_src);
+        return false;
+    }
+    sub_src.map.info.r = src->map.info.r;
+    sub_src.map.info.g = src->map.info.g;
+    sub_src.map.info.b = src->map.info.b;
+    sub_src.map.info.a = src->map.info.a;
+    sub_src.map.info.colorkey = src->map.info.colorkey;
+    sub_src.map.info.flags = (src->map.info.flags & ~(SDL_COPY_RLE_DESIRED | SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY));
+
+    SDL_Surface *scaled = SDL_ScaleSurfaceInternal(&sub_src, dstrect->w, dstrect->h, scaleMode);
+    SDL_DestroySurface(&sub_src);
     if (scaled) {
         result = SDL_BlitSurface(scaled, NULL, dst, dstrect);
         SDL_DestroySurface(scaled);
@@ -1468,10 +1521,10 @@ bool SDL_BlitSurfaceScaled(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surfac
         }
 
         // Shift dstrect, if srcrect origin has changed
-        r_dst.x = (int)SDL_min(r_dst.x + (Sint64)(tmp.x - desired.x) * r_dst.w / desired.w, SDL_MAX_SINT32);
-        r_dst.y = (int)SDL_min(r_dst.y + (Sint64)(tmp.y - desired.y) * r_dst.h / desired.h, SDL_MAX_SINT32);
-        r_dst.w += (int)((Sint64)(tmp.w - desired.w) * r_dst.w / desired.w);
-        r_dst.h += (int)((Sint64)(tmp.h - desired.h) * r_dst.h / desired.h);
+        r_dst.x = (int)SDL_clamp((Sint64)r_dst.x + ((Sint64)tmp.x - (Sint64)desired.x) * (Sint64)r_dst.w / (Sint64)desired.w, SDL_MIN_SINT32, SDL_MAX_SINT32);
+        r_dst.y = (int)SDL_clamp((Sint64)r_dst.y + ((Sint64)tmp.y - (Sint64)desired.y) * (Sint64)r_dst.h / (Sint64)desired.h, SDL_MIN_SINT32, SDL_MAX_SINT32);
+        r_dst.w = (int)SDL_clamp((Sint64)r_dst.w + ((Sint64)tmp.w - (Sint64)desired.w) * (Sint64)r_dst.w / (Sint64)desired.w, 0, SDL_MAX_SINT32);
+        r_dst.h = (int)SDL_clamp((Sint64)r_dst.h + ((Sint64)tmp.h - (Sint64)desired.h) * (Sint64)r_dst.h / (Sint64)desired.h, 0, SDL_MAX_SINT32);
 
         // Update srcrect
         r_src = tmp;
@@ -1784,6 +1837,18 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
         return SDL_InvalidParamError("scale");
     }
 
+    switch (scaleMode) {
+    case SDL_SCALEMODE_NEAREST:
+        break;
+    case SDL_SCALEMODE_LINEAR:
+        break;
+    case SDL_SCALEMODE_PIXELART:
+        scaleMode = SDL_SCALEMODE_NEAREST;
+        break;
+    default:
+        return SDL_InvalidParamError("scaleMode");
+    }
+
     // Full src surface
     r_src.x = 0;
     r_src.y = 0;
@@ -1820,20 +1885,14 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
         // For tiling we don't adjust the source rectangle
     }
 
-    // Switch back to a fast blit if we were previously stretching
-    if (src->map.info.flags & SDL_COPY_NEAREST) {
-        src->map.info.flags &= ~SDL_COPY_NEAREST;
-        SDL_InvalidateMap(&src->map);
-    }
-
-    const float tile_width_f = SDL_roundf((float)r_src.w * scale);
-    const float tile_height_f = SDL_roundf((float)r_src.h * scale);
-    if (SDL_isnanf(tile_width_f) || SDL_isinff(tile_width_f) || SDL_isnanf(tile_height_f) || SDL_isinff(tile_height_f) ||
-        tile_width_f > (float)SDL_MAX_SINT32 || tile_height_f > (float)SDL_MAX_SINT32) {
+    const double tile_width_d = SDL_round((double)r_src.w * (double)scale);
+    const double tile_height_d = SDL_round((double)r_src.h * (double)scale);
+    if (SDL_isnan(tile_width_d) || SDL_isinf(tile_width_d) || SDL_isnan(tile_height_d) || SDL_isinf(tile_height_d) ||
+        tile_width_d > (double)SDL_MAX_SINT32 || tile_height_d > (double)SDL_MAX_SINT32) {
         return SDL_InvalidParamError("scale");
     }
-    int tile_width = (int)tile_width_f;
-    int tile_height = (int)tile_height_f;
+    int tile_width = (int)tile_width_d;
+    int tile_height = (int)tile_height_d;
     if (tile_width <= 0 || tile_height <= 0) {
         // Nothing to do
         return true;
@@ -1847,8 +1906,55 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
     int remaining_src_h = SDL_max((int)(remaining_dst_h / scale), 1);
     SDL_Rect curr_src, curr_dst;
 
+    // Pre-scale the tile once when tiling multiple identical full tiles (avoids rescaling rows*cols times)
+    SDL_Surface *scaled_tile = NULL;
+    if (rows > 0 && cols > 0 && ((Sint64)rows * (Sint64)cols >= 2) &&
+        (tile_width != r_src.w || tile_height != r_src.h) &&
+        tile_width <= 2048 && tile_height <= 2048 &&
+        ((Uint64)tile_width * (Uint64)tile_height) <= (1024u * 1024u) &&
+        !SDL_ISPIXELFORMAT_FOURCC(src->format) && !SDL_ISPIXELFORMAT_INDEXED(src->format) &&
+        !SDL_SurfaceHasColorKey(src) && SDL_BITSPERPIXEL(src->format) >= 8) {
+        const SDL_PixelFormat tile_fmt = (scaleMode == SDL_SCALEMODE_LINEAR && !SDL_ISPIXELFORMAT_PACKED_8888(src->format))
+            ? SDL_PromotePixelFormatToAlpha(SDL_PromotePixelFormatTo8888(dst->format))
+            : src->format;
+        scaled_tile = SDL_CreateSurfaceUninitialized(tile_width, tile_height, tile_fmt);
+        if (scaled_tile) {
+            SDL_SetSurfaceColorspace(scaled_tile, src->colorspace);
+            if (src->props) {
+                SDL_CopyColorPropertiesToSurface(src->props, scaled_tile);
+            }
+            const Uint32 saved_flags = src->map.info.flags;
+            const Uint8 sr = src->map.info.r, sg = src->map.info.g, sb = src->map.info.b, sa = src->map.info.a;
+            src->map.info.r = 0xFF;
+            src->map.info.g = 0xFF;
+            src->map.info.b = 0xFF;
+            src->map.info.a = 0xFF;
+            src->map.info.flags &= ~(SDL_COPY_MODULATE_MASK | SDL_COPY_BLEND_MASK);
+            SDL_InvalidateMap(&src->map);
+            SDL_Rect tile_rect = { 0, 0, tile_width, tile_height };
+            const bool scaled_ok = SDL_BlitSurfaceScaled(src, &r_src, scaled_tile, &tile_rect, scaleMode);
+            src->map.info.r = sr;
+            src->map.info.g = sg;
+            src->map.info.b = sb;
+            src->map.info.a = sa;
+            src->map.info.flags = saved_flags;
+            SDL_InvalidateMap(&src->map);
+            if (scaled_ok) {
+                SDL_BlendMode bm = SDL_BLENDMODE_NONE;
+                SDL_GetSurfaceBlendMode(src, &bm);
+                SDL_SetSurfaceBlendMode(scaled_tile, bm);
+                SDL_SetSurfaceColorMod(scaled_tile, sr, sg, sb);
+                SDL_SetSurfaceAlphaMod(scaled_tile, sa);
+            } else {
+                SDL_DestroySurface(scaled_tile);
+                scaled_tile = NULL;
+            }
+        }
+    }
+
     if (SDL_MUSTLOCK(src)) {
         if (!SDL_LockSurface(src)) {
+            SDL_DestroySurface(scaled_tile);
             return false;
         }
     }
@@ -1857,11 +1963,13 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
             if (SDL_MUSTLOCK(src)) {
                 SDL_UnlockSurface(src);
             }
+            SDL_DestroySurface(scaled_tile);
             return false;
         }
     }
 
     bool result = true;
+    SDL_Rect full_tile_src = { 0, 0, tile_width, tile_height };
     SDL_copyp(&curr_src, &r_src);
     curr_dst.y = r_dst.y;
     curr_dst.w = tile_width;
@@ -1869,7 +1977,10 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
     for (int y = 0; y < rows; ++y) {
         curr_dst.x = r_dst.x;
         for (int x = 0; x < cols; ++x) {
-            if (!SDL_BlitSurfaceUncheckedScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
+            bool ok = scaled_tile
+                ? SDL_BlitSurfaceUnchecked(scaled_tile, &full_tile_src, dst, &curr_dst)
+                : SDL_BlitSurfaceUncheckedScaled(src, &curr_src, dst, &curr_dst, scaleMode);
+            if (!ok) {
                 result = false;
                 goto done;
             }
@@ -1915,6 +2026,7 @@ done:
     if (SDL_MUSTLOCK(src)) {
         SDL_UnlockSurface(src);
     }
+    SDL_DestroySurface(scaled_tile);
     return result;
 }
 
@@ -1964,11 +2076,28 @@ bool SDL_BlitSurface9Grid(SDL_Surface *src, const SDL_Rect *srcrect, int left_wi
         dst_top_height = top_height;
         dst_bottom_height = bottom_height;
     } else {
-        dst_left_width = (int)SDL_roundf(left_width * scale);
-        dst_right_width = (int)SDL_roundf(right_width * scale);
-        dst_top_height = (int)SDL_roundf(top_height * scale);
-        dst_bottom_height = (int)SDL_roundf(bottom_height * scale);
+        const double dlw = SDL_round((double)left_width * (double)scale);
+        const double drw = SDL_round((double)right_width * (double)scale);
+        const double dth = SDL_round((double)top_height * (double)scale);
+        const double dbh = SDL_round((double)bottom_height * (double)scale);
+        if (dlw > (double)SDL_MAX_SINT32 || drw > (double)SDL_MAX_SINT32 ||
+            dth > (double)SDL_MAX_SINT32 || dbh > (double)SDL_MAX_SINT32) {
+            return SDL_InvalidParamError("scale");
+        }
+        dst_left_width = (int)dlw;
+        dst_right_width = (int)drw;
+        dst_top_height = (int)dth;
+        dst_bottom_height = (int)dbh;
     }
+
+    const int src_center_w = (int)SDL_clamp((Sint64)srcrect->w - (Sint64)left_width - (Sint64)right_width, 0, SDL_MAX_SINT32);
+    const int src_center_h = (int)SDL_clamp((Sint64)srcrect->h - (Sint64)top_height - (Sint64)bottom_height, 0, SDL_MAX_SINT32);
+    const int dst_center_w = (int)SDL_clamp((Sint64)dstrect->w - (Sint64)dst_left_width - (Sint64)dst_right_width, 0, SDL_MAX_SINT32);
+    const int dst_center_h = (int)SDL_clamp((Sint64)dstrect->h - (Sint64)dst_top_height - (Sint64)dst_bottom_height, 0, SDL_MAX_SINT32);
+    const int src_right_x = (int)SDL_clamp((Sint64)srcrect->x + (Sint64)srcrect->w - (Sint64)right_width, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    const int dst_right_x = (int)SDL_clamp((Sint64)dstrect->x + (Sint64)dstrect->w - (Sint64)dst_right_width, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    const int src_bottom_y = (int)SDL_clamp((Sint64)srcrect->y + (Sint64)srcrect->h - (Sint64)bottom_height, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    const int dst_bottom_y = (int)SDL_clamp((Sint64)dstrect->y + (Sint64)dstrect->h - (Sint64)dst_bottom_height, SDL_MIN_SINT32, SDL_MAX_SINT32);
 
     // Upper-left corner
     curr_src.x = srcrect->x;
@@ -1984,17 +2113,18 @@ bool SDL_BlitSurface9Grid(SDL_Surface *src, const SDL_Rect *srcrect, int left_wi
     }
 
     // Upper-right corner
-    curr_src.x = srcrect->x + srcrect->w - right_width;
+    curr_src.x = src_right_x;
     curr_src.w = right_width;
-    curr_dst.x = dstrect->x + dstrect->w - dst_right_width;
+    curr_dst.x = dst_right_x;
     curr_dst.w = dst_right_width;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
     }
 
     // Lower-right corner
-    curr_src.y = srcrect->y + srcrect->h - bottom_height;
-    curr_dst.y = dstrect->y + dstrect->h - dst_bottom_height;
+    curr_src.y = src_bottom_y;
+    curr_src.h = bottom_height;
+    curr_dst.y = dst_bottom_y;
     curr_dst.h = dst_bottom_height;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
@@ -2010,53 +2140,54 @@ bool SDL_BlitSurface9Grid(SDL_Surface *src, const SDL_Rect *srcrect, int left_wi
     }
 
     // Left
-    curr_src.y = srcrect->y + top_height;
-    curr_src.h = srcrect->h - top_height - bottom_height;
-    curr_dst.y = dstrect->y + dst_top_height;
-    curr_dst.h = dstrect->h - dst_top_height - dst_bottom_height;
+    curr_src.y = (int)SDL_clamp((Sint64)srcrect->y + (Sint64)top_height, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    curr_src.h = src_center_h;
+    curr_dst.y = (int)SDL_clamp((Sint64)dstrect->y + (Sint64)dst_top_height, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    curr_dst.h = dst_center_h;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
     }
 
     // Right
-    curr_src.x = srcrect->x + srcrect->w - right_width;
+    curr_src.x = src_right_x;
     curr_src.w = right_width;
-    curr_dst.x = dstrect->x + dstrect->w - dst_right_width;
+    curr_dst.x = dst_right_x;
     curr_dst.w = dst_right_width;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
     }
 
     // Top
-    curr_src.x = srcrect->x + left_width;
+    curr_src.x = (int)SDL_clamp((Sint64)srcrect->x + (Sint64)left_width, SDL_MIN_SINT32, SDL_MAX_SINT32);
     curr_src.y = srcrect->y;
-    curr_src.w = srcrect->w - left_width - right_width;
+    curr_src.w = src_center_w;
     curr_src.h = top_height;
-    curr_dst.x = dstrect->x + dst_left_width;
+    curr_dst.x = (int)SDL_clamp((Sint64)dstrect->x + (Sint64)dst_left_width, SDL_MIN_SINT32, SDL_MAX_SINT32);
     curr_dst.y = dstrect->y;
-    curr_dst.w = dstrect->w - dst_left_width - dst_right_width;
+    curr_dst.w = dst_center_w;
     curr_dst.h = dst_top_height;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
     }
 
     // Bottom
-    curr_src.y = srcrect->y + srcrect->h - bottom_height;
-    curr_dst.y = dstrect->y + dstrect->h - dst_bottom_height;
+    curr_src.y = src_bottom_y;
+    curr_src.h = bottom_height;
+    curr_dst.y = dst_bottom_y;
     curr_dst.h = dst_bottom_height;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
     }
 
     // Center
-    curr_src.x = srcrect->x + left_width;
-    curr_src.y = srcrect->y + top_height;
-    curr_src.w = srcrect->w - left_width - right_width;
-    curr_src.h = srcrect->h - top_height - bottom_height;
-    curr_dst.x = dstrect->x + dst_left_width;
-    curr_dst.y = dstrect->y + dst_top_height;
-    curr_dst.w = dstrect->w - dst_left_width - dst_right_width;
-    curr_dst.h = dstrect->h - dst_top_height - dst_bottom_height;
+    curr_src.x = (int)SDL_clamp((Sint64)srcrect->x + (Sint64)left_width, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    curr_src.y = (int)SDL_clamp((Sint64)srcrect->y + (Sint64)top_height, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    curr_src.w = src_center_w;
+    curr_src.h = src_center_h;
+    curr_dst.x = (int)SDL_clamp((Sint64)dstrect->x + (Sint64)dst_left_width, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    curr_dst.y = (int)SDL_clamp((Sint64)dstrect->y + (Sint64)dst_top_height, SDL_MIN_SINT32, SDL_MAX_SINT32);
+    curr_dst.w = dst_center_w;
+    curr_dst.h = dst_center_h;
     if (!SDL_BlitSurfaceScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
         return false;
     }
@@ -2109,13 +2240,215 @@ void SDL_UnlockSurface(SDL_Surface *surface)
     SDL_UpdateSurfaceLockFlag(surface);
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") SDL_FlipRowHorizontal4_AVX2(Uint8 *row, int w)
+{
+    Uint8 *a = row;
+    Uint8 *b = row + (size_t)w * 4u;
+    while ((size_t)(b - a) >= 64u) {
+        b -= 32;
+        __m256i va = _mm256_loadu_si256((const SDL_m256i_u *)a);
+        __m256i vb = _mm256_loadu_si256((const SDL_m256i_u *)b);
+        va = _mm256_shuffle_epi32(va, _MM_SHUFFLE(0, 1, 2, 3));
+        vb = _mm256_shuffle_epi32(vb, _MM_SHUFFLE(0, 1, 2, 3));
+        va = _mm256_permute2x128_si256(va, va, 0x01);
+        vb = _mm256_permute2x128_si256(vb, vb, 0x01);
+        _mm256_storeu_si256((SDL_m256i_u *)a, vb);
+        _mm256_storeu_si256((SDL_m256i_u *)b, va);
+        a += 32;
+    }
+    while ((size_t)(b - a) >= 32u) {
+        b -= 16;
+        __m128i va = _mm_shuffle_epi32(_mm_loadu_si128((const SDL_m128i_u *)a), _MM_SHUFFLE(0, 1, 2, 3));
+        __m128i vb = _mm_shuffle_epi32(_mm_loadu_si128((const SDL_m128i_u *)b), _MM_SHUFFLE(0, 1, 2, 3));
+        _mm_storeu_si128((SDL_m128i_u *)a, vb);
+        _mm_storeu_si128((SDL_m128i_u *)b, va);
+        a += 16;
+    }
+    _mm256_zeroupper();
+    while (b - a >= 8) {
+        b -= 4;
+        Uint32 va, vb;
+        SDL_memcpy(&va, a, 4u);
+        SDL_memcpy(&vb, b, 4u);
+        SDL_memcpy(a, &vb, 4u);
+        SDL_memcpy(b, &va, 4u);
+        a += 4;
+    }
+}
+
+static void SDL_TARGETING("avx2") SDL_FlipRowHorizontal2_AVX2(Uint8 *row, int w)
+{
+    const __m256i rev16 = _mm256_set_epi8(
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    Uint8 *a = row;
+    Uint8 *b = row + (size_t)w * 2u;
+    while ((size_t)(b - a) >= 64u) {
+        b -= 32;
+        __m256i va = _mm256_shuffle_epi8(_mm256_loadu_si256((const SDL_m256i_u *)a), rev16);
+        __m256i vb = _mm256_shuffle_epi8(_mm256_loadu_si256((const SDL_m256i_u *)b), rev16);
+        va = _mm256_permute2x128_si256(va, va, 0x01);
+        vb = _mm256_permute2x128_si256(vb, vb, 0x01);
+        _mm256_storeu_si256((SDL_m256i_u *)a, vb);
+        _mm256_storeu_si256((SDL_m256i_u *)b, va);
+        a += 32;
+    }
+    _mm256_zeroupper();
+    while (b - a >= 4) {
+        b -= 2;
+        Uint16 va, vb;
+        SDL_memcpy(&va, a, 2u);
+        SDL_memcpy(&vb, b, 2u);
+        SDL_memcpy(a, &vb, 2u);
+        SDL_memcpy(b, &va, 2u);
+        a += 2;
+    }
+}
+
+static void SDL_TARGETING("avx2") SDL_FlipRowHorizontal1_AVX2(Uint8 *row, int w)
+{
+    const __m256i rev8 = _mm256_set_epi8(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    Uint8 *a = row;
+    Uint8 *b = row + (size_t)w;
+    while ((size_t)(b - a) >= 64u) {
+        b -= 32;
+        __m256i va = _mm256_shuffle_epi8(_mm256_loadu_si256((const SDL_m256i_u *)a), rev8);
+        __m256i vb = _mm256_shuffle_epi8(_mm256_loadu_si256((const SDL_m256i_u *)b), rev8);
+        va = _mm256_permute2x128_si256(va, va, 0x01);
+        vb = _mm256_permute2x128_si256(vb, vb, 0x01);
+        _mm256_storeu_si256((SDL_m256i_u *)a, vb);
+        _mm256_storeu_si256((SDL_m256i_u *)b, va);
+        a += 32;
+    }
+    _mm256_zeroupper();
+    while (b - a >= 2) {
+        b -= 1;
+        const Uint8 t = *a;
+        *a++ = *b;
+        *b = t;
+    }
+}
+
+static void SDL_TARGETING("avx2") SDL_SwapRowsAVX2(Uint8 *a, Uint8 *b, size_t len)
+{
+    size_t i = 0;
+    for (; i + 64u <= len; i += 64u) {
+        __m256i a0 = _mm256_loadu_si256((const SDL_m256i_u *)(a + i));
+        __m256i a1 = _mm256_loadu_si256((const SDL_m256i_u *)(a + i + 32));
+        __m256i b0 = _mm256_loadu_si256((const SDL_m256i_u *)(b + i));
+        __m256i b1 = _mm256_loadu_si256((const SDL_m256i_u *)(b + i + 32));
+        _mm256_storeu_si256((SDL_m256i_u *)(a + i), b0);
+        _mm256_storeu_si256((SDL_m256i_u *)(a + i + 32), b1);
+        _mm256_storeu_si256((SDL_m256i_u *)(b + i), a0);
+        _mm256_storeu_si256((SDL_m256i_u *)(b + i + 32), a1);
+    }
+    for (; i + 32u <= len; i += 32u) {
+        __m256i a0 = _mm256_loadu_si256((const SDL_m256i_u *)(a + i));
+        __m256i b0 = _mm256_loadu_si256((const SDL_m256i_u *)(b + i));
+        _mm256_storeu_si256((SDL_m256i_u *)(a + i), b0);
+        _mm256_storeu_si256((SDL_m256i_u *)(b + i), a0);
+    }
+    _mm256_zeroupper();
+    for (; i + 8u <= len; i += 8u) {
+        Uint64 va, vb;
+        SDL_memcpy(&va, a + i, 8u);
+        SDL_memcpy(&vb, b + i, 8u);
+        SDL_memcpy(a + i, &vb, 8u);
+        SDL_memcpy(b + i, &va, 8u);
+    }
+    for (; i < len; ++i) {
+        const Uint8 t = a[i];
+        a[i] = b[i];
+        b[i] = t;
+    }
+}
+#endif
+
+#ifdef SDL_SSE2_INTRINSICS
+static void SDL_TARGETING("sse2") SDL_FlipRowHorizontal4_SSE2(Uint8 *row, int w)
+{
+    Uint8 *a = row;
+    Uint8 *b = row + (size_t)w * 4u;
+    while ((size_t)(b - a) >= 32u) {
+        b -= 16;
+        __m128i va = _mm_shuffle_epi32(_mm_loadu_si128((const SDL_m128i_u *)a), _MM_SHUFFLE(0, 1, 2, 3));
+        __m128i vb = _mm_shuffle_epi32(_mm_loadu_si128((const SDL_m128i_u *)b), _MM_SHUFFLE(0, 1, 2, 3));
+        _mm_storeu_si128((SDL_m128i_u *)a, vb);
+        _mm_storeu_si128((SDL_m128i_u *)b, va);
+        a += 16;
+    }
+    while (b - a >= 8) {
+        b -= 4;
+        Uint32 va, vb;
+        SDL_memcpy(&va, a, 4u);
+        SDL_memcpy(&vb, b, 4u);
+        SDL_memcpy(a, &vb, 4u);
+        SDL_memcpy(b, &va, 4u);
+        a += 4;
+    }
+}
+
+static void SDL_TARGETING("sse2") SDL_SwapRowsSSE2(Uint8 *a, Uint8 *b, size_t len)
+{
+    size_t i = 0;
+    for (; i + 32u <= len; i += 32u) {
+        __m128i a0 = _mm_loadu_si128((const SDL_m128i_u *)(a + i));
+        __m128i a1 = _mm_loadu_si128((const SDL_m128i_u *)(a + i + 16));
+        __m128i b0 = _mm_loadu_si128((const SDL_m128i_u *)(b + i));
+        __m128i b1 = _mm_loadu_si128((const SDL_m128i_u *)(b + i + 16));
+        _mm_storeu_si128((SDL_m128i_u *)(a + i), b0);
+        _mm_storeu_si128((SDL_m128i_u *)(a + i + 16), b1);
+        _mm_storeu_si128((SDL_m128i_u *)(b + i), a0);
+        _mm_storeu_si128((SDL_m128i_u *)(b + i + 16), a1);
+    }
+    for (; i + 16u <= len; i += 16u) {
+        __m128i a0 = _mm_loadu_si128((const SDL_m128i_u *)(a + i));
+        __m128i b0 = _mm_loadu_si128((const SDL_m128i_u *)(b + i));
+        _mm_storeu_si128((SDL_m128i_u *)(a + i), b0);
+        _mm_storeu_si128((SDL_m128i_u *)(b + i), a0);
+    }
+    for (; i + 8u <= len; i += 8u) {
+        Uint64 va, vb;
+        SDL_memcpy(&va, a + i, 8u);
+        SDL_memcpy(&vb, b + i, 8u);
+        SDL_memcpy(a + i, &vb, 8u);
+        SDL_memcpy(b + i, &va, 8u);
+    }
+    for (; i < len; ++i) {
+        const Uint8 t = a[i];
+        a[i] = b[i];
+        b[i] = t;
+    }
+}
+#endif
+
+static void SDL_SwapRowsScalar(Uint8 *a, Uint8 *b, size_t len)
+{
+    size_t i = 0;
+    for (; i + 8u <= len; i += 8u) {
+        Uint64 va, vb;
+        SDL_memcpy(&va, a + i, 8u);
+        SDL_memcpy(&vb, b + i, 8u);
+        SDL_memcpy(a + i, &vb, 8u);
+        SDL_memcpy(b + i, &va, 8u);
+    }
+    for (; i < len; ++i) {
+        const Uint8 t = a[i];
+        a[i] = b[i];
+        b[i] = t;
+    }
+}
+
 static bool SDL_FlipSurfaceHorizontal(SDL_Surface *surface)
 {
     Uint8 *row;
     int i, j, bpp;
     const int half_w = surface->w / 2;
 
-    if (SDL_BITSPERPIXEL(surface->format) < 8) {
+    if (SDL_BITSPERPIXEL(surface->format) < 8 || SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         // We could implement this if needed, but we'd have to flip sets of bits within a byte
         return SDL_Unsupported();
     }
@@ -2128,6 +2461,24 @@ static bool SDL_FlipSurfaceHorizontal(SDL_Surface *surface)
     row = (Uint8 *)surface->pixels;
 
     if (bpp == 4) {
+#ifdef SDL_AVX2_INTRINSICS
+        if (surface->w >= 16 && SDL_HasAVX2()) {
+            for (i = surface->h; i--; ) {
+                SDL_FlipRowHorizontal4_AVX2(row, surface->w);
+                row += surface->pitch;
+            }
+            return true;
+        }
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+        if (surface->w >= 8 && SDL_HasSSE2()) {
+            for (i = surface->h; i--; ) {
+                SDL_FlipRowHorizontal4_SSE2(row, surface->w);
+                row += surface->pitch;
+            }
+            return true;
+        }
+#endif
         for (i = surface->h; i--; ) {
             Uint8 *a = row;
             Uint8 *b = row + (size_t)(surface->w - 1) * 4u;
@@ -2145,6 +2496,15 @@ static bool SDL_FlipSurfaceHorizontal(SDL_Surface *surface)
         return true;
     }
     if (bpp == 2) {
+#ifdef SDL_AVX2_INTRINSICS
+        if (surface->w >= 32 && SDL_HasAVX2()) {
+            for (i = surface->h; i--; ) {
+                SDL_FlipRowHorizontal2_AVX2(row, surface->w);
+                row += surface->pitch;
+            }
+            return true;
+        }
+#endif
         for (i = surface->h; i--; ) {
             Uint8 *a = row;
             Uint8 *b = row + (size_t)(surface->w - 1) * 2u;
@@ -2162,6 +2522,15 @@ static bool SDL_FlipSurfaceHorizontal(SDL_Surface *surface)
         return true;
     }
     if (bpp == 1) {
+#ifdef SDL_AVX2_INTRINSICS
+        if (surface->w >= 64 && SDL_HasAVX2()) {
+            for (i = surface->h; i--; ) {
+                SDL_FlipRowHorizontal1_AVX2(row, surface->w);
+                row += surface->pitch;
+            }
+            return true;
+        }
+#endif
         for (i = surface->h; i--; ) {
             Uint8 *a = row;
             Uint8 *b = row + (size_t)(surface->w - 1);
@@ -2204,15 +2573,10 @@ static bool SDL_FlipSurfaceHorizontal(SDL_Surface *surface)
 
 static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
 {
-    bool isstack;
-    Uint8 *a, *b, *tmp;
+    Uint8 *a, *b;
     Uint8 unused_bits;
     size_t length;
     int i;
-
-    if (surface->w <= 0 || surface->h <= 1) {
-        return true;
-    }
 
     if (SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
         surface->format != SDL_PIXELFORMAT_YUY2 &&
@@ -2222,6 +2586,10 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
         return SDL_Unsupported();
     }
 
+    if (surface->w <= 0 || surface->h <= 1) {
+        return true;
+    }
+
     // The surface may be part of a larger image, so leave everything outside of its width alone
     if (!SDL_CalculateSurfaceSize(surface->format, surface->w, surface->h, NULL, &length, true)) {
         return false;
@@ -2229,15 +2597,29 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
     unused_bits = SDL_GetUnusedRowBits(surface->format, surface->w);
 
     a = (Uint8 *)surface->pixels;
-    b = a + (size_t)(surface->h - 1) * surface->pitch;
-    tmp = SDL_small_alloc(Uint8, length, &isstack);
-    if (!tmp) {
-        return false;
-    }
+    b = a + (size_t)(surface->h - 1) * (size_t)surface->pitch;
+
+    // Zero-allocation in-place register swap cuts memory traffic by 33% vs temp-buffer 3x memcpy
+#ifdef SDL_AVX2_INTRINSICS
+    const bool use_avx2 = (length >= 32u && SDL_HasAVX2());
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+    const bool use_sse2 = (length >= 16u && SDL_HasSSE2());
+#endif
     for (i = surface->h / 2; i--; ) {
-        SDL_memcpy(tmp, a, length);
-        SDL_memcpy(a, b, length);
-        SDL_memcpy(b, tmp, length);
+#ifdef SDL_AVX2_INTRINSICS
+        if (use_avx2) {
+            SDL_SwapRowsAVX2(a, b, length);
+        } else
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+        if (use_sse2) {
+            SDL_SwapRowsSSE2(a, b, length);
+        } else
+#endif
+        {
+            SDL_SwapRowsScalar(a, b, length);
+        }
         if (unused_bits) {
             const Uint8 diff = (a[length - 1] ^ b[length - 1]) & unused_bits;
             a[length - 1] ^= diff;
@@ -2246,7 +2628,6 @@ static bool SDL_FlipSurfaceVertical(SDL_Surface *surface)
         a += surface->pitch;
         b -= surface->pitch;
     }
-    SDL_small_free(tmp, isstack);
     return true;
 }
 
@@ -2276,8 +2657,11 @@ bool SDL_FlipSurface(SDL_Surface *surface, SDL_FlipMode flip)
         result = SDL_FlipSurfaceVertical(surface);
         break;
     case SDL_FLIP_HORIZONTAL_AND_VERTICAL:
-        result &= SDL_FlipSurfaceHorizontal(surface);
-        result &= SDL_FlipSurfaceVertical(surface);
+        if (SDL_BITSPERPIXEL(surface->format) < 8 || SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+            result = SDL_Unsupported();
+        } else {
+            result = SDL_FlipSurfaceHorizontal(surface) && SDL_FlipSurfaceVertical(surface);
+        }
         break;
     default:
         result = SDL_InvalidParamError("flip");
@@ -2359,11 +2743,18 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     }
 
     // Set the bounds of the new surface
+    const bool is_subrect = (rect != NULL &&
+        (rect->x != 0 || rect->y != 0 || rect->w != surface->w || rect->h != surface->h));
     bounds.x = 0;
     bounds.y = 0;
     bounds.w = surface->w;
     bounds.h = surface->h;
     if (rect) {
+        if (rect->x < 0 || rect->y < 0 || rect->w < 0 || rect->h < 0 ||
+            rect->w > surface->w - rect->x || rect->h > surface->h - rect->y) {
+            SDL_InvalidParamError("rect");
+            goto error;
+        }
         bounds.w = rect->w;
         bounds.h = rect->h;
     } else {
@@ -2435,6 +2826,10 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
 
     if (SDL_ISPIXELFORMAT_FOURCC(format) || SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         if (surface->format == SDL_PIXELFORMAT_MJPG && format == SDL_PIXELFORMAT_MJPG) {
+            if (is_subrect) {
+                SDL_SetError("Cannot extract a sub-rectangle from an MJPG surface directly");
+                goto error;
+            }
             // Just do a straight pixel copy of the JPEG image
             if (surface->pixels) {
                 if (surface->pitch <= 0) {
@@ -2442,13 +2837,15 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
                     goto error;
                 }
                 size_t size = (size_t)surface->pitch;
-                if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_SURFACE, (Uint64)size)) {
+                if (!SDL_TryReserveSubsystemMemory(SDL_MEM_SUBSYSTEM_SURFACE, (Uint64)size)) {
                     goto error;
                 }
                 convert->pixels = SDL_malloc(size);
                 if (!convert->pixels) {
+                    SDL_ReleaseSubsystemMemory(SDL_MEM_SUBSYSTEM_SURFACE, (Uint64)size);
                     goto error;
                 }
+                convert->budget_bytes = size;
                 convert->flags &= ~SDL_SURFACE_PREALLOCATED;
                 convert->pitch = surface->pitch;
                 SDL_memcpy(convert->pixels, surface->pixels, size);
@@ -2459,8 +2856,43 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
             if (!SDL_LockSurface(surface)) {
                 goto error;
             }
-            result = (!surface->pixels ||
-                      SDL_ConvertPixelsAndColorspace(surface->w, surface->h, surface->format, src_colorspace, src_properties, surface->pixels, surface->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch));
+            if (!surface->pixels || rect->w == 0 || rect->h == 0) {
+                result = true;
+            } else if (!is_subrect) {
+                result = SDL_ConvertPixelsAndColorspace(surface->w, surface->h, surface->format, src_colorspace, src_properties, surface->pixels, surface->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch);
+            } else if (!SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+                // RGB -> FOURCC sub-rectangle: offset directly into source pixel buffer
+                if (SDL_BITSPERPIXEL(surface->format) < 8) {
+                    SDL_Surface *rgb_sub = SDL_ConvertSurfaceRectAndColorspace(surface, rect, SDL_PIXELFORMAT_ARGB8888, NULL, src_colorspace, src_properties);
+                    if (rgb_sub) {
+                        result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h, rgb_sub->format, rgb_sub->colorspace, rgb_sub->props, rgb_sub->pixels, rgb_sub->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch);
+                        SDL_DestroySurface(rgb_sub);
+                    } else {
+                        result = false;
+                    }
+                } else {
+                    const Uint8 *src_sub = (const Uint8 *)surface->pixels +
+                                           (size_t)rect->y * (size_t)surface->pitch +
+                                           (size_t)rect->x * (size_t)SDL_BYTESPERPIXEL(surface->format);
+                    result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h, surface->format, src_colorspace, src_properties, src_sub, surface->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch);
+                }
+            } else {
+                // FOURCC -> RGB/FOURCC sub-rectangle: decode full frame to intermediate RGB, then crop sub-rect
+                SDL_Surface *full_rgb = SDL_CreateSurfaceUninitialized(surface->w, surface->h, SDL_PIXELFORMAT_ARGB8888);
+                if (!full_rgb) {
+                    result = false;
+                } else {
+                    SDL_SetSurfaceColorspace(full_rgb, SDL_COLORSPACE_SRGB);
+                    result = SDL_ConvertPixelsAndColorspace(surface->w, surface->h, surface->format, src_colorspace, src_properties, surface->pixels, surface->pitch, full_rgb->format, full_rgb->colorspace, full_rgb->props, full_rgb->pixels, full_rgb->pitch);
+                    if (result) {
+                        const Uint8 *sub_rgb = (const Uint8 *)full_rgb->pixels +
+                                               (size_t)rect->y * (size_t)full_rgb->pitch +
+                                               (size_t)rect->x * 4u;
+                        result = SDL_ConvertPixelsAndColorspace(rect->w, rect->h, full_rgb->format, full_rgb->colorspace, full_rgb->props, sub_rgb, full_rgb->pitch, convert->format, colorspace, props, convert->pixels, convert->pitch);
+                    }
+                    SDL_DestroySurface(full_rgb);
+                }
+            }
             SDL_UnlockSurface(surface);
             if (!result) {
                 goto error;
@@ -2560,7 +2992,13 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
     surface->map.info.g = copy_color.g;
     surface->map.info.b = copy_color.b;
     surface->map.info.a = copy_color.a;
-    surface->map.info.flags = copy_flags;
+    {
+        // Only preserve active RLE copy flags if the surface is still RLE-encoded
+        const Uint32 rle_active = (surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)
+                                      ? (SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY)
+                                      : 0u;
+        surface->map.info.flags = (copy_flags & ~(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY)) | (copy_flags & rle_active);
+    }
     SDL_InvalidateMap(&surface->map);
 
     // SDL_BlitSurfaceUnchecked failed, and so the conversion
@@ -2602,7 +3040,7 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
         if (set_colorkey_by_color) {
             SDL_Surface *tmp;
             SDL_Surface *tmp2;
-            int converted_colorkey = 0;
+            Uint32 converted_colorkey = 0;
 
             // Create a dummy surface to get the colorkey converted
             // SDL_FillSurfaceRect() doesn't support all indexed formats, but the index means the same in all of them
@@ -2637,8 +3075,12 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
             if (tmp2->fmt->bytes_per_pixel > sizeof(converted_colorkey)) {
                 SDL_ConvertLargeColorkeyToAlpha(convert, (const Uint8 *)tmp2->pixels);
             } else {
-                // Get the converted colorkey
+                // Get the converted colorkey in host byte order
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+                SDL_memcpy(((Uint8 *)&converted_colorkey) + (sizeof(converted_colorkey) - tmp2->fmt->bytes_per_pixel), tmp2->pixels, tmp2->fmt->bytes_per_pixel);
+#else
                 SDL_memcpy(&converted_colorkey, tmp2->pixels, tmp2->fmt->bytes_per_pixel);
+#endif
 
                 // Set the converted colorkey on the new surface
                 SDL_SetSurfaceColorKey(convert, true, converted_colorkey);
@@ -2660,7 +3102,9 @@ end:
         temp_palette = NULL;
     }
 
-    SDL_SetSurfaceClipRect(convert, &surface->clip_rect);
+    if (!is_subrect) {
+        SDL_SetSurfaceClipRect(convert, &surface->clip_rect);
+    }
 
     /* Enable alpha blending by default if the new surface has an
      * alpha channel or alpha modulation */
@@ -2771,6 +3215,10 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
         SDL_InvalidParamError("surface");
         return NULL;
     }
+    CHECK_PARAM(SDL_isnanf(angle) || SDL_isinff(angle)) {
+        SDL_InvalidParamError("angle");
+        return NULL;
+    }
 
     SDL_Rect rect_dest;
     double cangle, sangle;
@@ -2787,11 +3235,15 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
             SDL_SetSurfacePalette(rotated, surface->palette);
             SDL_SetSurfaceColorspace(rotated, surface->colorspace);
             SDL_SetSurfaceColorKey(rotated, SDL_SurfaceHasColorKey(surface), surface->map.info.colorkey);
+            SDL_CopyColorPropertiesToSurface(surface->props, rotated);
         }
     } else if ((SDL_BITSPERPIXEL(surface->format) == 32 && SDL_PIXELLAYOUT(surface->format) == SDL_PACKEDLAYOUT_8888) ||
                (surface->format == SDL_PIXELFORMAT_INDEX8 && SDL_SurfaceHasColorKey(surface))) {
         // This function requires a 32-bit surface or 8-bit surface with a colorkey
         rotated = SDLgfx_rotateSurface(surface, angle, 1, 0, 0, &rect_dest, cangle, sangle, &center);
+        if (rotated && surface->props) {
+            SDL_CopyColorPropertiesToSurface(surface->props, rotated);
+        }
     } else if (SDL_SurfaceHasColorKey(surface) && !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
                SDL_BYTESPERPIXEL(surface->format) >= 1 && SDL_BYTESPERPIXEL(surface->format) <= 4) {
         rotated = SDL_RotateSurfaceWithColorKey(surface, angle, &rect_dest, cangle, sangle, &center);
@@ -3000,7 +3452,12 @@ static SDL_Surface *SDL_ScaleSurfaceInternal(SDL_Surface *surface, int width, in
         surface->map.info.g = copy_color.g;
         surface->map.info.b = copy_color.b;
         surface->map.info.a = copy_color.a;
-        surface->map.info.flags = copy_flags;
+        {
+            const Uint32 rle_active = (surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)
+                                          ? (SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY)
+                                          : 0u;
+            surface->map.info.flags = (copy_flags & ~(SDL_COPY_RLE_COLORKEY | SDL_COPY_RLE_ALPHAKEY)) | (copy_flags & rle_active);
+        }
         SDL_InvalidateMap(&surface->map);
     } else {
         rc = true;
@@ -3029,6 +3486,31 @@ error:
     return NULL;
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static bool SDL_TARGETING("avx2") SDL_RowHasUniformAlpha8888_AVX2(const Uint8 *row, int w, Uint32 Amask, Uint32 alpha)
+{
+    const __m256i vmask = _mm256_set1_epi32((int)Amask);
+    const __m256i valpha = _mm256_set1_epi32((int)alpha);
+    int x = 0;
+    for (; x + 8 <= w; x += 8) {
+        const __m256i v = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(row + (size_t)x * 4u)), vmask);
+        if (_mm256_movemask_epi8(_mm256_cmpeq_epi32(v, valpha)) != -1) {
+            _mm256_zeroupper();
+            return false;
+        }
+    }
+    _mm256_zeroupper();
+    for (; x < w; ++x) {
+        Uint32 px;
+        SDL_memcpy(&px, row + (size_t)x * 4u, 4u);
+        if ((px & Amask) != alpha) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static bool SDL_SurfaceHasUniformAlpha8888(SDL_Surface *surface)
 {
     bool uniform = true;
@@ -3042,12 +3524,42 @@ static bool SDL_SurfaceHasUniformAlpha8888(SDL_Surface *surface)
     }
 
     const Uint32 Amask = surface->fmt->Amask;
-    const Uint32 alpha = (*(const Uint32 *)surface->pixels & Amask);
+    Uint32 first_px = 0;
+    SDL_memcpy(&first_px, surface->pixels, 4u);
+    const Uint32 alpha = (first_px & Amask);
     const Uint8 *row = (const Uint8 *)surface->pixels;
+#ifdef SDL_AVX2_INTRINSICS
+    const bool use_avx2 = (surface->w >= 8 && SDL_HasAVX2());
+#endif
     for (int y = 0; y < surface->h && uniform; ++y) {
-        const Uint32 *pixels = (const Uint32 *)row;
-        for (int x = 0; x < surface->w; ++x) {
-            if ((pixels[x] & Amask) != alpha) {
+#ifdef SDL_AVX2_INTRINSICS
+        if (use_avx2) {
+            if (!SDL_RowHasUniformAlpha8888_AVX2(row, surface->w, Amask, alpha)) {
+                uniform = false;
+                break;
+            }
+            row += surface->pitch;
+            continue;
+        }
+#endif
+        int x = 0;
+#ifdef SDL_SSE2_INTRINSICS
+        if (surface->w >= 4 && SDL_HasSSE2()) {
+            const __m128i vmask = _mm_set1_epi32((int)Amask);
+            const __m128i valpha = _mm_set1_epi32((int)alpha);
+            for (; x + 4 <= surface->w; x += 4) {
+                const __m128i v = _mm_and_si128(_mm_loadu_si128((const SDL_m128i_u *)(row + (size_t)x * 4u)), vmask);
+                if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, valpha)) != 0xFFFF) {
+                    uniform = false;
+                    break;
+                }
+            }
+        }
+#endif
+        for (; x < surface->w && uniform; ++x) {
+            Uint32 px;
+            SDL_memcpy(&px, row + (size_t)x * 4u, 4u);
+            if ((px & Amask) != alpha) {
                 uniform = false;
                 break;
             }
@@ -3076,7 +3588,9 @@ SDL_Surface *SDL_ScaleSurface(SDL_Surface *surface, int width, int height, SDL_S
         (!surface->pixels && !(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL)) ||
         !SDL_ISPIXELFORMAT_ALPHA(surface->format) ||
         keep_colorkey ||
-        (surface->map.info.flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD_PREMULTIPLIED))) {
+        (surface->map.info.flags & (SDL_COPY_BLEND_PREMULTIPLIED | SDL_COPY_ADD_PREMULTIPLIED)) ||
+        (SDL_ISPIXELFORMAT_PACKED_8888(surface->format) && !(surface->map.info.flags & SDL_COPY_COLORKEY) &&
+         SDL_SurfaceHasUniformAlpha8888(surface))) {
         scaled = SDL_ScaleSurfaceInternal(surface, width, height, scaleMode);
         if (!scaled) {
             return NULL;
@@ -3206,6 +3720,18 @@ bool SDL_ConvertPixelsAndColorspace(int width, int height,
     void *nonconst_src = (void *)src;
     bool result;
 
+    CHECK_PARAM(width < 0) {
+        return SDL_InvalidParamError("width");
+    }
+    CHECK_PARAM(height < 0) {
+        return SDL_InvalidParamError("height");
+    }
+    CHECK_PARAM(src_format == SDL_PIXELFORMAT_UNKNOWN || (!SDL_ISPIXELFORMAT_FOURCC(src_format) && SDL_BITSPERPIXEL(src_format) == 0)) {
+        return SDL_InvalidParamError("src_format");
+    }
+    CHECK_PARAM(dst_format == SDL_PIXELFORMAT_UNKNOWN || (!SDL_ISPIXELFORMAT_FOURCC(dst_format) && SDL_BITSPERPIXEL(dst_format) == 0)) {
+        return SDL_InvalidParamError("dst_format");
+    }
     CHECK_PARAM(!src) {
         return SDL_InvalidParamError("src");
     }
@@ -3217,6 +3743,10 @@ bool SDL_ConvertPixelsAndColorspace(int width, int height,
     }
     CHECK_PARAM(!dst_pitch) {
         return SDL_InvalidParamError("dst_pitch");
+    }
+
+    if (width == 0 || height == 0) {
+        return true;
     }
 
     if (src_colorspace == SDL_COLORSPACE_UNKNOWN) {
@@ -3293,8 +3823,137 @@ static SDL_INLINE Uint32 SDL_Div255Exact(Uint32 t)
     return ((t + 1u) + ((t + 1u) >> 8)) >> 8;
 }
 
+#if defined(SDL_AVX2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+static void SDL_TARGETING("avx2") SDL_PremultiplyAlpha_8888_AVX2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, int alpha_byte_idx)
+{
+    const char a = (char)alpha_byte_idx;
+    const __m256i alpha_u16_mask = _mm256_set_epi8(
+        -1, (char)(12 + a), -1, (char)(12 + a), -1, (char)(8 + a), -1, (char)(8 + a),
+        -1, (char)(4 + a), -1, (char)(4 + a), -1, (char)(0 + a), -1, (char)(0 + a),
+        -1, (char)(12 + a), -1, (char)(12 + a), -1, (char)(8 + a), -1, (char)(8 + a),
+        -1, (char)(4 + a), -1, (char)(4 + a), -1, (char)(0 + a), -1, (char)(0 + a));
+    const __m256i v_00ff = _mm256_set1_epi16(0x00FF);
+    const __m256i v_one = _mm256_set1_epi16(1);
+    const __m256i v_257 = _mm256_set1_epi16(257);
+    const Uint32 amask_u32 = (0xFFu << (alpha_byte_idx * 8));
+    const __m256i v_amask = _mm256_set1_epi32((int)amask_u32);
+
+    while (height--) {
+        const Uint8 *src_px = (const Uint8 *)src;
+        Uint8 *dst_px = (Uint8 *)dst;
+        int x = 0;
+        for (; x + 8 <= width; x += 8) {
+            const __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)src_px);
+            const __m256i sA16 = _mm256_shuffle_epi8(s, alpha_u16_mask);
+            const __m256i se = _mm256_and_si256(s, v_00ff);
+            const __m256i so = _mm256_srli_epi16(s, 8);
+            const __m256i te = _mm256_add_epi16(_mm256_mullo_epi16(se, sA16), v_one);
+            const __m256i to = _mm256_add_epi16(_mm256_mullo_epi16(so, sA16), v_one);
+            const __m256i re = _mm256_mulhi_epu16(te, v_257);
+            const __m256i ro = _mm256_slli_epi16(_mm256_mulhi_epu16(to, v_257), 8);
+            const __m256i rgb = _mm256_andnot_si256(v_amask, _mm256_or_si256(re, ro));
+            const __m256i out = _mm256_or_si256(rgb, _mm256_and_si256(s, v_amask));
+            _mm256_storeu_si256((SDL_m256i_u *)dst_px, out);
+            src_px += 32;
+            dst_px += 32;
+        }
+        for (; x < width; ++x) {
+            Uint32 srcpixel, dstpixel;
+            SDL_memcpy(&srcpixel, src_px, 4u);
+            if (alpha_byte_idx == 3) {
+                Uint32 r, g, b, sa;
+                RGBA_FROM_ARGB8888(srcpixel, r, g, b, sa);
+                ARGB8888_FROM_RGBA(dstpixel, SDL_Div255Exact(sa * r), SDL_Div255Exact(sa * g), SDL_Div255Exact(sa * b), sa);
+            } else {
+                Uint32 r, g, b, sa;
+                RGBA_FROM_RGBA8888(srcpixel, r, g, b, sa);
+                RGBA8888_FROM_RGBA(dstpixel, SDL_Div255Exact(sa * r), SDL_Div255Exact(sa * g), SDL_Div255Exact(sa * b), sa);
+            }
+            SDL_memcpy(dst_px, &dstpixel, 4u);
+            src_px += 4;
+            dst_px += 4;
+        }
+        src = (const Uint8 *)src + src_pitch;
+        dst = (Uint8 *)dst + dst_pitch;
+    }
+    _mm256_zeroupper();
+}
+#endif
+
+#if defined(SDL_SSE2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+static void SDL_TARGETING("sse2") SDL_PremultiplyAlpha_8888_SSE2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, int alpha_byte_idx)
+{
+    const __m128i v_00ff = _mm_set1_epi16(0x00FF);
+    const __m128i v_one = _mm_set1_epi16(1);
+    const __m128i v_257 = _mm_set1_epi16(257);
+    const Uint32 amask_u32 = (0xFFu << (alpha_byte_idx * 8));
+    const __m128i v_amask = _mm_set1_epi32((int)amask_u32);
+
+    while (height--) {
+        const Uint8 *src_px = (const Uint8 *)src;
+        Uint8 *dst_px = (Uint8 *)dst;
+        int x = 0;
+        for (; x + 4 <= width; x += 4) {
+            const __m128i s = _mm_loadu_si128((const SDL_m128i_u *)src_px);
+            __m128i sA16;
+            if (alpha_byte_idx == 3) {
+                const __m128i a32 = _mm_srli_epi32(s, 24);
+                sA16 = _mm_or_si128(a32, _mm_slli_epi32(a32, 16));
+            } else {
+                const __m128i a32 = _mm_and_si128(s, _mm_set1_epi32(0xFF));
+                sA16 = _mm_or_si128(a32, _mm_slli_epi32(a32, 16));
+            }
+            const __m128i se = _mm_and_si128(s, v_00ff);
+            const __m128i so = _mm_srli_epi16(s, 8);
+            const __m128i te = _mm_add_epi16(_mm_mullo_epi16(se, sA16), v_one);
+            const __m128i to = _mm_add_epi16(_mm_mullo_epi16(so, sA16), v_one);
+            const __m128i re = _mm_mulhi_epu16(te, v_257);
+            const __m128i ro = _mm_slli_epi16(_mm_mulhi_epu16(to, v_257), 8);
+            const __m128i rgb = _mm_andnot_si128(v_amask, _mm_or_si128(re, ro));
+            const __m128i out = _mm_or_si128(rgb, _mm_and_si128(s, v_amask));
+            _mm_storeu_si128((SDL_m128i_u *)dst_px, out);
+            src_px += 16;
+            dst_px += 16;
+        }
+        for (; x < width; ++x) {
+            Uint32 srcpixel, dstpixel;
+            SDL_memcpy(&srcpixel, src_px, 4u);
+            if (alpha_byte_idx == 3) {
+                Uint32 r, g, b, sa;
+                RGBA_FROM_ARGB8888(srcpixel, r, g, b, sa);
+                ARGB8888_FROM_RGBA(dstpixel, SDL_Div255Exact(sa * r), SDL_Div255Exact(sa * g), SDL_Div255Exact(sa * b), sa);
+            } else {
+                Uint32 r, g, b, sa;
+                RGBA_FROM_RGBA8888(srcpixel, r, g, b, sa);
+                RGBA8888_FROM_RGBA(dstpixel, SDL_Div255Exact(sa * r), SDL_Div255Exact(sa * g), SDL_Div255Exact(sa * b), sa);
+            }
+            SDL_memcpy(dst_px, &dstpixel, 4u);
+            src_px += 4;
+            dst_px += 4;
+        }
+        src = (const Uint8 *)src + src_pitch;
+        dst = (Uint8 *)dst + dst_pitch;
+    }
+}
+#endif
+
 static void SDL_PremultiplyAlpha_AXYZ8888(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+#if defined(SDL_AVX2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+    if (width >= 8 && SDL_HasAVX2()) {
+        SDL_PremultiplyAlpha_8888_AVX2(width, height, src, src_pitch, dst, dst_pitch, 3);
+        return;
+    }
+#endif
+#if defined(SDL_SSE2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+    if (width >= 4 && SDL_HasSSE2()) {
+        SDL_PremultiplyAlpha_8888_SSE2(width, height, src, src_pitch, dst, dst_pitch, 3);
+        return;
+    }
+#endif
     while (height--) {
         const Uint8 *src_px = (const Uint8 *)src;
         Uint8 *dst_px = (Uint8 *)dst;
@@ -3322,6 +3981,21 @@ static void SDL_PremultiplyAlpha_AXYZ8888(int width, int height, const void *src
 
 static void SDL_PremultiplyAlpha_XYZA8888(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+#if defined(SDL_AVX2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+    if (width >= 8 && SDL_HasAVX2()) {
+        SDL_PremultiplyAlpha_8888_AVX2(width, height, src, src_pitch, dst, dst_pitch, 0);
+        return;
+    }
+#endif
+#if defined(SDL_SSE2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+    if (width >= 4 && SDL_HasSSE2()) {
+        SDL_PremultiplyAlpha_8888_SSE2(width, height, src, src_pitch, dst, dst_pitch, 0);
+        return;
+    }
+#endif
     while (height--) {
         const Uint8 *src_px = (const Uint8 *)src;
         Uint8 *dst_px = (Uint8 *)dst;
@@ -3349,30 +4023,156 @@ static void SDL_PremultiplyAlpha_XYZA8888(int width, int height, const void *src
 
 static void SDL_PremultiplyAlpha_AXYZ128(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
-    int c;
-    float flR, flG, flB, flA;
-
+    if (width <= 0 || height <= 0) {
+        return;
+    }
     while (height--) {
-        const float *src_px = (const float *)src;
-        float *dst_px = (float *)dst;
-        for (c = width; c; --c) {
-            flA = *src_px++;
-            flR = *src_px++;
-            flG = *src_px++;
-            flB = *src_px++;
-
-            // Alpha pre-multiplication of each component.
-            flR *= flA;
-            flG *= flA;
-            flB *= flA;
-
-            *dst_px++ = flA;
-            *dst_px++ = flR;
-            *dst_px++ = flG;
-            *dst_px++ = flB;
+        const Uint8 *src_px = (const Uint8 *)src;
+        Uint8 *dst_px = (Uint8 *)dst;
+        for (int c = width; c; --c) {
+            float p[4];
+            SDL_memcpy(p, src_px, sizeof(p));
+            p[1] *= p[0];
+            p[2] *= p[0];
+            p[3] *= p[0];
+            SDL_memcpy(dst_px, p, sizeof(p));
+            src_px += 16;
+            dst_px += 16;
         }
         src = (const Uint8 *)src + src_pitch;
         dst = (Uint8 *)dst + dst_pitch;
+    }
+}
+
+static void SDL_PremultiplyAlpha_XYZA128(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
+{
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    while (height--) {
+        const Uint8 *src_px = (const Uint8 *)src;
+        Uint8 *dst_px = (Uint8 *)dst;
+        for (int c = width; c; --c) {
+            float p[4];
+            SDL_memcpy(p, src_px, sizeof(p));
+            p[0] *= p[3];
+            p[1] *= p[3];
+            p[2] *= p[3];
+            SDL_memcpy(dst_px, p, sizeof(p));
+            src_px += 16;
+            dst_px += 16;
+        }
+        src = (const Uint8 *)src + src_pitch;
+        dst = (Uint8 *)dst + dst_pitch;
+    }
+}
+
+static SDL_InitState srgb_linear_premul_lut_init;
+static Uint8 srgb_linear_premul_lut[256][256];
+
+static void SDL_InitSRGBLinearPremulLUT(void)
+{
+    if (SDL_ShouldInit(&srgb_linear_premul_lut_init)) {
+        float lin[256];
+        for (int c = 0; c < 256; ++c) {
+            lin[c] = SDL_sRGBtoLinear((float)c / 255.0f);
+            srgb_linear_premul_lut[0][c] = 0;
+            srgb_linear_premul_lut[255][c] = (Uint8)c;
+        }
+        for (int a = 1; a < 255; ++a) {
+            const float fA = (float)a * (1.0f / 255.0f);
+            srgb_linear_premul_lut[a][0] = 0;
+            for (int c = 1; c < 256; ++c) {
+                const float v = SDL_sRGBfromLinear(lin[c] * fA);
+                const float clamped = (v > 0.0f) ? ((v < 1.0f) ? v : 1.0f) : 0.0f;
+                srgb_linear_premul_lut[a][c] = (Uint8)SDL_roundf(clamped * 255.0f);
+            }
+        }
+        SDL_SetInitialized(&srgb_linear_premul_lut_init, true);
+    }
+}
+
+static void SDL_PremultiplyAlpha_8888_LinearSRGB(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool alpha_hi)
+{
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    SDL_InitSRGBLinearPremulLUT();
+
+    if (alpha_hi) {
+        while (height--) {
+            const Uint8 *src_px = (const Uint8 *)src;
+            Uint8 *dst_px = (Uint8 *)dst;
+            int x = 0;
+            for (; x + 2 <= width; x += 2) {
+                Uint32 p0, p1;
+                SDL_memcpy(&p0, src_px, 4u);
+                SDL_memcpy(&p1, src_px + 4, 4u);
+                const Uint8 *lut0 = srgb_linear_premul_lut[p0 >> 24];
+                const Uint8 *lut1 = srgb_linear_premul_lut[p1 >> 24];
+                const Uint32 o0 = (p0 & 0xFF000000u) |
+                                  (Uint32)lut0[p0 & 0xFFu] |
+                                  ((Uint32)lut0[(p0 >> 8) & 0xFFu] << 8) |
+                                  ((Uint32)lut0[(p0 >> 16) & 0xFFu] << 16);
+                const Uint32 o1 = (p1 & 0xFF000000u) |
+                                  (Uint32)lut1[p1 & 0xFFu] |
+                                  ((Uint32)lut1[(p1 >> 8) & 0xFFu] << 8) |
+                                  ((Uint32)lut1[(p1 >> 16) & 0xFFu] << 16);
+                SDL_memcpy(dst_px, &o0, 4u);
+                SDL_memcpy(dst_px + 4, &o1, 4u);
+                src_px += 8;
+                dst_px += 8;
+            }
+            if (x < width) {
+                Uint32 p0;
+                SDL_memcpy(&p0, src_px, 4u);
+                const Uint8 *lut0 = srgb_linear_premul_lut[p0 >> 24];
+                const Uint32 o0 = (p0 & 0xFF000000u) |
+                                  (Uint32)lut0[p0 & 0xFFu] |
+                                  ((Uint32)lut0[(p0 >> 8) & 0xFFu] << 8) |
+                                  ((Uint32)lut0[(p0 >> 16) & 0xFFu] << 16);
+                SDL_memcpy(dst_px, &o0, 4u);
+            }
+            src = (const Uint8 *)src + src_pitch;
+            dst = (Uint8 *)dst + dst_pitch;
+        }
+    } else {
+        while (height--) {
+            const Uint8 *src_px = (const Uint8 *)src;
+            Uint8 *dst_px = (Uint8 *)dst;
+            int x = 0;
+            for (; x + 2 <= width; x += 2) {
+                Uint32 p0, p1;
+                SDL_memcpy(&p0, src_px, 4u);
+                SDL_memcpy(&p1, src_px + 4, 4u);
+                const Uint8 *lut0 = srgb_linear_premul_lut[p0 & 0xFFu];
+                const Uint8 *lut1 = srgb_linear_premul_lut[p1 & 0xFFu];
+                const Uint32 o0 = (p0 & 0x000000FFu) |
+                                  ((Uint32)lut0[(p0 >> 8) & 0xFFu] << 8) |
+                                  ((Uint32)lut0[(p0 >> 16) & 0xFFu] << 16) |
+                                  ((Uint32)lut0[p0 >> 24] << 24);
+                const Uint32 o1 = (p1 & 0x000000FFu) |
+                                  ((Uint32)lut1[(p1 >> 8) & 0xFFu] << 8) |
+                                  ((Uint32)lut1[(p1 >> 16) & 0xFFu] << 16) |
+                                  ((Uint32)lut1[p1 >> 24] << 24);
+                SDL_memcpy(dst_px, &o0, 4u);
+                SDL_memcpy(dst_px + 4, &o1, 4u);
+                src_px += 8;
+                dst_px += 8;
+            }
+            if (x < width) {
+                Uint32 p0;
+                SDL_memcpy(&p0, src_px, 4u);
+                const Uint8 *lut0 = srgb_linear_premul_lut[p0 & 0xFFu];
+                const Uint32 o0 = (p0 & 0x000000FFu) |
+                                  ((Uint32)lut0[(p0 >> 8) & 0xFFu] << 8) |
+                                  ((Uint32)lut0[(p0 >> 16) & 0xFFu] << 16) |
+                                  ((Uint32)lut0[p0 >> 24] << 24);
+                SDL_memcpy(dst_px, &o0, 4u);
+            }
+            src = (const Uint8 *)src + src_pitch;
+            dst = (Uint8 *)dst + dst_pitch;
+        }
     }
 }
 
@@ -3385,6 +4185,12 @@ static bool SDL_PremultiplyAlphaPixelsAndColorspace(int width, int height, SDL_P
     SDL_Colorspace colorspace;
     bool result = false;
 
+    CHECK_PARAM(width < 0) {
+        return SDL_InvalidParamError("width");
+    }
+    CHECK_PARAM(height < 0) {
+        return SDL_InvalidParamError("height");
+    }
     CHECK_PARAM(!src) {
         return SDL_InvalidParamError("src");
     }
@@ -3398,12 +4204,33 @@ static bool SDL_PremultiplyAlphaPixelsAndColorspace(int width, int height, SDL_P
         return SDL_InvalidParamError("dst_pitch");
     }
 
+    if (width == 0 || height == 0) {
+        return true;
+    }
+
+    // Zero-allocation exact LUT fast path for sRGB 8888 linear premultiplication
+    if (linear &&
+        src_format == dst_format &&
+        src_colorspace == SDL_COLORSPACE_SRGB &&
+        dst_colorspace == SDL_COLORSPACE_SRGB &&
+        src_properties == 0 && dst_properties == 0 &&
+        (src_format == SDL_PIXELFORMAT_ARGB8888 ||
+         src_format == SDL_PIXELFORMAT_ABGR8888 ||
+         src_format == SDL_PIXELFORMAT_RGBA8888 ||
+         src_format == SDL_PIXELFORMAT_BGRA8888)) {
+        const bool alpha_hi = (src_format == SDL_PIXELFORMAT_ARGB8888 || src_format == SDL_PIXELFORMAT_ABGR8888);
+        SDL_PremultiplyAlpha_8888_LinearSRGB(width, height, src, src_pitch, dst, dst_pitch, alpha_hi);
+        return true;
+    }
+
     // Use a high precision format if we're converting to linear colorspace or using high precision pixel formats
     if (linear ||
-        SDL_ISPIXELFORMAT_10BIT(src_format) || SDL_BITSPERPIXEL(src_format) > 32 ||
-        SDL_ISPIXELFORMAT_10BIT(dst_format) || SDL_BITSPERPIXEL(dst_format) > 32) {
+        SDL_ISPIXELFORMAT_PACKED_10BIT(src_format) || SDL_BITSPERPIXEL(src_format) > 32 ||
+        SDL_ISPIXELFORMAT_PACKED_10BIT(dst_format) || SDL_BITSPERPIXEL(dst_format) > 32) {
         if (src_format == SDL_PIXELFORMAT_ARGB128_FLOAT ||
-            src_format == SDL_PIXELFORMAT_ABGR128_FLOAT) {
+            src_format == SDL_PIXELFORMAT_ABGR128_FLOAT ||
+            src_format == SDL_PIXELFORMAT_RGBA128_FLOAT ||
+            src_format == SDL_PIXELFORMAT_BGRA128_FLOAT) {
             format = src_format;
         } else {
             format = SDL_PIXELFORMAT_ARGB128_FLOAT;
@@ -3460,6 +4287,10 @@ static bool SDL_PremultiplyAlphaPixelsAndColorspace(int width, int height, SDL_P
     case SDL_PIXELFORMAT_ABGR128_FLOAT:
         SDL_PremultiplyAlpha_AXYZ128(width, height, src, src_pitch, dst, dst_pitch);
         break;
+    case SDL_PIXELFORMAT_RGBA128_FLOAT:
+    case SDL_PIXELFORMAT_BGRA128_FLOAT:
+        SDL_PremultiplyAlpha_XYZA128(width, height, src, src_pitch, dst, dst_pitch);
+        break;
     default:
         SDL_SetError("Unexpected internal pixel format");
         goto done;
@@ -3498,6 +4329,10 @@ bool SDL_PremultiplySurfaceAlpha(SDL_Surface *surface, bool linear)
         return SDL_InvalidParamError("surface");
     }
 
+    if (surface->w <= 0 || surface->h <= 0 || (!surface->pixels && !SDL_MUSTLOCK(surface))) {
+        return true;
+    }
+
     colorspace = surface->colorspace;
 
     // An RLE encoded surface has to be encoded again after this
@@ -3511,24 +4346,40 @@ bool SDL_PremultiplySurfaceAlpha(SDL_Surface *surface, bool linear)
 
 bool SDL_UnPremultiplySurfaceAlpha(SDL_Surface *surface)
 {
+    CHECK_PARAM(!SDL_SurfaceValid(surface)) {
+        return SDL_InvalidParamError("surface");
+    }
+
     if (!SDL_ISPIXELFORMAT_PACKED_8888(surface->format) ||
         !SDL_ISPIXELFORMAT_ALPHA(surface->format)) {
         return SDL_Unsupported();
+    }
+
+    if (surface->w <= 0 || surface->h <= 0 || (!surface->pixels && !SDL_MUSTLOCK(surface))) {
+        return true;
     }
 
     if (!SDL_LockSurface(surface)) {
         return false;
     }
 
+    // Exact 31-bit Barrett reciprocals: ((n * inv) >> 31) == (n / a) for all n <= 65152, a in [1..254].
+    static SDL_AtomicInt inv_table_ready;
+    static Uint32 inv_table[256];
+    if (!SDL_GetAtomicInt(&inv_table_ready)) {
+        inv_table[0] = 0;
+        for (Uint32 a = 1; a < 255; ++a) {
+            inv_table[a] = (Uint32)((0x80000000ULL + (Uint64)a - 1ULL) / (Uint64)a);
+        }
+        inv_table[255] = 0;
+        SDL_SetAtomicInt(&inv_table_ready, 1);
+    }
+
     const Uint32 Amask = surface->fmt->Amask;
     const Uint32 Ashift = surface->fmt->Ashift;
-    // Exact 31-bit Barrett reciprocals: ((n * inv) >> 31) == (n / a) for all n <= 65152, a in [1..254].
-    Uint32 inv_table[256];
-    inv_table[0] = 0;
-    for (Uint32 a = 1; a < 255; ++a) {
-        inv_table[a] = (Uint32)((0x80000000ULL + (Uint64)a - 1ULL) / (Uint64)a);
-    }
-    inv_table[255] = 0;
+    const Uint32 s0 = (Ashift == 0) ? 8u : 0u;
+    const Uint32 s1 = (Ashift <= 8) ? 16u : 8u;
+    const Uint32 s2 = (Ashift <= 16) ? 24u : 16u;
 
     Uint8 *row = (Uint8 *)surface->pixels;
     for (int y = 0; y < surface->h; ++y) {
@@ -3536,22 +4387,17 @@ bool SDL_UnPremultiplySurfaceAlpha(SDL_Surface *surface)
         for (int x = 0; x < surface->w; ++x) {
             Uint32 pixel;
             SDL_memcpy(&pixel, px, sizeof(pixel));
-            Uint32 a = (pixel & Amask) >> Ashift;
-            if (a != 0 && a != 255) {
+            const Uint32 a = (pixel & Amask) >> Ashift;
+            if (a != 0u && a != 255u) {
                 const Uint64 inv = (Uint64)inv_table[a];
                 const Uint32 half_a = a >> 1;
-                Uint32 result = (pixel & Amask);
-                for (Uint32 shift = 0; shift < 32; shift += 8) {
-                    if (shift == Ashift) {
-                        continue;
-                    }
-                    Uint32 num = ((pixel >> shift) & 0xFFu) * 255u + half_a;
-                    Uint32 c = (Uint32)(((Uint64)num * inv) >> 31);
-                    if (c > 255u) {
-                        c = 255u;
-                    }
-                    result |= (c << shift);
-                }
+                Uint32 c0 = (Uint32)((((Uint64)(((pixel >> s0) & 0xFFu) * 255u + half_a)) * inv) >> 31);
+                Uint32 c1 = (Uint32)((((Uint64)(((pixel >> s1) & 0xFFu) * 255u + half_a)) * inv) >> 31);
+                Uint32 c2 = (Uint32)((((Uint64)(((pixel >> s2) & 0xFFu) * 255u + half_a)) * inv) >> 31);
+                if (c0 > 255u) { c0 = 255u; }
+                if (c1 > 255u) { c1 = 255u; }
+                if (c2 > 255u) { c2 = 255u; }
+                const Uint32 result = (pixel & Amask) | (c0 << s0) | (c1 << s1) | (c2 << s2);
                 SDL_memcpy(px, &result, sizeof(result));
             }
             px += 4;
@@ -3592,6 +4438,143 @@ static bool SDL_ClearBitmapSurface(SDL_Surface *surface, Uint32 index)
     return true;
 }
 
+static SDL_INLINE Uint8 SDL_ClampFloat01ToU8(float v)
+{
+    if (!(v > 0.0f)) {
+        return 0;
+    }
+    if (v >= 1.0f) {
+        return 255;
+    }
+    return (Uint8)SDL_roundf(v * 255.0f);
+}
+
+static SDL_Colorspace SDL_ResolveSurfaceYUVColorspace(const SDL_Surface *surface)
+{
+    SDL_Colorspace cs = surface->colorspace;
+    if (cs == SDL_COLORSPACE_UNKNOWN) {
+        cs = SDL_GetDefaultColorspaceForFormat(surface->format);
+    }
+    if (SDL_COLORSPACEMATRIX(cs) == SDL_MATRIX_COEFFICIENTS_UNSPECIFIED) {
+        const bool limited = SDL_ISCOLORSPACE_LIMITED_RANGE(cs);
+        if (surface->format == SDL_PIXELFORMAT_P010 ||
+            surface->format == SDL_PIXELFORMAT_I0FL ||
+            surface->format == SDL_PIXELFORMAT_I4FL) {
+            return limited ? SDL_COLORSPACE_BT2020_LIMITED : SDL_COLORSPACE_BT2020_FULL;
+        }
+        if (surface->h <= YUV_SD_THRESHOLD) {
+            return limited ? SDL_COLORSPACE_BT601_LIMITED : SDL_COLORSPACE_BT601_FULL;
+        }
+        return limited ? SDL_COLORSPACE_BT709_LIMITED : SDL_COLORSPACE_BT709_FULL;
+    }
+    return cs;
+}
+
+static bool SDL_ClearYUVSurfaceFast(SDL_Surface *surface, Uint8 r8, Uint8 g8, Uint8 b8, Uint8 a8)
+{
+    const SDL_PixelFormat fmt = surface->format;
+    const bool is_planar420 = (fmt == SDL_PIXELFORMAT_IYUV || fmt == SDL_PIXELFORMAT_YV12);
+    const bool is_semiplanar420 = (fmt == SDL_PIXELFORMAT_NV12 || fmt == SDL_PIXELFORMAT_NV21);
+    const bool is_packed422 = (fmt == SDL_PIXELFORMAT_YUY2 || fmt == SDL_PIXELFORMAT_UYVY || fmt == SDL_PIXELFORMAT_YVYU);
+    const bool is_i444 = (fmt == SDL_PIXELFORMAT_I444);
+    if (!is_planar420 && !is_semiplanar420 && !is_packed422 && !is_i444) {
+        return false;
+    }
+
+    // Convert a 2x2 solid RGB block on the stack using SDL's exact YUV conversion matrix
+    const Uint32 rgb_px = ((Uint32)a8 << 24) | ((Uint32)r8 << 16) | ((Uint32)g8 << 8) | (Uint32)b8;
+    const Uint32 rgb_block[4] = { rgb_px, rgb_px, rgb_px, rgb_px };
+    Uint8 sample[16];
+    SDL_zeroa(sample);
+    const int sample_pitch = is_packed422 ? 4 : 2;
+    const SDL_Colorspace yuv_cs = SDL_ResolveSurfaceYUVColorspace(surface);
+
+    if (!SDL_ConvertPixelsAndColorspace(2, 2, SDL_PIXELFORMAT_ARGB8888, SDL_COLORSPACE_SRGB, 0, rgb_block, 8, fmt, yuv_cs, surface->props, sample, sample_pitch)) {
+        return false;
+    }
+
+    const int w = surface->w;
+    const int h = surface->h;
+    const int pitch = surface->pitch;
+    Uint8 *dst = (Uint8 *)surface->pixels;
+
+    if (is_packed422) {
+        Uint32 packed4;
+        SDL_memcpy(&packed4, sample, 4u);
+        const size_t pairs = ((size_t)w + 1u) / 2u;
+        if (pairs * 4u == (size_t)pitch) {
+            SDL_memset4(dst, packed4, pairs * (size_t)h);
+        } else {
+            for (int y = 0; y < h; ++y) {
+                SDL_memset4(dst + (size_t)y * (size_t)pitch, packed4, pairs);
+            }
+        }
+        return true;
+    }
+
+    // Planar / semi-planar 8-bit YUV: fill Y plane, then U/V plane(s)
+    const Uint8 y_val = sample[0];
+    if ((size_t)w == (size_t)pitch) {
+        SDL_memset(dst, y_val, (size_t)w * (size_t)h);
+    } else {
+        for (int y = 0; y < h; ++y) {
+            SDL_memset(dst + (size_t)y * (size_t)pitch, y_val, (size_t)w);
+        }
+    }
+
+    if (is_i444) {
+        const Uint8 u_val = sample[4];
+        const Uint8 v_val = sample[8];
+        Uint8 *u_dst = dst + (size_t)h * (size_t)pitch;
+        Uint8 *v_dst = u_dst + (size_t)h * (size_t)pitch;
+        if ((size_t)w == (size_t)pitch) {
+            SDL_memset(u_dst, u_val, (size_t)w * (size_t)h);
+            SDL_memset(v_dst, v_val, (size_t)w * (size_t)h);
+        } else {
+            for (int y = 0; y < h; ++y) {
+                SDL_memset(u_dst + (size_t)y * (size_t)pitch, u_val, (size_t)w);
+                SDL_memset(v_dst + (size_t)y * (size_t)pitch, v_val, (size_t)w);
+            }
+        }
+        return true;
+    }
+
+    const size_t uv_h = ((size_t)h + 1u) / 2u;
+    if (is_planar420) {
+        const Uint8 p1_val = sample[4];
+        const Uint8 p2_val = sample[5];
+        const size_t uv_w = ((size_t)w + 1u) / 2u;
+        const size_t uv_pitch = ((size_t)pitch + 1u) / 2u;
+        Uint8 *p1_dst = dst + (size_t)h * (size_t)pitch;
+        Uint8 *p2_dst = p1_dst + uv_h * uv_pitch;
+        if (uv_w == uv_pitch) {
+            SDL_memset(p1_dst, p1_val, uv_w * uv_h);
+            SDL_memset(p2_dst, p2_val, uv_w * uv_h);
+        } else {
+            for (size_t y = 0; y < uv_h; ++y) {
+                SDL_memset(p1_dst + y * uv_pitch, p1_val, uv_w);
+                SDL_memset(p2_dst + y * uv_pitch, p2_val, uv_w);
+            }
+        }
+        return true;
+    }
+
+    // NV12 / NV21 interleaved UV plane
+    Uint16 uv16;
+    SDL_memcpy(&uv16, sample + 4, 2u);
+    const size_t uv_pairs = ((size_t)w + 1u) / 2u;
+    const size_t uv_pitch = (((size_t)pitch + 1u) / 2u) * 2u;
+    Uint8 *uv_dst = dst + (size_t)h * (size_t)pitch;
+    if (uv_pairs * 2u == uv_pitch) {
+        SDL_memset2(uv_dst, uv16, uv_pairs * uv_h);
+    } else {
+        for (size_t y = 0; y < uv_h; ++y) {
+            SDL_memset2(uv_dst + y * uv_pitch, uv16, uv_pairs);
+        }
+    }
+    return true;
+}
+
 bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
 {
     SDL_Rect clip_rect;
@@ -3599,6 +4582,10 @@ bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         return SDL_InvalidParamError("surface");
+    }
+
+    if (surface->w <= 0 || surface->h <= 0 || (!surface->pixels && !SDL_MUSTLOCK(surface))) {
+        return true;
     }
 
     SDL_GetSurfaceClipRect(surface, &clip_rect);
@@ -3609,43 +4596,83 @@ bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
         Uint32 color;
 
         color = SDL_MapSurfaceRGBA(surface,
-                    (Uint8)SDL_roundf(SDL_clamp(r, 0.0f, 1.0f) * 255.0f),
-                    (Uint8)SDL_roundf(SDL_clamp(g, 0.0f, 1.0f) * 255.0f),
-                    (Uint8)SDL_roundf(SDL_clamp(b, 0.0f, 1.0f) * 255.0f),
-                    (Uint8)SDL_roundf(SDL_clamp(a, 0.0f, 1.0f) * 255.0f));
+                    SDL_ClampFloat01ToU8(r),
+                    SDL_ClampFloat01ToU8(g),
+                    SDL_ClampFloat01ToU8(b),
+                    SDL_ClampFloat01ToU8(a));
         if (SDL_BITSPERPIXEL(surface->format) < 8) {
             result = SDL_ClearBitmapSurface(surface, color);
         } else {
             result = SDL_FillSurfaceRect(surface, NULL, color);
         }
     } else if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
-        // We can't directly set an RGB value on a YUV surface
-        SDL_Surface *tmp = SDL_CreateSurfaceUninitialized(surface->w, surface->h, SDL_PIXELFORMAT_ARGB8888);
-        if (!tmp) {
-            goto done;
+        const Uint8 r8 = SDL_ClampFloat01ToU8(r);
+        const Uint8 g8 = SDL_ClampFloat01ToU8(g);
+        const Uint8 b8 = SDL_ClampFloat01ToU8(b);
+        const Uint8 a8 = SDL_ClampFloat01ToU8(a);
+        if (SDL_ClearYUVSurfaceFast(surface, r8, g8, b8, a8)) {
+            result = true;
+        } else {
+            // Fallback for high-bit-depth / uncommon FOURCC formats
+            SDL_Surface *tmp = SDL_CreateSurfaceUninitialized(surface->w, surface->h, SDL_PIXELFORMAT_ARGB8888);
+            if (!tmp) {
+                goto done;
+            }
+            if (SDL_ClearSurface(tmp, r, g, b, a)) {
+                result = SDL_ConvertPixelsAndColorspace(surface->w, surface->h, tmp->format, tmp->colorspace, tmp->props, tmp->pixels, tmp->pitch, surface->format, surface->colorspace, surface->props, surface->pixels, surface->pitch);
+            }
+            SDL_DestroySurface(tmp);
         }
-
-        if (SDL_ClearSurface(tmp, r, g, b, a)) {
-            result = SDL_ConvertPixelsAndColorspace(surface->w, surface->h, tmp->format, tmp->colorspace, tmp->props, tmp->pixels, tmp->pitch, surface->format, surface->colorspace, surface->props, surface->pixels, surface->pitch);
-        }
-        SDL_DestroySurface(tmp);
     } else {
-        // Take advantage of blit color conversion
-        SDL_Surface *tmp = SDL_CreateSurfaceUninitialized(1, 1, SDL_PIXELFORMAT_RGBA128_FLOAT);
-        if (!tmp) {
-            goto done;
+        // Zero-allocation wide-format fill: convert a single pixel once and tile across all rows
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(surface->format);
+        const float rgba[4] = { r, g, b, a };
+        Uint8 pixel_bytes[16];
+        bool ok = false;
+
+        if (bpp > 0 && bpp <= sizeof(pixel_bytes)) {
+            if (surface->format == SDL_PIXELFORMAT_RGBA128_FLOAT) {
+                SDL_memcpy(pixel_bytes, rgba, sizeof(rgba));
+                ok = true;
+            } else {
+                ok = SDL_ConvertPixelsAndColorspace(1, 1, SDL_PIXELFORMAT_RGBA128_FLOAT, surface->colorspace, 0, rgba, sizeof(rgba), surface->format, surface->colorspace, surface->props, pixel_bytes, (int)bpp);
+            }
         }
-        SDL_SetSurfaceColorspace(tmp, surface->colorspace);
-        SDL_SetSurfaceBlendMode(tmp, SDL_BLENDMODE_NONE);
-
-        float *pixels = (float *)tmp->pixels;
-        pixels[0] = r;
-        pixels[1] = g;
-        pixels[2] = b;
-        pixels[3] = a;
-
-        result = SDL_BlitSurfaceScaled(tmp, NULL, surface, NULL, SDL_SCALEMODE_NEAREST);
-        SDL_DestroySurface(tmp);
+        if (ok) {
+            if (SDL_MUSTLOCK(surface) && !SDL_LockSurface(surface)) {
+                goto done;
+            }
+            Uint8 pat[256];
+            const size_t pat_pixels = sizeof(pat) / bpp;
+            const size_t pat_bytes = pat_pixels * bpp;
+            for (size_t k = 0; k < pat_pixels; ++k) {
+                SDL_memcpy(pat + k * bpp, pixel_bytes, bpp);
+            }
+            size_t total_rows = (size_t)surface->h;
+            size_t row_bytes = (size_t)surface->w * bpp;
+            Uint8 *dst = (Uint8 *)surface->pixels;
+            if (row_bytes == (size_t)surface->pitch) {
+                row_bytes *= total_rows;
+                total_rows = 1;
+            }
+            for (size_t y = 0; y < total_rows; ++y) {
+                Uint8 *p = dst;
+                size_t rem = row_bytes;
+                while (rem >= pat_bytes) {
+                    SDL_memcpy(p, pat, pat_bytes);
+                    p += pat_bytes;
+                    rem -= pat_bytes;
+                }
+                if (rem > 0) {
+                    SDL_memcpy(p, pat, rem);
+                }
+                dst += surface->pitch;
+            }
+            if (SDL_MUSTLOCK(surface)) {
+                SDL_UnlockSurface(surface);
+            }
+            result = true;
+        }
     }
 
 done:
@@ -3663,7 +4690,7 @@ Uint32 SDL_MapSurfaceRGBA(SDL_Surface *surface, Uint8 r, Uint8 g, Uint8 b, Uint8
 {
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         SDL_InvalidParamError("surface");
-        return true;
+        return 0;
     }
     return SDL_MapRGBA(surface->fmt, surface->palette, r, g, b, a);
 }
@@ -3677,6 +4704,90 @@ static bool SDL_SurfaceHasPixels(SDL_Surface *surface)
         }
     }
     return (surface->pixels != NULL);
+}
+
+static bool SDL_ReadYUVSurfacePixelFast(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g, Uint8 *b, Uint8 *a)
+{
+    const SDL_PixelFormat fmt = surface->format;
+    const Uint8 *base = (const Uint8 *)surface->pixels;
+    const size_t pitch = (size_t)surface->pitch;
+    const size_t h = (size_t)surface->h;
+    const SDL_Colorspace yuv_cs = SDL_ResolveSurfaceYUVColorspace(surface);
+
+    if (fmt == SDL_PIXELFORMAT_YUY2 || fmt == SDL_PIXELFORMAT_UYVY || fmt == SDL_PIXELFORMAT_YVYU) {
+        const size_t pair_x = (size_t)(x & ~1);
+        Uint8 mini[4];
+        SDL_memcpy(mini, base + (size_t)y * pitch + pair_x * 2u, 4u);
+        Uint8 rgba[8];
+        if (!SDL_ConvertPixelsAndColorspace(2, 1, fmt, yuv_cs, surface->props, mini, 4, SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 0, rgba, 8)) {
+            return false;
+        }
+        const int idx = (x & 1) * 4;
+        *r = rgba[idx + 0];
+        *g = rgba[idx + 1];
+        *b = rgba[idx + 2];
+        *a = rgba[idx + 3];
+        return true;
+    }
+
+    if (fmt == SDL_PIXELFORMAT_IYUV || fmt == SDL_PIXELFORMAT_YV12) {
+        const size_t uv_pitch = (pitch + 1u) / 2u;
+        const size_t uv_h = (h + 1u) / 2u;
+        const Uint8 *p1 = base + h * pitch;
+        const Uint8 *p2 = p1 + uv_h * uv_pitch;
+        Uint8 mini[3];
+        mini[0] = base[(size_t)y * pitch + (size_t)x];
+        mini[1] = p1[(size_t)(y >> 1) * uv_pitch + (size_t)(x >> 1)];
+        mini[2] = p2[(size_t)(y >> 1) * uv_pitch + (size_t)(x >> 1)];
+        Uint8 rgba[4];
+        if (!SDL_ConvertPixelsAndColorspace(1, 1, fmt, yuv_cs, surface->props, mini, 1, SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 0, rgba, 4)) {
+            return false;
+        }
+        *r = rgba[0];
+        *g = rgba[1];
+        *b = rgba[2];
+        *a = rgba[3];
+        return true;
+    }
+
+    if (fmt == SDL_PIXELFORMAT_NV12 || fmt == SDL_PIXELFORMAT_NV21) {
+        const size_t uv_pitch = ((pitch + 1u) / 2u) * 2u;
+        const Uint8 *uv = base + h * pitch + (size_t)(y >> 1) * uv_pitch + (size_t)(x & ~1);
+        Uint8 mini[4];
+        mini[0] = base[(size_t)y * pitch + (size_t)x];
+        mini[1] = mini[0];
+        mini[2] = uv[0];
+        mini[3] = uv[1];
+        Uint8 rgba[4];
+        if (!SDL_ConvertPixelsAndColorspace(1, 1, fmt, yuv_cs, surface->props, mini, 2, SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 0, rgba, 4)) {
+            return false;
+        }
+        *r = rgba[0];
+        *g = rgba[1];
+        *b = rgba[2];
+        *a = rgba[3];
+        return true;
+    }
+
+    if (fmt == SDL_PIXELFORMAT_I444) {
+        const Uint8 *u_plane = base + h * pitch;
+        const Uint8 *v_plane = u_plane + h * pitch;
+        Uint8 mini[3];
+        mini[0] = base[(size_t)y * pitch + (size_t)x];
+        mini[1] = u_plane[(size_t)y * pitch + (size_t)x];
+        mini[2] = v_plane[(size_t)y * pitch + (size_t)x];
+        Uint8 rgba[4];
+        if (!SDL_ConvertPixelsAndColorspace(1, 1, fmt, yuv_cs, surface->props, mini, 1, SDL_PIXELFORMAT_RGBA32, SDL_COLORSPACE_SRGB, 0, rgba, 4)) {
+            return false;
+        }
+        *r = rgba[0];
+        *g = rgba[1];
+        *b = rgba[2];
+        *a = rgba[3];
+        return true;
+    }
+
+    return false;
 }
 
 // This function Copyright 2023 Collabora Ltd., contributed to SDL under the ZLib license
@@ -3714,7 +4825,7 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
         a = &unused;
     }
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -3726,6 +4837,10 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
         return SDL_InvalidParamError("y");
     }
 
+    CHECK_PARAM(!SDL_SurfaceHasPixels(surface)) {
+        return SDL_InvalidParamError("surface");
+    }
+
     bytes_per_pixel = SDL_BYTESPERPIXEL(surface->format);
 
     if (SDL_MUSTLOCK(surface)) {
@@ -3734,40 +4849,56 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
         }
     }
 
+    if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
+        if (SDL_ReadYUVSurfacePixelFast(surface, x, y, r, g, b, a)) {
+            result = true;
+        } else {
+            SDL_Surface *converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
+            if (converted) {
+                result = SDL_ReadSurfacePixel(converted, x, y, r, g, b, a);
+                SDL_DestroySurface(converted);
+            }
+        }
+        if (SDL_MUSTLOCK(surface)) {
+            SDL_UnlockSurface(surface);
+        }
+        return result;
+    }
+
     if (bytes_per_pixel == 0) {
         switch (surface->format) {
         case SDL_PIXELFORMAT_INDEX4MSB:
-            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 2;
+            p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x / 2u;
             shift = 4 * (1 - (x & 0x1));
             mask = 0xf << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX4LSB:
-            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 2;
+            p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x / 2u;
             shift = 4 * (x & 0x1);
             mask = 0xf << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX2MSB:
-            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 4;
+            p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x / 4u;
             shift = 2 * (3 - (x & 0x3));
             mask = 0x3 << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX2LSB:
-            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 4;
+            p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x / 4u;
             shift = 2 * (x & 0x3);
             mask = 0x3 << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX1MSB:
-            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 8;
+            p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x / 8u;
             shift = 7 - (x & 0x7);
             mask = 0x1 << shift;
             bytes_per_pixel = 1;
             break;
         case SDL_PIXELFORMAT_INDEX1LSB:
-            p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x / 8;
+            p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x / 8u;
             shift = x & 0x7;
             mask = 0x1 << shift;
             bytes_per_pixel = 1;
@@ -3779,11 +4910,10 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
             return SDL_SetError("Unsupported format with 0 bpp");
         }
     } else {
-        p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * bytes_per_pixel;
+        p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x * bytes_per_pixel;
     }
 
     if (bytes_per_pixel > 0 && bytes_per_pixel <= sizeof(pixel) &&
-        !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
         !SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format) &&
         (SDL_COLORSPACEPRIMARIES(surface->colorspace) == SDL_COLOR_PRIMARIES_BT709 || SDL_ISPIXELFORMAT_INDEXED(surface->format))) {
         /* Fill the appropriate number of least-significant bytes of pixel,
@@ -3796,13 +4926,6 @@ bool SDL_ReadSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 *r, Uint8 *g
         pixel = (pixel & mask) >> shift;
         SDL_GetRGBA(pixel, surface->fmt, surface->palette, r, g, b, a);
         result = true;
-    } else if (bytes_per_pixel == 0 || SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
-        // FIXME: We need code to extract a single macroblock from a YUV surface
-        SDL_Surface *converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
-        if (converted) {
-            result = SDL_ReadSurfacePixel(converted, x, y, r, g, b, a);
-            SDL_DestroySurface(converted);
-        }
     } else {
         // This is really slow, but it gets the job done
         Uint8 rgba[4];
@@ -3851,7 +4974,7 @@ bool SDL_ReadSurfacePixelFloat(SDL_Surface *surface, int x, int y, float *r, flo
         a = &unused;
     }
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -3861,6 +4984,10 @@ bool SDL_ReadSurfacePixelFloat(SDL_Surface *surface, int x, int y, float *r, flo
 
     CHECK_PARAM(y < 0 || y >= surface->h) {
         return SDL_InvalidParamError("y");
+    }
+
+    CHECK_PARAM(!SDL_SurfaceHasPixels(surface)) {
+        return SDL_InvalidParamError("surface");
     }
 
     if (!SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format) &&
@@ -3876,11 +5003,19 @@ bool SDL_ReadSurfacePixelFloat(SDL_Surface *surface, int x, int y, float *r, flo
             result = true;
         }
     } else if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
-        // FIXME: We need code to extract a single macroblock from a YUV surface
-        SDL_Surface *converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
-        if (converted) {
-            result = SDL_ReadSurfacePixelFloat(converted, x, y, r, g, b, a);
-            SDL_DestroySurface(converted);
+        Uint8 r8, g8, b8, a8;
+        if (SDL_ReadYUVSurfacePixelFast(surface, x, y, &r8, &g8, &b8, &a8)) {
+            *r = (float)r8 / 255.0f;
+            *g = (float)g8 / 255.0f;
+            *b = (float)b8 / 255.0f;
+            *a = (float)a8 / 255.0f;
+            result = true;
+        } else {
+            SDL_Surface *converted = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
+            if (converted) {
+                result = SDL_ReadSurfacePixelFloat(converted, x, y, r, g, b, a);
+                SDL_DestroySurface(converted);
+            }
         }
     } else {
         // This is really slow, but it gets the job done
@@ -3893,7 +5028,7 @@ bool SDL_ReadSurfacePixelFloat(SDL_Surface *surface, int x, int y, float *r, flo
             }
         }
 
-        p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * SDL_BYTESPERPIXEL(surface->format);
+        p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x * (size_t)SDL_BYTESPERPIXEL(surface->format);
 
         if (surface->format == SDL_PIXELFORMAT_RGBA128_FLOAT) {
             SDL_memcpy(rgba, p, sizeof(rgba));
@@ -3928,7 +5063,7 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
     Uint8 *p;
     bool result = false;
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -3940,6 +5075,10 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
         return SDL_InvalidParamError("y");
     }
 
+    CHECK_PARAM(!SDL_SurfaceHasPixels(surface)) {
+        return SDL_InvalidParamError("surface");
+    }
+
     bytes_per_pixel = SDL_BYTESPERPIXEL(surface->format);
 
     if (SDL_MUSTLOCK(surface)) {
@@ -3948,11 +5087,17 @@ bool SDL_WriteSurfacePixel(SDL_Surface *surface, int x, int y, Uint8 r, Uint8 g,
         }
     }
 
-    p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * bytes_per_pixel;
+    p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x * bytes_per_pixel;
 
     if (bytes_per_pixel == 0 && !SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         // Change only the bits of this pixel, the byte has other ones as well
         const int bits = SDL_BITSPERPIXEL(surface->format);
+        if (bits != 1 && bits != 2 && bits != 4) {
+            if (SDL_MUSTLOCK(surface)) {
+                SDL_UnlockSurface(surface);
+            }
+            return SDL_SetError("Unsupported format with %d bpp", bits);
+        }
         const int pixels_per_byte = 8 / bits;
         int shift = (x % pixels_per_byte) * bits;
         if (SDL_PIXELORDER(surface->format) == SDL_BITMAPORDER_1234) {
@@ -3997,7 +5142,7 @@ bool SDL_WriteSurfacePixelFloat(SDL_Surface *surface, int x, int y, float r, flo
 {
     bool result = false;
 
-    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format || !SDL_SurfaceHasPixels(surface)) {
+    CHECK_PARAM(!SDL_SurfaceValid(surface) || !surface->format) {
         return SDL_InvalidParamError("surface");
     }
 
@@ -4009,14 +5154,18 @@ bool SDL_WriteSurfacePixelFloat(SDL_Surface *surface, int x, int y, float r, flo
         return SDL_InvalidParamError("y");
     }
 
+    CHECK_PARAM(!SDL_SurfaceHasPixels(surface)) {
+        return SDL_InvalidParamError("surface");
+    }
+
     if (!SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format) && !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
         (SDL_COLORSPACEPRIMARIES(surface->colorspace) == SDL_COLOR_PRIMARIES_BT709 || SDL_ISPIXELFORMAT_INDEXED(surface->format))) {
         Uint8 r8, g8, b8, a8;
 
-        r8 = (Uint8)SDL_round(SDL_clamp(r, 0.0f, 1.0f) * 255.0f);
-        g8 = (Uint8)SDL_round(SDL_clamp(g, 0.0f, 1.0f) * 255.0f);
-        b8 = (Uint8)SDL_round(SDL_clamp(b, 0.0f, 1.0f) * 255.0f);
-        a8 = (Uint8)SDL_round(SDL_clamp(a, 0.0f, 1.0f) * 255.0f);
+        r8 = SDL_ClampFloat01ToU8(r);
+        g8 = SDL_ClampFloat01ToU8(g);
+        b8 = SDL_ClampFloat01ToU8(b);
+        a8 = SDL_ClampFloat01ToU8(a);
         if (SDL_WriteSurfacePixel(surface, x, y, r8, g8, b8, a8)) {
             result = true;
         }
@@ -4033,7 +5182,7 @@ bool SDL_WriteSurfacePixelFloat(SDL_Surface *surface, int x, int y, float r, flo
             }
         }
 
-        p = (Uint8 *)surface->pixels + (size_t)y * surface->pitch + x * SDL_BYTESPERPIXEL(surface->format);
+        p = (Uint8 *)surface->pixels + (size_t)y * (size_t)surface->pitch + (size_t)x * (size_t)SDL_BYTESPERPIXEL(surface->format);
 
         rgba[0] = r;
         rgba[1] = g;

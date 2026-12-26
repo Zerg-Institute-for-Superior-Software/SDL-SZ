@@ -54,6 +54,10 @@ bool SDL_CalculateYUVSize(SDL_PixelFormat format, int w, int h, size_t *size, si
 {
     size_t sz_plane = 0, sz_plane_chroma = 0, sz_plane_packed = 0;
 
+    if (w < 0 || h < 0) {
+        return SDL_SetError("Invalid negative YUV dimensions");
+    }
+
     if (IsPlanar1x1Format(format)) {
         /* sz_plane == w * h * bpp; */
         size_t s1;
@@ -242,10 +246,12 @@ static bool GetYUVConversionType(SDL_Colorspace colorspace, int w, int h, int bi
     }
 
     if (SDL_ISCOLORSPACE_MATRIX_BT2020_NCL(colorspace)) {
-        if (SDL_ISCOLORSPACE_FULL_RANGE(colorspace)) {
+        if (SDL_ISCOLORSPACE_LIMITED_RANGE(colorspace)) {
+            *yuv_type = YCBCR_2020_NCL_LIMITED;
+        } else {
             *yuv_type = YCBCR_2020_NCL_FULL;
-            return true;
         }
+        return true;
     }
 
     if (SDL_COLORSPACEMATRIX(colorspace) == SDL_MATRIX_COEFFICIENTS_UNSPECIFIED) {
@@ -264,14 +270,15 @@ static bool GetYUVConversionType(SDL_Colorspace colorspace, int w, int h, int bi
                     *yuv_type = YCBCR_709_FULL;
                 }
             }
-			return true;
+            return true;
         case 10:
         case 16:
-            if (SDL_ISCOLORSPACE_FULL_RANGE(colorspace)) {
+            if (SDL_ISCOLORSPACE_LIMITED_RANGE(colorspace)) {
+                *yuv_type = YCBCR_2020_NCL_LIMITED;
+            } else {
                 *yuv_type = YCBCR_2020_NCL_FULL;
-                return true;
             }
-            break;
+            return true;
         default:
             break;
         }
@@ -280,127 +287,165 @@ static bool GetYUVConversionType(SDL_Colorspace colorspace, int w, int h, int bi
     return SDL_SetError("Unsupported YUV colorspace");
 }
 
+static bool ValidateYUVPitch(int width, int height, SDL_PixelFormat format, int pitch, const char *param_name)
+{
+    size_t min_pitch;
+
+    if (pitch < 0) {
+        return SDL_InvalidParamError(param_name);
+    }
+    if (width <= 0 || height <= 0) {
+        return true;
+    }
+    if (IsPacked4Format(format)) {
+        min_pitch = (((size_t)width + 1u) / 2u) * 4u;
+    } else if (IsPlanar1x1Format(format) || IsPlanar2x2Format(format)) {
+        min_pitch = (size_t)width * (size_t)SDL_BYTESPERPIXEL(format);
+    } else {
+        return SDL_SetError("Unsupported YUV format: %s", SDL_GetPixelFormatName(format));
+    }
+    if ((size_t)pitch < min_pitch) {
+        return SDL_SetError("%s is too small, expected at least %zu", param_name, min_pitch);
+    }
+    return true;
+}
+
 static bool GetYUVPlanes(int width, int height, SDL_PixelFormat format, const void *yuv, int yuv_pitch,
                          const Uint8 **y, const Uint8 **u, const Uint8 **v, Uint32 *y_stride, Uint32 *uv_stride)
 {
-    const Uint8 *planes[3] = { NULL, NULL, NULL };
-    int pitches[3] = { 0, 0, 0 };
-
-    if (yuv_pitch < 0 || width < 0 || height < 0) {
+    if (width < 0) {
+        return SDL_InvalidParamError("width");
+    }
+    if (height < 0) {
+        return SDL_InvalidParamError("height");
+    }
+    if (yuv_pitch < 0) {
         return SDL_InvalidParamError("yuv_pitch");
     }
+    if (width > 0 && height > 0 && !yuv) {
+        return SDL_InvalidParamError("yuv");
+    }
 
+    const Uint8 *base = (const Uint8 *)yuv;
     const size_t h = (size_t)height;
     const size_t half_h = ((size_t)height + 1u) / 2u;
+    const size_t y_p = (size_t)yuv_pitch;
+    size_t uv_p = 0;
 
     switch (format) {
     case SDL_PIXELFORMAT_YV12:
     case SDL_PIXELFORMAT_IYUV:
     case SDL_PIXELFORMAT_I0FL:
-        pitches[0] = yuv_pitch;
-        pitches[1] = ((pitches[0] / SDL_BYTESPERPIXEL(format) + 1) / 2) * SDL_BYTESPERPIXEL(format);
-        pitches[2] = pitches[1];
-        planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + (size_t)pitches[0] * h;
-        planes[2] = planes[1] + (size_t)pitches[1] * half_h;
-        break;
+    {
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
+        if (width > 0 && height > 0 && y_p < (size_t)width * bpp) {
+            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width * bpp);
+        }
+        uv_p = (((y_p / bpp) + 1u) / 2u) * bpp;
+        if (uv_p > SDL_MAX_UINT32) {
+            return SDL_SetError("YUV stride overflow");
+        }
+        *y = base;
+        *y_stride = (Uint32)y_p;
+        *uv_stride = (Uint32)uv_p;
+        if (format == SDL_PIXELFORMAT_YV12) {
+            *v = base ? (base + y_p * h) : NULL;
+            *u = base ? (*v + uv_p * half_h) : NULL;
+        } else {
+            *u = base ? (base + y_p * h) : NULL;
+            *v = base ? (*u + uv_p * half_h) : NULL;
+        }
+        return true;
+    }
     case SDL_PIXELFORMAT_YUY2:
     case SDL_PIXELFORMAT_UYVY:
     case SDL_PIXELFORMAT_YVYU:
-        pitches[0] = yuv_pitch;
-        planes[0] = (const Uint8 *)yuv;
-        break;
+    {
+        const size_t min_p = (((size_t)width + 1u) / 2u) * 4u;
+        if (width > 0 && height > 0 && y_p < min_p) {
+            return SDL_SetError("YUV pitch is too small, expected at least %zu", min_p);
+        }
+        *y_stride = (Uint32)y_p;
+        *uv_stride = (Uint32)y_p;
+        if (!base) {
+            *y = *u = *v = NULL;
+        } else if (format == SDL_PIXELFORMAT_YUY2) {
+            *y = base;
+            *u = base + 1;
+            *v = base + 3;
+        } else if (format == SDL_PIXELFORMAT_UYVY) {
+            *u = base;
+            *y = base + 1;
+            *v = base + 2;
+        } else {
+            *y = base;
+            *v = base + 1;
+            *u = base + 3;
+        }
+        return true;
+    }
     case SDL_PIXELFORMAT_NV12:
     case SDL_PIXELFORMAT_NV21:
-        pitches[0] = yuv_pitch;
-        pitches[1] = 2 * ((pitches[0] + 1) / 2);
-        planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + (size_t)pitches[0] * h;
-        break;
+    {
+        if (width > 0 && height > 0 && y_p < (size_t)width) {
+            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width);
+        }
+        uv_p = 2u * ((y_p + 1u) / 2u);
+        if (uv_p > SDL_MAX_UINT32) {
+            return SDL_SetError("YUV stride overflow");
+        }
+        *y = base;
+        *y_stride = (Uint32)y_p;
+        *uv_stride = (Uint32)uv_p;
+        if (!base) {
+            *u = *v = NULL;
+        } else if (format == SDL_PIXELFORMAT_NV12) {
+            *u = base + y_p * h;
+            *v = *u + 1;
+        } else {
+            *v = base + y_p * h;
+            *u = *v + 1;
+        }
+        return true;
+    }
     case SDL_PIXELFORMAT_P010:
-        pitches[0] = yuv_pitch;
-        pitches[1] = 2 * ((pitches[0] / SDL_BYTESPERPIXEL(format) + 1) / 2) * SDL_BYTESPERPIXEL(format);
-        planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + (size_t)pitches[0] * h;
-        break;
+    {
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
+        if (width > 0 && height > 0 && y_p < (size_t)width * bpp) {
+            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width * bpp);
+        }
+        uv_p = 2u * (((y_p / bpp) + 1u) / 2u) * bpp;
+        if (uv_p > SDL_MAX_UINT32) {
+            return SDL_SetError("YUV stride overflow");
+        }
+        *y = base;
+        *y_stride = (Uint32)y_p;
+        *uv_stride = (Uint32)uv_p;
+        if (!base) {
+            *u = *v = NULL;
+        } else {
+            *u = base + y_p * h;
+            *v = *u + sizeof(Uint16);
+        }
+        return true;
+    }
     case SDL_PIXELFORMAT_I444:
     case SDL_PIXELFORMAT_I4FL:
-        pitches[0] = yuv_pitch;
-        pitches[1] = pitches[0];
-        pitches[2] = pitches[1];
-        planes[0] = (const Uint8 *)yuv;
-        planes[1] = planes[0] + (size_t)pitches[0] * h;
-        planes[2] = planes[1] + (size_t)pitches[1] * h;
-        break;
+    {
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
+        if (width > 0 && height > 0 && y_p < (size_t)width * bpp) {
+            return SDL_SetError("YUV pitch is too small, expected at least %zu", (size_t)width * bpp);
+        }
+        *y = base;
+        *y_stride = (Uint32)y_p;
+        *uv_stride = (Uint32)y_p;
+        *u = base ? (base + y_p * h) : NULL;
+        *v = base ? (*u + y_p * h) : NULL;
+        return true;
+    }
     default:
         return SDL_SetError("GetYUVPlanes(): Unsupported YUV format: %s", SDL_GetPixelFormatName(format));
     }
-
-    switch (format) {
-    case SDL_PIXELFORMAT_YV12:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *v = planes[1];
-        *u = planes[2];
-        *uv_stride = pitches[1];
-        break;
-    case SDL_PIXELFORMAT_IYUV:
-    case SDL_PIXELFORMAT_I444:
-    case SDL_PIXELFORMAT_I0FL:
-    case SDL_PIXELFORMAT_I4FL:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *v = planes[2];
-        *u = planes[1];
-        *uv_stride = pitches[1];
-        break;
-    case SDL_PIXELFORMAT_YUY2:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *v = *y + 3;
-        *u = *y + 1;
-        *uv_stride = pitches[0];
-        break;
-    case SDL_PIXELFORMAT_UYVY:
-        *y = planes[0] + 1;
-        *y_stride = pitches[0];
-        *v = *y + 1;
-        *u = *y - 1;
-        *uv_stride = pitches[0];
-        break;
-    case SDL_PIXELFORMAT_YVYU:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *v = *y + 1;
-        *u = *y + 3;
-        *uv_stride = pitches[0];
-        break;
-    case SDL_PIXELFORMAT_NV12:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *u = planes[1];
-        *v = *u + 1;
-        *uv_stride = pitches[1];
-        break;
-    case SDL_PIXELFORMAT_NV21:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *v = planes[1];
-        *u = *v + 1;
-        *uv_stride = pitches[1];
-        break;
-    case SDL_PIXELFORMAT_P010:
-        *y = planes[0];
-        *y_stride = pitches[0];
-        *u = planes[1];
-        *v = *u + sizeof(Uint16);
-        *uv_stride = pitches[1];
-        break;
-    default:
-        // Should have caught this above
-        return SDL_SetError("GetYUVPlanes[2]: Unsupported YUV format: %s", SDL_GetPixelFormatName(format));
-    }
-    return true;
 }
 
 #ifdef SDL_AVX2_INTRINSICS
@@ -411,7 +456,7 @@ static bool SDL_TARGETING("avx2") yuv_rgb_avx2(
     Uint8 *rgb, Uint32 rgb_stride,
     YCbCrType yuv_type)
 {
-    if (!SDL_HasAVX2() || width < 32 || height < 2) {
+    if (!SDL_HasAVX2() || width < 32 || height < 1) {
         return false;
     }
 
@@ -457,6 +502,54 @@ static bool SDL_TARGETING("avx2") yuv_rgb_avx2(
         case SDL_PIXELFORMAT_XBGR8888:
         case SDL_PIXELFORMAT_ABGR8888:
             yuvnv12_abgr_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        default:
+            break;
+        }
+    }
+
+    if (src_format == SDL_PIXELFORMAT_YUY2 ||
+        src_format == SDL_PIXELFORMAT_UYVY ||
+        src_format == SDL_PIXELFORMAT_YVYU) {
+        switch (dst_format) {
+        case SDL_PIXELFORMAT_RGBX8888:
+        case SDL_PIXELFORMAT_RGBA8888:
+            yuv422_rgba_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        case SDL_PIXELFORMAT_BGRX8888:
+        case SDL_PIXELFORMAT_BGRA8888:
+            yuv422_bgra_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        case SDL_PIXELFORMAT_XRGB8888:
+        case SDL_PIXELFORMAT_ARGB8888:
+            yuv422_argb_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        case SDL_PIXELFORMAT_XBGR8888:
+        case SDL_PIXELFORMAT_ABGR8888:
+            yuv422_abgr_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        default:
+            break;
+        }
+    }
+
+    if (src_format == SDL_PIXELFORMAT_I444) {
+        switch (dst_format) {
+        case SDL_PIXELFORMAT_RGBX8888:
+        case SDL_PIXELFORMAT_RGBA8888:
+            yuv444_rgba_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        case SDL_PIXELFORMAT_BGRX8888:
+        case SDL_PIXELFORMAT_BGRA8888:
+            yuv444_bgra_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        case SDL_PIXELFORMAT_XRGB8888:
+        case SDL_PIXELFORMAT_ARGB8888:
+            yuv444_argb_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
+            return true;
+        case SDL_PIXELFORMAT_XBGR8888:
+        case SDL_PIXELFORMAT_ABGR8888:
+            yuv444_abgr_avx2(width, height, y, u, v, y_stride, uv_stride, rgb, rgb_stride, yuv_type);
             return true;
         default:
             break;
@@ -859,6 +952,16 @@ bool SDL_ConvertPixels_YUV_to_RGB(int width, int height,
     YCbCrType yuv_type = YCBCR_601_LIMITED;
     SDL_PixelFormat tmp_format;
 
+    if (width < 0) {
+        return SDL_InvalidParamError("width");
+    }
+    if (height < 0) {
+        return SDL_InvalidParamError("height");
+    }
+    if (dst_pitch < 0) {
+        return SDL_InvalidParamError("dst_pitch");
+    }
+
     if (!GetYUVPlanes(width, height, src_format, src, src_pitch, &y, &u, &v, &y_stride, &uv_stride)) {
         return false;
     }
@@ -868,8 +971,21 @@ bool SDL_ConvertPixels_YUV_to_RGB(int width, int height,
     }
 
     // The conversion functions need at least one pixel
-    if (width <= 0 || height <= 0) {
+    if (width == 0 || height == 0) {
         return true;
+    }
+
+    if (!dst) {
+        return SDL_InvalidParamError("dst");
+    }
+    {
+        const size_t dst_bpp = (size_t)SDL_BYTESPERPIXEL(dst_format);
+        if (dst_bpp > 0) {
+            size_t min_dst_pitch = 0;
+            if (!SDL_size_mul_check_overflow((size_t)width, dst_bpp, &min_dst_pitch) || (size_t)dst_pitch < min_dst_pitch) {
+                return SDL_SetError("Destination pitch is too small, expected at least %zu", min_dst_pitch);
+            }
+        }
     }
 
     // The conversion functions step over whole samples to get to the next row
@@ -972,11 +1088,479 @@ static struct RGB2YUVFactors RGB2YUVFactorTables[] = {
         { -0.1395f, -0.3600f, 0.4995f },
         { 0.4995f, -0.4593f, -0.0402f },
     },
+    // ITU-R BT.2020 10-bit limited range
+    {
+        16,
+        { 0.2250f, 0.5806f, 0.0508f },
+        { -0.1223f, -0.3156f, 0.4379f },
+        { 0.4379f, -0.4027f, -0.0352f },
+    },
 };
 
-static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void *src, int src_pitch, SDL_PixelFormat dst_format, void *dst, int dst_pitch, YCbCrType yuv_type)
+SDL_COMPILE_TIME_ASSERT(RGB2YUVFactorTables_count, SDL_arraysize(RGB2YUVFactorTables) == 6);
+
+static SDL_FORCE_INLINE Uint32 ReadPixel32Unaligned(const Uint8 *row, size_t idx)
 {
-    const int src_pitch_x_2 = src_pitch * 2;
+    Uint32 p;
+    SDL_memcpy(&p, row + idx * sizeof(Uint32), sizeof(p));
+    return p;
+}
+
+static bool GetRGB8888Shifts(SDL_PixelFormat format, int *r_shift, int *g_shift, int *b_shift)
+{
+    switch (format) {
+    case SDL_PIXELFORMAT_ARGB8888:
+    case SDL_PIXELFORMAT_XRGB8888:
+        *r_shift = 16;
+        *g_shift = 8;
+        *b_shift = 0;
+        return true;
+    case SDL_PIXELFORMAT_ABGR8888:
+    case SDL_PIXELFORMAT_XBGR8888:
+        *r_shift = 0;
+        *g_shift = 8;
+        *b_shift = 16;
+        return true;
+    case SDL_PIXELFORMAT_RGBA8888:
+    case SDL_PIXELFORMAT_RGBX8888:
+        *r_shift = 24;
+        *g_shift = 16;
+        *b_shift = 8;
+        return true;
+    case SDL_PIXELFORMAT_BGRA8888:
+    case SDL_PIXELFORMAT_BGRX8888:
+        *r_shift = 8;
+        *g_shift = 16;
+        *b_shift = 24;
+        return true;
+    default:
+        return false;
+    }
+}
+
+#if defined(SDL_AVX2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+static SDL_FORCE_INLINE Sint16 RoundQ15(float v)
+{
+    return (Sint16)(v >= 0.0f ? (int)(v * 32768.0f + 0.5f) : (int)(v * 32768.0f - 0.5f));
+}
+
+static SDL_FORCE_INLINE __m256i MakeQ15CoeffVec(const float c[3], int r_byte, int g_byte, int b_byte)
+{
+    Sint16 arr[4] = { 0, 0, 0, 0 };
+    Uint64 bits;
+    arr[r_byte] = RoundQ15(c[0]);
+    arr[g_byte] = RoundQ15(c[1]);
+    arr[b_byte] = RoundQ15(c[2]);
+    SDL_memcpy(&bits, arr, sizeof(bits));
+    return _mm256_set1_epi64x((long long)bits);
+}
+
+static SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") RGB16_DotQ15_ToU8(
+    __m256i p0_lo, __m256i p0_hi, __m256i p1_lo, __m256i p1_hi, __m256i v_coeff, __m256i v_bias)
+{
+    const __m256i d0 = _mm256_srai_epi32(_mm256_add_epi32(
+        _mm256_hadd_epi32(_mm256_madd_epi16(p0_lo, v_coeff), _mm256_madd_epi16(p0_hi, v_coeff)), v_bias), 15);
+    const __m256i d1 = _mm256_srai_epi32(_mm256_add_epi32(
+        _mm256_hadd_epi32(_mm256_madd_epi16(p1_lo, v_coeff), _mm256_madd_epi16(p1_hi, v_coeff)), v_bias), 15);
+    const __m256i d16 = _mm256_permute4x64_epi64(_mm256_packs_epi32(d0, d1), 0xD8);
+    return _mm_packus_epi16(_mm256_castsi256_si128(d16), _mm256_extracti128_si256(d16, 1));
+}
+
+static SDL_FORCE_INLINE __m128i SDL_TARGETING("avx2") Avg8_UV_Q15_ToU8(
+    __m256i avg0, __m256i avg1, __m256i v_cu, __m256i v_cv, __m256i v_uv_bias)
+{
+    const __m256i u32 = _mm256_permute4x64_epi64(_mm256_srai_epi32(_mm256_add_epi32(
+        _mm256_hadd_epi32(_mm256_madd_epi16(avg0, v_cu), _mm256_madd_epi16(avg1, v_cu)), v_uv_bias), 15), 0xD8);
+    const __m256i v32 = _mm256_permute4x64_epi64(_mm256_srai_epi32(_mm256_add_epi32(
+        _mm256_hadd_epi32(_mm256_madd_epi16(avg0, v_cv), _mm256_madd_epi16(avg1, v_cv)), v_uv_bias), 15), 0xD8);
+    const __m128i u16 = _mm_packs_epi32(_mm256_castsi256_si128(u32), _mm256_extracti128_si256(u32, 1));
+    const __m128i v16 = _mm_packs_epi32(_mm256_castsi256_si128(v32), _mm256_extracti128_si256(v32, 1));
+    return _mm_packus_epi16(u16, v16);
+}
+
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_RGB8888_to_YUV_AVX2(
+    int width, int height, SDL_PixelFormat src_format, const void *src, int src_pitch,
+    SDL_PixelFormat dst_format, void *dst, int dst_pitch, YCbCrType yuv_type,
+    int r_shift, int g_shift, int b_shift)
+{
+    const struct RGB2YUVFactors *cvt = &RGB2YUVFactorTables[yuv_type];
+    const int r_byte = r_shift >> 3;
+    const int g_byte = g_shift >> 3;
+    const int b_byte = b_shift >> 3;
+    const __m256i v_cy = MakeQ15CoeffVec(cvt->y, r_byte, g_byte, b_byte);
+    const __m256i v_cu = MakeQ15CoeffVec(cvt->u, r_byte, g_byte, b_byte);
+    const __m256i v_cv = MakeQ15CoeffVec(cvt->v, r_byte, g_byte, b_byte);
+    const __m256i v_y_bias = _mm256_set1_epi32((cvt->y_offset << 15) + 16384);
+    const __m256i v_uv_bias = _mm256_set1_epi32((128 << 15) + 16384);
+    const __m256i v_zero = _mm256_setzero_si256();
+    (void)src_format;
+
+#define MAKE_Y_SCALAR(r, g, b) (Uint8)SDL_clamp(((int)(cvt->y[0] * (r) + cvt->y[1] * (g) + cvt->y[2] * (b) + 0.5f) + cvt->y_offset), 0, 255)
+#define MAKE_U_SCALAR(r, g, b) (Uint8)SDL_clamp((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 128.5f), 0, 255)
+#define MAKE_V_SCALAR(r, g, b) (Uint8)SDL_clamp((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 128.5f), 0, 255)
+
+    switch (dst_format) {
+    case SDL_PIXELFORMAT_YV12:
+    case SDL_PIXELFORMAT_IYUV:
+    case SDL_PIXELFORMAT_NV12:
+    case SDL_PIXELFORMAT_NV21:
+    {
+        Uint8 *plane_y = NULL;
+        Uint8 *plane_u = NULL;
+        Uint8 *plane_v = NULL;
+        Uint32 y_stride = 0, uv_stride = 0;
+        const bool is_nv = (dst_format == SDL_PIXELFORMAT_NV12 || dst_format == SDL_PIXELFORMAT_NV21);
+        const bool nv_swap = (dst_format == SDL_PIXELFORMAT_NV21);
+        Uint8 *plane_uv = NULL;
+        int j;
+
+        if (!GetYUVPlanes(width, height, dst_format, dst, dst_pitch,
+                          (const Uint8 **)&plane_y, (const Uint8 **)&plane_u, (const Uint8 **)&plane_v,
+                          &y_stride, &uv_stride)) {
+            _mm256_zeroupper();
+            return false;
+        }
+        plane_uv = nv_swap ? plane_v : plane_u;
+
+        for (j = 0; j + 1 < height; j += 2) {
+            const Uint8 *row0 = (const Uint8 *)src + (size_t)j * (size_t)src_pitch;
+            const Uint8 *row1 = row0 + src_pitch;
+            Uint8 *dst_y0 = plane_y + (size_t)j * (size_t)y_stride;
+            Uint8 *dst_y1 = dst_y0 + y_stride;
+            Uint8 *dst_u = plane_u + (size_t)(j >> 1) * (size_t)uv_stride;
+            Uint8 *dst_v = plane_v + (size_t)(j >> 1) * (size_t)uv_stride;
+            Uint8 *dst_uv = plane_uv + (size_t)(j >> 1) * (size_t)uv_stride;
+            int x = 0;
+
+            for (; x + 16 <= width; x += 16) {
+                const __m256i r0_0 = _mm256_loadu_si256((const SDL_m256i_u *)(row0 + (size_t)x * 4u));
+                const __m256i r0_1 = _mm256_loadu_si256((const SDL_m256i_u *)(row0 + (size_t)(x + 8) * 4u));
+                const __m256i r1_0 = _mm256_loadu_si256((const SDL_m256i_u *)(row1 + (size_t)x * 4u));
+                const __m256i r1_1 = _mm256_loadu_si256((const SDL_m256i_u *)(row1 + (size_t)(x + 8) * 4u));
+
+                const __m256i r0_0_lo = _mm256_unpacklo_epi8(r0_0, v_zero);
+                const __m256i r0_0_hi = _mm256_unpackhi_epi8(r0_0, v_zero);
+                const __m256i r0_1_lo = _mm256_unpacklo_epi8(r0_1, v_zero);
+                const __m256i r0_1_hi = _mm256_unpackhi_epi8(r0_1, v_zero);
+                const __m256i r1_0_lo = _mm256_unpacklo_epi8(r1_0, v_zero);
+                const __m256i r1_0_hi = _mm256_unpackhi_epi8(r1_0, v_zero);
+                const __m256i r1_1_lo = _mm256_unpacklo_epi8(r1_1, v_zero);
+                const __m256i r1_1_hi = _mm256_unpackhi_epi8(r1_1, v_zero);
+
+                _mm_storeu_si128((SDL_m128i_u *)(dst_y0 + x), RGB16_DotQ15_ToU8(r0_0_lo, r0_0_hi, r0_1_lo, r0_1_hi, v_cy, v_y_bias));
+                _mm_storeu_si128((SDL_m128i_u *)(dst_y1 + x), RGB16_DotQ15_ToU8(r1_0_lo, r1_0_hi, r1_1_lo, r1_1_hi, v_cy, v_y_bias));
+
+                {
+                    const __m256i v0_lo = _mm256_add_epi16(r0_0_lo, r1_0_lo);
+                    const __m256i v0_hi = _mm256_add_epi16(r0_0_hi, r1_0_hi);
+                    const __m256i v1_lo = _mm256_add_epi16(r0_1_lo, r1_1_lo);
+                    const __m256i v1_hi = _mm256_add_epi16(r0_1_hi, r1_1_hi);
+                    const __m256i avg0 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_unpacklo_epi64(v0_lo, v0_hi), _mm256_unpackhi_epi64(v0_lo, v0_hi)), 2);
+                    const __m256i avg1 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_unpacklo_epi64(v1_lo, v1_hi), _mm256_unpackhi_epi64(v1_lo, v1_hi)), 2);
+                    const __m128i uv8 = Avg8_UV_Q15_ToU8(avg0, avg1, v_cu, v_cv, v_uv_bias);
+                    if (is_nv) {
+                        const __m128i hi = _mm_srli_si128(uv8, 8);
+                        const __m128i interleaved = nv_swap ? _mm_unpacklo_epi8(hi, uv8) : _mm_unpacklo_epi8(uv8, hi);
+                        _mm_storeu_si128((SDL_m128i_u *)(dst_uv + x), interleaved);
+                    } else {
+                        _mm_storel_epi64((SDL_m128i_u *)(dst_u + (x >> 1)), uv8);
+                        _mm_storel_epi64((SDL_m128i_u *)(dst_v + (x >> 1)), _mm_srli_si128(uv8, 8));
+                    }
+                }
+            }
+
+            for (; x + 1 < width; x += 2) {
+                const Uint32 p00 = ReadPixel32Unaligned(row0, (size_t)x);
+                const Uint32 p01 = ReadPixel32Unaligned(row0, (size_t)(x + 1));
+                const Uint32 p10 = ReadPixel32Unaligned(row1, (size_t)x);
+                const Uint32 p11 = ReadPixel32Unaligned(row1, (size_t)(x + 1));
+                const Uint32 r00 = (p00 >> r_shift) & 0xFFu, g00 = (p00 >> g_shift) & 0xFFu, b00 = (p00 >> b_shift) & 0xFFu;
+                const Uint32 r01 = (p01 >> r_shift) & 0xFFu, g01 = (p01 >> g_shift) & 0xFFu, b01 = (p01 >> b_shift) & 0xFFu;
+                const Uint32 r10 = (p10 >> r_shift) & 0xFFu, g10 = (p10 >> g_shift) & 0xFFu, b10 = (p10 >> b_shift) & 0xFFu;
+                const Uint32 r11 = (p11 >> r_shift) & 0xFFu, g11 = (p11 >> g_shift) & 0xFFu, b11 = (p11 >> b_shift) & 0xFFu;
+                const Uint32 r = (r00 + r01 + r10 + r11) >> 2;
+                const Uint32 g = (g00 + g01 + g10 + g11) >> 2;
+                const Uint32 b = (b00 + b01 + b10 + b11) >> 2;
+                dst_y0[x] = MAKE_Y_SCALAR(r00, g00, b00);
+                dst_y0[x + 1] = MAKE_Y_SCALAR(r01, g01, b01);
+                dst_y1[x] = MAKE_Y_SCALAR(r10, g10, b10);
+                dst_y1[x + 1] = MAKE_Y_SCALAR(r11, g11, b11);
+                if (is_nv) {
+                    if (nv_swap) {
+                        dst_uv[x] = MAKE_V_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_U_SCALAR(r, g, b);
+                    } else {
+                        dst_uv[x] = MAKE_U_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_V_SCALAR(r, g, b);
+                    }
+                } else {
+                    dst_u[x >> 1] = MAKE_U_SCALAR(r, g, b);
+                    dst_v[x >> 1] = MAKE_V_SCALAR(r, g, b);
+                }
+            }
+            if (x < width) {
+                const Uint32 p00 = ReadPixel32Unaligned(row0, (size_t)x);
+                const Uint32 p10 = ReadPixel32Unaligned(row1, (size_t)x);
+                const Uint32 r00 = (p00 >> r_shift) & 0xFFu, g00 = (p00 >> g_shift) & 0xFFu, b00 = (p00 >> b_shift) & 0xFFu;
+                const Uint32 r10 = (p10 >> r_shift) & 0xFFu, g10 = (p10 >> g_shift) & 0xFFu, b10 = (p10 >> b_shift) & 0xFFu;
+                const Uint32 r = (r00 + r10) >> 1;
+                const Uint32 g = (g00 + g10) >> 1;
+                const Uint32 b = (b00 + b10) >> 1;
+                dst_y0[x] = MAKE_Y_SCALAR(r00, g00, b00);
+                dst_y1[x] = MAKE_Y_SCALAR(r10, g10, b10);
+                if (is_nv) {
+                    if (nv_swap) {
+                        dst_uv[x] = MAKE_V_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_U_SCALAR(r, g, b);
+                    } else {
+                        dst_uv[x] = MAKE_U_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_V_SCALAR(r, g, b);
+                    }
+                } else {
+                    dst_u[x >> 1] = MAKE_U_SCALAR(r, g, b);
+                    dst_v[x >> 1] = MAKE_V_SCALAR(r, g, b);
+                }
+            }
+        }
+
+        if (height & 1) {
+            const Uint8 *row0 = (const Uint8 *)src + (size_t)j * (size_t)src_pitch;
+            Uint8 *dst_y0 = plane_y + (size_t)j * (size_t)y_stride;
+            Uint8 *dst_u = plane_u + (size_t)(j >> 1) * (size_t)uv_stride;
+            Uint8 *dst_v = plane_v + (size_t)(j >> 1) * (size_t)uv_stride;
+            Uint8 *dst_uv = plane_uv + (size_t)(j >> 1) * (size_t)uv_stride;
+            int x = 0;
+
+            for (; x + 16 <= width; x += 16) {
+                const __m256i r0_0 = _mm256_loadu_si256((const SDL_m256i_u *)(row0 + (size_t)x * 4u));
+                const __m256i r0_1 = _mm256_loadu_si256((const SDL_m256i_u *)(row0 + (size_t)(x + 8) * 4u));
+                const __m256i p0_lo = _mm256_unpacklo_epi8(r0_0, v_zero);
+                const __m256i p0_hi = _mm256_unpackhi_epi8(r0_0, v_zero);
+                const __m256i p1_lo = _mm256_unpacklo_epi8(r0_1, v_zero);
+                const __m256i p1_hi = _mm256_unpackhi_epi8(r0_1, v_zero);
+
+                _mm_storeu_si128((SDL_m128i_u *)(dst_y0 + x), RGB16_DotQ15_ToU8(p0_lo, p0_hi, p1_lo, p1_hi, v_cy, v_y_bias));
+                {
+                    const __m256i avg0 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_unpacklo_epi64(p0_lo, p0_hi), _mm256_unpackhi_epi64(p0_lo, p0_hi)), 1);
+                    const __m256i avg1 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_unpacklo_epi64(p1_lo, p1_hi), _mm256_unpackhi_epi64(p1_lo, p1_hi)), 1);
+                    const __m128i uv8 = Avg8_UV_Q15_ToU8(avg0, avg1, v_cu, v_cv, v_uv_bias);
+                    if (is_nv) {
+                        const __m128i hi = _mm_srli_si128(uv8, 8);
+                        const __m128i interleaved = nv_swap ? _mm_unpacklo_epi8(hi, uv8) : _mm_unpacklo_epi8(uv8, hi);
+                        _mm_storeu_si128((SDL_m128i_u *)(dst_uv + x), interleaved);
+                    } else {
+                        _mm_storel_epi64((SDL_m128i_u *)(dst_u + (x >> 1)), uv8);
+                        _mm_storel_epi64((SDL_m128i_u *)(dst_v + (x >> 1)), _mm_srli_si128(uv8, 8));
+                    }
+                }
+            }
+            for (; x + 1 < width; x += 2) {
+                const Uint32 p00 = ReadPixel32Unaligned(row0, (size_t)x);
+                const Uint32 p01 = ReadPixel32Unaligned(row0, (size_t)(x + 1));
+                const Uint32 r00 = (p00 >> r_shift) & 0xFFu, g00 = (p00 >> g_shift) & 0xFFu, b00 = (p00 >> b_shift) & 0xFFu;
+                const Uint32 r01 = (p01 >> r_shift) & 0xFFu, g01 = (p01 >> g_shift) & 0xFFu, b01 = (p01 >> b_shift) & 0xFFu;
+                const Uint32 r = (r00 + r01) >> 1;
+                const Uint32 g = (g00 + g01) >> 1;
+                const Uint32 b = (b00 + b01) >> 1;
+                dst_y0[x] = MAKE_Y_SCALAR(r00, g00, b00);
+                dst_y0[x + 1] = MAKE_Y_SCALAR(r01, g01, b01);
+                if (is_nv) {
+                    if (nv_swap) {
+                        dst_uv[x] = MAKE_V_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_U_SCALAR(r, g, b);
+                    } else {
+                        dst_uv[x] = MAKE_U_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_V_SCALAR(r, g, b);
+                    }
+                } else {
+                    dst_u[x >> 1] = MAKE_U_SCALAR(r, g, b);
+                    dst_v[x >> 1] = MAKE_V_SCALAR(r, g, b);
+                }
+            }
+            if (x < width) {
+                const Uint32 p00 = ReadPixel32Unaligned(row0, (size_t)x);
+                const Uint32 r = (p00 >> r_shift) & 0xFFu, g = (p00 >> g_shift) & 0xFFu, b = (p00 >> b_shift) & 0xFFu;
+                dst_y0[x] = MAKE_Y_SCALAR(r, g, b);
+                if (is_nv) {
+                    if (nv_swap) {
+                        dst_uv[x] = MAKE_V_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_U_SCALAR(r, g, b);
+                    } else {
+                        dst_uv[x] = MAKE_U_SCALAR(r, g, b);
+                        dst_uv[x + 1] = MAKE_V_SCALAR(r, g, b);
+                    }
+                } else {
+                    dst_u[x >> 1] = MAKE_U_SCALAR(r, g, b);
+                    dst_v[x >> 1] = MAKE_V_SCALAR(r, g, b);
+                }
+            }
+        }
+        _mm256_zeroupper();
+        return true;
+    }
+
+    case SDL_PIXELFORMAT_I444:
+    {
+        Uint8 *plane_y = NULL;
+        Uint8 *plane_u = NULL;
+        Uint8 *plane_v = NULL;
+        Uint32 y_stride = 0, uv_stride = 0;
+
+        if (!GetYUVPlanes(width, height, dst_format, dst, dst_pitch,
+                          (const Uint8 **)&plane_y, (const Uint8 **)&plane_u, (const Uint8 **)&plane_v,
+                          &y_stride, &uv_stride)) {
+            _mm256_zeroupper();
+            return false;
+        }
+
+        for (int j = 0; j < height; j++) {
+            const Uint8 *row = (const Uint8 *)src + (size_t)j * (size_t)src_pitch;
+            Uint8 *dst_y = plane_y + (size_t)j * (size_t)y_stride;
+            Uint8 *dst_u = plane_u + (size_t)j * (size_t)uv_stride;
+            Uint8 *dst_v = plane_v + (size_t)j * (size_t)uv_stride;
+            int x = 0;
+
+            for (; x + 16 <= width; x += 16) {
+                const __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(row + (size_t)x * 4u));
+                const __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(row + (size_t)(x + 8) * 4u));
+                const __m256i p0_lo = _mm256_unpacklo_epi8(p0, v_zero);
+                const __m256i p0_hi = _mm256_unpackhi_epi8(p0, v_zero);
+                const __m256i p1_lo = _mm256_unpacklo_epi8(p1, v_zero);
+                const __m256i p1_hi = _mm256_unpackhi_epi8(p1, v_zero);
+
+                _mm_storeu_si128((SDL_m128i_u *)(dst_y + x), RGB16_DotQ15_ToU8(p0_lo, p0_hi, p1_lo, p1_hi, v_cy, v_y_bias));
+                _mm_storeu_si128((SDL_m128i_u *)(dst_u + x), RGB16_DotQ15_ToU8(p0_lo, p0_hi, p1_lo, p1_hi, v_cu, v_uv_bias));
+                _mm_storeu_si128((SDL_m128i_u *)(dst_v + x), RGB16_DotQ15_ToU8(p0_lo, p0_hi, p1_lo, p1_hi, v_cv, v_uv_bias));
+            }
+            for (; x < width; x++) {
+                const Uint32 p = ReadPixel32Unaligned(row, (size_t)x);
+                const Uint32 r = (p >> r_shift) & 0xFFu, g = (p >> g_shift) & 0xFFu, b = (p >> b_shift) & 0xFFu;
+                dst_y[x] = MAKE_Y_SCALAR(r, g, b);
+                dst_u[x] = MAKE_U_SCALAR(r, g, b);
+                dst_v[x] = MAKE_V_SCALAR(r, g, b);
+            }
+        }
+        _mm256_zeroupper();
+        return true;
+    }
+
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    case SDL_PIXELFORMAT_YVYU:
+    {
+        const size_t row_size = 4u * (((size_t)width + 1u) / 2u);
+        const __m128i mask_ff128 = _mm_set1_epi16(0x00FF);
+        const __m128i zero128 = _mm_setzero_si128();
+
+        if ((size_t)dst_pitch < row_size) {
+            _mm256_zeroupper();
+            return SDL_SetError("Destination pitch is too small, expected at least %zu", row_size);
+        }
+
+        for (int j = 0; j < height; j++) {
+            const Uint8 *row = (const Uint8 *)src + (size_t)j * (size_t)src_pitch;
+            Uint8 *dst_row = (Uint8 *)dst + (size_t)j * (size_t)dst_pitch;
+            int x = 0;
+
+            for (; x + 16 <= width; x += 16) {
+                const __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(row + (size_t)x * 4u));
+                const __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(row + (size_t)(x + 8) * 4u));
+                const __m256i p0_lo = _mm256_unpacklo_epi8(p0, v_zero);
+                const __m256i p0_hi = _mm256_unpackhi_epi8(p0, v_zero);
+                const __m256i p1_lo = _mm256_unpacklo_epi8(p1, v_zero);
+                const __m256i p1_hi = _mm256_unpackhi_epi8(p1, v_zero);
+
+                const __m128i y8 = RGB16_DotQ15_ToU8(p0_lo, p0_hi, p1_lo, p1_hi, v_cy, v_y_bias);
+                const __m256i avg0 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_unpacklo_epi64(p0_lo, p0_hi), _mm256_unpackhi_epi64(p0_lo, p0_hi)), 1);
+                const __m256i avg1 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_unpacklo_epi64(p1_lo, p1_hi), _mm256_unpackhi_epi64(p1_lo, p1_hi)), 1);
+                const __m128i uv8 = Avg8_UV_Q15_ToU8(avg0, avg1, v_cu, v_cv, v_uv_bias);
+                const __m128i u8 = uv8;
+                const __m128i v8 = _mm_srli_si128(uv8, 8);
+                const __m128i y_even = _mm_packus_epi16(_mm_and_si128(y8, mask_ff128), zero128);
+                const __m128i y_odd = _mm_packus_epi16(_mm_srli_epi16(y8, 8), zero128);
+                __m128i c01, c23;
+                if (dst_format == SDL_PIXELFORMAT_YUY2) {
+                    c01 = _mm_unpacklo_epi8(y_even, u8);
+                    c23 = _mm_unpacklo_epi8(y_odd, v8);
+                } else if (dst_format == SDL_PIXELFORMAT_UYVY) {
+                    c01 = _mm_unpacklo_epi8(u8, y_even);
+                    c23 = _mm_unpacklo_epi8(v8, y_odd);
+                } else {
+                    c01 = _mm_unpacklo_epi8(y_even, v8);
+                    c23 = _mm_unpacklo_epi8(y_odd, u8);
+                }
+                _mm_storeu_si128((SDL_m128i_u *)(dst_row + (size_t)x * 2u), _mm_unpacklo_epi16(c01, c23));
+                _mm_storeu_si128((SDL_m128i_u *)(dst_row + (size_t)x * 2u + 16u), _mm_unpackhi_epi16(c01, c23));
+            }
+            for (; x + 1 < width; x += 2) {
+                const Uint32 p0 = ReadPixel32Unaligned(row, (size_t)x);
+                const Uint32 p1 = ReadPixel32Unaligned(row, (size_t)(x + 1));
+                const Uint32 r0 = (p0 >> r_shift) & 0xFFu, g0 = (p0 >> g_shift) & 0xFFu, b0 = (p0 >> b_shift) & 0xFFu;
+                const Uint32 r1 = (p1 >> r_shift) & 0xFFu, g1 = (p1 >> g_shift) & 0xFFu, b1 = (p1 >> b_shift) & 0xFFu;
+                const Uint32 R = (r0 + r1) >> 1, G = (g0 + g1) >> 1, B = (b0 + b1) >> 1;
+                Uint8 *out = dst_row + (size_t)x * 2u;
+                if (dst_format == SDL_PIXELFORMAT_YUY2) {
+                    out[0] = MAKE_Y_SCALAR(r0, g0, b0);
+                    out[1] = MAKE_U_SCALAR(R, G, B);
+                    out[2] = MAKE_Y_SCALAR(r1, g1, b1);
+                    out[3] = MAKE_V_SCALAR(R, G, B);
+                } else if (dst_format == SDL_PIXELFORMAT_UYVY) {
+                    out[0] = MAKE_U_SCALAR(R, G, B);
+                    out[1] = MAKE_Y_SCALAR(r0, g0, b0);
+                    out[2] = MAKE_V_SCALAR(R, G, B);
+                    out[3] = MAKE_Y_SCALAR(r1, g1, b1);
+                } else {
+                    out[0] = MAKE_Y_SCALAR(r0, g0, b0);
+                    out[1] = MAKE_V_SCALAR(R, G, B);
+                    out[2] = MAKE_Y_SCALAR(r1, g1, b1);
+                    out[3] = MAKE_U_SCALAR(R, G, B);
+                }
+            }
+            if (x < width) {
+                const Uint32 p0 = ReadPixel32Unaligned(row, (size_t)x);
+                const Uint32 r = (p0 >> r_shift) & 0xFFu, g = (p0 >> g_shift) & 0xFFu, b = (p0 >> b_shift) & 0xFFu;
+                Uint8 *out = dst_row + (size_t)x * 2u;
+                const Uint8 Y = MAKE_Y_SCALAR(r, g, b);
+                const Uint8 U = MAKE_U_SCALAR(r, g, b);
+                const Uint8 V = MAKE_V_SCALAR(r, g, b);
+                if (dst_format == SDL_PIXELFORMAT_YUY2) {
+                    out[0] = Y; out[1] = U; out[2] = Y; out[3] = V;
+                } else if (dst_format == SDL_PIXELFORMAT_UYVY) {
+                    out[0] = U; out[1] = Y; out[2] = V; out[3] = Y;
+                } else {
+                    out[0] = Y; out[1] = V; out[2] = Y; out[3] = U;
+                }
+            }
+        }
+        _mm256_zeroupper();
+        return true;
+    }
+
+    default:
+        _mm256_zeroupper();
+        return SDL_SetError("Unsupported YUV destination format: %s", SDL_GetPixelFormatName(dst_format));
+    }
+
+#undef MAKE_Y_SCALAR
+#undef MAKE_U_SCALAR
+#undef MAKE_V_SCALAR
+}
+#endif
+
+static bool SDL_ConvertPixels_RGB8888_to_YUV(int width, int height, SDL_PixelFormat src_format, const void *src, int src_pitch, SDL_PixelFormat dst_format, void *dst, int dst_pitch, YCbCrType yuv_type)
+{
+    int r_shift = 16, g_shift = 8, b_shift = 0;
+    if (!GetRGB8888Shifts(src_format, &r_shift, &g_shift, &b_shift)) {
+        return SDL_SetError("Unsupported RGB source format: %s", SDL_GetPixelFormatName(src_format));
+    }
+
+#if defined(SDL_AVX2_INTRINSICS) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
+    if (SDL_HasAVX2() && width >= 16) {
+        return SDL_ConvertPixels_RGB8888_to_YUV_AVX2(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch, yuv_type, r_shift, g_shift, b_shift);
+    }
+#endif
+
+    const ptrdiff_t src_pitch_x_2 = (ptrdiff_t)src_pitch * 2;
     const int height_half = height / 2;
     const int height_remainder = (height & 0x1);
     const int width_half = width / 2;
@@ -986,50 +1570,50 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
     const struct RGB2YUVFactors *cvt = &RGB2YUVFactorTables[yuv_type];
 
 #define MAKE_Y(r, g, b) (Uint8)SDL_clamp(((int)(cvt->y[0] * (r) + cvt->y[1] * (g) + cvt->y[2] * (b) + 0.5f) + cvt->y_offset), 0, 255)
-#define MAKE_U(r, g, b) (Uint8)SDL_clamp(((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 0.5f) + 128), 0, 255)
-#define MAKE_V(r, g, b) (Uint8)SDL_clamp(((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 0.5f) + 128), 0, 255)
+#define MAKE_U(r, g, b) (Uint8)SDL_clamp((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 128.5f), 0, 255)
+#define MAKE_V(r, g, b) (Uint8)SDL_clamp((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 128.5f), 0, 255)
 
-#define READ_2x2_PIXELS                                                                                     \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];                                                    \
-    const Uint32 p2 = ((const Uint32 *)curr_row)[2 * i + 1];                                                \
-    const Uint32 p3 = ((const Uint32 *)next_row)[2 * i];                                                    \
-    const Uint32 p4 = ((const Uint32 *)next_row)[2 * i + 1];                                                \
-    const Uint32 r = ((p1 & 0x00ff0000) + (p2 & 0x00ff0000) + (p3 & 0x00ff0000) + (p4 & 0x00ff0000)) >> 18; \
-    const Uint32 g = ((p1 & 0x0000ff00) + (p2 & 0x0000ff00) + (p3 & 0x0000ff00) + (p4 & 0x0000ff00)) >> 10; \
-    const Uint32 b = ((p1 & 0x000000ff) + (p2 & 0x000000ff) + (p3 & 0x000000ff) + (p4 & 0x000000ff)) >> 2
+#define READ_2x2_PIXELS                                                                                                            \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));                                                             \
+    const Uint32 p2 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i + 1));                                                         \
+    const Uint32 p3 = ReadPixel32Unaligned(next_row, (size_t)(2 * i));                                                             \
+    const Uint32 p4 = ReadPixel32Unaligned(next_row, (size_t)(2 * i + 1));                                                         \
+    const Uint32 r = (((p1 >> r_shift) & 0xFFu) + ((p2 >> r_shift) & 0xFFu) + ((p3 >> r_shift) & 0xFFu) + ((p4 >> r_shift) & 0xFFu)) >> 2; \
+    const Uint32 g = (((p1 >> g_shift) & 0xFFu) + ((p2 >> g_shift) & 0xFFu) + ((p3 >> g_shift) & 0xFFu) + ((p4 >> g_shift) & 0xFFu)) >> 2; \
+    const Uint32 b = (((p1 >> b_shift) & 0xFFu) + ((p2 >> b_shift) & 0xFFu) + ((p3 >> b_shift) & 0xFFu) + ((p4 >> b_shift) & 0xFFu)) >> 2
 
-#define READ_2x1_PIXELS                                             \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];            \
-    const Uint32 p2 = ((const Uint32 *)next_row)[2 * i];            \
-    const Uint32 r = ((p1 & 0x00ff0000) + (p2 & 0x00ff0000)) >> 17; \
-    const Uint32 g = ((p1 & 0x0000ff00) + (p2 & 0x0000ff00)) >> 9;  \
-    const Uint32 b = ((p1 & 0x000000ff) + (p2 & 0x000000ff)) >> 1
+#define READ_2x1_PIXELS                                                                           \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));                            \
+    const Uint32 p2 = ReadPixel32Unaligned(next_row, (size_t)(2 * i));                            \
+    const Uint32 r = (((p1 >> r_shift) & 0xFFu) + ((p2 >> r_shift) & 0xFFu)) >> 1;                \
+    const Uint32 g = (((p1 >> g_shift) & 0xFFu) + ((p2 >> g_shift) & 0xFFu)) >> 1;                \
+    const Uint32 b = (((p1 >> b_shift) & 0xFFu) + ((p2 >> b_shift) & 0xFFu)) >> 1
 
-#define READ_1x2_PIXELS                                             \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];            \
-    const Uint32 p2 = ((const Uint32 *)curr_row)[2 * i + 1];        \
-    const Uint32 r = ((p1 & 0x00ff0000) + (p2 & 0x00ff0000)) >> 17; \
-    const Uint32 g = ((p1 & 0x0000ff00) + (p2 & 0x0000ff00)) >> 9;  \
-    const Uint32 b = ((p1 & 0x000000ff) + (p2 & 0x000000ff)) >> 1
+#define READ_1x2_PIXELS                                                                           \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));                            \
+    const Uint32 p2 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i + 1));                        \
+    const Uint32 r = (((p1 >> r_shift) & 0xFFu) + ((p2 >> r_shift) & 0xFFu)) >> 1;                \
+    const Uint32 g = (((p1 >> g_shift) & 0xFFu) + ((p2 >> g_shift) & 0xFFu)) >> 1;                \
+    const Uint32 b = (((p1 >> b_shift) & 0xFFu) + ((p2 >> b_shift) & 0xFFu)) >> 1
 
-#define READ_1x1_PIXEL                                  \
-    const Uint32 p = ((const Uint32 *)curr_row)[2 * i]; \
-    const Uint32 r = (p & 0x00ff0000) >> 16;            \
-    const Uint32 g = (p & 0x0000ff00) >> 8;             \
-    const Uint32 b = (p & 0x000000ff)
+#define READ_1x1_PIXEL                                                         \
+    const Uint32 p = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));          \
+    const Uint32 r = (p >> r_shift) & 0xFFu;                                   \
+    const Uint32 g = (p >> g_shift) & 0xFFu;                                   \
+    const Uint32 b = (p >> b_shift) & 0xFFu
 
-#define READ_TWO_RGB_PIXELS                                  \
-    const Uint32 p = ((const Uint32 *)curr_row)[2 * i];      \
-    const Uint32 r = (p & 0x00ff0000) >> 16;                 \
-    const Uint32 g = (p & 0x0000ff00) >> 8;                  \
-    const Uint32 b = (p & 0x000000ff);                       \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i + 1]; \
-    const Uint32 r1 = (p1 & 0x00ff0000) >> 16;               \
-    const Uint32 g1 = (p1 & 0x0000ff00) >> 8;                \
-    const Uint32 b1 = (p1 & 0x000000ff);                     \
-    const Uint32 R = (r + r1) / 2;                           \
-    const Uint32 G = (g + g1) / 2;                           \
-    const Uint32 B = (b + b1) / 2
+#define READ_TWO_RGB_PIXELS                                                    \
+    const Uint32 p = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));          \
+    const Uint32 r = (p >> r_shift) & 0xFFu;                                   \
+    const Uint32 g = (p >> g_shift) & 0xFFu;                                   \
+    const Uint32 b = (p >> b_shift) & 0xFFu;                                   \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i + 1));     \
+    const Uint32 r1 = (p1 >> r_shift) & 0xFFu;                                 \
+    const Uint32 g1 = (p1 >> g_shift) & 0xFFu;                                 \
+    const Uint32 b1 = (p1 >> b_shift) & 0xFFu;                                 \
+    const Uint32 R = (r + r1) >> 1;                                            \
+    const Uint32 G = (g + g1) >> 1;                                            \
+    const Uint32 B = (b + b1) >> 1
 
 #define READ_ONE_RGB_PIXEL READ_1x1_PIXEL
 
@@ -1054,18 +1638,18 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
             return false;
         }
 
-        plane_interleaved_uv = (plane_y + height * y_stride);
-        y_skip = (y_stride - width);
+        plane_interleaved_uv = (dst_format == SDL_PIXELFORMAT_NV21) ? plane_v : plane_u;
+        y_skip = (y_stride - (Uint32)width);
 
         curr_row = (const Uint8 *)src;
 
         // Write Y plane
         for (j = 0; j < height; j++) {
             for (i = 0; i < width; i++) {
-                const Uint32 p1 = ((const Uint32 *)curr_row)[i];
-                const Uint32 r = (p1 & 0x00ff0000) >> 16;
-                const Uint32 g = (p1 & 0x0000ff00) >> 8;
-                const Uint32 b = (p1 & 0x000000ff);
+                const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)i);
+                const Uint32 r = (p1 >> r_shift) & 0xFFu;
+                const Uint32 g = (p1 >> g_shift) & 0xFFu;
+                const Uint32 b = (p1 >> b_shift) & 0xFFu;
                 *plane_y++ = MAKE_Y(r, g, b);
             }
             plane_y += y_skip;
@@ -1078,7 +1662,7 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
 
         if (dst_format == SDL_PIXELFORMAT_YV12 || dst_format == SDL_PIXELFORMAT_IYUV) {
             // Write UV planes, not interleaved
-            uv_skip = (uv_stride - (width + 1) / 2);
+            uv_skip = (uv_stride - (Uint32)((width + 1) / 2));
             for (j = 0; j < height_half; j++) {
                 for (i = 0; i < width_half; i++) {
                     READ_2x2_PIXELS;
@@ -1111,13 +1695,13 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
             }
         } else if (dst_format == SDL_PIXELFORMAT_I444) {
             // Write UV planes, not interleaved
-            uv_skip = (uv_stride - width);
+            uv_skip = (uv_stride - (Uint32)width);
             for (j = 0; j < height; j++) {
                 for (i = 0; i < width; i++) {
-                    const Uint32 p1 = ((const Uint32 *)curr_row)[i];
-                    const Uint32 r = (p1 & 0x00ff0000) >> 16;
-                    const Uint32 g = (p1 & 0x0000ff00) >> 8;
-                    const Uint32 b = (p1 & 0x000000ff);
+                    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)i);
+                    const Uint32 r = (p1 >> r_shift) & 0xFFu;
+                    const Uint32 g = (p1 >> g_shift) & 0xFFu;
+                    const Uint32 b = (p1 >> b_shift) & 0xFFu;
                     *plane_u++ = MAKE_U(r, g, b);
                     *plane_v++ = MAKE_V(r, g, b);
                 }
@@ -1126,7 +1710,7 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
                 curr_row += src_pitch;
             }
         } else if (dst_format == SDL_PIXELFORMAT_NV12) {
-            uv_skip = (uv_stride - ((width + 1) / 2) * 2);
+            uv_skip = (uv_stride - (Uint32)(((width + 1) / 2) * 2));
             for (j = 0; j < height_half; j++) {
                 for (i = 0; i < width_half; i++) {
                     READ_2x2_PIXELS;
@@ -1155,7 +1739,7 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
                 }
             }
         } else /* dst_format == SDL_PIXELFORMAT_NV21 */ {
-            uv_skip = (uv_stride - ((width + 1) / 2) * 2);
+            uv_skip = (uv_stride - (Uint32)(((width + 1) / 2) * 2));
             for (j = 0; j < height_half; j++) {
                 for (i = 0; i < width_half; i++) {
                     READ_2x2_PIXELS;
@@ -1192,13 +1776,13 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
     {
         const Uint8 *curr_row = (const Uint8 *)src;
         Uint8 *plane = (Uint8 *)dst;
-        const int row_size = (4 * ((width + 1) / 2));
-        int plane_skip;
+        const size_t row_size = (4u * (((size_t)width + 1u) / 2u));
+        size_t plane_skip;
 
-        if (dst_pitch < row_size) {
-            return SDL_SetError("Destination pitch is too small, expected at least %d", row_size);
+        if ((size_t)dst_pitch < row_size) {
+            return SDL_SetError("Destination pitch is too small, expected at least %zu", row_size);
         }
-        plane_skip = (dst_pitch - row_size);
+        plane_skip = ((size_t)dst_pitch - row_size);
 
         // Write YUV plane, packed
         if (dst_format == SDL_PIXELFORMAT_YUY2) {
@@ -1284,7 +1868,7 @@ static bool SDL_ConvertPixels_XRGB8888_to_YUV(int width, int height, const void 
 
 static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const void *src, int src_pitch, SDL_PixelFormat dst_format, void *dst, int dst_pitch, YCbCrType yuv_type)
 {
-    const int src_pitch_x_2 = src_pitch * 2;
+    const ptrdiff_t src_pitch_x_2 = (ptrdiff_t)src_pitch * 2;
     const int height_half = height / 2;
     const int height_remainder = (height & 0x1);
     const int width_half = width / 2;
@@ -1294,36 +1878,36 @@ static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const v
     const struct RGB2YUVFactors *cvt = &RGB2YUVFactorTables[yuv_type];
 
 #define MAKE_Y(r, g, b) (Uint16)(SDL_clamp((int)(cvt->y[0] * (r) + cvt->y[1] * (g) + cvt->y[2] * (b) + 0.5f) + (cvt->y_offset << 2), 0, 1023) << 6)
-#define MAKE_U(r, g, b) (Uint16)(SDL_clamp((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 0.5f) + 512, 0, 1023) << 6)
-#define MAKE_V(r, g, b) (Uint16)(SDL_clamp((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 0.5f) + 512, 0, 1023) << 6)
+#define MAKE_U(r, g, b) (Uint16)(SDL_clamp((int)(cvt->u[0] * (r) + cvt->u[1] * (g) + cvt->u[2] * (b) + 512.5f), 0, 1023) << 6)
+#define MAKE_V(r, g, b) (Uint16)(SDL_clamp((int)(cvt->v[0] * (r) + cvt->v[1] * (g) + cvt->v[2] * (b) + 512.5f), 0, 1023) << 6)
 
 #define READ_2x2_PIXELS                                                                                     \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];                                                    \
-    const Uint32 p2 = ((const Uint32 *)curr_row)[2 * i + 1];                                                \
-    const Uint32 p3 = ((const Uint32 *)next_row)[2 * i];                                                    \
-    const Uint32 p4 = ((const Uint32 *)next_row)[2 * i + 1];                                                \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));                                      \
+    const Uint32 p2 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i + 1));                                  \
+    const Uint32 p3 = ReadPixel32Unaligned(next_row, (size_t)(2 * i));                                      \
+    const Uint32 p4 = ReadPixel32Unaligned(next_row, (size_t)(2 * i + 1));                                  \
     const Uint32 r = ((p1 & 0x000003ff) + (p2 & 0x000003ff) + (p3 & 0x000003ff) + (p4 & 0x000003ff)) >> 2;  \
     const Uint32 g = ((p1 & 0x000ffc00) + (p2 & 0x000ffc00) + (p3 & 0x000ffc00) + (p4 & 0x000ffc00)) >> 12; \
     const Uint32 b = ((p1 & 0x3ff00000) + (p2 & 0x3ff00000) + (p3 & 0x3ff00000) + (p4 & 0x3ff00000)) >> 22
 
 #define READ_2x1_PIXELS                                             \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];            \
-    const Uint32 p2 = ((const Uint32 *)next_row)[2 * i];            \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i)); \
+    const Uint32 p2 = ReadPixel32Unaligned(next_row, (size_t)(2 * i)); \
     const Uint32 r = ((p1 & 0x000003ff) + (p2 & 0x000003ff)) >> 1;  \
     const Uint32 g = ((p1 & 0x000ffc00) + (p2 & 0x000ffc00)) >> 11; \
     const Uint32 b = ((p1 & 0x3ff00000) + (p2 & 0x3ff00000)) >> 21
 
-#define READ_1x2_PIXELS                                             \
-    const Uint32 p1 = ((const Uint32 *)curr_row)[2 * i];            \
-    const Uint32 p2 = ((const Uint32 *)curr_row)[2 * i + 1];        \
-    const Uint32 r = ((p1 & 0x000003ff) + (p2 & 0x000003ff)) >> 1;  \
-    const Uint32 g = ((p1 & 0x000ffc00) + (p2 & 0x000ffc00)) >> 11; \
+#define READ_1x2_PIXELS                                                 \
+    const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));  \
+    const Uint32 p2 = ReadPixel32Unaligned(curr_row, (size_t)(2 * i + 1)); \
+    const Uint32 r = ((p1 & 0x000003ff) + (p2 & 0x000003ff)) >> 1;      \
+    const Uint32 g = ((p1 & 0x000ffc00) + (p2 & 0x000ffc00)) >> 11;     \
     const Uint32 b = ((p1 & 0x3ff00000) + (p2 & 0x3ff00000)) >> 21
 
-#define READ_1x1_PIXEL                                  \
-    const Uint32 p = ((const Uint32 *)curr_row)[2 * i]; \
-    const Uint32 r = (p & 0x000003ff);                  \
-    const Uint32 g = (p & 0x000ffc00) >> 10;            \
+#define READ_1x1_PIXEL                                                  \
+    const Uint32 p = ReadPixel32Unaligned(curr_row, (size_t)(2 * i));   \
+    const Uint32 r = (p & 0x000003ff);                                  \
+    const Uint32 g = (p & 0x000ffc00) >> 10;                            \
     const Uint32 b = (p & 0x3ff00000) >> 20
 
     const Uint8 *curr_row, *next_row;
@@ -1341,19 +1925,19 @@ static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const v
         return false;
     }
     plane_y = (Uint16 *)(void *)plane_y_bytes;
+    plane_interleaved_uv = (Uint16 *)(void *)plane_u_bytes;
 
     y_stride /= sizeof(Uint16);
     uv_stride /= sizeof(Uint16);
 
-    plane_interleaved_uv = (plane_y + height * y_stride);
-    y_skip = (y_stride - width);
+    y_skip = (y_stride - (Uint32)width);
 
     curr_row = (const Uint8 *)src;
 
     // Write Y plane
     for (j = 0; j < height; j++) {
         for (i = 0; i < width; i++) {
-            const Uint32 p1 = ((const Uint32 *)curr_row)[i];
+            const Uint32 p1 = ReadPixel32Unaligned(curr_row, (size_t)i);
             const Uint32 r = (p1 >>  0) & 0x03ff;
             const Uint32 g = (p1 >> 10) & 0x03ff;
             const Uint32 b = (p1 >> 20) & 0x03ff;
@@ -1367,7 +1951,7 @@ static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const v
     next_row = (const Uint8 *)src;
     next_row += src_pitch;
 
-    uv_skip = (uv_stride - ((width + 1) / 2) * 2);
+    uv_skip = (uv_stride - (Uint32)(((width + 1) / 2) * 2));
     for (j = 0; j < height_half; j++) {
         for (i = 0; i < width_half; i++) {
             READ_2x2_PIXELS;
@@ -1406,33 +1990,67 @@ static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const v
     return true;
 }
 
+static bool IsSupportedRGBtoYUVDestFormat(SDL_PixelFormat dst_format)
+{
+    switch (dst_format) {
+    case SDL_PIXELFORMAT_YV12:
+    case SDL_PIXELFORMAT_IYUV:
+    case SDL_PIXELFORMAT_I444:
+    case SDL_PIXELFORMAT_NV12:
+    case SDL_PIXELFORMAT_NV21:
+    case SDL_PIXELFORMAT_YUY2:
+    case SDL_PIXELFORMAT_UYVY:
+    case SDL_PIXELFORMAT_YVYU:
+    case SDL_PIXELFORMAT_P010:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
                                   SDL_PixelFormat src_format, SDL_Colorspace src_colorspace, SDL_PropertiesID src_properties, const void *src, int src_pitch,
                                   SDL_PixelFormat dst_format, SDL_Colorspace dst_colorspace, SDL_PropertiesID dst_properties, void *dst, int dst_pitch)
 {
     YCbCrType yuv_type = YCBCR_601_LIMITED;
+    int r_shift, g_shift, b_shift;
 
+    if (width < 0) {
+        return SDL_InvalidParamError("width");
+    }
+    if (height < 0) {
+        return SDL_InvalidParamError("height");
+    }
+    if (src_pitch < 0) {
+        return SDL_InvalidParamError("src_pitch");
+    }
+    if (!IsSupportedRGBtoYUVDestFormat(dst_format)) {
+        return SDL_SetError("Unsupported YUV destination format: %s", SDL_GetPixelFormatName(dst_format));
+    }
+    if (!ValidateYUVPitch(width, height, dst_format, dst_pitch, "dst_pitch")) {
+        return false;
+    }
     if (!GetYUVConversionType(dst_colorspace, width, height, GetYUVBitsPerPixel(dst_format), &yuv_type)) {
         return false;
     }
-
-#if 0 // Doesn't handle odd widths
-    // RGB24 to FOURCC
-    if (src_format == SDL_PIXELFORMAT_RGB24) {
-        Uint8 *y;
-        Uint8 *u;
-        Uint8 *v;
-        Uint32 y_stride;
-        Uint32 uv_stride;
-
-        if (GetYUVPlanes(width, height, dst_format, dst, dst_pitch, (const Uint8 **)&y, (const Uint8 **)&u, (const Uint8 **)&v, &y_stride, &uv_stride) < 0) {
-            return false;
-        }
-
-        rgb24_yuv420_std(width, height, src, src_pitch, y, u, v, y_stride, uv_stride, yuv_type);
+    if (width == 0 || height == 0) {
         return true;
     }
-#endif
+    if (!src) {
+        return SDL_InvalidParamError("src");
+    }
+    if (!dst) {
+        return SDL_InvalidParamError("dst");
+    }
+    {
+        const size_t src_bpp = (size_t)SDL_BYTESPERPIXEL(src_format);
+        if (src_bpp > 0) {
+            size_t min_src_pitch = 0;
+            if (!SDL_size_mul_check_overflow((size_t)width, src_bpp, &min_src_pitch) || (size_t)src_pitch < min_src_pitch) {
+                return SDL_SetError("Source pitch is too small, expected at least %zu", min_src_pitch);
+            }
+        }
+    }
 
     const SDL_Colorspace rgb_colorspace = GetOutputRGBColorspace(dst_colorspace);
 
@@ -1456,11 +2074,12 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
     }
 
     if (dst_format == SDL_PIXELFORMAT_P010) {
-        if (src_format == SDL_PIXELFORMAT_XBGR2101010 && src_colorspace == rgb_colorspace) {
+        if ((src_format == SDL_PIXELFORMAT_XBGR2101010 || src_format == SDL_PIXELFORMAT_ABGR2101010) &&
+            src_colorspace == rgb_colorspace) {
             return SDL_ConvertPixels_XBGR2101010_to_P010(width, height, src, src_pitch, dst_format, dst, dst_pitch, yuv_type);
         }
 
-        // We currently only support converting from XBGR2101010 to P010
+        // Convert to XBGR2101010 then P010
         bool result;
         void *tmp;
         size_t tmp_pitch_sz = 0;
@@ -1491,13 +2110,13 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
         return result;
     }
 
-    // ARGB8888 to FOURCC
-    if ((src_format == SDL_PIXELFORMAT_ARGB8888 || src_format == SDL_PIXELFORMAT_XRGB8888) &&
+    // Any packed 8888 RGB format directly to FOURCC (zero temp allocation)
+    if (GetRGB8888Shifts(src_format, &r_shift, &g_shift, &b_shift) &&
         src_colorspace == rgb_colorspace) {
-        return SDL_ConvertPixels_XRGB8888_to_YUV(width, height, src, src_pitch, dst_format, dst, dst_pitch, yuv_type);
+        return SDL_ConvertPixels_RGB8888_to_YUV(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch, yuv_type);
     }
 
-    // not ARGB8888 to FOURCC : need an intermediate conversion
+    // Need an intermediate conversion to XRGB8888
     {
         bool result;
         void *tmp;
@@ -1524,7 +2143,7 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
         }
 
         // convert tmp/XRGB8888 to dst/FOURCC
-        result = SDL_ConvertPixels_XRGB8888_to_YUV(width, height, tmp, tmp_pitch, dst_format, dst, dst_pitch, yuv_type);
+        result = SDL_ConvertPixels_RGB8888_to_YUV(width, height, SDL_PIXELFORMAT_XRGB8888, tmp, tmp_pitch, dst_format, dst, dst_pitch, yuv_type);
         SDL_free(tmp);
         return result;
     }
@@ -1532,67 +2151,90 @@ bool SDL_ConvertPixels_RGB_to_YUV(int width, int height,
 
 static bool SDL_ConvertPixels_YUV_to_YUV_Copy(int width, int height, SDL_PixelFormat format, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
-    int i;
+    if (width <= 0 || height <= 0) {
+        return true;
+    }
 
     if (IsPlanar1x1Format(format)) {
-        // YUV planes
-        const size_t length = width * SDL_BYTESPERPIXEL(format);
-        for (i = height * 3; i--;) {
-            SDL_memcpy(dst, src, length);
-            src = (const Uint8 *)src + src_pitch;
-            dst = (Uint8 *)dst + dst_pitch;
+        const size_t length = (size_t)width * (size_t)SDL_BYTESPERPIXEL(format);
+        const size_t rows = (size_t)height * 3u;
+        if (src_pitch == dst_pitch && (size_t)src_pitch == length) {
+            SDL_memcpy(dst, src, length * rows);
+        } else {
+            const Uint8 *s = (const Uint8 *)src;
+            Uint8 *d = (Uint8 *)dst;
+            for (size_t i = rows; i--;) {
+                SDL_memcpy(d, s, length);
+                s += src_pitch;
+                d += dst_pitch;
+            }
         }
         return true;
     }
 
     if (IsPlanar2x2Format(format)) {
-        const int bpp = SDL_BYTESPERPIXEL(format);
-
-        // Y plane
-        const size_t length = width * bpp;
-        for (i = height; i--;) {
-            SDL_memcpy(dst, src, length);
-            src = (const Uint8 *)src + src_pitch;
-            dst = (Uint8 *)dst + dst_pitch;
-        }
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(format);
+        const size_t y_len = (size_t)width * bpp;
+        const Uint8 *s = (const Uint8 *)src;
+        Uint8 *d = (Uint8 *)dst;
+        size_t uv_len, uv_rows, src_uv_pitch, dst_uv_pitch;
 
         if (format == SDL_PIXELFORMAT_YV12 ||
             format == SDL_PIXELFORMAT_IYUV ||
             format == SDL_PIXELFORMAT_I0FL) {
-            // U and V planes are a quarter the size of the Y plane, rounded up
-            width = ((width + 1) / 2) * bpp;
-            height = (height + 1) / 2;
-            src_pitch = ((src_pitch / bpp + 1) / 2) * bpp;
-            dst_pitch = ((dst_pitch / bpp + 1) / 2) * bpp;
-            for (i = height * 2; i--;) {
-                SDL_memcpy(dst, src, width);
-                src = (const Uint8 *)src + src_pitch;
-                dst = (Uint8 *)dst + dst_pitch;
+            uv_len = (((size_t)width + 1u) / 2u) * bpp;
+            uv_rows = (((size_t)height + 1u) / 2u) * 2u;
+            src_uv_pitch = ((((size_t)src_pitch / bpp) + 1u) / 2u) * bpp;
+            dst_uv_pitch = ((((size_t)dst_pitch / bpp) + 1u) / 2u) * bpp;
+        } else {
+            uv_len = (((size_t)width + 1u) / 2u) * 2u * bpp;
+            uv_rows = ((size_t)height + 1u) / 2u;
+            src_uv_pitch = ((((size_t)src_pitch / bpp) + 1u) / 2u) * 2u * bpp;
+            dst_uv_pitch = ((((size_t)dst_pitch / bpp) + 1u) / 2u) * 2u * bpp;
+        }
+
+        if (src_pitch == dst_pitch && (size_t)src_pitch == y_len && src_uv_pitch == dst_uv_pitch && src_uv_pitch == uv_len) {
+            SDL_memcpy(d, s, y_len * (size_t)height + uv_len * uv_rows);
+            return true;
+        }
+
+        if (src_pitch == dst_pitch && (size_t)src_pitch == y_len) {
+            const size_t y_bytes = y_len * (size_t)height;
+            SDL_memcpy(d, s, y_bytes);
+            s += y_bytes;
+            d += y_bytes;
+        } else {
+            for (int i = height; i--;) {
+                SDL_memcpy(d, s, y_len);
+                s += src_pitch;
+                d += dst_pitch;
             }
-        } else if (format == SDL_PIXELFORMAT_NV12 ||
-                   format == SDL_PIXELFORMAT_NV21 ||
-                   format == SDL_PIXELFORMAT_P010) {
-            // U/V plane is half the height of the Y plane, rounded up, with packed CrCb
-            width = ((width + 1) / 2) * 2 * bpp;
-            height = (height + 1) / 2;
-            src_pitch = ((src_pitch / bpp + 1) / 2) * 2 * bpp;
-            dst_pitch = ((dst_pitch / bpp + 1) / 2) * 2 * bpp;
-            for (i = height; i--;) {
-                SDL_memcpy(dst, src, width);
-                src = (const Uint8 *)src + src_pitch;
-                dst = (Uint8 *)dst + dst_pitch;
+        }
+
+        if (src_uv_pitch == dst_uv_pitch && src_uv_pitch == uv_len) {
+            SDL_memcpy(d, s, uv_len * uv_rows);
+        } else {
+            for (size_t i = uv_rows; i--;) {
+                SDL_memcpy(d, s, uv_len);
+                s += src_uv_pitch;
+                d += dst_uv_pitch;
             }
         }
         return true;
     }
 
     if (IsPacked4Format(format)) {
-        // Packed planes
-        width = 4 * ((width + 1) / 2);
-        for (i = height; i--;) {
-            SDL_memcpy(dst, src, width);
-            src = (const Uint8 *)src + src_pitch;
-            dst = (Uint8 *)dst + dst_pitch;
+        const size_t row_bytes = 4u * (((size_t)width + 1u) / 2u);
+        if (src_pitch == dst_pitch && (size_t)src_pitch == row_bytes) {
+            SDL_memcpy(dst, src, row_bytes * (size_t)height);
+        } else {
+            const Uint8 *s = (const Uint8 *)src;
+            Uint8 *d = (Uint8 *)dst;
+            for (int i = height; i--;) {
+                SDL_memcpy(d, s, row_bytes);
+                s += src_pitch;
+                d += dst_pitch;
+            }
         }
         return true;
     }
@@ -1603,7 +2245,7 @@ static bool SDL_ConvertPixels_YUV_to_YUV_Copy(int width, int height, SDL_PixelFo
 static bool SDL_ConvertPixels_SwapUVPlanes(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
     int y;
-    const int UVwidth = (width + 1) / 2;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
     const int UVheight = (height + 1) / 2;
 
     // Skip the Y plane
@@ -1611,10 +2253,10 @@ static bool SDL_ConvertPixels_SwapUVPlanes(int width, int height, const void *sr
     dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     if (src == dst) {
-        int UVpitch = (dst_pitch + 1) / 2;
+        const size_t UVpitch = ((size_t)dst_pitch + 1u) / 2u;
         Uint8 *tmp;
         Uint8 *row1 = (Uint8 *)dst;
-        Uint8 *row2 = row1 + (size_t)UVheight * (size_t)UVpitch;
+        Uint8 *row2 = row1 + (size_t)UVheight * UVpitch;
 
         // Allocate a temporary row for the swap
         tmp = (Uint8 *)SDL_malloc(UVwidth);
@@ -1632,39 +2274,230 @@ static bool SDL_ConvertPixels_SwapUVPlanes(int width, int height, const void *sr
     } else {
         const Uint8 *srcUV;
         Uint8 *dstUV;
-        int srcUVPitch = ((src_pitch + 1) / 2);
-        int dstUVPitch = ((dst_pitch + 1) / 2);
+        const size_t srcUVPitch = ((size_t)src_pitch + 1u) / 2u;
+        const size_t dstUVPitch = ((size_t)dst_pitch + 1u) / 2u;
 
-        // Copy the first plane
-        srcUV = (const Uint8 *)src;
-        dstUV = (Uint8 *)dst + (size_t)UVheight * (size_t)dstUVPitch;
-        for (y = 0; y < UVheight; ++y) {
-            SDL_memcpy(dstUV, srcUV, UVwidth);
-            srcUV += srcUVPitch;
-            dstUV += dstUVPitch;
-        }
+        if (srcUVPitch == dstUVPitch && srcUVPitch == UVwidth) {
+            const size_t plane_bytes = UVwidth * (size_t)UVheight;
+            SDL_memcpy((Uint8 *)dst + plane_bytes, src, plane_bytes);
+            SDL_memcpy(dst, (const Uint8 *)src + plane_bytes, plane_bytes);
+        } else {
+            // Copy the first plane
+            srcUV = (const Uint8 *)src;
+            dstUV = (Uint8 *)dst + (size_t)UVheight * dstUVPitch;
+            for (y = 0; y < UVheight; ++y) {
+                SDL_memcpy(dstUV, srcUV, UVwidth);
+                srcUV += srcUVPitch;
+                dstUV += dstUVPitch;
+            }
 
-        // Copy the second plane
-        dstUV = (Uint8 *)dst;
-        for (y = 0; y < UVheight; ++y) {
-            SDL_memcpy(dstUV, srcUV, UVwidth);
-            srcUV += srcUVPitch;
-            dstUV += dstUVPitch;
+            // Copy the second plane
+            dstUV = (Uint8 *)dst;
+            for (y = 0; y < UVheight; ++y) {
+                SDL_memcpy(dstUV, srcUV, UVwidth);
+                srcUV += srcUVPitch;
+                dstUV += dstUVPitch;
+            }
         }
     }
     return true;
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_PackUVPlanes_to_NV_AVX2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
+{
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = ((size_t)src_pitch + 1u) / 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth;
+    const size_t dstUVPitch = (((size_t)dst_pitch + 1u) / 2u) * 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth * 2u;
+    const Uint8 *src1, *src2;
+    Uint8 *dstUV;
+    Uint8 *tmp = NULL;
+
+    // Skip the Y plane
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
+
+    if (src == dst) {
+        tmp = (Uint8 *)SDL_malloc(2u * UVheight * srcUVPitch);
+        if (!tmp) {
+            return false;
+        }
+        SDL_memcpy(tmp, src, 2u * UVheight * srcUVPitch);
+        src = tmp;
+    }
+
+    if (reverseUV) {
+        src2 = (const Uint8 *)src;
+        src1 = src2 + UVheight * srcUVPitch;
+    } else {
+        src1 = (const Uint8 *)src;
+        src2 = src1 + UVheight * srcUVPitch;
+    }
+    dstUV = (Uint8 *)dst;
+
+    for (size_t y = UVheight; y--;) {
+        size_t x = UVwidth;
+        while (x >= 32) {
+            const __m256i u = _mm256_loadu_si256((const SDL_m256i_u *)src1);
+            const __m256i v = _mm256_loadu_si256((const SDL_m256i_u *)src2);
+            const __m256i lo = _mm256_unpacklo_epi8(u, v);
+            const __m256i hi = _mm256_unpackhi_epi8(u, v);
+            _mm256_storeu_si256((SDL_m256i_u *)(dstUV + 0), _mm256_permute2x128_si256(lo, hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(dstUV + 32), _mm256_permute2x128_si256(lo, hi, 0x31));
+            src1 += 32;
+            src2 += 32;
+            dstUV += 64;
+            x -= 32;
+        }
+        while (x >= 16) {
+            const __m128i u = _mm_loadu_si128((const SDL_m128i_u *)src1);
+            const __m128i v = _mm_loadu_si128((const SDL_m128i_u *)src2);
+            _mm_storeu_si128((SDL_m128i_u *)(dstUV + 0), _mm_unpacklo_epi8(u, v));
+            _mm_storeu_si128((SDL_m128i_u *)(dstUV + 16), _mm_unpackhi_epi8(u, v));
+            src1 += 16;
+            src2 += 16;
+            dstUV += 32;
+            x -= 16;
+        }
+        while (x--) {
+            *dstUV++ = *src1++;
+            *dstUV++ = *src2++;
+        }
+        src1 += srcUVPitchLeft;
+        src2 += srcUVPitchLeft;
+        dstUV += dstUVPitchLeft;
+    }
+
+    _mm256_zeroupper();
+    SDL_free(tmp);
+    return true;
+}
+
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_SplitNV_to_UVPlanes_AVX2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
+{
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = (((size_t)src_pitch + 1u) / 2u) * 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth * 2u;
+    const size_t dstUVPitch = ((size_t)dst_pitch + 1u) / 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth;
+    const Uint8 *srcUV;
+    Uint8 *dst1, *dst2;
+    Uint8 *tmp = NULL;
+    const __m256i mask256 = _mm256_set1_epi16(0x00FF);
+    const __m128i mask128 = _mm_set1_epi16(0x00FF);
+
+    // Skip the Y plane
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
+
+    if (src == dst) {
+        tmp = (Uint8 *)SDL_malloc(UVheight * srcUVPitch);
+        if (!tmp) {
+            return false;
+        }
+        SDL_memcpy(tmp, src, UVheight * srcUVPitch);
+        src = tmp;
+    }
+
+    if (reverseUV) {
+        dst2 = (Uint8 *)dst;
+        dst1 = dst2 + UVheight * dstUVPitch;
+    } else {
+        dst1 = (Uint8 *)dst;
+        dst2 = dst1 + UVheight * dstUVPitch;
+    }
+    srcUV = (const Uint8 *)src;
+
+    for (size_t y = UVheight; y--;) {
+        size_t x = UVwidth;
+        while (x >= 32) {
+            const __m256i uv0 = _mm256_loadu_si256((const SDL_m256i_u *)(srcUV + 0));
+            const __m256i uv1 = _mm256_loadu_si256((const SDL_m256i_u *)(srcUV + 32));
+            const __m256i u = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_and_si256(uv0, mask256), _mm256_and_si256(uv1, mask256)), 0xD8);
+            const __m256i v = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_srli_epi16(uv0, 8), _mm256_srli_epi16(uv1, 8)), 0xD8);
+            _mm256_storeu_si256((SDL_m256i_u *)dst1, u);
+            _mm256_storeu_si256((SDL_m256i_u *)dst2, v);
+            srcUV += 64;
+            dst1 += 32;
+            dst2 += 32;
+            x -= 32;
+        }
+        while (x >= 16) {
+            const __m128i uv0 = _mm_loadu_si128((const SDL_m128i_u *)(srcUV + 0));
+            const __m128i uv1 = _mm_loadu_si128((const SDL_m128i_u *)(srcUV + 16));
+            _mm_storeu_si128((SDL_m128i_u *)dst1, _mm_packus_epi16(_mm_and_si128(uv0, mask128), _mm_and_si128(uv1, mask128)));
+            _mm_storeu_si128((SDL_m128i_u *)dst2, _mm_packus_epi16(_mm_srli_epi16(uv0, 8), _mm_srli_epi16(uv1, 8)));
+            srcUV += 32;
+            dst1 += 16;
+            dst2 += 16;
+            x -= 16;
+        }
+        while (x--) {
+            *dst1++ = *srcUV++;
+            *dst2++ = *srcUV++;
+        }
+        srcUV += srcUVPitchLeft;
+        dst1 += dstUVPitchLeft;
+        dst2 += dstUVPitchLeft;
+    }
+
+    _mm256_zeroupper();
+    SDL_free(tmp);
+    return true;
+}
+
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_SwapNV_AVX2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
+{
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = (((size_t)src_pitch + 1u) / 2u) * 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth * 2u;
+    const size_t dstUVPitch = (((size_t)dst_pitch + 1u) / 2u) * 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth * 2u;
+    const Uint8 *srcUV = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    Uint8 *dstUV = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
+    const __m256i swap_mask = _mm256_setr_epi8(
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+
+    for (size_t y = UVheight; y--;) {
+        size_t x = UVwidth;
+        while (x >= 16) {
+            const __m256i uv = _mm256_loadu_si256((const SDL_m256i_u *)srcUV);
+            _mm256_storeu_si256((SDL_m256i_u *)dstUV, _mm256_shuffle_epi8(uv, swap_mask));
+            srcUV += 32;
+            dstUV += 32;
+            x -= 16;
+        }
+        while (x--) {
+            const Uint8 u = *srcUV++;
+            const Uint8 v = *srcUV++;
+            *dstUV++ = v;
+            *dstUV++ = u;
+        }
+        srcUV += srcUVPitchLeft;
+        dstUV += dstUVPitchLeft;
+    }
+
+    _mm256_zeroupper();
+    return true;
+}
+#endif
+
 #ifdef SDL_SSE2_INTRINSICS
 static bool SDL_TARGETING("sse2") SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
 {
-    int x, y;
-    const int UVwidth = (width + 1) / 2;
-    const int UVheight = (height + 1) / 2;
-    const int srcUVPitch = ((src_pitch + 1) / 2);
-    const int srcUVPitchLeft = srcUVPitch - UVwidth;
-    const int dstUVPitch = ((dst_pitch + 1) / 2) * 2;
-    const int dstUVPitchLeft = dstUVPitch - UVwidth * 2;
+    size_t x, y;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = ((size_t)src_pitch + 1u) / 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth;
+    const size_t dstUVPitch = (((size_t)dst_pitch + 1u) / 2u) * 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth * 2u;
     const Uint8 *src1, *src2;
     Uint8 *dstUV;
     Uint8 *tmp = NULL;
@@ -1675,20 +2508,20 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(int 
 
     if (src == dst) {
         // Need to make a copy of the buffer so we don't clobber it while converting
-        tmp = (Uint8 *)SDL_malloc((size_t)2 * UVheight * srcUVPitch);
+        tmp = (Uint8 *)SDL_malloc(2u * UVheight * srcUVPitch);
         if (tmp == NULL) {
             return false;
         }
-        SDL_memcpy(tmp, src, (size_t)2 * UVheight * srcUVPitch);
+        SDL_memcpy(tmp, src, 2u * UVheight * srcUVPitch);
         src = tmp;
     }
 
     if (reverseUV) {
         src2 = (const Uint8 *)src;
-        src1 = src2 + (size_t)UVheight * (size_t)srcUVPitch;
+        src1 = src2 + UVheight * srcUVPitch;
     } else {
         src1 = (const Uint8 *)src;
-        src2 = src1 + (size_t)UVheight * (size_t)srcUVPitch;
+        src2 = src1 + UVheight * srcUVPitch;
     }
     dstUV = (Uint8 *)dst;
 
@@ -1696,12 +2529,12 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(int 
     while (y--) {
         x = UVwidth;
         while (x >= 16) {
-            __m128i u = _mm_loadu_si128((__m128i *)src1);
-            __m128i v = _mm_loadu_si128((__m128i *)src2);
+            __m128i u = _mm_loadu_si128((const SDL_m128i_u *)src1);
+            __m128i v = _mm_loadu_si128((const SDL_m128i_u *)src2);
             __m128i uv1 = _mm_unpacklo_epi8(u, v);
             __m128i uv2 = _mm_unpackhi_epi8(u, v);
-            _mm_storeu_si128((__m128i *)dstUV, uv1);
-            _mm_storeu_si128((__m128i *)(dstUV + 16), uv2);
+            _mm_storeu_si128((SDL_m128i_u *)dstUV, uv1);
+            _mm_storeu_si128((SDL_m128i_u *)(dstUV + 16), uv2);
             src1 += 16;
             src2 += 16;
             dstUV += 32;
@@ -1724,16 +2557,17 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(int 
 
 static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SplitNV_to_UVPlanes_SSE2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
 {
-    int x, y;
-    const int UVwidth = (width + 1) / 2;
-    const int UVheight = (height + 1) / 2;
-    const int srcUVPitch = ((src_pitch + 1) / 2) * 2;
-    const int srcUVPitchLeft = srcUVPitch - UVwidth * 2;
-    const int dstUVPitch = ((dst_pitch + 1) / 2);
-    const int dstUVPitchLeft = dstUVPitch - UVwidth;
+    size_t x, y;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = (((size_t)src_pitch + 1u) / 2u) * 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth * 2u;
+    const size_t dstUVPitch = ((size_t)dst_pitch + 1u) / 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth;
     const Uint8 *srcUV;
     Uint8 *dst1, *dst2;
     Uint8 *tmp = NULL;
+    const __m128i mask = _mm_set1_epi16(0x00FF);
 
     // Skip the Y plane
     src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
@@ -1741,38 +2575,37 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SplitNV_to_UVPlanes_SSE2(int
 
     if (src == dst) {
         // Need to make a copy of the buffer so we don't clobber it while converting
-        tmp = (Uint8 *)SDL_malloc((size_t)UVheight * srcUVPitch);
+        tmp = (Uint8 *)SDL_malloc(UVheight * srcUVPitch);
         if (tmp == NULL) {
             return false;
         }
-        SDL_memcpy(tmp, src, (size_t)UVheight * srcUVPitch);
+        SDL_memcpy(tmp, src, UVheight * srcUVPitch);
         src = tmp;
     }
 
     if (reverseUV) {
         dst2 = (Uint8 *)dst;
-        dst1 = dst2 + (size_t)UVheight * (size_t)dstUVPitch;
+        dst1 = dst2 + UVheight * dstUVPitch;
     } else {
         dst1 = (Uint8 *)dst;
-        dst2 = dst1 + (size_t)UVheight * (size_t)dstUVPitch;
+        dst2 = dst1 + UVheight * dstUVPitch;
     }
     srcUV = (const Uint8 *)src;
 
     y = UVheight;
     while (y--) {
-        __m128i mask = _mm_set1_epi16(0x00FF);
         x = UVwidth;
         while (x >= 16) {
-            __m128i uv1 = _mm_loadu_si128((__m128i *)srcUV);
-            __m128i uv2 = _mm_loadu_si128((__m128i *)(srcUV + 16));
+            __m128i uv1 = _mm_loadu_si128((const SDL_m128i_u *)srcUV);
+            __m128i uv2 = _mm_loadu_si128((const SDL_m128i_u *)(srcUV + 16));
             __m128i u1 = _mm_and_si128(uv1, mask);
             __m128i u2 = _mm_and_si128(uv2, mask);
             __m128i u = _mm_packus_epi16(u1, u2);
             __m128i v1 = _mm_srli_epi16(uv1, 8);
             __m128i v2 = _mm_srli_epi16(uv2, 8);
             __m128i v = _mm_packus_epi16(v1, v2);
-            _mm_storeu_si128((__m128i *)dst1, u);
-            _mm_storeu_si128((__m128i *)dst2, v);
+            _mm_storeu_si128((SDL_m128i_u *)dst1, u);
+            _mm_storeu_si128((SDL_m128i_u *)dst2, v);
             srcUV += 32;
             dst1 += 16;
             dst2 += 16;
@@ -1795,46 +2628,34 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SplitNV_to_UVPlanes_SSE2(int
 
 static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SwapNV_SSE2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
-    int x, y;
-    const int UVwidth = (width + 1) / 2;
-    const int UVheight = (height + 1) / 2;
-    const int srcUVPitch = ((src_pitch + 1) / 2) * 2;
-    const int srcUVPitchLeft = (srcUVPitch - UVwidth * 2) / sizeof(Uint16);
-    const int dstUVPitch = ((dst_pitch + 1) / 2) * 2;
-    const int dstUVPitchLeft = (dstUVPitch - UVwidth * 2) / sizeof(Uint16);
-    const Uint16 *srcUV;
-    Uint16 *dstUV;
+    size_t x, y;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = (((size_t)src_pitch + 1u) / 2u) * 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth * 2u;
+    const size_t dstUVPitch = (((size_t)dst_pitch + 1u) / 2u) * 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth * 2u;
+    const Uint8 *srcUV = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    Uint8 *dstUV = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
-    // Skip the Y plane
-    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
-    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
-
-    srcUV = (const Uint16 *)src;
-    dstUV = (Uint16 *)dst;
     y = UVheight;
     while (y--) {
         x = UVwidth;
         while (x >= 8) {
-            __m128i uv = _mm_loadu_si128((__m128i *)srcUV);
+            __m128i uv = _mm_loadu_si128((const SDL_m128i_u *)srcUV);
             __m128i v = _mm_slli_epi16(uv, 8);
             __m128i u = _mm_srli_epi16(uv, 8);
             __m128i vu = _mm_or_si128(v, u);
-            _mm_storeu_si128((__m128i *)dstUV, vu);
-            srcUV += 8;
-            dstUV += 8;
+            _mm_storeu_si128((SDL_m128i_u *)dstUV, vu);
+            srcUV += 16;
+            dstUV += 16;
             x -= 8;
         }
-        if (x > 0) {
-            const Uint8 *srcUV8 = (const Uint8 *)srcUV;
-            Uint8 *dstUV8 = (Uint8 *)dstUV;
-            srcUV += x;
-            dstUV += x;
-            while (x--) {
-                Uint8 u = *srcUV8++;
-                Uint8 v = *srcUV8++;
-                *dstUV8++ = v;
-                *dstUV8++ = u;
-            }
+        while (x--) {
+            const Uint8 u = *srcUV++;
+            const Uint8 v = *srcUV++;
+            *dstUV++ = v;
+            *dstUV++ = u;
         }
         srcUV += srcUVPitchLeft;
         dstUV += dstUVPitchLeft;
@@ -1845,28 +2666,28 @@ static bool SDL_TARGETING("sse2") SDL_ConvertPixels_SwapNV_SSE2(int width, int h
 
 static bool SDL_ConvertPixels_PackUVPlanes_to_NV_std(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
 {
-    int x, y;
-    const int UVwidth = (width + 1) / 2;
-    const int UVheight = (height + 1) / 2;
-    const int srcUVPitch = ((src_pitch + 1) / 2);
-    const int srcUVPitchLeft = srcUVPitch - UVwidth;
-    const int dstUVPitch = ((dst_pitch + 1) / 2) * 2;
-    const int dstUVPitchLeft = dstUVPitch - UVwidth * 2;
+    size_t x, y;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = ((size_t)src_pitch + 1u) / 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth;
+    const size_t dstUVPitch = (((size_t)dst_pitch + 1u) / 2u) * 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth * 2u;
     const Uint8 *src1, *src2;
     Uint8 *dstUV;
     Uint8 *tmp = NULL;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     if (src == dst) {
         // Need to make a copy of the buffer so we don't clobber it while converting
-        tmp = (Uint8 *)SDL_malloc((size_t)2 * UVheight * srcUVPitch);
+        tmp = (Uint8 *)SDL_malloc(2u * UVheight * srcUVPitch);
         if (!tmp) {
             return false;
         }
-        SDL_memcpy(tmp, src, (size_t)2 * UVheight * srcUVPitch);
+        SDL_memcpy(tmp, src, 2u * UVheight * srcUVPitch);
         src = tmp;
     }
 
@@ -1897,28 +2718,28 @@ static bool SDL_ConvertPixels_PackUVPlanes_to_NV_std(int width, int height, cons
 
 static bool SDL_ConvertPixels_SplitNV_to_UVPlanes_std(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
 {
-    int x, y;
-    const int UVwidth = (width + 1) / 2;
-    const int UVheight = (height + 1) / 2;
-    const int srcUVPitch = ((src_pitch + 1) / 2) * 2;
-    const int srcUVPitchLeft = srcUVPitch - UVwidth * 2;
-    const int dstUVPitch = ((dst_pitch + 1) / 2);
-    const int dstUVPitchLeft = dstUVPitch - UVwidth;
+    size_t x, y;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = (((size_t)src_pitch + 1u) / 2u) * 2u;
+    const size_t srcUVPitchLeft = srcUVPitch - UVwidth * 2u;
+    const size_t dstUVPitch = ((size_t)dst_pitch + 1u) / 2u;
+    const size_t dstUVPitchLeft = dstUVPitch - UVwidth;
     const Uint8 *srcUV;
     Uint8 *dst1, *dst2;
     Uint8 *tmp = NULL;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     if (src == dst) {
         // Need to make a copy of the buffer so we don't clobber it while converting
-        tmp = (Uint8 *)SDL_malloc((size_t)UVheight * srcUVPitch);
+        tmp = (Uint8 *)SDL_malloc(UVheight * srcUVPitch);
         if (!tmp) {
             return false;
         }
-        SDL_memcpy(tmp, src, (size_t)UVheight * srcUVPitch);
+        SDL_memcpy(tmp, src, UVheight * srcUVPitch);
         src = tmp;
     }
 
@@ -1949,20 +2770,20 @@ static bool SDL_ConvertPixels_SplitNV_to_UVPlanes_std(int width, int height, con
 
 static bool SDL_ConvertPixels_SwapNV_std(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
-    int x, y;
-    const int UVwidth = (width + 1) / 2;
-    const int UVheight = (height + 1) / 2;
-    const int srcUVPitch = ((src_pitch + 1) / 2) * 2;
-    const int dstUVPitch = ((dst_pitch + 1) / 2) * 2;
+    size_t x, y;
+    const size_t UVwidth = ((size_t)width + 1u) / 2u;
+    const size_t UVheight = ((size_t)height + 1u) / 2u;
+    const size_t srcUVPitch = (((size_t)src_pitch + 1u) / 2u) * 2u;
+    const size_t dstUVPitch = (((size_t)dst_pitch + 1u) / 2u) * 2u;
 
     // Skip the Y plane
-    src = (const Uint8 *)src + height * src_pitch;
-    dst = (Uint8 *)dst + height * dst_pitch;
+    src = (const Uint8 *)src + (size_t)height * (size_t)src_pitch;
+    dst = (Uint8 *)dst + (size_t)height * (size_t)dst_pitch;
 
     bool aligned = (((uintptr_t)src | (uintptr_t)dst) & 1) == 0;
     if (aligned) {
-        const int srcUVPitchLeft = (srcUVPitch - UVwidth * 2) / sizeof(Uint16);
-        const int dstUVPitchLeft = (dstUVPitch - UVwidth * 2) / sizeof(Uint16);
+        const size_t srcUVPitchLeft = (srcUVPitch - UVwidth * 2u) / sizeof(Uint16);
+        const size_t dstUVPitchLeft = (dstUVPitch - UVwidth * 2u) / sizeof(Uint16);
         const Uint16 *srcUV = (const Uint16 *)src;
         Uint16 *dstUV = (Uint16 *)dst;
         y = UVheight;
@@ -1975,8 +2796,8 @@ static bool SDL_ConvertPixels_SwapNV_std(int width, int height, const void *src,
             dstUV += dstUVPitchLeft;
         }
     } else {
-        const int srcUVPitchLeft = (srcUVPitch - UVwidth * 2);
-        const int dstUVPitchLeft = (dstUVPitch - UVwidth * 2);
+        const size_t srcUVPitchLeft = (srcUVPitch - UVwidth * 2u);
+        const size_t dstUVPitchLeft = (dstUVPitch - UVwidth * 2u);
         const Uint8 *srcUV = (const Uint8 *)src;
         Uint8 *dstUV = (Uint8 *)dst;
         y = UVheight;
@@ -1997,6 +2818,11 @@ static bool SDL_ConvertPixels_SwapNV_std(int width, int height, const void *src,
 
 static bool SDL_ConvertPixels_PackUVPlanes_to_NV(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_PackUVPlanes_to_NV_AVX2(width, height, src, src_pitch, dst, dst_pitch, reverseUV);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_PackUVPlanes_to_NV_SSE2(width, height, src, src_pitch, dst, dst_pitch, reverseUV);
@@ -2007,6 +2833,11 @@ static bool SDL_ConvertPixels_PackUVPlanes_to_NV(int width, int height, const vo
 
 static bool SDL_ConvertPixels_SplitNV_to_UVPlanes(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch, bool reverseUV)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_SplitNV_to_UVPlanes_AVX2(width, height, src, src_pitch, dst, dst_pitch, reverseUV);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_SplitNV_to_UVPlanes_SSE2(width, height, src, src_pitch, dst, dst_pitch, reverseUV);
@@ -2017,6 +2848,11 @@ static bool SDL_ConvertPixels_SplitNV_to_UVPlanes(int width, int height, const v
 
 static bool SDL_ConvertPixels_SwapNV(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_SwapNV_AVX2(width, height, src, src_pitch, dst, dst_pitch);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_SwapNV_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2031,13 +2867,17 @@ static bool SDL_ConvertPixels_Planar2x2_to_Planar2x2(int width, int height,
 {
     if (src != dst) {
         // Copy Y plane
-        int i;
-        const Uint8 *srcY = (const Uint8 *)src;
-        Uint8 *dstY = (Uint8 *)dst;
-        for (i = height; i--;) {
-            SDL_memcpy(dstY, srcY, width);
-            srcY += src_pitch;
-            dstY += dst_pitch;
+        if (src_pitch == dst_pitch && src_pitch == width) {
+            SDL_memcpy(dst, src, (size_t)height * (size_t)width);
+        } else {
+            int i;
+            const Uint8 *srcY = (const Uint8 *)src;
+            Uint8 *dstY = (Uint8 *)dst;
+            for (i = height; i--;) {
+                SDL_memcpy(dstY, srcY, (size_t)width);
+                srcY += src_pitch;
+                dstY += dst_pitch;
+            }
         }
     }
 
@@ -2097,21 +2937,65 @@ static bool SDL_ConvertPixels_Planar2x2_to_Planar2x2(int width, int height,
                         SDL_GetPixelFormatName(dst_format));
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_Packed4_Shuffle_AVX2(
+    int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch,
+    char b0, char b1, char b2, char b3)
+{
+    const size_t YUVwidth = ((size_t)width + 1u) / 2u;
+    const size_t srcYUVPitchLeft = (size_t)src_pitch - YUVwidth * 4u;
+    const size_t dstYUVPitchLeft = (size_t)dst_pitch - YUVwidth * 4u;
+    const Uint8 *srcYUV = (const Uint8 *)src;
+    Uint8 *dstYUV = (Uint8 *)dst;
+    const __m256i shuf = _mm256_setr_epi8(
+        b0, b1, b2, b3, (char)(b0 + 4), (char)(b1 + 4), (char)(b2 + 4), (char)(b3 + 4),
+        (char)(b0 + 8), (char)(b1 + 8), (char)(b2 + 8), (char)(b3 + 8), (char)(b0 + 12), (char)(b1 + 12), (char)(b2 + 12), (char)(b3 + 12),
+        b0, b1, b2, b3, (char)(b0 + 4), (char)(b1 + 4), (char)(b2 + 4), (char)(b3 + 4),
+        (char)(b0 + 8), (char)(b1 + 8), (char)(b2 + 8), (char)(b3 + 8), (char)(b0 + 12), (char)(b1 + 12), (char)(b2 + 12), (char)(b3 + 12));
+
+    for (int y = height; y--;) {
+        size_t x = YUVwidth;
+        while (x >= 8) {
+            const __m256i v = _mm256_loadu_si256((const SDL_m256i_u *)srcYUV);
+            _mm256_storeu_si256((SDL_m256i_u *)dstYUV, _mm256_shuffle_epi8(v, shuf));
+            srcYUV += 32;
+            dstYUV += 32;
+            x -= 8;
+        }
+        while (x--) {
+            const Uint8 s0 = srcYUV[0], s1 = srcYUV[1], s2 = srcYUV[2], s3 = srcYUV[3];
+            const Uint8 s[4] = { s0, s1, s2, s3 };
+            dstYUV[0] = s[(int)b0];
+            dstYUV[1] = s[(int)b1];
+            dstYUV[2] = s[(int)b2];
+            dstYUV[3] = s[(int)b3];
+            srcYUV += 4;
+            dstYUV += 4;
+        }
+        srcYUV += srcYUVPitchLeft;
+        dstYUV += dstYUVPitchLeft;
+    }
+
+    _mm256_zeroupper();
+    return true;
+}
+#endif
+
 #ifdef SDL_SSE2_INTRINSICS
-#define PACKED4_TO_PACKED4_ROW_SSE2(shuffle)                      \
-    while (x >= 4) {                                              \
-        __m128i yuv = _mm_loadu_si128((__m128i *)srcYUV);         \
-        __m128i lo = _mm_unpacklo_epi8(yuv, _mm_setzero_si128()); \
-        __m128i hi = _mm_unpackhi_epi8(yuv, _mm_setzero_si128()); \
-        lo = _mm_shufflelo_epi16(lo, shuffle);                    \
-        lo = _mm_shufflehi_epi16(lo, shuffle);                    \
-        hi = _mm_shufflelo_epi16(hi, shuffle);                    \
-        hi = _mm_shufflehi_epi16(hi, shuffle);                    \
-        yuv = _mm_packus_epi16(lo, hi);                           \
-        _mm_storeu_si128((__m128i *)dstYUV, yuv);                 \
-        srcYUV += 16;                                             \
-        dstYUV += 16;                                             \
-        x -= 4;                                                   \
+#define PACKED4_TO_PACKED4_ROW_SSE2(shuffle)                             \
+    while (x >= 4) {                                                     \
+        __m128i yuv = _mm_loadu_si128((const SDL_m128i_u *)srcYUV);      \
+        __m128i lo = _mm_unpacklo_epi8(yuv, _mm_setzero_si128());        \
+        __m128i hi = _mm_unpackhi_epi8(yuv, _mm_setzero_si128());        \
+        lo = _mm_shufflelo_epi16(lo, shuffle);                           \
+        lo = _mm_shufflehi_epi16(lo, shuffle);                           \
+        hi = _mm_shufflelo_epi16(hi, shuffle);                           \
+        hi = _mm_shufflehi_epi16(hi, shuffle);                           \
+        yuv = _mm_packus_epi16(lo, hi);                                  \
+        _mm_storeu_si128((SDL_m128i_u *)dstYUV, yuv);                    \
+        srcYUV += 16;                                                    \
+        dstYUV += 16;                                                    \
+        x -= 4;                                                          \
     }
 
 static bool SDL_TARGETING("sse2") SDL_ConvertPixels_YUY2_to_UYVY_SSE2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
@@ -2525,6 +3409,11 @@ static bool SDL_ConvertPixels_YVYU_to_UYVY_std(int width, int height, const void
 
 static bool SDL_ConvertPixels_YUY2_to_UYVY(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_Packed4_Shuffle_AVX2(width, height, src, src_pitch, dst, dst_pitch, 1, 0, 3, 2);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_YUY2_to_UYVY_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2535,6 +3424,11 @@ static bool SDL_ConvertPixels_YUY2_to_UYVY(int width, int height, const void *sr
 
 static bool SDL_ConvertPixels_YUY2_to_YVYU(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_Packed4_Shuffle_AVX2(width, height, src, src_pitch, dst, dst_pitch, 0, 3, 2, 1);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_YUY2_to_YVYU_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2545,6 +3439,11 @@ static bool SDL_ConvertPixels_YUY2_to_YVYU(int width, int height, const void *sr
 
 static bool SDL_ConvertPixels_UYVY_to_YUY2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_Packed4_Shuffle_AVX2(width, height, src, src_pitch, dst, dst_pitch, 1, 0, 3, 2);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_UYVY_to_YUY2_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2555,6 +3454,11 @@ static bool SDL_ConvertPixels_UYVY_to_YUY2(int width, int height, const void *sr
 
 static bool SDL_ConvertPixels_UYVY_to_YVYU(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_Packed4_Shuffle_AVX2(width, height, src, src_pitch, dst, dst_pitch, 1, 2, 3, 0);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_UYVY_to_YVYU_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2565,6 +3469,11 @@ static bool SDL_ConvertPixels_UYVY_to_YVYU(int width, int height, const void *sr
 
 static bool SDL_ConvertPixels_YVYU_to_YUY2(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_Packed4_Shuffle_AVX2(width, height, src, src_pitch, dst, dst_pitch, 0, 3, 2, 1);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_YVYU_to_YUY2_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2575,6 +3484,11 @@ static bool SDL_ConvertPixels_YVYU_to_YUY2(int width, int height, const void *sr
 
 static bool SDL_ConvertPixels_YVYU_to_UYVY(int width, int height, const void *src, int src_pitch, void *dst, int dst_pitch)
 {
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2()) {
+        return SDL_ConvertPixels_Packed4_Shuffle_AVX2(width, height, src, src_pitch, dst, dst_pitch, 3, 0, 1, 2);
+    }
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     if (SDL_HasSSE2()) {
       return SDL_ConvertPixels_YVYU_to_UYVY_SSE2(width, height, src, src_pitch, dst, dst_pitch);
@@ -2625,6 +3539,347 @@ static bool SDL_ConvertPixels_Packed4_to_Packed4(int width, int height,
                         SDL_GetPixelFormatName(dst_format));
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") LoadUV16Interleaved_AVX2(
+    const Uint8 *srcU, const Uint8 *srcV, bool src_is_nv, bool src_nv_swap, bool dst_swap_uv, __m128i mask_ff128)
+{
+    __m128i u16, v16;
+    if (src_is_nv) {
+        const Uint8 *uv_base = src_nv_swap ? srcV : srcU;
+        const __m128i uv0 = _mm_loadu_si128((const SDL_m128i_u *)(uv_base + 0));
+        const __m128i uv1 = _mm_loadu_si128((const SDL_m128i_u *)(uv_base + 16));
+        const __m128i ev = _mm_packus_epi16(_mm_and_si128(uv0, mask_ff128), _mm_and_si128(uv1, mask_ff128));
+        const __m128i od = _mm_packus_epi16(_mm_srli_epi16(uv0, 8), _mm_srli_epi16(uv1, 8));
+        u16 = src_nv_swap ? od : ev;
+        v16 = src_nv_swap ? ev : od;
+    } else {
+        u16 = _mm_loadu_si128((const SDL_m128i_u *)srcU);
+        v16 = _mm_loadu_si128((const SDL_m128i_u *)srcV);
+    }
+    if (dst_swap_uv) {
+        const __m128i tmp = u16;
+        u16 = v16;
+        v16 = tmp;
+    }
+    return _mm256_set_m128i(_mm_unpackhi_epi8(u16, v16), _mm_unpacklo_epi8(u16, v16));
+}
+
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_Planar2x2_to_Packed4_AVX2(
+    int width, int height,
+    SDL_PixelFormat src_format, const void *src, int src_pitch,
+    SDL_PixelFormat dst_format, void *dst, int dst_pitch)
+{
+    const Uint8 *srcY, *srcU, *srcV;
+    Uint32 srcY_pitch, srcUV_pitch;
+    const bool src_is_nv = (src_format == SDL_PIXELFORMAT_NV12 || src_format == SDL_PIXELFORMAT_NV21);
+    const bool src_nv_swap = (src_format == SDL_PIXELFORMAT_NV21);
+    const bool dst_is_uyvy = (dst_format == SDL_PIXELFORMAT_UYVY);
+    const bool dst_swap_uv = (dst_format == SDL_PIXELFORMAT_YVYU);
+    const size_t srcUV_step = src_is_nv ? 2u : 1u;
+    const __m128i mask_ff128 = _mm_set1_epi16(0x00FF);
+    int y;
+
+    if (!GetYUVPlanes(width, height, src_format, src, src_pitch, &srcY, &srcU, &srcV, &srcY_pitch, &srcUV_pitch)) {
+        return false;
+    }
+
+    for (y = 0; y + 1 < height; y += 2) {
+        const Uint8 *y1 = srcY + (size_t)y * (size_t)srcY_pitch;
+        const Uint8 *y2 = y1 + srcY_pitch;
+        const Uint8 *u = srcU + (size_t)(y >> 1) * (size_t)srcUV_pitch;
+        const Uint8 *v = srcV + (size_t)(y >> 1) * (size_t)srcUV_pitch;
+        Uint8 *d1 = (Uint8 *)dst + (size_t)y * (size_t)dst_pitch;
+        Uint8 *d2 = d1 + dst_pitch;
+        int x = 0;
+
+        for (; x + 32 <= width; x += 32) {
+            const __m256i vy1 = _mm256_loadu_si256((const SDL_m256i_u *)(y1 + x));
+            const __m256i vy2 = _mm256_loadu_si256((const SDL_m256i_u *)(y2 + x));
+            const __m256i uv = LoadUV16Interleaved_AVX2(u + ((size_t)x >> 1) * srcUV_step, v + ((size_t)x >> 1) * srcUV_step,
+                                                        src_is_nv, src_nv_swap, dst_swap_uv, mask_ff128);
+            const __m256i lo1 = dst_is_uyvy ? _mm256_unpacklo_epi8(uv, vy1) : _mm256_unpacklo_epi8(vy1, uv);
+            const __m256i hi1 = dst_is_uyvy ? _mm256_unpackhi_epi8(uv, vy1) : _mm256_unpackhi_epi8(vy1, uv);
+            const __m256i lo2 = dst_is_uyvy ? _mm256_unpacklo_epi8(uv, vy2) : _mm256_unpacklo_epi8(vy2, uv);
+            const __m256i hi2 = dst_is_uyvy ? _mm256_unpackhi_epi8(uv, vy2) : _mm256_unpackhi_epi8(vy2, uv);
+            _mm256_storeu_si256((SDL_m256i_u *)(d1 + (size_t)x * 2u), _mm256_permute2x128_si256(lo1, hi1, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(d1 + (size_t)x * 2u + 32u), _mm256_permute2x128_si256(lo1, hi1, 0x31));
+            _mm256_storeu_si256((SDL_m256i_u *)(d2 + (size_t)x * 2u), _mm256_permute2x128_si256(lo2, hi2, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(d2 + (size_t)x * 2u + 32u), _mm256_permute2x128_si256(lo2, hi2, 0x31));
+        }
+
+        for (; x + 1 < width; x += 2) {
+            const Uint8 cu = u[((size_t)x >> 1) * srcUV_step];
+            const Uint8 cv = v[((size_t)x >> 1) * srcUV_step];
+            Uint8 *o1 = d1 + (size_t)x * 2u;
+            Uint8 *o2 = d2 + (size_t)x * 2u;
+            if (dst_is_uyvy) {
+                o1[0] = cu; o1[1] = y1[x]; o1[2] = cv; o1[3] = y1[x + 1];
+                o2[0] = cu; o2[1] = y2[x]; o2[2] = cv; o2[3] = y2[x + 1];
+            } else if (dst_swap_uv) {
+                o1[0] = y1[x]; o1[1] = cv; o1[2] = y1[x + 1]; o1[3] = cu;
+                o2[0] = y2[x]; o2[1] = cv; o2[2] = y2[x + 1]; o2[3] = cu;
+            } else {
+                o1[0] = y1[x]; o1[1] = cu; o1[2] = y1[x + 1]; o1[3] = cv;
+                o2[0] = y2[x]; o2[1] = cu; o2[2] = y2[x + 1]; o2[3] = cv;
+            }
+        }
+        if (x < width) {
+            const Uint8 cu = u[((size_t)x >> 1) * srcUV_step];
+            const Uint8 cv = v[((size_t)x >> 1) * srcUV_step];
+            Uint8 *o1 = d1 + (size_t)x * 2u;
+            Uint8 *o2 = d2 + (size_t)x * 2u;
+            if (dst_is_uyvy) {
+                o1[0] = cu; o1[1] = y1[x]; o1[2] = cv; o1[3] = y1[x];
+                o2[0] = cu; o2[1] = y2[x]; o2[2] = cv; o2[3] = y2[x];
+            } else if (dst_swap_uv) {
+                o1[0] = y1[x]; o1[1] = cv; o1[2] = y1[x]; o1[3] = cu;
+                o2[0] = y2[x]; o2[1] = cv; o2[2] = y2[x]; o2[3] = cu;
+            } else {
+                o1[0] = y1[x]; o1[1] = cu; o1[2] = y1[x]; o1[3] = cv;
+                o2[0] = y2[x]; o2[1] = cu; o2[2] = y2[x]; o2[3] = cv;
+            }
+        }
+    }
+
+    if (y < height) {
+        const Uint8 *y1 = srcY + (size_t)y * (size_t)srcY_pitch;
+        const Uint8 *u = srcU + (size_t)(y >> 1) * (size_t)srcUV_pitch;
+        const Uint8 *v = srcV + (size_t)(y >> 1) * (size_t)srcUV_pitch;
+        Uint8 *d1 = (Uint8 *)dst + (size_t)y * (size_t)dst_pitch;
+        int x = 0;
+
+        for (; x + 32 <= width; x += 32) {
+            const __m256i vy1 = _mm256_loadu_si256((const SDL_m256i_u *)(y1 + x));
+            const __m256i uv = LoadUV16Interleaved_AVX2(u + ((size_t)x >> 1) * srcUV_step, v + ((size_t)x >> 1) * srcUV_step,
+                                                        src_is_nv, src_nv_swap, dst_swap_uv, mask_ff128);
+            const __m256i lo1 = dst_is_uyvy ? _mm256_unpacklo_epi8(uv, vy1) : _mm256_unpacklo_epi8(vy1, uv);
+            const __m256i hi1 = dst_is_uyvy ? _mm256_unpackhi_epi8(uv, vy1) : _mm256_unpackhi_epi8(vy1, uv);
+            _mm256_storeu_si256((SDL_m256i_u *)(d1 + (size_t)x * 2u), _mm256_permute2x128_si256(lo1, hi1, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(d1 + (size_t)x * 2u + 32u), _mm256_permute2x128_si256(lo1, hi1, 0x31));
+        }
+        for (; x + 1 < width; x += 2) {
+            const Uint8 cu = u[((size_t)x >> 1) * srcUV_step];
+            const Uint8 cv = v[((size_t)x >> 1) * srcUV_step];
+            Uint8 *o1 = d1 + (size_t)x * 2u;
+            if (dst_is_uyvy) {
+                o1[0] = cu; o1[1] = y1[x]; o1[2] = cv; o1[3] = y1[x + 1];
+            } else if (dst_swap_uv) {
+                o1[0] = y1[x]; o1[1] = cv; o1[2] = y1[x + 1]; o1[3] = cu;
+            } else {
+                o1[0] = y1[x]; o1[1] = cu; o1[2] = y1[x + 1]; o1[3] = cv;
+            }
+        }
+        if (x < width) {
+            const Uint8 cu = u[((size_t)x >> 1) * srcUV_step];
+            const Uint8 cv = v[((size_t)x >> 1) * srcUV_step];
+            Uint8 *o1 = d1 + (size_t)x * 2u;
+            if (dst_is_uyvy) {
+                o1[0] = cu; o1[1] = y1[x]; o1[2] = cv; o1[3] = y1[x];
+            } else if (dst_swap_uv) {
+                o1[0] = y1[x]; o1[1] = cv; o1[2] = y1[x]; o1[3] = cu;
+            } else {
+                o1[0] = y1[x]; o1[1] = cu; o1[2] = y1[x]; o1[3] = cv;
+            }
+        }
+    }
+
+    _mm256_zeroupper();
+    return true;
+}
+
+static bool SDL_TARGETING("avx2") SDL_ConvertPixels_Packed4_to_Planar2x2_AVX2(
+    int width, int height,
+    SDL_PixelFormat src_format, const void *src, int src_pitch,
+    SDL_PixelFormat dst_format, void *dst, int dst_pitch)
+{
+    Uint8 *dstY, *dstU, *dstV;
+    Uint32 dstY_pitch, dstUV_pitch;
+    const bool src_is_uyvy = (src_format == SDL_PIXELFORMAT_UYVY);
+    const bool src_swap_uv = (src_format == SDL_PIXELFORMAT_YVYU);
+    const bool dst_is_nv = (dst_format == SDL_PIXELFORMAT_NV12 || dst_format == SDL_PIXELFORMAT_NV21);
+    const bool dst_nv_swap = (dst_format == SDL_PIXELFORMAT_NV21);
+    const bool nv_needs_swap = (src_swap_uv != dst_nv_swap);
+    Uint8 *dstUV_plane;
+    const __m256i mask_ff256 = _mm256_set1_epi16(0x00FF);
+    const __m256i v_7f = _mm256_set1_epi8(0x7F);
+    const __m128i mask_ff128 = _mm_set1_epi16(0x00FF);
+    const __m256i swap_mask = _mm256_setr_epi8(
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    int y;
+
+    if (!GetYUVPlanes(width, height, dst_format, dst, dst_pitch,
+                      (const Uint8 **)&dstY, (const Uint8 **)&dstU, (const Uint8 **)&dstV,
+                      &dstY_pitch, &dstUV_pitch)) {
+        return false;
+    }
+    dstUV_plane = dst_nv_swap ? dstV : dstU;
+
+    for (y = 0; y + 1 < height; y += 2) {
+        const Uint8 *s1 = (const Uint8 *)src + (size_t)y * (size_t)src_pitch;
+        const Uint8 *s2 = s1 + src_pitch;
+        Uint8 *y1 = dstY + (size_t)y * (size_t)dstY_pitch;
+        Uint8 *y2 = y1 + dstY_pitch;
+        Uint8 *u = dstU + (size_t)(y >> 1) * (size_t)dstUV_pitch;
+        Uint8 *v = dstV + (size_t)(y >> 1) * (size_t)dstUV_pitch;
+        Uint8 *uv_out = dstUV_plane + (size_t)(y >> 1) * (size_t)dstUV_pitch;
+        int x = 0;
+
+        for (; x + 32 <= width; x += 32) {
+            const __m256i a0 = _mm256_loadu_si256((const SDL_m256i_u *)(s1 + (size_t)x * 2u));
+            const __m256i a1 = _mm256_loadu_si256((const SDL_m256i_u *)(s1 + (size_t)x * 2u + 32u));
+            const __m256i b0 = _mm256_loadu_si256((const SDL_m256i_u *)(s2 + (size_t)x * 2u));
+            const __m256i b1 = _mm256_loadu_si256((const SDL_m256i_u *)(s2 + (size_t)x * 2u + 32u));
+
+            const __m256i ev1 = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_and_si256(a0, mask_ff256), _mm256_and_si256(a1, mask_ff256)), 0xD8);
+            const __m256i od1 = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_srli_epi16(a0, 8), _mm256_srli_epi16(a1, 8)), 0xD8);
+            const __m256i ev2 = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_and_si256(b0, mask_ff256), _mm256_and_si256(b1, mask_ff256)), 0xD8);
+            const __m256i od2 = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_srli_epi16(b0, 8), _mm256_srli_epi16(b1, 8)), 0xD8);
+
+            const __m256i vy1 = src_is_uyvy ? od1 : ev1;
+            const __m256i c1 = src_is_uyvy ? ev1 : od1;
+            const __m256i vy2 = src_is_uyvy ? od2 : ev2;
+            const __m256i c2 = src_is_uyvy ? ev2 : od2;
+
+            _mm256_storeu_si256((SDL_m256i_u *)(y1 + x), vy1);
+            _mm256_storeu_si256((SDL_m256i_u *)(y2 + x), vy2);
+
+            // Bit-exact truncating average: (c1 + c2) / 2 == (c1 & c2) + ((c1 ^ c2) >> 1)
+            const __m256i c_avg = _mm256_add_epi8(
+                _mm256_and_si256(c1, c2),
+                _mm256_and_si256(_mm256_srli_epi16(_mm256_xor_si256(c1, c2), 1), v_7f));
+
+            if (dst_is_nv) {
+                const __m256i out_uv = nv_needs_swap ? _mm256_shuffle_epi8(c_avg, swap_mask) : c_avg;
+                _mm256_storeu_si256((SDL_m256i_u *)(uv_out + x), out_uv);
+            } else {
+                const __m128i lo = _mm256_castsi256_si128(c_avg);
+                const __m128i hi = _mm256_extracti128_si256(c_avg, 1);
+                const __m128i c_even = _mm_packus_epi16(_mm_and_si128(lo, mask_ff128), _mm_and_si128(hi, mask_ff128));
+                const __m128i c_odd = _mm_packus_epi16(_mm_srli_epi16(lo, 8), _mm_srli_epi16(hi, 8));
+                _mm_storeu_si128((SDL_m128i_u *)(u + (x >> 1)), src_swap_uv ? c_odd : c_even);
+                _mm_storeu_si128((SDL_m128i_u *)(v + (x >> 1)), src_swap_uv ? c_even : c_odd);
+            }
+        }
+
+        for (; x + 1 < width; x += 2) {
+            const Uint8 *p1 = s1 + (size_t)x * 2u;
+            const Uint8 *p2 = s2 + (size_t)x * 2u;
+            Uint8 cu1, cv1, cu2, cv2;
+            if (src_is_uyvy) {
+                y1[x] = p1[1]; y1[x + 1] = p1[3]; cu1 = p1[0]; cv1 = p1[2];
+                y2[x] = p2[1]; y2[x + 1] = p2[3]; cu2 = p2[0]; cv2 = p2[2];
+            } else if (src_swap_uv) {
+                y1[x] = p1[0]; y1[x + 1] = p1[2]; cv1 = p1[1]; cu1 = p1[3];
+                y2[x] = p2[0]; y2[x + 1] = p2[2]; cv2 = p2[1]; cu2 = p2[3];
+            } else {
+                y1[x] = p1[0]; y1[x + 1] = p1[2]; cu1 = p1[1]; cv1 = p1[3];
+                y2[x] = p2[0]; y2[x + 1] = p2[2]; cu2 = p2[1]; cv2 = p2[3];
+            }
+            {
+                const Uint8 au = (Uint8)(((Uint32)cu1 + cu2) >> 1);
+                const Uint8 av = (Uint8)(((Uint32)cv1 + cv2) >> 1);
+                if (dst_is_nv) {
+                    if (dst_nv_swap) { uv_out[x] = av; uv_out[x + 1] = au; }
+                    else { uv_out[x] = au; uv_out[x + 1] = av; }
+                } else {
+                    u[x >> 1] = au;
+                    v[x >> 1] = av;
+                }
+            }
+        }
+        if (x < width) {
+            const Uint8 *p1 = s1 + (size_t)x * 2u;
+            const Uint8 *p2 = s2 + (size_t)x * 2u;
+            Uint8 cu1, cv1, cu2, cv2;
+            if (src_is_uyvy) {
+                y1[x] = p1[1]; cu1 = p1[0]; cv1 = p1[2];
+                y2[x] = p2[1]; cu2 = p2[0]; cv2 = p2[2];
+            } else if (src_swap_uv) {
+                y1[x] = p1[0]; cv1 = p1[1]; cu1 = p1[3];
+                y2[x] = p2[0]; cv2 = p2[1]; cu2 = p2[3];
+            } else {
+                y1[x] = p1[0]; cu1 = p1[1]; cv1 = p1[3];
+                y2[x] = p2[0]; cu2 = p2[1]; cv2 = p2[3];
+            }
+            {
+                const Uint8 au = (Uint8)(((Uint32)cu1 + cu2) >> 1);
+                const Uint8 av = (Uint8)(((Uint32)cv1 + cv2) >> 1);
+                if (dst_is_nv) {
+                    if (dst_nv_swap) { uv_out[x] = av; uv_out[x + 1] = au; }
+                    else { uv_out[x] = au; uv_out[x + 1] = av; }
+                } else {
+                    u[x >> 1] = au;
+                    v[x >> 1] = av;
+                }
+            }
+        }
+    }
+
+    if (y < height) {
+        const Uint8 *s1 = (const Uint8 *)src + (size_t)y * (size_t)src_pitch;
+        Uint8 *y1 = dstY + (size_t)y * (size_t)dstY_pitch;
+        Uint8 *u = dstU + (size_t)(y >> 1) * (size_t)dstUV_pitch;
+        Uint8 *v = dstV + (size_t)(y >> 1) * (size_t)dstUV_pitch;
+        Uint8 *uv_out = dstUV_plane + (size_t)(y >> 1) * (size_t)dstUV_pitch;
+        int x = 0;
+
+        for (; x + 32 <= width; x += 32) {
+            const __m256i a0 = _mm256_loadu_si256((const SDL_m256i_u *)(s1 + (size_t)x * 2u));
+            const __m256i a1 = _mm256_loadu_si256((const SDL_m256i_u *)(s1 + (size_t)x * 2u + 32u));
+            const __m256i ev1 = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_and_si256(a0, mask_ff256), _mm256_and_si256(a1, mask_ff256)), 0xD8);
+            const __m256i od1 = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_srli_epi16(a0, 8), _mm256_srli_epi16(a1, 8)), 0xD8);
+            const __m256i vy1 = src_is_uyvy ? od1 : ev1;
+            const __m256i c1 = src_is_uyvy ? ev1 : od1;
+
+            _mm256_storeu_si256((SDL_m256i_u *)(y1 + x), vy1);
+            if (dst_is_nv) {
+                const __m256i out_uv = nv_needs_swap ? _mm256_shuffle_epi8(c1, swap_mask) : c1;
+                _mm256_storeu_si256((SDL_m256i_u *)(uv_out + x), out_uv);
+            } else {
+                const __m128i lo = _mm256_castsi256_si128(c1);
+                const __m128i hi = _mm256_extracti128_si256(c1, 1);
+                const __m128i c_even = _mm_packus_epi16(_mm_and_si128(lo, mask_ff128), _mm_and_si128(hi, mask_ff128));
+                const __m128i c_odd = _mm_packus_epi16(_mm_srli_epi16(lo, 8), _mm_srli_epi16(hi, 8));
+                _mm_storeu_si128((SDL_m128i_u *)(u + (x >> 1)), src_swap_uv ? c_odd : c_even);
+                _mm_storeu_si128((SDL_m128i_u *)(v + (x >> 1)), src_swap_uv ? c_even : c_odd);
+            }
+        }
+        for (; x + 1 < width; x += 2) {
+            const Uint8 *p1 = s1 + (size_t)x * 2u;
+            Uint8 cu1, cv1;
+            if (src_is_uyvy) { y1[x] = p1[1]; y1[x + 1] = p1[3]; cu1 = p1[0]; cv1 = p1[2]; }
+            else if (src_swap_uv) { y1[x] = p1[0]; y1[x + 1] = p1[2]; cv1 = p1[1]; cu1 = p1[3]; }
+            else { y1[x] = p1[0]; y1[x + 1] = p1[2]; cu1 = p1[1]; cv1 = p1[3]; }
+            if (dst_is_nv) {
+                if (dst_nv_swap) { uv_out[x] = cv1; uv_out[x + 1] = cu1; }
+                else { uv_out[x] = cu1; uv_out[x + 1] = cv1; }
+            } else {
+                u[x >> 1] = cu1;
+                v[x >> 1] = cv1;
+            }
+        }
+        if (x < width) {
+            const Uint8 *p1 = s1 + (size_t)x * 2u;
+            Uint8 cu1, cv1;
+            if (src_is_uyvy) { y1[x] = p1[1]; cu1 = p1[0]; cv1 = p1[2]; }
+            else if (src_swap_uv) { y1[x] = p1[0]; cv1 = p1[1]; cu1 = p1[3]; }
+            else { y1[x] = p1[0]; cu1 = p1[1]; cv1 = p1[3]; }
+            if (dst_is_nv) {
+                if (dst_nv_swap) { uv_out[x] = cv1; uv_out[x + 1] = cu1; }
+                else { uv_out[x] = cu1; uv_out[x + 1] = cv1; }
+            } else {
+                u[x >> 1] = cu1;
+                v[x >> 1] = cv1;
+            }
+        }
+    }
+
+    _mm256_zeroupper();
+    return true;
+}
+#endif
+
 static bool SDL_ConvertPixels_Planar2x2_to_Packed4(int width, int height,
                                                    SDL_PixelFormat src_format, const void *src, int src_pitch,
                                                    SDL_PixelFormat dst_format, void *dst, int dst_pitch)
@@ -2640,6 +3895,12 @@ static bool SDL_ConvertPixels_Planar2x2_to_Packed4(int width, int height,
     if (src == dst) {
         return SDL_SetError("Can't change YUV plane types in-place");
     }
+
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2() && width >= 32) {
+        return SDL_ConvertPixels_Planar2x2_to_Packed4_AVX2(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
+    }
+#endif
 
     if (!GetYUVPlanes(width, height, src_format, src, src_pitch,
                       &srcY1, &srcU, &srcV, &srcY_pitch, &srcUV_pitch)) {
@@ -2783,6 +4044,12 @@ static bool SDL_ConvertPixels_Packed4_to_Planar2x2(int width, int height,
         return SDL_SetError("Can't change YUV plane types in-place");
     }
 
+#ifdef SDL_AVX2_INTRINSICS
+    if (SDL_HasAVX2() && width >= 32) {
+        return SDL_ConvertPixels_Packed4_to_Planar2x2_AVX2(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
+    }
+#endif
+
     if (!GetYUVPlanes(width, height, src_format, src, src_pitch,
                       &srcY1, &srcU1, &srcV1, &srcY_pitch, &srcUV_pitch)) {
         return false;
@@ -2901,19 +4168,68 @@ bool SDL_ConvertPixels_YUV_to_YUV(int width, int height,
                                   SDL_PixelFormat dst_format, SDL_Colorspace dst_colorspace, SDL_PropertiesID dst_properties, void *dst, int dst_pitch)
 {
 #ifdef SDL_HAVE_YUV
+    if (width < 0) {
+        return SDL_InvalidParamError("width");
+    }
+    if (height < 0) {
+        return SDL_InvalidParamError("height");
+    }
     if (src_colorspace != dst_colorspace) {
         return SDL_SetError("SDL_ConvertPixels_YUV_to_YUV: colorspace conversion not supported");
+    }
+    if (!ValidateYUVPitch(width, height, src_format, src_pitch, "src_pitch") ||
+        !ValidateYUVPitch(width, height, dst_format, dst_pitch, "dst_pitch")) {
+        return false;
+    }
+
+    if (width == 0 || height == 0) {
+        if (src_format == dst_format ||
+            (IsPlanar2x2Format(src_format) && SDL_BYTESPERPIXEL(src_format) == 1 && IsPlanar2x2Format(dst_format) && SDL_BYTESPERPIXEL(dst_format) == 1) ||
+            (IsPacked4Format(src_format) && IsPacked4Format(dst_format)) ||
+            (IsPlanar2x2Format(src_format) && SDL_BYTESPERPIXEL(src_format) == 1 && IsPacked4Format(dst_format)) ||
+            (IsPacked4Format(src_format) && IsPlanar2x2Format(dst_format) && SDL_BYTESPERPIXEL(dst_format) == 1)) {
+            return true;
+        }
+        return SDL_SetError("SDL_ConvertPixels_YUV_to_YUV: Unsupported YUV conversion: %s -> %s", SDL_GetPixelFormatName(src_format),
+                            SDL_GetPixelFormatName(dst_format));
+    }
+
+    if (!src) {
+        return SDL_InvalidParamError("src");
+    }
+    if (!dst) {
+        return SDL_InvalidParamError("dst");
+    }
+
+    if (src == dst && src_pitch != dst_pitch) {
+        // Safely handle in-place conversion when source and destination pitches differ
+        void *tmp;
+        size_t tmp_size, tmp_pitch;
+        bool result;
+        if (!SDL_CalculateYUVSize(src_format, width, height, &tmp_size, &tmp_pitch)) {
+            return false;
+        }
+        tmp = SDL_malloc(tmp_size);
+        if (!tmp) {
+            return false;
+        }
+        result = SDL_ConvertPixels_YUV_to_YUV_Copy(width, height, src_format, src, src_pitch, tmp, (int)tmp_pitch) &&
+                 SDL_ConvertPixels_YUV_to_YUV(width, height, src_format, src_colorspace, src_properties, tmp, (int)tmp_pitch,
+                                              dst_format, dst_colorspace, dst_properties, dst, dst_pitch);
+        SDL_free(tmp);
+        return result;
     }
 
     if (src_format == dst_format) {
         if (src == dst) {
-            // Nothing to do
+            // Same buffer and same pitch: nothing to do
             return true;
         }
         return SDL_ConvertPixels_YUV_to_YUV_Copy(width, height, src_format, src, src_pitch, dst, dst_pitch);
     }
 
-    if (IsPlanar2x2Format(src_format) && IsPlanar2x2Format(dst_format)) {
+    if (IsPlanar2x2Format(src_format) && SDL_BYTESPERPIXEL(src_format) == 1 &&
+        IsPlanar2x2Format(dst_format) && SDL_BYTESPERPIXEL(dst_format) == 1) {
         return SDL_ConvertPixels_Planar2x2_to_Planar2x2(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);
     } else if (IsPacked4Format(src_format) && IsPacked4Format(dst_format)) {
         return SDL_ConvertPixels_Packed4_to_Packed4(width, height, src_format, src, src_pitch, dst_format, dst, dst_pitch);

@@ -113,7 +113,7 @@ static void Blit1to2(SDL_BlitInfo *info)
     }
 #else
     // Memory align at 4-byte boundary, if necessary
-    if ((long)dst & 0x03) {
+    if ((uintptr_t)dst & 0x03) {
         // Don't do anything if width is 0
         if (width == 0) {
             return;
@@ -425,12 +425,28 @@ static void Blit1to4Key(SDL_BlitInfo *info)
 }
 
 // Pixels may have an index that isn't in the palette, it's transparent black like in the lookup tables
-static void GetPaletteColors(const SDL_Palette *palette, SDL_Color colors[256])
+static void GetPaletteColors(const SDL_Palette *palette, Uint8 alpha, SDL_Color colors[256])
 {
-    const int ncolors = SDL_min(palette->ncolors, 256);
+    if (!palette) {
+        SDL_memset(colors, 0, 256 * sizeof(*colors));
+        return;
+    }
 
+    const int ncolors = SDL_min(palette->ncolors, 256);
+    bool is_opaque, has_alpha_channel;
+
+    SDL_DetectPalette(palette, &is_opaque, &has_alpha_channel);
     SDL_memcpy(colors, palette->colors, ncolors * sizeof(*colors));
-    SDL_memset(&colors[ncolors], 0, (256 - ncolors) * sizeof(*colors));
+    if (ncolors < 256) {
+        SDL_memset(&colors[ncolors], 0, (256 - ncolors) * sizeof(*colors));
+    }
+    for (int i = 0; i < ncolors; ++i) {
+        if (is_opaque) {
+            colors[i].a = alpha;
+        } else {
+            colors[i].a = (Uint8)((colors[i].a * (unsigned)alpha) / 255u);
+        }
+    }
 }
 
 static void Blit1toNAlpha(SDL_BlitInfo *info)
@@ -447,11 +463,42 @@ static void Blit1toNAlpha(SDL_BlitInfo *info)
     Uint32 pixelvalue;
     unsigned sR, sG, sB, sA;
     unsigned dR, dG, dB, dA;
-    const unsigned A = info->a;
 
     // Set up some basic variables
     dstbpp = dstfmt->bytes_per_pixel;
-    GetPaletteColors(info->src_pal, srcpal);
+    GetPaletteColors(info->src_pal, info->a, srcpal);
+
+    if (dstbpp == 4 && SDL_PIXELLAYOUT(dstfmt->format) == SDL_PACKEDLAYOUT_8888) {
+        Uint32 packed_pal[256];
+        Uint32 dstAmask, dstAshift;
+        const Uint32 dst_out_mask = dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask | dstfmt->Amask;
+        SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
+        for (int i = 0; i < 256; ++i) {
+            packed_pal[i] = ((Uint32)srcpal[i].r << dstfmt->Rshift) |
+                            ((Uint32)srcpal[i].g << dstfmt->Gshift) |
+                            ((Uint32)srcpal[i].b << dstfmt->Bshift) |
+                            dstAmask;
+        }
+        while (height--) {
+            Uint32 *dstp = (Uint32 *)dst;
+            for (int x = 0; x < width; ++x) {
+                const Uint8 idx = src[x];
+                const Uint32 a = srcpal[idx].a;
+                if (a == 255u) {
+                    dstp[x] = packed_pal[idx] & dst_out_mask;
+                } else if (a != 0u) {
+                    Uint32 d = dstp[x];
+                    FACTOR_BLEND_8888(packed_pal[idx], d, a);
+                    dstp[x] = d & dst_out_mask;
+                } else if (!dstfmt->Amask) {
+                    dstp[x] &= dst_out_mask;
+                }
+            }
+            src += width + srcskip;
+            dst += width * 4 + dstskip;
+        }
+        return;
+    }
 
     while (height--) {
         /* *INDENT-OFF* */ // clang-format off
@@ -460,7 +507,7 @@ static void Blit1toNAlpha(SDL_BlitInfo *info)
             sR = srcpal[*src].r;
             sG = srcpal[*src].g;
             sB = srcpal[*src].b;
-            sA = (srcpal[*src].a * A) / 255;
+            sA = srcpal[*src].a;
             DISEMBLE_RGBA(dst, dstbpp, dstfmt, pixelvalue, dR, dG, dB, dA);
             ALPHA_BLEND_RGBA(sR, sG, sB, sA, dR, dG, dB, dA);
             ASSEMBLE_RGBA(dst, dstbpp, dstfmt, dR, dG, dB, dA);
@@ -489,11 +536,44 @@ static void Blit1toNAlphaKey(SDL_BlitInfo *info)
     Uint32 pixelvalue;
     unsigned sR, sG, sB, sA;
     unsigned dR, dG, dB, dA;
-    const unsigned A = info->a;
 
     // Set up some basic variables
     dstbpp = dstfmt->bytes_per_pixel;
-    GetPaletteColors(info->src_pal, srcpal);
+    GetPaletteColors(info->src_pal, info->a, srcpal);
+
+    if (dstbpp == 4 && SDL_PIXELLAYOUT(dstfmt->format) == SDL_PACKEDLAYOUT_8888) {
+        Uint32 packed_pal[256];
+        Uint32 dstAmask, dstAshift;
+        const Uint32 dst_out_mask = dstfmt->Rmask | dstfmt->Gmask | dstfmt->Bmask | dstfmt->Amask;
+        SDL_Get8888AlphaMaskAndShift(dstfmt, &dstAmask, &dstAshift);
+        for (int i = 0; i < 256; ++i) {
+            packed_pal[i] = ((Uint32)srcpal[i].r << dstfmt->Rshift) |
+                            ((Uint32)srcpal[i].g << dstfmt->Gshift) |
+                            ((Uint32)srcpal[i].b << dstfmt->Bshift) |
+                            dstAmask;
+        }
+        while (height--) {
+            Uint32 *dstp = (Uint32 *)dst;
+            for (int x = 0; x < width; ++x) {
+                const Uint8 idx = src[x];
+                if (idx != ckey) {
+                    const Uint32 a = srcpal[idx].a;
+                    if (a == 255u) {
+                        dstp[x] = packed_pal[idx] & dst_out_mask;
+                    } else if (a != 0u) {
+                        Uint32 d = dstp[x];
+                        FACTOR_BLEND_8888(packed_pal[idx], d, a);
+                        dstp[x] = d & dst_out_mask;
+                    } else if (!dstfmt->Amask) {
+                        dstp[x] &= dst_out_mask;
+                    }
+                }
+            }
+            src += width + srcskip;
+            dst += width * 4 + dstskip;
+        }
+        return;
+    }
 
     while (height--) {
         /* *INDENT-OFF* */ // clang-format off
@@ -503,7 +583,7 @@ static void Blit1toNAlphaKey(SDL_BlitInfo *info)
                 sR = srcpal[*src].r;
                 sG = srcpal[*src].g;
                 sB = srcpal[*src].b;
-                sA = (srcpal[*src].a * A) / 255;
+                sA = srcpal[*src].a;
                 DISEMBLE_RGBA(dst, dstbpp, dstfmt, pixelvalue, dR, dG, dB, dA);
                 ALPHA_BLEND_RGBA(sR, sG, sB, sA, dR, dG, dB, dA);
                 ASSEMBLE_RGBA(dst, dstbpp, dstfmt, dR, dG, dB, dA);

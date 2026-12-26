@@ -114,7 +114,7 @@
     __lsx_vst(in1, pdst + stride, 0);                           \
 }
 
-#if RGB_FORMAT == RGB_FORMAT_RGB24                              \
+#if RGB_FORMAT == RGB_FORMAT_RGB24
 
 #define SAVE_LINE1                                              \
     LSX_ST_UB2(rgb_1, rgb_2, rgb_ptr1, 16);                     \
@@ -127,7 +127,7 @@
     LSX_ST_UB2(rgb_11, rgb_12, rgb_ptr2 + 64, 16);              \
 
 #elif RGB_FORMAT == RGB_FORMAT_RGBA || RGB_FORMAT == RGB_FORMAT_BGRA ||  \
-    RGB_FORMAT == RGB_FORMAT_ARGB || RGB_FORMAT == RGB_FORMAT_ABGR       \
+    RGB_FORMAT == RGB_FORMAT_ARGB || RGB_FORMAT == RGB_FORMAT_ABGR
 
 #define SAVE_LINE1                                              \
     LSX_ST_UB2(rgb_1, rgb_2, rgb_ptr1, 16);                     \
@@ -287,12 +287,16 @@ void LSX_FUNCTION_NAME(uint32_t width, uint32_t height, const uint8_t *Y,
     __m128i mask3 = {0x0504170302160100, 0x0A1A090819070618};
     __m128i mask4 = {0x1E0D1D0C1C0B1B0A, 0x00000000000F1F0E};
     __m128i mask5 = {0x05041C03021B0100, 0x0A1F09081E07061D};
-#elif RGB_FORMAT == RGB_FORMAT_RGBA || RGB_FORMAT_BGRA || \
-    RGB_FORMAT == RGB_FORMAT_ARGB || RGB_FORMAT_ABGR
+#elif RGB_FORMAT == RGB_FORMAT_RGBA || RGB_FORMAT == RGB_FORMAT_BGRA || \
+    RGB_FORMAT == RGB_FORMAT_ARGB || RGB_FORMAT == RGB_FORMAT_ABGR
     const int rgb_pixel_stride = 4;
 #else
 #error Unknown RGB pixel size
 #endif
+
+    if (width == 0 || height == 0) {
+        return;
+    }
 
     uint32_t xpos, ypos;
     __m128i v2r   = __lsx_vreplgr2vr_h(param->v_r_factor);
@@ -304,16 +308,18 @@ void LSX_FUNCTION_NAME(uint32_t width, uint32_t height, const uint8_t *Y,
     __m128i yf    = __lsx_vreplgr2vr_h(param->y_factor);
     __m128i zero  = __lsx_vldi(0);
 
-    if (width >= 32) {
-        for (ypos = 0; ypos < (height - (uv_y_sample_interval - 1)); ypos += uv_y_sample_interval) {
-            const uint8_t *y_ptr1 = Y + ypos * Y_stride,
-                          *y_ptr2 = Y + (ypos + 1) * Y_stride,
-                          *u_ptr  = U + (ypos/uv_y_sample_interval) * UV_stride,
-                          *v_ptr  = V + (ypos/uv_y_sample_interval) * UV_stride;
-            uint8_t *rgb_ptr1 = RGB + ypos * RGB_stride,
-                    *rgb_ptr2 = RGB + (ypos + 1) * RGB_stride;
+    const uint32_t converted = (width & ~31u);
+    if (converted > 0) {
+        const uint32_t simd_height = height & ~1u;
+        for (ypos = 0; ypos < simd_height; ypos += uv_y_sample_interval) {
+            const uint8_t *y_ptr1 = Y + (size_t)ypos * (size_t)Y_stride,
+                          *y_ptr2 = Y + (size_t)(ypos + 1) * (size_t)Y_stride,
+                          *u_ptr  = U + (size_t)(ypos / uv_y_sample_interval) * (size_t)UV_stride,
+                          *v_ptr  = V + (size_t)(ypos / uv_y_sample_interval) * (size_t)UV_stride;
+            uint8_t *rgb_ptr1 = RGB + (size_t)ypos * (size_t)RGB_stride,
+                    *rgb_ptr2 = RGB + (size_t)(ypos + 1) * (size_t)RGB_stride;
 
-            for (xpos = 0; xpos < (width - 31); xpos += 32){
+            for (xpos = 0; xpos < converted; xpos += 32){
                 YUV2RGB_32
                 {
                     PACK_PIXEL
@@ -331,25 +337,22 @@ void LSX_FUNCTION_NAME(uint32_t width, uint32_t height, const uint8_t *Y,
                 rgb_ptr2 += 32 * rgb_pixel_stride;
             }
         }
-        if (uv_y_sample_interval == 2 && ypos == (height - 1)) {
-            const uint8_t *y_ptr = Y + ypos * Y_stride,
-                          *u_ptr = U + (ypos/uv_y_sample_interval) * UV_stride,
-                          *v_ptr = V + (ypos/uv_y_sample_interval) * UV_stride;
-            uint8_t *rgb_ptr = RGB + ypos * RGB_stride;
-            STD_FUNCTION_NAME(width, 1, y_ptr, u_ptr, v_ptr, Y_stride, UV_stride, rgb_ptr, RGB_stride, yuv_type);
+        if (uv_y_sample_interval == 2 && simd_height < height) {
+            const uint8_t *y_ptr = Y + (size_t)simd_height * (size_t)Y_stride,
+                          *u_ptr = U + (size_t)(simd_height / uv_y_sample_interval) * (size_t)UV_stride,
+                          *v_ptr = V + (size_t)(simd_height / uv_y_sample_interval) * (size_t)UV_stride;
+            uint8_t *rgb_ptr = RGB + (size_t)simd_height * (size_t)RGB_stride;
+            STD_FUNCTION_NAME(converted, 1, y_ptr, u_ptr, v_ptr, Y_stride, UV_stride, rgb_ptr, RGB_stride, yuv_type);
         }
     }
+    if (converted != width)
     {
-        int converted = (width & ~31);
-        if (converted != width)
-        {
-            const uint8_t *y_ptr = Y + converted * y_pixel_stride,
-                          *u_ptr = U + converted * uv_pixel_stride / uv_x_sample_interval,
-                          *v_ptr = V + converted * uv_pixel_stride / uv_x_sample_interval;
-            uint8_t *rgb_ptr = RGB + converted * rgb_pixel_stride;
+        const uint8_t *y_ptr = Y + (size_t)converted * (size_t)y_pixel_stride,
+                      *u_ptr = U + (size_t)converted * (size_t)uv_pixel_stride / uv_x_sample_interval,
+                      *v_ptr = V + (size_t)converted * (size_t)uv_pixel_stride / uv_x_sample_interval;
+        uint8_t *rgb_ptr = RGB + (size_t)converted * (size_t)rgb_pixel_stride;
 
-            STD_FUNCTION_NAME(width-converted, height, y_ptr, u_ptr, v_ptr, Y_stride, UV_stride, rgb_ptr, RGB_stride, yuv_type);
-        }
+        STD_FUNCTION_NAME(width - converted, height, y_ptr, u_ptr, v_ptr, Y_stride, UV_stride, rgb_ptr, RGB_stride, yuv_type);
     }
 }
 

@@ -50,7 +50,9 @@ static const YUV2RGBParam YUV2RGB[] = {
 	// ITU-R BT.709-6
 	{/*.y_shift=*/ 16, /*.y_factor=*/ V(1.1644), /*.v_r_factor=*/ V(1.7927), /*.u_g_factor=*/ -V(0.2132), /*.v_g_factor=*/ -V(0.5329), /*.u_b_factor=*/ V(2.1124)},
 	// ITU-R BT.2020 10-bit full range
-	{/*.y_shift=*/ 0, /*.y_factor=*/ V(1.0), /*.v_r_factor=*/ V(1.4760), /*.u_g_factor=*/ -V(0.1647), /*.v_g_factor=*/ -V(0.5719), /*.u_b_factor=*/ V(1.8832) }
+	{/*.y_shift=*/ 0, /*.y_factor=*/ V(1.0), /*.v_r_factor=*/ V(1.4760), /*.u_g_factor=*/ -V(0.1647), /*.v_g_factor=*/ -V(0.5719), /*.u_b_factor=*/ V(1.8832) },
+	// ITU-R BT.2020 10-bit limited range
+	{/*.y_shift=*/ 16, /*.y_factor=*/ V(1.1678), /*.v_r_factor=*/ V(1.6836), /*.u_g_factor=*/ -V(0.1879), /*.v_g_factor=*/ -V(0.6523), /*.u_b_factor=*/ V(2.1481) }
 };
 
 static const RGB2YUVParam RGB2YUV[] = {
@@ -64,6 +66,8 @@ static const RGB2YUVParam RGB2YUV[] = {
 	{/*.y_shift=*/ 16, /*.matrix=*/ {{V(0.1826), V(0.6142), V(0.062)}, {-V(0.1006), -V(0.3386), V(0.4392)}, {V(0.4392), -V(0.3989), -V(0.0403)}}},
 	// ITU-R BT.2020 10-bit full range
 	{/*.y_shift=*/ 0, /*.matrix=*/ {{V(0.2627), V(0.6780), V(0.0593)}, {-V(0.1395), -V(0.3600), V(0.4995)}, {V(0.4995), -V(0.4593), -V(0.0402)}}},
+	// ITU-R BT.2020 10-bit limited range
+	{/*.y_shift=*/ 16, /*.matrix=*/ {{V(0.2250), V(0.5806), V(0.0508)}, {-V(0.1223), -V(0.3156), V(0.4379)}, {V(0.4379), -V(0.4027), -V(0.0352)}}},
 };
 
 #ifdef _MSC_VER

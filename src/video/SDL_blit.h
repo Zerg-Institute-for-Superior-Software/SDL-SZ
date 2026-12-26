@@ -116,6 +116,18 @@ extern SDL_BlitFunc SDL_CalculateBlit1(SDL_Surface *surface);
 extern SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface);
 extern bool SDL_BlitNIsUnalignedSafe(SDL_BlitFunc func);
 extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
+extern bool SDL_BlitAIsUnalignedSafe(SDL_BlitFunc func);
+
+static SDL_FORCE_INLINE float SDL_ClampFloat01Safe(float v)
+{
+    if (!(v > 0.0f)) {
+        return 0.0f;
+    }
+    if (v > 1.0f) {
+        return 1.0f;
+    }
+    return v;
+}
 
 /*
  * Useful macros for blitting routines
@@ -249,55 +261,61 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
     {                                     \
         Pixel = (r << 16) | (g << 8) | b; \
     }
-#define ARGB8888_FROM_RGBA(Pixel, r, g, b, a)         \
-    {                                                 \
-        Pixel = (a << 24) | (r << 16) | (g << 8) | b; \
+#define ARGB8888_FROM_RGBA(Pixel, r, g, b, a)                               \
+    {                                                                       \
+        Pixel = ((Uint32)(a) << 24) | ((Uint32)(r) << 16) |                 \
+                ((Uint32)(g) << 8) | (Uint32)(b);                           \
     }
-#define RGBA8888_FROM_RGBA(Pixel, r, g, b, a)         \
-    {                                                 \
-        Pixel = (r << 24) | (g << 16) | (b << 8) | a; \
+#define RGBA8888_FROM_RGBA(Pixel, r, g, b, a)                               \
+    {                                                                       \
+        Pixel = ((Uint32)(r) << 24) | ((Uint32)(g) << 16) |                 \
+                ((Uint32)(b) << 8) | (Uint32)(a);                           \
     }
-#define ABGR8888_FROM_RGBA(Pixel, r, g, b, a)         \
-    {                                                 \
-        Pixel = (a << 24) | (b << 16) | (g << 8) | r; \
+#define ABGR8888_FROM_RGBA(Pixel, r, g, b, a)                               \
+    {                                                                       \
+        Pixel = ((Uint32)(a) << 24) | ((Uint32)(b) << 16) |                 \
+                ((Uint32)(g) << 8) | (Uint32)(r);                           \
     }
-#define BGRA8888_FROM_RGBA(Pixel, r, g, b, a)         \
-    {                                                 \
-        Pixel = (b << 24) | (g << 16) | (r << 8) | a; \
+#define BGRA8888_FROM_RGBA(Pixel, r, g, b, a)                               \
+    {                                                                       \
+        Pixel = ((Uint32)(b) << 24) | ((Uint32)(g) << 16) |                 \
+                ((Uint32)(r) << 8) | (Uint32)(a);                           \
     }
-#define ARGB2101010_FROM_RGBA(Pixel, r, g, b, a)       \
-    {                                                  \
-        r = r ? ((r << 2) | 0x3) : 0;                  \
-        g = g ? ((g << 2) | 0x3) : 0;                  \
-        b = b ? ((b << 2) | 0x3) : 0;                  \
-        a = (a * 3) / 255;                             \
-        Pixel = (a << 30) | (r << 20) | (g << 10) | b; \
+#define ARGB2101010_FROM_RGBA(Pixel, r, g, b, a)                            \
+    {                                                                       \
+        r = r ? ((r << 2) | 0x3) : 0;                                       \
+        g = g ? ((g << 2) | 0x3) : 0;                                       \
+        b = b ? ((b << 2) | 0x3) : 0;                                       \
+        a = (a * 3) / 255;                                                  \
+        Pixel = ((Uint32)(a) << 30) | ((Uint32)(r) << 20) |                 \
+                ((Uint32)(g) << 10) | (Uint32)(b);                          \
     }
 #define ARGB2101010_FROM_RGBAFLOAT(Pixel, r, g, b, a) \
     {                                                 \
-        r = SDL_clamp(r, 0.0f, 1.0f) * 1023.0f;       \
-        g = SDL_clamp(g, 0.0f, 1.0f) * 1023.0f;       \
-        b = SDL_clamp(b, 0.0f, 1.0f) * 1023.0f;       \
-        a = SDL_clamp(a, 0.0f, 1.0f) * 3.0f;          \
+        r = SDL_ClampFloat01Safe(r) * 1023.0f;        \
+        g = SDL_ClampFloat01Safe(g) * 1023.0f;        \
+        b = SDL_ClampFloat01Safe(b) * 1023.0f;        \
+        a = SDL_ClampFloat01Safe(a) * 3.0f;           \
         Pixel = (((Uint32)SDL_roundf(a)) << 30) |     \
                 (((Uint32)SDL_roundf(r)) << 20) |     \
                 (((Uint32)SDL_roundf(g)) << 10) |     \
                 (Uint32)SDL_roundf(b);                \
     }
-#define ABGR2101010_FROM_RGBA(Pixel, r, g, b, a)       \
-    {                                                  \
-        r = r ? ((r << 2) | 0x3) : 0;                  \
-        g = g ? ((g << 2) | 0x3) : 0;                  \
-        b = b ? ((b << 2) | 0x3) : 0;                  \
-        a = (a * 3) / 255;                             \
-        Pixel = (a << 30) | (b << 20) | (g << 10) | r; \
+#define ABGR2101010_FROM_RGBA(Pixel, r, g, b, a)                            \
+    {                                                                       \
+        r = r ? ((r << 2) | 0x3) : 0;                                       \
+        g = g ? ((g << 2) | 0x3) : 0;                                       \
+        b = b ? ((b << 2) | 0x3) : 0;                                       \
+        a = (a * 3) / 255;                                                  \
+        Pixel = ((Uint32)(a) << 30) | ((Uint32)(b) << 20) |                 \
+                ((Uint32)(g) << 10) | (Uint32)(r);                          \
     }
 #define ABGR2101010_FROM_RGBAFLOAT(Pixel, r, g, b, a) \
     {                                                 \
-        r = SDL_clamp(r, 0.0f, 1.0f) * 1023.0f;       \
-        g = SDL_clamp(g, 0.0f, 1.0f) * 1023.0f;       \
-        b = SDL_clamp(b, 0.0f, 1.0f) * 1023.0f;       \
-        a = SDL_clamp(a, 0.0f, 1.0f) * 3.0f;          \
+        r = SDL_ClampFloat01Safe(r) * 1023.0f;        \
+        g = SDL_ClampFloat01Safe(g) * 1023.0f;        \
+        b = SDL_ClampFloat01Safe(b) * 1023.0f;        \
+        a = SDL_ClampFloat01Safe(a) * 3.0f;           \
         Pixel = (((Uint32)SDL_roundf(a)) << 30) |     \
                 (((Uint32)SDL_roundf(b)) << 20) |     \
                 (((Uint32)SDL_roundf(g)) << 10) |     \
@@ -490,11 +508,12 @@ extern SDL_BlitFunc SDL_CalculateBlitA(SDL_Surface *surface);
     }
 
 // Convert any 32-bit 4-bpp pixel to ARGB format
-#define PIXEL_TO_ARGB_PIXEL(src, srcfmt, dst)         \
-    do {                                              \
-        Uint8 a, r, g, b;                         \
-        RGBA_FROM_PIXEL(src, srcfmt, r, g, b, a); \
-        dst = a << 24 | r << 16 | g << 8 | b;     \
+#define PIXEL_TO_ARGB_PIXEL(src, srcfmt, dst)                               \
+    do {                                                                    \
+        Uint8 a, r, g, b;                                                   \
+        RGBA_FROM_PIXEL(src, srcfmt, r, g, b, a);                           \
+        dst = ((Uint32)a << 24) | ((Uint32)r << 16) | ((Uint32)g << 8) |    \
+              (Uint32)b;                                                    \
     } while (0)
 // Blend a single color channel or alpha value
 /* dC = ((sC * sA) + (dC * (255 - sA))) / 255 */

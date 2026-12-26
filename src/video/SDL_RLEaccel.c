@@ -460,7 +460,7 @@ static bool SDLCALL SDL_RLEBlit(SDL_Surface *surf_src, const SDL_Rect *srcrect,
     // Set up the source and destination pointers
     x = dstrect->x;
     y = dstrect->y;
-    dstbuf = (Uint8 *)surf_dst->pixels + (size_t)y * surf_dst->pitch + x * surf_src->fmt->bytes_per_pixel;
+    dstbuf = (Uint8 *)surf_dst->pixels + (size_t)y * (size_t)surf_dst->pitch + (size_t)x * (size_t)surf_src->fmt->bytes_per_pixel;
     srcbuf = (Uint8 *)surf_src->map.data + sizeof(SDL_PixelFormat);
 
     {
@@ -524,8 +524,8 @@ static bool SDLCALL SDL_RLEBlit(SDL_Surface *surf_src, const SDL_Rect *srcrect,
             run = ((Type *)srcbuf)[1];                                \
             srcbuf += 2 * sizeof(Type);                               \
             if (run) {                                                \
-                do_blit(dstbuf + ofs * bpp, srcbuf, run, bpp, alpha); \
-                srcbuf += run * bpp;                                  \
+                do_blit(dstbuf + (size_t)ofs * bpp, srcbuf, run, bpp, alpha); \
+                srcbuf += (size_t)run * bpp;                          \
                 ofs += run;                                           \
             } else if (!ofs)                                          \
                 break;                                                \
@@ -677,11 +677,17 @@ static void RLEAlphaClipBlit(int w, Uint8 *srcbuf, SDL_Surface *surf_dst,
                     if (crun > right - cofs)                                        \
                         crun = right - cofs;                                        \
                     if (crun > 0) {                                                 \
-                        Ptype *dst = (Ptype *)dstbuf + (cofs - left);               \
-                        Uint32 *src = (Uint32 *)srcbuf + (cofs - ofs);              \
+                        Uint8 *dst_bytes = dstbuf + (size_t)(cofs - left) * sizeof(Ptype); \
+                        const Uint8 *src_bytes = srcbuf + (size_t)(cofs - ofs) * 4u; \
                         int i;                                                      \
-                        for (i = 0; i < crun; i++)                                  \
-                            do_blend(src[i], dst[i]);                               \
+                        for (i = 0; i < crun; i++) {                                \
+                            Uint32 spx;                                             \
+                            Ptype dpx;                                              \
+                            SDL_memcpy(&spx, src_bytes + (size_t)i * 4u, 4u);       \
+                            SDL_memcpy(&dpx, dst_bytes + (size_t)i * sizeof(Ptype), sizeof(Ptype)); \
+                            do_blend(spx, dpx);                                     \
+                            SDL_memcpy(dst_bytes + (size_t)i * sizeof(Ptype), &dpx, sizeof(Ptype)); \
+                        }                                                           \
                     }                                                               \
                     srcbuf += run * 4;                                              \
                     ofs += run;                                                     \
@@ -727,7 +733,7 @@ static bool SDLCALL SDL_RLEAlphaBlit(SDL_Surface *surf_src, const SDL_Rect *srcr
 
     x = dstrect->x;
     y = dstrect->y;
-    dstbuf = (Uint8 *)surf_dst->pixels + (size_t)y * surf_dst->pitch + x * df->bytes_per_pixel;
+    dstbuf = (Uint8 *)surf_dst->pixels + (size_t)y * (size_t)surf_dst->pitch + (size_t)x * (size_t)df->bytes_per_pixel;
     srcbuf = (Uint8 *)surf_src->map.data + sizeof(SDL_PixelFormat);
 
     {
@@ -810,9 +816,9 @@ static bool SDLCALL SDL_RLEAlphaBlit(SDL_Surface *surf_src, const SDL_Rect *srcr
                 run = ((Ctype *)srcbuf)[1];                          \
                 srcbuf += 2 * sizeof(Ctype);                         \
                 if (run) {                                           \
-                    PIXEL_COPY(dstbuf + ofs * sizeof(Ptype), srcbuf, \
+                    PIXEL_COPY(dstbuf + (size_t)ofs * sizeof(Ptype), srcbuf, \
                                run, sizeof(Ptype));                  \
-                    srcbuf += run * sizeof(Ptype);                   \
+                    srcbuf += (size_t)run * sizeof(Ptype);           \
                     ofs += run;                                      \
                 } else if (!ofs)                                     \
                     goto done;                                       \
@@ -829,13 +835,17 @@ static bool SDLCALL SDL_RLEAlphaBlit(SDL_Surface *surf_src, const SDL_Rect *srcr
                 run = ((Uint16 *)srcbuf)[1];                         \
                 srcbuf += 4;                                         \
                 if (run) {                                           \
-                    Ptype *dst = (Ptype *)dstbuf + ofs;              \
+                    Uint8 *dst_bytes = dstbuf + (size_t)ofs * sizeof(Ptype); \
                     unsigned i;                                      \
                     for (i = 0; i < run; i++) {                      \
-                        Uint32 src = *(Uint32 *)srcbuf;              \
-                        do_blend(src, *dst);                         \
+                        Uint32 src;                                  \
+                        Ptype dpx;                                   \
+                        SDL_memcpy(&src, srcbuf, 4u);                \
+                        SDL_memcpy(&dpx, dst_bytes, sizeof(Ptype));  \
+                        do_blend(src, dpx);                          \
+                        SDL_memcpy(dst_bytes, &dpx, sizeof(Ptype));  \
                         srcbuf += 4;                                 \
-                        dst++;                                       \
+                        dst_bytes += sizeof(Ptype);                  \
                     }                                                \
                     ofs += run;                                      \
                 }                                                    \
@@ -1019,7 +1029,7 @@ static bool RLEAlphaSurface(SDL_Surface *surface)
         }
         copy_opaque = copy_32;
         copy_transl = copy_32;
-        max_opaque_run = 255; // runs stored as short ints
+        max_opaque_run = 65535; // runs stored as short ints
 
         // worst case is alternating opaque and translucent pixels
         maxsize = (Uint64)surface->h * 2 * 4 * ((Uint64)surface->w + 1) + 4;
@@ -1298,12 +1308,58 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
             int skipstart = x;
 
             // find run of transparent, then opaque pixels
-            while (x < w && (getpix(srcbuf + x * bpp) & rgbmask) == ckey) {
-                x++;
-            }
-            runstart = x;
-            while (x < w && (getpix(srcbuf + x * bpp) & rgbmask) != ckey) {
-                x++;
+            if (bpp == 4) {
+                while (x < w) {
+                    Uint32 px;
+                    SDL_memcpy(&px, srcbuf + (size_t)x * 4u, 4u);
+                    if ((px & rgbmask) != ckey) {
+                        break;
+                    }
+                    x++;
+                }
+                runstart = x;
+                while (x < w) {
+                    Uint32 px;
+                    SDL_memcpy(&px, srcbuf + (size_t)x * 4u, 4u);
+                    if ((px & rgbmask) == ckey) {
+                        break;
+                    }
+                    x++;
+                }
+            } else if (bpp == 2) {
+                while (x < w) {
+                    Uint16 px;
+                    SDL_memcpy(&px, srcbuf + (size_t)x * 2u, 2u);
+                    if (((Uint32)px & rgbmask) != ckey) {
+                        break;
+                    }
+                    x++;
+                }
+                runstart = x;
+                while (x < w) {
+                    Uint16 px;
+                    SDL_memcpy(&px, srcbuf + (size_t)x * 2u, 2u);
+                    if (((Uint32)px & rgbmask) == ckey) {
+                        break;
+                    }
+                    x++;
+                }
+            } else if (bpp == 1) {
+                while (x < w && (((Uint32)srcbuf[x]) & rgbmask) == ckey) {
+                    x++;
+                }
+                runstart = x;
+                while (x < w && (((Uint32)srcbuf[x]) & rgbmask) != ckey) {
+                    x++;
+                }
+            } else {
+                while (x < w && (getpix(srcbuf + (size_t)x * (size_t)bpp) & rgbmask) == ckey) {
+                    x++;
+                }
+                runstart = x;
+                while (x < w && (getpix(srcbuf + (size_t)x * (size_t)bpp) & rgbmask) != ckey) {
+                    x++;
+                }
             }
             skip = runstart - skipstart;
             if (skip == w) {
@@ -1318,15 +1374,15 @@ static bool RLEColorkeySurface(SDL_Surface *surface)
             }
             len = SDL_min(run, maxn);
             ADD_COUNTS(skip, len);
-            SDL_memcpy(dst, srcbuf + runstart * bpp, (size_t)len * bpp);
-            dst += len * bpp;
+            SDL_memcpy(dst, srcbuf + (size_t)runstart * (size_t)bpp, (size_t)len * (size_t)bpp);
+            dst += (size_t)len * (size_t)bpp;
             run -= len;
             runstart += len;
             while (run) {
                 len = SDL_min(run, maxn);
                 ADD_COUNTS(0, len);
-                SDL_memcpy(dst, srcbuf + runstart * bpp, (size_t)len * bpp);
-                dst += len * bpp;
+                SDL_memcpy(dst, srcbuf + (size_t)runstart * (size_t)bpp, (size_t)len * (size_t)bpp);
+                dst += (size_t)len * (size_t)bpp;
                 runstart += len;
                 run -= len;
             }

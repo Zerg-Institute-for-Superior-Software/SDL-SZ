@@ -327,6 +327,7 @@ typedef struct SurfaceBenchState
     SDL_Surface *src;
     SDL_Surface *dst;
     Uint8 *yuv_buf;
+    Uint8 *yuv_dst;
     int w;
     int h;
 } SurfaceBenchState;
@@ -363,6 +364,7 @@ static void teardown_surface(BenchContext *ctx)
         SDL_DestroySurface(st->src);
         SDL_DestroySurface(st->dst);
         SDL_free(st->yuv_buf);
+        SDL_free(st->yuv_dst);
         SDL_free(st);
         ctx->state = NULL;
     }
@@ -519,6 +521,184 @@ static void run_nv12_to_rgb(BenchContext *ctx)
     (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_NV12, st->yuv_buf, st->w,
                             SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch);
     ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static bool setup_rgb_to_yuv_720p(BenchContext *ctx)
+{
+    return setup_yuv_sized(ctx, 1280, 720);
+}
+
+static void run_rgb_to_yuv_720p(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch,
+                            SDL_PIXELFORMAT_NV12, st->yuv_buf, st->w);
+    ctx->sink ^= st->yuv_buf[0];
+}
+
+static bool setup_yuy2_to_rgb_720p(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = 1280;
+    st->h = 720;
+    st->dst = SDL_CreateSurface(st->w, st->h, SDL_PIXELFORMAT_ARGB8888);
+    const size_t yuy2_bytes = (size_t)st->w * (size_t)st->h * 2u;
+    st->yuv_buf = (Uint8 *)SDL_malloc(yuy2_bytes);
+    if (!st->dst || !st->yuv_buf) {
+        SDL_DestroySurface(st->dst);
+        SDL_free(st->yuv_buf);
+        SDL_free(st);
+        return false;
+    }
+    SDL_memset(st->yuv_buf, 0x80, yuy2_bytes);
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->w * (Uint64)st->h * 4u;
+    ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
+    return true;
+}
+
+static void run_yuy2_to_rgb_720p(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_YUY2, st->yuv_buf, st->w * 2,
+                            SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static bool setup_nv12_to_iyuv_720p(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = 1280;
+    st->h = 720;
+    const size_t yuv_bytes = (size_t)st->w * (size_t)st->h * 3u / 2u;
+    st->yuv_buf = (Uint8 *)SDL_malloc(yuv_bytes);
+    st->yuv_dst = (Uint8 *)SDL_malloc(yuv_bytes);
+    if (!st->yuv_buf || !st->yuv_dst) {
+        SDL_free(st->yuv_buf);
+        SDL_free(st->yuv_dst);
+        SDL_free(st);
+        return false;
+    }
+    SDL_memset(st->yuv_buf, 0x80, yuv_bytes);
+    SDL_memset(st->yuv_dst, 0x00, yuv_bytes);
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)yuv_bytes;
+    ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
+    return true;
+}
+
+static void run_nv12_to_iyuv_720p(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_ConvertPixels(st->w, st->h, SDL_PIXELFORMAT_NV12, st->yuv_buf, st->w,
+                            SDL_PIXELFORMAT_IYUV, st->yuv_dst, st->w);
+    ctx->sink ^= st->yuv_dst[0];
+}
+
+static bool setup_surface_512_pair(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 512, 512, 512, 512);
+}
+
+static void run_surface_premultiply_512(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_PremultiplyAlpha(st->w, st->h, SDL_PIXELFORMAT_ARGB8888, st->src->pixels, st->src->pitch,
+                               SDL_PIXELFORMAT_ARGB8888, st->dst->pixels, st->dst->pitch, true);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static void run_surface_flip_h_512(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_FlipSurface(st->dst, SDL_FLIP_HORIZONTAL);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static void run_surface_rotate_90_512(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    SDL_Surface *rot = SDL_RotateSurface(st->src, 90.0f);
+    if (rot) {
+        ctx->sink ^= ((const Uint8 *)rot->pixels)[0];
+        SDL_DestroySurface(rot);
+    }
+}
+
+static bool setup_clear_yuv_720p(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = 1280;
+    st->h = 720;
+    st->dst = SDL_CreateSurface(st->w, st->h, SDL_PIXELFORMAT_NV12);
+    if (!st->dst) {
+        SDL_free(st);
+        return false;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->w * (Uint64)st->h * 3u / 2u;
+    ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
+    return true;
+}
+
+static bool setup_clear_rgba128f_256(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)SDL_calloc(1, sizeof(SurfaceBenchState));
+    if (!st) {
+        return false;
+    }
+    st->w = 256;
+    st->h = 256;
+    st->dst = SDL_CreateSurface(st->w, st->h, SDL_PIXELFORMAT_RGBA128_FLOAT);
+    if (!st->dst) {
+        SDL_free(st);
+        return false;
+    }
+    ctx->state = st;
+    ctx->bytes_per_iter = (Uint64)st->w * (Uint64)st->h * 16u;
+    ctx->ops_per_iter = (Uint64)st->w * (Uint64)st->h;
+    return true;
+}
+
+static void run_surface_clear(BenchContext *ctx)
+{
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    (void)SDL_ClearSurface(st->dst, 0.25f, 0.5f, 0.75f, 1.0f);
+    ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
+}
+
+static bool setup_blit_colorkey_256(BenchContext *ctx)
+{
+    if (!setup_surface_pair(ctx, SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 256, 256, 256, 256)) {
+        return false;
+    }
+    SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
+    Uint32 *px = (Uint32 *)st->src->pixels;
+    const Uint32 key = 0x00123456u;
+    for (int i = 0; i < 256 * 256; i += 4) {
+        px[i] = key;
+    }
+    (void)SDL_SetSurfaceColorKey(st->src, true, key);
+    return true;
+}
+
+static bool setup_blit_premul_256(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_BLEND_PREMULTIPLIED, 256, 256, 256, 256);
+}
+
+static bool setup_scale_linear_wide(BenchContext *ctx)
+{
+    return setup_surface_pair(ctx, SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_NONE, 2560, 128, 3072, 128);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -939,10 +1119,21 @@ static const BenchCase g_cases[] = {
     { "surface_blit_copy_1080p", "surface", setup_blit_copy_1080p, run_surface_blit, teardown_surface, 40 },
     { "surface_blit_swizzle_256", "surface", setup_blit_swizzle, run_surface_blit, teardown_surface, 100 },
     { "surface_blit_alpha_256", "surface", setup_blit_alpha, run_surface_blit, teardown_surface, 100 },
+    { "surface_blit_premul_256", "surface", setup_blit_premul_256, run_surface_blit, teardown_surface, 100 },
+    { "surface_blit_colorkey_256", "surface", setup_blit_colorkey_256, run_surface_blit, teardown_surface, 100 },
+    { "surface_premultiply_512", "surface", setup_surface_512_pair, run_surface_premultiply_512, teardown_surface, 80 },
+    { "surface_flip_h_512", "surface", setup_surface_512_pair, run_surface_flip_h_512, teardown_surface, 100 },
+    { "surface_rotate_90_512", "surface", setup_surface_512_pair, run_surface_rotate_90_512, teardown_surface, 60 },
+    { "surface_clear_yuv_720p", "surface", setup_clear_yuv_720p, run_surface_clear, teardown_surface, 80 },
+    { "surface_clear_rgba128f_256", "surface", setup_clear_rgba128f_256, run_surface_clear, teardown_surface, 100 },
     { "surface_scale_nearest_256", "surface", setup_scale_nearest, run_surface_scale, teardown_surface, 100 },
     { "surface_scale_linear_512", "surface", setup_scale_linear_512, run_surface_scale_linear, teardown_surface, 60 },
+    { "surface_scale_linear_wide", "surface", setup_scale_linear_wide, run_surface_scale_linear, teardown_surface, 40 },
     { "surface_yuv_to_rgb_256", "surface", setup_yuv_to_rgb, run_yuv_to_rgb, teardown_surface, 100 },
     { "surface_nv12_to_rgb_720p", "surface", setup_nv12_to_rgb_720p, run_nv12_to_rgb, teardown_surface, 50 },
+    { "surface_yuy2_to_rgb_720p", "surface", setup_yuy2_to_rgb_720p, run_yuy2_to_rgb_720p, teardown_surface, 50 },
+    { "surface_rgb_to_yuv_720p", "surface", setup_rgb_to_yuv_720p, run_rgb_to_yuv_720p, teardown_surface, 50 },
+    { "surface_nv12_to_iyuv_720p", "surface", setup_nv12_to_iyuv_720p, run_nv12_to_iyuv_720p, teardown_surface, 60 },
     { "render_software_batch_64", "render", setup_render_batch, run_render_batch, teardown_render_batch, 80 },
     { "render_software_triangles_64", "render", setup_render_batch, run_render_triangles, teardown_render_batch, 80 },
     { "audio_mix_f32_4096", "audio", setup_audio_mix, run_audio_mix, teardown_audio, 200 },

@@ -11,4 +11,5 @@ add_sdl_regression_test(simd
         simd_dispatch_kernels_guard_pages
         stretch_linear_and_qsort_differential
         memory_simd_extended_guard_pages
+        surface_blit_yuv_new_simd_guard_pages
 )

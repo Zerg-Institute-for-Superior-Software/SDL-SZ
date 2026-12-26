@@ -184,16 +184,20 @@ void rgb24_yuv420_std(
 {
     const RGB2YUVParam *const param = &(RGB2YUV[yuv_type]);
 
+    if (width < 2 || height < 2) {
+        return;
+    }
+
     uint32_t x, y;
     for(y=0; y<(height-1); y+=2)
     {
-        const uint8_t *rgb_ptr1=RGB+y*RGB_stride,
-                *rgb_ptr2=RGB+(y+1)*RGB_stride;
+        const uint8_t *rgb_ptr1=RGB+(size_t)y*(size_t)RGB_stride,
+                *rgb_ptr2=RGB+(size_t)(y+1)*(size_t)RGB_stride;
 
-        uint8_t *y_ptr1=Y+y*Y_stride,
-                *y_ptr2=Y+(y+1)*Y_stride,
-                *u_ptr=U+(y/2)*UV_stride,
-                *v_ptr=V+(y/2)*UV_stride;
+        uint8_t *y_ptr1=Y+(size_t)y*(size_t)Y_stride,
+                *y_ptr2=Y+(size_t)(y+1)*(size_t)Y_stride,
+                *u_ptr=U+(size_t)(y/2)*(size_t)UV_stride,
+                *v_ptr=V+(size_t)(y/2)*(size_t)UV_stride;
 
         for(x=0; x<(width-1); x+=2)
         {

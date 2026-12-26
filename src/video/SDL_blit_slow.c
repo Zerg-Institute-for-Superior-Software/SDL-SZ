@@ -33,11 +33,42 @@ typedef enum
     SlowBlitPixelAccess_Large,
 } SlowBlitPixelAccess;
 
+static SDL_FORCE_INLINE Uint32 SDL_Div255Fast(Uint32 x)
+{
+    x += 1u;
+    return (x + (x >> 8)) >> 8;
+}
+
+static SDL_FORCE_INLINE double SDL_ClampDouble01Safe(double v)
+{
+    if (!(v > 0.0)) {
+        return 0.0;
+    }
+    if (v > 1.0) {
+        return 1.0;
+    }
+    return v;
+}
+
+static SDL_InitState srgb_to_linear_lut_init;
+static float srgb_to_linear_lut[256];
+
+static const float *SDL_GetSRGBToLinearLUT(void)
+{
+    if (SDL_ShouldInit(&srgb_to_linear_lut_init)) {
+        for (int i = 0; i < 256; ++i) {
+            srgb_to_linear_lut[i] = SDL_sRGBtoLinear((float)i / 255.0f);
+        }
+        SDL_SetInitialized(&srgb_to_linear_lut_init, true);
+    }
+    return srgb_to_linear_lut;
+}
+
 static SlowBlitPixelAccess GetPixelAccessMethod(SDL_PixelFormat format)
 {
     if (SDL_ISPIXELFORMAT_ARRAY_WIDE(format)) {
         return SlowBlitPixelAccess_Large;
-    } else if (SDL_ISPIXELFORMAT_10BIT(format)) {
+    } else if (SDL_ISPIXELFORMAT_PACKED_10BIT(format)) {
         return SlowBlitPixelAccess_10Bit;
     } else if (format == SDL_PIXELFORMAT_INDEX8) {
         return SlowBlitPixelAccess_Index8;
@@ -103,14 +134,16 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
     posy = incy / 2; // start at the middle of pixel
 
     while (info->dst_h--) {
+        Uint8 *src_row;
         Uint8 *src = NULL;
         Uint8 *dst = info->dst;
         int n = info->dst_w;
         posx = incx / 2; // start at the middle of pixel
         srcy = posy >> 16;
+        src_row = info->src + (ptrdiff_t)srcy * (ptrdiff_t)info->src_pitch;
         while (n--) {
             srcx = posx >> 16;
-            src = (info->src + (srcy * info->src_pitch) + (srcx * srcbpp));
+            src = src_row + (size_t)srcx * (size_t)srcbpp;
 
             switch (src_access) {
             case SlowBlitPixelAccess_Index8:
@@ -213,18 +246,18 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
             }
 
             if (flags & SDL_COPY_MODULATE_COLOR) {
-                srcR = (srcR * modulateR) / 255;
-                srcG = (srcG * modulateG) / 255;
-                srcB = (srcB * modulateB) / 255;
+                srcR = SDL_Div255Fast(srcR * modulateR);
+                srcG = SDL_Div255Fast(srcG * modulateG);
+                srcB = SDL_Div255Fast(srcB * modulateB);
             }
             if (flags & SDL_COPY_MODULATE_ALPHA) {
-                srcA = (srcA * modulateA) / 255;
+                srcA = SDL_Div255Fast(srcA * modulateA);
             }
             if (flags & (SDL_COPY_BLEND | SDL_COPY_ADD)) {
                 if (srcA < 255) {
-                    srcR = (srcR * srcA) / 255;
-                    srcG = (srcG * srcA) / 255;
-                    srcB = (srcB * srcA) / 255;
+                    srcR = SDL_Div255Fast(srcR * srcA);
+                    srcG = SDL_Div255Fast(srcG * srcA);
+                    srcB = SDL_Div255Fast(srcB * srcA);
                 }
             }
             switch (flags & SDL_COPY_BLEND_MASK) {
@@ -235,25 +268,25 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
                 dstA = srcA;
                 break;
             case SDL_COPY_BLEND:
-                dstR = srcR + ((255 - srcA) * dstR) / 255;
-                dstG = srcG + ((255 - srcA) * dstG) / 255;
-                dstB = srcB + ((255 - srcA) * dstB) / 255;
-                dstA = srcA + ((255 - srcA) * dstA) / 255;
+                dstR = srcR + SDL_Div255Fast((255u - srcA) * dstR);
+                dstG = srcG + SDL_Div255Fast((255u - srcA) * dstG);
+                dstB = srcB + SDL_Div255Fast((255u - srcA) * dstB);
+                dstA = srcA + SDL_Div255Fast((255u - srcA) * dstA);
                 break;
             case SDL_COPY_BLEND_PREMULTIPLIED:
-                dstR = srcR + ((255 - srcA) * dstR) / 255;
+                dstR = srcR + SDL_Div255Fast((255u - srcA) * dstR);
                 if (dstR > 255) {
                     dstR = 255;
                 }
-                dstG = srcG + ((255 - srcA) * dstG) / 255;
+                dstG = srcG + SDL_Div255Fast((255u - srcA) * dstG);
                 if (dstG > 255) {
                     dstG = 255;
                 }
-                dstB = srcB + ((255 - srcA) * dstB) / 255;
+                dstB = srcB + SDL_Div255Fast((255u - srcA) * dstB);
                 if (dstB > 255) {
                     dstB = 255;
                 }
-                dstA = srcA + ((255 - srcA) * dstA) / 255;
+                dstA = srcA + SDL_Div255Fast((255u - srcA) * dstA);
                 if (dstA > 255) {
                     dstA = 255;
                 }
@@ -274,20 +307,20 @@ void SDL_Blit_Slow(SDL_BlitInfo *info)
                 }
                 break;
             case SDL_COPY_MOD:
-                dstR = (srcR * dstR) / 255;
-                dstG = (srcG * dstG) / 255;
-                dstB = (srcB * dstB) / 255;
+                dstR = SDL_Div255Fast(srcR * dstR);
+                dstG = SDL_Div255Fast(srcG * dstG);
+                dstB = SDL_Div255Fast(srcB * dstB);
                 break;
             case SDL_COPY_MUL:
-                dstR = ((srcR * dstR) + (dstR * (255 - srcA))) / 255;
+                dstR = SDL_Div255Fast((srcR * dstR) + (dstR * (255u - srcA)));
                 if (dstR > 255) {
                     dstR = 255;
                 }
-                dstG = ((srcG * dstG) + (dstG * (255 - srcA))) / 255;
+                dstG = SDL_Div255Fast((srcG * dstG) + (dstG * (255u - srcA)));
                 if (dstG > 255) {
                     dstG = 255;
                 }
-                dstB = ((srcB * dstB) + (dstB * (255 - srcA))) / 255;
+                dstB = SDL_Div255Fast((srcB * dstB) + (dstB * (255u - srcA)));
                 if (dstB > 255) {
                     dstB = 255;
                 }
@@ -436,7 +469,7 @@ static Uint16 float_to_half(float a)
     return ir;
 }
 
-static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_PixelFormatDetails *fmt, const SDL_Palette *pal, SDL_Colorspace colorspace, float SDR_white_point,
+static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_PixelFormatDetails *fmt, const SDL_Palette *pal, SDL_Colorspace colorspace, float inv_SDR_white_point, const float *srgb_lut,
                            float *outR, float *outG, float *outB, float *outA)
 {
     Uint32 pixelvalue;
@@ -444,28 +477,50 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
     float fR = 0.0f, fG = 0.0f, fB = 0.0f, fA = 0.0f;
     float v[4];
     SDL_Color color;
+    const bool use_srgb_lut = (srgb_lut != NULL);
 
     switch (access) {
     case SlowBlitPixelAccess_Index8:
         color = ReadPaletteColor(pal, *pixels);
-        fR = (float)color.r / 255.0f;
-        fG = (float)color.g / 255.0f;
-        fB = (float)color.b / 255.0f;
-        fA = (float)color.a / 255.0f;
+        if (use_srgb_lut) {
+            *outR = srgb_lut[color.r];
+            *outG = srgb_lut[color.g];
+            *outB = srgb_lut[color.b];
+            *outA = (float)color.a * (1.0f / 255.0f);
+            return;
+        }
+        fR = (float)color.r * (1.0f / 255.0f);
+        fG = (float)color.g * (1.0f / 255.0f);
+        fB = (float)color.b * (1.0f / 255.0f);
+        fA = (float)color.a * (1.0f / 255.0f);
         break;
     case SlowBlitPixelAccess_RGB:
         DISEMBLE_RGB(pixels, fmt->bytes_per_pixel, fmt, pixelvalue, R, G, B);
-        fR = (float)R / 255.0f;
-        fG = (float)G / 255.0f;
-        fB = (float)B / 255.0f;
+        if (use_srgb_lut) {
+            *outR = srgb_lut[R & 0xFFu];
+            *outG = srgb_lut[G & 0xFFu];
+            *outB = srgb_lut[B & 0xFFu];
+            *outA = 1.0f;
+            return;
+        }
+        fR = (float)R * (1.0f / 255.0f);
+        fG = (float)G * (1.0f / 255.0f);
+        fB = (float)B * (1.0f / 255.0f);
         fA = 1.0f;
         break;
     case SlowBlitPixelAccess_RGBA:
         DISEMBLE_RGBA(pixels, fmt->bytes_per_pixel, fmt, pixelvalue, R, G, B, A);
-        fR = (float)R / 255.0f;
-        fG = (float)G / 255.0f;
-        fB = (float)B / 255.0f;
-        fA = (float)A / 255.0f;
+        if (use_srgb_lut) {
+            *outR = srgb_lut[R & 0xFFu];
+            *outG = srgb_lut[G & 0xFFu];
+            *outB = srgb_lut[B & 0xFFu];
+            *outA = (float)A * (1.0f / 255.0f);
+            return;
+        }
+        fR = (float)R * (1.0f / 255.0f);
+        fG = (float)G * (1.0f / 255.0f);
+        fB = (float)B * (1.0f / 255.0f);
+        fA = (float)A * (1.0f / 255.0f);
         break;
     case SlowBlitPixelAccess_10Bit:
         pixelvalue = *((Uint32 *)pixels);
@@ -600,14 +655,14 @@ static void ReadFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL_
         fB = SDL_sRGBtoLinear(fB);
         break;
     case SDL_TRANSFER_CHARACTERISTICS_PQ:
-        fR = SDL_PQtoNits(fR) / SDR_white_point;
-        fG = SDL_PQtoNits(fG) / SDR_white_point;
-        fB = SDL_PQtoNits(fB) / SDR_white_point;
+        fR = SDL_PQtoNits(fR) * inv_SDR_white_point;
+        fG = SDL_PQtoNits(fG) * inv_SDR_white_point;
+        fB = SDL_PQtoNits(fB) * inv_SDR_white_point;
         break;
     case SDL_TRANSFER_CHARACTERISTICS_LINEAR:
-        fR /= SDR_white_point;
-        fG /= SDR_white_point;
-        fB /= SDR_white_point;
+        fR *= inv_SDR_white_point;
+        fG *= inv_SDR_white_point;
+        fB *= inv_SDR_white_point;
         break;
     default:
         // Unknown, leave it alone
@@ -666,16 +721,16 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
         SDL_assert(0);
         break;
     case SlowBlitPixelAccess_RGB:
-        R = (Uint8)SDL_roundf(SDL_clamp(fR, 0.0f, 1.0f) * 255.0f);
-        G = (Uint8)SDL_roundf(SDL_clamp(fG, 0.0f, 1.0f) * 255.0f);
-        B = (Uint8)SDL_roundf(SDL_clamp(fB, 0.0f, 1.0f) * 255.0f);
+        R = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fR) * 255.0f);
+        G = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fG) * 255.0f);
+        B = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fB) * 255.0f);
         ASSEMBLE_RGB(pixels, fmt->bytes_per_pixel, fmt, R, G, B);
         break;
     case SlowBlitPixelAccess_RGBA:
-        R = (Uint8)SDL_roundf(SDL_clamp(fR, 0.0f, 1.0f) * 255.0f);
-        G = (Uint8)SDL_roundf(SDL_clamp(fG, 0.0f, 1.0f) * 255.0f);
-        B = (Uint8)SDL_roundf(SDL_clamp(fB, 0.0f, 1.0f) * 255.0f);
-        A = (Uint8)SDL_roundf(SDL_clamp(fA, 0.0f, 1.0f) * 255.0f);
+        R = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fR) * 255.0f);
+        G = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fG) * 255.0f);
+        B = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fB) * 255.0f);
+        A = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(fA) * 255.0f);
         ASSEMBLE_RGBA(pixels, fmt->bytes_per_pixel, fmt, R, G, B, A);
         break;
     case SlowBlitPixelAccess_10Bit:
@@ -753,22 +808,22 @@ static void WriteFloatPixel(Uint8 *pixels, SlowBlitPixelAccess access, const SDL
         }
         switch (SDL_PIXELTYPE(fmt->format)) {
         case SDL_PIXELTYPE_ARRAYU16:
-            ((Uint16 *)pixels)[0] = (Uint16)SDL_roundf(SDL_clamp(v[0], 0.0f, 1.0f) * SDL_MAX_UINT16);
+            ((Uint16 *)pixels)[0] = (Uint16)SDL_roundf(SDL_ClampFloat01Safe(v[0]) * SDL_MAX_UINT16);
             if (!single_channel) {
-                ((Uint16 *)pixels)[1] = (Uint16)SDL_roundf(SDL_clamp(v[1], 0.0f, 1.0f) * SDL_MAX_UINT16);
-                ((Uint16 *)pixels)[2] = (Uint16)SDL_roundf(SDL_clamp(v[2], 0.0f, 1.0f) * SDL_MAX_UINT16);
+                ((Uint16 *)pixels)[1] = (Uint16)SDL_roundf(SDL_ClampFloat01Safe(v[1]) * SDL_MAX_UINT16);
+                ((Uint16 *)pixels)[2] = (Uint16)SDL_roundf(SDL_ClampFloat01Safe(v[2]) * SDL_MAX_UINT16);
                 if (fmt->bytes_per_pixel == 8) {
-                    ((Uint16 *)pixels)[3] = (Uint16)SDL_roundf(SDL_clamp(v[3], 0.0f, 1.0f) * SDL_MAX_UINT16);
+                    ((Uint16 *)pixels)[3] = (Uint16)SDL_roundf(SDL_ClampFloat01Safe(v[3]) * SDL_MAX_UINT16);
                 }
             }
             break;
         case SDL_PIXELTYPE_ARRAYU32:
-            ((Uint32 *)pixels)[0] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[0], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+            ((Uint32 *)pixels)[0] = (Uint32)(Uint64)SDL_round(SDL_ClampDouble01Safe((double)v[0]) * (double)SDL_MAX_UINT32);
             if (!single_channel) {
-                ((Uint32 *)pixels)[1] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[1], 0.0, 1.0) * (double)SDL_MAX_UINT32);
-                ((Uint32 *)pixels)[2] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[2], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+                ((Uint32 *)pixels)[1] = (Uint32)(Uint64)SDL_round(SDL_ClampDouble01Safe((double)v[1]) * (double)SDL_MAX_UINT32);
+                ((Uint32 *)pixels)[2] = (Uint32)(Uint64)SDL_round(SDL_ClampDouble01Safe((double)v[2]) * (double)SDL_MAX_UINT32);
                 if (fmt->bytes_per_pixel == 16) {
-                    ((Uint32 *)pixels)[3] = (Uint32)(Uint64)SDL_round(SDL_clamp((double)v[3], 0.0, 1.0) * (double)SDL_MAX_UINT32);
+                    ((Uint32 *)pixels)[3] = (Uint32)(Uint64)SDL_round(SDL_ClampDouble01Safe((double)v[3]) * (double)SDL_MAX_UINT32);
                 }
             }
             break;
@@ -853,8 +908,11 @@ static void TonemapChrome(float *r, float *g, float *b, float tonemap_a, float t
     float vmax = SDL_max(v1, SDL_max(v2, v3));
 
     if (vmax > 0.0f) {
-        float scale = (1.0f + tonemap_a * vmax) / (1.0f + tonemap_b * vmax);
-        TonemapLinear(r, g, b, scale);
+        const float denom = 1.0f + tonemap_b * vmax;
+        if (denom > 0.0f) {
+            float scale = (1.0f + tonemap_a * vmax) / denom;
+            TonemapLinear(r, g, b, scale);
+        }
     }
 }
 
@@ -923,9 +981,18 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
 
     src_white_point = SDL_GetSurfaceSDRWhitePoint(info->src_surface, src_colorspace);
     dst_white_point = SDL_GetSurfaceSDRWhitePoint(info->dst_surface, dst_colorspace);
+    if (!(src_white_point > 0.0f)) {
+        src_white_point = 1.0f;
+    }
+    if (!(dst_white_point > 0.0f)) {
+        dst_white_point = 1.0f;
+    }
+    const float inv_src_white_point = 1.0f / src_white_point;
+    const float inv_dst_white_point = 1.0f / dst_white_point;
+
     src_headroom = SDL_GetSurfaceHDRHeadroom(info->src_surface, src_colorspace);
     dst_headroom = SDL_GetSurfaceHDRHeadroom(info->dst_surface, dst_colorspace);
-    if (dst_headroom == 0.0f) {
+    if (dst_headroom == 0.0f && src_headroom > 0.0f) {
         // The destination will have the same headroom as the source
         dst_headroom = src_headroom;
         SDL_SetFloatProperty(SDL_GetSurfaceProperties(info->dst_surface), SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT, dst_headroom);
@@ -933,8 +1000,8 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
 
     SDL_zero(tonemap);
 
-    if (src_headroom > dst_headroom) {
-        const char *tonemap_operator = SDL_GetStringProperty(SDL_GetSurfaceProperties(info->src_surface), SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING, NULL);
+    if (src_headroom > dst_headroom && dst_headroom > 0.0f) {
+        const char *tonemap_operator = SDL_GetStringProperty(info->src_surface->props, SDL_PROP_SURFACE_TONEMAP_OPERATOR_STRING, NULL);
         if (tonemap_operator) {
             if (SDL_strncmp(tonemap_operator, "*=", 2) == 0) {
                 tonemap.op = SDL_TONEMAP_LINEAR;
@@ -969,6 +1036,9 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
         last_index = SDL_LookupRGBAColor(palette_map, last_pixel, dst_pal);
     }
 
+    const float *src_srgb_lut = (SDL_COLORSPACETRANSFER(src_colorspace) == SDL_TRANSFER_CHARACTERISTICS_SRGB) ? SDL_GetSRGBToLinearLUT() : NULL;
+    const float *dst_srgb_lut = (SDL_COLORSPACETRANSFER(dst_colorspace) == SDL_TRANSFER_CHARACTERISTICS_SRGB) ? SDL_GetSRGBToLinearLUT() : NULL;
+
     // Pixels with more than 32 bits can't match a color key
     has_colorkey = (flags & SDL_COPY_COLORKEY) && src_access != SlowBlitPixelAccess_Large;
 
@@ -977,14 +1047,16 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
     posy = incy / 2; // start at the middle of pixel
 
     while (info->dst_h--) {
+        Uint8 *src_row;
         Uint8 *src = NULL;
         Uint8 *dst = info->dst;
         int n = info->dst_w;
         posx = incx / 2; // start at the middle of pixel
         srcy = posy >> 16;
+        src_row = info->src + (ptrdiff_t)srcy * (ptrdiff_t)info->src_pitch;
         while (n--) {
             srcx = posx >> 16;
-            src = (info->src + (srcy * info->src_pitch) + (srcx * srcbpp));
+            src = src_row + (size_t)srcx * (size_t)srcbpp;
 
             if (has_colorkey) {
                 Uint32 srcpixel;
@@ -1000,7 +1072,7 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
                 }
             }
 
-            ReadFloatPixel(src, src_access, src_fmt, src_pal, src_colorspace, src_white_point, &srcR, &srcG, &srcB, &srcA);
+            ReadFloatPixel(src, src_access, src_fmt, src_pal, src_colorspace, inv_src_white_point, src_srgb_lut, &srcR, &srcG, &srcB, &srcA);
 
             if (tonemap.op) {
                 ApplyTonemap(&tonemap, &srcR, &srcG, &srcB);
@@ -1011,19 +1083,22 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             }
 
             if (flags & SDL_COPY_BLEND_MASK) {
-                ReadFloatPixel(dst, dst_access, dst_fmt, dst_pal, dst_colorspace, dst_white_point, &dstR, &dstG, &dstB, &dstA);
+                ReadFloatPixel(dst, dst_access, dst_fmt, dst_pal, dst_colorspace, inv_dst_white_point, dst_srgb_lut, &dstR, &dstG, &dstB, &dstA);
             } else {
                 // don't care
                 dstR = dstG = dstB = dstA = 0.0f;
             }
 
             if (flags & SDL_COPY_MODULATE_COLOR) {
-                srcR = (srcR * modulateR) / 255;
-                srcG = (srcG * modulateG) / 255;
-                srcB = (srcB * modulateB) / 255;
+                srcR = (srcR * modulateR) * (1.0f / 255.0f);
+                srcG = (srcG * modulateG) * (1.0f / 255.0f);
+                srcB = (srcB * modulateB) * (1.0f / 255.0f);
             }
             if (flags & SDL_COPY_MODULATE_ALPHA) {
-                srcA = (srcA * modulateA) / 255;
+                srcA = (srcA * modulateA) * (1.0f / 255.0f);
+            }
+            if (flags & SDL_COPY_BLEND_MASK) {
+                srcA = SDL_ClampFloat01Safe(srcA);
             }
             if (flags & (SDL_COPY_BLEND | SDL_COPY_ADD)) {
                 if (srcA < 1.0f) {
@@ -1067,10 +1142,10 @@ void SDL_Blit_Slow_Float(SDL_BlitInfo *info)
             if (dst_access == SlowBlitPixelAccess_Index8) {
                 Uint32 R, G, B, A, dstpixel;
                 ConvertFloatPixelFromLinear(dst_colorspace, dst_white_point, &dstR, &dstG, &dstB);
-                R = (Uint8)SDL_roundf(SDL_clamp(dstR, 0.0f, 1.0f) * 255.0f);
-                G = (Uint8)SDL_roundf(SDL_clamp(dstG, 0.0f, 1.0f) * 255.0f);
-                B = (Uint8)SDL_roundf(SDL_clamp(dstB, 0.0f, 1.0f) * 255.0f);
-                A = (Uint8)SDL_roundf(SDL_clamp(dstA, 0.0f, 1.0f) * 255.0f);
+                R = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(dstR) * 255.0f);
+                G = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(dstG) * 255.0f);
+                B = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(dstB) * 255.0f);
+                A = (Uint8)SDL_roundf(SDL_ClampFloat01Safe(dstA) * 255.0f);
                 dstpixel = ((R << 24) | (G << 16) | (B << 8) | A);
                 if (dstpixel != last_pixel) {
                     last_pixel = dstpixel;

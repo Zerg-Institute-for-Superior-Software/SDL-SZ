@@ -40,6 +40,13 @@
 #define HAVE_FAST_WRITE_INT8 0
 #endif
 
+static SDL_FORCE_INLINE bool SDL_BlitRangesDisjoint(const void *a, const void *b, size_t len)
+{
+    const uintptr_t ua = (uintptr_t)a;
+    const uintptr_t ub = (uintptr_t)b;
+    return (ua >= ub) ? ((ua - ub) >= len) : ((ub - ua) >= len);
+}
+
 // Functions to blit from N-bit surfaces to other surfaces
 
 #define BLIT_FEATURE_NONE                       0x00
@@ -249,41 +256,43 @@ static void Blit_XRGB8888_RGB565Altivec(SDL_BlitInfo *info)
         // After all that work, here's the vector part!
         extrawidth = (width % 8); // trailing unaligned stores
         width -= extrawidth;
-        vsrc = vec_ld(0, src);
-        valigner = VEC_ALIGNER(src);
+        if (width > 0) {
+            vsrc = vec_ld(0, src);
+            valigner = VEC_ALIGNER(src);
 
-        while (width) {
-            vector unsigned short vpixel, vrpixel, vgpixel, vbpixel;
-            vector unsigned int vsrc1, vsrc2;
-            vector unsigned char vdst;
+            while (width) {
+                vector unsigned short vpixel, vrpixel, vgpixel, vbpixel;
+                vector unsigned int vsrc1, vsrc2;
+                vector unsigned char vdst;
 
-            voverflow = vec_ld(15, src);
-            vsrc = vec_perm(vsrc, voverflow, valigner);
-            vsrc1 = (vector unsigned int)vec_perm(vsrc, valpha, vpermute);
-            src += 16;
-            vsrc = voverflow;
-            voverflow = vec_ld(15, src);
-            vsrc = vec_perm(vsrc, voverflow, valigner);
-            vsrc2 = (vector unsigned int)vec_perm(vsrc, valpha, vpermute);
-            // 1555
-            vpixel = (vector unsigned short)vec_packpx(vsrc1, vsrc2);
-            vgpixel = (vector unsigned short)vec_perm(vsrc1, vsrc2, vgmerge);
-            vgpixel = vec_and(vgpixel, vfc);
-            vgpixel = vec_sl(vgpixel, v3);
-            vrpixel = vec_sl(vpixel, v1);
-            vrpixel = vec_and(vrpixel, vf800);
-            vbpixel = vec_and(vpixel, v3f);
-            vdst =
-                vec_or((vector unsigned char)vrpixel,
-                       (vector unsigned char)vgpixel);
-            // 565
-            vdst = vec_or(vdst, (vector unsigned char)vbpixel);
-            vec_st(vdst, 0, dst);
+                voverflow = vec_ld(15, src);
+                vsrc = vec_perm(vsrc, voverflow, valigner);
+                vsrc1 = (vector unsigned int)vec_perm(vsrc, valpha, vpermute);
+                src += 16;
+                vsrc = voverflow;
+                voverflow = vec_ld(15, src);
+                vsrc = vec_perm(vsrc, voverflow, valigner);
+                vsrc2 = (vector unsigned int)vec_perm(vsrc, valpha, vpermute);
+                // 1555
+                vpixel = (vector unsigned short)vec_packpx(vsrc1, vsrc2);
+                vgpixel = (vector unsigned short)vec_perm(vsrc1, vsrc2, vgmerge);
+                vgpixel = vec_and(vgpixel, vfc);
+                vgpixel = vec_sl(vgpixel, v3);
+                vrpixel = vec_sl(vpixel, v1);
+                vrpixel = vec_and(vrpixel, vf800);
+                vbpixel = vec_and(vpixel, v3f);
+                vdst =
+                    vec_or((vector unsigned char)vrpixel,
+                           (vector unsigned char)vgpixel);
+                // 565
+                vdst = vec_or(vdst, (vector unsigned char)vbpixel);
+                vec_st(vdst, 0, dst);
 
-            width -= 8;
-            src += 16;
-            dst += 16;
-            vsrc = voverflow;
+                width -= 8;
+                src += 16;
+                dst += 16;
+                vsrc = voverflow;
+            }
         }
 
         SDL_assert(width == 0);
@@ -642,7 +651,7 @@ static void Blit32to32KeyAltivec(SDL_BlitInfo *info)
             Uint32 Pixel;                                       \
             unsigned sR, sG, sB;                                \
             RETRIEVE_RGB_PIXEL((Uint8 *)srcp, srcbpp, Pixel);   \
-            if (Pixel != ckey) {                                \
+            if ((Pixel & rgbmask) != ckey) {                    \
                 RGB_FROM_PIXEL(Pixel, srcfmt, sR, sG, sB);      \
                 ASSEMBLE_RGBA((Uint8 *)dstp, dstbpp, dstfmt,    \
                               sR, sG, sB, alpha);               \
@@ -669,7 +678,7 @@ static void Blit32to32KeyAltivec(SDL_BlitInfo *info)
                 vs = vec_perm(vs, voverflow, valigner);
                 // vsel is set for items that match the key
                 vsel = (vector unsigned char)vec_and(vs, vrgbmask);
-                vsel = (vector unsigned char)vec_cmpeq(vs, vckey);
+                vsel = (vector unsigned char)vec_cmpeq((vector unsigned int)vsel, vckey);
                 // permute the src vec to the dest format
                 vs = vec_perm(vs, valpha, vpermute);
                 // load the destination vec
@@ -745,18 +754,20 @@ static void ConvertAltivec32to32_noprefetch(SDL_BlitInfo *info)
         // After all that work, here's the vector part!
         extrawidth = (width % 4);
         width -= extrawidth;
-        valigner = VEC_ALIGNER(src);
-        vbits = vec_ld(0, src);
+        if (width > 0) {
+            valigner = VEC_ALIGNER(src);
+            vbits = vec_ld(0, src);
 
-        while (width) {
-            voverflow = vec_ld(15, src);
-            src += 4;
-            width -= 4;
-            vbits = vec_perm(vbits, voverflow, valigner); // src is ready.
-            vbits = vec_perm(vbits, vzero, vpermute); // swizzle it.
-            vec_st(vbits, 0, dst);                    // store it back out.
-            dst += 4;
-            vbits = voverflow;
+            while (width) {
+                voverflow = vec_ld(15, src);
+                src += 4;
+                width -= 4;
+                vbits = vec_perm(vbits, voverflow, valigner); // src is ready.
+                vbits = vec_perm(vbits, vzero, vpermute); // swizzle it.
+                vec_st(vbits, 0, dst);                    // store it back out.
+                dst += 4;
+                vbits = voverflow;
+            }
         }
 
         SDL_assert(width == 0);
@@ -835,22 +846,24 @@ static void ConvertAltivec32to32_prefetch(SDL_BlitInfo *info)
         // After all that work, here's the vector part!
         extrawidth = (width % 4);
         width -= extrawidth;
-        valigner = VEC_ALIGNER(src);
-        vbits = vec_ld(0, src);
+        if (width > 0) {
+            valigner = VEC_ALIGNER(src);
+            vbits = vec_ld(0, src);
 
-        while (width) {
-            vec_dstt(src + vector_dst_lead, DST_CTRL(2, 32, 1024),
-                     DST_CHAN_SRC);
-            vec_dstst(dst + vector_dst_lead, DST_CTRL(2, 32, 1024),
-                      DST_CHAN_DEST);
-            voverflow = vec_ld(15, src);
-            src += 4;
-            width -= 4;
-            vbits = vec_perm(vbits, voverflow, valigner); // src is ready.
-            vbits = vec_perm(vbits, vzero, vpermute); // swizzle it.
-            vec_st(vbits, 0, dst);                    // store it back out.
-            dst += 4;
-            vbits = voverflow;
+            while (width) {
+                vec_dstt(src + vector_dst_lead, DST_CTRL(2, 32, 1024),
+                         DST_CHAN_SRC);
+                vec_dstst(dst + vector_dst_lead, DST_CTRL(2, 32, 1024),
+                          DST_CHAN_DEST);
+                voverflow = vec_ld(15, src);
+                src += 4;
+                width -= 4;
+                vbits = vec_perm(vbits, voverflow, valigner); // src is ready.
+                vbits = vec_perm(vbits, vzero, vpermute); // swizzle it.
+                vec_st(vbits, 0, dst);                    // store it back out.
+                dst += 4;
+                vbits = voverflow;
+            }
         }
 
         SDL_assert(width == 0);
@@ -946,7 +959,7 @@ static void Blit_XRGB8888_RGB555(SDL_BlitInfo *info)
     }
 #else
     // Memory align at 4-byte boundary, if necessary
-    if ((long)dst & 0x03) {
+    if ((uintptr_t)dst & 0x03) {
         // Don't do anything if width is 0
         if (width == 0) {
             return;
@@ -1076,7 +1089,7 @@ static void Blit_XRGB8888_RGB565(SDL_BlitInfo *info)
     }
 #else
     // Memory align at 4-byte boundary, if necessary
-    if ((long)dst & 0x03) {
+    if ((uintptr_t)dst & 0x03) {
         // Don't do anything if width is 0
         if (width == 0) {
             return;
@@ -1155,24 +1168,178 @@ static void Blit_XRGB8888_RGB565(SDL_BlitInfo *info)
 #endif // USE_DUFFS_LOOP
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+
+// Fast AVX2 32-bit XRGB8888/ARGB8888 -> RGB565 (and XBGR8888/ABGR8888 -> BGR565)
+static void SDL_TARGETING("avx2") Blit_XRGB8888_RGB565_AVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    const Uint8 *src = info->src;
+    Uint8 *dst = info->dst;
+    int srcskip = info->src_skip;
+    int dstskip = info->dst_skip;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    const __m256i v_rmask = _mm256_set1_epi32(0x00F80000);
+    const __m256i v_gmask = _mm256_set1_epi32(0x0000FC00);
+    const __m256i v_bmask = _mm256_set1_epi32(0x000000F8);
+
+    while (height--) {
+        int i = 0;
+
+        for (; i + 16 <= width; i += 16) {
+            const __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
+            const __m256i s1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
+
+            const __m256i p0 = _mm256_or_si256(
+                _mm256_or_si256(_mm256_srli_epi32(_mm256_and_si256(s0, v_rmask), 8),
+                                _mm256_srli_epi32(_mm256_and_si256(s0, v_gmask), 5)),
+                _mm256_srli_epi32(_mm256_and_si256(s0, v_bmask), 3));
+            const __m256i p1 = _mm256_or_si256(
+                _mm256_or_si256(_mm256_srli_epi32(_mm256_and_si256(s1, v_rmask), 8),
+                                _mm256_srli_epi32(_mm256_and_si256(s1, v_gmask), 5)),
+                _mm256_srli_epi32(_mm256_and_si256(s1, v_bmask), 3));
+
+            const __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi32(p0, p1), _MM_SHUFFLE(3, 1, 2, 0));
+            _mm256_storeu_si256((SDL_m256i_u *)dst, packed);
+
+            src += 64;
+            dst += 32;
+        }
+
+        for (; i < width; ++i) {
+            Uint32 s32;
+            SDL_memcpy(&s32, src, sizeof(s32));
+            Uint16 d16 = (Uint16)(((s32 & 0x00F80000u) >> 8) |
+                                  ((s32 & 0x0000FC00u) >> 5) |
+                                  ((s32 & 0x000000F8u) >> 3));
+            SDL_memcpy(dst, &d16, sizeof(d16));
+            src += 4;
+            dst += 2;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
+// Fast AVX2 RGB565/BGR565 -> any 8888 format (16 pixels/iter)
+static void SDL_TARGETING("avx2") Blit_RGB565_32_AVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    const Uint8 *src = info->src;
+    Uint8 *dst = info->dst;
+    int srcskip = info->src_skip;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const bool is_bgr565 = (srcfmt->Rmask == 0x0000001Fu);
+    const Uint32 Rshift = dstfmt->Rshift;
+    const Uint32 Gshift = dstfmt->Gshift;
+    const Uint32 Bshift = dstfmt->Bshift;
+    Uint32 Amask, Ashift;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    SDL_Get8888AlphaMaskAndShift(dstfmt, &Amask, &Ashift);
+
+    const __m256i rb_mult = _mm256_set1_epi16(0x0108);
+    const __m256i g_mult = _mm256_set1_epi16(0x2080);
+    const __m256i hi5_mask = _mm256_set1_epi16((short)0xf800);
+    const __m256i g_mask = _mm256_set1_epi16(0x07e0);
+    const __m256i a_mask = _mm256_set1_epi16((short)0xff00);
+
+    // Byte indices in unpack(hi5_lo5, green_alpha): 0 = lo5, 1 = green, 2 = hi5, 3 = 0xFF
+    const Uint32 r_src_byte = is_bgr565 ? 0u : 2u;
+    const Uint32 b_src_byte = is_bgr565 ? 2u : 0u;
+    const __m256i mask_offsets = _mm256_set_epi8(
+        12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0,
+        12, 12, 12, 12, 8, 8, 8, 8, 4, 4, 4, 4, 0, 0, 0, 0);
+    const __m256i convert_mask = _mm256_add_epi32(
+        _mm256_set1_epi32(
+            (int)((r_src_byte << Rshift) |
+                  (1u << Gshift) |
+                  (b_src_byte << Bshift) |
+                  (3u << Ashift))),
+        mask_offsets);
+
+    while (height--) {
+        int i = 0;
+
+        for (; i + 16 <= width; i += 16) {
+            const __m256i pixel = _mm256_loadu_si256((const SDL_m256i_u *)src);
+
+            const __m256i hi5 = _mm256_mulhi_epu16(_mm256_and_si256(pixel, hi5_mask), rb_mult);
+            const __m256i lo5 = _mm256_mulhi_epu16(_mm256_slli_epi16(pixel, 11), rb_mult);
+            const __m256i hi5_lo5 = _mm256_or_si256(_mm256_slli_epi16(hi5, 8), lo5);
+
+            const __m256i green = _mm256_mulhi_epu16(_mm256_and_si256(pixel, g_mask), g_mult);
+            const __m256i green_alpha = _mm256_or_si256(green, a_mask);
+
+            // In-lane unpack: out_a = [p0..p3 | p8..p11], out_b = [p4..p7 | p12..p15]
+            const __m256i out_a = _mm256_shuffle_epi8(_mm256_unpacklo_epi8(hi5_lo5, green_alpha), convert_mask);
+            const __m256i out_b = _mm256_shuffle_epi8(_mm256_unpackhi_epi8(hi5_lo5, green_alpha), convert_mask);
+
+            _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), _mm256_permute2x128_si256(out_a, out_b, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), _mm256_permute2x128_si256(out_a, out_b, 0x31));
+
+            src += 32;
+            dst += 64;
+        }
+
+        for (; i < width; ++i) {
+            Uint16 p16;
+            Uint32 r, g, b, out32;
+            SDL_memcpy(&p16, src, sizeof(p16));
+            if (is_bgr565) {
+                RGB_FROM_RGB565(p16, b, g, r);
+            } else {
+                RGB_FROM_RGB565(p16, r, g, b);
+            }
+            out32 = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
+            SDL_memcpy(dst, &out32, sizeof(out32));
+            src += 2;
+            dst += 4;
+        }
+
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+
+#endif // SDL_AVX2_INTRINSICS
+
 #ifdef SDL_SSE4_1_INTRINSICS
 
 static void SDL_TARGETING("sse4.1") Blit_RGB565_32_SSE41(SDL_BlitInfo *info)
 {
     int c;
     int width, height;
-    const Uint16 *src;
-    Uint32 *dst;
+    const Uint8 *src;
+    Uint8 *dst;
     int srcskip, dstskip;
     Uint32 r, g, b;
 
     // Set up some basic variables
     width = info->dst_w;
     height = info->dst_h;
-    src = (const Uint16 *)info->src;
-    srcskip = info->src_skip / 2;
-    dst = (Uint32 *)info->dst;
-    dstskip = info->dst_skip / 4;
+    src = info->src;
+    srcskip = info->src_skip;
+    dst = info->dst;
+    dstskip = info->dst_skip;
 
     // Red and blue channel multiplier to repeat 5 bits
     __m128i rb_mult = _mm_shuffle_epi32(_mm_cvtsi32_si128(0x01080108), 0);
@@ -1211,7 +1378,7 @@ static void SDL_TARGETING("sse4.1") Blit_RGB565_32_SSE41(SDL_BlitInfo *info)
     while (height--) {
         // Copy in 8 pixel chunks
         for (c = width / 8; c; --c) {
-            __m128i pixel = _mm_loadu_si128((__m128i *)src);
+            __m128i pixel = _mm_loadu_si128((const SDL_m128i_u *)src);
             __m128i red = pixel;
             __m128i green = pixel;
             __m128i blue = pixel;
@@ -1243,50 +1410,23 @@ static void SDL_TARGETING("sse4.1") Blit_RGB565_32_SSE41(SDL_BlitInfo *info)
             out1 = _mm_shuffle_epi8(out1, convert_mask);
             out2 = _mm_shuffle_epi8(out2, convert_mask);
 
-            _mm_storeu_si128((__m128i*)dst, out1);
-            _mm_storeu_si128((__m128i*)(dst + 4), out2);
+            _mm_storeu_si128((SDL_m128i_u *)dst, out1);
+            _mm_storeu_si128((SDL_m128i_u *)(dst + 16), out2);
 
-            src += 8;
-            dst += 8;
+            src += 16;
+            dst += 32;
         }
 
         // Get any leftovers
-        switch (width & 7) {
-        case 7:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            SDL_FALLTHROUGH;
-        case 6:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            SDL_FALLTHROUGH;
-        case 5:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            SDL_FALLTHROUGH;
-        case 4:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            SDL_FALLTHROUGH;
-        case 3:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            SDL_FALLTHROUGH;
-        case 2:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            SDL_FALLTHROUGH;
-        case 1:
-            RGB_FROM_RGB565(*src, r, g, b);
-            *dst++ = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
-            ++src;
-            break;
+        for (c = width & 7; c; --c) {
+            Uint16 p16;
+            Uint32 out32;
+            SDL_memcpy(&p16, src, sizeof(p16));
+            RGB_FROM_RGB565(p16, r, g, b);
+            out32 = (r << Rshift) | (g << Gshift) | (b << Bshift) | Amask;
+            SDL_memcpy(dst, &out32, sizeof(out32));
+            src += 2;
+            dst += 4;
         }
         src += srcskip;
         dst += dstskip;
@@ -1813,6 +1953,93 @@ static void Blit2to2MaskAlpha(SDL_BlitInfo *info)
     }
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") Blit4to4MaskAlphaAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    const Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    if (dstfmt->Amask) {
+        const Uint32 mask = ((Uint32)info->a >> (8 - dstfmt->Abits)) << dstfmt->Ashift;
+        const __m256i vmask = _mm256_set1_epi32((int)mask);
+        while (height--) {
+            int i = 0;
+            if (src == dst || SDL_BlitRangesDisjoint(src, dst, (size_t)width * 4u)) {
+                for (; i + 16 <= width; i += 16) {
+                    __m256i p0 = _mm256_or_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 0)), vmask);
+                    __m256i p1 = _mm256_or_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 32)), vmask);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
+                    src += 64;
+                    dst += 64;
+                }
+                for (; i + 8 <= width; i += 8) {
+                    __m256i p0 = _mm256_or_si256(_mm256_loadu_si256((const SDL_m256i_u *)src), vmask);
+                    _mm256_storeu_si256((SDL_m256i_u *)dst, p0);
+                    src += 32;
+                    dst += 32;
+                }
+            }
+            for (; i < width; ++i) {
+                Uint32 px;
+                SDL_memcpy(&px, src, 4);
+                px |= mask;
+                SDL_memcpy(dst, &px, 4);
+                src += 4;
+                dst += 4;
+            }
+            src += srcskip;
+            dst += dstskip;
+        }
+    } else {
+        const Uint32 mask = srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask;
+        const __m256i vmask = _mm256_set1_epi32((int)mask);
+        while (height--) {
+            int i = 0;
+            if (src == dst || SDL_BlitRangesDisjoint(src, dst, (size_t)width * 4u)) {
+                for (; i + 16 <= width; i += 16) {
+                    __m256i p0 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 0)), vmask);
+                    __m256i p1 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 32)), vmask);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
+                    src += 64;
+                    dst += 64;
+                }
+                for (; i + 8 <= width; i += 8) {
+                    __m256i p0 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)src), vmask);
+                    _mm256_storeu_si256((SDL_m256i_u *)dst, p0);
+                    src += 32;
+                    dst += 32;
+                }
+            }
+            for (; i < width; ++i) {
+                Uint32 px;
+                SDL_memcpy(&px, src, 4);
+                px &= mask;
+                SDL_memcpy(dst, &px, 4);
+                src += 4;
+                dst += 4;
+            }
+            src += srcskip;
+            dst += dstskip;
+        }
+    }
+    _mm256_zeroupper();
+}
+#endif
+
 // blits 32 bit RGB<->RGBA with both surfaces having the same R,G,B fields
 static void Blit4to4MaskAlpha(SDL_BlitInfo *info)
 {
@@ -1966,8 +2193,8 @@ static void BlitNtoN(SDL_BlitInfo *info)
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 4->4
     if (srcbpp == 4 && dstbpp == 4 &&
-        !SDL_ISPIXELFORMAT_10BIT(srcfmt->format) &&
-        !SDL_ISPIXELFORMAT_10BIT(dstfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(srcfmt->format) &&
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(dstfmt->format)) {
 
         // Find the appropriate permutation
         int alpha_channel, p0, p1, p2, p3;
@@ -1995,7 +2222,7 @@ static void BlitNtoN(SDL_BlitInfo *info)
 
     // Blit with permutation: 4->3
     if (srcbpp == 4 && dstbpp == 3 &&
-        !SDL_ISPIXELFORMAT_10BIT(srcfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(srcfmt->format)) {
 
         // Find the appropriate permutation
         int p0, p1, p2, p3;
@@ -2021,7 +2248,7 @@ static void BlitNtoN(SDL_BlitInfo *info)
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 3->4
     if (srcbpp == 3 && dstbpp == 4 &&
-        !SDL_ISPIXELFORMAT_10BIT(dstfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(dstfmt->format)) {
 
         // Find the appropriate permutation
         int alpha_channel, p0, p1, p2, p3;
@@ -2084,8 +2311,8 @@ static void BlitNtoNCopyAlpha(SDL_BlitInfo *info)
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 4->4
     if (srcbpp == 4 && dstbpp == 4 &&
-        !SDL_ISPIXELFORMAT_10BIT(srcfmt->format) &&
-        !SDL_ISPIXELFORMAT_10BIT(dstfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(srcfmt->format) &&
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(dstfmt->format)) {
 
         // Find the appropriate permutation
         int p0, p1, p2, p3;
@@ -2177,6 +2404,100 @@ static void Blit2to2KeyMaskAlpha(SDL_BlitInfo *info)
         }
     }
 }
+
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") Blit4to4KeyMaskAlphaAVX2(SDL_BlitInfo *info)
+{
+    int width = info->dst_w;
+    int height = info->dst_h;
+    const Uint8 *src = info->src;
+    int srcskip = info->src_skip;
+    Uint8 *dst = info->dst;
+    int dstskip = info->dst_skip;
+    const SDL_PixelFormatDetails *srcfmt = info->src_fmt;
+    const SDL_PixelFormatDetails *dstfmt = info->dst_fmt;
+    const Uint32 rgbmask = srcfmt->Rmask | srcfmt->Gmask | srcfmt->Bmask;
+    const Uint32 ckey = info->colorkey & rgbmask;
+    const Uint32 amask = dstfmt->Amask ? (((Uint32)info->a >> (8 - dstfmt->Abits)) << dstfmt->Ashift) : 0u;
+
+    if (srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        width *= height;
+        height = 1;
+    }
+
+    const __m256i v_rgbmask = _mm256_set1_epi32((int)rgbmask);
+    const __m256i v_ckey = _mm256_set1_epi32((int)ckey);
+    const __m256i v_amask = _mm256_set1_epi32((int)amask);
+
+    while (height--) {
+        int i = 0;
+        if (src == dst || SDL_BlitRangesDisjoint(src, dst, (size_t)width * 4u)) {
+            if (amask) {
+                for (; i + 16 <= width; i += 16) {
+                    const __m256i s0 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 0)), v_rgbmask);
+                    const __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 0));
+                    const __m256i eq0 = _mm256_cmpeq_epi32(s0, v_ckey);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), _mm256_blendv_epi8(_mm256_or_si256(s0, v_amask), d0, eq0));
+
+                    const __m256i s1 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 32)), v_rgbmask);
+                    const __m256i d1 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 32));
+                    const __m256i eq1 = _mm256_cmpeq_epi32(s1, v_ckey);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), _mm256_blendv_epi8(_mm256_or_si256(s1, v_amask), d1, eq1));
+
+                    src += 64;
+                    dst += 64;
+                }
+                for (; i + 8 <= width; i += 8) {
+                    const __m256i s0 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)src), v_rgbmask);
+                    const __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+                    const __m256i eq0 = _mm256_cmpeq_epi32(s0, v_ckey);
+                    _mm256_storeu_si256((SDL_m256i_u *)dst, _mm256_blendv_epi8(_mm256_or_si256(s0, v_amask), d0, eq0));
+                    src += 32;
+                    dst += 32;
+                }
+            } else {
+                for (; i + 16 <= width; i += 16) {
+                    const __m256i s0 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 0)), v_rgbmask);
+                    const __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 0));
+                    const __m256i eq0 = _mm256_cmpeq_epi32(s0, v_ckey);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), _mm256_blendv_epi8(s0, d0, eq0));
+
+                    const __m256i s1 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 32)), v_rgbmask);
+                    const __m256i d1 = _mm256_loadu_si256((const SDL_m256i_u *)(dst + 32));
+                    const __m256i eq1 = _mm256_cmpeq_epi32(s1, v_ckey);
+                    _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), _mm256_blendv_epi8(s1, d1, eq1));
+
+                    src += 64;
+                    dst += 64;
+                }
+                for (; i + 8 <= width; i += 8) {
+                    const __m256i s0 = _mm256_and_si256(_mm256_loadu_si256((const SDL_m256i_u *)src), v_rgbmask);
+                    const __m256i d0 = _mm256_loadu_si256((const SDL_m256i_u *)dst);
+                    const __m256i eq0 = _mm256_cmpeq_epi32(s0, v_ckey);
+                    _mm256_storeu_si256((SDL_m256i_u *)dst, _mm256_blendv_epi8(s0, d0, eq0));
+                    src += 32;
+                    dst += 32;
+                }
+            }
+        }
+        for (; i < width; ++i) {
+            Uint32 pixel;
+            SDL_memcpy(&pixel, src, 4);
+            pixel &= rgbmask;
+            if (pixel != ckey) {
+                pixel |= amask;
+                SDL_memcpy(dst, &pixel, 4);
+            }
+            src += 4;
+            dst += 4;
+        }
+        src += srcskip;
+        dst += dstskip;
+    }
+    _mm256_zeroupper();
+}
+#endif
 
 static void Blit4to4KeyMaskAlpha(SDL_BlitInfo *info)
 {
@@ -2270,11 +2591,21 @@ static void Blit4to4KeyCopyAlpha(SDL_BlitInfo *info)
     int dstskip = info->dst_skip;
     Uint32 rgbmask = info->src_fmt->Rmask | info->src_fmt->Gmask | info->src_fmt->Bmask;
     Uint32 ckey = info->colorkey & rgbmask;
-    const size_t row_bytes = (size_t)width * sizeof(Uint32);
     void (*const fn_simd)(Uint32 *, const Uint32 *, size_t, Uint32, Uint32) = (width >= 8) ? SDL_GetSIMDDispatchTable()->fn_colorkey_copy32 : NULL;
 
+    // Coalesce contiguous full-width rows when non-overlapping
+    if (fn_simd && srcskip == 0 && dstskip == 0 && width > 0 && height > 1 &&
+        ((Uint64)width * (Uint64)height) <= (Uint64)SDL_MAX_SINT32) {
+        const size_t total_px = (size_t)width * (size_t)height;
+        if (SDL_BlitRangesDisjoint(srcp, dstp, total_px * sizeof(Uint32))) {
+            fn_simd(dstp, srcp, total_px, ckey, rgbmask);
+            return;
+        }
+    }
+
+    const size_t row_bytes = (size_t)width * sizeof(Uint32);
     while (height--) {
-        if (fn_simd && (((const Uint8 *)dstp + row_bytes <= (const Uint8 *)srcp) || ((const Uint8 *)srcp + row_bytes <= (const Uint8 *)dstp))) {
+        if (fn_simd && SDL_BlitRangesDisjoint(srcp, dstp, row_bytes)) {
             fn_simd(dstp, srcp, (size_t)width, ckey, rgbmask);
             srcp = (Uint32 *)((Uint8 *)srcp + info->src_pitch);
             dstp = (Uint32 *)((Uint8 *)dstp + info->dst_pitch);
@@ -2320,8 +2651,8 @@ static void BlitNtoNKey(SDL_BlitInfo *info)
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 4->4
     if (srcbpp == 4 && dstbpp == 4 &&
-        !SDL_ISPIXELFORMAT_10BIT(srcfmt->format) &&
-        !SDL_ISPIXELFORMAT_10BIT(dstfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(srcfmt->format) &&
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(dstfmt->format)) {
 
         // Find the appropriate permutation
         int alpha_channel, p0, p1, p2, p3;
@@ -2429,7 +2760,7 @@ static void BlitNtoNKey(SDL_BlitInfo *info)
 
     // Blit with permutation: 4->3
     if (srcbpp == 4 && dstbpp == 3 &&
-        !SDL_ISPIXELFORMAT_10BIT(srcfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(srcfmt->format)) {
 
         // Find the appropriate permutation
         int p0, p1, p2, p3;
@@ -2458,7 +2789,7 @@ static void BlitNtoNKey(SDL_BlitInfo *info)
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 3->4
     if (srcbpp == 3 && dstbpp == 4 &&
-        !SDL_ISPIXELFORMAT_10BIT(dstfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(dstfmt->format)) {
 
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
         Uint8 k0 = ckey & 0xFF;
@@ -2549,8 +2880,8 @@ static void BlitNtoNKeyCopyAlpha(SDL_BlitInfo *info)
 #if HAVE_FAST_WRITE_INT8
     // Blit with permutation: 4->4
     if (srcbpp == 4 && dstbpp == 4 &&
-        !SDL_ISPIXELFORMAT_10BIT(srcfmt->format) &&
-        !SDL_ISPIXELFORMAT_10BIT(dstfmt->format)) {
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(srcfmt->format) &&
+        !SDL_ISPIXELFORMAT_PACKED_10BIT(dstfmt->format)) {
 
         // Find the appropriate permutation
         int p0, p1, p2, p3;
@@ -2779,26 +3110,57 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
 
     const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);
 
-    // Hoist fill_alpha outside the row loop to avoid per-iteration branches and register spills
-    if (fill_alpha) {
+    // Hoist same_rgb and fill_alpha outside the row loop and use 2x store-as-you-go
+    // to stay within Win64's 6 volatile YMM registers (zero stack spills).
+    const bool same_rgb = (srcfmt->Rshift == dstfmt->Rshift &&
+                           srcfmt->Gshift == dstfmt->Gshift &&
+                           srcfmt->Bshift == dstfmt->Bshift);
+
+    if (fill_alpha && same_rgb) {
         while (height--) {
             int i = 0;
 
-            for (; i + 32 <= width; i += 32) {
-                __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
-                __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
-                __m256i p2 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 64));
-                __m256i p3 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 96));
-                p0 = _mm256_or_si256(_mm256_shuffle_epi8(p0, convert_mask), alpha_fill_mask);
-                p1 = _mm256_or_si256(_mm256_shuffle_epi8(p1, convert_mask), alpha_fill_mask);
-                p2 = _mm256_or_si256(_mm256_shuffle_epi8(p2, convert_mask), alpha_fill_mask);
-                p3 = _mm256_or_si256(_mm256_shuffle_epi8(p3, convert_mask), alpha_fill_mask);
+            for (; i + 16 <= width; i += 16) {
+                __m256i p0 = _mm256_or_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 0)), alpha_fill_mask);
+                __m256i p1 = _mm256_or_si256(_mm256_loadu_si256((const SDL_m256i_u *)(src + 32)), alpha_fill_mask);
                 _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
                 _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
-                _mm256_storeu_si256((SDL_m256i_u *)(dst + 64), p2);
-                _mm256_storeu_si256((SDL_m256i_u *)(dst + 96), p3);
-                src += 128;
-                dst += 128;
+                src += 64;
+                dst += 64;
+            }
+
+            for (; i + 8 <= width; i += 8) {
+                __m256i src256 = _mm256_or_si256(_mm256_loadu_si256((const SDL_m256i_u *)src), alpha_fill_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)dst, src256);
+                src += 32;
+                dst += 32;
+            }
+
+            for (; i < width; ++i) {
+                Uint32 src32;
+                SDL_memcpy(&src32, src, sizeof(src32));
+                src32 |= dstAmask;
+                SDL_memcpy(dst, &src32, sizeof(src32));
+                src += 4;
+                dst += 4;
+            }
+
+            src += srcskip;
+            dst += dstskip;
+        }
+    } else if (fill_alpha) {
+        while (height--) {
+            int i = 0;
+
+            for (; i + 16 <= width; i += 16) {
+                __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
+                __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
+                p0 = _mm256_or_si256(_mm256_shuffle_epi8(p0, convert_mask), alpha_fill_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                p1 = _mm256_or_si256(_mm256_shuffle_epi8(p1, convert_mask), alpha_fill_mask);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
+                src += 64;
+                dst += 64;
             }
 
             for (; i + 8 <= width; i += 8) {
@@ -2826,21 +3188,15 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
         while (height--) {
             int i = 0;
 
-            for (; i + 32 <= width; i += 32) {
+            for (; i + 16 <= width; i += 16) {
                 __m256i p0 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 0));
                 __m256i p1 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 32));
-                __m256i p2 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 64));
-                __m256i p3 = _mm256_loadu_si256((const SDL_m256i_u *)(src + 96));
                 p0 = _mm256_shuffle_epi8(p0, convert_mask);
-                p1 = _mm256_shuffle_epi8(p1, convert_mask);
-                p2 = _mm256_shuffle_epi8(p2, convert_mask);
-                p3 = _mm256_shuffle_epi8(p3, convert_mask);
                 _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                p1 = _mm256_shuffle_epi8(p1, convert_mask);
                 _mm256_storeu_si256((SDL_m256i_u *)(dst + 32), p1);
-                _mm256_storeu_si256((SDL_m256i_u *)(dst + 64), p2);
-                _mm256_storeu_si256((SDL_m256i_u *)(dst + 96), p3);
-                src += 128;
-                dst += 128;
+                src += 64;
+                dst += 64;
             }
 
             for (; i + 8 <= width; i += 8) {
@@ -2871,7 +3227,7 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
 
 #endif
 
-#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64)) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
 
 static void Blit8888to8888PixelSwizzleNEON(SDL_BlitInfo *info)
 {
@@ -3590,12 +3946,27 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
                 return Blit8888to8888PixelSwizzleSVE2;
             }
 #endif
-#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64)) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
             if (SDL_HasNEON()) {
                 return Blit8888to8888PixelSwizzleNEON;
             }
 #endif
         }
+#ifdef SDL_AVX2_INTRINSICS
+        if ((srcfmt->format == SDL_PIXELFORMAT_RGB565 || srcfmt->format == SDL_PIXELFORMAT_BGR565) &&
+            SDL_PIXELLAYOUT(dstfmt->format) == SDL_PACKEDLAYOUT_8888 &&
+            SDL_HasAVX2()) {
+            return Blit_RGB565_32_AVX2;
+        }
+        if (((srcfmt->Rmask == 0x00FF0000u && srcfmt->Gmask == 0x0000FF00u && srcfmt->Bmask == 0x000000FFu &&
+              dstfmt->Rmask == 0x0000F800u && dstfmt->Gmask == 0x000007E0u && dstfmt->Bmask == 0x0000001Fu) ||
+             (srcfmt->Rmask == 0x000000FFu && srcfmt->Gmask == 0x0000FF00u && srcfmt->Bmask == 0x00FF0000u &&
+              dstfmt->Rmask == 0x0000001Fu && dstfmt->Gmask == 0x000007E0u && dstfmt->Bmask == 0x0000F800u)) &&
+            srcfmt->bytes_per_pixel == 4 && dstfmt->bytes_per_pixel == 2 && !dstfmt->Amask &&
+            SDL_HasAVX2()) {
+            return Blit_XRGB8888_RGB565_AVX2;
+        }
+#endif
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
         if ((srcfmt->format == SDL_PIXELFORMAT_RGB24 ||
              srcfmt->format == SDL_PIXELFORMAT_BGR24) &&
@@ -3679,8 +4050,15 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
                         }
                     } else {
                         if (srcfmt->bytes_per_pixel == 4) {
-                            // Fastpath C fallback: 32bit RGB<->RGBA blit with matching RGB
-                            blitfun = Blit4to4MaskAlpha;
+#ifdef SDL_AVX2_INTRINSICS
+                            if (SDL_HasAVX2()) {
+                                blitfun = Blit4to4MaskAlphaAVX2;
+                            } else
+#endif
+                            {
+                                // Fastpath C fallback: 32bit RGB<->RGBA blit with matching RGB
+                                blitfun = Blit4to4MaskAlpha;
+                            }
                         } else if (srcfmt->bytes_per_pixel == 2) {
                             // Fastpath C fallback: 16bit RGB<->RGBA blit with matching RGB
                             blitfun = Blit2to2MaskAlpha;
@@ -3728,6 +4106,11 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
                 }
             } else {
                 if (srcfmt->bytes_per_pixel == 4) {
+#ifdef SDL_AVX2_INTRINSICS
+                    if (SDL_HasAVX2()) {
+                        return Blit4to4KeyMaskAlphaAVX2;
+                    }
+#endif
                     // Fastpath C fallback: 32bit RGB<->RGBA key blit with matching RGB
                     return Blit4to4KeyMaskAlpha;
                 } else if (srcfmt->bytes_per_pixel == 2) {
@@ -3757,12 +4140,17 @@ SDL_BlitFunc SDL_CalculateBlitN(SDL_Surface *surface)
 bool SDL_BlitNIsUnalignedSafe(SDL_BlitFunc func)
 {
 #ifdef SDL_AVX2_INTRINSICS
-    if (func == Blit8888to8888PixelSwizzleAVX2) {
+    if (func == Blit8888to8888PixelSwizzleAVX2 ||
+        func == Blit_RGB565_32_AVX2 ||
+        func == Blit_XRGB8888_RGB565_AVX2 ||
+        func == Blit4to4MaskAlphaAVX2 ||
+        func == Blit4to4KeyMaskAlphaAVX2) {
         return true;
     }
 #endif
 #ifdef SDL_SSE4_1_INTRINSICS
-    if (func == Blit8888to8888PixelSwizzleSSE41) {
+    if (func == Blit8888to8888PixelSwizzleSSE41 ||
+        func == Blit_RGB565_32_SSE41) {
         return true;
     }
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
@@ -3772,10 +4160,12 @@ bool SDL_BlitNIsUnalignedSafe(SDL_BlitFunc func)
     }
 #endif
 #endif
-#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64)) && (SDL_BYTEORDER == SDL_LIL_ENDIAN)
     if (func == Blit8888to8888PixelSwizzleNEON) {
         return true;
     }
+#endif
+#if defined(SDL_NEON_INTRINSICS) && (__ARM_ARCH >= 8) && (defined(__aarch64__) || defined(_M_ARM64))
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
     if (func == Blit24to8888PixelSwizzleNEON ||
         func == Blit8888to24PixelSwizzleNEON) {

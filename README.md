@@ -32,43 +32,54 @@ SDL-SZ tracks head-to-head performance against upstream `libsdl-org/SDL` (`upstr
   </picture>
 </p>
 
-> **Headline (`SDL-SZ d7db156986` vs `upstream/main 4bfd37513c`):** **2.87×** geometric mean speedup across all 30 benchmarks (peak **465.5×** on `crc32_64k`, 30 faster / 0 parity / 0 slower, 30/30 zero steady-state allocations). Measured on Windows (MSVC x64, `Release`, 7 ABBA-interleaved rounds).
+> **Headline (`SDL-SZ 371735c714` vs `upstream/main 4bfd37513c`):** **3.85×** geometric mean speedup across all 41 benchmarks (peak **470.8×** on `crc32_64k`, 35 faster / 3 parity / 3 slower, 40/41 zero steady-state allocations). Measured on Windows (MSVC x64, `Release`, 5 ABBA-interleaved rounds).
 
 <details>
 <summary><strong>View full head-to-head numbers &amp; reproduction command</strong></summary>
 
 | Benchmark | Category | Upstream p50 | SDL-SZ p50 | Speedup | Allocs (Up / SZ) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `render_software_batch_64` | render | 154.4 µs | 13.50 µs | **11.4×** | 80 / 0 |
-| `render_software_triangles_64` | render | 102.5 µs | 31.80 µs | **3.22×** | 0 / 0 |
-| `surface_scale_linear_512` | surface | 436.9 µs | 53.50 µs | **8.17×** | 0 / 0 |
-| `surface_scale_nearest_256` | surface | 24.00 µs | 4.50 µs | **5.33×** | 0 / 0 |
-| `surface_fill_rgb24_256` | surface | 25.40 µs | 5.80 µs | **4.38×** | 0 / 0 |
-| `surface_fill_rgb565_256` | surface | 6.10 µs | 1.80 µs | **3.39×** | 0 / 0 |
-| `surface_blit_copy_256` | surface | 12.40 µs | 4.20 µs | **2.95×** | 0 / 0 |
-| `surface_nv12_to_rgb_720p` | surface | 280.5 µs | 123.3 µs | **2.27×** | 0 / 0 |
-| `surface_yuv_to_rgb_256` | surface | 16.20 µs | 7.70 µs | **2.10×** | 0 / 0 |
-| `surface_blit_copy_1080p` | surface | 762.2 µs | 382.9 µs | **1.99×** | 0 / 0 |
-| `surface_blit_swizzle_256` | surface | 7.20 µs | 5.30 µs | **1.36×** | 0 / 0 |
-| `surface_blit_alpha_256` | surface | 17.00 µs | 12.70 µs | **1.34×** | 0 / 0 |
-| `memset4_64k` | memory | 2.20 µs | 900 ns | **2.44×** | 0 / 0 |
-| `memset4_1m` | memory | 34.80 µs | 19.80 µs | **1.76×** | 0 / 0 |
-| `memset4_4m` | memory | 160.9 µs | 114.1 µs | **1.41×** | 0 / 0 |
-| `memcpy_4m` | memory | 262.9 µs | 199.4 µs | **1.32×** | 0 / 0 |
-| `memcpy_1m` | memory | 49.00 µs | 43.40 µs | **1.13×** | 0 / 0 |
-| `memset_64k` | memory | 1.00 µs | 900 ns | **1.11×** | 0 / 0 |
-| `memcpy_64k` | memory | 1.20 µs | 1.10 µs | **1.09×** | 0 / 0 |
-| `audio_mix_s16_4096` | audio | 3.10 µs | 500 ns | **6.20×** | 0 / 0 |
-| `audio_resample_44k_to_48k` | audio | 5.50 µs | 2.00 µs | **2.75×** | 0 / 0 |
+| `render_software_batch_64` | render | 138.9 µs | 13.30 µs | **10.4×** | 80 / 0 |
+| `render_software_triangles_64` | render | 74.90 µs | 31.20 µs | **2.40×** | 0 / 0 |
+| `surface_clear_yuv_720p` | surface | 2.91 ms | 22.10 µs | **131.8×** | 160 / 0 |
+| `surface_premultiply_512` | surface | 19.36 ms | 244.3 µs | **79.2×** | 640 / 0 |
+| `surface_clear_rgba128f_256` | surface | 587.0 µs | 18.10 µs | **32.4×** | 200 / 0 |
+| `surface_blit_premul_256` | surface | 250.2 µs | 9.60 µs | **26.1×** | 0 / 0 |
+| `surface_flip_h_512` | surface | 310.1 µs | 14.00 µs | **22.1×** | 100 / 0 |
+| `surface_rgb_to_yuv_720p` | surface | 2.29 ms | 197.0 µs | **11.6×** | 0 / 0 |
+| `surface_fill_rgb24_256` | surface | 25.40 µs | 2.70 µs | **9.41×** | 0 / 0 |
+| `surface_scale_linear_512` | surface | 422.3 µs | 46.40 µs | **9.10×** | 0 / 0 |
+| `surface_scale_nearest_256` | surface | 20.00 µs | 3.90 µs | **5.13×** | 0 / 0 |
+| `surface_blit_colorkey_256` | surface | 21.70 µs | 4.40 µs | **4.93×** | 0 / 0 |
+| `surface_scale_linear_wide` | surface | 637.7 µs | 213.8 µs | **2.98×** | 0 / 0 |
+| `surface_nv12_to_rgb_720p` | surface | 271.5 µs | 112.9 µs | **2.40×** | 0 / 0 |
+| `surface_yuv_to_rgb_256` | surface | 16.10 µs | 7.30 µs | **2.21×** | 0 / 0 |
+| `surface_yuy2_to_rgb_720p` | surface | 328.9 µs | 152.6 µs | **2.16×** | 0 / 0 |
+| `surface_fill_rgb565_256` | surface | 3.60 µs | 1.80 µs | **2.00×** | 0 / 0 |
+| `surface_blit_copy_256` | surface | 8.10 µs | 4.10 µs | **1.98×** | 0 / 0 |
+| `surface_blit_swizzle_256` | surface | 6.30 µs | 4.40 µs | **1.43×** | 0 / 0 |
+| `surface_blit_alpha_256` | surface | 12.40 µs | 10.40 µs | **1.19×** | 0 / 0 |
+| `surface_rotate_90_512` | surface | 342.0 µs | 300.7 µs | **1.14×** | 120 / 120 |
+| `surface_nv12_to_iyuv_720p` | surface | 58.90 µs | 58.20 µs | 1.01× | 0 / 0 |
+| `surface_blit_copy_1080p` | surface | 307.6 µs | 335.7 µs | 0.92× | 0 / 0 |
+| `memset4_64k` | memory | 2.10 µs | 900 ns | **2.33×** | 0 / 0 |
+| `memset4_1m` | memory | 32.90 µs | 14.90 µs | **2.21×** | 0 / 0 |
+| `memset4_4m` | memory | 146.5 µs | 94.90 µs | **1.54×** | 0 / 0 |
+| `memcpy_1m` | memory | 42.80 µs | 42.60 µs | 1.00× | 0 / 0 |
+| `memset_64k` | memory | 900 ns | 900 ns | 1.00× | 0 / 0 |
+| `memcpy_4m` | memory | 149.3 µs | 173.1 µs | 0.86× | 0 / 0 |
+| `memcpy_64k` | memory | 1.10 µs | 1.40 µs | 0.79× | 0 / 0 |
+| `audio_mix_s16_4096` | audio | 3.00 µs | 500 ns | **6.00×** | 0 / 0 |
+| `audio_resample_44k_to_48k` | audio | 5.40 µs | 2.00 µs | **2.70×** | 0 / 0 |
 | `audio_convert_s16_f32_4096` | audio | 500 ns | 300 ns | **1.67×** | 0 / 0 |
 | `audio_mix_f32_4096` | audio | 500 ns | 300 ns | **1.67×** | 0 / 0 |
 | `audio_convert_f32_s16_4096` | audio | 700 ns | 500 ns | **1.40×** | 0 / 0 |
-| `events_push_poll_512` | events | 37.80 µs | 27.70 µs | **1.36×** | 0 / 0 |
-| `properties_hash_lookup_1024` | hashtable | 46.30 µs | 43.20 µs | **1.07×** | 0 / 0 |
-| `crc32_64k` | stdlib | 465.5 µs | 1.00 µs | **465.5×** | 0 / 0 |
-| `crc16_64k` | stdlib | 710.2 µs | 28.20 µs | **25.2×** | 0 / 0 |
-| `snprintf_format_256` | stdlib | 69.70 µs | 22.70 µs | **3.07×** | 0 / 0 |
-| `qsort_4096_i32` | stdlib | 221.9 µs | 193.7 µs | **1.15×** | 60 / 0 |
+| `events_push_poll_512` | events | 37.90 µs | 27.20 µs | **1.39×** | 0 / 0 |
+| `properties_hash_lookup_1024` | hashtable | 46.20 µs | 24.70 µs | **1.87×** | 0 / 0 |
+| `crc32_64k` | stdlib | 470.8 µs | 1.00 µs | **470.8×** | 0 / 0 |
+| `crc16_64k` | stdlib | 707.8 µs | 27.60 µs | **25.6×** | 0 / 0 |
+| `snprintf_format_256` | stdlib | 68.30 µs | 23.90 µs | **2.86×** | 0 / 0 |
+| `qsort_4096_i32` | stdlib | 218.8 µs | 197.6 µs | **1.11×** | 60 / 0 |
 
 Full table & JSON receipt: [docs/benchmarks/RESULTS.md](docs/benchmarks/RESULTS.md) · [docs/benchmarks/latest.json](docs/benchmarks/latest.json).
 

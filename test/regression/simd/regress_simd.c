@@ -31,6 +31,7 @@
 #include "cpuinfo/SDL_cpuinfo_c.h"
 #include "stdlib/SDL_simd_dispatch_c.h"
 #include "video/SDL_surface_c.h"
+#include "video/SDL_yuv_c.h"
 
 #ifdef SDL_PLATFORM_WINDOWS
 #include <windows.h>
@@ -1534,7 +1535,10 @@ static void stretch_linear_and_qsort_differential(void)
         { 17, 13, 29, 21 },
         { 63, 31, 97, 45 },
         { 97, 45, 31, 19 },
-        { 65, 19, 17, 11 }
+        { 65, 19, 17, 11 },
+        { 63, 5, 97, 5 },
+        { 2560, 4, 3072, 4 },
+        { 4100, 3, 4200, 5 }
     };
 
     SimdTier tiers[12];
@@ -1954,6 +1958,437 @@ static void memory_simd_extended_guard_pages(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Case 10: New Surface, Blit & YUV AVX2/SSE2 Kernels (Guard-Paged Diff)     */
+/* ------------------------------------------------------------------------- */
+
+static void surface_blit_yuv_new_simd_guard_pages(void)
+{
+    SimdTier tiers[12];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+    REQUIRE(num_tiers > 0);
+
+    static const int widths[] = { 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 64, 65 };
+
+    /* 1. PremultiplySurfaceAlpha 8888 (all 4 alpha formats) */
+    {
+        static const SDL_PixelFormat pfmts[] = {
+            SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ABGR8888,
+            SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_BGRA8888
+        };
+        for (size_t fi = 0; fi < SDL_arraysize(pfmts); ++fi) {
+            for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+                const int w = widths[wi], h = 3;
+                const int pitch = w * 4 + ((wi & 1u) ? 4 : 0);
+                const size_t bytes = (size_t)pitch * (size_t)h;
+                GuardBuf orig, ref;
+                guard_buf_alloc(&orig, bytes, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                guard_buf_alloc(&ref, bytes, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                fill_pattern(orig.ptr, bytes, (Uint64)(fi * 97 + wi * 13 + 5));
+                SDL_memcpy(ref.ptr, orig.ptr, bytes);
+
+                set_simd_mask("-all");
+                SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, pfmts[fi], ref.ptr, pitch);
+                REQUIRE(rs != NULL);
+                REQUIRE(SDL_PremultiplySurfaceAlpha(rs, true));
+                CHECK(guard_buf_check_poison(&ref));
+                SDL_DestroySurface(rs);
+
+                for (size_t ti = 0; ti < num_tiers; ++ti) {
+                    set_simd_mask(tiers[ti].mask);
+                    for (int pass = 0; pass < 2; ++pass) {
+                        const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                        const size_t align = (pass == 0) ? 0u : ((wi * 7u + fi * 3u + ti) % 64u);
+                        GuardBuf gb;
+                        guard_buf_alloc(&gb, bytes, edge, align, 0x5A);
+                        SDL_memcpy(gb.ptr, orig.ptr, bytes);
+                        SDL_Surface *s = SDL_CreateSurfaceFrom(w, h, pfmts[fi], gb.ptr, pitch);
+                        REQUIRE(s != NULL);
+                        REQUIRE(SDL_PremultiplySurfaceAlpha(s, true));
+                        CHECK(guard_buf_check_poison(&gb));
+                        CHECK(SDL_memcmp(gb.ptr, ref.ptr, bytes) == 0);
+                        SDL_DestroySurface(s);
+                        guard_buf_free(&gb);
+                    }
+                }
+                guard_buf_free(&orig);
+                guard_buf_free(&ref);
+            }
+        }
+    }
+
+    /* 2. SDL_FlipSurface (H, V, H+V) across 1/2/3/4 bpp */
+    {
+        static const SDL_PixelFormat flip_fmts[] = {
+            SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_RGB565,
+            SDL_PIXELFORMAT_RGB24, SDL_PIXELFORMAT_ARGB8888
+        };
+        static const SDL_FlipMode flip_modes[] = {
+            SDL_FLIP_HORIZONTAL, SDL_FLIP_VERTICAL, SDL_FLIP_HORIZONTAL_AND_VERTICAL
+        };
+        for (size_t fi = 0; fi < SDL_arraysize(flip_fmts); ++fi) {
+            const int bpp = SDL_BYTESPERPIXEL(flip_fmts[fi]);
+            for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+                const int w = widths[wi], h = 5;
+                const int pitch = w * bpp + ((wi & 1u) ? 3 : 0);
+                const size_t bytes = (size_t)pitch * (size_t)h;
+                GuardBuf orig, ref;
+                guard_buf_alloc(&orig, bytes, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                guard_buf_alloc(&ref, bytes, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                fill_pattern(orig.ptr, bytes, (Uint64)(fi * 131 + wi * 29 + 1));
+
+                for (size_t mi = 0; mi < SDL_arraysize(flip_modes); ++mi) {
+                    SDL_memcpy(ref.ptr, orig.ptr, bytes);
+                    set_simd_mask("-all");
+                    SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, flip_fmts[fi], ref.ptr, pitch);
+                    REQUIRE(rs != NULL);
+                    REQUIRE(SDL_FlipSurface(rs, flip_modes[mi]));
+                    CHECK(guard_buf_check_poison(&ref));
+                    SDL_DestroySurface(rs);
+
+                    for (size_t ti = 0; ti < num_tiers; ++ti) {
+                        set_simd_mask(tiers[ti].mask);
+                        GuardBuf gb;
+                        guard_buf_alloc(&gb, bytes, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (wi * 5u + mi * 7u) % 64u, 0x5A);
+                        SDL_memcpy(gb.ptr, orig.ptr, bytes);
+                        SDL_Surface *s = SDL_CreateSurfaceFrom(w, h, flip_fmts[fi], gb.ptr, pitch);
+                        REQUIRE(s != NULL);
+                        REQUIRE(SDL_FlipSurface(s, flip_modes[mi]));
+                        CHECK(guard_buf_check_poison(&gb));
+                        CHECK(SDL_memcmp(gb.ptr, ref.ptr, bytes) == 0);
+                        SDL_DestroySurface(s);
+                        guard_buf_free(&gb);
+                    }
+                }
+                guard_buf_free(&orig);
+                guard_buf_free(&ref);
+            }
+        }
+    }
+
+    /* 3. New BlitA AVX2 kernels (SurfaceAlpha, PixelAlphaMod, Premul, Add, AddPremul, Mod, Mul) */
+    {
+        struct BlendCase {
+            SDL_PixelFormat sfmt;
+            SDL_PixelFormat dfmt;
+            SDL_BlendMode mode;
+            Uint8 alpha;
+        };
+        static const struct BlendCase bcases[] = {
+            { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_XRGB8888, SDL_BLENDMODE_BLEND, 137 },
+            { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_BLEND, 173 },
+            { SDL_PIXELFORMAT_RGBA8888, SDL_PIXELFORMAT_BGRA8888, SDL_BLENDMODE_BLEND, 173 },
+            { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_BLEND_PREMULTIPLIED, 255 },
+            { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_ADD, 255 },
+            { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_ADD_PREMULTIPLIED, 255 },
+            { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_MOD, 255 },
+            { SDL_PIXELFORMAT_ARGB8888, SDL_PIXELFORMAT_ARGB8888, SDL_BLENDMODE_MUL, 255 }
+        };
+        for (size_t bi = 0; bi < SDL_arraysize(bcases); ++bi) {
+            for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+                const int w = widths[wi], h = 3;
+                const int pitch = w * 4;
+                const size_t bytes = (size_t)pitch * (size_t)h;
+                GuardBuf s_orig, d_orig, d_ref;
+                guard_buf_alloc(&s_orig, bytes, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                guard_buf_alloc(&d_orig, bytes, GUARD_EDGE_RIGHT, 0u, 0x3C);
+                guard_buf_alloc(&d_ref, bytes, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                fill_pattern(s_orig.ptr, bytes, (Uint64)(bi * 211 + wi * 19 + 3));
+                fill_pattern(d_orig.ptr, bytes, (Uint64)(bi * 307 + wi * 23 + 7));
+                SDL_memcpy(d_ref.ptr, d_orig.ptr, bytes);
+
+                set_simd_mask("-all");
+                SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, bcases[bi].sfmt, s_orig.ptr, pitch);
+                SDL_Surface *rd = SDL_CreateSurfaceFrom(w, h, bcases[bi].dfmt, d_ref.ptr, pitch);
+                REQUIRE(rs && rd);
+                REQUIRE(SDL_SetSurfaceBlendMode(rs, bcases[bi].mode));
+                REQUIRE(SDL_SetSurfaceAlphaMod(rs, bcases[bi].alpha));
+                REQUIRE(SDL_BlitSurface(rs, NULL, rd, NULL));
+                CHECK(guard_buf_check_poison(&s_orig));
+                CHECK(guard_buf_check_poison(&d_ref));
+                SDL_DestroySurface(rs);
+                SDL_DestroySurface(rd);
+
+                for (size_t ti = 0; ti < num_tiers; ++ti) {
+                    set_simd_mask(tiers[ti].mask);
+                    for (int pass = 0; pass < 2; ++pass) {
+                        const GuardEdge edge = (pass == 0) ? GUARD_EDGE_RIGHT : GUARD_EDGE_LEFT;
+                        const size_t align = (pass == 0) ? 0u : ((bi * 11u + wi * 5u + ti * 3u) % 64u);
+                        GuardBuf sb, db;
+                        guard_buf_alloc(&sb, bytes, edge, align, 0xA5);
+                        guard_buf_alloc(&db, bytes, edge, (align + 7u) % 64u, 0x5A);
+                        SDL_memcpy(sb.ptr, s_orig.ptr, bytes);
+                        SDL_memcpy(db.ptr, d_orig.ptr, bytes);
+                        SDL_Surface *ss = SDL_CreateSurfaceFrom(w, h, bcases[bi].sfmt, sb.ptr, pitch);
+                        SDL_Surface *ds = SDL_CreateSurfaceFrom(w, h, bcases[bi].dfmt, db.ptr, pitch);
+                        REQUIRE(ss && ds);
+                        REQUIRE(SDL_SetSurfaceBlendMode(ss, bcases[bi].mode));
+                        REQUIRE(SDL_SetSurfaceAlphaMod(ss, bcases[bi].alpha));
+                        REQUIRE(SDL_BlitSurface(ss, NULL, ds, NULL));
+                        CHECK(guard_buf_check_poison(&sb));
+                        CHECK(guard_buf_check_poison(&db));
+
+                        const SDL_PixelFormatDetails *ddet = SDL_GetPixelFormatDetails(bcases[bi].dfmt);
+                        const bool ignore_x = (ddet->Amask == 0);
+                        int max_diff = 0;
+                        for (size_t p = 0; p < (size_t)w * (size_t)h; ++p) {
+                            Uint32 gp = 0, ep = 0;
+                            SDL_memcpy(&gp, db.ptr + p * 4u, 4u);
+                            SDL_memcpy(&ep, d_ref.ptr + p * 4u, 4u);
+                            if (ignore_x) {
+                                gp &= (ddet->Rmask | ddet->Gmask | ddet->Bmask);
+                                ep &= (ddet->Rmask | ddet->Gmask | ddet->Bmask);
+                            }
+                            for (int sh = 0; sh < 32; sh += 8) {
+                                const int d = SDL_abs((int)((gp >> sh) & 0xFFu) - (int)((ep >> sh) & 0xFFu));
+                                if (d > max_diff) {
+                                    max_diff = d;
+                                }
+                            }
+                        }
+                        CHECK(max_diff <= 1);
+                        SDL_DestroySurface(ss);
+                        SDL_DestroySurface(ds);
+                        guard_buf_free(&sb);
+                        guard_buf_free(&db);
+                    }
+                }
+                guard_buf_free(&s_orig);
+                guard_buf_free(&d_orig);
+                guard_buf_free(&d_ref);
+            }
+        }
+    }
+
+    /* 4. New BlitN AVX2 kernels: RGB565/BGR565 <-> 8888, XRGB8888 -> ARGB8888 (mask alpha + colorkey) */
+    {
+        struct BlitNPair { SDL_PixelFormat src; SDL_PixelFormat dst; bool colorkey; };
+        static const struct BlitNPair npairs[] = {
+            { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ARGB8888, false },
+            { SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_ABGR8888, false },
+            { SDL_PIXELFORMAT_BGR565, SDL_PIXELFORMAT_ARGB8888, false },
+            { SDL_PIXELFORMAT_BGR565, SDL_PIXELFORMAT_RGBA8888, false },
+            { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_RGB565, false },
+            { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, false },
+            { SDL_PIXELFORMAT_XRGB8888, SDL_PIXELFORMAT_ARGB8888, true },
+            { SDL_PIXELFORMAT_XBGR8888, SDL_PIXELFORMAT_ABGR8888, true }
+        };
+        for (size_t pi = 0; pi < SDL_arraysize(npairs); ++pi) {
+            const int sbpp = SDL_BYTESPERPIXEL(npairs[pi].src);
+            const int dbpp = SDL_BYTESPERPIXEL(npairs[pi].dst);
+            for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+                const int w = widths[wi], h = 3;
+                const int sp = w * sbpp, dp = w * dbpp;
+                const size_t sbytes = (size_t)sp * (size_t)h;
+                const size_t dbytes = (size_t)dp * (size_t)h;
+                GuardBuf s_orig, d_orig, d_ref;
+                guard_buf_alloc(&s_orig, sbytes, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                guard_buf_alloc(&d_orig, dbytes, GUARD_EDGE_RIGHT, 0u, 0x3C);
+                guard_buf_alloc(&d_ref, dbytes, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                fill_pattern(s_orig.ptr, sbytes, (Uint64)(pi * 97 + wi * 11 + 2));
+                fill_pattern(d_orig.ptr, dbytes, (Uint64)(pi * 151 + wi * 17 + 9));
+                const Uint32 key = 0x00123456u;
+                if (npairs[pi].colorkey && sbpp == 4) {
+                    for (int k = 0; k < w * h; k += 3) {
+                        const Uint32 v = ((Uint32)(k & 0xFF) << 24) | key;
+                        SDL_memcpy(s_orig.ptr + (size_t)k * 4u, &v, 4u);
+                    }
+                }
+                SDL_memcpy(d_ref.ptr, d_orig.ptr, dbytes);
+
+                set_simd_mask("-all");
+                SDL_Surface *rs = SDL_CreateSurfaceFrom(w, h, npairs[pi].src, s_orig.ptr, sp);
+                SDL_Surface *rd = SDL_CreateSurfaceFrom(w, h, npairs[pi].dst, d_ref.ptr, dp);
+                REQUIRE(rs && rd);
+                REQUIRE(SDL_SetSurfaceBlendMode(rs, SDL_BLENDMODE_NONE));
+                if (npairs[pi].colorkey) {
+                    REQUIRE(SDL_SetSurfaceColorKey(rs, true, key));
+                }
+                REQUIRE(SDL_BlitSurface(rs, NULL, rd, NULL));
+                CHECK(guard_buf_check_poison(&s_orig));
+                CHECK(guard_buf_check_poison(&d_ref));
+                SDL_DestroySurface(rs);
+                SDL_DestroySurface(rd);
+
+                for (size_t ti = 0; ti < num_tiers; ++ti) {
+                    set_simd_mask(tiers[ti].mask);
+                    GuardBuf sb, db;
+                    guard_buf_alloc(&sb, sbytes, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (wi * 3u + pi) % 64u, 0xA5);
+                    guard_buf_alloc(&db, dbytes, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (wi * 5u + pi) % 64u, 0x5A);
+                    SDL_memcpy(sb.ptr, s_orig.ptr, sbytes);
+                    SDL_memcpy(db.ptr, d_orig.ptr, dbytes);
+                    SDL_Surface *ss = SDL_CreateSurfaceFrom(w, h, npairs[pi].src, sb.ptr, sp);
+                    SDL_Surface *ds = SDL_CreateSurfaceFrom(w, h, npairs[pi].dst, db.ptr, dp);
+                    REQUIRE(ss && ds);
+                    REQUIRE(SDL_SetSurfaceBlendMode(ss, SDL_BLENDMODE_NONE));
+                    if (npairs[pi].colorkey) {
+                        REQUIRE(SDL_SetSurfaceColorKey(ss, true, key));
+                    }
+                    REQUIRE(SDL_BlitSurface(ss, NULL, ds, NULL));
+                    CHECK(guard_buf_check_poison(&sb));
+                    CHECK(guard_buf_check_poison(&db));
+                    CHECK(SDL_memcmp(db.ptr, d_ref.ptr, dbytes) == 0);
+                    SDL_DestroySurface(ss);
+                    SDL_DestroySurface(ds);
+                    guard_buf_free(&sb);
+                    guard_buf_free(&db);
+                }
+                guard_buf_free(&s_orig);
+                guard_buf_free(&d_orig);
+                guard_buf_free(&d_ref);
+            }
+        }
+    }
+
+    /* 5. New YUV->RGB AVX2 (I444, YUY2, UYVY, YVYU, odd height=1,3, full & limited range) */
+    {
+        static const SDL_PixelFormat yfmts[] = {
+            SDL_PIXELFORMAT_I444, SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU,
+            SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12
+        };
+        static const SDL_Colorspace cspaces[] = {
+            SDL_COLORSPACE_BT601_LIMITED, SDL_COLORSPACE_JPEG, SDL_COLORSPACE_BT709_LIMITED, SDL_COLORSPACE_BT709_FULL
+        };
+        static const int dims[][2] = { { 1, 1 }, { 32, 1 }, { 33, 1 }, { 34, 3 }, { 64, 3 }, { 67, 5 } };
+
+        for (size_t yi = 0; yi < SDL_arraysize(yfmts); ++yi) {
+            for (size_t ci = 0; ci < SDL_arraysize(cspaces); ++ci) {
+                for (size_t di = 0; di < SDL_arraysize(dims); ++di) {
+                    const int w = dims[di][0], h = dims[di][1];
+                    size_t ysz = 0, ypitch = 0;
+                    REQUIRE(SDL_CalculateYUVSize(yfmts[yi], w, h, &ysz, &ypitch));
+                    const int rpitch = w * 4;
+                    const size_t rsz = (size_t)rpitch * (size_t)h;
+
+                    GuardBuf ref_y, ref_r;
+                    guard_buf_alloc(&ref_y, ysz, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                    guard_buf_alloc(&ref_r, rsz, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                    fill_pattern(ref_y.ptr, ysz, (Uint64)(yi * 199 + ci * 31 + di * 7 + 1));
+
+                    set_simd_mask("-all");
+                    REQUIRE(SDL_ConvertPixelsAndColorspace(w, h, yfmts[yi], cspaces[ci], 0, ref_y.ptr, (int)ypitch,
+                                                           SDL_PIXELFORMAT_ARGB8888, SDL_COLORSPACE_SRGB, 0, ref_r.ptr, rpitch));
+                    CHECK(guard_buf_check_poison(&ref_y));
+                    CHECK(guard_buf_check_poison(&ref_r));
+
+                    for (size_t ti = 0; ti < num_tiers; ++ti) {
+                        set_simd_mask(tiers[ti].mask);
+                        GuardBuf yb, rb;
+                        guard_buf_alloc(&yb, ysz, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (di * 7u + yi * 3u) % 64u, 0xA5);
+                        guard_buf_alloc(&rb, rsz, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (di * 11u + ci * 5u) % 64u, 0x5A);
+                        SDL_memcpy(yb.ptr, ref_y.ptr, ysz);
+                        REQUIRE(SDL_ConvertPixelsAndColorspace(w, h, yfmts[yi], cspaces[ci], 0, yb.ptr, (int)ypitch,
+                                                               SDL_PIXELFORMAT_ARGB8888, SDL_COLORSPACE_SRGB, 0, rb.ptr, rpitch));
+                        CHECK(guard_buf_check_poison(&yb));
+                        CHECK(guard_buf_check_poison(&rb));
+                        CHECK(SDL_memcmp(rb.ptr, ref_r.ptr, rsz) == 0);
+                        guard_buf_free(&yb);
+                        guard_buf_free(&rb);
+                    }
+                    guard_buf_free(&ref_y);
+                    guard_buf_free(&ref_r);
+                }
+            }
+        }
+    }
+
+    /* 6. New RGB8888 -> YUV Q15 AVX2 & YUV -> YUV AVX2 kernels (guard-paged differential) */
+    {
+        static const SDL_PixelFormat yfmts[] = {
+            SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21,
+            SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU, SDL_PIXELFORMAT_I444
+        };
+        static const int dims[][2] = { { 1, 1 }, { 15, 3 }, { 16, 4 }, { 17, 5 }, { 32, 4 }, { 35, 7 }, { 66, 4 } };
+
+        for (size_t yi = 0; yi < SDL_arraysize(yfmts); ++yi) {
+            for (size_t di = 0; di < SDL_arraysize(dims); ++di) {
+                const int w = dims[di][0], h = dims[di][1];
+                size_t ysz = 0, ypitch = 0;
+                REQUIRE(SDL_CalculateYUVSize(yfmts[yi], w, h, &ysz, &ypitch));
+                const int rpitch = w * 4;
+                const size_t rsz = (size_t)rpitch * (size_t)h;
+
+                GuardBuf ref_r, ref_y;
+                guard_buf_alloc(&ref_r, rsz, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                guard_buf_alloc(&ref_y, ysz, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                fill_pattern(ref_r.ptr, rsz, (Uint64)(yi * 317 + di * 29 + 3));
+
+                set_simd_mask("-all");
+                REQUIRE(SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_BGRA8888, ref_r.ptr, rpitch, yfmts[yi], ref_y.ptr, (int)ypitch));
+                CHECK(guard_buf_check_poison(&ref_r));
+                CHECK(guard_buf_check_poison(&ref_y));
+
+                for (size_t ti = 0; ti < num_tiers; ++ti) {
+                    set_simd_mask(tiers[ti].mask);
+                    GuardBuf rb, yb;
+                    guard_buf_alloc(&rb, rsz, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (di * 5u + yi) % 64u, 0xA5);
+                    guard_buf_alloc(&yb, ysz, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (di * 9u + yi) % 64u, 0x5A);
+                    SDL_memcpy(rb.ptr, ref_r.ptr, rsz);
+                    REQUIRE(SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_BGRA8888, rb.ptr, rpitch, yfmts[yi], yb.ptr, (int)ypitch));
+                    CHECK(guard_buf_check_poison(&rb));
+                    CHECK(guard_buf_check_poison(&yb));
+                    int max_diff = 0;
+                    for (size_t bi = 0; bi < ysz; ++bi) {
+                        const int d = SDL_abs((int)yb.ptr[bi] - (int)ref_y.ptr[bi]);
+                        if (d > max_diff) {
+                            max_diff = d;
+                        }
+                    }
+                    CHECK(max_diff <= 1);
+                    guard_buf_free(&rb);
+                    guard_buf_free(&yb);
+                }
+                guard_buf_free(&ref_r);
+                guard_buf_free(&ref_y);
+            }
+        }
+
+        /* YUV -> YUV bit-exact differential across all planar2x2 & packed4 combinations */
+        static const SDL_PixelFormat yuv2yuv[] = {
+            SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_YV12, SDL_PIXELFORMAT_NV12, SDL_PIXELFORMAT_NV21,
+            SDL_PIXELFORMAT_YUY2, SDL_PIXELFORMAT_UYVY, SDL_PIXELFORMAT_YVYU
+        };
+        static const int ydims[][2] = { { 1, 1 }, { 15, 3 }, { 32, 4 }, { 35, 5 }, { 66, 6 } };
+        for (size_t si = 0; si < SDL_arraysize(yuv2yuv); ++si) {
+            for (size_t di_f = 0; di_f < SDL_arraysize(yuv2yuv); ++di_f) {
+                for (size_t wi = 0; wi < SDL_arraysize(ydims); ++wi) {
+                    const int w = ydims[wi][0], h = ydims[wi][1];
+                    size_t ssz = 0, sp = 0, dsz = 0, dp = 0;
+                    REQUIRE(SDL_CalculateYUVSize(yuv2yuv[si], w, h, &ssz, &sp));
+                    REQUIRE(SDL_CalculateYUVSize(yuv2yuv[di_f], w, h, &dsz, &dp));
+                    GuardBuf ref_s, ref_d;
+                    guard_buf_alloc(&ref_s, ssz, GUARD_EDGE_RIGHT, 0u, 0xA5);
+                    guard_buf_alloc(&ref_d, dsz, GUARD_EDGE_RIGHT, 0u, 0x5A);
+                    fill_pattern(ref_s.ptr, ssz, (Uint64)(si * 97 + di_f * 13 + wi * 7 + 1));
+
+                    set_simd_mask("-all");
+                    REQUIRE(SDL_ConvertPixels(w, h, yuv2yuv[si], ref_s.ptr, (int)sp, yuv2yuv[di_f], ref_d.ptr, (int)dp));
+                    CHECK(guard_buf_check_poison(&ref_s));
+                    CHECK(guard_buf_check_poison(&ref_d));
+
+                    for (size_t ti = 0; ti < num_tiers; ++ti) {
+                        set_simd_mask(tiers[ti].mask);
+                        GuardBuf sb, db;
+                        guard_buf_alloc(&sb, ssz, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (wi * 7u + si) % 64u, 0xA5);
+                        guard_buf_alloc(&db, dsz, (ti & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT, (wi * 11u + di_f) % 64u, 0x5A);
+                        SDL_memcpy(sb.ptr, ref_s.ptr, ssz);
+                        REQUIRE(SDL_ConvertPixels(w, h, yuv2yuv[si], sb.ptr, (int)sp, yuv2yuv[di_f], db.ptr, (int)dp));
+                        CHECK(guard_buf_check_poison(&sb));
+                        CHECK(guard_buf_check_poison(&db));
+                        CHECK(SDL_memcmp(db.ptr, ref_d.ptr, dsz) == 0);
+                        guard_buf_free(&sb);
+                        guard_buf_free(&db);
+                    }
+                    guard_buf_free(&ref_s);
+                    guard_buf_free(&ref_d);
+                }
+            }
+        }
+    }
+
+    set_simd_mask("");
+}
+
+/* ------------------------------------------------------------------------- */
 /* Entry Point                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -1967,6 +2402,7 @@ static const RegressionCase cases[] = {
     { "simd_dispatch_kernels_guard_pages", simd_dispatch_kernels_guard_pages },
     { "stretch_linear_and_qsort_differential", stretch_linear_and_qsort_differential },
     { "memory_simd_extended_guard_pages", memory_simd_extended_guard_pages },
+    { "surface_blit_yuv_new_simd_guard_pages", surface_blit_yuv_new_simd_guard_pages },
     { NULL, NULL }
 };
 

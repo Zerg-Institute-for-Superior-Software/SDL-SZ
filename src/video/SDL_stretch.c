@@ -30,7 +30,7 @@ static bool SDL_ConvertAndStretchSurfaceUncheckedLinear(SDL_Surface *src, const 
 static bool SDL_CanLinearStretchFormat(SDL_PixelFormat format)
 {
     if (SDL_ISPIXELFORMAT_PACKED(format)) {
-        if (!SDL_ISPIXELFORMAT_10BIT(format)) {
+        if (!SDL_ISPIXELFORMAT_PACKED_10BIT(format)) {
             return true;
         }
     } else if (SDL_ISPIXELFORMAT_ARRAY(format)) {
@@ -148,8 +148,8 @@ bool SDL_StretchSurface(SDL_Surface *src, const SDL_Rect *srcrect, SDL_Surface *
                 result = SDL_ConvertPixelsAndColorspace(dstrect->w, dstrect->h,
                             dst_tmp->format, SDL_COLORSPACE_SRGB, 0,
                             dst_tmp->pixels, dst_tmp->pitch,
-                            dst->format, dst->colorspace, SDL_GetSurfaceProperties(dst),
-                            (Uint8 *)dst->pixels + (size_t)dstrect->y * dst->pitch + dstrect->x * SDL_BYTESPERPIXEL(dst->format), dst->pitch);
+                            dst->format, dst->colorspace, dst->props,
+                            (Uint8 *)dst->pixels + (size_t)dstrect->y * (size_t)dst->pitch + (size_t)dstrect->x * (size_t)SDL_BYTESPERPIXEL(dst->format), dst->pitch);
             }
         } else {
             result = false;
@@ -417,11 +417,11 @@ static bool scale_mat_one_column(const Uint32 *src, int src_h, int src_pitch, Ui
         Uint32 color;
 
         if (i < left_pad_h) {
-            color = *src;
+            SDL_memcpy(&color, src, sizeof(color));
         } else if (i > dst_h - 1 - right_pad_h) {
-            color = *(const Uint32 *)((const Uint8 *)src + (size_t)(src_h - 1) * src_pitch);
+            SDL_memcpy(&color, (const Uint8 *)src + (size_t)(src_h - 1) * (size_t)src_pitch, sizeof(color));
         } else {
-            const Uint32 *src_h0 = (const Uint32 *)((const Uint8 *)src + (size_t)SRC_INDEX(fp_sum_h) * src_pitch);
+            const Uint32 *src_h0 = (const Uint32 *)((const Uint8 *)src + (size_t)SRC_INDEX(fp_sum_h) * (size_t)src_pitch);
             const Uint32 *src_h1 = (const Uint32 *)((const Uint8 *)src_h0 + src_pitch);
             const int frac_h0 = FRAC(fp_sum_h);
 
@@ -437,7 +437,26 @@ static bool scale_mat_one_column(const Uint32 *src, int src_h, int src_pitch, Ui
 
 #ifdef SDL_AVX2_INTRINSICS
 
-#define STRETCH_AVX2_VROW_MAX 2048
+#define STRETCH_AVX2_VROW_MAX 4096
+
+#define STRETCH_W1(f)                                                                     \
+    {                                                                                     \
+        (Sint16)(FRAC_ONE - (f)), (Sint16)(f), (Sint16)(FRAC_ONE - (f)), (Sint16)(f),     \
+        (Sint16)(FRAC_ONE - (f)), (Sint16)(f), (Sint16)(FRAC_ONE - (f)), (Sint16)(f)      \
+    }
+#define STRETCH_W8(f)                                                                     \
+    STRETCH_W1((f) + 0), STRETCH_W1((f) + 1), STRETCH_W1((f) + 2), STRETCH_W1((f) + 3),   \
+    STRETCH_W1((f) + 4), STRETCH_W1((f) + 5), STRETCH_W1((f) + 6), STRETCH_W1((f) + 7)
+#define STRETCH_W32(f)                                                                    \
+    STRETCH_W8((f) + 0), STRETCH_W8((f) + 8), STRETCH_W8((f) + 16), STRETCH_W8((f) + 24)
+
+static SDL_ALIGNED(16) const Sint16 k_stretch_weight_lut[129][8] = {
+    STRETCH_W32(0), STRETCH_W32(32), STRETCH_W32(64), STRETCH_W32(96), STRETCH_W1(128)
+};
+
+#undef STRETCH_W32
+#undef STRETCH_W8
+#undef STRETCH_W1
 
 static SDL_INLINE Uint32 pack_vrow_pixel(const Uint16 *vp)
 {
@@ -456,18 +475,58 @@ static SDL_INLINE Uint32 horiz_interp_vrow_scalar(const Uint16 *v0, const Uint16
     return c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
 }
 
+static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_direct(const Uint32 *src_h0, int idx_lo, Uint32 f_lo, int idx_hi, Uint32 f_hi, __m256i shuf_u8)
+{
+    const __m128i q_lo = _mm_loadl_epi64((const SDL_m128i_u *)(src_h0 + idx_lo));
+    const __m128i q_hi = _mm_loadl_epi64((const SDL_m128i_u *)(src_h0 + idx_hi));
+    const __m256i q = _mm256_inserti128_si256(_mm256_castsi128_si256(q_lo), q_hi, 1);
+    const __m256i interleaved = _mm256_shuffle_epi8(q, shuf_u8);
+    const __m128i w_lo = _mm_load_si128((const __m128i *)k_stretch_weight_lut[f_lo]);
+    const __m256i w = _mm256_inserti128_si256(_mm256_castsi128_si256(w_lo), _mm_load_si128((const __m128i *)k_stretch_weight_lut[f_hi]), 1);
+    return _mm256_srli_epi32(_mm256_madd_epi16(interleaved, w), PRECISION);
+}
+
+static SDL_FORCE_INLINE __m256i SDL_TARGETING("avx2") stretch_avx2_interp2_vrow(const Uint16 *vrow, int idx_lo, Uint32 f_lo, int idx_hi, Uint32 f_hi, __m256i shuf_u16)
+{
+    const __m128i p_lo = _mm_loadu_si128((const SDL_m128i_u *)(vrow + idx_lo * 4));
+    const __m128i p_hi = _mm_loadu_si128((const SDL_m128i_u *)(vrow + idx_hi * 4));
+    const __m256i p = _mm256_inserti128_si256(_mm256_castsi128_si256(p_lo), p_hi, 1);
+    const __m256i interleaved = _mm256_shuffle_epi8(p, shuf_u16);
+    const __m128i w_lo = _mm_load_si128((const __m128i *)k_stretch_weight_lut[f_lo]);
+    const __m256i w = _mm256_inserti128_si256(_mm256_castsi128_si256(w_lo), _mm_load_si128((const __m128i *)k_stretch_weight_lut[f_hi]), 1);
+    return _mm256_srli_epi32(_mm256_madd_epi16(interleaved, w), PRECISION * 2);
+}
+
 static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, int src_h, int src_pitch, Uint32 *dst, int dst_w, int dst_h, int dst_pitch)
 {
-    if (src_w > STRETCH_AVX2_VROW_MAX || (src_w < 8 && dst_w < 8)) {
+    if (src_w < 8 && dst_w < 8) {
         return false;
     }
+
+    // 32-byte aligned stack buffer for vertically interpolated row (4 x Uint16 per source pixel);
+    // covers up to 4K (4096px) with zero heap allocations, with lazy heap fallback for wider rows.
+    SDL_ALIGNED(32) Uint16 vrow_stack[STRETCH_AVX2_VROW_MAX * 4];
+    Uint16 *vrow_heap = NULL;
+    Uint16 *vrow = (src_w <= STRETCH_AVX2_VROW_MAX) ? vrow_stack : NULL;
 
     BILINEAR___START
     (void)dst_gap;
 
-    // 32-byte aligned stack buffer for vertically interpolated row (4 x Uint16 per source pixel)
-    SDL_ALIGNED(32) Uint16 vrow[STRETCH_AVX2_VROW_MAX * 4];
     const bool is_exact_2x = (dst_w == src_w * 2) && (fp_step_w == 0x8000) && (left_pad_w_init == 1) && (right_pad_w_init == 1);
+    const Sint64 fp_step2 = fp_step_w * 2;
+    const Sint64 fp_step3 = fp_step_w * 3;
+    const Sint64 fp_step4 = fp_step_w * 4;
+    const Sint64 fp_step5 = fp_step_w * 5;
+    const Sint64 fp_step6 = fp_step_w * 6;
+    const Sint64 fp_step7 = fp_step_w * 7;
+    const Sint64 fp_step8 = fp_step_w * 8;
+    const __m256i shuf_u8_interleave = _mm256_setr_epi8(
+        0, -1, 4, -1, 1, -1, 5, -1, 2, -1, 6, -1, 3, -1, 7, -1,
+        0, -1, 4, -1, 1, -1, 5, -1, 2, -1, 6, -1, 3, -1, 7, -1);
+    const __m256i shuf_u16_interleave = _mm256_setr_epi8(
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15,
+        0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15);
+
     int prev_index_h = -1;
     int prev_frac_h0 = -1;
     const Uint32 *prev_dst_row = NULL;
@@ -481,17 +540,101 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
             continue;
         }
 
+        Uint32 *row_dst = dst;
+
+        // Direct horizontal-only fast path when frac_h0 == 0 (skips Pass 1 vrow write/read entirely; bit-exact)
+        if (frac_h0 == 0 && !is_exact_2x) {
+            if (left_pad_w > 0) {
+                Uint32 left_px;
+                SDL_memcpy(&left_px, src_h0, 4);
+                SDL_memset4(dst, left_px, (size_t)left_pad_w);
+                dst += left_pad_w;
+            }
+
+            while (middle >= 8) {
+                const Sint64 fp0 = fp_sum_w;
+                const Sint64 fp1 = fp0 + fp_step_w;
+                const Sint64 fp2 = fp0 + fp_step2;
+                const Sint64 fp3 = fp0 + fp_step3;
+                const Sint64 fp4 = fp0 + fp_step4;
+                const Sint64 fp5 = fp0 + fp_step5;
+                const Sint64 fp6 = fp0 + fp_step6;
+                const Sint64 fp7 = fp0 + fp_step7;
+                fp_sum_w = fp0 + fp_step8;
+
+                const __m256i d04 = stretch_avx2_interp2_direct(src_h0, (int)SRC_INDEX(fp0), FRAC(fp0), (int)SRC_INDEX(fp4), FRAC(fp4), shuf_u8_interleave);
+                const __m256i d15 = stretch_avx2_interp2_direct(src_h0, (int)SRC_INDEX(fp1), FRAC(fp1), (int)SRC_INDEX(fp5), FRAC(fp5), shuf_u8_interleave);
+                const __m256i p16_0 = _mm256_packs_epi32(d04, d15);
+
+                const __m256i d26 = stretch_avx2_interp2_direct(src_h0, (int)SRC_INDEX(fp2), FRAC(fp2), (int)SRC_INDEX(fp6), FRAC(fp6), shuf_u8_interleave);
+                const __m256i d37 = stretch_avx2_interp2_direct(src_h0, (int)SRC_INDEX(fp3), FRAC(fp3), (int)SRC_INDEX(fp7), FRAC(fp7), shuf_u8_interleave);
+                const __m256i p16_1 = _mm256_packs_epi32(d26, d37);
+
+                _mm256_storeu_si256((SDL_m256i_u *)dst, _mm256_packus_epi16(p16_0, p16_1));
+                dst += 8;
+                middle -= 8;
+            }
+
+            if (middle >= 4) {
+                const Sint64 fp0 = fp_sum_w;
+                const Sint64 fp1 = fp0 + fp_step_w;
+                const Sint64 fp2 = fp0 + fp_step2;
+                const Sint64 fp3 = fp0 + fp_step3;
+                fp_sum_w = fp0 + fp_step4;
+
+                const __m256i d02 = stretch_avx2_interp2_direct(src_h0, (int)SRC_INDEX(fp0), FRAC(fp0), (int)SRC_INDEX(fp2), FRAC(fp2), shuf_u8_interleave);
+                const __m256i d13 = stretch_avx2_interp2_direct(src_h0, (int)SRC_INDEX(fp1), FRAC(fp1), (int)SRC_INDEX(fp3), FRAC(fp3), shuf_u8_interleave);
+                const __m256i p16 = _mm256_packs_epi32(d02, d13);
+                const __m256i p8 = _mm256_packus_epi16(p16, p16);
+                _mm_storeu_si128((SDL_m128i_u *)dst, _mm_unpacklo_epi64(_mm256_castsi256_si128(p8), _mm256_extracti128_si256(p8, 1)));
+                dst += 4;
+                middle -= 4;
+            }
+
+            while (middle--) {
+                const int idx = (int)SRC_INDEX(fp_sum_w);
+                const int fw0 = (int)FRAC(fp_sum_w);
+                fp_sum_w += fp_step_w;
+                Uint32 px;
+                INTERPOL(src_h0 + idx, src_h0 + idx + 1, fw0, FRAC_ONE - fw0, &px);
+                SDL_memcpy(dst, &px, 4);
+                dst++;
+            }
+
+            if (right_pad_w > 0) {
+                Uint32 right_px;
+                SDL_memcpy(&right_px, src_h0 + (src_w - 1), 4);
+                SDL_memset4(dst, right_px, (size_t)right_pad_w);
+                dst += right_pad_w;
+            }
+
+            prev_index_h = index_h;
+            prev_frac_h0 = frac_h0;
+            prev_dst_row = row_dst;
+            dst = (Uint32 *)((Uint8 *)row_dst + dst_pitch);
+            continue;
+        }
+
+        if (!vrow) {
+            vrow_heap = (Uint16 *)SDL_aligned_alloc(32u, (size_t)src_w * 4u * sizeof(Uint16));
+            if (!vrow_heap) {
+                _mm256_zeroupper();
+                return false;
+            }
+            vrow = vrow_heap;
+        }
+
         // Pass 1: Vertical blend src_h0 & src_h1 into vrow[0..src_w-1] (guard-page safe: never reads past src_w)
         if (frac_h0 == 0) {
             int x = 0;
             for (; x + 8 <= src_w; x += 8) {
-                __m256i p0 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x))), PRECISION);
-                __m256i p1 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x + 4))), PRECISION);
+                __m256i p0 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h0 + x))), PRECISION);
+                __m256i p1 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h0 + x + 4))), PRECISION);
                 _mm256_store_si256((__m256i *)(vrow + x * 4), p0);
                 _mm256_store_si256((__m256i *)(vrow + (x + 4) * 4), p1);
             }
             for (; x + 4 <= src_w; x += 4) {
-                __m256i p0 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x))), PRECISION);
+                __m256i p0 = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h0 + x))), PRECISION);
                 _mm256_store_si256((__m256i *)(vrow + x * 4), p0);
             }
             for (; x < src_w; ++x) {
@@ -506,18 +649,18 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
             const __m256i v_fh1 = _mm256_set1_epi16((short)frac_h1);
             int x = 0;
             for (; x + 8 <= src_w; x += 8) {
-                __m256i a0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x)));
-                __m256i b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h1 + x)));
-                __m256i a1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x + 4)));
-                __m256i b1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h1 + x + 4)));
+                __m256i a0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h0 + x)));
+                __m256i b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h1 + x)));
+                __m256i a1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h0 + x + 4)));
+                __m256i b1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h1 + x + 4)));
                 __m256i r0 = _mm256_add_epi16(_mm256_mullo_epi16(a0, v_fh1), _mm256_mullo_epi16(b0, v_fh0));
                 __m256i r1 = _mm256_add_epi16(_mm256_mullo_epi16(a1, v_fh1), _mm256_mullo_epi16(b1, v_fh0));
                 _mm256_store_si256((__m256i *)(vrow + x * 4), r0);
                 _mm256_store_si256((__m256i *)(vrow + (x + 4) * 4), r1);
             }
             for (; x + 4 <= src_w; x += 4) {
-                __m256i a0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h0 + x)));
-                __m256i b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(src_h1 + x)));
+                __m256i a0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h0 + x)));
+                __m256i b0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const SDL_m128i_u *)(src_h1 + x)));
                 __m256i r0 = _mm256_add_epi16(_mm256_mullo_epi16(a0, v_fh1), _mm256_mullo_epi16(b0, v_fh0));
                 _mm256_store_si256((__m256i *)(vrow + x * 4), r0);
             }
@@ -531,20 +674,20 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
             }
         }
 
-        Uint32 *row_dst = dst;
-
         // Pass 2: Horizontal interpolation from vrow
         if (is_exact_2x) {
             // Exact 2x upscale: weights alternate (96, 32) and (32, 96) => floor((3*a + b) / 512)
             // Using exact identity floor(floor((a + b) / 2 + a) / 256) == (3*a + b) >> 9 (zero u16 overflow since 2*32640 <= 65280)
-            *dst++ = pack_vrow_pixel(vrow);
+            Uint32 edge_px = pack_vrow_pixel(vrow);
+            SDL_memcpy(dst, &edge_px, 4);
+            dst++;
             int k = 0;
             const int pairs = src_w - 1;
             for (; k + 8 <= pairs; k += 8) {
                 __m256i a0 = _mm256_load_si256((const __m256i *)(vrow + k * 4));
-                __m256i b0 = _mm256_loadu_si256((const __m256i *)(vrow + (k + 1) * 4));
+                __m256i b0 = _mm256_loadu_si256((const SDL_m256i_u *)(vrow + (k + 1) * 4));
                 __m256i a1 = _mm256_load_si256((const __m256i *)(vrow + (k + 4) * 4));
-                __m256i b1 = _mm256_loadu_si256((const __m256i *)(vrow + (k + 5) * 4));
+                __m256i b1 = _mm256_loadu_si256((const SDL_m256i_u *)(vrow + (k + 5) * 4));
 
                 __m256i h0 = _mm256_srli_epi16(_mm256_add_epi16(a0, b0), 1);
                 __m256i h1 = _mm256_srli_epi16(_mm256_add_epi16(a1, b1), 1);
@@ -556,88 +699,75 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
 
                 __m256i p0 = _mm256_shuffle_epi32(_mm256_packus_epi16(e0, o0), _MM_SHUFFLE(3, 1, 2, 0));
                 __m256i p1 = _mm256_shuffle_epi32(_mm256_packus_epi16(e1, o1), _MM_SHUFFLE(3, 1, 2, 0));
-                _mm256_storeu_si256((__m256i *)(dst + 0), p0);
-                _mm256_storeu_si256((__m256i *)(dst + 8), p1);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 0), p0);
+                _mm256_storeu_si256((SDL_m256i_u *)(dst + 8), p1);
                 dst += 16;
             }
             for (; k + 4 <= pairs; k += 4) {
                 __m256i a0 = _mm256_load_si256((const __m256i *)(vrow + k * 4));
-                __m256i b0 = _mm256_loadu_si256((const __m256i *)(vrow + (k + 1) * 4));
+                __m256i b0 = _mm256_loadu_si256((const SDL_m256i_u *)(vrow + (k + 1) * 4));
                 __m256i h0 = _mm256_srli_epi16(_mm256_add_epi16(a0, b0), 1);
                 __m256i e0 = _mm256_srli_epi16(_mm256_add_epi16(a0, h0), 8);
                 __m256i o0 = _mm256_srli_epi16(_mm256_add_epi16(b0, h0), 8);
                 __m256i p0 = _mm256_shuffle_epi32(_mm256_packus_epi16(e0, o0), _MM_SHUFFLE(3, 1, 2, 0));
-                _mm256_storeu_si256((__m256i *)dst, p0);
+                _mm256_storeu_si256((SDL_m256i_u *)dst, p0);
                 dst += 8;
             }
             for (; k < pairs; ++k) {
                 const Uint16 *v0 = vrow + k * 4;
                 const Uint16 *v1 = vrow + (k + 1) * 4;
-                *dst++ = horiz_interp_vrow_scalar(v0, v1, 32u, 96u);
-                *dst++ = horiz_interp_vrow_scalar(v0, v1, 96u, 32u);
+                Uint32 px0 = horiz_interp_vrow_scalar(v0, v1, 32u, 96u);
+                Uint32 px1 = horiz_interp_vrow_scalar(v0, v1, 96u, 32u);
+                SDL_memcpy(dst, &px0, 4);
+                SDL_memcpy(dst + 1, &px1, 4);
+                dst += 2;
             }
-            *dst++ = pack_vrow_pixel(vrow + (src_w - 1) * 4);
+            edge_px = pack_vrow_pixel(vrow + (src_w - 1) * 4);
+            SDL_memcpy(dst, &edge_px, 4);
+            dst++;
         } else {
             if (left_pad_w > 0) {
                 const Uint32 left_px = pack_vrow_pixel(vrow);
-                while (left_pad_w--) {
-                    *dst++ = left_px;
-                }
+                SDL_memset4(dst, left_px, (size_t)left_pad_w);
+                dst += left_pad_w;
             }
 
-            while (middle >= 4) {
-                const int idx0 = (int)SRC_INDEX(fp_sum_w);
-                const short fw0_0 = (short)FRAC(fp_sum_w);
-                const short fw1_0 = (short)(FRAC_ONE - fw0_0);
-                fp_sum_w += fp_step_w;
+            while (middle >= 8) {
+                const Sint64 fp0 = fp_sum_w;
+                const Sint64 fp1 = fp0 + fp_step_w;
+                const Sint64 fp2 = fp0 + fp_step2;
+                const Sint64 fp3 = fp0 + fp_step3;
+                const Sint64 fp4 = fp0 + fp_step4;
+                const Sint64 fp5 = fp0 + fp_step5;
+                const Sint64 fp6 = fp0 + fp_step6;
+                const Sint64 fp7 = fp0 + fp_step7;
+                fp_sum_w = fp0 + fp_step8;
 
-                const int idx1 = (int)SRC_INDEX(fp_sum_w);
-                const short fw0_1 = (short)FRAC(fp_sum_w);
-                const short fw1_1 = (short)(FRAC_ONE - fw0_1);
-                fp_sum_w += fp_step_w;
+                const __m256i d04 = stretch_avx2_interp2_vrow(vrow, (int)SRC_INDEX(fp0), FRAC(fp0), (int)SRC_INDEX(fp4), FRAC(fp4), shuf_u16_interleave);
+                const __m256i d15 = stretch_avx2_interp2_vrow(vrow, (int)SRC_INDEX(fp1), FRAC(fp1), (int)SRC_INDEX(fp5), FRAC(fp5), shuf_u16_interleave);
+                const __m256i p16_0 = _mm256_packs_epi32(d04, d15);
 
-                const int idx2 = (int)SRC_INDEX(fp_sum_w);
-                const short fw0_2 = (short)FRAC(fp_sum_w);
-                const short fw1_2 = (short)(FRAC_ONE - fw0_2);
-                fp_sum_w += fp_step_w;
+                const __m256i d26 = stretch_avx2_interp2_vrow(vrow, (int)SRC_INDEX(fp2), FRAC(fp2), (int)SRC_INDEX(fp6), FRAC(fp6), shuf_u16_interleave);
+                const __m256i d37 = stretch_avx2_interp2_vrow(vrow, (int)SRC_INDEX(fp3), FRAC(fp3), (int)SRC_INDEX(fp7), FRAC(fp7), shuf_u16_interleave);
+                const __m256i p16_1 = _mm256_packs_epi32(d26, d37);
 
-                const int idx3 = (int)SRC_INDEX(fp_sum_w);
-                const short fw0_3 = (short)FRAC(fp_sum_w);
-                const short fw1_3 = (short)(FRAC_ONE - fw0_3);
-                fp_sum_w += fp_step_w;
+                _mm256_storeu_si256((SDL_m256i_u *)dst, _mm256_packus_epi16(p16_0, p16_1));
+                dst += 8;
+                middle -= 8;
+            }
 
-                const __m128i p0 = _mm_loadu_si128((const __m128i *)(vrow + idx0 * 4));
-                const __m128i p1 = _mm_loadu_si128((const __m128i *)(vrow + idx1 * 4));
-                const __m128i p2 = _mm_loadu_si128((const __m128i *)(vrow + idx2 * 4));
-                const __m128i p3 = _mm_loadu_si128((const __m128i *)(vrow + idx3 * 4));
+            if (middle >= 4) {
+                const Sint64 fp0 = fp_sum_w;
+                const Sint64 fp1 = fp0 + fp_step_w;
+                const Sint64 fp2 = fp0 + fp_step2;
+                const Sint64 fp3 = fp0 + fp_step3;
+                fp_sum_w = fp0 + fp_step4;
 
-                const __m256i p02 = _mm256_inserti128_si256(_mm256_castsi128_si256(p0), p2, 1);
-                const __m256i p13 = _mm256_inserti128_si256(_mm256_castsi128_si256(p1), p3, 1);
-
-                const __m256i left02 = _mm256_unpacklo_epi64(p02, p02);
-                const __m256i right02 = _mm256_unpackhi_epi64(p02, p02);
-                const __m256i interleaved02 = _mm256_unpacklo_epi16(left02, right02);
-
-                const __m256i left13 = _mm256_unpacklo_epi64(p13, p13);
-                const __m256i right13 = _mm256_unpackhi_epi64(p13, p13);
-                const __m256i interleaved13 = _mm256_unpacklo_epi16(left13, right13);
-
-                const __m256i w02 = _mm256_set_epi16(
-                    fw0_2, fw1_2, fw0_2, fw1_2, fw0_2, fw1_2, fw0_2, fw1_2,
-                    fw0_0, fw1_0, fw0_0, fw1_0, fw0_0, fw1_0, fw0_0, fw1_0);
-                const __m256i w13 = _mm256_set_epi16(
-                    fw0_3, fw1_3, fw0_3, fw1_3, fw0_3, fw1_3, fw0_3, fw1_3,
-                    fw0_1, fw1_1, fw0_1, fw1_1, fw0_1, fw1_1, fw0_1, fw1_1);
-
-                const __m256i d02 = _mm256_srli_epi32(_mm256_madd_epi16(interleaved02, w02), PRECISION * 2);
-                const __m256i d13 = _mm256_srli_epi32(_mm256_madd_epi16(interleaved13, w13), PRECISION * 2);
-
+                const __m256i d02 = stretch_avx2_interp2_vrow(vrow, (int)SRC_INDEX(fp0), FRAC(fp0), (int)SRC_INDEX(fp2), FRAC(fp2), shuf_u16_interleave);
+                const __m256i d13 = stretch_avx2_interp2_vrow(vrow, (int)SRC_INDEX(fp1), FRAC(fp1), (int)SRC_INDEX(fp3), FRAC(fp3), shuf_u16_interleave);
                 const __m256i p16 = _mm256_packs_epi32(d02, d13);
                 const __m256i p8 = _mm256_packus_epi16(p16, p16);
-                const __m128i lo64 = _mm256_castsi256_si128(p8);
-                const __m128i hi64 = _mm256_extracti128_si256(p8, 1);
-                _mm_storeu_si128((__m128i *)dst, _mm_unpacklo_epi64(lo64, hi64));
-
+                _mm_storeu_si128((SDL_m128i_u *)dst, _mm_unpacklo_epi64(_mm256_castsi256_si128(p8), _mm256_extracti128_si256(p8, 1)));
                 dst += 4;
                 middle -= 4;
             }
@@ -647,14 +777,15 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
                 const Uint32 fw0 = FRAC(fp_sum_w);
                 const Uint32 fw1 = FRAC_ONE - fw0;
                 fp_sum_w += fp_step_w;
-                *dst++ = horiz_interp_vrow_scalar(vrow + idx * 4, vrow + (idx + 1) * 4, fw0, fw1);
+                Uint32 px = horiz_interp_vrow_scalar(vrow + idx * 4, vrow + (idx + 1) * 4, fw0, fw1);
+                SDL_memcpy(dst, &px, 4);
+                dst++;
             }
 
             if (right_pad_w > 0) {
                 const Uint32 right_px = pack_vrow_pixel(vrow + (src_w - 1) * 4);
-                while (right_pad_w--) {
-                    *dst++ = right_px;
-                }
+                SDL_memset4(dst, right_px, (size_t)right_pad_w);
+                dst += right_pad_w;
             }
         }
 
@@ -665,6 +796,9 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
     }
 
     _mm256_zeroupper();
+    if (vrow_heap) {
+        SDL_aligned_free(vrow_heap);
+    }
     return true;
 }
 
@@ -677,10 +811,8 @@ static SDL_INLINE void SDL_TARGETING("sse2") INTERPOL_BILINEAR_SSE(const Uint32 
     __m128i x_00_01, x_10_11; /* Pixels in 4*uint8 in row */
     __m128i v_frac_w0, k0, l0, d0, e0;
 
-    int f, f2;
-    f = frac_w;
-    f2 = FRAC_ONE - frac_w;
-    v_frac_w0 = _mm_set_epi16((short)f, (short)f2, (short)f, (short)f2, (short)f, (short)f2, (short)f, (short)f2);
+    const Uint32 wpair = ((Uint32)(Uint16)frac_w << 16) | (Uint32)(Uint16)(FRAC_ONE - frac_w);
+    v_frac_w0 = _mm_set1_epi32((int)wpair);
 
     x_00_01 = _mm_loadl_epi64((const __m128i *)s0); // Load x00 and x01
     x_10_11 = _mm_loadl_epi64((const __m128i *)s1);
@@ -723,8 +855,8 @@ static bool SDL_TARGETING("sse2") scale_mat_SSE(const Uint32 *src, int src_w, in
 
         nb_block2 = middle / 2;
 
-        v_frac_h0 = _mm_set_epi16((short)frac_h0, (short)frac_h0, (short)frac_h0, (short)frac_h0, (short)frac_h0, (short)frac_h0, (short)frac_h0, (short)frac_h0);
-        v_frac_h1 = _mm_set_epi16((short)frac_h1, (short)frac_h1, (short)frac_h1, (short)frac_h1, (short)frac_h1, (short)frac_h1, (short)frac_h1, (short)frac_h1);
+        v_frac_h0 = _mm_set1_epi16((short)frac_h0);
+        v_frac_h1 = _mm_set1_epi16((short)frac_h1);
         zero = _mm_setzero_si128();
 
         while (left_pad_w--) {
@@ -742,7 +874,6 @@ static bool SDL_TARGETING("sse2") scale_mat_SSE(const Uint32 *src, int src_w, in
             __m128i v_frac_w0, k0, l0, d0, e0;
             __m128i v_frac_w1, k1, l1, d1, e1;
 
-            int f, f2;
             index_w_0 = 4 * SRC_INDEX(fp_sum_w);
             frac_w_0 = FRAC(fp_sum_w);
             fp_sum_w += fp_step_w;
@@ -763,13 +894,10 @@ static bool SDL_TARGETING("sse2") scale_mat_SSE(const Uint32 *src, int src_w, in
             s_10_11 = (const Uint32 *)((const Uint8 *)src_h1 + index_w_0);
             s_12_13 = (const Uint32 *)((const Uint8 *)src_h1 + index_w_1);
 
-            f = frac_w_0;
-            f2 = FRAC_ONE - frac_w_0;
-            v_frac_w0 = _mm_set_epi16((short)f, (short)f2, (short)f, (short)f2, (short)f, (short)f2, (short)f, (short)f2);
-
-            f = frac_w_1;
-            f2 = FRAC_ONE - frac_w_1;
-            v_frac_w1 = _mm_set_epi16((short)f, (short)f2, (short)f, (short)f2, (short)f, (short)f2, (short)f, (short)f2);
+            const Uint32 wp0 = ((Uint32)(Uint16)frac_w_0 << 16) | (Uint32)(Uint16)(FRAC_ONE - frac_w_0);
+            const Uint32 wp1 = ((Uint32)(Uint16)frac_w_1 << 16) | (Uint32)(Uint16)(FRAC_ONE - frac_w_1);
+            v_frac_w0 = _mm_set1_epi32((int)wp0);
+            v_frac_w1 = _mm_set1_epi32((int)wp1);
 
             x_00_01 = _mm_loadl_epi64((const __m128i *)s_00_01); // Load x00 and x01
             x_02_03 = _mm_loadl_epi64((const __m128i *)s_02_03);
@@ -1090,8 +1218,8 @@ bool SDL_StretchSurfaceUncheckedLinear(SDL_Surface *s, const SDL_Rect *srcrect, 
     int dst_h = dstrect->h;
     int src_pitch = s->pitch;
     int dst_pitch = d->pitch;
-    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * 4 + (size_t)srcrect->y * src_pitch);
-    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * 4 + (size_t)dstrect->y * dst_pitch);
+    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + (size_t)srcrect->x * 4u + (ptrdiff_t)srcrect->y * (ptrdiff_t)src_pitch);
+    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + (size_t)dstrect->x * 4u + (ptrdiff_t)dstrect->y * (ptrdiff_t)dst_pitch);
 
     if (src_w == 1) {
         return scale_mat_one_column(src, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);
@@ -1138,7 +1266,7 @@ static bool SDL_ConvertAndStretchSurfaceUncheckedLinear(SDL_Surface *src, const 
         goto done;
     }
     if (!SDL_ConvertPixelsAndColorspace(srcrect->w, srcrect->h, src->format, src->colorspace, src->props,
-                                        (const Uint8 *)src->pixels + (size_t)srcrect->y * src->pitch + srcrect->x * SDL_BYTESPERPIXEL(src->format), src->pitch,
+                                        (const Uint8 *)src->pixels + (size_t)srcrect->y * (size_t)src->pitch + (size_t)srcrect->x * (size_t)SDL_BYTESPERPIXEL(src->format), src->pitch,
                                         format, colorspace, props,
                                         src_tmp->pixels, src_tmp->pitch)) {
         goto done;
@@ -1156,7 +1284,7 @@ static bool SDL_ConvertAndStretchSurfaceUncheckedLinear(SDL_Surface *src, const 
                                                 format, colorspace, props,
                                                 dst_tmp->pixels, dst_tmp->pitch,
                                                 dst->format, dst->colorspace, dst->props,
-                                                (Uint8 *)dst->pixels + (size_t)dstrect->y * dst->pitch + dstrect->x * SDL_BYTESPERPIXEL(dst->format), dst->pitch);
+                                                (Uint8 *)dst->pixels + (size_t)dstrect->y * (size_t)dst->pitch + (size_t)dstrect->x * (size_t)SDL_BYTESPERPIXEL(dst->format), dst->pitch);
     }
 
 done:
