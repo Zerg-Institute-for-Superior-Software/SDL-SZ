@@ -5835,8 +5835,10 @@ SDL_GLContext SDL_GL_CreateContext(SDL_Window *window)
 
     // Creating a context is assumed to make it current in the SDL driver.
     if (ctx) {
-        _this->current_glwin = window;
-        _this->current_glctx = ctx;
+        if (SDL_IsMainThread()) {
+            _this->current_glwin = window;
+            _this->current_glctx = ctx;
+        }
         SDL_SetTLS(&_this->current_glwin_tls, window, NULL);
         SDL_SetTLS(&_this->current_glctx_tls, ctx, NULL);
     }
@@ -5894,12 +5896,19 @@ bool SDL_GL_MakeCurrent(SDL_Window *window, SDL_GLContext context)
 
     result = _this->GL_MakeCurrent(_this, window, context);
     if (result) {
-        _this->current_glwin = window;
-        _this->current_glctx = context;
+        if (SDL_IsMainThread()) {
+            _this->current_glwin = window;
+            _this->current_glctx = context;
+        }
         SDL_SetTLS(&_this->current_glwin_tls, window, NULL);
         SDL_SetTLS(&_this->current_glctx_tls, context, NULL);
     }
     return result;
+}
+
+bool SDL_GL_MakeContextCurrentNoSurface(SDL_GLContext context)
+{
+    return SDL_GL_MakeCurrent(NULL, context);
 }
 
 SDL_Window *SDL_GL_GetCurrentWindow(void)

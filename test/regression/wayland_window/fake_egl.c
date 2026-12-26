@@ -17,16 +17,28 @@
 
 #define EGL_NO_PLATFORM_SPECIFIC_TYPES
 #include <EGL/egl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <string.h>
 #include <wayland-client.h>
 
-static int config, context, surface;
-static EGLContext current_context = EGL_NO_CONTEXT;
-static EGLSurface current_surface = EGL_NO_SURFACE;
+static int config, surface;
+static int contexts[4];
+static atomic_int next_context;
+static atomic_int bad_swap_interval_calls;
+static pthread_mutex_t surface_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool surface_bound;
+static pthread_t surface_owner;
+static _Thread_local EGLContext current_context = EGL_NO_CONTEXT;
+static _Thread_local EGLSurface current_surface = EGL_NO_SURFACE;
+static _Thread_local EGLint last_error = EGL_SUCCESS;
 
 EGLint eglGetError(void)
 {
-    return EGL_SUCCESS;
+    const EGLint err = last_error;
+    last_error = EGL_SUCCESS;
+    return err;
 }
 
 EGLDisplay eglGetPlatformDisplay(EGLenum platform, void *native_display, const EGLAttrib *attrib_list)
@@ -80,7 +92,8 @@ EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig cfg, EGLint attribute, E
 
 EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig cfg, EGLContext share_context, const EGLint *attrib_list)
 {
-    return (EGLContext)&context;
+    const int idx = atomic_fetch_add(&next_context, 1);
+    return (EGLContext)&contexts[idx % 4];
 }
 
 EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx)
@@ -105,8 +118,25 @@ EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surf)
 
 EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
+    const pthread_t self = pthread_self();
+
+    pthread_mutex_lock(&surface_lock);
+    if (draw != EGL_NO_SURFACE && surface_bound && !pthread_equal(surface_owner, self)) {
+        pthread_mutex_unlock(&surface_lock);
+        last_error = EGL_BAD_ACCESS;
+        return EGL_FALSE;
+    }
+    if (current_surface != EGL_NO_SURFACE && draw == EGL_NO_SURFACE && surface_bound && pthread_equal(surface_owner, self)) {
+        surface_bound = false;
+    } else if (draw != EGL_NO_SURFACE) {
+        surface_bound = true;
+        surface_owner = self;
+    }
+    pthread_mutex_unlock(&surface_lock);
+
     current_context = ctx;
     current_surface = draw;
+    last_error = EGL_SUCCESS;
     return EGL_TRUE;
 }
 
@@ -127,6 +157,11 @@ EGLBoolean eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surf, EGLint attribute, E
 
 EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval)
 {
+    if (current_surface == EGL_NO_SURFACE) {
+        atomic_fetch_add(&bad_swap_interval_calls, 1);
+        last_error = EGL_BAD_SURFACE;
+        return EGL_FALSE;
+    }
     return EGL_TRUE;
 }
 
@@ -157,12 +192,19 @@ static void glGetIntegerv(unsigned int pname, int *data)
     *data = 3;
 }
 
+static int fake_egl_bad_swap_interval_calls(void)
+{
+    return atomic_load(&bad_swap_interval_calls);
+}
+
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *procname)
 {
     if (strcmp(procname, "glGetString") == 0) {
         return (__eglMustCastToProperFunctionPointerType)glGetString;
     } else if (strcmp(procname, "glGetIntegerv") == 0) {
         return (__eglMustCastToProperFunctionPointerType)glGetIntegerv;
+    } else if (strcmp(procname, "fake_egl_bad_swap_interval_calls") == 0) {
+        return (__eglMustCastToProperFunctionPointerType)fake_egl_bad_swap_interval_calls;
     }
     return NULL;
 }

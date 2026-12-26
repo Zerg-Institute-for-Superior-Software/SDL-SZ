@@ -46,5 +46,6 @@ add_sdl_regression_test(wayland_window
         tearing_hint_of_second_window
         disconnect_before_swap
         context_without_window
+        surfaceless_worker_thread
         unfocusable_popup_of_inactive_app
 )

@@ -191,8 +191,10 @@ bool Wayland_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GL
 {
     const bool result = SDL_EGL_MakeCurrent(_this, window ? window->internal->egl_surface : EGL_NO_SURFACE, context);
 
-    Wayland_GLES_SetSwapInterval(_this, _this->egl_data->egl_swapinterval);
-    WAYLAND_wl_display_flush(_this->internal->display);
+    if (result && window && context) {
+        Wayland_GLES_SetSwapInterval(_this, _this->egl_data->egl_swapinterval);
+        WAYLAND_wl_display_flush(_this->internal->display);
+    }
 
     return result;
 }

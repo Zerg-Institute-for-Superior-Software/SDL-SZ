@@ -3527,6 +3527,33 @@ extern SDL_DECLSPEC SDL_GLContext SDLCALL SDL_GL_CreateContext(SDL_Window *windo
 extern SDL_DECLSPEC bool SDLCALL SDL_GL_MakeCurrent(SDL_Window *window, SDL_GLContext context);
 
 /**
+ * Make an OpenGL context current on the calling thread without binding a
+ * window surface.
+ *
+ * This is equivalent to calling `SDL_GL_MakeCurrent(NULL, context)` and is
+ * primarily useful on worker threads (for example on Wayland with Mesa 25+)
+ * where binding a window surface owned by another thread would fail with
+ * `EGL_BAD_ACCESS`.
+ *
+ * Passing NULL for `context` detaches any currently active OpenGL context
+ * from the calling thread.
+ *
+ * \param context the OpenGL context to make current without a surface, or
+ *                NULL to detach the current context.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety It is safe to call this function from any thread (as long as
+ *               a unique GL context was created for that thread).
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GL_MakeCurrent
+ * \sa SDL_GL_CreateContext
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GL_MakeContextCurrentNoSurface(SDL_GLContext context);
+
+/**
  * Get the currently active OpenGL window.
  *
  * \returns the currently active OpenGL window on success or NULL on failure;

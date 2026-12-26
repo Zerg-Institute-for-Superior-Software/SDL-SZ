@@ -1516,3 +1516,4 @@ _SDL_GetAtomicPointerWithOrder
 _SDL_WaitForGPUSwapchainTimeout
 _SDL_WaitAndAcquireGPUSwapchainTextureTimeout
 _SDL_WaitForGPUFencesTimeout
+_SDL_GL_MakeContextCurrentNoSurface

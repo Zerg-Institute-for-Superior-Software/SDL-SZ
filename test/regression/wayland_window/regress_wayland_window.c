@@ -1027,6 +1027,116 @@ static void context_without_window(void)
     stop_video();
 }
 
+typedef struct SurfacelessWorkerData
+{
+    SDL_Window *window;
+    SDL_GLContext worker_context;
+    void *(*get_current_context)(void);
+    void *(*get_current_surface)(int);
+    bool surface_bind_failed;
+    bool no_surface_api_ok;
+    bool no_surface_unbind_ok;
+    bool make_current_null_ok;
+    bool final_unbind_ok;
+} SurfacelessWorkerData;
+
+static int SDLCALL surfaceless_gl_worker(void *userdata)
+{
+    SurfacelessWorkerData *d = (SurfacelessWorkerData *)userdata;
+
+    /* Mesa 25+ on Wayland rejects binding a window surface owned by another thread with EGL_BAD_ACCESS. */
+    d->surface_bind_failed = !SDL_GL_MakeCurrent(d->window, d->worker_context);
+
+    /* Surfaceless make-current must succeed on the worker thread without touching the window surface. */
+    if (SDL_GL_MakeContextCurrentNoSurface(d->worker_context)) {
+        d->no_surface_api_ok =
+            (SDL_GL_GetCurrentContext() == d->worker_context) &&
+            (SDL_GL_GetCurrentWindow() == NULL) &&
+            (d->get_current_context() == d->worker_context) &&
+            (d->get_current_surface(0) == NULL);
+    }
+
+    if (SDL_GL_MakeContextCurrentNoSurface(NULL)) {
+        d->no_surface_unbind_ok =
+            (SDL_GL_GetCurrentContext() == NULL) &&
+            (SDL_GL_GetCurrentWindow() == NULL) &&
+            (d->get_current_context() == NULL);
+    }
+
+    if (SDL_GL_MakeCurrent(NULL, d->worker_context)) {
+        d->make_current_null_ok =
+            (SDL_GL_GetCurrentContext() == d->worker_context) &&
+            (SDL_GL_GetCurrentWindow() == NULL) &&
+            (d->get_current_context() == d->worker_context) &&
+            (d->get_current_surface(0) == NULL);
+    }
+
+    if (SDL_GL_MakeCurrent(NULL, NULL)) {
+        d->final_unbind_ok =
+            (SDL_GL_GetCurrentContext() == NULL) &&
+            (d->get_current_context() == NULL);
+    }
+
+    return 0;
+}
+
+static void surfaceless_worker_thread(void)
+{
+    SDL_Window *window;
+    SDL_GLContext main_context;
+    SDL_GLContext worker_context;
+    SDL_Thread *thread;
+    SurfacelessWorkerData data;
+    int (*bad_swap_interval_calls)(void);
+    SDL_VideoDevice *video;
+
+    use_fake_egl();
+    start_video();
+    window = SDL_CreateWindow("surfaceless_worker", 100, 100, SDL_WINDOW_OPENGL);
+    REQUIRE(window != NULL);
+
+    main_context = SDL_GL_CreateContext(window);
+    REQUIRE(main_context != NULL);
+
+    CHECK(SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1));
+    worker_context = SDL_GL_CreateContext(window);
+    REQUIRE(worker_context != NULL);
+    REQUIRE(worker_context != main_context);
+
+    /* Rebind the main context to the window on the main thread before spawning the worker. */
+    REQUIRE(SDL_GL_MakeCurrent(window, main_context));
+
+    SDL_zero(data);
+    data.window = window;
+    data.worker_context = worker_context;
+    data.get_current_context = (void *(*)(void))SDL_GL_GetProcAddress("eglGetCurrentContext");
+    data.get_current_surface = (void *(*)(int))SDL_GL_GetProcAddress("eglGetCurrentSurface");
+    bad_swap_interval_calls = (int (*)(void))SDL_GL_GetProcAddress("fake_egl_bad_swap_interval_calls");
+    REQUIRE(data.get_current_context && data.get_current_surface && bad_swap_interval_calls);
+
+    thread = SDL_CreateThread(surfaceless_gl_worker, "gl_worker", &data);
+    REQUIRE(thread != NULL);
+    SDL_WaitThread(thread, NULL);
+
+    CHECK(data.surface_bind_failed);
+    CHECK(data.no_surface_api_ok);
+    CHECK(data.no_surface_unbind_ok);
+    CHECK(data.make_current_null_ok);
+    CHECK(data.final_unbind_ok);
+
+    /* Main thread state and swap-interval handling must remain completely undisturbed. */
+    video = SDL_GetVideoDevice();
+    CHECK(SDL_GL_GetCurrentWindow() == window);
+    CHECK(SDL_GL_GetCurrentContext() == main_context);
+    CHECK(video->current_glwin == window);
+    CHECK(video->current_glctx == main_context);
+    CHECK_INT(bad_swap_interval_calls(), 0);
+
+    SDL_GL_DestroyContext(worker_context);
+    SDL_GL_DestroyContext(main_context);
+    stop_video();
+}
+
 /* The compositor only configures toplevel windows itself. */
 static void configure_popup(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
 {
@@ -1130,6 +1240,7 @@ static const RegressionCase cases[] = {
     { "tearing_hint_of_second_window", tearing_hint_of_second_window },
     { "disconnect_before_swap", disconnect_before_swap },
     { "context_without_window", context_without_window },
+    { "surfaceless_worker_thread", surfaceless_worker_thread },
     { "unfocusable_popup_of_inactive_app", unfocusable_popup_of_inactive_app },
     { NULL, NULL }
 };
