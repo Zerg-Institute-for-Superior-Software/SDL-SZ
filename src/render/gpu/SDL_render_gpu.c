@@ -220,8 +220,27 @@ static bool CreateBackbuffer(SDL_Renderer *renderer, Uint32 w, Uint32 h)
     data->backbuffer.height = tci.height;
     data->backbuffer.format = tci.format;
     data->backbuffer.fresh = true;
+    data->state.viewport_dirty = true;
+    data->state.scissor_dirty = true;
+    data->state.mvp_valid = false;
 
     return true;
+}
+
+static bool GPU_BackbufferMatchesWindow(SDL_Renderer *renderer)
+{
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+    int w = 0, h = 0;
+
+    if (!renderer->window) {
+        return true;
+    }
+    if (!SDL_GetWindowSizeInPixels(renderer->window, &w, &h) || w <= 0 || h <= 0) {
+        return true;
+    }
+    return data->backbuffer.texture != NULL &&
+           data->backbuffer.width == (Uint32)w &&
+           data->backbuffer.height == (Uint32)h;
 }
 
 // This method is called when the window's size changes.
@@ -245,7 +264,8 @@ static void GPU_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
 
-    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+    if (event->type == SDL_EVENT_WINDOW_RESIZED ||
+        event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
         event->type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED) {
         data->pixel_size_changed = true;
     }
@@ -1853,7 +1873,7 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
         return false;
     }
 
-    if (data->pixel_size_changed) {
+    if (data->pixel_size_changed || !GPU_BackbufferMatchesWindow(renderer)) {
         if (GPU_UpdateForWindowSizeChange(renderer)) {
             data->pixel_size_changed = false;
         }
@@ -2071,7 +2091,7 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     int target_w = 0;
     int target_h = 0;
 
-    if (!data->state.render_target && data->pixel_size_changed) {
+    if (!data->state.render_target && (data->pixel_size_changed || !GPU_BackbufferMatchesWindow(renderer))) {
         if (GPU_UpdateForWindowSizeChange(renderer)) {
             data->pixel_size_changed = false;
         }
@@ -2222,14 +2242,19 @@ static bool GPU_RenderPresent(SDL_Renderer *renderer)
                 SDL_GPUBlitInfo blit_info;
                 SDL_zero(blit_info);
 
+                const Uint32 copy_w = SDL_min(data->backbuffer.width, swapchain_texture_width);
+                const Uint32 copy_h = SDL_min(data->backbuffer.height, swapchain_texture_height);
+                const bool exact_match = (data->backbuffer.width == swapchain_texture_width &&
+                                          data->backbuffer.height == swapchain_texture_height);
+
                 blit_info.source.texture = data->backbuffer.texture;
-                blit_info.source.w = data->backbuffer.width;
-                blit_info.source.h = data->backbuffer.height;
+                blit_info.source.w = copy_w;
+                blit_info.source.h = copy_h;
                 blit_info.destination.texture = swapchain;
-                blit_info.destination.w = swapchain_texture_width;
-                blit_info.destination.h = swapchain_texture_height;
-                blit_info.load_op = SDL_GPU_LOADOP_DONT_CARE;
-                blit_info.filter = SDL_GPU_FILTER_LINEAR;
+                blit_info.destination.w = copy_w;
+                blit_info.destination.h = copy_h;
+                blit_info.load_op = exact_match ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_CLEAR;
+                blit_info.filter = SDL_GPU_FILTER_NEAREST;
 
                 SDL_BlitGPUTexture(data->state.command_buffer, &blit_info);
             }
@@ -2238,9 +2263,16 @@ static bool GPU_RenderPresent(SDL_Renderer *renderer)
 
             if (swapchain_texture_width != data->backbuffer.width ||
                 swapchain_texture_height != data->backbuffer.height) {
-                if (CreateBackbuffer(renderer, swapchain_texture_width, swapchain_texture_height)) {
-                    // Notify the application that it needs to redraw this frame
-                    SDL_SendWindowEvent(renderer->window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+                int cur_w = 0, cur_h = 0;
+                SDL_GetWindowSizeInPixels(renderer->window, &cur_w, &cur_h);
+                if (cur_w <= 0 || cur_h <= 0 ||
+                    ((Uint32)cur_w == swapchain_texture_width && (Uint32)cur_h == swapchain_texture_height)) {
+                    if (CreateBackbuffer(renderer, swapchain_texture_width, swapchain_texture_height)) {
+                        // Notify the application that it needs to redraw this frame
+                        SDL_SendWindowEvent(renderer->window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+                    }
+                } else {
+                    data->pixel_size_changed = true;
                 }
             }
         } else {

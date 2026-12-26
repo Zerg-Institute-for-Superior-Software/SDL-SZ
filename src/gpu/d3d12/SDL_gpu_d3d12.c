@@ -9198,9 +9198,17 @@ static bool D3D12_INTERNAL_OnWindowResize(void *userdata, SDL_Event *e)
 {
     SDL_Window *w = (SDL_Window *)userdata;
     D3D12WindowData *data;
-    if (e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e->window.windowID == SDL_GetWindowID(w)) {
+    if ((e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e->type == SDL_EVENT_WINDOW_RESIZED) &&
+        e->window.windowID == SDL_GetWindowID(w)) {
         data = D3D12_INTERNAL_FetchWindowData(w);
-        data->needsSwapchainRecreate = true;
+        if (data) {
+            int cur_w = 0, cur_h = 0;
+            if (!SDL_GetWindowSizeInPixels(w, &cur_w, &cur_h) ||
+                cur_w <= 0 || cur_h <= 0 ||
+                (Uint32)cur_w != data->width || (Uint32)cur_h != data->height) {
+                data->needsSwapchainRecreate = true;
+            }
+        }
     }
 
     return true;
@@ -9569,12 +9577,18 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
             windowData->present_mode);
     }
 
+    // Resize the swapchain. If this fails, it still has its old textures.
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(windowData->window, &width, &height);
+    if (width > 0 && height > 0 &&
+        (Uint32)width == windowData->width && (Uint32)height == windowData->height) {
+        windowData->needsSwapchainRecreate = false;
+        return true;
+    }
+
     // Wait so we don't release in-flight views
     D3D12_Wait((SDL_GPURenderer *)renderer);
 
-    // Resize the swapchain. If this fails, it still has its old textures.
-    int width, height;
-    SDL_GetWindowSizeInPixels(windowData->window, &width, &height);
     HRESULT res = IDXGISwapChain_ResizeBuffers(
         windowData->swapchain,
         0, // Keep buffer count the same
@@ -10373,6 +10387,15 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
     // Until the acquired texture is presented, the swapchain would only return the same one again
     if (windowData->acquiredTextureCount > 0) {
         SET_STRING_ERROR_AND_RETURN("Cannot acquire another swapchain texture before the acquired swapchain texture is submitted!", false);
+    }
+
+    if (!windowData->needsSwapchainRecreate) {
+        int cur_w = 0, cur_h = 0;
+        if (SDL_GetWindowSizeInPixels(window, &cur_w, &cur_h) &&
+            cur_w > 0 && cur_h > 0 &&
+            ((Uint32)cur_w != windowData->width || (Uint32)cur_h != windowData->height)) {
+            windowData->needsSwapchainRecreate = true;
+        }
     }
 
     if (windowData->needsSwapchainRecreate) {

@@ -899,6 +899,70 @@ static void borrow_external_gpu_device(void)
     SDL_Quit();
 }
 
+/* During live window resize, an application event watch registered before the
+ * renderer must still draw into a backbuffer and swapchain matching the new window size,
+ * without stretching or redundant swapchain rebuilds. */
+typedef struct GPULiveResizeCtx
+{
+    SDL_Renderer *renderer;
+    int callback_draws;
+    int mismatched_extents;
+} GPULiveResizeCtx;
+
+static bool SDLCALL GPULiveResizeWatch(void *userdata, SDL_Event *event)
+{
+    GPULiveResizeCtx *ctx = (GPULiveResizeCtx *)userdata;
+    if ((event->type == SDL_EVENT_WINDOW_RESIZED || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) &&
+        ctx->renderer && event->window.windowID == SDL_GetWindowID(window)) {
+        int cur_w = 0, cur_h = 0;
+        SDL_GetWindowSizeInPixels(window, &cur_w, &cur_h);
+        DrawRect(ctx->renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_RenderPresent(ctx->renderer));
+        if (fake_queue.last_swapchain_extent.width != (uint32_t)cur_w ||
+            fake_queue.last_swapchain_extent.height != (uint32_t)cur_h) {
+            ++ctx->mismatched_extents;
+        }
+        ++ctx->callback_draws;
+    }
+    return true;
+}
+
+static void live_resize_syncs_backbuffer_and_swapchain(void)
+{
+    static const int sizes[][2] = { { 120, 80 }, { 200, 150 }, { 90, 70 }, { 160, 110 } };
+    GPULiveResizeCtx ctx;
+    SDL_Renderer *renderer;
+    int initial_swapchains;
+    int i;
+
+    SDL_zero(ctx);
+    SDL_SetHint(SDL_HINT_GPU_DRIVER, "vulkan");
+    FakeRender_Init();
+    window = SDL_CreateWindow("live_resize_gpu", 64, 64, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+
+    /* Register watch BEFORE creating renderer to match apps that hook resize events first */
+    REQUIRE(SDL_AddEventWatch(GPULiveResizeWatch, &ctx));
+
+    renderer = SDL_CreateRenderer(window, "gpu");
+    REQUIRE(renderer != NULL);
+    ctx.renderer = renderer;
+    initial_swapchains = fake_queue.num_new_swapchains;
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        REQUIRE(SDL_SetWindowSize(window, sizes[i][0], sizes[i][1]));
+        CHECK_INT((int)fake_queue.last_swapchain_extent.width, sizes[i][0]);
+        CHECK_INT((int)fake_queue.last_swapchain_extent.height, sizes[i][1]);
+    }
+    CHECK(ctx.callback_draws >= (int)SDL_arraysize(sizes));
+    CHECK_INT(ctx.mismatched_extents, 0);
+    /* Each distinct size change should recreate the swapchain once, not twice per resize */
+    CHECK_INT(fake_queue.num_new_swapchains - initial_swapchains, (int)SDL_arraysize(sizes));
+
+    SDL_RemoveEventWatch(GPULiveResizeWatch, &ctx);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "out_of_memory_vertices", out_of_memory_vertices },
     { "custom_shader_address_reused", custom_shader_address_reused },
@@ -915,6 +979,7 @@ static const RegressionCase cases[] = {
     { "streaming_update_reuses_transfer_buffer", streaming_update_reuses_transfer_buffer },
     { "dual_source_blend_mode", dual_source_blend_mode },
     { "borrow_external_gpu_device", borrow_external_gpu_device },
+    { "live_resize_syncs_backbuffer_and_swapchain", live_resize_syncs_backbuffer_and_swapchain },
     { NULL, NULL }
 };
 

@@ -16,4 +16,5 @@ add_sdl_regression_test(render_gpu
         streaming_update_reuses_transfer_buffer
         dual_source_blend_mode
         borrow_external_gpu_device
+        live_resize_syncs_backbuffer_and_swapchain
 )

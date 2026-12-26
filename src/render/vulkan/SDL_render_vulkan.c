@@ -2706,21 +2706,35 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
 
-    rendererData->swapchainSize.width = SDL_clamp((uint32_t)w,
-                                          rendererData->surfaceCapabilities.minImageExtent.width,
-                                          rendererData->surfaceCapabilities.maxImageExtent.width);
-
-    rendererData->swapchainSize.height = SDL_clamp((uint32_t)h,
-                                           rendererData->surfaceCapabilities.minImageExtent.height,
-                                           rendererData->surfaceCapabilities.maxImageExtent.height);
-
     // Handle rotation
     rendererData->swapChainPreTransform = rendererData->surfaceCapabilities.currentTransform;
-    if (rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
-        rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
-        uint32_t tempWidth = rendererData->swapchainSize.width;
-        rendererData->swapchainSize.width = rendererData->swapchainSize.height;
-        rendererData->swapchainSize.height = tempWidth;
+    if (rendererData->surfaceCapabilities.currentExtent.width != 0xFFFFFFFFu &&
+        rendererData->surfaceCapabilities.currentExtent.height != 0xFFFFFFFFu) {
+        if (rendererData->surfaceCapabilities.currentExtent.width == 0 ||
+            rendererData->surfaceCapabilities.currentExtent.height == 0) {
+            return VK_ERROR_OUT_OF_DATE_KHR;
+        }
+        rendererData->swapchainSize.width = SDL_clamp(rendererData->surfaceCapabilities.currentExtent.width,
+                                              rendererData->surfaceCapabilities.minImageExtent.width,
+                                              rendererData->surfaceCapabilities.maxImageExtent.width);
+        rendererData->swapchainSize.height = SDL_clamp(rendererData->surfaceCapabilities.currentExtent.height,
+                                               rendererData->surfaceCapabilities.minImageExtent.height,
+                                               rendererData->surfaceCapabilities.maxImageExtent.height);
+    } else {
+        rendererData->swapchainSize.width = SDL_clamp((uint32_t)w,
+                                              rendererData->surfaceCapabilities.minImageExtent.width,
+                                              rendererData->surfaceCapabilities.maxImageExtent.width);
+
+        rendererData->swapchainSize.height = SDL_clamp((uint32_t)h,
+                                               rendererData->surfaceCapabilities.minImageExtent.height,
+                                               rendererData->surfaceCapabilities.maxImageExtent.height);
+
+        if (rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+            rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
+            uint32_t tempWidth = rendererData->swapchainSize.width;
+            rendererData->swapchainSize.width = rendererData->swapchainSize.height;
+            rendererData->swapchainSize.height = tempWidth;
+        }
     }
 
     if (rendererData->swapchainSize.width == 0 || rendererData->swapchainSize.height == 0) {
@@ -3163,12 +3177,39 @@ static bool VULKAN_HandleWindowRestored(SDL_Renderer *renderer)
 }
 #endif // SDL_PLATFORM_ANDROID
 
+static bool VULKAN_WindowSizeChanged(SDL_Renderer *renderer)
+{
+    VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
+    int w = 0, h = 0;
+
+    if (!renderer->window) {
+        return false;
+    }
+    if (rendererData->swapchain == VK_NULL_HANDLE) {
+        return true;
+    }
+    if (!SDL_GetWindowSizeInPixels(renderer->window, &w, &h) || w <= 0 || h <= 0) {
+        return false;
+    }
+    if (rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+        rendererData->swapChainPreTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
+        int tmp = w;
+        w = h;
+        h = tmp;
+    }
+    return ((uint32_t)w != rendererData->swapchainSize.width ||
+            (uint32_t)h != rendererData->swapchainSize.height);
+}
+
 static void VULKAN_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event)
 {
     VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
 
-    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-        rendererData->recreateSwapchain = true;
+    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+        event->type == SDL_EVENT_WINDOW_RESIZED) {
+        if (VULKAN_WindowSizeChanged(renderer)) {
+            rendererData->recreateSwapchain = true;
+        }
     }
 
 #ifdef SDL_PLATFORM_ANDROID
@@ -5133,6 +5174,10 @@ static bool VULKAN_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cm
         rendererData->currentViewportRotation = currentRotation;
         rendererData->viewportDirty = true;
         rendererData->cliprectDirty = true;
+    }
+
+    if (!rendererData->recreateSwapchain && VULKAN_WindowSizeChanged(renderer)) {
+        rendererData->recreateSwapchain = true;
     }
 
     if (rendererData->recreateSwapchain) {

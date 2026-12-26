@@ -11787,11 +11787,22 @@ static bool VULKAN_INTERNAL_OnWindowResize(void *userdata, SDL_Event *e)
 {
     SDL_Window *w = (SDL_Window *)userdata;
     WindowData *data;
-    if (e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e->window.windowID == SDL_GetWindowID(w)) {
+    if ((e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e->type == SDL_EVENT_WINDOW_RESIZED) &&
+        e->window.windowID == SDL_GetWindowID(w)) {
         data = VULKAN_INTERNAL_FetchWindowData(w);
-        data->needsSwapchainRecreate = true;
-        data->swapchainCreateWidth = e->window.data1;
-        data->swapchainCreateHeight = e->window.data2;
+        if (data) {
+            int pw = e->window.data1;
+            int ph = e->window.data2;
+            if (e->type == SDL_EVENT_WINDOW_RESIZED) {
+                SDL_GetWindowSizeInPixels(w, &pw, &ph);
+            }
+            if (pw <= 0 || ph <= 0 ||
+                (Uint32)pw != data->width || (Uint32)ph != data->height) {
+                data->needsSwapchainRecreate = true;
+                data->swapchainCreateWidth = pw;
+                data->swapchainCreateHeight = ph;
+            }
+        }
     }
 
     return true;
@@ -12225,6 +12236,17 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
                 NULL, // FIXME: VAllocationCallbacks
                 &windowData->surface)) {
             SET_STRING_ERROR_AND_RETURN("Failed to recreate Vulkan surface!", false);
+        }
+    }
+
+    if (!windowData->needsSwapchainRecreate) {
+        int cur_w = 0, cur_h = 0;
+        if (SDL_GetWindowSizeInPixels(window, &cur_w, &cur_h) &&
+            cur_w > 0 && cur_h > 0 &&
+            ((Uint32)cur_w != windowData->width || (Uint32)cur_h != windowData->height)) {
+            windowData->swapchainCreateWidth = cur_w;
+            windowData->swapchainCreateHeight = cur_h;
+            windowData->needsSwapchainRecreate = true;
         }
     }
 

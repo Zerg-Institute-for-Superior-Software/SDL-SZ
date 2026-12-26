@@ -891,6 +891,66 @@ static void vsync_acquire_avoids_busy_spin(void)
     DestroyRenderer(renderer);
 }
 
+/* During live window resize, the Vulkan renderer must recreate its swapchain to the
+ * current window pixel dimensions before drawing even when the app's event watch runs
+ * before SDL_RendererEventWatch, and without redundant double recreation. */
+typedef struct VulkanLiveResizeCtx
+{
+    SDL_Renderer *renderer;
+    int callback_draws;
+    int mismatched_extents;
+} VulkanLiveResizeCtx;
+
+static bool SDLCALL VulkanLiveResizeWatch(void *userdata, SDL_Event *event)
+{
+    VulkanLiveResizeCtx *ctx = (VulkanLiveResizeCtx *)userdata;
+    if ((event->type == SDL_EVENT_WINDOW_RESIZED || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) &&
+        ctx->renderer && event->window.windowID == SDL_GetWindowID(window)) {
+        int cur_w = 0, cur_h = 0;
+        SDL_GetWindowSizeInPixels(window, &cur_w, &cur_h);
+        DrawRect(ctx->renderer, NULL, 1.0f, 2.0f);
+        CHECK(SDL_RenderPresent(ctx->renderer));
+        if (fake_queue.last_swapchain_extent.width != (uint32_t)cur_w ||
+            fake_queue.last_swapchain_extent.height != (uint32_t)cur_h) {
+            ++ctx->mismatched_extents;
+        }
+        ++ctx->callback_draws;
+    }
+    return true;
+}
+
+static void live_resize_recreates_swapchain_before_draw(void)
+{
+    static const int sizes[][2] = { { 120, 80 }, { 200, 150 }, { 90, 70 }, { 160, 110 } };
+    VulkanLiveResizeCtx ctx;
+    SDL_Renderer *renderer;
+    int initial_swapchains;
+    int i;
+
+    SDL_zero(ctx);
+    FakeRender_Init();
+    window = SDL_CreateWindow("live_resize_vulkan", 64, 64, SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_AddEventWatch(VulkanLiveResizeWatch, &ctx));
+
+    renderer = SDL_CreateRenderer(window, "vulkan");
+    REQUIRE(renderer != NULL);
+    ctx.renderer = renderer;
+    initial_swapchains = fake_queue.num_new_swapchains;
+
+    for (i = 0; i < (int)SDL_arraysize(sizes); ++i) {
+        REQUIRE(SDL_SetWindowSize(window, sizes[i][0], sizes[i][1]));
+        CHECK_INT((int)fake_queue.last_swapchain_extent.width, sizes[i][0]);
+        CHECK_INT((int)fake_queue.last_swapchain_extent.height, sizes[i][1]);
+    }
+    CHECK(ctx.callback_draws >= (int)SDL_arraysize(sizes));
+    CHECK_INT(ctx.mismatched_extents, 0);
+    CHECK_INT(fake_queue.num_new_swapchains - initial_swapchains, (int)SDL_arraysize(sizes));
+
+    SDL_RemoveEventWatch(VulkanLiveResizeWatch, &ctx);
+    DestroyRenderer(renderer);
+}
+
 static const RegressionCase cases[] = {
     { "draws_around_texture_update", draws_around_texture_update },
     { "out_of_memory_vertices", out_of_memory_vertices },
@@ -910,6 +970,7 @@ static const RegressionCase cases[] = {
     { "out_of_memory_swapchain", out_of_memory_swapchain },
     { "out_of_memory_draws", out_of_memory_draws },
     { "vsync_acquire_avoids_busy_spin", vsync_acquire_avoids_busy_spin },
+    { "live_resize_recreates_swapchain_before_draw", live_resize_recreates_swapchain_before_draw },
     { NULL, NULL }
 };
 
