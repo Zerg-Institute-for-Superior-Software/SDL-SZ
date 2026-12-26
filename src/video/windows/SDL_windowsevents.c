@@ -2865,6 +2865,14 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 WIN_UpdatePreferredTheme(SDL_SYSTEM_THEME_UNKNOWN);
                 WIN_SetDarkModeColorsForHWND(videodev, hwnd, (theme == SDL_SYSTEM_THEME_DARK));
             }
+            SDL_SendAppEvent(SDL_EVENT_SYSTEM_ACCENT_COLOR_CHANGED);
+        }
+        if (wParam == SPI_SETCLIENTAREAANIMATION) {
+            SDL_SendSystemPreferenceChangedEvent(SDL_SYSTEM_PREFERENCE_REDUCED_MOTION);
+        } else if (wParam == SPI_SETHIGHCONTRAST) {
+            SDL_SendSystemPreferenceChangedEvent(SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST);
+        } else if (wParam == SPI_SETSCREENREADER) {
+            SDL_SendSystemPreferenceChangedEvent(SDL_SYSTEM_PREFERENCE_SCREEN_READER);
         }
         if (wParam == SPI_SETMOUSE || wParam == SPI_SETMOUSESPEED) {
             WIN_UpdateMouseSystemScale();
@@ -2872,6 +2880,13 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (wParam == SPI_SETWORKAREA) {
             WIN_UpdateDisplayUsableBounds(SDL_GetVideoDevice());
         }
+        break;
+
+#ifndef WM_DWMCOLORIZATIONCOLORCHANGED
+#define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320
+#endif
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        SDL_SendAppEvent(SDL_EVENT_SYSTEM_ACCENT_COLOR_CHANGED);
         break;
 #else
     // Xbox does not support WM_WINDOWPOSCHANGED, so use WM_SIZE instead to detect window resizes

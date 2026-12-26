@@ -19,7 +19,7 @@
 
 namespace sdl::sz
 {
-inline constexpr std::size_t kTotalApiCount = 1506u;
+inline constexpr std::size_t kTotalApiCount = 1510u;
 inline constexpr std::size_t kNativeApiCount = 142u;
 
 using Error = std::string_view;

@@ -1551,3 +1551,7 @@
 #define SDL_ReleaseGPUPipelineCache SDL_ReleaseGPUPipelineCache_REAL
 #define SDL_AddPathWatch SDL_AddPathWatch_REAL
 #define SDL_RemovePathWatch SDL_RemovePathWatch_REAL
+#define SDL_GetSystemPreference SDL_GetSystemPreference_REAL
+#define SDL_GetSystemAccentColor SDL_GetSystemAccentColor_REAL
+#define SDL_GetSystemTextScale SDL_GetSystemTextScale_REAL
+#define SDL_GetSystemCursorScale SDL_GetSystemCursorScale_REAL

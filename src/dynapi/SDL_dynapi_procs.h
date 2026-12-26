@@ -1559,3 +1559,7 @@ SDL_DYNAPI_PROC(void*,SDL_GetGPUPipelineCacheData,(SDL_GPUDevice *a,SDL_GPUPipel
 SDL_DYNAPI_PROC(void,SDL_ReleaseGPUPipelineCache,(SDL_GPUDevice *a,SDL_GPUPipelineCache *b),(a,b),)
 SDL_DYNAPI_PROC(bool,SDL_AddPathWatch,(const char *a,SDL_PathWatchCallback b,void *c),(a,b,c),return)
 SDL_DYNAPI_PROC(void,SDL_RemovePathWatch,(const char *a,SDL_PathWatchCallback b,void *c),(a,b,c),)
+SDL_DYNAPI_PROC(bool,SDL_GetSystemPreference,(SDL_SystemPreference a),(a),return)
+SDL_DYNAPI_PROC(bool,SDL_GetSystemAccentColor,(SDL_Color *a),(a),return)
+SDL_DYNAPI_PROC(float,SDL_GetSystemTextScale,(void),(),return)
+SDL_DYNAPI_PROC(float,SDL_GetSystemCursorScale,(void),(),return)

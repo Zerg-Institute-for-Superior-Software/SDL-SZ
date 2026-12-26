@@ -2308,6 +2308,8 @@ elseif(UNIX AND NOT (APPLE OR RISCOS OR HAIKU OR CYGWIN))
         "${SDL3_SOURCE_DIR}/src/core/linux/SDL_dbus.h"
         "${SDL3_SOURCE_DIR}/src/core/linux/SDL_system_theme.c"
         "${SDL3_SOURCE_DIR}/src/core/linux/SDL_system_theme.h"
+        "${SDL3_SOURCE_DIR}/src/core/linux/SDL_system_preferences.c"
+        "${SDL3_SOURCE_DIR}/src/core/linux/SDL_system_preferences.h"
         "${SDL3_SOURCE_DIR}/src/core/linux/SDL_progressbar.c"
         "${SDL3_SOURCE_DIR}/src/core/linux/SDL_progressbar.h"
       )

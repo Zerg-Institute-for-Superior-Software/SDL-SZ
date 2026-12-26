@@ -210,6 +210,13 @@ extern void D3D12_XBOX_GetResolution(Uint32 *width, Uint32 *height);
 
 // Windows driver bootstrap functions
 
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+static bool WIN_GetSystemPreference(SDL_SystemPreference preference);
+static bool WIN_GetSystemAccentColor(SDL_Color *color);
+static float WIN_GetSystemTextScale(void);
+static float WIN_GetSystemCursorScale(void);
+#endif
+
 static void WIN_DeleteDevice(SDL_VideoDevice *device)
 {
     SDL_VideoData *data = device->internal;
@@ -402,6 +409,10 @@ static SDL_VideoDevice *WIN_CreateDevice(void)
     device->ShowWindowSystemMenu = WIN_ShowWindowSystemMenu;
     device->SetWindowFocusable = WIN_SetWindowFocusable;
     device->UpdateWindowShape = WIN_UpdateWindowShape;
+    device->GetSystemPreference = WIN_GetSystemPreference;
+    device->GetSystemAccentColor = WIN_GetSystemAccentColor;
+    device->GetSystemTextScale = WIN_GetSystemTextScale;
+    device->GetSystemCursorScale = WIN_GetSystemCursorScale;
 #endif
 
 #ifdef SDL_VIDEO_OPENGL_WGL
@@ -957,5 +968,129 @@ bool WIN_IsPerMonitorV2DPIAware(SDL_VideoDevice *_this)
 #endif
     return false;
 }
+
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+static bool WIN_ReadRegistryDWORD(HKEY root, LPCWSTR subkey, LPCWSTR value_name, DWORD *out_value)
+{
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD dwType = 0;
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    const LONG rc = RegQueryValueExW(hKey, value_name, NULL, &dwType, (LPBYTE)&value, &size);
+    RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS || dwType != REG_DWORD || size != sizeof(value)) {
+        return false;
+    }
+    *out_value = value;
+    return true;
+}
+
+static bool WIN_GetSystemPreference(SDL_SystemPreference preference)
+{
+    switch (preference) {
+    case SDL_SYSTEM_PREFERENCE_REDUCED_MOTION: {
+        BOOL animations_enabled = TRUE;
+        if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations_enabled, 0)) {
+            return WIN_SetError("Could not query SPI_GETCLIENTAREAANIMATION");
+        }
+        return !animations_enabled;
+    }
+
+    case SDL_SYSTEM_PREFERENCE_REDUCED_TRANSPARENCY: {
+        DWORD enable_transparency = 1;
+        if (WIN_ReadRegistryDWORD(HKEY_CURRENT_USER,
+                                  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                  L"EnableTransparency",
+                                  &enable_transparency)) {
+            return (enable_transparency == 0);
+        }
+        return false;
+    }
+
+    case SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST: {
+        HIGHCONTRASTW hc;
+        SDL_zero(hc);
+        hc.cbSize = sizeof(hc);
+        if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+            return WIN_SetError("Could not query SPI_GETHIGHCONTRAST");
+        }
+        return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+
+    case SDL_SYSTEM_PREFERENCE_PERSIST_SCROLLBARS: {
+        DWORD dynamic_scrollbars = 1;
+        if (WIN_ReadRegistryDWORD(HKEY_CURRENT_USER,
+                                  L"Control Panel\\Accessibility",
+                                  L"DynamicScrollbars",
+                                  &dynamic_scrollbars)) {
+            return (dynamic_scrollbars == 0);
+        }
+        return false;
+    }
+
+    case SDL_SYSTEM_PREFERENCE_SCREEN_READER: {
+        BOOL screen_reader = FALSE;
+        if (!SystemParametersInfoW(SPI_GETSCREENREADER, 0, &screen_reader, 0)) {
+            return WIN_SetError("Could not query SPI_GETSCREENREADER");
+        }
+        return (screen_reader != FALSE);
+    }
+
+    case SDL_SYSTEM_PREFERENCE_COLORBLIND:
+    default:
+        return SDL_Unsupported();
+    }
+}
+
+static bool WIN_GetSystemAccentColor(SDL_Color *color)
+{
+    if (!color) {
+        return SDL_InvalidParamError("color");
+    }
+
+    DWORD colordata = 0;
+    if (WIN_ReadRegistryDWORD(HKEY_CURRENT_USER,
+                              L"SOFTWARE\\Microsoft\\Windows\\DWM",
+                              L"AccentColor",
+                              &colordata)) {
+        color->r = (Uint8)(colordata & 0xFFu);
+        color->g = (Uint8)((colordata >> 8) & 0xFFu);
+        color->b = (Uint8)((colordata >> 16) & 0xFFu);
+        color->a = (Uint8)((colordata >> 24) & 0xFFu);
+        return true;
+    }
+
+    return SDL_SetError("Could not fetch Windows DWM AccentColor registry value");
+}
+
+static float WIN_GetSystemTextScale(void)
+{
+    DWORD scale_pct = 0;
+    if (WIN_ReadRegistryDWORD(HKEY_CURRENT_USER,
+                              L"SOFTWARE\\Microsoft\\Accessibility",
+                              L"TextScaleFactor",
+                              &scale_pct) &&
+        scale_pct > 0) {
+        return ((float)scale_pct) / 100.0f;
+    }
+    return 1.0f;
+}
+
+static float WIN_GetSystemCursorScale(void)
+{
+    DWORD cursor_px = 0;
+    if (WIN_ReadRegistryDWORD(HKEY_CURRENT_USER,
+                              L"Control Panel\\Cursors",
+                              L"CursorBaseSize",
+                              &cursor_px) &&
+        cursor_px > 0) {
+        return ((float)cursor_px) / 32.0f;
+    }
+    return 1.0f;
+}
+#endif // !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
 
 #endif // SDL_VIDEO_DRIVER_WINDOWS

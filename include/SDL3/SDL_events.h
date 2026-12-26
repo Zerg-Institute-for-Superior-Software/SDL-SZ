@@ -119,6 +119,11 @@ typedef enum SDL_EventType
 
     SDL_EVENT_SYSTEM_THEME_CHANGED, /**< The system theme changed */
 
+    SDL_EVENT_SYSTEM_PREFERENCE_CHANGED, /**< A system accessibility preference setting changed (since SDL 3.6.0) */
+    SDL_EVENT_SYSTEM_TEXT_SCALE_CHANGED, /**< The system text scale factor changed (since SDL 3.6.0) */
+    SDL_EVENT_SYSTEM_CURSOR_SCALE_CHANGED, /**< The system cursor scale factor changed (since SDL 3.6.0) */
+    SDL_EVENT_SYSTEM_ACCENT_COLOR_CHANGED, /**< The system accent color changed (since SDL 3.6.0) */
+
     /* Display events */
     /* 0x150 was SDL_DISPLAYEVENT, reserve the number for sdl2-compat */
     SDL_EVENT_DISPLAY_ORIENTATION = 0x151,   /**< Display orientation has changed to data1 */
@@ -1156,6 +1161,23 @@ typedef struct SDL_PathWatchEvent
     const char *path;   /**< NULL for SDL_EVENT_PATH_WATCH_ERROR; path of the modified/created/removed file or directory for all other path events */
 } SDL_PathWatchEvent;
 
+/**
+ * An event triggered when a system preference has changed (event.pref.*)
+ *
+ * Note that some platforms may provide certain settings, but not allow
+ * listening to changes; as such, there may be certain preferences that can be
+ * fetched but that won't produce events when they are changed.
+ *
+ * \since This struct is available since SDL 3.6.0.
+ */
+typedef struct SDL_PreferenceEvent
+{
+    SDL_EventType type;         /**< SDL_EVENT_SYSTEM_PREFERENCE_CHANGED */
+    Uint32 reserved;
+    Uint64 timestamp;           /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    SDL_SystemPreference pref;  /**< The preference setting that changed */
+} SDL_PreferenceEvent;
+
 
 /**
  * The structure for all events in SDL.
@@ -1219,6 +1241,7 @@ typedef union SDL_Event
     SDL_ClipboardEvent clipboard;           /**< Clipboard event data */
     SDL_NotificationEvent notification;     /**< Notification event data (since SDL 3.6.0) */
     SDL_PathWatchEvent path_watch;          /**< Path watch event data (since SDL 3.6.0) */
+    SDL_PreferenceEvent pref;               /**< System preference event data (since SDL 3.6.0) */
 
     /* This is necessary for ABI compatibility between Visual C++ and GCC.
        Visual C++ will respect the push pack pragma and use 52 bytes (size of

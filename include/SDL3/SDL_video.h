@@ -669,6 +669,93 @@ extern SDL_DECLSPEC void SDLCALL SDL_SetPreferredSystemTheme(SDL_SystemTheme the
 extern SDL_DECLSPEC SDL_SystemTheme SDLCALL SDL_GetSystemTheme(void);
 
 /**
+ * An enumeration of boolean system accessibility and UI preferences.
+ *
+ * The preference names are chosen so that `true` indicates an active
+ * preference and `false` indicates no special preference. On platforms that
+ * expose a setting inversely (for example, "Enable animations" on Windows or
+ * GNOME), SDL inverts the raw value so `true` consistently represents the
+ * accessibility preference.
+ *
+ * \since This enum is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetSystemPreference
+ */
+typedef enum SDL_SystemPreference
+{
+    SDL_SYSTEM_PREFERENCE_REDUCED_MOTION,        /**< Disable smooth graphical transitions */
+    SDL_SYSTEM_PREFERENCE_REDUCED_TRANSPARENCY,  /**< Reduce usage of semi-transparent objects */
+    SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST,         /**< Use extreme color differences between different elements of the interface */
+    SDL_SYSTEM_PREFERENCE_COLORBLIND,            /**< Add shape-based distinction between color-coded elements */
+    SDL_SYSTEM_PREFERENCE_PERSIST_SCROLLBARS,    /**< Always show scrollbars instead of auto-hiding them */
+    SDL_SYSTEM_PREFERENCE_SCREEN_READER          /**< A screen reader (text-to-speech or braille) is currently active */
+} SDL_SystemPreference;
+
+/**
+ * Get whether a system accessibility or UI preference is enabled by the user.
+ *
+ * Some preferences may not be supported on all platforms; this function
+ * returns false in that case.
+ *
+ * Platforms that support change notifications emit
+ * `SDL_EVENT_SYSTEM_PREFERENCE_CHANGED` when the user updates the setting.
+ *
+ * \param preference the preference to query.
+ * \returns true if the user enabled the preference, or false if disabled,
+ *          unsupported, or an error occurred.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_SystemPreference
+ * \sa SDL_PreferenceEvent
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetSystemPreference(SDL_SystemPreference preference);
+
+/**
+ * Get the system's accent color as chosen by the user.
+ *
+ * If the current system does not expose an accent color, false is returned
+ * and `color` is left unchanged.
+ *
+ * \param color a pointer to an SDL_Color filled with the accent color.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetSystemAccentColor(SDL_Color *color);
+
+/**
+ * Get the user's preferred text scale factor.
+ *
+ * If the system does not expose a text scale setting, `1.0f` is returned.
+ *
+ * \returns the preferred text scale factor (`1.0f` means no scaling).
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC float SDLCALL SDL_GetSystemTextScale(void);
+
+/**
+ * Get the user's preferred cursor scale factor.
+ *
+ * If the system does not expose a cursor scale setting, `1.0f` is returned.
+ *
+ * \returns the preferred cursor scale factor (`1.0f` means no scaling).
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC float SDLCALL SDL_GetSystemCursorScale(void);
+
+/**
  * Get a list of currently connected displays.
  *
  * \param count a pointer filled in with the number of displays returned, may

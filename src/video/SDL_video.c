@@ -822,6 +822,59 @@ SDL_SystemTheme SDL_GetSystemTheme(void)
     }
 }
 
+bool SDL_GetSystemPreference(SDL_SystemPreference preference)
+{
+    switch (preference) {
+    case SDL_SYSTEM_PREFERENCE_REDUCED_MOTION:
+    case SDL_SYSTEM_PREFERENCE_REDUCED_TRANSPARENCY:
+    case SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST:
+    case SDL_SYSTEM_PREFERENCE_COLORBLIND:
+    case SDL_SYSTEM_PREFERENCE_PERSIST_SCROLLBARS:
+    case SDL_SYSTEM_PREFERENCE_SCREEN_READER:
+        break;
+    default:
+        return SDL_InvalidParamError("preference");
+    }
+
+    if (_this && _this->GetSystemPreference) {
+        return _this->GetSystemPreference(preference);
+    }
+    return false;
+}
+
+bool SDL_GetSystemAccentColor(SDL_Color *color)
+{
+    CHECK_PARAM(!color) {
+        return SDL_InvalidParamError("color");
+    }
+    if (_this && _this->GetSystemAccentColor) {
+        return _this->GetSystemAccentColor(color);
+    }
+    return SDL_Unsupported();
+}
+
+float SDL_GetSystemTextScale(void)
+{
+    if (_this && _this->GetSystemTextScale) {
+        const float scale = _this->GetSystemTextScale();
+        if (!SDL_isnanf(scale) && !SDL_isinff(scale) && scale > 0.0f) {
+            return scale;
+        }
+    }
+    return 1.0f;
+}
+
+float SDL_GetSystemCursorScale(void)
+{
+    if (_this && _this->GetSystemCursorScale) {
+        const float scale = _this->GetSystemCursorScale();
+        if (!SDL_isnanf(scale) && !SDL_isinff(scale) && scale > 0.0f) {
+            return scale;
+        }
+    }
+    return 1.0f;
+}
+
 void SDL_UpdateDesktopBounds(void)
 {
     SDL_Rect rect;

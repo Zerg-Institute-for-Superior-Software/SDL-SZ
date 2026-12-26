@@ -102,14 +102,34 @@ static void Emscripten_ListenSystemTheme(void)
 {
     MAIN_THREAD_EM_ASM({
         if (window.matchMedia) {
+            if (typeof(Module['SDL3']) === 'undefined') {
+                Module['SDL3'] = {};
+            }
             var SDL3 = Module['SDL3'];
 
             SDL3.eventHandlerThemeChanged = function(event) {
                 _Emscripten_SendSystemThemeChangedEvent();
             };
-
             SDL3.themeChangedMatchMedia = window.matchMedia('(prefers-color-scheme: dark)');
             SDL3.themeChangedMatchMedia.addEventListener('change', SDL3.eventHandlerThemeChanged);
+
+            SDL3.eventHandlerPrefMotionChanged = function(event) {
+                _Emscripten_SendSystemPrefMotionChangedEvent();
+            };
+            SDL3.prefMotionChangedMatchMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
+            SDL3.prefMotionChangedMatchMedia.addEventListener('change', SDL3.eventHandlerPrefMotionChanged);
+
+            SDL3.eventHandlerPrefTransparencyChanged = function(event) {
+                _Emscripten_SendSystemPrefTransparencyChangedEvent();
+            };
+            SDL3.prefTransparencyChangedMatchMedia = window.matchMedia('(prefers-reduced-transparency: reduce)');
+            SDL3.prefTransparencyChangedMatchMedia.addEventListener('change', SDL3.eventHandlerPrefTransparencyChanged);
+
+            SDL3.eventHandlerPrefContrastChanged = function(event) {
+                _Emscripten_SendSystemPrefContrastChangedEvent();
+            };
+            SDL3.prefContrastChangedMatchMedia = window.matchMedia('(prefers-contrast: more)');
+            SDL3.prefContrastChangedMatchMedia.addEventListener('change', SDL3.eventHandlerPrefContrastChanged);
         }
     });
 }
@@ -120,9 +140,26 @@ static void Emscripten_UnlistenSystemTheme(void)
         if (typeof(Module['SDL3']) !== 'undefined') {
             var SDL3 = Module['SDL3'];
 
-            SDL3.themeChangedMatchMedia.removeEventListener('change', SDL3.eventHandlerThemeChanged);
-            SDL3.themeChangedMatchMedia = undefined;
-            SDL3.eventHandlerThemeChanged = undefined;
+            if (SDL3.themeChangedMatchMedia) {
+                SDL3.themeChangedMatchMedia.removeEventListener('change', SDL3.eventHandlerThemeChanged);
+                SDL3.themeChangedMatchMedia = undefined;
+                SDL3.eventHandlerThemeChanged = undefined;
+            }
+            if (SDL3.prefMotionChangedMatchMedia) {
+                SDL3.prefMotionChangedMatchMedia.removeEventListener('change', SDL3.eventHandlerPrefMotionChanged);
+                SDL3.prefMotionChangedMatchMedia = undefined;
+                SDL3.eventHandlerPrefMotionChanged = undefined;
+            }
+            if (SDL3.prefTransparencyChangedMatchMedia) {
+                SDL3.prefTransparencyChangedMatchMedia.removeEventListener('change', SDL3.eventHandlerPrefTransparencyChanged);
+                SDL3.prefTransparencyChangedMatchMedia = undefined;
+                SDL3.eventHandlerPrefTransparencyChanged = undefined;
+            }
+            if (SDL3.prefContrastChangedMatchMedia) {
+                SDL3.prefContrastChangedMatchMedia.removeEventListener('change', SDL3.eventHandlerPrefContrastChanged);
+                SDL3.prefContrastChangedMatchMedia = undefined;
+                SDL3.eventHandlerPrefContrastChanged = undefined;
+            }
         }
     });
 }
@@ -130,6 +167,121 @@ static void Emscripten_UnlistenSystemTheme(void)
 EMSCRIPTEN_KEEPALIVE void Emscripten_SendSystemThemeChangedEvent(void)
 {
     SDL_SetSystemTheme(Emscripten_GetSystemTheme());
+}
+
+EMSCRIPTEN_KEEPALIVE void Emscripten_SendSystemPrefMotionChangedEvent(void)
+{
+    SDL_SendSystemPreferenceChangedEvent(SDL_SYSTEM_PREFERENCE_REDUCED_MOTION);
+}
+
+EMSCRIPTEN_KEEPALIVE void Emscripten_SendSystemPrefTransparencyChangedEvent(void)
+{
+    SDL_SendSystemPreferenceChangedEvent(SDL_SYSTEM_PREFERENCE_REDUCED_TRANSPARENCY);
+}
+
+EMSCRIPTEN_KEEPALIVE void Emscripten_SendSystemPrefContrastChangedEvent(void)
+{
+    SDL_SendSystemPreferenceChangedEvent(SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST);
+}
+
+static bool Emscripten_GetSystemPreference(SDL_SystemPreference preference)
+{
+    int enabled = 0;
+    switch (preference) {
+    case SDL_SYSTEM_PREFERENCE_REDUCED_MOTION:
+        enabled = MAIN_THREAD_EM_ASM_INT({
+            return (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 1 : 0;
+        });
+        return enabled > 0;
+    case SDL_SYSTEM_PREFERENCE_REDUCED_TRANSPARENCY:
+        enabled = MAIN_THREAD_EM_ASM_INT({
+            return (window.matchMedia && window.matchMedia('(prefers-reduced-transparency: reduce)').matches) ? 1 : 0;
+        });
+        return enabled > 0;
+    case SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST:
+        enabled = MAIN_THREAD_EM_ASM_INT({
+            return (window.matchMedia && window.matchMedia('(prefers-contrast: more)').matches) ? 1 : 0;
+        });
+        return enabled > 0;
+    default:
+        return SDL_Unsupported();
+    }
+}
+
+static bool Emscripten_GetSystemAccentColor(SDL_Color *color)
+{
+    if (!color) {
+        return SDL_InvalidParamError("color");
+    }
+
+    Uint8 rgba[4] = { 0, 0, 0, 255 };
+    const int ok = MAIN_THREAD_EM_ASM_INT({
+        if (typeof document === 'undefined' || !document.head || !window.getComputedStyle) {
+            return 0;
+        }
+        const el = document.createElement('div');
+        el.style.display = 'none';
+        el.style.color = 'AccentColor';
+        document.head.appendChild(el);
+        const cssColor = window.getComputedStyle(el).color || '';
+        el.remove();
+
+        const m = cssColor.match(/^rgba?[(]([^)]+)[)]$/);
+        if (!m) {
+            return 0;
+        }
+        const parts = m[1].replace('/', ' ').replace(/,/g, ' ').trim().split(/ +/);
+        if (parts.length < 3) {
+            return 0;
+        }
+        const clamp255 = (v) => (v <= 0 ? 0 : (v >= 255 ? 255 : ((v + 0.5) | 0)));
+        const r = parseFloat(parts[0]);
+        const g = parseFloat(parts[1]);
+        const b = parseFloat(parts[2]);
+        if (!isFinite(r) || !isFinite(g) || !isFinite(b)) {
+            return 0;
+        }
+        let a = 255;
+        if (parts.length >= 4) {
+            const af = parseFloat(parts[3]);
+            if (isFinite(af)) {
+                a = clamp255(af <= 1.0 ? (af * 255.0) : af);
+            }
+        }
+        const outPtr = $0;
+        Module.HEAPU8[outPtr] = clamp255(r);
+        Module.HEAPU8[outPtr + 1] = clamp255(g);
+        Module.HEAPU8[outPtr + 2] = clamp255(b);
+        Module.HEAPU8[outPtr + 3] = a;
+        return 1;
+    }, rgba);
+
+    if (!ok) {
+        return SDL_Unsupported();
+    }
+
+    color->r = rgba[0];
+    color->g = rgba[1];
+    color->b = rgba[2];
+    color->a = rgba[3];
+    return true;
+}
+
+static float Emscripten_GetSystemTextScale(void)
+{
+    const double scaling = MAIN_THREAD_EM_ASM_DOUBLE({
+        if (typeof document === 'undefined' || !document.documentElement || !window.getComputedStyle) {
+            return 1.0;
+        }
+        const px = parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+        return (isFinite(px) && px > 0) ? (px / 16.0) : 1.0;
+    });
+    return (!SDL_isnan(scaling) && !SDL_isinf(scaling) && scaling > 0.0) ? (float)scaling : 1.0f;
+}
+
+static float Emscripten_GetSystemCursorScale(void)
+{
+    return 1.0f;
 }
 
 static SDL_VideoDevice *Emscripten_CreateDevice(void)
@@ -194,6 +346,11 @@ static SDL_VideoDevice *Emscripten_CreateDevice(void)
     device->WGPU_CreateSurface = Emscripten_WGPU_CreateSurface;
     device->WGPU_DestroySurface = Emscripten_WGPU_DestroySurface;
 #endif
+
+    device->GetSystemPreference = Emscripten_GetSystemPreference;
+    device->GetSystemAccentColor = Emscripten_GetSystemAccentColor;
+    device->GetSystemTextScale = Emscripten_GetSystemTextScale;
+    device->GetSystemCursorScale = Emscripten_GetSystemCursorScale;
 
     device->free = Emscripten_DeleteDevice;
 

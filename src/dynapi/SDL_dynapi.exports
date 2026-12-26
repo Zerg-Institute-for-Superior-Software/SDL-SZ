@@ -1524,3 +1524,7 @@ _SDL_GetGPUPipelineCacheData
 _SDL_ReleaseGPUPipelineCache
 _SDL_AddPathWatch
 _SDL_RemovePathWatch
+_SDL_GetSystemPreference
+_SDL_GetSystemAccentColor
+_SDL_GetSystemTextScale
+_SDL_GetSystemCursorScale

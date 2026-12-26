@@ -43,6 +43,10 @@
 // Initialization/Query functions
 static bool Cocoa_VideoInit(SDL_VideoDevice *_this);
 static void Cocoa_VideoQuit(SDL_VideoDevice *_this);
+static bool Cocoa_GetSystemPreference(SDL_SystemPreference preference);
+static bool Cocoa_GetSystemAccentColor(SDL_Color *color);
+static float Cocoa_GetSystemTextScale(void);
+static float Cocoa_GetSystemCursorScale(void);
 
 // Cocoa driver bootstrap functions
 
@@ -185,6 +189,11 @@ static SDL_VideoDevice *Cocoa_CreateDevice(void)
 
         device->device_caps = VIDEO_DEVICE_CAPS_HAS_POPUP_WINDOW_SUPPORT |
                               VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS;
+
+        device->GetSystemPreference = Cocoa_GetSystemPreference;
+        device->GetSystemAccentColor = Cocoa_GetSystemAccentColor;
+        device->GetSystemTextScale = Cocoa_GetSystemTextScale;
+        device->GetSystemCursorScale = Cocoa_GetSystemCursorScale;
         return device;
     }
 }
@@ -265,6 +274,66 @@ SDL_SystemTheme Cocoa_GetSystemTheme(void)
         }
     }
     return SDL_SYSTEM_THEME_LIGHT;
+}
+
+static bool Cocoa_GetSystemPreference(SDL_SystemPreference preference)
+{
+    @autoreleasepool {
+        switch (preference) {
+        case SDL_SYSTEM_PREFERENCE_REDUCED_MOTION:
+            return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion] != NO;
+        case SDL_SYSTEM_PREFERENCE_REDUCED_TRANSPARENCY:
+            return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceTransparency] != NO;
+        case SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST:
+            return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldIncreaseContrast] != NO;
+        case SDL_SYSTEM_PREFERENCE_COLORBLIND:
+            return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldDifferentiateWithoutColor] != NO;
+        case SDL_SYSTEM_PREFERENCE_PERSIST_SCROLLBARS: {
+            NSString *val = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleShowScrollBars"];
+            return val != nil && [val isEqualToString:@"Always"];
+        }
+        case SDL_SYSTEM_PREFERENCE_SCREEN_READER:
+            return [[NSWorkspace sharedWorkspace] isVoiceOverEnabled] != NO;
+        default:
+            return SDL_Unsupported();
+        }
+    }
+}
+
+static bool Cocoa_GetSystemAccentColor(SDL_Color *color)
+{
+    if (!color) {
+        return SDL_InvalidParamError("color");
+    }
+
+    @autoreleasepool {
+        if (@available(macOS 10.14, *)) {
+            NSColor *accent = [NSColor controlAccentColor];
+            NSColor *rgbAccent = accent ? [accent colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]] : nil;
+            if (!rgbAccent) {
+                return SDL_Unsupported();
+            }
+
+            CGFloat r = 0.0, g = 0.0, b = 0.0, a = 1.0;
+            [rgbAccent getRed:&r green:&g blue:&b alpha:&a];
+            color->r = (Uint8)(SDL_clamp(r, 0.0, 1.0) * 255.0 + 0.5);
+            color->g = (Uint8)(SDL_clamp(g, 0.0, 1.0) * 255.0 + 0.5);
+            color->b = (Uint8)(SDL_clamp(b, 0.0, 1.0) * 255.0 + 0.5);
+            color->a = (Uint8)(SDL_clamp(a, 0.0, 1.0) * 255.0 + 0.5);
+            return true;
+        }
+        return SDL_Unsupported();
+    }
+}
+
+static float Cocoa_GetSystemTextScale(void)
+{
+    return 1.0f;
+}
+
+static float Cocoa_GetSystemCursorScale(void)
+{
+    return 1.0f;
 }
 
 /*
