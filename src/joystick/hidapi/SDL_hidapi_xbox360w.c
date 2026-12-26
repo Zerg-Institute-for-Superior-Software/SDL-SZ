@@ -358,7 +358,7 @@ static bool HIDAPI_DriverXbox360W_UpdateDevice(SDL_HIDAPI_Device *device)
             if (joystick) {
                 UpdatePowerLevel(joystick, data[4]);
             }
-        } else if (data[0] == 0x00 && data[1] == 0x05 && data[5] == 0x12) {
+        } else if (size >= 21 && data[0] == 0x00 && data[1] == 0x05 && data[5] == 0x12) {
             ctx->capabilities.gamepad.wButtons = LOAD16(data[6], data[7]);
             ctx->capabilities.gamepad.bLeftTrigger = data[8];
             ctx->capabilities.gamepad.bRightTrigger = data[9];

@@ -417,8 +417,11 @@ static void lg4ff_update_state(struct lg4ff_effect_state *state, const Uint64 no
     __clear_bit(FF_EFFECT_UPDATING, &state->flags);
 
     state->slope = 0;
-    if (effect->type == SDL_HAPTIC_RAMP && effect->ramp.length && (effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length) != 0) {
-        state->slope = (Sint64)(effect->ramp.end - effect->ramp.start) * 0x10000 / (Sint64)(effect->ramp.length - effect->ramp.attack_length - effect->ramp.fade_length);
+    if (effect->type == SDL_HAPTIC_RAMP) {
+        const Uint64 env_len = (Uint64)effect->ramp.attack_length + (Uint64)effect->ramp.fade_length;
+        if ((Uint64)effect->ramp.length > env_len) {
+            state->slope = (Sint64)(effect->ramp.end - effect->ramp.start) * 0x10000 / (Sint64)((Uint64)effect->ramp.length - env_len);
+        }
     }
 
     if (!test_bit(FF_EFFECT_PLAYING, &state->flags) && time_after_eq(now,
@@ -981,6 +984,7 @@ static bool SDL_HIDAPI_HapticDriverLg4ff_StopEffects(SDL_HIDAPI_HapticDevice *de
         struct lg4ff_effect_state *state = &ctx->states[i];
         STOP_EFFECT(state);
     }
+    ctx->effects_used = 0;
     SDL_UnlockMutex(ctx->mutex);
 
     return true;
@@ -1024,8 +1028,20 @@ static Uint32 SDL_HIDAPI_HapticDriverLg4ff_GetFeatures(SDL_HIDAPI_HapticDevice *
 }
 
 static bool SDL_HIDAPI_HapticDriverLg4ff_EffectSupported(SDL_HIDAPI_HapticDevice *device, const SDL_HapticEffect *effect) {
-    Uint32 features = SDL_HIDAPI_HapticDriverLg4ff_GetFeatures(device);
-    return (features & effect->type)? true : false;
+    const Uint32 supported_effects =
+        SDL_HAPTIC_CONSTANT |
+        SDL_HAPTIC_SPRING |
+        SDL_HAPTIC_DAMPER |
+        SDL_HAPTIC_SINE |
+        SDL_HAPTIC_SQUARE |
+        SDL_HAPTIC_TRIANGLE |
+        SDL_HAPTIC_SAWTOOTHUP |
+        SDL_HAPTIC_SAWTOOTHDOWN |
+        SDL_HAPTIC_RAMP |
+        SDL_HAPTIC_FRICTION;
+    const Uint32 type = (Uint32)effect->type;
+    (void)device;
+    return (type != 0 && (type & (type - 1u)) == 0 && (supported_effects & type) != 0);
 }
 
 static int SDL_HIDAPI_HapticDriverLg4ff_NumAxes(SDL_HIDAPI_HapticDevice *device)
@@ -1058,9 +1074,11 @@ static SDL_HapticEffectID SDL_HIDAPI_HapticDriverLg4ff_CreateEffect(SDL_HIDAPI_H
     }
 
     ret = lg4ff_upload_effect(ctx, data, state_slot);
-    SDL_UnlockMutex(ctx->mutex);
     if (ret == 0) {
         ctx->states[state_slot].allocated = true;
+    }
+    SDL_UnlockMutex(ctx->mutex);
+    if (ret == 0) {
         return state_slot;
     } else {
         SDL_SetError("Bad effect parameters");
@@ -1133,6 +1151,9 @@ static void SDL_HIDAPI_HapticDriverLg4ff_DestroyEffect(SDL_HIDAPI_HapticDevice *
     }
 
     state = &ctx->states[id];
+    if (test_bit(FF_EFFECT_STARTED, &state->flags) && ctx->effects_used > 0) {
+        ctx->effects_used--;
+    }
     STOP_EFFECT(state);
     state->allocated = false;
 

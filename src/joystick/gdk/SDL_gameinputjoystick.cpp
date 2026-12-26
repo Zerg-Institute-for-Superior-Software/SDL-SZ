@@ -101,7 +101,11 @@ static bool GAMEINPUT_InternalIsGamepad(IGameInputDevice *pDevice)
 #if GAMEINPUT_API_VERSION >= 4
     GameInputKind supportedInput = pDevice->GetSupportedInput();
 #else
-    GameInputKind supportedInput = GAMEINPUT_GetGameInputDeviceInfo(pDevice)->supportedInput;
+    const GameInputDeviceInfo *info = GAMEINPUT_GetGameInputDeviceInfo(pDevice);
+    if (!info) {
+        return false;
+    }
+    GameInputKind supportedInput = info->supportedInput;
 #endif
     return (supportedInput & GameInputKindGamepad) != 0;
 }
@@ -213,7 +217,11 @@ static Uint8 GAMEINPUT_GetDeviceSubtype(IGameInputDevice *pDevice)
 #if GAMEINPUT_API_VERSION >= 4
     GameInputKind supportedInput = pDevice->GetSupportedInput();
 #else
-    GameInputKind supportedInput = GAMEINPUT_GetGameInputDeviceInfo(pDevice)->supportedInput;
+    const GameInputDeviceInfo *info = GAMEINPUT_GetGameInputDeviceInfo(pDevice);
+    if (!info) {
+        return 0;
+    }
+    GameInputKind supportedInput = info->supportedInput;
 #endif
     Uint8 rawType = GAMEINPUT_GetDeviceRawType(pDevice);
     if (rawType == SDL_GAMEINPUT_RAWTYPE_ROCK_BAND_GUITAR || rawType == SDL_GAMEINPUT_RAWTYPE_GUITAR_HERO_LIVE_GUITAR) {
@@ -269,18 +277,18 @@ static void QueryDeviceName(IGameInputDevice *pDevice, char **product_string)
     }
 
 #if GAMEINPUT_API_VERSION >= 4
-    char buffer[256];
+    char buffer[256] = { 0 };
     if (pDevice->GetDisplayName(sizeof(buffer), buffer) > 0) {
+        buffer[sizeof(buffer) - 1] = '\0';
         *product_string = SDL_strdup(buffer);
     } else {
         *product_string = NULL;
     }
 #else
     const GameInputDeviceInfo *info = GAMEINPUT_GetGameInputDeviceInfo(pDevice);
-    if (info->displayName) {
+    if (info && info->displayName) {
         *product_string = SDL_strdup(info->displayName->data);
-    }
-    if (!info->displayName) {
+    } else {
         *product_string = NULL;
     }
 #endif
@@ -300,7 +308,9 @@ static bool IsXInputGameInputDevice(IGameInputDevice *pDevice, Uint16 vendor, Ui
     }
 
     char pnpPath[256] = { 0 };
-    pDevice->GetPnpPath(sizeof(pnpPath), pnpPath);
+    if (pDevice->GetPnpPath(sizeof(pnpPath), pnpPath) > 0) {
+        pnpPath[sizeof(pnpPath) - 1] = '\0';
+    }
     return SDL_IsXInputDevice(vendor, product, pnpPath);
 #else
     // GameInput v0 only supports Xbox controllers
@@ -312,6 +322,9 @@ static bool SupportedGameInputDevice(IGameInputDevice *pDevice)
 {
 #if GAMEINPUT_API_VERSION < 4
     const GameInputDeviceInfo *info = pDevice->GetDeviceInfo();
+    if (!info) {
+        return false;
+    }
 #endif
     Uint16 vendor = 0;
     Uint16 product = 0;
@@ -380,6 +393,9 @@ static SDL_JoystickDevice *CreateGameInputDevice(IGameInputDevice *pDevice)
 {
 #if GAMEINPUT_API_VERSION < 4
     const GameInputDeviceInfo *info = pDevice->GetDeviceInfo();
+    if (!info) {
+        return NULL;
+    }
 #endif
     Uint16 bus = SDL_HARDWARE_BUS_USB;
     Uint16 vendor = 0;
@@ -445,9 +461,13 @@ static SDL_JoystickDevice *CreateGameInputDevice(IGameInputDevice *pDevice)
         }
 
 #if GAMEINPUT_API_VERSION >= 4
-        char pnpPath[256];
-        pDevice->GetPnpPath(sizeof(pnpPath), pnpPath);
-        device->steam_virtual_gamepad_slot = GetSteamVirtualGamepadSlot(pnpPath);
+        char pnpPath[256] = { 0 };
+        if (pDevice->GetPnpPath(sizeof(pnpPath), pnpPath) > 0) {
+            pnpPath[sizeof(pnpPath) - 1] = '\0';
+            device->steam_virtual_gamepad_slot = GetSteamVirtualGamepadSlot(pnpPath);
+        } else {
+            device->steam_virtual_gamepad_slot = -1;
+        }
 
         uint32_t xinput_index;
         if (pDevice->GetXInputDeviceIndex(&xinput_index)) {

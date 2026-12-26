@@ -565,7 +565,15 @@ bool SDL_HapticEffectSupported(SDL_Haptic *haptic, const SDL_HapticEffect *effec
         return false;
     }
 
-    if ((haptic->supported & effect->type) != 0) {
+    const Uint32 valid_effects =
+        SDL_HAPTIC_CONSTANT | SDL_HAPTIC_SINE | SDL_HAPTIC_SQUARE |
+        SDL_HAPTIC_TRIANGLE | SDL_HAPTIC_SAWTOOTHUP | SDL_HAPTIC_SAWTOOTHDOWN |
+        SDL_HAPTIC_RAMP | SDL_HAPTIC_SPRING | SDL_HAPTIC_DAMPER |
+        SDL_HAPTIC_INERTIA | SDL_HAPTIC_FRICTION | SDL_HAPTIC_LEFTRIGHT |
+        SDL_HAPTIC_CUSTOM;
+    const Uint32 type = (Uint32)effect->type;
+
+    if (type != 0 && (type & (type - 1u)) == 0 && (type & valid_effects) != 0 && (haptic->supported & type) != 0) {
         return true;
     }
     return false;

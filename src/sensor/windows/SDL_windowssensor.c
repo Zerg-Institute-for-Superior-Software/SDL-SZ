@@ -53,6 +53,7 @@ typedef struct
 } SDL_Windows_Sensor;
 
 static bool SDL_windowscoinit;
+static SDL_AtomicInt SDL_sensors_active;
 static ISensorManager *SDL_sensor_manager;
 static int SDL_num_sensors;
 static SDL_Windows_Sensor *SDL_sensors;
@@ -86,6 +87,9 @@ static ULONG STDMETHODCALLTYPE ISensorManagerEventsVtbl_Release(ISensorManagerEv
 
 static HRESULT STDMETHODCALLTYPE ISensorManagerEventsVtbl_OnSensorEnter(ISensorManagerEvents *This, ISensor *pSensor, SensorState state)
 {
+    if (!SDL_GetAtomicInt(&SDL_sensors_active)) {
+        return S_OK;
+    }
     ConnectSensor(pSensor);
     return S_OK;
 }
@@ -126,6 +130,9 @@ static ULONG STDMETHODCALLTYPE ISensorEventsVtbl_Release(ISensorEvents *This)
 
 static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnStateChanged(ISensorEvents *This, ISensor *pSensor, SensorState state)
 {
+    if (!SDL_GetAtomicInt(&SDL_sensors_active)) {
+        return S_OK;
+    }
 #ifdef DEBUG_SENSORS
     int i;
 
@@ -145,15 +152,27 @@ static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnDataUpdated(ISensorEvents *
     int i;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (!SDL_GetAtomicInt(&SDL_sensors_active)) {
+        return S_OK;
+    }
+
     SDL_LockSensors();
+    if (!SDL_GetAtomicInt(&SDL_sensors_active)) {
+        SDL_UnlockSensors();
+        return S_OK;
+    }
     for (i = 0; i < SDL_num_sensors; ++i) {
         if (pSensor == SDL_sensors[i].sensor) {
             if (SDL_sensors[i].sensor_opened) {
                 HRESULT hrX, hrY, hrZ;
-                PROPVARIANT valueX = { 0 }, valueY = { 0 }, valueZ = { 0 };
+                PROPVARIANT valueX, valueY, valueZ;
                 SYSTEMTIME sensor_systemtime;
                 FILETIME sensor_filetime;
                 Uint64 sensor_timestamp;
+
+                PropVariantInit(&valueX);
+                PropVariantInit(&valueY);
+                PropVariantInit(&valueZ);
 
 #ifdef DEBUG_SENSORS
                 SDL_Log("Sensor %s data updated", SDL_sensors[i].name);
@@ -202,6 +221,10 @@ static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnDataUpdated(ISensorEvents *
                     // FIXME: Need to know how to interpret the data for this sensor
                     break;
                 }
+
+                PropVariantClear(&valueX);
+                PropVariantClear(&valueY);
+                PropVariantClear(&valueZ);
             }
             break;
         }
@@ -215,6 +238,9 @@ static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnDataUpdated(ISensorEvents *
 
 static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnEvent(ISensorEvents *This, ISensor *pSensor, REFGUID eventID, IPortableDeviceValues *pEventData)
 {
+    if (!SDL_GetAtomicInt(&SDL_sensors_active)) {
+        return S_OK;
+    }
 #ifdef DEBUG_SENSORS
     int i;
 
@@ -233,6 +259,10 @@ static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnLeave(ISensorEvents *This, 
 {
     int i;
 
+    if (!SDL_GetAtomicInt(&SDL_sensors_active)) {
+        return S_OK;
+    }
+
     SDL_LockSensors();
     for (i = 0; i < SDL_num_sensors; ++i) {
         if (WIN_IsEqualIID(ID, &SDL_sensors[i].sensor_id)) {
@@ -240,6 +270,7 @@ static HRESULT STDMETHODCALLTYPE ISensorEventsVtbl_OnLeave(ISensorEvents *This, 
             SDL_Log("Sensor %s disconnected", SDL_sensors[i].name);
 #endif
             DisconnectSensor(SDL_sensors[i].sensor);
+            break;
         }
     }
     SDL_UnlockSensors();
@@ -318,6 +349,7 @@ static bool ConnectSensor(ISensor *sensor)
 
     SDL_zerop(new_sensor);
     new_sensor->id = SDL_GetNextObjectID();
+    new_sensor->sensor_id = sensor_id;
     new_sensor->sensor = sensor;
     new_sensor->type = type;
     new_sensor->name = name;
@@ -359,9 +391,11 @@ static bool SDL_WINDOWS_SensorInit(void)
     HRESULT hr;
     ISensorCollection *sensor_collection = NULL;
 
-    if (WIN_CoInitialize() == S_OK) {
+    if (SUCCEEDED(WIN_CoInitialize())) {
         SDL_windowscoinit = true;
     }
+
+    SDL_SetAtomicInt(&SDL_sensors_active, 1);
 
     hr = CoCreateInstance(&SDL_CLSID_SensorManager, NULL, CLSCTX_INPROC_SERVER, &SDL_IID_SensorManager, (LPVOID *)&SDL_sensor_manager);
     if (FAILED(hr)) {
@@ -393,7 +427,7 @@ static bool SDL_WINDOWS_SensorInit(void)
                     if (SUCCEEDED(hr)) {
                         ISensorManagerEventsVtbl_OnSensorEnter(&sensor_manager_events, sensor, state);
                     }
-                    ISensorManager_Release(sensor);
+                    ISensor_Release(sensor);
                 }
             }
         }
@@ -455,9 +489,13 @@ static void SDL_WINDOWS_SensorClose(SDL_Sensor *sensor)
 
 static void SDL_WINDOWS_SensorQuit(void)
 {
+    SDL_SetAtomicInt(&SDL_sensors_active, 0);
+
     while (SDL_num_sensors > 0) {
         DisconnectSensor(SDL_sensors[0].sensor);
     }
+    SDL_free(SDL_sensors);
+    SDL_sensors = NULL;
 
     if (SDL_sensor_manager) {
         ISensorManager_SetEventSink(SDL_sensor_manager, NULL);
@@ -467,6 +505,7 @@ static void SDL_WINDOWS_SensorQuit(void)
 
     if (SDL_windowscoinit) {
         WIN_CoUninitialize();
+        SDL_windowscoinit = false;
     }
 }
 

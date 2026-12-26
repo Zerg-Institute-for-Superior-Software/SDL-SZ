@@ -106,14 +106,19 @@ static void FetchXInputCapabilities(SDL_HIDAPI_Device *device)
         struct libusb_config_descriptor *conf_desc = NULL;
         const struct libusb_interface_descriptor *intf_desc;
         libusb_ctx->get_active_config_descriptor(dev, &conf_desc);
-        if (conf_desc == NULL || conf_desc->bNumInterfaces <= device->interface_number) {
+        if (conf_desc == NULL || device->interface_number < 0 || conf_desc->bNumInterfaces <= device->interface_number) {
             libusb_ctx->free_config_descriptor(conf_desc);
             SDL_QuitLibUSB();
             return;
         }
         const struct libusb_interface *intf = &conf_desc->interface[device->interface_number];
+        if (intf->num_altsetting < 1 || !intf->altsetting) {
+            libusb_ctx->free_config_descriptor(conf_desc);
+            SDL_QuitLibUSB();
+            return;
+        }
         intf_desc = &intf->altsetting[0];
-        if (intf_desc->extra_length == 17 && intf_desc->extra[1] == 0x21) {
+        if (intf_desc->extra && intf_desc->extra_length == 17 && intf_desc->extra[1] == 0x21) {
             ctx->capabilities.type = intf_desc->extra[3];
             ctx->capabilities.subType = intf_desc->extra[4];
             device->joystick_type = SDL_GetJoystickTypeForXInputSubType(ctx->capabilities.subType);
@@ -387,6 +392,10 @@ static void HIDAPI_DriverXbox360_HandleStatePacket(SDL_Joystick *joystick, SDL_D
     const bool invert_y_axes = true;
 #endif
     Uint64 timestamp = SDL_GetTicksNS();
+
+    if (size < 14) {
+        return;
+    }
 
     if (ctx->last_state[2] != data[2]) {
         Uint8 hat = 0;

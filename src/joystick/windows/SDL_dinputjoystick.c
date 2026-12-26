@@ -279,6 +279,9 @@ static bool QueryDeviceName(LPDIRECTINPUTDEVICE8 device, char **product_string)
     }
 
     *product_string = WIN_StringToUTF8W(dipstr.wsz);
+    if (!*product_string) {
+        return false;
+    }
 
     return true;
 }
@@ -301,6 +304,9 @@ static bool QueryDevicePath(LPDIRECTINPUTDEVICE8 device, char **device_path)
     }
 
     *device_path = WIN_StringToUTF8W(dippath.wszPath);
+    if (!*device_path) {
+        return false;
+    }
 
     // Normalize path to upper case.
     SDL_strupr(*device_path);

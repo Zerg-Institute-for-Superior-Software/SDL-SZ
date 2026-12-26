@@ -164,7 +164,16 @@ bool SDL_HIDAPI_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             list_node->next = NULL;
             
             // grab a joystick ref so that it doesn't get fully destroyed before the haptic is closed
-            SDL_OpenJoystick(SDL_GetJoystickID(joystick));
+            if (!SDL_OpenJoystick(SDL_GetJoystickID(joystick))) {
+                SDL_free(haptic->effects);
+                haptic->effects = NULL;
+                SDL_free(list_node);
+                device->driver->Close(device);
+                SDL_free(ctx);
+                SDL_free(device);
+                haptic->hwdata = NULL;
+                return false;
+            }
 
             SDL_LockMutex(haptic_list_mutex);
             if (haptic_list_head == NULL) {
@@ -190,7 +199,7 @@ bool SDL_HIDAPI_JoystickSameHaptic(SDL_Haptic *haptic, SDL_Joystick *joystick)
     SDL_HIDAPI_HapticDevice *device;
 
     SDL_AssertJoysticksLocked();
-    if (joystick->driver != &SDL_HIDAPI_JoystickDriver) {
+    if (!SDL_HIDAPI_HapticIsHidapi(haptic) || joystick->driver != &SDL_HIDAPI_JoystickDriver) {
         return false;
     }
 

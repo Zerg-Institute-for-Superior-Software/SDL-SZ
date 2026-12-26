@@ -287,7 +287,7 @@ static bool HIDAPI_DriverLg4ff_IsSupportedDevice(
         return true;
     }
     // a supported native mode is found, send mode change command, then still state that we support the device
-    if (device && SDL_HIDAPI_DriverLg4ff_GetEnvInt("SDL_HIDAPI_LG4FF_NO_MODE_SWITCH", 0, 1, 0) == 0) {
+    if (device && device->dev && SDL_HIDAPI_DriverLg4ff_GetEnvInt("SDL_HIDAPI_LG4FF_NO_MODE_SWITCH", 0, 1, 0) == 0) {
         HIDAPI_DriverLg4ff_SwitchMode(device, real_id);
     }
     return true;
@@ -522,11 +522,16 @@ static bool HIDAPI_DriverLg4ff_InitDevice(SDL_HIDAPI_Device *device)
 
 static bool HIDAPI_DriverLg4ff_GetBit(const Uint8 *buf, int bit_num, size_t buf_len)
 {
+    if (bit_num < 0) {
+        SDL_assert(0);
+        return false;
+    }
     int byte_offset = bit_num / 8;
     int local_bit = bit_num % 8;
-    Uint8 mask = 1 << local_bit;
+    Uint8 mask = (Uint8)(1u << local_bit);
     if ((size_t)byte_offset >= buf_len) {
         SDL_assert(0);
+        return false;
     }
     return (buf[byte_offset] & mask) ? true : false;
 }

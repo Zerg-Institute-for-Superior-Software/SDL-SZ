@@ -144,7 +144,7 @@ static bool HIDAPI_DriverZUIKI_InitDevice(SDL_HIDAPI_Device *device)
             ctx->sensor_rate = 100.0f;
             break;
         case USB_PRODUCT_ZUIKI_EVOTOP_PC_BT:
-            if (size > 0 && data[16] != 0) {
+            if (size >= 17 && data[16] != 0) {
                 ctx->sensors_supported = true;
                 ctx->sensor_rate = 50.0f;
             }
@@ -225,6 +225,10 @@ static void HIDAPI_DriverZUIKI_HandleOldStatePacket(SDL_Joystick *joystick, SDL_
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 7) {
+        return;
+    }
+
     if (ctx->last_state[2] != data[2]) {
         Uint8 hat;
 
@@ -295,7 +299,7 @@ static void HIDAPI_DriverZUIKI_HandleOldStatePacket(SDL_Joystick *joystick, SDL_
     }
 #undef READ_STICK_AXIS
 
-    if (ctx->sensors_supported) {
+    if (ctx->sensors_supported && size >= 20) {
         Uint64 sensor_timestamp = timestamp;
         float gyro_values[3];
         gyro_values[0] = median_filter_update(&ctx->filter_gyro_x, LOAD16(data[8], data[9]) * GYRO_SCALE);
@@ -318,13 +322,17 @@ static void HIDAPI_DriverZUIKI_HandleOldStatePacket(SDL_Joystick *joystick, SDL_
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, sensor_timestamp, accel_values, 3);
     }
 
-    SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
+    SDL_memcpy(ctx->last_state, data, SDL_min((size_t)size, sizeof(ctx->last_state)));
 }
 
 static void HIDAPI_DriverZUIKI_Handle_EVOTOP_PCBT_StatePacket(SDL_Joystick *joystick, SDL_DriverZUIKI_Context *ctx, Uint8 *data, int size)
 {
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
+
+    if (size < 16) {
+        return;
+    }
 
     axis = (Sint16)HIDAPI_RemapVal((float)(data[2] << 8 | data[1]), 0x0000, 0xffff, SDL_MIN_SINT16, SDL_MAX_SINT16);
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_LEFTX, axis);
@@ -390,7 +398,7 @@ static void HIDAPI_DriverZUIKI_Handle_EVOTOP_PCBT_StatePacket(SDL_Joystick *joys
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK, ((data[15] & 0x40) != 0));
     }
 
-    if (ctx->sensors_supported) {
+    if (ctx->sensors_supported && size >= 29) {
         Uint64 sensor_timestamp = timestamp;
         float gyro_values[3];
         gyro_values[0] = median_filter_update(&ctx->filter_gyro_x, LOAD16(data[17], data[18]) * GYRO_SCALE);
@@ -412,7 +420,7 @@ static void HIDAPI_DriverZUIKI_Handle_EVOTOP_PCBT_StatePacket(SDL_Joystick *joys
 #endif
     }
 
-    SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
+    SDL_memcpy(ctx->last_state, data, SDL_min((size_t)size, sizeof(ctx->last_state)));
 }
 
 static bool HIDAPI_DriverZUIKI_UpdateDevice(SDL_HIDAPI_Device *device)

@@ -476,7 +476,7 @@ typedef struct GIP_Attachment
     int device_state;
 
     GIP_RumbleState rumble_state;
-    Uint64 rumble_time;
+    SDL_AtomicU32 rumble_time;
     bool rumble_pending;
     Uint8 left_impulse_level;
     Uint8 right_impulse_level;
@@ -2749,7 +2749,11 @@ static void GIP_ReceivePacket(GIP_Device *device, const Uint8 *bytes, int num_by
 static void HIDAPI_DriverGIP_RumbleSent(void *userdata)
 {
     GIP_Attachment *ctx = (GIP_Attachment *)userdata;
-    ctx->rumble_time = SDL_GetTicks();
+    Uint32 now = (Uint32)SDL_GetTicks();
+    if (now == 0) {
+        now = 1u;
+    }
+    SDL_SetAtomicU32(&ctx->rumble_time, now);
 }
 
 static bool HIDAPI_DriverGIP_UpdateRumble(GIP_Attachment *attachment)
@@ -2760,13 +2764,15 @@ static bool HIDAPI_DriverGIP_UpdateRumble(GIP_Attachment *attachment)
         return true;
     }
 
-    if (attachment->rumble_state == GIP_RUMBLE_STATE_QUEUED && attachment->rumble_time) {
+    const Uint32 rumble_time = SDL_GetAtomicU32(&attachment->rumble_time);
+    if (attachment->rumble_state == GIP_RUMBLE_STATE_QUEUED && rumble_time != 0) {
         attachment->rumble_state = GIP_RUMBLE_STATE_BUSY;
     }
 
     if (attachment->rumble_state == GIP_RUMBLE_STATE_BUSY) {
-        if (SDL_GetTicks() >= (attachment->rumble_time + RUMBLE_BUSY_TIME_MS)) {
-            attachment->rumble_time = 0;
+        const Uint32 now = (Uint32)SDL_GetTicks();
+        if (rumble_time == 0 || (Uint32)(now - rumble_time) >= RUMBLE_BUSY_TIME_MS) {
+            SDL_SetAtomicU32(&attachment->rumble_time, 0);
             attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
         }
     }
@@ -2915,7 +2921,7 @@ static bool HIDAPI_DriverGIP_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
     attachment->left_vibration_level = 0;
     attachment->right_vibration_level = 0;
     attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
-    attachment->rumble_time = 0;
+    SDL_SetAtomicU32(&attachment->rumble_time, 0);
     attachment->rumble_pending = false;
     SDL_zeroa(attachment->last_input);
 
@@ -3128,10 +3134,12 @@ static void HIDAPI_DriverGIP_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joysti
 
     if (attachment && attachment->rumble_pending) {
         // This is the last chance to send the current values, which usually stop the rumble
-        const Uint64 now = SDL_GetTicks();
-        const Uint64 next_rumble = attachment->rumble_time + RUMBLE_BUSY_TIME_MS;
-        if (now < next_rumble) {
-            SDL_Delay((Uint32)(next_rumble - now));
+        const Uint32 rumble_time = SDL_GetAtomicU32(&attachment->rumble_time);
+        if (rumble_time != 0) {
+            const Uint32 elapsed = (Uint32)((Uint32)SDL_GetTicks() - rumble_time);
+            if (elapsed < RUMBLE_BUSY_TIME_MS) {
+                SDL_Delay(RUMBLE_BUSY_TIME_MS - elapsed);
+            }
         }
         attachment->rumble_state = GIP_RUMBLE_STATE_IDLE;
         HIDAPI_DriverGIP_UpdateRumble(attachment);

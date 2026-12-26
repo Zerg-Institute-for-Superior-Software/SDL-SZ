@@ -288,6 +288,9 @@ static bool SDL_DINPUT_HapticOpenFromDevice(SDL_Haptic *haptic, LPDIRECTINPUTDEV
     }
 
     // We'll use the device8 from now on.
+    if (is_joystick) {
+        IDirectInputDevice8_AddRef(device8);
+    }
     haptic->hwdata->device = device8;
     haptic->hwdata->is_joystick = is_joystick;
 
@@ -407,7 +410,13 @@ static bool SDL_DINPUT_HapticOpenFromDevice(SDL_Haptic *haptic, LPDIRECTINPUTDEV
 
     // Error handling
 acquire_err:
-    IDirectInputDevice8_Unacquire(haptic->hwdata->device);
+    if (!is_joystick) {
+        IDirectInputDevice8_Unacquire(haptic->hwdata->device);
+    } else {
+        IDirectInputDevice8_Release(haptic->hwdata->device);
+    }
+    SDL_free(haptic->hwdata);
+    haptic->hwdata = NULL;
     return false;
 }
 
@@ -476,6 +485,8 @@ bool SDL_DINPUT_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
             haptic->instance_id = item->instance_id;
             haptic->name = SDL_strdup(item->name);
             if (!SDL_DINPUT_HapticOpenFromDevice(haptic, joystick->hwdata->InputDevice, true)) {
+                SDL_free(haptic->name);
+                haptic->name = NULL;
                 return false;
             }
             haptic->hwdata->joystickID = joystick->instance_id;
@@ -489,12 +500,13 @@ bool SDL_DINPUT_HapticOpenFromJoystick(SDL_Haptic *haptic, SDL_Joystick *joystic
 void SDL_DINPUT_HapticClose(SDL_Haptic *haptic)
 {
     if (haptic->hwdata->is_joystick) {
-        // The device belongs to the joystick, and is gone if the joystick was closed
+        // The joystick may have already closed; unacquire only if still open, then release our COM ref.
         SDL_LockJoysticks();
         if (SDL_GetJoystickFromID(haptic->hwdata->joystickID)) {
             IDirectInputDevice8_Unacquire(haptic->hwdata->device);
         }
         SDL_UnlockJoysticks();
+        IDirectInputDevice8_Release(haptic->hwdata->device);
     } else {
         IDirectInputDevice8_Unacquire(haptic->hwdata->device);
         IDirectInputDevice8_Release(haptic->hwdata->device);
@@ -824,6 +836,15 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
 
     case SDL_HAPTIC_CUSTOM:
         hap_custom = &src->custom;
+        if (!hap_custom->data || hap_custom->samples == 0 || hap_custom->channels == 0) {
+            return SDL_InvalidParamError("effect->custom");
+        }
+        size_t total_samples = 0;
+        size_t alloc_bytes = 0;
+        if (!SDL_size_mul_check_overflow((size_t)hap_custom->samples, (size_t)hap_custom->channels, &total_samples) ||
+            !SDL_size_mul_check_overflow(total_samples, sizeof(LONG), &alloc_bytes)) {
+            return SDL_OutOfMemory();
+        }
         custom = (DICUSTOMFORCE *)SDL_calloc(1, sizeof(DICUSTOMFORCE));
         if (!custom) {
             return false;
@@ -833,13 +854,13 @@ static bool SDL_SYS_ToDIEFFECT(SDL_Haptic *haptic, DIEFFECT *dest,
         custom->cChannels = hap_custom->channels;
         custom->dwSamplePeriod = hap_custom->period * 1000UL;
         custom->cSamples = hap_custom->samples;
-        custom->rglForceData = (LPLONG)SDL_malloc(sizeof(LONG) * custom->cSamples * custom->cChannels);
+        custom->rglForceData = (LPLONG)SDL_malloc(alloc_bytes);
         if (!custom->rglForceData) {
             SDL_free(custom);
             return false;
         }
-        for (i = 0; i < hap_custom->samples * hap_custom->channels; i++) { // Copy data.
-            custom->rglForceData[i] = CCONVERT(hap_custom->data[i]);
+        for (size_t idx = 0; idx < total_samples; idx++) { // Copy data.
+            custom->rglForceData[idx] = CCONVERT(hap_custom->data[idx]);
         }
         dest->cbTypeSpecificParams = sizeof(DICUSTOMFORCE);
         dest->lpvTypeSpecificParams = custom;

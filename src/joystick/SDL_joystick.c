@@ -3054,6 +3054,13 @@ float SDL_GetJoystickSensorDataRate(SDL_Joystick *joystick, SDL_SensorType type)
  */
 bool SDL_GetJoystickSensorData(SDL_Joystick *joystick, SDL_SensorType type, float *data, int num_values)
 {
+    CHECK_PARAM(!data) {
+        return SDL_InvalidParamError("data");
+    }
+    CHECK_PARAM(num_values <= 0) {
+        return SDL_InvalidParamError("num_values");
+    }
+
     SDL_LockJoysticks();
     {
         CHECK_JOYSTICK_MAGIC(joystick, false);
@@ -3061,8 +3068,8 @@ bool SDL_GetJoystickSensorData(SDL_Joystick *joystick, SDL_SensorType type, floa
             SDL_JoystickSensorInfo *sensor = &joystick->sensors[i];
 
             if (sensor->type == type) {
-                num_values = SDL_min(num_values, SDL_arraysize(sensor->data));
-                SDL_memcpy(data, sensor->data, num_values * sizeof(*data));
+                const size_t copy_values = SDL_min((size_t)num_values, SDL_arraysize(sensor->data));
+                SDL_memcpy(data, sensor->data, copy_values * sizeof(*data));
                 SDL_UnlockJoysticks();
                 return true;
             }
@@ -3382,6 +3389,13 @@ bool SDL_SetJoystickLED(SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 bl
 bool SDL_SendJoystickEffect(SDL_Joystick *joystick, const void *data, int size)
 {
     bool result;
+
+    CHECK_PARAM(!data) {
+        return SDL_InvalidParamError("data");
+    }
+    CHECK_PARAM(size <= 0) {
+        return SDL_InvalidParamError("size");
+    }
 
     SDL_LockJoysticks();
     {
@@ -5239,15 +5253,19 @@ void SDL_SendJoystickSensor(Uint64 timestamp, SDL_Joystick *joystick, SDL_Sensor
         return;
     }
 
+    if (!data || num_values <= 0) {
+        return;
+    }
+
     for (int i = 0; i < joystick->nsensors; ++i) {
         SDL_JoystickSensorInfo *sensor = &joystick->sensors[i];
 
         if (sensor->type == type) {
             if (sensor->enabled) {
-                num_values = SDL_min(num_values, SDL_arraysize(sensor->data));
+                const size_t state_values = SDL_min((size_t)num_values, SDL_arraysize(sensor->data));
 
                 // Update internal sensor state
-                SDL_memcpy(sensor->data, data, num_values * sizeof(*data));
+                SDL_memcpy(sensor->data, data, state_values * sizeof(*data));
                 joystick->update_complete = timestamp;
 
                 // Post the event, if desired
@@ -5257,9 +5275,9 @@ void SDL_SendJoystickSensor(Uint64 timestamp, SDL_Joystick *joystick, SDL_Sensor
                     if (entry) {
                         event->gsensor.which = joystick->instance_id;
                         event->gsensor.sensor = type;
-                        num_values = SDL_min(num_values, SDL_arraysize(event->gsensor.data));
+                        const size_t event_values = SDL_min(state_values, SDL_arraysize(event->gsensor.data));
                         SDL_memset(event->gsensor.data, 0, sizeof(event->gsensor.data));
-                        SDL_memcpy(event->gsensor.data, data, num_values * sizeof(*data));
+                        SDL_memcpy(event->gsensor.data, data, event_values * sizeof(*data));
                         event->gsensor.sensor_timestamp = sensor_timestamp;
                         SDL_QueueJoystickEvent(entry);
                     }

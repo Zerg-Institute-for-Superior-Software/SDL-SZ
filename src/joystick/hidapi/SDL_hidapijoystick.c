@@ -501,17 +501,32 @@ void HIDAPI_DumpPacket(const char *prefix, const Uint8 *data, int size)
 {
     int i;
     char *buffer;
-    size_t length = SDL_strlen(prefix) + 11 * (size / 8) + (5 * size * 2) + 1 + 1;
+    if (!prefix || !data || size < 0) {
+        return;
+    }
+    size_t length = SDL_strlen(prefix) + 11 * ((size_t)size / 8) + (5 * (size_t)size * 2) + 32;
     int start = 0, amount = size;
     size_t current_len;
 
     buffer = (char *)SDL_malloc(length);
-    current_len = SDL_snprintf(buffer, length, prefix, size);
-    for (i = start; i < start + amount; ++i) {
+    if (!buffer) {
+        return;
+    }
+    int written = SDL_snprintf(buffer, length, prefix, size);
+    current_len = (written > 0) ? SDL_min((size_t)written, length - 1) : 0;
+    for (i = start; i < start + amount && current_len < length - 1; ++i) {
         if ((i % 8) == 0) {
-            current_len += SDL_snprintf(&buffer[current_len], length - current_len, "\n%.2d:      ", i);
+            written = SDL_snprintf(&buffer[current_len], length - current_len, "\n%.2d:      ", i);
+            if (written > 0) {
+                current_len += SDL_min((size_t)written, (length - 1) - current_len);
+            }
         }
-        current_len += SDL_snprintf(&buffer[current_len], length - current_len, " 0x%.2x", data[i]);
+        if (current_len < length - 1) {
+            written = SDL_snprintf(&buffer[current_len], length - current_len, " 0x%.2x", data[i]);
+            if (written > 0) {
+                current_len += SDL_min((size_t)written, (length - 1) - current_len);
+            }
+        }
     }
     SDL_strlcat(buffer, "\n", length);
     SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "%s", buffer);
@@ -1187,11 +1202,19 @@ bool HIDAPI_JoystickConnected(SDL_HIDAPI_Device *device, SDL_JoystickID *pJoysti
     }
 
     joystickID = SDL_GetNextObjectID();
-    HIDAPI_AddJoystickInstanceToDevice(device, joystickID);
+    if (!HIDAPI_AddJoystickInstanceToDevice(device, joystickID)) {
+        return false;
+    }
 
     for (i = 0; i < device->num_children; ++i) {
         SDL_HIDAPI_Device *child = device->children[i];
-        HIDAPI_AddJoystickInstanceToDevice(child, joystickID);
+        if (!HIDAPI_AddJoystickInstanceToDevice(child, joystickID)) {
+            HIDAPI_DelJoystickInstanceFromDevice(device, joystickID);
+            for (j = 0; j < i; ++j) {
+                HIDAPI_DelJoystickInstanceFromDevice(device->children[j], joystickID);
+            }
+            return false;
+        }
     }
 
     if (pJoystickID) {

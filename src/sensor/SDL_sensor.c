@@ -558,12 +558,19 @@ SDL_SensorID SDL_GetSensorID(SDL_Sensor *sensor)
  */
 bool SDL_GetSensorData(SDL_Sensor *sensor, float *data, int num_values)
 {
+    CHECK_PARAM(!data) {
+        return SDL_InvalidParamError("data");
+    }
+    CHECK_PARAM(num_values <= 0) {
+        return SDL_InvalidParamError("num_values");
+    }
+
     SDL_LockSensors();
     {
         CHECK_SENSOR_MAGIC(sensor, false);
 
-        num_values = SDL_min(num_values, SDL_arraysize(sensor->data));
-        SDL_memcpy(data, sensor->data, num_values * sizeof(*data));
+        const size_t copy_values = SDL_min((size_t)num_values, SDL_arraysize(sensor->data));
+        SDL_memcpy(data, sensor->data, copy_values * sizeof(*data));
     }
     SDL_UnlockSensors();
 
@@ -658,11 +665,15 @@ void SDL_SendSensorUpdate(Uint64 timestamp, SDL_Sensor *sensor, Uint64 sensor_ti
 {
     SDL_AssertSensorsLocked();
 
+    if (!data || num_values <= 0) {
+        return;
+    }
+
     // Allow duplicate events, for things like steps and heartbeats
 
     // Update internal sensor state
-    num_values = SDL_min(num_values, SDL_arraysize(sensor->data));
-    SDL_memcpy(sensor->data, data, num_values * sizeof(*data));
+    const size_t state_values = SDL_min((size_t)num_values, SDL_arraysize(sensor->data));
+    SDL_memcpy(sensor->data, data, state_values * sizeof(*data));
 
     // Post the event, if desired
     if (SDL_EventEnabled(SDL_EVENT_SENSOR_UPDATE)) {
@@ -672,15 +683,15 @@ void SDL_SendSensorUpdate(Uint64 timestamp, SDL_Sensor *sensor, Uint64 sensor_ti
             event->common.type = SDL_EVENT_SENSOR_UPDATE;
             event->common.timestamp = timestamp;
             event->sensor.which = sensor->instance_id;
-            num_values = SDL_min(num_values, SDL_arraysize(event->sensor.data));
+            const size_t event_values = SDL_min(state_values, SDL_arraysize(event->sensor.data));
             SDL_memset(event->sensor.data, 0, sizeof(event->sensor.data));
-            SDL_memcpy(event->sensor.data, data, num_values * sizeof(*data));
+            SDL_memcpy(event->sensor.data, data, event_values * sizeof(*data));
             event->sensor.sensor_timestamp = sensor_timestamp;
             SDL_QueueSensorEvent(entry);
         }
     }
 
-    SDL_GamepadSensorWatcher(timestamp, sensor->instance_id, sensor_timestamp, data, num_values);
+    SDL_GamepadSensorWatcher(timestamp, sensor->instance_id, sensor_timestamp, data, (int)state_values);
 }
 
 void SDL_UpdateSensor(SDL_Sensor *sensor)

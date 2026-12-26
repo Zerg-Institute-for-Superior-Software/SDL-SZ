@@ -228,10 +228,11 @@ static void InitializeSteamControllerPacketAssembler(SteamControllerPacketAssemb
 //     Complete packet size on completion
 static int WriteSegmentToSteamControllerPacketAssembler(SteamControllerPacketAssembler *pAssembler, const uint8_t *pSegment, int nSegmentLength)
 {
-    if (pAssembler->bIsBle) {
-        uint8_t uSegmentHeader = pSegment[1];
-        int nSegmentNumber = uSegmentHeader & 0x07;
+    if (!pSegment || nSegmentLength <= 0) {
+        return -1;
+    }
 
+    if (pAssembler->bIsBle) {
         HEXDUMP(pSegment, nSegmentLength);
 
         if (pSegment[0] != BLE_REPORT_NUMBER) {
@@ -245,6 +246,9 @@ static int WriteSegmentToSteamControllerPacketAssembler(SteamControllerPacketAss
             ResetSteamControllerPacketAssembler(pAssembler);
             return -1;
         }
+
+        uint8_t uSegmentHeader = pSegment[1];
+        int nSegmentNumber = uSegmentHeader & 0x07;
 
         DPRINTF("GOT PACKET HEADER = 0x%x\n", uSegmentHeader);
 
@@ -276,9 +280,13 @@ static int WriteSegmentToSteamControllerPacketAssembler(SteamControllerPacketAss
         pAssembler->nExpectedSegmentNumber++;
     } else {
         // Just pass through
+        if ((size_t)nSegmentLength > sizeof(pAssembler->uBuffer)) {
+            ResetSteamControllerPacketAssembler(pAssembler);
+            return -1;
+        }
         SDL_memcpy(pAssembler->uBuffer,
                    pSegment,
-                   nSegmentLength);
+                   (size_t)nSegmentLength);
         return nSegmentLength;
     }
 

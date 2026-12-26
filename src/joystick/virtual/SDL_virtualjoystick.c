@@ -198,8 +198,8 @@ SDL_JoystickID SDL_JoystickAttachVirtualInner(const SDL_VirtualJoystickDesc *des
         int i, axis;
 
         if (hwdata->desc.button_mask == 0) {
-            for (i = 0; i < hwdata->desc.nbuttons && i < sizeof(hwdata->desc.button_mask) * 8; ++i) {
-                hwdata->desc.button_mask |= (1 << i);
+            for (i = 0; i < hwdata->desc.nbuttons && i < (int)(sizeof(hwdata->desc.button_mask) * 8); ++i) {
+                hwdata->desc.button_mask |= (1u << i);
             }
         }
 
@@ -453,6 +453,9 @@ bool SDL_SendJoystickVirtualSensorDataInner(SDL_Joystick *joystick, SDL_SensorTy
     if (!joystick || !joystick->hwdata) {
         return SDL_SetError("Invalid joystick");
     }
+    if (!data || num_values <= 0) {
+        return SDL_InvalidParamError(!data ? "data" : "num_values");
+    }
 
     hwdata = (joystick_hwdata *)joystick->hwdata;
     if (hwdata->num_sensor_events == hwdata->max_sensor_events) {
@@ -468,8 +471,9 @@ bool SDL_SendJoystickVirtualSensorDataInner(SDL_Joystick *joystick, SDL_SensorTy
     VirtualSensorEvent *event = &hwdata->sensor_events[hwdata->num_sensor_events++];
     event->type = type;
     event->sensor_timestamp = sensor_timestamp;
-    event->num_values = SDL_min(num_values, SDL_arraysize(event->data));
-    SDL_memcpy(event->data, data, (event->num_values * sizeof(*event->data)));
+    const size_t copy_values = SDL_min((size_t)num_values, SDL_arraysize(event->data));
+    event->num_values = (int)copy_values;
+    SDL_memcpy(event->data, data, copy_values * sizeof(*event->data));
 
     return true;
 }

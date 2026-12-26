@@ -359,6 +359,10 @@ static void HIDAPI_DriverShield_HandleTouchPacketV103(SDL_Joystick *joystick, SD
     float touchpad_x, touchpad_y;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 5) {
+        return;
+    }
+
     SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_SHIELD_V103_TOUCHPAD, ((data[1] & 0x01) != 0));
 
     // It's a triangular pad, but just use the center as the usable touch area
@@ -498,6 +502,9 @@ static bool HIDAPI_DriverShield_UpdateDevice(SDL_HIDAPI_Device *device)
             HIDAPI_DriverShield_HandleTouchPacketV103(joystick, ctx, data, size);
             break;
         case k_ShieldReportIdCommandResponse:
+            if ((size_t)size < offsetof(ShieldCommandReport_t, payload)) {
+                break;
+            }
             cmd_resp_report = (ShieldCommandReport_t *)data;
             switch (cmd_resp_report->cmd) {
             case CMD_RUMBLE:
@@ -505,14 +512,18 @@ static bool HIDAPI_DriverShield_UpdateDevice(SDL_HIDAPI_Device *device)
                 HIDAPI_DriverShield_SendNextRumble(device);
                 break;
             case CMD_CHARGE_STATE:
-                ctx->has_charging = true;
-                ctx->charging = cmd_resp_report->payload[0];
-                HIDAPI_DriverShield_UpdatePowerInfo(joystick, ctx);
+                if ((size_t)size >= offsetof(ShieldCommandReport_t, payload) + 1u) {
+                    ctx->has_charging = true;
+                    ctx->charging = cmd_resp_report->payload[0];
+                    HIDAPI_DriverShield_UpdatePowerInfo(joystick, ctx);
+                }
                 break;
             case CMD_BATTERY_STATE:
-                ctx->has_battery_level = true;
-                ctx->battery_level = cmd_resp_report->payload[2];
-                HIDAPI_DriverShield_UpdatePowerInfo(joystick, ctx);
+                if ((size_t)size >= offsetof(ShieldCommandReport_t, payload) + 3u) {
+                    ctx->has_battery_level = true;
+                    ctx->battery_level = cmd_resp_report->payload[2];
+                    HIDAPI_DriverShield_UpdatePowerInfo(joystick, ctx);
+                }
                 break;
             }
             break;

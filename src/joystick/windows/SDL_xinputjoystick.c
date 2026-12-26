@@ -383,9 +383,12 @@ static void XINPUT_JoystickUpdate(SDL_Joystick *joystick)
         return;
     }
 
+    SDL_zero(XInputState);
     result = XINPUTGETSTATE(joystick->hwdata->userid, &XInputState);
-    if (result == ERROR_DEVICE_NOT_CONNECTED) {
-        SDL_RequestJoystickDeviceUpdate(true);
+    if (result != ERROR_SUCCESS) {
+        if (result == ERROR_DEVICE_NOT_CONNECTED) {
+            SDL_RequestJoystickDeviceUpdate(true);
+        }
         return;
     }
 

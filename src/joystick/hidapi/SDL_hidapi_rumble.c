@@ -217,7 +217,7 @@ int SDL_HIDAPI_SendRumbleWithCallbackAndUnlock(SDL_HIDAPI_Device *device, const 
 {
     SDL_HIDAPI_RumbleRequest *request;
 
-    if (size <= 0 || (size_t)size > sizeof(request->data)) {
+    if (!data || size <= 0 || (size_t)size > sizeof(request->data)) {
         SDL_HIDAPI_UnlockRumble();
         SDL_SetError("Couldn't send rumble, size %d is invalid (max %d)", size, (int)sizeof(request->data));
         return -1;

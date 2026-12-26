@@ -410,6 +410,10 @@ static void HIDAPI_DriverPS3_HandleStatePacket(SDL_Joystick *joystick, SDL_Drive
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 20) {
+        return;
+    }
+
     if (ctx->last_state[2] != data[2]) {
         Uint8 hat = 0;
 
@@ -460,7 +464,7 @@ static void HIDAPI_DriverPS3_HandleStatePacket(SDL_Joystick *joystick, SDL_Drive
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, axis);
 
     // Buttons are mapped as axes in the order they appear in the button enumeration
-    if (ctx->has_analog_buttons) {
+    if (ctx->has_analog_buttons && size >= 26) {
         static int button_axis_offsets[] = {
             24, // SDL_GAMEPAD_BUTTON_SOUTH
             23, // SDL_GAMEPAD_BUTTON_EAST
@@ -493,7 +497,7 @@ static void HIDAPI_DriverPS3_HandleStatePacket(SDL_Joystick *joystick, SDL_Drive
         }
     }
 
-    if (ctx->report_sensors) {
+    if (ctx->report_sensors && size >= 47) {
         float sensor_data[3];
 
         sensor_data[0] = HIDAPI_DriverPS3_ScaleAccel(LOAD16(data[41], data[42]));
@@ -502,7 +506,7 @@ static void HIDAPI_DriverPS3_HandleStatePacket(SDL_Joystick *joystick, SDL_Drive
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, timestamp, sensor_data, SDL_arraysize(sensor_data));
     }
 
-    SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
+    SDL_memcpy(ctx->last_state, data, SDL_min((size_t)size, sizeof(ctx->last_state)));
 }
 
 static bool HIDAPI_DriverPS3_UpdateDevice(SDL_HIDAPI_Device *device)
@@ -511,6 +515,8 @@ static bool HIDAPI_DriverPS3_UpdateDevice(SDL_HIDAPI_Device *device)
     SDL_Joystick *joystick = NULL;
     Uint8 data[USB_PACKET_LENGTH];
     int size;
+
+    SDL_zeroa(data);
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
@@ -540,7 +546,7 @@ static bool HIDAPI_DriverPS3_UpdateDevice(SDL_HIDAPI_Device *device)
 
         switch (data[0]) {
         case k_EPS3ReportIdState:
-            if (data[1] == 0xFF) {
+            if (size < 2 || data[1] == 0xFF) {
                 // Invalid data packet, ignore
                 break;
             }
@@ -965,7 +971,7 @@ static void HIDAPI_DriverPS3ThirdParty_HandleStatePacket19(SDL_Joystick *joystic
         }
     }
 
-    if (ctx->report_sensors) {
+    if (ctx->report_sensors && size >= 25) {
         float sensor_data[3];
 
         sensor_data[0] = -HIDAPI_DriverPS3ThirdParty_ScaleAccel(LOAD16(data[19], data[20]));
@@ -974,7 +980,7 @@ static void HIDAPI_DriverPS3ThirdParty_HandleStatePacket19(SDL_Joystick *joystic
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, timestamp, sensor_data, SDL_arraysize(sensor_data));
     }
 
-    SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
+    SDL_memcpy(ctx->last_state, data, SDL_min((size_t)size, sizeof(ctx->last_state)));
 }
 
 static bool HIDAPI_DriverPS3ThirdParty_UpdateDevice(SDL_HIDAPI_Device *device)
@@ -1243,7 +1249,7 @@ static void HIDAPI_DriverPS3SonySixaxis_HandleStatePacket(SDL_Joystick *joystick
     SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, axis);
 
     // Buttons are mapped as axes in the order they appear in the button enumeration
-    if (ctx->has_analog_buttons) {
+    if (ctx->has_analog_buttons && size >= 26) {
         static int button_axis_offsets[] = {
             24, // SDL_GAMEPAD_BUTTON_SOUTH
             23, // SDL_GAMEPAD_BUTTON_EAST
@@ -1285,7 +1291,9 @@ static void HIDAPI_DriverPS3SonySixaxis_HandleStatePacket(SDL_Joystick *joystick
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, timestamp, sensor_data, SDL_arraysize(sensor_data));
     }
 
-    SDL_memcpy(ctx->last_state, data, SDL_min(size, sizeof(ctx->last_state)));
+    if (size > 0) {
+        SDL_memcpy(ctx->last_state, data, SDL_min((size_t)size, sizeof(ctx->last_state)));
+    }
 }
 
 static bool HIDAPI_DriverPS3SonySixaxis_UpdateDevice(SDL_HIDAPI_Device *device)
@@ -1294,6 +1302,8 @@ static bool HIDAPI_DriverPS3SonySixaxis_UpdateDevice(SDL_HIDAPI_Device *device)
     SDL_Joystick *joystick = NULL;
     Uint8 data[USB_PACKET_LENGTH];
     int size;
+
+    SDL_zeroa(data);
 
     if (device->num_joysticks > 0) {
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
@@ -1310,19 +1320,25 @@ static bool HIDAPI_DriverPS3SonySixaxis_UpdateDevice(SDL_HIDAPI_Device *device)
     if (size < 0) {
         SDL_LogDebug(SDL_LOG_CATEGORY_INPUT,
                      "HIDAPI_DriverPS3SonySixaxis_UpdateDevice(): Couldn't read feature report 0x00");
+        // Read error, device is disconnected
+        HIDAPI_JoystickDisconnected(device, device->joysticks[0]);
         return false;
+    }
+    if (size < 2) {
+        return true;
     }
 
     switch (data[0]) {
     case k_EPS3SonySixaxisReportIdState:
-        HIDAPI_DriverPS3SonySixaxis_HandleStatePacket(joystick, ctx, &data[1], size - 1); // report data starts in data[1]
+        if (size - 1 >= 47) {
+            HIDAPI_DriverPS3SonySixaxis_HandleStatePacket(joystick, ctx, &data[1], size - 1); // report data starts in data[1]
 
-        // Wait for the first report to set the LED state after the controller stops blinking
-        if (!ctx->effects_updated) {
-            HIDAPI_DriverPS3_UpdateLEDsSonySixaxis(device);
-            ctx->effects_updated = true;
+            // Wait for the first report to set the LED state after the controller stops blinking
+            if (!ctx->effects_updated) {
+                HIDAPI_DriverPS3_UpdateLEDsSonySixaxis(device);
+                ctx->effects_updated = true;
+            }
         }
-
         break;
     default:
 #ifdef DEBUG_JOYSTICK
@@ -1331,11 +1347,7 @@ static bool HIDAPI_DriverPS3SonySixaxis_UpdateDevice(SDL_HIDAPI_Device *device)
         break;
     }
 
-    if (size < 0) {
-        // Read error, device is disconnected
-        HIDAPI_JoystickDisconnected(device, device->joysticks[0]);
-    }
-    return (size >= 0);
+    return true;
 }
 
 static void HIDAPI_DriverPS3SonySixaxis_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)

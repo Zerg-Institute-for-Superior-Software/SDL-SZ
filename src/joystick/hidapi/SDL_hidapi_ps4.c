@@ -593,17 +593,24 @@ static bool HIDAPI_DriverPS4_LoadOfficialCalibrationData(SDL_HIDAPI_Device *devi
             ctx->calibration[2].scale = flNumerator / flDenominator;
         }
 
-        sRange2g = sAccXPlus - sAccXMinus;
-        ctx->calibration[3].bias = sAccXPlus - sRange2g / 2;
-        ctx->calibration[3].scale = (2.0f * ctx->accel_denominator  / ctx->accel_numerator) / sRange2g;
-
-        sRange2g = sAccYPlus - sAccYMinus;
-        ctx->calibration[4].bias = sAccYPlus - sRange2g / 2;
-        ctx->calibration[4].scale = (2.0f * ctx->accel_denominator / ctx->accel_numerator) / sRange2g;
-
-        sRange2g = sAccZPlus - sAccZMinus;
-        ctx->calibration[5].bias = sAccZPlus - sRange2g / 2;
-        ctx->calibration[5].scale = (2.0f * ctx->accel_denominator / ctx->accel_numerator) / sRange2g;
+        {
+            const int range2gX = (int)sAccXPlus - (int)sAccXMinus;
+            if (range2gX != 0) {
+                ctx->calibration[3].bias = (Sint16)(sAccXPlus - range2gX / 2);
+                ctx->calibration[3].scale = (2.0f * ctx->accel_denominator / ctx->accel_numerator) / (float)range2gX;
+            }
+            const int range2gY = (int)sAccYPlus - (int)sAccYMinus;
+            if (range2gY != 0) {
+                ctx->calibration[4].bias = (Sint16)(sAccYPlus - range2gY / 2);
+                ctx->calibration[4].scale = (2.0f * ctx->accel_denominator / ctx->accel_numerator) / (float)range2gY;
+            }
+            const int range2gZ = (int)sAccZPlus - (int)sAccZMinus;
+            if (range2gZ != 0) {
+                ctx->calibration[5].bias = (Sint16)(sAccZPlus - range2gZ / 2);
+                ctx->calibration[5].scale = (2.0f * ctx->accel_denominator / ctx->accel_numerator) / (float)range2gZ;
+            }
+            (void)sRange2g;
+        }
 
         ctx->hardware_calibration = true;
         for (i = 0; i < 6; ++i) {
@@ -1298,31 +1305,35 @@ static void HIDAPI_DriverPS4_HandleStatePacket(SDL_Joystick *joystick, SDL_hid_d
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, sensor_timestamp, data, 3);
     }
 
-    if (ctx->guitar_whammy_supported) {
-        axis = ((int)packet->rgucDeviceSpecific[1] * 257) - 32768;
-        SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
-    }
+    if ((size_t)size >= sizeof(PS4StatePacket_t)) {
+        if (ctx->guitar_whammy_supported) {
+            axis = ((int)packet->rgucDeviceSpecific[1] * 257) - 32768;
+            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTX, axis);
+        }
 
-    if (ctx->guitar_effects_selector_supported) {
-        // Align pickup selector mappings with PS3 instruments
-        static const Sint16 effects_mappings[] = {24576, 11008, -1792, -13568, -26880};
-        if (packet->rgucDeviceSpecific[0] < SDL_arraysize(effects_mappings)) {
-            SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[packet->rgucDeviceSpecific[0]]);
+        if (ctx->guitar_effects_selector_supported) {
+            // Align pickup selector mappings with PS3 instruments
+            static const Sint16 effects_mappings[] = {24576, 11008, -1792, -13568, -26880};
+            if (packet->rgucDeviceSpecific[0] < SDL_arraysize(effects_mappings)) {
+                SDL_SendJoystickAxis(timestamp, joystick, SDL_GAMEPAD_AXIS_RIGHTY, effects_mappings[packet->rgucDeviceSpecific[0]]);
+            }
+        }
+
+        if (ctx->guitar_tilt_supported) {
+            float sensor_data[3];
+            sensor_data[0] = ((float)packet->rgucDeviceSpecific[2] / 255) * SDL_STANDARD_GRAVITY;
+            sensor_data[1] = 0;
+            sensor_data[2] = 0;
+            SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, timestamp, sensor_data, SDL_arraysize(sensor_data));
+
+            // Align tilt mappings with PS3 instruments
+            SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, packet->rgucDeviceSpecific[2] > 0xF0);
         }
     }
 
-    if (ctx->guitar_tilt_supported) {
-        float sensor_data[3];
-        sensor_data[0] = ((float)packet->rgucDeviceSpecific[2] / 255) * SDL_STANDARD_GRAVITY;
-        sensor_data[1] = 0;
-        sensor_data[2] = 0;
-        SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, timestamp, sensor_data, SDL_arraysize(sensor_data));
-
-        // Align tilt mappings with PS3 instruments
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, packet->rgucDeviceSpecific[2] > 0xF0);
+    if (size > 0) {
+        SDL_memcpy(&ctx->last_state, packet, SDL_min((size_t)size, sizeof(ctx->last_state)));
     }
-
-    SDL_memcpy(&ctx->last_state, packet, sizeof(ctx->last_state));
 }
 
 static bool VerifyCRC(Uint8 *data, int size)
