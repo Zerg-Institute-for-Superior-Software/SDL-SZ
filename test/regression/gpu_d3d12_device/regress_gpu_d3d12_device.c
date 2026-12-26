@@ -3098,6 +3098,82 @@ static void shared_dxgi_nv12_plane_slice(void)
     DestroyDevice(device);
 }
 
+static void allowed_frames_in_flight_one_paces_swapchain(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window;
+    HWND hwnd;
+    D3D12WindowData *windowData;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *tex = NULL;
+    Uint32 w = 0, h = 0;
+
+    window = SDL_CreateWindow("d3d12-latency", 128, 128, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+    REQUIRE(window != NULL);
+    hwnd = CreateWindow(TEXT("STATIC"), TEXT(""), WS_OVERLAPPEDWINDOW, 0, 0, 128, 128, NULL, NULL, NULL, NULL);
+    REQUIRE(hwnd != NULL);
+    REQUIRE(SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, hwnd));
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+        DestroyWindow(hwnd);
+        SDL_DestroyWindow(window);
+        DestroyDevice(device);
+        SKIP(SDL_GetError());
+    }
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 1));
+
+    windowData = D3D12_INTERNAL_FetchWindowData(window);
+    REQUIRE(windowData != NULL);
+    CHECK(windowData->usesWaitableObject);
+    CHECK(windowData->frameLatencyWaitableObject != NULL);
+
+    /* Present frame 0: frameCounter must wrap mod allowedFramesInFlight (1), keeping slot 0 populated */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &tex, &w, &h));
+    REQUIRE(tex != NULL);
+    CHECK_INT(w, 128);
+    CHECK_INT(h, 128);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(windowData->frameCounter, 0);
+    CHECK(windowData->inFlightFences[0] != NULL);
+    CHECK(!windowData->frameLatencyWaited);
+
+    /* WaitForGPUSwapchain consumes waitable object signal without double-waiting on Acquire */
+    REQUIRE(SDL_WaitForGPUSwapchain(device, window));
+    CHECK(windowData->frameLatencyWaited);
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_AcquireGPUSwapchainTexture(cmd, window, &tex, &w, &h));
+    REQUIRE(tex != NULL);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(windowData->frameCounter, 0);
+    CHECK(!windowData->frameLatencyWaited);
+
+    /* Resize preserves waitable swapchain flag cleanly */
+    SDL_SetWindowSize(window, 160, 144);
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &tex, &w, &h));
+    REQUIRE(tex != NULL);
+    CHECK(windowData->usesWaitableObject);
+    CHECK(windowData->frameLatencyWaitableObject != NULL);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+
+    /* Switching allowedFramesInFlight to 2 and presenting cycles frameCounter 0 -> 1 */
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 2));
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &tex, &w, &h));
+    REQUIRE(tex != NULL);
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(windowData->frameCounter, 1);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    DestroyWindow(hwnd);
+    SDL_DestroyWindow(window);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -3124,6 +3200,7 @@ static const RegressionCase cases[] = {
     { "pipeline_cache_determinism_and_concurrency", pipeline_cache_determinism_and_concurrency },
     { "shared_dxgi_textures", shared_dxgi_textures },
     { "shared_dxgi_nv12_plane_slice", shared_dxgi_nv12_plane_slice },
+    { "allowed_frames_in_flight_one_paces_swapchain", allowed_frames_in_flight_one_paces_swapchain },
     { NULL, NULL }
 };
 

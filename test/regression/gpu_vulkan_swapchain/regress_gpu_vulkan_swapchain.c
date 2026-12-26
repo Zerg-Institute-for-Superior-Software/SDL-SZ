@@ -1653,6 +1653,71 @@ static void wait_timeout_fence_and_swapchain(void)
     SDL_Quit();
 }
 
+/* VK_KHR_present_wait paces WaitForGPUSwapchain and WaitAndAcquire to allowedFramesInFlight under VSYNC */
+static void present_wait_paces_allowed_frames_in_flight(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *texture = NULL;
+
+    FakeSwapchain_Init();
+    fake.enable_present_wait = true;
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+
+    /* With allowedFramesInFlight = 1, every presented frame must be waited on before starting the next */
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 1));
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 1);
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
+    CHECK_INT(fake_queue.num_present_waits, 1);
+    CHECK_INT((int)fake_queue.last_waited_present_id, 1);
+
+    /* Acquire after WaitForGPUSwapchain must not double-wait on the same present ID */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    CHECK(SDL_AcquireGPUSwapchainTexture(cmd, window, &texture, NULL, NULL));
+    REQUIRE(texture != NULL);
+    CHECK_INT(fake_queue.num_present_waits, 1);
+    ClearTexture(cmd, texture);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT((int)fake_queue.last_present_id, 2);
+
+    /* With allowedFramesInFlight = 2, frame 1 does not block; frame 2 waits for present ID 1 */
+    REQUIRE(SDL_SetGPUAllowedFramesInFlight(device, 2));
+    fake_queue.num_present_waits = 0;
+    fake_queue.last_waited_present_id = 0;
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 1);
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 2);
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
+    CHECK_INT(fake_queue.num_present_waits, 1);
+    CHECK_INT((int)fake_queue.last_waited_present_id, 1);
+
+    /* IMMEDIATE mode must not pace with vkWaitForPresentKHR */
+    REQUIRE(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    fake_queue.num_present_waits = 0;
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -1679,6 +1744,7 @@ static const RegressionCase cases[] = {
     { "failed_reset", failed_reset },
     { "non_swapchain_submit_cleanup", non_swapchain_submit_cleanup },
     { "wait_timeout_fence_and_swapchain", wait_timeout_fence_and_swapchain },
+    { "present_wait_paces_allowed_frames_in_flight", present_wait_paces_allowed_frames_in_flight },
     { NULL, NULL }
 };
 

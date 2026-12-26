@@ -909,8 +909,12 @@ typedef struct D3D12WindowData
     int refcount;
 #if (defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
     D3D12XBOX_FRAME_PIPELINE_TOKEN frameToken;
+    Uint32 swapchainIndex;
 #else
     IDXGISwapChain3 *swapchain;
+    HANDLE frameLatencyWaitableObject;
+    bool usesWaitableObject;
+    bool frameLatencyWaited;
 #endif
     SDL_GPUPresentMode present_mode;
     SDL_GPUSwapchainComposition swapchainComposition;
@@ -9340,6 +9344,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     windowData->swapchainComposition = swapchain_composition;
     windowData->swapchainColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
     windowData->frameCounter = 0;
+    windowData->swapchainIndex = 0;
     windowData->width = width;
     windowData->height = height;
 
@@ -9595,7 +9600,8 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
         (UINT)width,
         (UINT)height,
         DXGI_FORMAT_UNKNOWN, // Keep the old format
-        renderer->supportsTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+        (renderer->supportsTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0) |
+        (windowData->usesWaitableObject ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0));
     CHECK_D3D12_ERROR_AND_RETURN("Could not resize swapchain buffers", false);
 
     // Release views and clean up
@@ -9634,6 +9640,12 @@ static void D3D12_INTERNAL_DestroySwapchain(
         IDXGISwapChain_Release(windowData->swapchain);
         windowData->swapchain = NULL;
     }
+    if (windowData->frameLatencyWaitableObject != NULL) {
+        CloseHandle(windowData->frameLatencyWaitableObject);
+        windowData->frameLatencyWaitableObject = NULL;
+    }
+    windowData->usesWaitableObject = false;
+    windowData->frameLatencyWaited = false;
     windowData->needsSwapchainRecreate = true;
 }
 
@@ -9699,7 +9711,10 @@ static bool D3D12_INTERNAL_CreateSwapchain(
         return false;
     }
 
-    // Create the swapchain!
+    // Create the swapchain with a waitable frame latency object so DXGI respects
+    // allowedFramesInFlight (falling back gracefully on compatibility layers like D3D12on7).
+    bool usesWaitableObject = true;
+    swapchainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     res = IDXGIFactory4_CreateSwapChainForHwnd(
         renderer->factory,
         (IUnknown *)renderer->commandQueue,
@@ -9708,6 +9723,18 @@ static bool D3D12_INTERNAL_CreateSwapchain(
         &fullscreenDesc,
         NULL,
         &swapchain);
+    if (FAILED(res)) {
+        usesWaitableObject = false;
+        swapchainDesc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        res = IDXGIFactory4_CreateSwapChainForHwnd(
+            renderer->factory,
+            (IUnknown *)renderer->commandQueue,
+            dxgiHandle,
+            &swapchainDesc,
+            &fullscreenDesc,
+            NULL,
+            &swapchain);
+    }
     CHECK_D3D12_ERROR_AND_RETURN("Could not create swapchain", false);
 
     res = IDXGISwapChain1_QueryInterface(
@@ -9717,11 +9744,29 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     IDXGISwapChain1_Release(swapchain);
     CHECK_D3D12_ERROR_AND_RETURN("Could not create IDXGISwapChain3", false);
 
+    HANDLE frameLatencyWaitableObject = NULL;
+    if (usesWaitableObject) {
+        UINT maxFrameLatency = (UINT)SDL_clamp(renderer->allowedFramesInFlight, 1, windowData->swapchainTextureCount);
+        res = IDXGISwapChain3_SetMaximumFrameLatency(swapchain3, maxFrameLatency);
+        if (SUCCEEDED(res)) {
+            frameLatencyWaitableObject = IDXGISwapChain3_GetFrameLatencyWaitableObject(swapchain3);
+        } else {
+            SDL_LogWarn(
+                SDL_LOG_CATEGORY_GPU,
+                "IDXGISwapChain3::SetMaximumFrameLatency(%u) failed! Error Code: " HRESULT_FMT,
+                maxFrameLatency,
+                (ULONG)res);
+        }
+    }
+
     if (swapchainComposition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR) {
         res = IDXGISwapChain3_SetColorSpace1(
             swapchain3,
             SwapchainCompositionToColorSpace[swapchainComposition]);
         if (FAILED(res)) {
+            if (frameLatencyWaitableObject != NULL) {
+                CloseHandle(frameLatencyWaitableObject);
+            }
             IDXGISwapChain3_Release(swapchain3);
         }
         CHECK_D3D12_ERROR_AND_RETURN("Could not set swapchain color space", false);
@@ -9762,12 +9807,18 @@ static bool D3D12_INTERNAL_CreateSwapchain(
 
     res = IDXGISwapChain3_GetDesc1(swapchain3, &swapchainDesc);
     if (FAILED(res)) {
+        if (frameLatencyWaitableObject != NULL) {
+            CloseHandle(frameLatencyWaitableObject);
+        }
         IDXGISwapChain3_Release(swapchain3);
     }
     CHECK_D3D12_ERROR_AND_RETURN("Failed to retrieve swapchain descriptor!", false);
 
     // Initialize the swapchain data
     windowData->swapchain = swapchain3;
+    windowData->frameLatencyWaitableObject = frameLatencyWaitableObject;
+    windowData->usesWaitableObject = usesWaitableObject;
+    windowData->frameLatencyWaited = false;
     windowData->frameCounter = 0;
     windowData->width = swapchainDesc.Width;
     windowData->height = swapchainDesc.Height;
@@ -10038,7 +10089,7 @@ static SDL_GPUTextureFormat D3D12_GetSwapchainTextureFormat(
         SET_STRING_ERROR_AND_RETURN("Cannot get swapchain format, window has not been claimed!", SDL_GPU_TEXTUREFORMAT_INVALID);
     }
 
-    return windowData->textureContainers[windowData->frameCounter].header.info.format;
+    return windowData->textureContainers[0].header.info.format;
 }
 
 static D3D12Fence *D3D12_INTERNAL_AcquireFence(
@@ -10324,6 +10375,60 @@ static SDL_GPUCommandBuffer *D3D12_AcquireCommandBuffer(
     return (SDL_GPUCommandBuffer *)commandBuffer;
 }
 
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+static D3D12WaitResult D3D12_INTERNAL_WaitForFrameLatency(
+    D3D12Renderer *renderer,
+    D3D12WindowData *windowData,
+    Sint32 timeoutMS)
+{
+    if (windowData->frameLatencyWaitableObject == NULL || windowData->frameLatencyWaited) {
+        return D3D12_WAIT_SUCCESS;
+    }
+
+    if (timeoutMS >= 0) {
+        DWORD waitRes = WaitForSingleObject(windowData->frameLatencyWaitableObject, (DWORD)timeoutMS);
+        if (waitRes == WAIT_OBJECT_0) {
+            windowData->frameLatencyWaited = true;
+            return D3D12_WAIT_SUCCESS;
+        }
+        if (waitRes == WAIT_TIMEOUT) {
+            return D3D12_WAIT_TIMEOUT;
+        }
+        SET_STRING_ERROR_AND_RETURN("Failed waiting for swapchain frame latency object!", D3D12_WAIT_ERROR);
+    }
+
+    // Infinite wait: if DXGI times out (e.g. >1s GPU/compositor stall), recreate the swapchain
+    // so the waitable semaphore cannot drift ahead and add a permanent extra frame of latency.
+    for (int attempt = 0; attempt < 2; attempt += 1) {
+        if (windowData->frameLatencyWaitableObject == NULL) {
+            return D3D12_WAIT_SUCCESS;
+        }
+        DWORD waitRes = WaitForSingleObject(windowData->frameLatencyWaitableObject, 1000);
+        if (waitRes == WAIT_OBJECT_0) {
+            windowData->frameLatencyWaited = true;
+            return D3D12_WAIT_SUCCESS;
+        }
+        if (waitRes != WAIT_TIMEOUT) {
+            SET_STRING_ERROR_AND_RETURN("Failed waiting for swapchain frame latency object!", D3D12_WAIT_ERROR);
+        }
+
+        if (!D3D12_Wait((SDL_GPURenderer *)renderer)) {
+            return D3D12_WAIT_ERROR;
+        }
+        D3D12_INTERNAL_DestroySwapchain(renderer, windowData);
+        if (!D3D12_INTERNAL_CreateSwapchain(
+                renderer,
+                windowData,
+                windowData->swapchainComposition,
+                windowData->present_mode)) {
+            return D3D12_WAIT_ERROR;
+        }
+    }
+
+    return D3D12_WAIT_SUCCESS;
+}
+#endif
+
 static bool D3D12_WaitForSwapchainTimeout(
     SDL_GPURenderer *driverData,
     SDL_Window *window,
@@ -10331,18 +10436,34 @@ static bool D3D12_WaitForSwapchainTimeout(
 {
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     D3D12WindowData *windowData = D3D12_INTERNAL_FetchWindowData(window);
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
 
     if (windowData == NULL) {
         SET_STRING_ERROR_AND_RETURN("Cannot wait for a swapchain from an unclaimed window!", false);
     }
 
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    D3D12WaitResult latencyWait = D3D12_INTERNAL_WaitForFrameLatency(renderer, windowData, timeoutMS);
+    if (latencyWait == D3D12_WAIT_TIMEOUT) {
+        return SDL_SetError("Timed out waiting for GPU swapchain");
+    }
+    if (latencyWait == D3D12_WAIT_ERROR) {
+        return false;
+    }
+#endif
+
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
+        Sint32 fenceTimeoutMS = timeoutMS;
+        if (timeoutMS > 0) {
+            Uint64 now = SDL_GetTicksNS();
+            fenceTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+        }
         if (!D3D12_WaitForFencesTimeout(
             driverData,
             true,
             &windowData->inFlightFences[windowData->frameCounter],
             1,
-            timeoutMS)) {
+            fenceTimeoutMS)) {
             return false;
         }
     }
@@ -10404,6 +10525,8 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
         }
     }
 
+    const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
+
     if (swapchainTextureWidth) {
         *swapchainTextureWidth = windowData->width;
     }
@@ -10411,15 +10534,32 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
         *swapchainTextureHeight = windowData->height;
     }
 
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    {
+        D3D12WaitResult latencyWait = D3D12_INTERNAL_WaitForFrameLatency(renderer, windowData, timeoutMS);
+        if (latencyWait == D3D12_WAIT_TIMEOUT) {
+            return true;
+        }
+        if (latencyWait == D3D12_WAIT_ERROR) {
+            return false;
+        }
+    }
+#endif
+
     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
         if (timeoutMS != 0) {
+            Sint32 fenceTimeoutMS = timeoutMS;
+            if (timeoutMS > 0) {
+                Uint64 now = SDL_GetTicksNS();
+                fenceTimeoutMS = (now >= deadlineNS) ? 0 : (Sint32)SDL_NS_TO_MS(deadlineNS - now);
+            }
             // In VSYNC mode, wait up to timeoutMS until the least recent presented frame is done
             D3D12WaitResult waitRes = D3D12_INTERNAL_WaitForFencesTimeout(
                 (SDL_GPURenderer *)renderer,
                 true,
                 &windowData->inFlightFences[windowData->frameCounter],
                 1,
-                timeoutMS);
+                fenceTimeoutMS);
             if (waitRes == D3D12_WAIT_TIMEOUT) {
                 return true;
             }
@@ -10459,7 +10599,7 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
     // FIXME: Should this happen before the inFlightFences stuff above?
     windowData->frameToken = D3D12XBOX_FRAME_PIPELINE_TOKEN_NULL;
     renderer->device->WaitFrameEventX(D3D12XBOX_FRAME_EVENT_ORIGIN, INFINITE, NULL, D3D12XBOX_WAIT_FRAME_EVENT_FLAG_NONE, &windowData->frameToken);
-    swapchainIndex = windowData->frameCounter;
+    swapchainIndex = windowData->swapchainIndex;
 #else
     swapchainIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(windowData->swapchain);
 
@@ -10965,7 +11105,7 @@ static bool D3D12_INTERNAL_Submit(
         SDL_zero(planeParams);
         planeParams.Token = windowData->frameToken;
         planeParams.ResourceCount = 1;
-        planeParams.ppResources = &windowData->textureContainers[windowData->frameCounter].activeTexture->resource;
+        planeParams.ppResources = &windowData->textureContainers[windowData->swapchainIndex].activeTexture->resource;
         planeParams.ColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; // FIXME
 
         D3D12XBOX_PRESENT_PARAMETERS presentParams;
@@ -10990,6 +11130,13 @@ static bool D3D12_INTERNAL_Submit(
             presentFlags = DXGI_PRESENT_ALLOW_TEARING;
         }
 
+        // Drop any unconsumed waitable signals before presenting if the caller skipped waiting
+        if (!windowData->frameLatencyWaited && windowData->frameLatencyWaitableObject != NULL) {
+            while (WaitForSingleObject(windowData->frameLatencyWaitableObject, 0) == WAIT_OBJECT_0) {
+            }
+        }
+        windowData->frameLatencyWaited = false;
+
         res = IDXGISwapChain_Present(
             windowData->swapchain,
             syncInterval,
@@ -11006,9 +11153,10 @@ static bool D3D12_INTERNAL_Submit(
         windowData->inFlightFences[windowData->frameCounter] = (SDL_GPUFence *)d3d12CommandBuffer->inFlightFence;
         (void)SDL_AtomicIncRef(&d3d12CommandBuffer->inFlightFence->referenceCount);
 
-        // Normally this is '% allowedFramesInFlight', but the value gets clamped
-        // at swapchain creation time, so use swapchainTextureCount instead
-        windowData->frameCounter = (windowData->frameCounter + 1) % windowData->swapchainTextureCount;
+        windowData->frameCounter = (windowData->frameCounter + 1) % renderer->allowedFramesInFlight;
+#if (defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+        windowData->swapchainIndex = (windowData->swapchainIndex + 1) % windowData->swapchainTextureCount;
+#endif
     }
 
     // Check for cleanups
