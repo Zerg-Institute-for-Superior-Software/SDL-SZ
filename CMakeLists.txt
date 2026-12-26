@@ -19,9 +19,12 @@ if(SDL3_MAINPROJECT)
   if(is_multi_config)
       # The first item in CMAKE_CONFIGURATION_TYPES is the default configuration
       if(DEFINED CMAKE_CONFIGURATION_TYPES AND "RelWithDebInfo" IN_LIST CMAKE_CONFIGURATION_TYPES)
-        list(REMOVE_ITEM CMAKE_CONFIGURATION_TYPES "RelWithDebInfo")
-        list(INSERT CMAKE_CONFIGURATION_TYPES 0 "RelWithDebInfo")
-        set(CMAKE_CONFIGURATION_TYPES "${CMAKE_CONFIGURATION_TYPES}" CACHE STRING "CMake configuration types" FORCE)
+        list(GET CMAKE_CONFIGURATION_TYPES 0 _sdl_first_config)
+        if(NOT _sdl_first_config STREQUAL "RelWithDebInfo")
+          list(REMOVE_ITEM CMAKE_CONFIGURATION_TYPES "RelWithDebInfo")
+          list(INSERT CMAKE_CONFIGURATION_TYPES 0 "RelWithDebInfo")
+          set(CMAKE_CONFIGURATION_TYPES "${CMAKE_CONFIGURATION_TYPES}" CACHE STRING "CMake configuration types" FORCE)
+        endif()
       endif()
   else()
     if(cmake_build_type_undefined)
@@ -36,6 +39,9 @@ unset(OFF)
 unset(ON)
 if(POLICY CMP0054)
   cmake_policy(SET CMP0054 NEW)
+endif()
+if(POLICY CMP0184)
+  cmake_policy(SET CMP0184 NEW)
 endif()
 
 include(CheckLibraryExists)
@@ -517,28 +523,45 @@ if(SDL_PRESEED)
   SDL_Preseed_CMakeCache()
 endif()
 
-if(MSVC)
-  if(NOT SDL_LIBC)
-    # Make sure /RTC1 is disabled, otherwise it will use functions from the CRT
-    foreach(flag_var
-        CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-        CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO
-        CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE
-        CMAKE_CXX_FLAGS_MINSIZEREL CMAKE_CXX_FLAGS_RELWITHDEBINFO)
-      string(REGEX REPLACE "/RTC(su|[1su])" "" ${flag_var} "${${flag_var}}")
-    endforeach(flag_var)
-    set(CMAKE_MSVC_RUNTIME_CHECKS "")
-  endif()
+# Normalize MSVC compiler flags idempotently for a single enabled language so that
+# repeated CMake configures never mutate flags or shadow delayed enable_language(CXX)
+# cache entries.
+macro(sdl_normalize_msvc_flags LANG)
+  if(MSVC)
+    if(NOT SDL_LIBC)
+      # Make sure /RTC1 is disabled, otherwise it will use functions from the CRT
+      foreach(flag_var
+          CMAKE_${LANG}_FLAGS CMAKE_${LANG}_FLAGS_DEBUG CMAKE_${LANG}_FLAGS_RELEASE
+          CMAKE_${LANG}_FLAGS_MINSIZEREL CMAKE_${LANG}_FLAGS_RELWITHDEBINFO)
+        if(DEFINED ${flag_var} AND NOT "${${flag_var}}" STREQUAL "")
+          string(REGEX REPLACE "(^| )/RTC(su|[1su])($| )" "\\1\\3" _sdl_norm_flags "${${flag_var}}")
+          string(REGEX REPLACE "  +" " " _sdl_norm_flags "${_sdl_norm_flags}")
+          string(STRIP "${_sdl_norm_flags}" _sdl_norm_flags)
+          if(NOT "${_sdl_norm_flags}" STREQUAL "${${flag_var}}")
+            set(${flag_var} "${_sdl_norm_flags}")
+          endif()
+        endif()
+      endforeach(flag_var)
+      set(CMAKE_MSVC_RUNTIME_CHECKS "")
+    endif()
 
-  if(MSVC_CLANG)
-    # clang-cl treats /W4 as '-Wall -Wextra' -- we don't need -Wextra
-    foreach(flag_var
-        CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-        CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO)
-      string(REGEX REPLACE "/W4" "/W3" ${flag_var} "${${flag_var}}")
-    endforeach(flag_var)
+    if(MSVC_CLANG)
+      # clang-cl treats /W4 as '-Wall -Wextra' -- we don't need -Wextra
+      foreach(flag_var
+          CMAKE_${LANG}_FLAGS CMAKE_${LANG}_FLAGS_DEBUG CMAKE_${LANG}_FLAGS_RELEASE
+          CMAKE_${LANG}_FLAGS_MINSIZEREL CMAKE_${LANG}_FLAGS_RELWITHDEBINFO)
+        if(DEFINED ${flag_var} AND NOT "${${flag_var}}" STREQUAL "")
+          string(REGEX REPLACE "(^| )/W4($| )" "\\1/W3\\2" _sdl_norm_flags "${${flag_var}}")
+          if(NOT "${_sdl_norm_flags}" STREQUAL "${${flag_var}}")
+            set(${flag_var} "${_sdl_norm_flags}")
+          endif()
+        endif()
+      endforeach(flag_var)
+    endif()
   endif()
-endif()
+endmacro()
+
+sdl_normalize_msvc_flags(C)
 
 set(SDL_LINKER_LANGUAGE_CXX FALSE)
 
@@ -2598,18 +2621,29 @@ elseif(WINDOWS OR CYGWIN)
     )
   endif()
 
-  set(HAVE_GAMEINPUT_H 1)
-  sdl_include_directories(PRIVATE SYSTEM "${SDL3_SOURCE_DIR}/src/core/windows/gameinput")
-  sdl_sources("${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp")
-  if(USE_GCC OR USE_CLANG)
-    # Avoid a dependency on libstdc++-X.dll for `__gxx_personality_seh0`
-    check_c_compiler_flag(-fno-exceptions COMPILER_SUPPORTS_FNO_EXCEPTIONS)
-    if(COMPILER_SUPPORTS_FNO_EXCEPTIONS)
-      set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" APPEND PROPERTY COMPILE_OPTIONS "-fno-exceptions")
-      set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" PROPERTY SKIP_PRECOMPILE_HEADERS 1)
+  cmake_push_check_state()
+  list(APPEND CMAKE_REQUIRED_INCLUDES "${SDL3_SOURCE_DIR}/src/core/windows/gameinput")
+  check_cxx_source_compiles("
+    #include <windows.h>
+    #include <unknwn.h>
+    #include <stdint.h>
+    #include <gameinput.h>
+    int main(int argc, char **argv) { (void)argc; (void)argv; return 0; }" HAVE_GAMEINPUT_H
+  )
+  cmake_pop_check_state()
+  if(HAVE_GAMEINPUT_H)
+    sdl_include_directories(PRIVATE SYSTEM "${SDL3_SOURCE_DIR}/src/core/windows/gameinput")
+    sdl_sources("${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp")
+    if(USE_GCC OR USE_CLANG)
+      # Avoid a dependency on libstdc++-X.dll for `__gxx_personality_seh0`
+      check_c_compiler_flag(-fno-exceptions COMPILER_SUPPORTS_FNO_EXCEPTIONS)
+      if(COMPILER_SUPPORTS_FNO_EXCEPTIONS)
+        set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" APPEND PROPERTY COMPILE_OPTIONS "-fno-exceptions")
+        set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" PROPERTY SKIP_PRECOMPILE_HEADERS 1)
+      endif()
     endif()
+    set(SDL_GAMEINPUT_DYNAMIC 0)
   endif()
-  set(SDL_GAMEINPUT_DYNAMIC 0)
 
   check_include_file(dxgi1_5.h HAVE_DXGI1_5_H)
   check_include_file(dxgi1_6.h HAVE_DXGI1_6_H)
@@ -4167,6 +4201,10 @@ list(APPEND SDL3_INCLUDE_FILES "${SDL3_BINARY_DIR}/include-revision/SDL3/SDL_rev
 if(SDL_FRAMEWORK)
   # With Apple frameworks, headers in the PUBLIC_HEADER property also need to be added as sources
   list(APPEND SDL3_INCLUDE_FILES ${SDL3_TEST_INCLUDE_FILES})
+endif()
+
+if(MSVC AND CMAKE_CXX_COMPILER_LOADED)
+  sdl_normalize_msvc_flags(CXX)
 endif()
 
 sdl_sources(${SDL3_INCLUDE_FILES})

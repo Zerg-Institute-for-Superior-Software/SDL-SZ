@@ -8,4 +8,6 @@ add_sdl_regression_script(cmake_config
         framework_components
         soname_resolution
         shared_library_availability
+        msvc_flag_idempotency
+        omnios_x11_and_gameinput_checks
 )

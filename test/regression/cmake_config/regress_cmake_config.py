@@ -227,10 +227,85 @@ endif()
     run_case("override_riscos", "set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)\nset(RISCOS ON)", False)
 
 
+def msvc_flag_idempotency(tmp: pathlib.Path) -> None:
+    """Verify sdl_normalize_msvc_flags is idempotent across repeated CMake configures with delayed CXX."""
+    top_cmake = (pathlib.Path(__file__).resolve().parents[3] / "CMakeLists.txt").read_text(encoding="utf-8")
+    m = re.search(r"(macro\(sdl_normalize_msvc_flags LANG\).*?endmacro\(\))", top_cmake, re.S)
+    check_equal("CMakeLists.txt contains sdl_normalize_msvc_flags macro", m is not None, True)
+    if not m:
+        return
+    macro_def = m.group(1)
+    check_equal("CMakeLists.txt calls sdl_normalize_msvc_flags(C)", "sdl_normalize_msvc_flags(C)" in top_cmake, True)
+    check_equal("CMakeLists.txt calls sdl_normalize_msvc_flags(CXX) after CXX load", "sdl_normalize_msvc_flags(CXX)" in top_cmake, True)
+
+    proj = tmp / "idempotent_proj"
+    proj.mkdir()
+    (proj / "CMakeLists.txt").write_text(
+        f"""\
+cmake_minimum_required(VERSION 3.16)
+project(idempotent_proj LANGUAGES NONE)
+set(MSVC TRUE)
+set(MSVC_CLANG TRUE)
+set(SDL_LIBC OFF)
+set(CMAKE_C_FLAGS "/DWIN32 /W4 /RTC1" CACHE STRING "C flags")
+set(CMAKE_C_FLAGS_DEBUG "/Zi /Ob0 /Od /RTC1" CACHE STRING "C debug flags")
+{macro_def}
+sdl_normalize_msvc_flags(C)
+# Simulate delayed enable_language(CXX) populating cache after C normalization
+set(CMAKE_CXX_FLAGS "/DWIN32 /W4 /RTC1" CACHE STRING "CXX flags")
+set(CMAKE_CXX_FLAGS_DEBUG "/Zi /Ob0 /Od /RTCsu" CACHE STRING "CXX debug flags")
+set(CMAKE_CXX_COMPILER_LOADED TRUE)
+sdl_normalize_msvc_flags(CXX)
+message(STATUS "OUT_C=${{CMAKE_C_FLAGS}}")
+message(STATUS "OUT_CD=${{CMAKE_C_FLAGS_DEBUG}}")
+message(STATUS "OUT_CXX=${{CMAKE_CXX_FLAGS}}")
+message(STATUS "OUT_CXXD=${{CMAKE_CXX_FLAGS_DEBUG}}")
+message(STATUS "OUT_RTC=${{CMAKE_MSVC_RUNTIME_CHECKS}}")
+""",
+        encoding="utf-8",
+    )
+
+    build_dir = tmp / "idempotent_build"
+    outputs = []
+    for run_idx in range(2):
+        proc = subprocess.run(
+            [os.environ["REGRESSION_CMAKE"], "-S", str(proj), "-B", str(build_dir), "-G", os.environ["REGRESSION_GENERATOR"]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        print(f"[pass {run_idx + 1}]\n{proc.stdout}")
+        check_equal(f"pass {run_idx + 1} exit code", proc.returncode, 0)
+        vals = dict(re.findall(r"^-- (OUT_\w+)=(.*)$", proc.stdout, flags=re.M))
+        outputs.append(vals)
+
+    check_equal("pass 1 vs pass 2 flags identical", outputs[0], outputs[1])
+    check_equal("OUT_C stripped /RTC1 and mapped /W4->/W3", outputs[0].get("OUT_C"), "/DWIN32 /W3")
+    check_equal("OUT_CD stripped /RTC1", outputs[0].get("OUT_CD"), "/Zi /Ob0 /Od")
+    check_equal("OUT_CXX stripped /RTC1 and mapped /W4->/W3", outputs[0].get("OUT_CXX"), "/DWIN32 /W3")
+    check_equal("OUT_CXXD stripped /RTCsu", outputs[0].get("OUT_CXXD"), "/Zi /Ob0 /Od")
+    check_equal("OUT_RTC cleared", outputs[0].get("OUT_RTC"), "")
+
+
+def omnios_x11_and_gameinput_checks(tmp: pathlib.Path) -> None:
+    """Verify OmniOS /opt/local/include X11 discovery and GameInput header compilation probe."""
+    root = pathlib.Path(__file__).resolve().parents[3]
+    sdlchecks = (root / "cmake/sdlchecks.cmake").read_text(encoding="utf-8")
+    top_cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+
+    check_equal("sdlchecks includes /opt/local/include for OmniOS pkgsrc", "/opt/local/include" in sdlchecks, True)
+    check_equal("sdlchecks includes HAVE_XGENERICEVENT_HEADER fallback", "HAVE_XGENERICEVENT_HEADER" in sdlchecks, True)
+    check_equal("CMakeLists probes gameinput.h via check_cxx_source_compiles", "HAVE_GAMEINPUT_H" in top_cmake and "#include <gameinput.h>" in top_cmake, True)
+    check_equal("CMakeLists does not unconditionally force HAVE_GAMEINPUT_H", "set(HAVE_GAMEINPUT_H 1)" not in top_cmake, True)
+
+
 CASES = {
     "framework_components": framework_components,
     "soname_resolution": soname_resolution,
     "shared_library_availability": shared_library_availability,
+    "msvc_flag_idempotency": msvc_flag_idempotency,
+    "omnios_x11_and_gameinput_checks": omnios_x11_and_gameinput_checks,
 }
 
 
