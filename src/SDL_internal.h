@@ -368,6 +368,19 @@ SDL_FORCE_INLINE void *SDL_AtomicLoadPtrRelaxed(void *const *a)
 #endif
 }
 
+SDL_FORCE_INLINE void *SDL_AtomicLoadPtrAcquire(void *const *a)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(a, __ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+    void *val = *(void *const volatile *)a;
+    SDL_MemoryBarrierAcquire();
+    return val;
+#else
+    return SDL_GetAtomicPointer((void **)a);
+#endif
+}
+
 // Ends C function definitions when using C++
 #ifdef __cplusplus
 }

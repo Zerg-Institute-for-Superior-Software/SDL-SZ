@@ -125,6 +125,8 @@
 #define CPU_HAS_AVX10      (1u << 18)
 #define CPU_HAS_ARM_SME    (1u << 19)
 #define CPU_HAS_RISCV_RVV  (1u << 20)
+#define CPU_HAS_FMA3       (1u << 21)
+#define CPU_HAS_PCLMULQDQ  (1u << 22)
 
 #define CPU_CFG2      0x2
 #define CPU_CFG2_LSX  (1 << 6)
@@ -606,6 +608,11 @@ static int CPU_readCPUCFG(void)
 #else
 #define CPU_haveSSE41() (0)
 #endif
+#ifdef __PCLMUL__
+#define CPU_havePCLMULQDQ() (1)
+#else
+#define CPU_havePCLMULQDQ() (0)
+#endif
 #ifdef __SSE4_2__
 #define CPU_haveSSE42() (1)
 #else
@@ -616,14 +623,21 @@ static int CPU_readCPUCFG(void)
 #else
 #define CPU_haveAVX() (0)
 #endif
+#ifdef __FMA__
+#define CPU_haveFMA3() (1)
 #else
-#define CPU_haveMMX()   (CPU_CPUIDFeatures[3] & 0x00800000)
-#define CPU_haveSSE()   (CPU_CPUIDFeatures[3] & 0x02000000)
-#define CPU_haveSSE2()  (CPU_CPUIDFeatures[3] & 0x04000000)
-#define CPU_haveSSE3()  (CPU_CPUIDFeatures[2] & 0x00000001)
-#define CPU_haveSSE41() (CPU_CPUIDFeatures[2] & 0x00080000)
-#define CPU_haveSSE42() (CPU_CPUIDFeatures[2] & 0x00100000)
-#define CPU_haveAVX()   (CPU_OSSavesYMM && (CPU_CPUIDFeatures[2] & 0x10000000))
+#define CPU_haveFMA3() (0)
+#endif
+#else
+#define CPU_haveMMX()       (CPU_CPUIDFeatures[3] & 0x00800000)
+#define CPU_haveSSE()       (CPU_CPUIDFeatures[3] & 0x02000000)
+#define CPU_haveSSE2()      (CPU_CPUIDFeatures[3] & 0x04000000)
+#define CPU_haveSSE3()      (CPU_CPUIDFeatures[2] & 0x00000001)
+#define CPU_havePCLMULQDQ() (CPU_CPUIDFeatures[2] & 0x00000002)
+#define CPU_haveFMA3()      (CPU_OSSavesYMM && (CPU_CPUIDFeatures[2] & 0x00001000))
+#define CPU_haveSSE41()     (CPU_CPUIDFeatures[2] & 0x00080000)
+#define CPU_haveSSE42()     (CPU_CPUIDFeatures[2] & 0x00100000)
+#define CPU_haveAVX()       (CPU_OSSavesYMM && (CPU_CPUIDFeatures[2] & 0x10000000))
 #endif
 
 #ifdef __e2k__
@@ -1092,13 +1106,13 @@ static Uint32 SDLCALL SDL_CPUFeatureMaskFromHint(void)
             } else if (ref_string_equals("sse3", spot, end)) {
                 spot_mask = CPU_HAS_SSE3;
             } else if (ref_string_equals("sse41", spot, end)) {
-                spot_mask = CPU_HAS_SSE41;
+                spot_mask = CPU_HAS_SSE41 | CPU_HAS_PCLMULQDQ;
             } else if (ref_string_equals("sse42", spot, end)) {
                 spot_mask = CPU_HAS_SSE42;
             } else if (ref_string_equals("avx", spot, end)) {
                 spot_mask = CPU_HAS_AVX;
             } else if (ref_string_equals("avx2", spot, end)) {
-                spot_mask = CPU_HAS_AVX2;
+                spot_mask = CPU_HAS_AVX2 | CPU_HAS_FMA3;
             } else if (ref_string_equals("avx512f", spot, end)) {
                 spot_mask = CPU_HAS_AVX512F;
             } else if (ref_string_equals("avx512bw", spot, end)) {
@@ -1170,6 +1184,10 @@ static Uint32 SDL_GetCPUFeatures(void)
             features |= CPU_HAS_SSE41;
             alignment = SDL_max(alignment, 16);
         }
+        if (CPU_havePCLMULQDQ()) {
+            features |= CPU_HAS_PCLMULQDQ;
+            alignment = SDL_max(alignment, 16);
+        }
         if (CPU_haveSSE42()) {
             features |= CPU_HAS_SSE42;
             alignment = SDL_max(alignment, 16);
@@ -1180,6 +1198,10 @@ static Uint32 SDL_GetCPUFeatures(void)
         }
         if (CPU_haveAVX2()) {
             features |= CPU_HAS_AVX2;
+            alignment = SDL_max(alignment, 32);
+        }
+        if (CPU_haveFMA3()) {
+            features |= CPU_HAS_FMA3;
             alignment = SDL_max(alignment, 32);
         }
         if (CPU_haveAVX512F()) {
@@ -1350,6 +1372,16 @@ bool SDL_HasARMSME(void)
 bool SDL_HasRISCVRVV(void)
 {
     return CPU_FEATURE_AVAILABLE(CPU_HAS_RISCV_RVV);
+}
+
+bool SDL_HasFMA3(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_FMA3);
+}
+
+bool SDL_HasPCLMULQDQ(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_PCLMULQDQ);
 }
 
 static int SDL_SystemRAM = 0;

@@ -651,6 +651,11 @@ extern void SDL_DestroyHashValue(void *unused, const void *key, const void *valu
  */
 extern bool SDL_RemoveFromHashTableValue(SDL_HashTable *table, const void *key, const void **value);
 
+/**
+ * Fast specialized lookup for unlocked string-keyed hash tables (e.g. SDL_Properties).
+ */
+extern bool SDL_FindInHashTableString(const SDL_HashTable *table, const char *key, const void **value);
+
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

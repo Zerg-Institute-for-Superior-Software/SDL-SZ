@@ -131,15 +131,50 @@ SDL_HashTable *SDL_CreateHashTable(int estimated_capacity, bool threadsafe, SDL_
     return table;
 }
 
+/* Fast 64-bit word-at-a-time string hash (zero over-read, ASan-clean, SIMD-accelerated strlen). */
 SDL_FORCE_INLINE Uint32 hash_string_inline(const char *str)
 {
-    const unsigned char *s = (const unsigned char *)str;
-    Uint32 hash = 5381;
-    unsigned char c;
-    while ((c = *s++) != 0) {
-        hash = ((hash << 5) + hash) ^ (Uint32)c;
+    if (!str) {
+        return 0;
     }
-    return hash;
+    const size_t len = SDL_strlen(str);
+    const unsigned char *s = (const unsigned char *)str;
+    Uint64 h = 0x9E3779B97F4A7C15ULL ^ ((Uint64)len * 0xBF58476D1CE4E5B9ULL);
+    size_t rem = len;
+    while (rem >= 8u) {
+        Uint64 w;
+        SDL_memcpy(&w, s, 8u);
+        h ^= w;
+        h *= 0x94D049BB133111EBULL;
+        h ^= h >> 31;
+        s += 8u;
+        rem -= 8u;
+    }
+    if (rem >= 4u) {
+        Uint32 w4;
+        SDL_memcpy(&w4, s, 4u);
+        h ^= (Uint64)w4;
+        h *= 0x94D049BB133111EBULL;
+        s += 4u;
+        rem -= 4u;
+    }
+    if (rem > 0) {
+        Uint64 tail = 0;
+        if (rem >= 2u) {
+            Uint16 w2;
+            SDL_memcpy(&w2, s, 2u);
+            tail = (Uint64)w2;
+            s += 2u;
+            rem -= 2u;
+        }
+        if (rem > 0) {
+            tail = (tail << 8) | (Uint64)s[0];
+        }
+        h ^= tail;
+        h *= 0x94D049BB133111EBULL;
+    }
+    h ^= h >> 33;
+    return (Uint32)(h ^ (h >> 32));
 }
 
 SDL_FORCE_INLINE Uint32 hash_pointer_inline(const void *key)
@@ -482,6 +517,38 @@ bool SDL_FindInHashTable(const SDL_HashTable *table, const void *key, const void
     }
 
     return result;
+}
+
+bool SDL_FindInHashTableString(const SDL_HashTable *table, const char *key, const void **value)
+{
+    SDL_assert(table != NULL && table->lock == NULL && table->hash_kind == SDL_HASH_KIND_STRING && table->keymatch_kind == SDL_KEYMATCH_KIND_STRING);
+    const Uint32 hash = hash_string_inline(key) * 0x9E3779B1u;
+    const Uint32 hash_mask = table->hash_mask;
+    const Uint32 max_probe_len = table->max_probe_len;
+    const SDL_HashItem *items = table->table;
+    Uint32 idx = hash & hash_mask;
+    Uint32 probe_len = 0;
+    const char first = key ? key[0] : '\0';
+
+    for (;;) {
+        const SDL_HashItem *item = items + idx;
+        if (!item->live) {
+            return false;
+        }
+        if (item->hash == hash) {
+            const char *ik = (const char *)item->key;
+            if (ik == key || (ik && key && ik[0] == first && SDL_strcmp(ik, key) == 0)) {
+                if (value) {
+                    *value = item->value;
+                }
+                return true;
+            }
+        }
+        if (probe_len > item->probe_len || ++probe_len > max_probe_len) {
+            return false;
+        }
+        idx = (idx + 1u) & hash_mask;
+    }
 }
 
 bool SDL_RemoveFromHashTable(SDL_HashTable *table, const void *key)

@@ -21,6 +21,11 @@
 
 #include "SDL_internal.h"
 #include "SDL_simd_dispatch_c.h"
+#include "../cpuinfo/SDL_cpuinfo_c.h"
+
+#if defined(SDL_SSE4_1_INTRINSICS) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
+#include <wmmintrin.h>
+#endif
 
 #if defined(SDL_SVE2_INTRINSICS) && (defined(__ARM_FEATURE_SVE) || defined(SDL_HAS_TARGET_ATTRIBS))
 #ifndef __ARM_FEATURE_SVE
@@ -206,6 +211,22 @@ static Uint32 simd_crc32_slice8(Uint32 crc, const Uint8 *data, size_t len)
     return ~c;
 }
 
+static void simd_stream_copy_scalar(void *dst, const void *src, size_t len)
+{
+    if (len == 0 || dst == src) {
+        return;
+    }
+#ifdef HAVE_MEMCPY
+    memcpy(dst, src, len);
+#else
+    Uint8 *d = (Uint8 *)dst;
+    const Uint8 *s = (const Uint8 *)src;
+    while (len--) {
+        *d++ = *s++;
+    }
+#endif
+}
+
 /* ========================================================================= */
 /* x86 / x86-64 SSE2 Kernels                                                 */
 /* ========================================================================= */
@@ -382,6 +403,74 @@ static void SDL_TARGETING("sse4.1") simd_colorkey_copy32_sse41(Uint32 *dst, cons
     }
 }
 
+/* 4-stream 64B/iter IEEE 802.3 CRC32 using carry-less multiply (PCLMULQDQ) + Barrett reduction. */
+static Uint32 SDL_TARGETING("sse4.1,pclmul") simd_crc32_pclmul(Uint32 crc, const Uint8 *data, size_t len)
+{
+    if (len < 64u) {
+        return simd_crc32_slice8(crc, data, len);
+    }
+
+    const __m128i k1k2 = _mm_set_epi64x((long long)0x1c6e41596ULL, (long long)0x154442bd4ULL);
+    const __m128i k3k4 = _mm_set_epi64x((long long)0x0ccaa009eULL, (long long)0x1751997d0ULL);
+    const __m128i k5k6 = _mm_set_epi64x((long long)0x163cd6124ULL, (long long)0x0ccaa009eULL);
+    const __m128i mu_p = _mm_set_epi64x((long long)0x1db710641ULL, (long long)0x1f7011641ULL);
+    const __m128i mask32 = _mm_set_epi32(0, 0, 0, -1);
+
+    __m128i x0 = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(const void *)(data + 0)),
+                               _mm_cvtsi32_si128((int)(~crc)));
+    __m128i x1 = _mm_loadu_si128((const __m128i *)(const void *)(data + 16));
+    __m128i x2 = _mm_loadu_si128((const __m128i *)(const void *)(data + 32));
+    __m128i x3 = _mm_loadu_si128((const __m128i *)(const void *)(data + 48));
+    data += 64u;
+    len -= 64u;
+
+    while (len >= 64u) {
+        const __m128i y0 = _mm_loadu_si128((const __m128i *)(const void *)(data + 0));
+        const __m128i y1 = _mm_loadu_si128((const __m128i *)(const void *)(data + 16));
+        const __m128i y2 = _mm_loadu_si128((const __m128i *)(const void *)(data + 32));
+        const __m128i y3 = _mm_loadu_si128((const __m128i *)(const void *)(data + 48));
+
+        x0 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x0, k1k2, 0x00),
+                                         _mm_clmulepi64_si128(x0, k1k2, 0x11)), y0);
+        x1 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x1, k1k2, 0x00),
+                                         _mm_clmulepi64_si128(x1, k1k2, 0x11)), y1);
+        x2 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x2, k1k2, 0x00),
+                                         _mm_clmulepi64_si128(x2, k1k2, 0x11)), y2);
+        x3 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x3, k1k2, 0x00),
+                                         _mm_clmulepi64_si128(x3, k1k2, 0x11)), y3);
+        data += 64u;
+        len -= 64u;
+    }
+
+    /* Fold 512 bits -> 128 bits */
+    x1 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x0, k3k4, 0x00),
+                                     _mm_clmulepi64_si128(x0, k3k4, 0x11)), x1);
+    x2 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x1, k3k4, 0x00),
+                                     _mm_clmulepi64_si128(x1, k3k4, 0x11)), x2);
+    x0 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x2, k3k4, 0x00),
+                                     _mm_clmulepi64_si128(x2, k3k4, 0x11)), x3);
+
+    while (len >= 16u) {
+        const __m128i y = _mm_loadu_si128((const __m128i *)(const void *)data);
+        x0 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x0, k3k4, 0x00),
+                                         _mm_clmulepi64_si128(x0, k3k4, 0x11)), y);
+        data += 16u;
+        len -= 16u;
+    }
+
+    /* Fold 128 bits -> 64 bits -> Barrett 32-bit reduction */
+    const __m128i t = _mm_xor_si128(_mm_clmulepi64_si128(x0, k5k6, 0x00), _mm_srli_si128(x0, 8));
+    const __m128i r = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(t, mask32), k5k6, 0x10), _mm_srli_si128(t, 4));
+    const __m128i q = _mm_clmulepi64_si128(_mm_and_si128(r, mask32), mu_p, 0x00);
+    const __m128i p = _mm_clmulepi64_si128(_mm_and_si128(q, mask32), mu_p, 0x10);
+    const Uint32 cur = ~(Uint32)_mm_extract_epi32(_mm_xor_si128(r, p), 1);
+
+    if (len > 0) {
+        return simd_crc32_slice8(cur, data, len);
+    }
+    return cur;
+}
+
 #endif /* SDL_SSE4_1_INTRINSICS */
 
 /* ========================================================================= */
@@ -413,6 +502,50 @@ static void SDL_TARGETING("avx2") simd_memset4_avx2(Uint32 *dst, Uint32 val, siz
     while (dwords--) {
         SDL_memcpy(b, &val, 4u);
         b += 4u;
+    }
+}
+
+/* 4x-unrolled non-temporal AVX2 streaming copy for large (>= 1 MiB) non-overlapping buffers.
+ * Eliminates Read-For-Ownership (RFO) cache-line traffic when dst exceeds L2 cache capacity. */
+static void SDL_TARGETING("avx2") simd_stream_copy_avx2(void *dst, const void *src, size_t len)
+{
+    if (len < (1024u * 1024u) || dst == src) {
+        simd_stream_copy_scalar(dst, src, len);
+        return;
+    }
+    Uint8 *d = (Uint8 *)dst;
+    const Uint8 *s = (const Uint8 *)src;
+    const size_t head = (32u - ((uintptr_t)d & 31u)) & 31u;
+    if (head > 0) {
+        simd_stream_copy_scalar(d, s, head);
+        d += head;
+        s += head;
+        len -= head;
+    }
+    while (len >= 128u) {
+        const __m256i v0 = _mm256_loadu_si256((const __m256i *)(const void *)(s + 0));
+        const __m256i v1 = _mm256_loadu_si256((const __m256i *)(const void *)(s + 32));
+        const __m256i v2 = _mm256_loadu_si256((const __m256i *)(const void *)(s + 64));
+        const __m256i v3 = _mm256_loadu_si256((const __m256i *)(const void *)(s + 96));
+        _mm256_stream_si256((__m256i *)(void *)(d + 0), v0);
+        _mm256_stream_si256((__m256i *)(void *)(d + 32), v1);
+        _mm256_stream_si256((__m256i *)(void *)(d + 64), v2);
+        _mm256_stream_si256((__m256i *)(void *)(d + 96), v3);
+        s += 128u;
+        d += 128u;
+        len -= 128u;
+    }
+    while (len >= 32u) {
+        const __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)s);
+        _mm256_stream_si256((__m256i *)(void *)d, v);
+        s += 32u;
+        d += 32u;
+        len -= 32u;
+    }
+    _mm_sfence();
+    _mm256_zeroupper();
+    if (len > 0) {
+        simd_stream_copy_scalar(d, s, len);
     }
 }
 
@@ -994,6 +1127,7 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
     tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_scalar;
     tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_scalar;
     tbl->fn_crc32 = simd_crc32_slice8;
+    tbl->fn_stream_copy = simd_stream_copy_scalar;
 
 #if defined(SDL_SSE2_INTRINSICS) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
     if (SDL_HasSSE2()) {
@@ -1002,7 +1136,6 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_sse2;
         tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_sse2;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_sse2;
-        tbl->fn_crc32 = simd_crc32_slice8;
     }
 #endif
 
@@ -1011,7 +1144,9 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->backend_name = "SSE4.1";
         tbl->fn_swizzle_rgba32 = simd_swizzle_rgba32_sse41;
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_sse41;
-        tbl->fn_crc32 = simd_crc32_slice8;
+        if (SDL_HasPCLMULQDQ()) {
+            tbl->fn_crc32 = simd_crc32_pclmul;
+        }
     }
 #endif
 
@@ -1023,7 +1158,7 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_avx2;
         tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_avx2;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_avx2;
-        tbl->fn_crc32 = simd_crc32_slice8;
+        tbl->fn_stream_copy = simd_stream_copy_avx2;
     }
 #endif
 
@@ -1033,7 +1168,6 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_memset4 = simd_memset4_avx512f;
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_avx512f;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_avx512f;
-        tbl->fn_crc32 = simd_crc32_slice8;
         if (SDL_HasAVX512BW() && SDL_HasAVX512VL()) {
             tbl->fn_swizzle_rgba32 = simd_swizzle_rgba32_avx512bw;
             tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_avx512bw;
@@ -1134,4 +1268,9 @@ void SDL_SIMDDispatch_AudioF32ToS16(Sint16 *dst, const float *src, size_t num_sa
 Uint32 SDL_SIMDDispatch_CRC32(Uint32 crc, const Uint8 *data, size_t len)
 {
     return SDL_GetSIMDDispatchTable()->fn_crc32(crc, data, len);
+}
+
+void SDL_SIMDDispatch_StreamCopy(void *dst, const void *src, size_t len)
+{
+    SDL_GetSIMDDispatchTable()->fn_stream_copy(dst, src, len);
 }

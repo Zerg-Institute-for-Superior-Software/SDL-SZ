@@ -688,7 +688,7 @@ Uint64 SDL_GetTicksNS_Raw(void)
 {
     Uint64 starting_value, value;
 
-    if (!SDL_GetAtomicInt(&ticks_started)) {
+    if (!SDL_AtomicLoadIntAcquire(&ticks_started)) {
         SDL_InitTicks();
     }
 
@@ -696,8 +696,12 @@ Uint64 SDL_GetTicksNS_Raw(void)
 #ifdef USE_128BIT_MATH
     value = (Uint64)(((Uint128)starting_value * tick_numerator_ns) >> 32);
 #else
-    value = (starting_value / tick_denominator_ns) * tick_numerator_ns +
-            (starting_value % tick_denominator_ns) * tick_numerator_ns / tick_denominator_ns;
+    if (tick_denominator_ns == 1u) {
+        value = starting_value * (Uint64)tick_numerator_ns;
+    } else {
+        value = (starting_value / tick_denominator_ns) * tick_numerator_ns +
+                (starting_value % tick_denominator_ns) * tick_numerator_ns / tick_denominator_ns;
+    }
 #endif
     return value;
 }
@@ -721,7 +725,7 @@ Uint64 SDL_GetTicks(void)
         return SDL_NS_TO_MS(SDL_GetTicksNS());
     }
 
-    if (!SDL_GetAtomicInt(&ticks_started)) {
+    if (!SDL_AtomicLoadIntAcquire(&ticks_started)) {
         SDL_InitTicks();
     }
 
@@ -729,8 +733,12 @@ Uint64 SDL_GetTicks(void)
 #ifdef USE_128BIT_MATH
     value = (Uint64)(((Uint128)starting_value * tick_numerator_ms) >> 32);
 #else
-    value = (starting_value / tick_denominator_ms) * tick_numerator_ms +
-            (starting_value % tick_denominator_ms) * tick_numerator_ms / tick_denominator_ms;
+    if (tick_numerator_ms == 1u) {
+        value = starting_value / tick_denominator_ms;
+    } else {
+        value = (starting_value / tick_denominator_ms) * tick_numerator_ms +
+                (starting_value % tick_denominator_ms) * tick_numerator_ms / tick_denominator_ms;
+    }
 #endif
     return value;
 }

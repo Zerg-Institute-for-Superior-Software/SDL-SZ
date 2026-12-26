@@ -2132,11 +2132,546 @@ int SDL_swprintf(SDL_OUT_Z_CAP(maxlen) wchar_t *text, size_t maxlen, SDL_PRINTF_
     return result;
 }
 
+/* Fast zero-alloc single-pass C-locale formatter for common specifiers
+ * (%d/%i/%u/%x/%X/%o/%s/%c/%f/%F/%%). Returns -1 on any exotic or ambiguous
+ * specifier so the caller falls back cleanly to vsnprintf / full formatter. */
+static const char sdl_digits200[200] = {
+    '0','0','0','1','0','2','0','3','0','4','0','5','0','6','0','7','0','8','0','9',
+    '1','0','1','1','1','2','1','3','1','4','1','5','1','6','1','7','1','8','1','9',
+    '2','0','2','1','2','2','2','3','2','4','2','5','2','6','2','7','2','8','2','9',
+    '3','0','3','1','3','2','3','3','3','4','3','5','3','6','3','7','3','8','3','9',
+    '4','0','4','1','4','2','4','3','4','4','4','5','4','6','4','7','4','8','4','9',
+    '5','0','5','1','5','2','5','3','5','4','5','5','5','6','5','7','5','8','5','9',
+    '6','0','6','1','6','2','6','3','6','4','6','5','6','6','6','7','6','8','6','9',
+    '7','0','7','1','7','2','7','3','7','4','7','5','7','6','7','7','7','8','7','9',
+    '8','0','8','1','8','2','8','3','8','4','8','5','8','6','8','7','8','8','8','9',
+    '9','0','9','1','9','2','9','3','9','4','9','5','9','6','9','7','9','8','9','9'
+};
+
+static SDL_FORCE_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
+{
+    char *p = end;
+    while (val >= 100000000ULL) {
+        const Uint64 q = val / 100ULL;
+        const unsigned rem = (unsigned)(val - q * 100ULL);
+        val = q;
+        p -= 2;
+        p[0] = sdl_digits200[rem * 2u];
+        p[1] = sdl_digits200[rem * 2u + 1u];
+    }
+    Uint32 v32 = (Uint32)val;
+    while (v32 >= 100u) {
+        const Uint32 q = v32 / 100u;
+        const unsigned rem = (unsigned)(v32 - q * 100u);
+        v32 = q;
+        p -= 2;
+        p[0] = sdl_digits200[rem * 2u];
+        p[1] = sdl_digits200[rem * 2u + 1u];
+    }
+    if (v32 >= 10u) {
+        p -= 2;
+        p[0] = sdl_digits200[v32 * 2u];
+        p[1] = sdl_digits200[v32 * 2u + 1u];
+    } else {
+        *--p = (char)('0' + v32);
+    }
+    return (size_t)(end - p);
+}
+
+static SDL_FORCE_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out_len, const char *src, size_t n)
+{
+    const size_t pos = *out_len;
+    if (pos < limit) {
+        const size_t avail = limit - pos;
+        const size_t copy = (n < avail) ? n : avail;
+        if (copy > 0) {
+            SDL_memcpy(text + pos, src, copy);
+        }
+    }
+    *out_len = pos + n;
+}
+
+static SDL_FORCE_INLINE void sdl_fast_emit_rep(char *text, size_t limit, size_t *out_len, char ch, size_t n)
+{
+    const size_t pos = *out_len;
+    if (pos < limit) {
+        const size_t avail = limit - pos;
+        const size_t copy = (n < avail) ? n : avail;
+        if (copy > 0) {
+            SDL_memset(text + pos, (unsigned char)ch, copy);
+        }
+    }
+    *out_len = pos + n;
+}
+
+static int SDL_vsnprintf_fast(char *text, size_t maxlen, const char *fmt, va_list ap)
+{
+    const size_t limit = (text && maxlen > 0) ? (maxlen - 1u) : 0u;
+    size_t out_len = 0;
+    const char *p = fmt;
+
+    while (*p) {
+        const char *lit = p;
+        while (*p && *p != '%') {
+            ++p;
+        }
+        if (p != lit) {
+            sdl_fast_emit(text, limit, &out_len, lit, (size_t)(p - lit));
+        }
+        if (*p != '%') {
+            break;
+        }
+        ++p;
+        if (*p == '%') {
+            if (out_len < limit) {
+                text[out_len] = '%';
+            }
+            ++out_len;
+            ++p;
+            continue;
+        }
+
+        bool left_justify = false;
+        bool force_sign = false;
+        bool space_sign = false;
+        bool alt_form = false;
+        bool pad_zeroes = false;
+        for (;;) {
+            if (*p == '-') {
+                left_justify = true;
+            } else if (*p == '+') {
+                force_sign = true;
+            } else if (*p == ' ') {
+                space_sign = true;
+            } else if (*p == '#') {
+                alt_form = true;
+            } else if (*p == '0') {
+                pad_zeroes = true;
+            } else {
+                break;
+            }
+            ++p;
+        }
+
+        int width = 0;
+        if (*p >= '0' && *p <= '9') {
+            while (*p >= '0' && *p <= '9') {
+                if (width > 100000) {
+                    return -1;
+                }
+                width = width * 10 + (*p - '0');
+                ++p;
+            }
+            if (*p == '$') {
+                return -1;
+            }
+        } else if (*p == '*') {
+            ++p;
+            if (*p >= '0' && *p <= '9') {
+                return -1;
+            }
+            width = va_arg(ap, int);
+            if (width < 0) {
+                if (width < -1000000) {
+                    return -1;
+                }
+                left_justify = true;
+                width = -width;
+            } else if (width > 1000000) {
+                return -1;
+            }
+        }
+        if (left_justify) {
+            pad_zeroes = false;
+        }
+
+        bool has_prec = false;
+        int prec = -1;
+        if (*p == '.') {
+            has_prec = true;
+            prec = 0;
+            ++p;
+            if (*p >= '0' && *p <= '9') {
+                while (*p >= '0' && *p <= '9') {
+                    if (prec > 100000) {
+                        return -1;
+                    }
+                    prec = prec * 10 + (*p - '0');
+                    ++p;
+                }
+            } else if (*p == '*') {
+                ++p;
+                if (*p >= '0' && *p <= '9') {
+                    return -1;
+                }
+                prec = va_arg(ap, int);
+                if (prec < 0) {
+                    has_prec = false;
+                    prec = -1;
+                } else if (prec > 1000000) {
+                    return -1;
+                }
+            }
+        }
+
+        enum { LEN_NONE, LEN_HH, LEN_H, LEN_L, LEN_LL, LEN_Z } len_mod = LEN_NONE;
+        if (*p == 'h') {
+            ++p;
+            if (*p == 'h') {
+                ++p;
+                len_mod = LEN_HH;
+            } else {
+                len_mod = LEN_H;
+            }
+        } else if (*p == 'l') {
+            ++p;
+            if (*p == 'l') {
+                ++p;
+                len_mod = LEN_LL;
+            } else {
+                len_mod = LEN_L;
+            }
+        } else if (*p == 'z' || *p == 't') {
+            ++p;
+            len_mod = LEN_Z;
+        } else if (*p == 'j') {
+            ++p;
+            len_mod = LEN_LL;
+        } else if (*p == 'I' && p[1] == '6' && p[2] == '4') {
+            p += 3;
+            len_mod = LEN_LL;
+        } else if (*p == 'L') {
+            return -1;
+        }
+
+        const char spec = *p++;
+        switch (spec) {
+        case 's': {
+            if (len_mod != LEN_NONE) {
+                return -1;
+            }
+            const char *s = va_arg(ap, const char *);
+            if (!s) {
+                return -1;
+            }
+            const size_t slen = has_prec ? SDL_strnlen(s, (size_t)prec) : SDL_strlen(s);
+            const size_t pad = ((size_t)width > slen) ? ((size_t)width - slen) : 0u;
+            if (!left_justify && pad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', pad);
+            }
+            if (slen > 0) {
+                sdl_fast_emit(text, limit, &out_len, s, slen);
+            }
+            if (left_justify && pad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', pad);
+            }
+            break;
+        }
+        case 'c': {
+            if (len_mod != LEN_NONE) {
+                return -1;
+            }
+            const char ch = (char)va_arg(ap, int);
+            const size_t pad = (width > 1) ? (size_t)(width - 1) : 0u;
+            if (!left_justify && pad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', pad);
+            }
+            if (out_len < limit) {
+                text[out_len] = ch;
+            }
+            ++out_len;
+            if (left_justify && pad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', pad);
+            }
+            break;
+        }
+        case 'd':
+        case 'i': {
+            Sint64 sval;
+            switch (len_mod) {
+            case LEN_HH: sval = (signed char)va_arg(ap, int); break;
+            case LEN_H:  sval = (short)va_arg(ap, int); break;
+            case LEN_NONE: sval = va_arg(ap, int); break;
+            case LEN_L:  sval = va_arg(ap, long); break;
+            case LEN_LL: sval = va_arg(ap, long long); break;
+            case LEN_Z:  sval = (ptrdiff_t)va_arg(ap, size_t); break;
+            default: return -1;
+            }
+            char sign = 0;
+            Uint64 uval;
+            if (sval < 0) {
+                sign = '-';
+                uval = (Uint64)0 - (Uint64)sval;
+            } else {
+                uval = (Uint64)sval;
+                if (force_sign) {
+                    sign = '+';
+                } else if (space_sign) {
+                    sign = ' ';
+                }
+            }
+            if (has_prec) {
+                pad_zeroes = false;
+            }
+            char buf[32];
+            size_t dlen = 0;
+            if (!(uval == 0 && has_prec && prec == 0)) {
+                dlen = sdl_u64_to_dec_rev(uval, buf + sizeof(buf));
+            }
+            const size_t pzeros = (has_prec && (size_t)prec > dlen) ? ((size_t)prec - dlen) : 0u;
+            const size_t sign_len = sign ? 1u : 0u;
+            const size_t total = sign_len + pzeros + dlen;
+            const size_t wpad = ((size_t)width > total) ? ((size_t)width - total) : 0u;
+            if (!left_justify && !pad_zeroes && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', wpad);
+            }
+            if (sign) {
+                if (out_len < limit) {
+                    text[out_len] = sign;
+                }
+                ++out_len;
+            }
+            const size_t zpad = pzeros + ((!left_justify && pad_zeroes) ? wpad : 0u);
+            if (zpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, '0', zpad);
+            }
+            if (dlen > 0) {
+                sdl_fast_emit(text, limit, &out_len, buf + sizeof(buf) - dlen, dlen);
+            }
+            if (left_justify && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', wpad);
+            }
+            break;
+        }
+        case 'u':
+        case 'x':
+        case 'X':
+        case 'o': {
+            Uint64 uval;
+            switch (len_mod) {
+            case LEN_HH: uval = (unsigned char)va_arg(ap, unsigned int); break;
+            case LEN_H:  uval = (unsigned short)va_arg(ap, unsigned int); break;
+            case LEN_NONE: uval = va_arg(ap, unsigned int); break;
+            case LEN_L:  uval = va_arg(ap, unsigned long); break;
+            case LEN_LL: uval = va_arg(ap, unsigned long long); break;
+            case LEN_Z:  uval = (Uint64)va_arg(ap, size_t); break;
+            default: return -1;
+            }
+            if (has_prec) {
+                pad_zeroes = false;
+            }
+            char buf[32];
+            size_t dlen = 0;
+            const char *prefix = "";
+            size_t plen = 0;
+            if (spec == 'u') {
+                if (!(uval == 0 && has_prec && prec == 0)) {
+                    dlen = sdl_u64_to_dec_rev(uval, buf + sizeof(buf));
+                }
+            } else if (spec == 'x' || spec == 'X') {
+                const char *hex = (spec == 'x') ? "0123456789abcdef" : "0123456789ABCDEF";
+                if (alt_form && uval != 0) {
+                    prefix = (spec == 'x') ? "0x" : "0X";
+                    plen = 2u;
+                }
+                if (!(uval == 0 && has_prec && prec == 0)) {
+                    char *bp = buf + sizeof(buf);
+                    Uint64 v = uval;
+                    do {
+                        *--bp = hex[v & 0xFu];
+                        v >>= 4;
+                    } while (v != 0);
+                    dlen = (size_t)((buf + sizeof(buf)) - bp);
+                }
+            } else { /* 'o' */
+                if (!(uval == 0 && has_prec && prec == 0)) {
+                    char *bp = buf + sizeof(buf);
+                    Uint64 v = uval;
+                    do {
+                        *--bp = (char)('0' + (v & 7u));
+                        v >>= 3;
+                    } while (v != 0);
+                    dlen = (size_t)((buf + sizeof(buf)) - bp);
+                }
+                if (alt_form && (uval != 0 || (has_prec && prec == 0))) {
+                    if (!(has_prec && (size_t)prec > dlen)) {
+                        prefix = "0";
+                        plen = 1u;
+                    }
+                }
+            }
+            const size_t pzeros = (has_prec && (size_t)prec > dlen) ? ((size_t)prec - dlen) : 0u;
+            const size_t total = plen + pzeros + dlen;
+            const size_t wpad = ((size_t)width > total) ? ((size_t)width - total) : 0u;
+            if (!left_justify && !pad_zeroes && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', wpad);
+            }
+            if (plen > 0) {
+                sdl_fast_emit(text, limit, &out_len, prefix, plen);
+            }
+            const size_t zpad = pzeros + ((!left_justify && pad_zeroes) ? wpad : 0u);
+            if (zpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, '0', zpad);
+            }
+            if (dlen > 0) {
+                sdl_fast_emit(text, limit, &out_len, buf + sizeof(buf) - dlen, dlen);
+            }
+            if (left_justify && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', wpad);
+            }
+            break;
+        }
+        case 'f':
+        case 'F': {
+            if (len_mod != LEN_NONE && len_mod != LEN_L) {
+                return -1;
+            }
+            const double dval = va_arg(ap, double);
+            const int fprec = has_prec ? prec : 6;
+            Uint64 dbits = 0;
+            SDL_memcpy(&dbits, &dval, sizeof(dbits));
+            if (((dbits & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) || fprec > 9) {
+                return -1;
+            }
+            const bool neg = (dbits >> 63) != 0;
+            const double aval = neg ? -dval : dval;
+            const double max_fast = (fprec <= 6) ? 1e9 : 1e6;
+            if (aval >= max_fast) {
+                return -1;
+            }
+
+            static const double pow10_d[10] = {
+                1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9
+            };
+            static const Uint64 pow10_u64[10] = {
+                1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL,
+                100000ULL, 1000000ULL, 10000000ULL, 100000000ULL, 1000000000ULL
+            };
+            static const Uint64 pow5_u64[10] = {
+                1ULL, 5ULL, 25ULL, 125ULL, 625ULL,
+                3125ULL, 15625ULL, 78125ULL, 390625ULL, 1953125ULL
+            };
+
+            Uint64 ip = (Uint64)aval;
+            const double fp = aval - (double)ip;
+            const double fscaled = fp * pow10_d[fprec];
+            Uint64 k = (Uint64)fscaled;
+            const double rem = fscaled - (double)k;
+
+            if (rem > 0.500001) {
+                ++k;
+            } else if (rem >= 0.499999) {
+                if (rem == 0.5) {
+                    const Uint64 num = 2ULL * k + 1ULL;
+                    if (fprec == 0) {
+                        /* fp == 0.5 is exact; round half to even on ip */
+                        if (ip & 1ULL) {
+                            ++k;
+                        }
+                    } else if ((num % pow5_u64[fprec]) == 0 &&
+                               (fp * (double)(1ULL << (fprec + 1)) == (double)(num / pow5_u64[fprec]))) {
+                        if (k & 1ULL) {
+                            ++k;
+                        }
+                    } else {
+                        return -1;
+                    }
+                } else {
+                    return -1;
+                }
+            }
+
+            if (k >= pow10_u64[fprec]) {
+                k = 0;
+                ++ip;
+            }
+
+            char sign = 0;
+            if (neg) {
+                sign = '-';
+            } else if (force_sign) {
+                sign = '+';
+            } else if (space_sign) {
+                sign = ' ';
+            }
+
+            char ibuf[24];
+            const size_t ilen = sdl_u64_to_dec_rev(ip, ibuf + sizeof(ibuf));
+            const bool emit_dot = (fprec > 0) || alt_form;
+            const size_t total = (sign ? 1u : 0u) + ilen + (emit_dot ? 1u : 0u) + (size_t)fprec;
+            const size_t wpad = ((size_t)width > total) ? ((size_t)width - total) : 0u;
+
+            if (!left_justify && !pad_zeroes && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', wpad);
+            }
+            if (sign) {
+                if (out_len < limit) {
+                    text[out_len] = sign;
+                }
+                ++out_len;
+            }
+            if (!left_justify && pad_zeroes && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, '0', wpad);
+            }
+            sdl_fast_emit(text, limit, &out_len, ibuf + sizeof(ibuf) - ilen, ilen);
+            if (emit_dot) {
+                if (out_len < limit) {
+                    text[out_len] = '.';
+                }
+                ++out_len;
+            }
+            if (fprec > 0) {
+                char fbuf[16];
+                char *fp_end = fbuf + sizeof(fbuf);
+                char *fp_cur = fp_end;
+                Uint32 fv = (Uint32)k;
+                int rem_digits = fprec;
+                while (rem_digits >= 2) {
+                    const Uint32 q = fv / 100u;
+                    const unsigned r2 = (unsigned)(fv - q * 100u);
+                    fv = q;
+                    fp_cur -= 2;
+                    fp_cur[0] = sdl_digits200[r2 * 2u];
+                    fp_cur[1] = sdl_digits200[r2 * 2u + 1u];
+                    rem_digits -= 2;
+                }
+                if (rem_digits == 1) {
+                    *--fp_cur = (char)('0' + (fv % 10u));
+                }
+                sdl_fast_emit(text, limit, &out_len, fp_cur, (size_t)fprec);
+            }
+            if (left_justify && wpad > 0) {
+                sdl_fast_emit_rep(text, limit, &out_len, ' ', wpad);
+            }
+            break;
+        }
+        default:
+            return -1;
+        }
+
+        if (out_len > (size_t)SDL_MAX_SINT32) {
+            return -1;
+        }
+    }
+
+    if (text && maxlen > 0) {
+        text[(out_len < limit) ? out_len : limit] = '\0';
+    }
+    return (int)out_len;
+}
+
 #if defined(HAVE_VSNPRINTF)
 int SDL_vsnprintf(SDL_OUT_Z_CAP(maxlen) char *text, size_t maxlen, const char *fmt, va_list ap)
 {
     if (!fmt) {
         fmt = "";
+    }
+    va_list ap_fast;
+    va_copy(ap_fast, ap);
+    const int fast_res = SDL_vsnprintf_fast(text, maxlen, fmt, ap_fast);
+    va_end(ap_fast);
+    if (fast_res >= 0) {
+        return fast_res;
     }
     return vsnprintf(text, maxlen, fmt, ap);
 }

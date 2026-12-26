@@ -49,10 +49,23 @@ typedef struct
     SDL_Mutex *lock;
 } SDL_Properties;
 
+#define SDL_PROPERTIES_FAST_SLOTS 1024u
+
 static SDL_InitState SDL_properties_init;
 static SDL_HashTable *SDL_properties;
+static void *SDL_properties_fast[SDL_PROPERTIES_FAST_SLOTS];
 static SDL_AtomicU32 SDL_last_properties_id;
 static SDL_AtomicU32 SDL_global_properties;
+
+static SDL_FORCE_INLINE SDL_Properties *SDL_LookupProperties(SDL_PropertiesID props)
+{
+    if (props < SDL_PROPERTIES_FAST_SLOTS) {
+        return (SDL_Properties *)SDL_AtomicLoadPtrAcquire(&SDL_properties_fast[props]);
+    }
+    SDL_Properties *properties = NULL;
+    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties);
+    return properties;
+}
 
 
 // The cleanup function might change the group that the property is in, so when replacing the contents
@@ -150,6 +163,9 @@ void SDL_QuitProperties(void)
     //  which isn't allowed with rwlocks. So manually iterate and free everything.
     SDL_HashTable *properties = SDL_properties;
     SDL_properties = NULL;
+    for (Uint32 i = 0; i < SDL_PROPERTIES_FAST_SLOTS; ++i) {
+        SDL_SetAtomicPointer(&SDL_properties_fast[i], NULL);
+    }
     SDL_IterateHashTable(properties, FreeOneProperties, NULL);
     SDL_DestroyHashTable(properties);
 
@@ -224,6 +240,10 @@ SDL_PropertiesID SDL_CreateProperties(void)
     if (!SDL_InsertIntoHashTable(SDL_properties, (const void *)(uintptr_t)props, properties, false)) {
         SDL_FreeProperties(properties);
         return 0;
+    }
+
+    if (props < SDL_PROPERTIES_FAST_SLOTS) {
+        SDL_SetAtomicPointer(&SDL_properties_fast[props], properties);
     }
 
     return props;  // All done!
@@ -322,14 +342,11 @@ bool SDL_CopyProperties(SDL_PropertiesID src, SDL_PropertiesID dst)
         return SDL_InvalidParamError("dst");
     }
 
-    SDL_Properties *src_properties = NULL;
-    SDL_Properties *dst_properties = NULL;
-
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)src, (const void **)&src_properties);
+    SDL_Properties *src_properties = SDL_LookupProperties(src);
     CHECK_PARAM(!src_properties) {
         return SDL_InvalidParamError("src");
     }
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)dst, (const void **)&dst_properties);
+    SDL_Properties *dst_properties = SDL_LookupProperties(dst);
     CHECK_PARAM(!dst_properties) {
         return SDL_InvalidParamError("dst");
     }
@@ -365,13 +382,11 @@ bool SDL_CopyProperties(SDL_PropertiesID src, SDL_PropertiesID dst)
 
 bool SDL_LockProperties(SDL_PropertiesID props)
 {
-    SDL_Properties *properties = NULL;
-
     CHECK_PARAM(!props) {
         return SDL_InvalidParamError("props");
     }
 
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties);
+    SDL_Properties *properties = SDL_properties ? SDL_LookupProperties(props) : NULL;
     CHECK_PARAM(!properties) {
         return SDL_InvalidParamError("props");
     }
@@ -382,13 +397,11 @@ bool SDL_LockProperties(SDL_PropertiesID props)
 
 void SDL_UnlockProperties(SDL_PropertiesID props)
 {
-    SDL_Properties *properties = NULL;
-
     if (!props || !SDL_properties) {
         return;
     }
 
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties);
+    SDL_Properties *properties = SDL_LookupProperties(props);
     if (!properties) {
         return;
     }
@@ -405,7 +418,7 @@ static bool SDL_SetupPropertyAssignment(SDL_PropertiesID props, const char *name
         return SDL_InvalidParamError("name");
     }
 
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)properties);
+    *properties = SDL_properties ? SDL_LookupProperties(props) : NULL;
     if (!(*properties)) {
         return SDL_InvalidParamError("props");
     }
@@ -667,7 +680,7 @@ bool SDL_HasProperty(SDL_PropertiesID props, const char *name)
     return (SDL_GetPropertyType(props, name) != SDL_PROPERTY_TYPE_INVALID);
 }
 
-static bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL_Properties **properties)
+static SDL_FORCE_INLINE bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL_Properties **properties)
 {
     if (!props || !SDL_properties) {
         return false;
@@ -676,16 +689,17 @@ static bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL
         return false;
     }
 
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)properties);
-    if (!(*properties)) {
+    SDL_Properties *p = SDL_LookupProperties(props);
+    if (!p) {
         return false;
     }
 
-    SDL_LockMutex((*properties)->lock);
+    SDL_LockMutex(p->lock);
+    *properties = p;
     return true;
 }
 
-static void SDL_CleanupPropertyQuery(SDL_Properties *properties)
+static SDL_FORCE_INLINE void SDL_CleanupPropertyQuery(SDL_Properties *properties)
 {
     SDL_UnlockMutex(properties->lock);
 }
@@ -699,7 +713,7 @@ void *SDL_LockAndGetPointerProperty(SDL_PropertiesID props, const char *name, vo
     }
     *out_handle = properties;
     SDL_Property *property = NULL;
-    if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+    if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
         if (property->type == SDL_PROPERTY_TYPE_POINTER) {
             return property->value.pointer_value;
         }
@@ -721,7 +735,7 @@ SDL_PropertyType SDL_GetPropertyType(SDL_PropertiesID props, const char *name)
 
     if (SDL_SetupPropertyQuery(props, name, &properties)) {
         SDL_Property *property = NULL;
-        if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
             type = property->type;
         }
         SDL_CleanupPropertyQuery(properties);
@@ -740,7 +754,7 @@ void *SDL_GetPointerProperty(SDL_PropertiesID props, const char *name, void *def
     // freed from another thread after it is returned here.
     if (SDL_SetupPropertyQuery(props, name, &properties)) {
         SDL_Property *property = NULL;
-        if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
             if (property->type == SDL_PROPERTY_TYPE_POINTER) {
                 value = property->value.pointer_value;
             }
@@ -758,7 +772,7 @@ const char *SDL_GetStringProperty(SDL_PropertiesID props, const char *name, cons
 
     if (SDL_SetupPropertyQuery(props, name, &properties)) {
         SDL_Property *property = NULL;
-        if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
             switch (property->type) {
             case SDL_PROPERTY_TYPE_STRING:
                 value = property->value.string_value;
@@ -803,7 +817,7 @@ Sint64 SDL_GetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 de
 
     if (SDL_SetupPropertyQuery(props, name, &properties)) {
         SDL_Property *property = NULL;
-        if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
             switch (property->type) {
             case SDL_PROPERTY_TYPE_STRING:
                 value = (Sint64)SDL_strtoll(property->value.string_value, NULL, 0);
@@ -834,7 +848,7 @@ float SDL_GetFloatProperty(SDL_PropertiesID props, const char *name, float defau
 
     if (SDL_SetupPropertyQuery(props, name, &properties)) {
         SDL_Property *property = NULL;
-        if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
             switch (property->type) {
             case SDL_PROPERTY_TYPE_STRING:
                 value = (float)SDL_atof(property->value.string_value);
@@ -865,7 +879,7 @@ bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool defau
 
     if (SDL_SetupPropertyQuery(props, name, &properties)) {
         SDL_Property *property = NULL;
-        if (SDL_FindInHashTable(properties->props, name, (const void **)&property)) {
+        if (SDL_FindInHashTableString(properties->props, name, (const void **)&property)) {
             switch (property->type) {
             case SDL_PROPERTY_TYPE_STRING:
                 value = SDL_GetStringBoolean(property->value.string_value, default_value);
@@ -905,12 +919,11 @@ bool SDL_ClearProperty(SDL_PropertiesID props, const char *name)
 
 int SDL_GetNumProperties(SDL_PropertiesID props)
 {
-    if (!props) {
+    if (!props || !SDL_properties) {
         return 0;
     }
 
-    SDL_Properties *properties = NULL;
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties);
+    SDL_Properties *properties = SDL_LookupProperties(props);
     if (!properties) {
         return 0;
     }
@@ -924,8 +937,6 @@ int SDL_GetNumProperties(SDL_PropertiesID props)
 
 bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCallback callback, void *userdata)
 {
-    SDL_Properties *properties = NULL;
-
     CHECK_PARAM(!props) {
         return SDL_InvalidParamError("props");
     }
@@ -933,7 +944,7 @@ bool SDL_EnumerateProperties(SDL_PropertiesID props, SDL_EnumeratePropertiesCall
         return SDL_InvalidParamError("callback");
     }
 
-    SDL_FindInHashTable(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties);
+    SDL_Properties *properties = SDL_properties ? SDL_LookupProperties(props) : NULL;
     CHECK_PARAM(!properties) {
         return SDL_InvalidParamError("props");
     }
@@ -1005,6 +1016,9 @@ void SDL_DestroyProperties(SDL_PropertiesID props)
         //  concurrent SDL_DestroyProperties() calls cannot double-free.
         SDL_Properties *properties = NULL;
         if (SDL_RemoveFromHashTableValue(SDL_properties, (const void *)(uintptr_t)props, (const void **)&properties)) {
+            if (props < SDL_PROPERTIES_FAST_SLOTS) {
+                SDL_SetAtomicPointer(&SDL_properties_fast[props], NULL);
+            }
             SDL_FreeProperties(properties);
         }
     }

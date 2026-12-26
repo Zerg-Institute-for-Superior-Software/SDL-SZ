@@ -219,27 +219,65 @@ void SDL_DestroyMutex(SDL_Mutex *mutex)
     }
 }
 
-void SDL_LockMutex(SDL_Mutex *mutex)
+void SDL_LockMutex(SDL_Mutex *mutex) SDL_NO_THREAD_SAFETY_ANALYSIS
 {
     if (mutex) {
-        SDL_mutex_impl_active.Lock(mutex);
+        if (SDL_mutex_impl_active.Type == SDL_MUTEX_SRW) {
+            SDL_mutex_srw *m = (SDL_mutex_srw *)mutex;
+            const DWORD this_thread = GetCurrentThreadId();
+            if (m->owner == this_thread) {
+                ++m->count;
+            } else {
+                pAcquireSRWLockExclusive(&m->srw);
+                SDL_assert(m->count == 0 && m->owner == 0);
+                m->owner = this_thread;
+                m->count = 1;
+            }
+        } else {
+            SDL_mutex_impl_active.Lock(mutex);
+        }
     }
 }
 
 bool SDL_TryLockMutex(SDL_Mutex *mutex)
 {
-    bool result = true;
-
-    if (mutex) {
-        result = SDL_mutex_impl_active.TryLock(mutex);
+    if (!mutex) {
+        return true;
     }
-    return result;
+    if (SDL_mutex_impl_active.Type == SDL_MUTEX_SRW) {
+        SDL_mutex_srw *m = (SDL_mutex_srw *)mutex;
+        const DWORD this_thread = GetCurrentThreadId();
+        if (m->owner == this_thread) {
+            ++m->count;
+            return true;
+        }
+        if (pTryAcquireSRWLockExclusive(&m->srw) != 0) {
+            SDL_assert(m->count == 0 && m->owner == 0);
+            m->owner = this_thread;
+            m->count = 1;
+            return true;
+        }
+        return false;
+    }
+    return SDL_mutex_impl_active.TryLock(mutex);
 }
 
-void SDL_UnlockMutex(SDL_Mutex *mutex)
+void SDL_UnlockMutex(SDL_Mutex *mutex) SDL_NO_THREAD_SAFETY_ANALYSIS
 {
     if (mutex) {
-        SDL_mutex_impl_active.Unlock(mutex);
+        if (SDL_mutex_impl_active.Type == SDL_MUTEX_SRW) {
+            SDL_mutex_srw *m = (SDL_mutex_srw *)mutex;
+            if (m->owner == GetCurrentThreadId()) {
+                if (--m->count == 0) {
+                    m->owner = 0;
+                    pReleaseSRWLockExclusive(&m->srw);
+                }
+            } else {
+                SDL_assert(!"mutex not owned by this thread");
+            }
+        } else {
+            SDL_mutex_impl_active.Unlock(mutex);
+        }
     }
 }
 

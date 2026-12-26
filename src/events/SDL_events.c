@@ -1356,7 +1356,9 @@ static int SDL_AddEvent(SDL_Event *event)
 // Remove an event from the queue -- called with the queue locked
 static void SDL_CutEvent(SDL_EventEntry *entry)
 {
-    SDL_TransferTemporaryMemoryFromEvent(entry);
+    if (entry->memory) {
+        SDL_TransferTemporaryMemoryFromEvent(entry);
+    }
 
     if (entry->prev) {
         entry->prev->next = entry->next;
@@ -1514,7 +1516,7 @@ static int SDL_PeepEventsInternal(SDL_Event *events, int numevents, SDL_EventAct
                         if (events == NULL || action != SDL_GETEVENT) {
                             ++sentinels_expected;
                         }
-                        if (SDL_GetAtomicInt(&SDL_sentinel_pending) > sentinels_expected) {
+                        if (SDL_AtomicLoadIntAcquire(&SDL_sentinel_pending) > sentinels_expected) {
                             // Skip it, there's another one pending
                             continue;
                         }
@@ -1968,6 +1970,33 @@ void SDL_PumpEvents(void)
 
 bool SDL_PollEvent(SDL_Event *event)
 {
+    if (event && SDL_AtomicLoadIntAcquire(&SDL_sentinel_pending) > 0) {
+        bool got_event = false;
+        SDL_LockMutex(SDL_EventQ.lock);
+        if (!SDL_EventQ.active) {
+            SDL_SetError("The event system has been shut down");
+        } else {
+            SDL_EventEntry *entry = SDL_EventQ.head;
+            while (entry) {
+                const Uint32 type = entry->event.type;
+                if (type == SDL_EVENT_POLL_SENTINEL) {
+                    SDL_EventEntry *next = entry->next;
+                    SDL_CutEvent(entry);
+                    if (SDL_AtomicLoadIntAcquire(&SDL_sentinel_pending) > 0) {
+                        entry = next;
+                        continue;
+                    }
+                    break;
+                }
+                SDL_copyp(event, &entry->event);
+                SDL_CutEvent(entry);
+                got_event = true;
+                break;
+            }
+        }
+        SDL_UnlockMutex(SDL_EventQ.lock);
+        return got_event;
+    }
     return SDL_WaitEventTimeoutNS(event, 0);
 }
 
@@ -2158,7 +2187,7 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
     }
 
     // If there isn't a poll sentinel event pending, pump events and add one
-    if (SDL_GetAtomicInt(&SDL_sentinel_pending) == 0) {
+    if (SDL_AtomicLoadIntAcquire(&SDL_sentinel_pending) == 0) {
         SDL_PumpEventsInternal(true);
     }
 
@@ -2304,10 +2333,19 @@ bool SDL_PushEvent(SDL_Event *event)
         return false;
     }
 
-    if (SDL_PeepEvents(event, 1, SDL_ADDEVENT, 0, 0) <= 0) {
+    bool added = false;
+    SDL_LockMutex(SDL_EventQ.lock);
+    if (SDL_EventQ.active) {
+        added = (SDL_AddEvent(event) > 0);
+    }
+    SDL_UnlockMutex(SDL_EventQ.lock);
+
+    if (!added) {
         return false;
     }
-
+    if (event->type != SDL_EVENT_POLL_SENTINEL && SDL_AtomicLoadPtrRelaxed(&SDL_wakeup_device)) {
+        SDL_SendWakeupEvent();
+    }
     return true;
 }
 

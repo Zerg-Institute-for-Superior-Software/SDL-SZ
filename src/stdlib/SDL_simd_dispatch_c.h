@@ -34,6 +34,7 @@ typedef struct SDL_SIMDDispatchTable
     void (*fn_yuv420_to_rgba32_row)(Uint8 *dst_rgba, const Uint8 *y_row, const Uint8 *u_row, const Uint8 *v_row, size_t width);
     void (*fn_audio_f32_to_s16)(Sint16 *dst, const float *src, size_t num_samples);
     Uint32 (*fn_crc32)(Uint32 crc, const Uint8 *data, size_t len);
+    void (*fn_stream_copy)(void *dst, const void *src, size_t len);
 } SDL_SIMDDispatchTable;
 
 extern const SDL_SIMDDispatchTable *SDL_GetSIMDDispatchTable(void);
@@ -45,5 +46,6 @@ extern void SDL_SIMDDispatch_ColorKeyCopy32(Uint32 *dst, const Uint32 *src, size
 extern void SDL_SIMDDispatch_YUV420ToRGBA32Row(Uint8 *dst_rgba, const Uint8 *y_row, const Uint8 *u_row, const Uint8 *v_row, size_t width);
 extern void SDL_SIMDDispatch_AudioF32ToS16(Sint16 *dst, const float *src, size_t num_samples);
 extern Uint32 SDL_SIMDDispatch_CRC32(Uint32 crc, const Uint8 *data, size_t len);
+extern void SDL_SIMDDispatch_StreamCopy(void *dst, const void *src, size_t len);
 
 #endif /* SDL_simd_dispatch_c_h_ */
