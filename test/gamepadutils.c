@@ -709,7 +709,7 @@ void SetGamepadImageElement(GamepadImage *ctx, int element, bool active)
 
 static void SetGamepadCapSenseImageElement(GamepadImage *ctx, int capsense_element, bool active)
 {
-    if (!ctx) {
+    if (!ctx || capsense_element < 0 || capsense_element >= SDL_GAMEPAD_CAPSENSE_ELEMENT_MAX) {
         return;
     }
 
@@ -1096,6 +1096,22 @@ static const char *capsense_names[] = {
     "R.Stick Touch",
     "L.Grip Sense",
     "R.Grip Sense",
+    "L.Bumper Touch",
+    "R.Bumper Touch",
+    "L.Trigger Touch",
+    "R.Trigger Touch",
+    "L.Thumb Touch",
+    "R.Thumb Touch",
+    "SEWN Touch",
+    "South Touch",
+    "East Touch",
+    "West Touch",
+    "North Touch",
+    "D-Pad Touch",
+    "Down Touch",
+    "Right Touch",
+    "Left Touch",
+    "Up Touch",
 };
 SDL_COMPILE_TIME_ASSERT(capsense_names, SDL_arraysize(capsense_names) == SDL_GAMEPAD_CAPSENSE_COUNT);
 

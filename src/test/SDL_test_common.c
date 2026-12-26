@@ -1597,6 +1597,22 @@ static const char *CapSenseName(const SDL_GamepadCapSenseType type)
         CAPSENSE_CASE(RIGHT_STICK);
         CAPSENSE_CASE(LEFT_GRIP);
         CAPSENSE_CASE(RIGHT_GRIP);
+        CAPSENSE_CASE(LEFT_BUMPER);
+        CAPSENSE_CASE(RIGHT_BUMPER);
+        CAPSENSE_CASE(LEFT_TRIGGER);
+        CAPSENSE_CASE(RIGHT_TRIGGER);
+        CAPSENSE_CASE(LEFT_THUMB);
+        CAPSENSE_CASE(RIGHT_THUMB);
+        CAPSENSE_CASE(SEWN);
+        CAPSENSE_CASE(SOUTH);
+        CAPSENSE_CASE(EAST);
+        CAPSENSE_CASE(WEST);
+        CAPSENSE_CASE(NORTH);
+        CAPSENSE_CASE(DPAD);
+        CAPSENSE_CASE(DOWN);
+        CAPSENSE_CASE(RIGHT);
+        CAPSENSE_CASE(LEFT);
+        CAPSENSE_CASE(UP);
 #undef CAPSENSE_CASE
     default:
         return "???";

@@ -344,6 +344,91 @@ static void release_capsense_on_removal(void)
     SDL_Quit();
 }
 
+static void extended_capsense_types(void)
+{
+    static const SDL_GamepadCapSenseType extended_types[] = {
+        SDL_GAMEPAD_CAPSENSE_LEFT_BUMPER,
+        SDL_GAMEPAD_CAPSENSE_RIGHT_BUMPER,
+        SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER,
+        SDL_GAMEPAD_CAPSENSE_RIGHT_TRIGGER,
+        SDL_GAMEPAD_CAPSENSE_LEFT_THUMB,
+        SDL_GAMEPAD_CAPSENSE_RIGHT_THUMB,
+        SDL_GAMEPAD_CAPSENSE_SEWN,
+        SDL_GAMEPAD_CAPSENSE_SOUTH,
+        SDL_GAMEPAD_CAPSENSE_EAST,
+        SDL_GAMEPAD_CAPSENSE_WEST,
+        SDL_GAMEPAD_CAPSENSE_NORTH,
+        SDL_GAMEPAD_CAPSENSE_DPAD,
+        SDL_GAMEPAD_CAPSENSE_DOWN,
+        SDL_GAMEPAD_CAPSENSE_RIGHT,
+        SDL_GAMEPAD_CAPSENSE_LEFT,
+        SDL_GAMEPAD_CAPSENSE_UP
+    };
+    SDL_VirtualJoystickDesc desc;
+    SDL_JoystickID instance_id;
+    SDL_Gamepad *gamepad;
+    SDL_Joystick *joystick;
+    size_t i;
+
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
+
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    instance_id = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE(instance_id != 0);
+    gamepad = SDL_OpenGamepad(instance_id);
+    REQUIRE(gamepad != NULL);
+    joystick = SDL_GetGamepadJoystick(gamepad);
+    REQUIRE(joystick != NULL);
+
+    CHECK(!SDL_GamepadHasCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_INVALID));
+    CHECK(!SDL_GamepadHasCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_COUNT));
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_INVALID));
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_COUNT));
+
+    SDL_LockJoysticks();
+    for (i = 0; i < SDL_arraysize(extended_types); ++i) {
+        SDL_PrivateJoystickAddCapSense(joystick, extended_types[i]);
+    }
+    SDL_SendJoystickCapSense(SDL_GetTicksNS(), joystick, SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER, true);
+    SDL_UnlockJoysticks();
+    SDL_UpdateJoysticks();
+
+    for (i = 0; i < SDL_arraysize(extended_types); ++i) {
+        CHECK(SDL_GamepadHasCapSense(gamepad, extended_types[i]));
+    }
+    CHECK(SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER));
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_RIGHT_BUMPER));
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_DPAD));
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH, SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER), 1);
+
+    SDL_LockJoysticks();
+    SDL_SendJoystickCapSense(SDL_GetTicksNS(), joystick, SDL_GAMEPAD_CAPSENSE_UP, true);
+    SDL_UnlockJoysticks();
+    SDL_UpdateJoysticks();
+    CHECK(SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_UP));
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH, SDL_GAMEPAD_CAPSENSE_UP), 1);
+
+    SDL_LockJoysticks();
+    SDL_SendJoystickCapSense(SDL_GetTicksNS(), joystick, SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER, false);
+    SDL_UnlockJoysticks();
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER));
+    CHECK(SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_UP));
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_RELEASE, SDL_GAMEPAD_CAPSENSE_LEFT_TRIGGER), 1);
+
+    REQUIRE(SDL_DetachVirtualJoystick(instance_id));
+    SDL_UpdateJoysticks();
+    CHECK(!SDL_GetGamepadCapSense(gamepad, SDL_GAMEPAD_CAPSENSE_UP));
+    CHECK_INT(CountCapSenseEvents(SDL_EVENT_GAMEPAD_CAPSENSE_RELEASE, SDL_GAMEPAD_CAPSENSE_UP), 1);
+
+    SDL_CloseGamepad(gamepad);
+    SDL_Quit();
+}
+
 static void name_without_memory(void)
 {
     static const char *expected = "Test Device";
@@ -424,6 +509,7 @@ static const RegressionCase cases[] = {
     { "guid_driver_signature", guid_driver_signature },
     { "async_update_during_video_quit", async_update_during_video_quit },
     { "release_capsense_on_removal", release_capsense_on_removal },
+    { "extended_capsense_types", extended_capsense_types },
     { "name_without_memory", name_without_memory },
     { "player_index_bounds_validation", player_index_bounds_validation },
     { NULL, NULL }
