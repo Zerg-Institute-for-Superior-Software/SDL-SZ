@@ -777,6 +777,7 @@ void SDL_Quit(void)
     SDL_QuitAutomation();
     SDL_QuitXRay();
     SDL_QuitLatency();
+    SDL_QuitPathWatch();
 
     // Quit all subsystems
 #ifdef SDL_PLATFORM_WINDOWS

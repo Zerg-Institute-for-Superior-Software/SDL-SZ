@@ -28,6 +28,8 @@
 
 #include "../SDL_sysfilesystem.h"
 #include "../../io/SDL_iostream_c.h"
+#include "../../events/SDL_events_c.h"
+#include "../../SDL_hashtable.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +42,10 @@
 #include <unistd.h>
 #ifdef HAVE_MMAP
 #include <sys/mman.h>
+#endif
+#ifdef HAVE_INOTIFY
+#include <sys/inotify.h>
+#include <poll.h>
 #endif
 
 #ifdef SDL_PLATFORM_ANDROID
@@ -1010,5 +1016,509 @@ const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size
     return NULL;
 }
 #endif // HAVE_MMAP
+
+#ifdef HAVE_INOTIFY
+typedef struct PosixWatchSub
+{
+    SDL_PathWatchCallback callback;
+    void *userdata;
+    char *path;
+    size_t path_len;
+    struct PosixWatchSub *next;
+} PosixWatchSub;
+
+typedef struct PosixWatchGroup
+{
+    int wd;
+    PosixWatchSub *subs;
+} PosixWatchGroup;
+
+typedef struct PosixWatchDispatch
+{
+    SDL_PathWatchCallback callback;
+    void *userdata;
+    char *path;
+    SDL_PathWatchEventType event_type;
+    bool send_sdl_event;
+} PosixWatchDispatch;
+
+static SDL_InitState pathwatch_init;
+static SDL_Mutex *pathwatch_lock = NULL;
+static SDL_HashTable *pathwatch_groups = NULL;
+static SDL_Thread *pathwatch_thread = NULL;
+static SDL_AtomicInt pathwatch_quit;
+static int pathwatch_inotify_fd = -1;
+static int pathwatch_wakeup_pipe[2] = { -1, -1 };
+
+static void SDLCALL DestroyPosixWatchGroup(void *userdata, const void *key, const void *value)
+{
+    PosixWatchGroup *group = (PosixWatchGroup *)value;
+    (void)userdata;
+    (void)key;
+    if (group) {
+        PosixWatchSub *sub = group->subs;
+        while (sub) {
+            PosixWatchSub *next = sub->next;
+            SDL_free(sub->path);
+            SDL_free(sub);
+            sub = next;
+        }
+        SDL_free(group);
+    }
+}
+
+static int PosixInotifyInit(void)
+{
+#ifdef HAVE_INOTIFY_INIT1
+    return inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+#else
+    int fd = inotify_init();
+    if (fd < 0) {
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFL, O_NONBLOCK);
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
+static char *PosixFormatWatchEventPath(const PosixWatchSub *sub, const char *child_name, size_t child_len, bool is_dir)
+{
+    char *result = NULL;
+    if (child_name && child_len > 0) {
+        const bool has_sep = (sub->path_len > 0) && (sub->path[sub->path_len - 1] == '/');
+        if (SDL_asprintf(&result, "%s%s%.*s%s",
+                         sub->path,
+                         has_sep ? "" : "/",
+                         (int)child_len,
+                         child_name,
+                         is_dir ? "/" : "") < 0) {
+            return NULL;
+        }
+    } else {
+        result = SDL_strdup(sub->path);
+    }
+    return result;
+}
+
+static void PosixDispatchWatchBatch(PosixWatchDispatch *batch, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (batch[i].callback) {
+            batch[i].callback(batch[i].userdata, batch[i].path, batch[i].event_type);
+        }
+        if (batch[i].send_sdl_event) {
+            SDL_SendPathWatchEvent((SDL_EventType)(SDL_EVENT_PATH_MODIFIED + batch[i].event_type), batch[i].path);
+        }
+        SDL_free(batch[i].path);
+    }
+    SDL_free(batch);
+}
+
+static int SDLCALL PosixPathWatchThread(void *userdata)
+{
+    (void)userdata;
+
+    while (SDL_GetAtomicInt(&pathwatch_quit) == 0) {
+        struct pollfd fds[2];
+        fds[0].fd = pathwatch_inotify_fd;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        fds[1].fd = pathwatch_wakeup_pipe[0];
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+
+        int prc = poll(fds, 2, -1);
+        if (prc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+
+        if (fds[1].revents & POLLIN) {
+            char drain[64];
+            while (read(pathwatch_wakeup_pipe[0], drain, sizeof(drain)) > 0) {
+            }
+            if (SDL_GetAtomicInt(&pathwatch_quit) != 0) {
+                break;
+            }
+        }
+
+        if (!(fds[0].revents & POLLIN)) {
+            continue;
+        }
+
+        for (;;) {
+            union
+            {
+                struct inotify_event align_ev;
+                Uint8 storage[4096];
+                Uint8 min_storage[sizeof(struct inotify_event) + NAME_MAX + 1];
+            } buf;
+
+            ssize_t bytes = read(pathwatch_inotify_fd, buf.storage, sizeof(buf));
+            if (bytes <= 0) {
+                if (bytes < 0 && errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+
+            size_t pos = 0;
+            const size_t total = (size_t)bytes;
+            while (pos + sizeof(struct inotify_event) <= total) {
+                struct inotify_event ev;
+                SDL_memcpy(&ev, buf.storage + pos, sizeof(ev));
+
+                const size_t avail_name = total - pos - sizeof(ev);
+                if ((size_t)ev.len > avail_name) {
+                    break;
+                }
+
+                const char *child_name = NULL;
+                size_t child_len = 0;
+                if (ev.len > 0) {
+                    child_name = (const char *)(buf.storage + pos + sizeof(ev));
+                    child_len = SDL_strnlen(child_name, ev.len);
+                }
+                pos += sizeof(ev) + (size_t)ev.len;
+
+                if (ev.mask & IN_Q_OVERFLOW) {
+                    SDL_SendPathWatchEvent(SDL_EVENT_PATH_WATCH_ERROR, NULL);
+                    continue;
+                }
+                if (ev.mask & IN_IGNORED) {
+                    continue;
+                }
+
+                int mapped_type = -1;
+                bool remove_group = false;
+
+                if (ev.mask & IN_UNMOUNT) {
+                    remove_group = true;
+                } else if (child_len > 0) {
+                    if (ev.mask & (IN_CREATE | IN_MOVED_TO)) {
+                        mapped_type = (int)SDL_PATHWATCH_CREATED;
+                    } else if (ev.mask & (IN_DELETE | IN_MOVED_FROM)) {
+                        mapped_type = (int)SDL_PATHWATCH_REMOVED;
+                    } else if (ev.mask & IN_MODIFY) {
+                        mapped_type = (int)SDL_PATHWATCH_MODIFIED;
+                    }
+                } else {
+                    if (ev.mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
+                        mapped_type = (int)SDL_PATHWATCH_REMOVED_SELF;
+                        remove_group = true;
+                    } else if (ev.mask & IN_MODIFY) {
+                        mapped_type = (int)SDL_PATHWATCH_MODIFIED;
+                    }
+                }
+
+                if (mapped_type < 0 && !remove_group) {
+                    continue;
+                }
+
+                PosixWatchDispatch *batch = NULL;
+                size_t batch_count = 0;
+
+                SDL_LockMutex(pathwatch_lock);
+                PosixWatchGroup *group = NULL;
+                if (pathwatch_groups &&
+                    SDL_FindInHashTable(pathwatch_groups, (const void *)(intptr_t)ev.wd, (const void **)&group) &&
+                    group) {
+                    if (mapped_type >= 0) {
+                        size_t nsubs = 0;
+                        for (PosixWatchSub *s = group->subs; s; s = s->next) {
+                            ++nsubs;
+                        }
+                        if (nsubs > 0) {
+                            batch = (PosixWatchDispatch *)SDL_calloc(nsubs, sizeof(*batch));
+                            if (batch) {
+                                const bool is_dir = (ev.mask & IN_ISDIR) != 0;
+                                size_t idx = 0;
+                                for (PosixWatchSub *s = group->subs; s; s = s->next) {
+                                    char *formatted = PosixFormatWatchEventPath(s, child_name, child_len, is_dir);
+                                    if (!formatted) {
+                                        continue;
+                                    }
+                                    batch[idx].callback = s->callback;
+                                    batch[idx].userdata = s->userdata;
+                                    batch[idx].path = formatted;
+                                    batch[idx].event_type = (SDL_PathWatchEventType)mapped_type;
+                                    batch[idx].send_sdl_event = (idx == 0);
+                                    ++idx;
+                                }
+                                batch_count = idx;
+                            }
+                        }
+                    }
+
+                    if (remove_group) {
+                        (void)inotify_rm_watch(pathwatch_inotify_fd, ev.wd);
+                        SDL_RemoveFromHashTable(pathwatch_groups, (const void *)(intptr_t)ev.wd);
+                    }
+                }
+                SDL_UnlockMutex(pathwatch_lock);
+
+                if (batch) {
+                    PosixDispatchWatchBatch(batch, batch_count);
+                }
+            }
+        }
+    }
+
+    SDL_FreeTemporaryMemory();
+    return 0;
+}
+
+static bool PosixEnsurePathWatchInit(void)
+{
+    if (!SDL_ShouldInit(&pathwatch_init)) {
+        return (pathwatch_lock != NULL && pathwatch_groups != NULL && pathwatch_inotify_fd >= 0);
+    }
+
+    bool ok = false;
+    pathwatch_inotify_fd = PosixInotifyInit();
+    if (pathwatch_inotify_fd < 0) {
+        SDL_SetError("Could not initialize inotify: %s", strerror(errno));
+        goto done;
+    }
+
+    if (pipe(pathwatch_wakeup_pipe) != 0) {
+        SDL_SetError("Could not create path watch wakeup pipe: %s", strerror(errno));
+        goto done;
+    }
+    (void)fcntl(pathwatch_wakeup_pipe[0], F_SETFL, O_NONBLOCK);
+    (void)fcntl(pathwatch_wakeup_pipe[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pathwatch_wakeup_pipe[1], F_SETFL, O_NONBLOCK);
+    (void)fcntl(pathwatch_wakeup_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    pathwatch_groups = SDL_CreateHashTable(0, false, SDL_HashID, SDL_KeyMatchID, DestroyPosixWatchGroup, NULL);
+    if (!pathwatch_groups) {
+        goto done;
+    }
+
+    pathwatch_lock = SDL_CreateMutex();
+    if (!pathwatch_lock) {
+        goto done;
+    }
+
+    SDL_SetAtomicInt(&pathwatch_quit, 0);
+    pathwatch_thread = SDL_CreateThread(PosixPathWatchThread, "SDL_PathWatch", NULL);
+    if (!pathwatch_thread) {
+        goto done;
+    }
+
+    ok = true;
+
+done:
+    if (!ok) {
+        if (pathwatch_lock) {
+            SDL_DestroyMutex(pathwatch_lock);
+            pathwatch_lock = NULL;
+        }
+        if (pathwatch_groups) {
+            SDL_DestroyHashTable(pathwatch_groups);
+            pathwatch_groups = NULL;
+        }
+        if (pathwatch_wakeup_pipe[0] >= 0) {
+            close(pathwatch_wakeup_pipe[0]);
+            pathwatch_wakeup_pipe[0] = -1;
+        }
+        if (pathwatch_wakeup_pipe[1] >= 0) {
+            close(pathwatch_wakeup_pipe[1]);
+            pathwatch_wakeup_pipe[1] = -1;
+        }
+        if (pathwatch_inotify_fd >= 0) {
+            close(pathwatch_inotify_fd);
+            pathwatch_inotify_fd = -1;
+        }
+    }
+    SDL_SetInitialized(&pathwatch_init, ok);
+    return ok;
+}
+
+typedef struct PosixRemoveWatchCtx
+{
+    const char *path;
+    size_t path_len;
+    SDL_PathWatchCallback cb;
+    void *userdata;
+    int empty_wd;
+    bool found;
+} PosixRemoveWatchCtx;
+
+static bool SDLCALL PosixRemoveWatchIter(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    PosixRemoveWatchCtx *ctx = (PosixRemoveWatchCtx *)userdata;
+    PosixWatchGroup *group = (PosixWatchGroup *)value;
+    PosixWatchSub **pp = &group->subs;
+    (void)table;
+    (void)key;
+
+    while (*pp) {
+        PosixWatchSub *sub = *pp;
+        if (sub->callback == ctx->cb &&
+            sub->userdata == ctx->userdata &&
+            sub->path_len == ctx->path_len &&
+            SDL_strcmp(sub->path, ctx->path) == 0) {
+            *pp = sub->next;
+            SDL_free(sub->path);
+            SDL_free(sub);
+            ctx->found = true;
+            if (!group->subs) {
+                ctx->empty_wd = group->wd;
+            }
+            return false; // stop iteration
+        }
+        pp = &sub->next;
+    }
+    return true;
+}
+#endif // HAVE_INOTIFY
+
+bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata)
+{
+#ifdef HAVE_INOTIFY
+    if (!PosixEnsurePathWatchInit()) {
+        return false;
+    }
+
+    const size_t slen = SDL_strlen(path);
+    PosixWatchSub *sub = (PosixWatchSub *)SDL_calloc(1, sizeof(*sub));
+    if (!sub) {
+        return false;
+    }
+    sub->path = SDL_strdup(path);
+    if (!sub->path) {
+        SDL_free(sub);
+        return false;
+    }
+    sub->path_len = slen;
+    sub->callback = cb;
+    sub->userdata = userdata;
+
+    SDL_LockMutex(pathwatch_lock);
+    const Uint32 mask = IN_MODIFY | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVED_TO | IN_MOVED_FROM | IN_MOVE_SELF;
+    int wd = inotify_add_watch(pathwatch_inotify_fd, path, mask);
+    if (wd < 0) {
+        SDL_UnlockMutex(pathwatch_lock);
+        SDL_free(sub->path);
+        SDL_free(sub);
+        return SDL_SetError("inotify_add_watch failed: %s", strerror(errno));
+    }
+
+    PosixWatchGroup *group = NULL;
+    if (SDL_FindInHashTable(pathwatch_groups, (const void *)(intptr_t)wd, (const void **)&group) && group) {
+        sub->next = group->subs;
+        group->subs = sub;
+        SDL_UnlockMutex(pathwatch_lock);
+        return true;
+    }
+
+    group = (PosixWatchGroup *)SDL_calloc(1, sizeof(*group));
+    if (!group) {
+        (void)inotify_rm_watch(pathwatch_inotify_fd, wd);
+        SDL_UnlockMutex(pathwatch_lock);
+        SDL_free(sub->path);
+        SDL_free(sub);
+        return false;
+    }
+    group->wd = wd;
+    group->subs = sub;
+
+    if (!SDL_InsertIntoHashTable(pathwatch_groups, (const void *)(intptr_t)wd, group, false)) {
+        (void)inotify_rm_watch(pathwatch_inotify_fd, wd);
+        SDL_UnlockMutex(pathwatch_lock);
+        SDL_free(sub->path);
+        SDL_free(sub);
+        SDL_free(group);
+        return false;
+    }
+
+    SDL_UnlockMutex(pathwatch_lock);
+    return true;
+#else
+    (void)path;
+    (void)cb;
+    (void)userdata;
+    return SDL_Unsupported();
+#endif // HAVE_INOTIFY
+}
+
+void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata)
+{
+#ifdef HAVE_INOTIFY
+    if (SDL_GetAtomicInt(&pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED) {
+        return;
+    }
+
+    PosixRemoveWatchCtx ctx;
+    ctx.path = path;
+    ctx.path_len = SDL_strlen(path);
+    ctx.cb = cb;
+    ctx.userdata = userdata;
+    ctx.empty_wd = -1;
+    ctx.found = false;
+
+    SDL_LockMutex(pathwatch_lock);
+    if (pathwatch_groups) {
+        (void)SDL_IterateHashTable(pathwatch_groups, PosixRemoveWatchIter, &ctx);
+        if (ctx.empty_wd >= 0) {
+            (void)inotify_rm_watch(pathwatch_inotify_fd, ctx.empty_wd);
+            SDL_RemoveFromHashTable(pathwatch_groups, (const void *)(intptr_t)ctx.empty_wd);
+        }
+    }
+    SDL_UnlockMutex(pathwatch_lock);
+#else
+    (void)path;
+    (void)cb;
+    (void)userdata;
+#endif // HAVE_INOTIFY
+}
+
+void SDL_SYS_QuitPathWatch(void)
+{
+#ifdef HAVE_INOTIFY
+    if (!SDL_ShouldQuit(&pathwatch_init)) {
+        return;
+    }
+
+    SDL_SetAtomicInt(&pathwatch_quit, 1);
+    if (pathwatch_wakeup_pipe[1] >= 0) {
+        const Uint8 wake = 1;
+        ssize_t ignored = write(pathwatch_wakeup_pipe[1], &wake, 1);
+        (void)ignored;
+    }
+
+    if (pathwatch_thread) {
+        SDL_WaitThread(pathwatch_thread, NULL);
+        pathwatch_thread = NULL;
+    }
+
+    if (pathwatch_groups) {
+        SDL_DestroyHashTable(pathwatch_groups);
+        pathwatch_groups = NULL;
+    }
+    if (pathwatch_lock) {
+        SDL_DestroyMutex(pathwatch_lock);
+        pathwatch_lock = NULL;
+    }
+    if (pathwatch_wakeup_pipe[0] >= 0) {
+        close(pathwatch_wakeup_pipe[0]);
+        pathwatch_wakeup_pipe[0] = -1;
+    }
+    if (pathwatch_wakeup_pipe[1] >= 0) {
+        close(pathwatch_wakeup_pipe[1]);
+        pathwatch_wakeup_pipe[1] = -1;
+    }
+    if (pathwatch_inotify_fd >= 0) {
+        close(pathwatch_inotify_fd);
+        pathwatch_inotify_fd = -1;
+    }
+
+    SDL_SetInitialized(&pathwatch_init, false);
+#endif // HAVE_INOTIFY
+}
 
 #endif // SDL_FSOPS_POSIX

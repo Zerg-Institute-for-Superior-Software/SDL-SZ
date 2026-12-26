@@ -109,5 +109,24 @@ const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size
     return NULL;
 }
 
+bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata)
+{
+    (void)path;
+    (void)cb;
+    (void)userdata;
+    return SDL_Unsupported();
+}
+
+void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata)
+{
+    (void)path;
+    (void)cb;
+    (void)userdata;
+}
+
+void SDL_SYS_QuitPathWatch(void)
+{
+}
+
 #endif // SDL_FSOPS_DUMMY
 

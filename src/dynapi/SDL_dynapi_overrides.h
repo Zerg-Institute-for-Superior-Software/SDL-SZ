@@ -1549,3 +1549,5 @@
 #define SDL_CreateGPUPipelineCache SDL_CreateGPUPipelineCache_REAL
 #define SDL_GetGPUPipelineCacheData SDL_GetGPUPipelineCacheData_REAL
 #define SDL_ReleaseGPUPipelineCache SDL_ReleaseGPUPipelineCache_REAL
+#define SDL_AddPathWatch SDL_AddPathWatch_REAL
+#define SDL_RemovePathWatch SDL_RemovePathWatch_REAL

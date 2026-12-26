@@ -808,6 +808,93 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UnmapMemoryFile(SDL_MemoryMappedFile *mmfil
  */
 extern SDL_DECLSPEC const void * SDLCALL SDL_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize);
 
+/**
+ * Type of event that happened on a watched path.
+ *
+ * \since This enum is available since SDL 3.6.0.
+ *
+ * \sa SDL_PathWatchCallback
+ */
+typedef enum SDL_PathWatchEventType
+{
+    SDL_PATHWATCH_MODIFIED,     /**< Data was written/overwritten/deleted in a watched file or a file in a watched directory. */
+    SDL_PATHWATCH_CREATED,      /**< A new file or directory was created in a watched directory. */
+    SDL_PATHWATCH_REMOVED,      /**< A file or directory was removed in a watched directory. */
+    SDL_PATHWATCH_REMOVED_SELF  /**< Watched path (file or directory) was removed. */
+} SDL_PathWatchEventType;
+
+/**
+ * A function pointer used for callbacks that watch for file or directory
+ * changes.
+ *
+ * \param userdata what was passed as `userdata` to SDL_AddPathWatch().
+ * \param path path of the file or directory that was modified, created, or
+ *             removed.
+ * \param event event that happened on `path`.
+ *
+ * \threadsafety SDL may call this callback at any time from a background
+ *               thread; the application is responsible for synchronizing
+ *               shared resources touched by the callback. Calling
+ *               SDL_AddPathWatch() or SDL_RemovePathWatch() from inside the
+ *               callback is safe and will not deadlock.
+ *
+ * \since This datatype is available since SDL 3.6.0.
+ */
+typedef void (SDLCALL *SDL_PathWatchCallback)(void *userdata, const char *path, SDL_PathWatchEventType event);
+
+/**
+ * Add a path watcher that fires an app-provided callback and pushes
+ * `SDL_EVENT_PATH_*` events when the watched file or directory changes.
+ *
+ * If an overflow or backend error occurs while watching paths after this
+ * function returns, `SDL_EVENT_PATH_WATCH_ERROR` is pushed (with a NULL path)
+ * and callbacks are not invoked.
+ *
+ * Multiple watchers (with distinct callbacks or userdata) may watch the same
+ * path simultaneously.
+ *
+ * NOTE: SDL identifies files and directories by path, which means:
+ * - if a file or directory inside a watched directory is renamed, you receive
+ *   an `SDL_PATHWATCH_REMOVED` event for the old name and an
+ *   `SDL_PATHWATCH_CREATED` event for the new name.
+ * - if the watched file or directory itself is deleted or renamed, you receive
+ *   an `SDL_PATHWATCH_REMOVED_SELF` event and the watch is automatically
+ *   removed.
+ *
+ * \param path file or directory path to watch (must exist and be non-empty).
+ * \param callback a function called when the watched path changes, or NULL if
+ *                 you only want `SDL_EVENT_PATH_*` queue events.
+ * \param userdata a pointer passed to `callback`.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_PathWatchEvent
+ * \sa SDL_RemovePathWatch
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_AddPathWatch(const char *path, SDL_PathWatchCallback callback, void *userdata);
+
+/**
+ * Remove a path watch previously added with SDL_AddPathWatch().
+ *
+ * This function matches the `(path, callback, userdata)` tuple originally
+ * passed to SDL_AddPathWatch() and removes one matching watcher registration.
+ *
+ * \param path the path originally passed to SDL_AddPathWatch().
+ * \param callback the callback originally passed to SDL_AddPathWatch().
+ * \param userdata the pointer originally passed to SDL_AddPathWatch().
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_AddPathWatch
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_RemovePathWatch(const char *path, SDL_PathWatchCallback callback, void *userdata);
+
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus
 }

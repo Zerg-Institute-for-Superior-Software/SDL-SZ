@@ -23,6 +23,7 @@
 
 #include "SDL_filesystem_c.h"
 #include "SDL_sysfilesystem.h"
+#include "../events/SDL_events_c.h"
 #include "../stdlib/SDL_sysstdlib.h"
 
 bool SDL_RemovePath(const char *path)
@@ -702,6 +703,46 @@ const void *SDL_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *
         return NULL;
     }
     return SDL_SYS_GetMemoryMappedData(mmfile, datasize);
+}
+
+bool SDL_AddPathWatch(const char *path, SDL_PathWatchCallback callback, void *userdata)
+{
+    CHECK_PARAM(!path || !*path) {
+        return SDL_InvalidParamError("path");
+    }
+    return SDL_SYS_AddPathWatch(path, callback, userdata);
+}
+
+void SDL_RemovePathWatch(const char *path, SDL_PathWatchCallback callback, void *userdata)
+{
+    CHECK_PARAM(!path || !*path) {
+        return;
+    }
+    SDL_SYS_RemovePathWatch(path, callback, userdata);
+}
+
+void SDL_SendPathWatchEvent(SDL_EventType event_type, const char *path)
+{
+    if (SDL_EventEnabled(event_type)) {
+        SDL_Event event;
+        SDL_zero(event);
+        event.type = event_type;
+        event.common.timestamp = 0;
+        if (path) {
+            event.path_watch.path = SDL_CreateTemporaryString(path);
+            if (!event.path_watch.path) {
+                return;
+            }
+        }
+        if (!SDL_PushEvent(&event)) {
+            SDL_FreeTemporaryMemory();
+        }
+    }
+}
+
+void SDL_QuitPathWatch(void)
+{
+    SDL_SYS_QuitPathWatch();
 }
 
 void SDL_InitFilesystem(void)

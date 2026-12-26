@@ -299,6 +299,15 @@ typedef enum SDL_EventType
     SDL_EVENT_NOTIFICATION_FIRST = SDL_EVENT_NOTIFICATION_ACTION_INVOKED,
     SDL_EVENT_NOTIFICATION_LAST = SDL_EVENT_NOTIFICATION_DISMISSED,
 
+    /* Path watch events */
+    SDL_EVENT_PATH_MODIFIED = 0x1600, /**< Data was written/overwritten/deleted in a watched file or a file in a watched directory. (since SDL 3.6.0) */
+    SDL_EVENT_PATH_CREATED,           /**< A new file or directory was created in a watched directory. (since SDL 3.6.0) */
+    SDL_EVENT_PATH_REMOVED,           /**< A file or directory was removed in a watched directory. (since SDL 3.6.0) */
+    SDL_EVENT_PATH_REMOVED_SELF,      /**< Watched path (file or directory) was removed. (since SDL 3.6.0) */
+    SDL_EVENT_PATH_WATCH_ERROR,       /**< Watched path may have been modified/created/removed, but events were lost. (since SDL 3.6.0) */
+    SDL_EVENT_PATH_FIRST = SDL_EVENT_PATH_MODIFIED,
+    SDL_EVENT_PATH_LAST = SDL_EVENT_PATH_WATCH_ERROR,
+
     /* Render events */
     SDL_EVENT_RENDER_TARGETS_RESET = 0x2000, /**< The render targets have been reset and their contents need to be updated */
     SDL_EVENT_RENDER_DEVICE_RESET, /**< The device has been reset and all textures need to be recreated */
@@ -1130,6 +1139,23 @@ typedef struct SDL_UserEvent
     void *data2;        /**< User defined data pointer */
 } SDL_UserEvent;
 
+/**
+ * Path watch event structure (event.path_watch.*)
+ *
+ * You can add a path to the watch list with SDL_AddPathWatch().
+ *
+ * \since This struct is available since SDL 3.6.0.
+ *
+ * \sa SDL_AddPathWatch
+ */
+typedef struct SDL_PathWatchEvent
+{
+    SDL_EventType type; /**< SDL_EVENT_PATH_MODIFIED, SDL_EVENT_PATH_CREATED, SDL_EVENT_PATH_REMOVED, SDL_EVENT_PATH_REMOVED_SELF, or SDL_EVENT_PATH_WATCH_ERROR */
+    Uint32 reserved;
+    Uint64 timestamp;   /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    const char *path;   /**< NULL for SDL_EVENT_PATH_WATCH_ERROR; path of the modified/created/removed file or directory for all other path events */
+} SDL_PathWatchEvent;
+
 
 /**
  * The structure for all events in SDL.
@@ -1192,6 +1218,7 @@ typedef union SDL_Event
     SDL_DropEvent drop;                     /**< Drag and drop event data */
     SDL_ClipboardEvent clipboard;           /**< Clipboard event data */
     SDL_NotificationEvent notification;     /**< Notification event data (since SDL 3.6.0) */
+    SDL_PathWatchEvent path_watch;          /**< Path watch event data (since SDL 3.6.0) */
 
     /* This is necessary for ABI compatibility between Visual C++ and GCC.
        Visual C++ will respect the push pack pragma and use 52 bytes (size of

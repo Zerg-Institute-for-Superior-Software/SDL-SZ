@@ -406,6 +406,14 @@ static void SDL_TransferTemporaryMemoryToEvent(SDL_EventEntry *event)
     case SDL_EVENT_NOTIFICATION_ACTION_INVOKED:
         SDL_LinkTemporaryMemoryToEvent(event, event->event.notification.action_id);
         break;
+    case SDL_EVENT_PATH_MODIFIED:
+    case SDL_EVENT_PATH_CREATED:
+    case SDL_EVENT_PATH_REMOVED:
+    case SDL_EVENT_PATH_REMOVED_SELF:
+        if (event->event.path_watch.path) {
+            SDL_LinkTemporaryMemoryToEvent(event, event->event.path_watch.path);
+        }
+        break;
     case SDL2_SYSWMEVENT:
         // We need to copy the stack pointer into temporary memory
         SDL_TransferSysWMMemoryToEvent(event);
@@ -1054,6 +1062,27 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
         rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%" SDL_PRIu32 " button_id='%s')",
                            event->notification.timestamp, event->notification.which, event->notification.action_id);
         break;
+
+#define PRINT_PATHWATCH_EVENT(event)                                                                \
+    rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " path='%s')",                 \
+                       event->path_watch.timestamp,                                                 \
+                       event->path_watch.path ? event->path_watch.path : "")
+        SDL_EVENT_CASE(SDL_EVENT_PATH_MODIFIED)
+        PRINT_PATHWATCH_EVENT(event);
+        break;
+        SDL_EVENT_CASE(SDL_EVENT_PATH_CREATED)
+        PRINT_PATHWATCH_EVENT(event);
+        break;
+        SDL_EVENT_CASE(SDL_EVENT_PATH_REMOVED)
+        PRINT_PATHWATCH_EVENT(event);
+        break;
+        SDL_EVENT_CASE(SDL_EVENT_PATH_REMOVED_SELF)
+        PRINT_PATHWATCH_EVENT(event);
+        break;
+        SDL_EVENT_CASE(SDL_EVENT_PATH_WATCH_ERROR)
+        PRINT_PATHWATCH_EVENT(event);
+        break;
+#undef PRINT_PATHWATCH_EVENT
 
         SDL_EVENT_CASE(SDL_EVENT_SENSOR_UPDATE)
         rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d data[0]=%f data[1]=%f data[2]=%f data[3]=%f data[4]=%f data[5]=%f)",

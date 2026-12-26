@@ -44,6 +44,11 @@ extern SDL_MemoryMappedFile *SDL_SYS_MemoryMapFile(const char *file, size_t offs
 extern bool SDL_SYS_UnmapMemoryFile(SDL_MemoryMappedFile *mmfile);
 extern const void *SDL_SYS_GetMemoryMappedData(const SDL_MemoryMappedFile *mmfile, size_t *datasize);
 
+extern bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata);
+extern void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata);
+extern void SDL_SYS_QuitPathWatch(void);
+extern void SDL_SendPathWatchEvent(SDL_EventType event_type, const char *path);
+
 #if defined(SDL_FSOPS_POSIX) || defined(SDL_FSOPS_WINDOWS)
 #define HAVE_DIRECTORY_ID
 // Every path that leads to the same directory has the same ID. Fails if the filesystem doesn't have such a thing.

@@ -1522,3 +1522,5 @@ _SDL_QuitMainCallbacks
 _SDL_CreateGPUPipelineCache
 _SDL_GetGPUPipelineCacheData
 _SDL_ReleaseGPUPipelineCache
+_SDL_AddPathWatch
+_SDL_RemovePathWatch
