@@ -170,7 +170,7 @@
 #endif
 
 #ifndef EXTRACTUINT32
-#define EXTRACTUINT32(data, idx) ((Uint32)((data)[(idx)] | ((data)[(idx) + 1] << 8) | ((data)[(idx) + 2] << 16) | ((data)[(idx) + 3] << 24)))
+#define EXTRACTUINT32(data, idx) (((Uint32)(data)[(idx)]) | ((Uint32)(data)[(idx) + 1] << 8) | ((Uint32)(data)[(idx) + 2] << 16) | ((Uint32)(data)[(idx) + 3] << 24))
 #endif
 
 typedef struct
@@ -469,6 +469,9 @@ static void ProcessSDLFeaturesResponse(SDL_HIDAPI_Device *device, Uint8 *data)
 #endif
 
     ctx->polling_rate_us = EXTRACTUINT16(data, 6);
+    if (ctx->polling_rate_us == 0) {
+        ctx->polling_rate_us = 1000;
+    }
 
 #if defined(DEBUG_SINPUT_INIT)
     SDL_Log("SInput polling interval (microseconds): %d", ctx->polling_rate_us);
@@ -483,8 +486,8 @@ static void ProcessSDLFeaturesResponse(SDL_HIDAPI_Device *device, Uint8 *data)
     ctx->usage_masks[3] = data[15];
 
     // Get and validate touchpad parameters
-    ctx->touchpad_count = data[16];
-    ctx->touchpad_finger_count = data[17];
+    ctx->touchpad_count = SDL_min(data[16], (Uint8)SINPUT_MAX_ALLOWED_TOUCHPADS);
+    ctx->touchpad_finger_count = SDL_min(data[17], (Uint8)2);
 
     // Get device Serial - MAC address
     char serial[18];

@@ -384,41 +384,41 @@
  * This takes care of the case when the surface is clipped on the left and/or
  * right. Top clipping has already been taken care of.
  */
-#define RLECLIPBLIT(bpp, Type, do_blit)                                    \
-    do {                                                                   \
-        int linecount = srcrect->h;                                        \
-        int ofs = 0;                                                       \
-        int left = srcrect->x;                                             \
-        int right = left + srcrect->w;                                     \
-        dstbuf -= left * bpp;                                              \
-        for (;;) {                                                         \
-            int run;                                                       \
-            ofs += *(Type *)srcbuf;                                        \
-            run = ((Type *)srcbuf)[1];                                     \
-            srcbuf += 2 * sizeof(Type);                                    \
-            if (run) {                                                     \
-                /* clip to left and right borders */                       \
-                if (ofs < right) {                                         \
-                    int start = 0;                                         \
-                    int len = run;                                         \
-                    int startcol;                                          \
-                    if (left - ofs > 0) {                                  \
-                        start = left - ofs;                                \
-                        len -= start;                                      \
-                        if (len <= 0)                                      \
-                            goto nocopy##bpp##do_blit;                     \
-                    }                                                      \
-                    startcol = ofs + start;                                \
-                    if (len > right - startcol)                            \
-                        len = right - startcol;                            \
-                    do_blit(dstbuf + startcol * bpp, srcbuf + start * bpp, \
-                            len, bpp, alpha);                              \
-                }                                                          \
-                nocopy##bpp##do_blit : srcbuf += run * bpp;                \
-                ofs += run;                                                \
-            } else if (!ofs) {                                             \
-                break;                                                     \
-            }                                                              \
+#define RLECLIPBLIT(bpp, Type, do_blit)                                          \
+    do {                                                                         \
+        int linecount = srcrect->h;                                              \
+        int ofs = 0;                                                             \
+        int left = srcrect->x;                                                   \
+        int right = left + srcrect->w;                                           \
+        for (;;) {                                                               \
+            int run;                                                             \
+            ofs += *(Type *)srcbuf;                                              \
+            run = ((Type *)srcbuf)[1];                                           \
+            srcbuf += 2 * sizeof(Type);                                          \
+            if (run) {                                                           \
+                /* clip to left and right borders */                             \
+                if (ofs < right) {                                               \
+                    int start = 0;                                               \
+                    int len = run;                                               \
+                    int startcol;                                                \
+                    if (left - ofs > 0) {                                        \
+                        start = left - ofs;                                      \
+                        len -= start;                                            \
+                        if (len <= 0)                                            \
+                            goto nocopy##bpp##do_blit;                           \
+                    }                                                            \
+                    startcol = ofs + start;                                      \
+                    if (len > right - startcol)                                  \
+                        len = right - startcol;                                  \
+                    do_blit(dstbuf + (size_t)(startcol - left) * bpp,            \
+                            srcbuf + (size_t)start * bpp,                        \
+                            len, bpp, alpha);                                    \
+                }                                                                \
+                nocopy##bpp##do_blit : srcbuf += run * bpp;                      \
+                ofs += run;                                                      \
+            } else if (!ofs) {                                                   \
+                break;                                                           \
+            }                                                                    \
                                                                            \
             if (ofs == w) {                                                \
                 ofs = 0;                                                   \
@@ -623,73 +623,72 @@ static void RLEAlphaClipBlit(int w, Uint8 *srcbuf, SDL_Surface *surf_dst,
      * Ctype the translucent count type, and do_blend the macro
      * to blend one pixel.
      */
-#define RLEALPHACLIPBLIT(Ptype, Ctype, do_blend)                          \
-    do {                                                                  \
-        int linecount = srcrect->h;                                       \
-        int left = srcrect->x;                                            \
-        int right = left + srcrect->w;                                    \
-        dstbuf -= left * sizeof(Ptype);                                   \
-        do {                                                              \
-            int ofs = 0;                                                  \
-            /* blit opaque pixels on one line */                          \
-            do {                                                          \
-                unsigned run;                                             \
-                ofs += ((Ctype *)srcbuf)[0];                              \
-                run = ((Ctype *)srcbuf)[1];                               \
-                srcbuf += 2 * sizeof(Ctype);                              \
-                if (run) {                                                \
-                    /* clip to left and right borders */                  \
-                    int cofs = ofs;                                       \
-                    int crun = run;                                       \
-                    if (left - cofs > 0) {                                \
-                        crun -= left - cofs;                              \
-                        cofs = left;                                      \
-                    }                                                     \
-                    if (crun > right - cofs)                              \
-                        crun = right - cofs;                              \
-                    if (crun > 0)                                         \
-                        PIXEL_COPY(dstbuf + cofs * sizeof(Ptype),         \
-                                   srcbuf + (cofs - ofs) * sizeof(Ptype), \
-                                   (unsigned)crun, sizeof(Ptype));        \
-                    srcbuf += run * sizeof(Ptype);                        \
-                    ofs += run;                                           \
-                } else if (!ofs)                                          \
-                    return;                                               \
-            } while (ofs < w);                                            \
-            /* skip padding if necessary */                               \
-            const size_t psize = sizeof(Ptype);                           \
-            if (psize == 2)                                               \
-                srcbuf += (uintptr_t)srcbuf & 2;                          \
-            /* blit translucent pixels on the same line */                \
-            ofs = 0;                                                      \
-            do {                                                          \
-                unsigned run;                                             \
-                ofs += ((Uint16 *)srcbuf)[0];                             \
-                run = ((Uint16 *)srcbuf)[1];                              \
-                srcbuf += 4;                                              \
-                if (run) {                                                \
-                    /* clip to left and right borders */                  \
-                    int cofs = ofs;                                       \
-                    int crun = run;                                       \
-                    if (left - cofs > 0) {                                \
-                        crun -= left - cofs;                              \
-                        cofs = left;                                      \
-                    }                                                     \
-                    if (crun > right - cofs)                              \
-                        crun = right - cofs;                              \
-                    if (crun > 0) {                                       \
-                        Ptype *dst = (Ptype *)dstbuf + cofs;              \
-                        Uint32 *src = (Uint32 *)srcbuf + (cofs - ofs);    \
-                        int i;                                            \
-                        for (i = 0; i < crun; i++)                        \
-                            do_blend(src[i], dst[i]);                     \
-                    }                                                     \
-                    srcbuf += run * 4;                                    \
-                    ofs += run;                                           \
-                }                                                         \
-            } while (ofs < w);                                            \
-            dstbuf += surf_dst->pitch;                                    \
-        } while (--linecount);                                            \
+#define RLEALPHACLIPBLIT(Ptype, Ctype, do_blend)                                    \
+    do {                                                                            \
+        int linecount = srcrect->h;                                                 \
+        int left = srcrect->x;                                                      \
+        int right = left + srcrect->w;                                              \
+        do {                                                                        \
+            int ofs = 0;                                                            \
+            /* blit opaque pixels on one line */                                    \
+            do {                                                                    \
+                unsigned run;                                                       \
+                ofs += ((Ctype *)srcbuf)[0];                                        \
+                run = ((Ctype *)srcbuf)[1];                                         \
+                srcbuf += 2 * sizeof(Ctype);                                        \
+                if (run) {                                                          \
+                    /* clip to left and right borders */                            \
+                    int cofs = ofs;                                                 \
+                    int crun = run;                                                 \
+                    if (left - cofs > 0) {                                          \
+                        crun -= left - cofs;                                        \
+                        cofs = left;                                                \
+                    }                                                               \
+                    if (crun > right - cofs)                                        \
+                        crun = right - cofs;                                        \
+                    if (crun > 0)                                                   \
+                        PIXEL_COPY(dstbuf + (size_t)(cofs - left) * sizeof(Ptype),  \
+                                   srcbuf + (size_t)(cofs - ofs) * sizeof(Ptype),   \
+                                   (unsigned)crun, sizeof(Ptype));                  \
+                    srcbuf += run * sizeof(Ptype);                                  \
+                    ofs += run;                                                     \
+                } else if (!ofs)                                                    \
+                    return;                                                         \
+            } while (ofs < w);                                                      \
+            /* skip padding if necessary */                                         \
+            const size_t psize = sizeof(Ptype);                                     \
+            if (psize == 2)                                                         \
+                srcbuf += (uintptr_t)srcbuf & 2;                                    \
+            /* blit translucent pixels on the same line */                          \
+            ofs = 0;                                                                \
+            do {                                                                    \
+                unsigned run;                                                       \
+                ofs += ((Uint16 *)srcbuf)[0];                                       \
+                run = ((Uint16 *)srcbuf)[1];                                        \
+                srcbuf += 4;                                                        \
+                if (run) {                                                          \
+                    /* clip to left and right borders */                            \
+                    int cofs = ofs;                                                 \
+                    int crun = run;                                                 \
+                    if (left - cofs > 0) {                                          \
+                        crun -= left - cofs;                                        \
+                        cofs = left;                                                \
+                    }                                                               \
+                    if (crun > right - cofs)                                        \
+                        crun = right - cofs;                                        \
+                    if (crun > 0) {                                                 \
+                        Ptype *dst = (Ptype *)dstbuf + (cofs - left);               \
+                        Uint32 *src = (Uint32 *)srcbuf + (cofs - ofs);              \
+                        int i;                                                      \
+                        for (i = 0; i < crun; i++)                                  \
+                            do_blend(src[i], dst[i]);                               \
+                    }                                                               \
+                    srcbuf += run * 4;                                              \
+                    ofs += run;                                                     \
+                }                                                                   \
+            } while (ofs < w);                                                      \
+            dstbuf += surf_dst->pitch;                                              \
+        } while (--linecount);                                                      \
     } while (0)
 
     switch (df->bytes_per_pixel) {
@@ -1186,7 +1185,9 @@ static Uint32 getpix_8(const Uint8 *srcbuf)
 
 static Uint32 getpix_16(const Uint8 *srcbuf)
 {
-    return *(const Uint16 *)srcbuf;
+    Uint16 pix;
+    SDL_memcpy(&pix, srcbuf, sizeof(pix));
+    return pix;
 }
 
 static Uint32 getpix_24(const Uint8 *srcbuf)
@@ -1200,7 +1201,9 @@ static Uint32 getpix_24(const Uint8 *srcbuf)
 
 static Uint32 getpix_32(const Uint8 *srcbuf)
 {
-    return *(const Uint32 *)srcbuf;
+    Uint32 pix;
+    SDL_memcpy(&pix, srcbuf, sizeof(pix));
+    return pix;
 }
 
 typedef Uint32 (*getpix_func)(const Uint8 *);

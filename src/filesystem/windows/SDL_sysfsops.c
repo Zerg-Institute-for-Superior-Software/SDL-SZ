@@ -567,7 +567,7 @@ static void WIN_FillRandomBytes(Uint8 *buf, size_t len)
     bool filled = false;
 
 #if defined(SDL_PLATFORM_WIN32)
-    HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
+    HMODULE bcrypt = LoadLibraryExW(L"bcrypt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (bcrypt) {
         BCryptGenRandom_t pBCryptGenRandom = (BCryptGenRandom_t)(void *)GetProcAddress(bcrypt, "BCryptGenRandom");
         if (pBCryptGenRandom && pBCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)len, 0x00000002 /* BCRYPT_USE_SYSTEM_PREFERRED_RNG */) == 0) {
@@ -577,7 +577,7 @@ static void WIN_FillRandomBytes(Uint8 *buf, size_t len)
     }
 
     if (!filled) {
-        HMODULE advapi32 = LoadLibraryW(L"advapi32.dll");
+        HMODULE advapi32 = LoadLibraryExW(L"advapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (advapi32) {
             RtlGenRandom_t pRtlGenRandom = (RtlGenRandom_t)(void *)GetProcAddress(advapi32, "SystemFunction036");
             if (pRtlGenRandom && pRtlGenRandom(buf, (ULONG)len)) {

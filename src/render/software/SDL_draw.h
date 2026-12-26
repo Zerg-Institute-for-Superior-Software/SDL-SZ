@@ -779,6 +779,9 @@
     do {                                                               \
         int width = rect->w;                                           \
         int height = rect->h;                                          \
+        if (width <= 0 || height <= 0) {                               \
+            break;                                                     \
+        }                                                              \
         size_t pitch = dst->pitch / dst->fmt->bytes_per_pixel;         \
         size_t skip = pitch - width;                                   \
         type *pixels = (type *)dst->pixels + rect->y * pitch + rect->x;\

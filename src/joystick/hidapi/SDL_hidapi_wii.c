@@ -1517,7 +1517,7 @@ static void HandleWiiRemoteIRData(SDL_DriverWii_Context *ctx, const WiiButtonDat
     ctx->m_fLastPosition[1] = position_y;
 
     if (dx != 0.0f || dy != 0.0f) {
-        SDL_SendMouseMotion(ctx->timestamp, NULL, ctx->m_irMouseID, true, dx, dy);
+        SDL_SendMouseMotion(ctx->timestamp, SDL_GetMouseFocus(), ctx->m_irMouseID, true, dx, dy);
     }
 }
 
@@ -1703,13 +1703,84 @@ static void HandleResponse(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick)
     }
 }
 
-static void HandleButtonPacket(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick)
+static void HandleButtonPacket(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick, int size)
 {
     EWiiInputReportIDs eExpectedReport = GetButtonPacketType(ctx);
+    const Uint8 report_id = ctx->m_rgucReadBuffer[0];
     WiiButtonData data;
 
+    SDL_zero(data);
+    switch (report_id) {
+    case k_eWiiInputReportIDs_ButtonData0: // 30 BB BB
+        if (size < 3) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        break;
+    case k_eWiiInputReportIDs_ButtonData1: // 31 BB BB AA AA AA
+    case k_eWiiInputReportIDs_ButtonData3: // 33 BB BB AA AA AA II II II II II II II II II II II II
+        if (size < 6) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
+        break;
+    case k_eWiiInputReportIDs_ButtonData2: // 32 BB BB EE EE EE EE EE EE EE EE
+        if (size < 11) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetExtensionData(&data, ctx->m_rgucReadBuffer + 3, 8);
+        break;
+    case k_eWiiInputReportIDs_ButtonData4: // 34 BB BB EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
+        if (size < 22) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetExtensionData(&data, ctx->m_rgucReadBuffer + 3, 19);
+        break;
+    case k_eWiiInputReportIDs_ButtonData5: // 35 BB BB AA AA AA EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
+        if (size < 22) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
+        GetExtensionData(&data, ctx->m_rgucReadBuffer + 6, 16);
+        break;
+    case k_eWiiInputReportIDs_ButtonData6: // 36 BB BB II II II II II II II II II II EE EE EE EE EE EE EE EE EE
+        if (size < 22) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetIR(&data, ctx->m_rgucReadBuffer + 3);
+        GetExtensionData(&data, ctx->m_rgucReadBuffer + 13, 9);
+        break;
+    case k_eWiiInputReportIDs_ButtonData7: // 37 BB BB AA AA AA II II II II II II II II II II EE EE EE EE EE EE
+        if (size < 22) {
+            return;
+        }
+        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
+        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
+        GetIR(&data, ctx->m_rgucReadBuffer + 6);
+        GetExtensionData(&data, ctx->m_rgucReadBuffer + 16, 6);
+        break;
+    case k_eWiiInputReportIDs_ButtonDataD: // 3d EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
+        if (size < 22) {
+            return;
+        }
+        GetExtensionData(&data, ctx->m_rgucReadBuffer + 1, 21);
+        break;
+    case k_eWiiInputReportIDs_ButtonDataE:
+    case k_eWiiInputReportIDs_ButtonDataF:
+    default:
+        SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "HIDAPI Wii: Unsupported button data type %02x", report_id);
+        return;
+    }
+    HandleButtonData(ctx, joystick, &data);
+
     // FIXME: This should see if the data format is compatible rather than equal
-    if (eExpectedReport != ctx->m_rgucReadBuffer[0]) {
+    // Reset report mode AFTER parsing m_rgucReadBuffer because IRSetup() overwrites it.
+    if (eExpectedReport != report_id) {
         SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "HIDAPI Wii: Resetting report mode to %d", (int)eExpectedReport);
         if (ctx->m_bIREnabled) {
             IRSetup(ctx);
@@ -1717,54 +1788,9 @@ static void HandleButtonPacket(SDL_DriverWii_Context *ctx, SDL_Joystick *joystic
             RequestButtonPacketType(ctx, eExpectedReport);
         }
     }
-
-    SDL_zero(data);
-    switch (ctx->m_rgucReadBuffer[0]) {
-    case k_eWiiInputReportIDs_ButtonData0: // 30 BB BB
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        break;
-    case k_eWiiInputReportIDs_ButtonData1: // 31 BB BB AA AA AA
-    case k_eWiiInputReportIDs_ButtonData3: // 33 BB BB AA AA AA II II II II II II II II II II II II
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
-        break;
-    case k_eWiiInputReportIDs_ButtonData2: // 32 BB BB EE EE EE EE EE EE EE EE
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        GetExtensionData(&data, ctx->m_rgucReadBuffer + 3, 8);
-        break;
-    case k_eWiiInputReportIDs_ButtonData4: // 34 BB BB EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        GetExtensionData(&data, ctx->m_rgucReadBuffer + 3, 19);
-        break;
-    case k_eWiiInputReportIDs_ButtonData5: // 35 BB BB AA AA AA EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
-        GetExtensionData(&data, ctx->m_rgucReadBuffer + 6, 16);
-        break;
-    case k_eWiiInputReportIDs_ButtonData6: // 36 BB BB II II II II II II II II II II EE EE EE EE EE EE EE EE EE
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        GetIR(&data, ctx->m_rgucReadBuffer + 3);
-        GetExtensionData(&data, ctx->m_rgucReadBuffer + 13, 9);
-        break;
-    case k_eWiiInputReportIDs_ButtonData7: // 37 BB BB AA AA AA II II II II II II II II II II EE EE EE EE EE EE
-        GetBaseButtons(&data, ctx->m_rgucReadBuffer + 1);
-        GetAccelerometer(&data, ctx->m_rgucReadBuffer + 3);
-        GetIR(&data, ctx->m_rgucReadBuffer + 6);
-        GetExtensionData(&data, ctx->m_rgucReadBuffer + 16, 6);
-        break;
-    case k_eWiiInputReportIDs_ButtonDataD: // 3d EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE EE
-        GetExtensionData(&data, ctx->m_rgucReadBuffer + 1, 21);
-        break;
-    case k_eWiiInputReportIDs_ButtonDataE:
-    case k_eWiiInputReportIDs_ButtonDataF:
-    default:
-        SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "HIDAPI Wii: Unsupported button data type %02x", ctx->m_rgucReadBuffer[0]);
-        return;
-    }
-    HandleButtonData(ctx, joystick, &data);
 }
 
-static void HandleInput(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick)
+static void HandleInput(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick, int size)
 {
     EWiiInputReportIDs type = (EWiiInputReportIDs)ctx->m_rgucReadBuffer[0];
 
@@ -1772,11 +1798,15 @@ static void HandleInput(SDL_DriverWii_Context *ctx, SDL_Joystick *joystick)
     ctx->timestamp = SDL_GetTicksNS();
 
     if (type == k_eWiiInputReportIDs_Status) {
-        HandleStatus(ctx, joystick);
+        if (size >= 7) {
+            HandleStatus(ctx, joystick);
+        }
     } else if (type == k_eWiiInputReportIDs_Acknowledge || type == k_eWiiInputReportIDs_ReadMemory) {
-        HandleResponse(ctx, joystick);
+        if (size >= 3) {
+            HandleResponse(ctx, joystick);
+        }
     } else if (type >= k_eWiiInputReportIDs_ButtonData0 && type <= k_eWiiInputReportIDs_ButtonDataF) {
-        HandleButtonPacket(ctx, joystick);
+        HandleButtonPacket(ctx, joystick, size);
     } else {
         SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "HIDAPI Wii: Unexpected input packet of type %x", type);
     }
@@ -1794,11 +1824,15 @@ static bool HIDAPI_DriverWii_UpdateDevice(SDL_HIDAPI_Device *device)
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
     }
 
+    if (joystick) {
+        ApplyIRHints(ctx);
+    }
+
     now = SDL_GetTicks();
 
     while ((size = ReadInput(ctx)) > 0) {
         if (joystick) {
-            HandleInput(ctx, joystick);
+            HandleInput(ctx, joystick, size);
         }
         ++packet_count;
         ctx->m_ulLastInput = now;

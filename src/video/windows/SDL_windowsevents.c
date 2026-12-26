@@ -545,11 +545,12 @@ LRESULT CALLBACK
 WIN_KeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
     KBDLLHOOKSTRUCT *hookData = (KBDLLHOOKSTRUCT *)lParam;
-    SDL_VideoData *data = SDL_GetVideoDevice()->internal;
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
+    SDL_VideoData *data = _this ? _this->internal : NULL;
     SDL_Scancode scanCode;
     int rawcode;
 
-    if (nCode < 0 || nCode != HC_ACTION) {
+    if (nCode < 0 || nCode != HC_ACTION || !data || !hookData) {
         return CallNextHookEx(NULL, nCode, wParam, lParam);
     }
     if (hookData->scanCode == 0x21d) {
@@ -1021,7 +1022,7 @@ static char *GetDeviceName(HANDLE hDevice, const char *instance, Uint16 vendor, 
         devName[0] = '\0';
         UINT cap = sizeof(devName) - 1;
         UINT len = GetRawInputDeviceInfoA(hDevice, RIDI_DEVICENAME, devName, &cap);
-        if (len != (UINT)-1) {
+        if (len != (UINT)-1 && len < sizeof(devName)) {
             devName[len] = '\0';
 
             // important: for devices with exclusive access mode as per
@@ -1029,8 +1030,12 @@ static char *GetDeviceName(HANDLE hDevice, const char *instance, Uint16 vendor, 
             // they can only be opened with a desired access of none instead of generic read.
             HANDLE hFile = CreateFileA(devName, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
             if (hFile != INVALID_HANDLE_VALUE) {
-                SDL_HidD_GetManufacturerString(hFile, vend, sizeof(vend));
-                SDL_HidD_GetProductString(hFile, prod, sizeof(prod));
+                if (SDL_HidD_GetManufacturerString(hFile, vend, sizeof(vend))) {
+                    vend[SDL_arraysize(vend) - 1] = 0;
+                }
+                if (SDL_HidD_GetProductString(hFile, prod, sizeof(prod))) {
+                    prod[SDL_arraysize(prod) - 1] = 0;
+                }
                 CloseHandle(hFile);
             }
         }
@@ -1847,7 +1852,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         if (virtual_key || !data->videodata->raw_keyboard_enabled || WIN_TextInputActive(data)) {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
-            WIN_EnsureKeyboardFocusForInput(data, false);
+            WIN_EnsureKeyboardFocusForInput(data, data->videodata->raw_keyboard_enabled);
 #endif
             if (!IsToggleKey(wParam)) {
                 Uint64 timestamp = WIN_GetEventTimestamp();
@@ -2301,6 +2306,12 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             w = clientDragRect.right - clientDragRect.left;
             h = clientDragRect.bottom - clientDragRect.top;
+            if (w <= 0) {
+                w = 1;
+            }
+            if (h <= 0) {
+                h = 1;
+            }
             new_aspect = w / (float)h;
 
             // handle the special case in which the min ar and max ar are the same so the window can size symmetrically
@@ -2567,13 +2578,23 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         HDROP drop = (HDROP)wParam;
         UINT count = DragQueryFile(drop, 0xFFFFFFFF, NULL, 0);
         for (i = 0; i < count; ++i) {
-            UINT size = DragQueryFile(drop, i, NULL, 0) + 1;
-            LPTSTR buffer = (LPTSTR)SDL_malloc(sizeof(TCHAR) * size);
+            UINT qlen = DragQueryFile(drop, i, NULL, 0);
+            if (qlen == 0 || qlen == (UINT)-1) {
+                continue;
+            }
+            size_t size = (size_t)qlen + 1u;
+            size_t alloc_bytes = 0;
+            if (!SDL_size_mul_check_overflow(sizeof(TCHAR), size, &alloc_bytes)) {
+                continue;
+            }
+            LPTSTR buffer = (LPTSTR)SDL_malloc(alloc_bytes);
             if (buffer) {
-                if (DragQueryFile(drop, i, buffer, size)) {
+                if (DragQueryFile(drop, i, buffer, (UINT)size)) {
                     char *file = WIN_StringToUTF8(buffer);
-                    SDL_SendDropFile(data->window, NULL, file);
-                    SDL_free(file);
+                    if (file) {
+                        SDL_SendDropFile(data->window, NULL, file);
+                        SDL_free(file);
+                    }
                 }
                 SDL_free(buffer);
             }
@@ -2841,6 +2862,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (videodev && videodev->preferred_theme == SDL_SYSTEM_THEME_UNKNOWN) {
                 const SDL_SystemTheme theme = WIN_GetSystemTheme();
                 SDL_SetSystemTheme(theme);
+                WIN_UpdatePreferredTheme(SDL_SYSTEM_THEME_UNKNOWN);
                 WIN_SetDarkModeColorsForHWND(videodev, hwnd, (theme == SDL_SYSTEM_THEME_DARK));
             }
         }

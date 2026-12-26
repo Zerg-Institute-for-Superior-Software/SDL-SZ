@@ -1735,11 +1735,18 @@ static void HIDAPI_JoystickQuit(void)
         if (device->parent) {
             // When a child device goes away, so does the parent
             device = device->parent;
-            for (i = 0; i < device->num_children; ++i) {
-                HIDAPI_DelDevice(device->children[i]);
+        }
+        while (device->num_children > 0) {
+            SDL_HIDAPI_Device *child = device->children[0];
+            if (device->num_children == 1) {
+                // Deleting the last child also deletes parent inside HIDAPI_DelDevice()
+                HIDAPI_DelDevice(child);
+                device = NULL;
+                break;
             }
-            HIDAPI_DelDevice(device);
-        } else {
+            HIDAPI_DelDevice(child);
+        }
+        if (device) {
             HIDAPI_DelDevice(device);
         }
     }

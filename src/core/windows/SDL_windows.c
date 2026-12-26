@@ -521,7 +521,7 @@ bool WIN_UpdatePreferredTheme(SDL_SystemTheme preferredTheme)
         // Too old to support dark mode
         return false;
     }
-    HMODULE uxtheme = LoadLibrary(TEXT("uxtheme.dll"));
+    HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!uxtheme) {
         return false;
     }
@@ -556,7 +556,7 @@ void WIN_SetDarkModeForHWND(HWND hwnd, bool enabled)
     }
     BOOL value = enabled ? TRUE : FALSE;
     if (!WIN_IsWindowsBuildVersionAtLeast(18362)) {
-        HMODULE uxtheme = LoadLibrary(TEXT("uxtheme.dll"));
+        HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (uxtheme) {
             AllowDarkModeForWindow_t AllowDarkModeForWindowFunc = (AllowDarkModeForWindow_t)GetProcAddress(uxtheme, MAKEINTRESOURCEA(133));
             if (AllowDarkModeForWindowFunc) {
@@ -605,7 +605,8 @@ void WIN_UpdateDarkModeForHWND(HWND hwnd)
             DWORD regValue = ~0U;
             DWORD length = sizeof(regValue);
             if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-                if (RegQueryValueExW(hKey, L"AppsUseLightTheme", 0, &dwType, (LPBYTE)&regValue, &length) == ERROR_SUCCESS) {
+                if (RegQueryValueExW(hKey, L"AppsUseLightTheme", 0, &dwType, (LPBYTE)&regValue, &length) == ERROR_SUCCESS &&
+                    dwType == REG_DWORD) {
                     dark = (regValue == 0);
                 }
                 RegCloseKey(hKey);
@@ -631,6 +632,15 @@ HICON WIN_CreateIconFromSurface(SDL_Surface *surface)
     /* The dimensions will be needed after s is freed */
     const int width = s->w;
     const int height = s->h;
+    size_t row_bytes = 0;
+    size_t total_bytes = 0;
+    if (width <= 0 || height <= 0 || !s->pixels ||
+        !SDL_size_mul_check_overflow((size_t)width, 4u, &row_bytes) ||
+        (size_t)s->pitch < row_bytes ||
+        !SDL_size_mul_check_overflow(row_bytes, (size_t)height, &total_bytes)) {
+        SDL_DestroySurface(s);
+        return NULL;
+    }
 
     BITMAPINFO bmpInfo;
     SDL_zero(bmpInfo);
@@ -642,15 +652,26 @@ HICON WIN_CreateIconFromSurface(SDL_Surface *surface)
     bmpInfo.bmiHeader.biCompression = BI_RGB;
 
     HDC hdc = GetDC(NULL);
+    if (!hdc) {
+        SDL_DestroySurface(s);
+        return NULL;
+    }
     void *pBits = NULL;
     HBITMAP hBitmap = CreateDIBSection(hdc, &bmpInfo, DIB_RGB_COLORS, &pBits, NULL, 0);
-    if (!hBitmap) {
+    if (!hBitmap || !pBits) {
+        if (hBitmap) {
+            DeleteObject(hBitmap);
+        }
         ReleaseDC(NULL, hdc);
         SDL_DestroySurface(s);
         return NULL;
     }
 
-    SDL_memcpy(pBits, s->pixels, width * height * 4);
+    for (int y = 0; y < height; y++) {
+        SDL_memcpy((BYTE *)pBits + (size_t)y * row_bytes,
+                   (const BYTE *)s->pixels + (size_t)y * (size_t)s->pitch,
+                   row_bytes);
+    }
 
     SDL_DestroySurface(s);
 
@@ -662,11 +683,17 @@ HICON WIN_CreateIconFromSurface(SDL_Surface *surface)
     }
 
     HDC hdcMem = CreateCompatibleDC(hdc);
+    if (!hdcMem) {
+        DeleteObject(hBitmap);
+        DeleteObject(hMask);
+        ReleaseDC(NULL, hdc);
+        return NULL;
+    }
     HGDIOBJ oldBitmap = SelectObject(hdcMem, hMask);
 
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x++) {
-            BYTE* pixel = (BYTE*)pBits + (y * width + x) * 4;
+            BYTE *pixel = (BYTE *)pBits + ((size_t)y * (size_t)width + (size_t)x) * 4u;
             BYTE alpha = pixel[3];
             COLORREF maskColor = (alpha == 0) ? RGB(255, 255, 255) : RGB(0, 0, 0);
             SetPixel(hdcMem, x, y, maskColor);

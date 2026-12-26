@@ -27,6 +27,7 @@
 #include "SDL_rotate.h"
 #include "SDL_stb_c.h"
 #include "SDL_yuv_c.h"
+#include "../core/SDL_sandbox_c.h"
 #include "../render/SDL_sysrender.h"
 
 #include "SDL_surface_c.h"
@@ -694,15 +695,15 @@ SDL_Surface *SDL_GetSurfaceImage(SDL_Surface *surface, float display_scale)
     SDL_Surface *closest = NULL;
     int desired_w = (int)SDL_round(surface->w * display_scale);
     int desired_h = (int)SDL_round(surface->h * display_scale);
-    int desired_size = desired_w * desired_h;
-    int closest_distance = -1;
-    int closest_size = -1;
+    Sint64 desired_size = (Sint64)desired_w * (Sint64)desired_h;
+    Sint64 closest_distance = -1;
+    Sint64 closest_size = -1;
     for (int i = 0; images[i]; ++i) {
         SDL_Surface *candidate = images[i];
-        int size = candidate->w * candidate->h;
-        int delta_w = (candidate->w - desired_w);
-        int delta_h = (candidate->h - desired_h);
-        int distance = (delta_w * delta_w) + (delta_h * delta_h);
+        Sint64 size = (Sint64)candidate->w * (Sint64)candidate->h;
+        Sint64 delta_w = (Sint64)candidate->w - (Sint64)desired_w;
+        Sint64 delta_h = (Sint64)candidate->h - (Sint64)desired_h;
+        Sint64 distance = (delta_w * delta_w) + (delta_h * delta_h);
         if (closest_distance < 0 || distance < closest_distance ||
             (size > desired_size && closest_size < desired_size)) {
             closest = candidate;
@@ -1779,7 +1780,7 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
     CHECK_PARAM((src->flags & SDL_SURFACE_LOCKED) || (dst->flags & SDL_SURFACE_LOCKED)) {
         return SDL_SetError("Surfaces must not be locked during blit");
     }
-    CHECK_PARAM(scale < 0.0f) {
+    CHECK_PARAM(SDL_isnanf(scale) || SDL_isinff(scale) || scale < 0.0f) {
         return SDL_InvalidParamError("scale");
     }
 
@@ -1825,8 +1826,14 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
         SDL_InvalidateMap(&src->map);
     }
 
-    int tile_width = (int)SDL_roundf(r_src.w * scale);
-    int tile_height = (int)SDL_roundf(r_src.h * scale);
+    const float tile_width_f = SDL_roundf((float)r_src.w * scale);
+    const float tile_height_f = SDL_roundf((float)r_src.h * scale);
+    if (SDL_isnanf(tile_width_f) || SDL_isinff(tile_width_f) || SDL_isnanf(tile_height_f) || SDL_isinff(tile_height_f) ||
+        tile_width_f > (float)SDL_MAX_SINT32 || tile_height_f > (float)SDL_MAX_SINT32) {
+        return SDL_InvalidParamError("scale");
+    }
+    int tile_width = (int)tile_width_f;
+    int tile_height = (int)tile_height_f;
     if (tile_width <= 0 || tile_height <= 0) {
         // Nothing to do
         return true;
@@ -1840,6 +1847,21 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
     int remaining_src_h = SDL_max((int)(remaining_dst_h / scale), 1);
     SDL_Rect curr_src, curr_dst;
 
+    if (SDL_MUSTLOCK(src)) {
+        if (!SDL_LockSurface(src)) {
+            return false;
+        }
+    }
+    if (SDL_MUSTLOCK(dst)) {
+        if (!SDL_LockSurface(dst)) {
+            if (SDL_MUSTLOCK(src)) {
+                SDL_UnlockSurface(src);
+            }
+            return false;
+        }
+    }
+
+    bool result = true;
     SDL_copyp(&curr_src, &r_src);
     curr_dst.y = r_dst.y;
     curr_dst.w = tile_width;
@@ -1848,7 +1870,8 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
         curr_dst.x = r_dst.x;
         for (int x = 0; x < cols; ++x) {
             if (!SDL_BlitSurfaceUncheckedScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
-                return false;
+                result = false;
+                goto done;
             }
             curr_dst.x += curr_dst.w;
         }
@@ -1856,7 +1879,8 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
             curr_src.w = remaining_src_w;
             curr_dst.w = remaining_dst_w;
             if (!SDL_BlitSurfaceUncheckedScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
-                return false;
+                result = false;
+                goto done;
             }
             curr_src.w = r_src.w;
             curr_dst.w = tile_width;
@@ -1869,7 +1893,8 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
         curr_dst.x = r_dst.x;
         for (int x = 0; x < cols; ++x) {
             if (!SDL_BlitSurfaceUncheckedScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
-                return false;
+                result = false;
+                goto done;
             }
             curr_dst.x += curr_dst.w;
         }
@@ -1877,11 +1902,20 @@ bool SDL_BlitSurfaceTiledWithScale(SDL_Surface *src, const SDL_Rect *srcrect, fl
             curr_src.w = remaining_src_w;
             curr_dst.w = remaining_dst_w;
             if (!SDL_BlitSurfaceUncheckedScaled(src, &curr_src, dst, &curr_dst, scaleMode)) {
-                return false;
+                result = false;
+                goto done;
             }
         }
     }
-    return true;
+
+done:
+    if (SDL_MUSTLOCK(dst)) {
+        SDL_UnlockSurface(dst);
+    }
+    if (SDL_MUSTLOCK(src)) {
+        SDL_UnlockSurface(src);
+    }
+    return result;
 }
 
 bool SDL_BlitSurface9Grid(SDL_Surface *src, const SDL_Rect *srcrect, int left_width, int right_width, int top_height, int bottom_height, float scale, SDL_ScaleMode scaleMode, SDL_Surface *dst, const SDL_Rect *dstrect)
@@ -1915,6 +1949,13 @@ bool SDL_BlitSurface9Grid(SDL_Surface *src, const SDL_Rect *srcrect, int left_wi
         full_dst.w = dst->w;
         full_dst.h = dst->h;
         dstrect = &full_dst;
+    }
+
+    CHECK_PARAM(SDL_isnanf(scale) || SDL_isinff(scale)) {
+        return SDL_InvalidParamError("scale");
+    }
+    CHECK_PARAM(left_width < 0 || right_width < 0 || top_height < 0 || bottom_height < 0) {
+        return SDL_InvalidParamError("grid dimensions");
     }
 
     if (scale <= 0.0f || scale == 1.0f) {
@@ -2396,7 +2437,14 @@ SDL_Surface *SDL_ConvertSurfaceRectAndColorspace(SDL_Surface *surface, const SDL
         if (surface->format == SDL_PIXELFORMAT_MJPG && format == SDL_PIXELFORMAT_MJPG) {
             // Just do a straight pixel copy of the JPEG image
             if (surface->pixels) {
+                if (surface->pitch <= 0) {
+                    SDL_InvalidParamError("surface->pitch");
+                    goto error;
+                }
                 size_t size = (size_t)surface->pitch;
+                if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_SURFACE, (Uint64)size)) {
+                    goto error;
+                }
                 convert->pixels = SDL_malloc(size);
                 if (!convert->pixels) {
                     goto error;

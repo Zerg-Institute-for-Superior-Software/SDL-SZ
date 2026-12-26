@@ -212,28 +212,28 @@ static SDL_INLINE int get_texel(Sint64 pos, Sint64 area)
 #define TRIANGLE_GET_TEXTCOORD                                                                             \
     int srcx = get_texel((w0 >> weight_shift) * s2s0_x + (w1 >> weight_shift) * s2s1_x + s2_x_area, area); \
     int srcy = get_texel((w0 >> weight_shift) * s2s0_y + (w1 >> weight_shift) * s2s1_y + s2_y_area, area); \
-    if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_CLAMP) {                                             \
+    if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_WRAP) {                                              \
+        srcx %= src_surface->w;                                                                            \
+        if (srcx < 0) {                                                                                    \
+            srcx += src_surface->w;                                                                        \
+        }                                                                                                  \
+    } else {                                                                                               \
         if (srcx < 0) {                                                                                    \
             srcx = 0;                                                                                      \
         } else if (srcx >= src_surface->w) {                                                               \
             srcx = src_surface->w - 1;                                                                     \
         }                                                                                                  \
-    } else if (texture_address_mode_u == SDL_TEXTURE_ADDRESS_WRAP) {                                       \
-        srcx %= src_surface->w;                                                                            \
-        if (srcx < 0) {                                                                                    \
-            srcx += src_surface->w;                                                                        \
-        }                                                                                                  \
     }                                                                                                      \
-    if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_CLAMP) {                                             \
+    if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_WRAP) {                                              \
+        srcy %= src_surface->h;                                                                            \
+        if (srcy < 0) {                                                                                    \
+            srcy += src_surface->h;                                                                        \
+        }                                                                                                  \
+    } else {                                                                                               \
         if (srcy < 0) {                                                                                    \
             srcy = 0;                                                                                      \
         } else if (srcy >= src_surface->h) {                                                               \
             srcy = src_surface->h - 1;                                                                     \
-        }                                                                                                  \
-    } else if (texture_address_mode_v == SDL_TEXTURE_ADDRESS_WRAP) {                                       \
-        srcy %= src_surface->h;                                                                            \
-        if (srcy < 0) {                                                                                    \
-            srcy += src_surface->h;                                                                        \
         }                                                                                                  \
     }
 
@@ -612,10 +612,10 @@ bool SDL_SW_BlitTriangle(
         PRECOMP(d0d1_x, d1->x - d0->x);
     }
 
-    s2s0_x = s0->x - s2->x;
-    s2s1_x = s1->x - s2->x;
-    s2s0_y = s0->y - s2->y;
-    s2s1_y = s1->y - s2->y;
+    s2s0_x = (Sint64)s0->x - (Sint64)s2->x;
+    s2s1_x = (Sint64)s1->x - (Sint64)s2->x;
+    s2s0_y = (Sint64)s0->y - (Sint64)s2->y;
+    s2s1_y = (Sint64)s1->y - (Sint64)s2->y;
 
     // Starting point for rendering, at the middle of a pixel
     {
@@ -835,11 +835,18 @@ SDL_FORCE_INLINE void SDL_BlitTriangle_Body(SDL_BlitInfo *info, const bool dst_i
         src = (info->src + (srcy * info->src_pitch) + (srcx * srcbpp));
         if (FORMAT_INDEXED(srcfmt_val)) {
             srcpixel = *src;
-            const SDL_Color *color = &palette->colors[srcpixel];
-            srcR = color->r;
-            srcG = color->g;
-            srcB = color->b;
-            srcA = color->a;
+            if (palette && srcpixel < (Uint32)palette->ncolors) {
+                const SDL_Color *color = &palette->colors[srcpixel];
+                srcR = color->r;
+                srcG = color->g;
+                srcB = color->b;
+                srcA = color->a;
+            } else {
+                srcR = 0;
+                srcG = 0;
+                srcB = 0;
+                srcA = 0xFF;
+            }
         } else if (FORMAT_HAS_ALPHA(srcfmt_val)) {
             DISEMBLE_RGBA(src, srcbpp, src_fmt, srcpixel, srcR, srcG, srcB, srcA);
         } else if (FORMAT_HAS_NO_ALPHA(srcfmt_val)) {

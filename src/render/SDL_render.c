@@ -398,17 +398,26 @@ bool SDL_FlushRenderer(SDL_Renderer *renderer)
 
 void *SDL_AllocateRenderVertices(SDL_Renderer *renderer, size_t numbytes, size_t alignment, size_t *offset)
 {
-    const size_t needed = renderer->vertex_data_used + numbytes + alignment;
     const size_t current_offset = renderer->vertex_data_used;
-
     const size_t aligner = (alignment && ((current_offset & (alignment - 1)) != 0)) ? (alignment - (current_offset & (alignment - 1))) : 0;
-    const size_t aligned = current_offset + aligner;
+    size_t aligned = 0;
+    size_t needed = 0;
+
+    if (!SDL_size_add_check_overflow(current_offset, aligner, &aligned) ||
+        !SDL_size_add_check_overflow(aligned, numbytes, &needed)) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
 
     if (renderer->vertex_data_allocation < needed) {
         const size_t current_allocation = renderer->vertex_data ? renderer->vertex_data_allocation : 1024;
-        size_t newsize = current_allocation * 2;
+        size_t newsize = (current_allocation <= SDL_SIZE_MAX / 2) ? (current_allocation * 2) : needed;
         void *ptr;
         while (newsize < needed) {
+            if (newsize > SDL_SIZE_MAX / 2) {
+                newsize = needed;
+                break;
+            }
             newsize *= 2;
         }
 
@@ -425,7 +434,7 @@ void *SDL_AllocateRenderVertices(SDL_Renderer *renderer, size_t numbytes, size_t
         *offset = aligned;
     }
 
-    renderer->vertex_data_used += aligner + numbytes;
+    renderer->vertex_data_used = needed;
 
     return ((Uint8 *)renderer->vertex_data) + aligned;
 }
@@ -468,6 +477,11 @@ float SDL_RemoveScaleError(float value)
 // Convert a range of pixels to integers, with edges that are far outside of any output but can still be added to others
 static void GetPixelRange(float position, float offset, float size, int *pixel_position, int *pixel_size)
 {
+    if (SDL_isnanf(position) || SDL_isinff(position) || SDL_isnanf(offset) || SDL_isinff(offset) || SDL_isnanf(size) || SDL_isinff(size)) {
+        *pixel_position = 0;
+        *pixel_size = 0;
+        return;
+    }
     const double limit = (double)(1 << 28);
     const double start = SDL_floorf(SDL_RemoveScaleError(position) + offset);
     const double end = start + SDL_ceilf(SDL_RemoveScaleError(size));
@@ -678,10 +692,18 @@ static bool QueueCmdFillRects(SDL_Renderer *renderer, const SDL_FRect *rects, co
 
     if (cmd) {
         if (use_rendergeometry) {
+            if (count <= 0) {
+                cmd->command = SDL_RENDERCMD_NO_OP;
+                return true;
+            }
+            if (count > SDL_MAX_SINT32 / 8) {
+                cmd->command = SDL_RENDERCMD_NO_OP;
+                return SDL_OutOfMemory();
+            }
             bool isstack1;
             bool isstack2;
-            float *xy = SDL_small_alloc(float, 4 * 2 * count, &isstack1);
-            int *indices = SDL_small_alloc(int, 6 * count, &isstack2);
+            float *xy = SDL_small_alloc(float, (size_t)count * 8u, &isstack1);
+            int *indices = SDL_small_alloc(int, (size_t)count * 6u, &isstack2);
 
             if (xy && indices) {
                 int i;
@@ -727,6 +749,9 @@ static bool QueueCmdFillRects(SDL_Renderer *renderer, const SDL_FRect *rects, co
                 if (!result) {
                     cmd->command = SDL_RENDERCMD_NO_OP;
                 }
+            } else {
+                cmd->command = SDL_RENDERCMD_NO_OP;
+                result = false;
             }
             SDL_small_free(xy, isstack1);
             SDL_small_free(indices, isstack2);
@@ -1937,8 +1962,24 @@ SDL_Texture *SDL_CreateTextureWithProperties(SDL_Renderer *renderer, SDL_Propert
             }
         } else if (access == SDL_TEXTUREACCESS_STREAMING) {
             // The pitch is 4 byte aligned
-            texture->pitch = (((w * SDL_BYTESPERPIXEL(format)) + 3) & ~3);
-            texture->pixels = SDL_calloc(1, (size_t)texture->pitch * h);
+            size_t row_bytes = 0;
+            size_t pitch_bytes = 0;
+            size_t total_bytes = 0;
+            if (!SDL_size_mul_check_overflow((size_t)w, (size_t)SDL_BYTESPERPIXEL(format), &row_bytes) ||
+                !SDL_size_add_check_overflow(row_bytes, 3u, &pitch_bytes)) {
+                SDL_DestroyTexture(texture);
+                SDL_OutOfMemory();
+                return NULL;
+            }
+            pitch_bytes &= ~(size_t)3u;
+            if (pitch_bytes > (size_t)SDL_MAX_SINT32 ||
+                !SDL_size_mul_check_overflow(pitch_bytes, (size_t)h, &total_bytes)) {
+                SDL_DestroyTexture(texture);
+                SDL_OutOfMemory();
+                return NULL;
+            }
+            texture->pitch = (int)pitch_bytes;
+            texture->pixels = SDL_calloc(1, total_bytes);
             if (!texture->pixels) {
                 SDL_DestroyTexture(texture);
                 return NULL;
@@ -3622,6 +3663,9 @@ bool SDL_ConvertEventToRenderCoordinates(SDL_Renderer *renderer, SDL_Event *even
 
 static int FloatToInt(float value)
 {
+    if (SDL_isnan(value)) {
+        return 0;
+    }
     if (value >= (float)SDL_MAX_SINT32) {
         return SDL_MAX_SINT32; // This can't be represented as a float, so it was rounded up
     }
@@ -4360,12 +4404,15 @@ bool SDL_RenderLines(SDL_Renderer *renderer, const SDL_FPoint *points, int count
     const bool islogical = (view->logical_presentation_mode != SDL_LOGICAL_PRESENTATION_DISABLED);
 
     if (islogical || (renderer->line_method == SDL_RENDERLINEMETHOD_GEOMETRY)) {
+        if (count > SDL_MAX_SINT32 / 18) {
+            return SDL_OutOfMemory();
+        }
         const float scale_x = view->current_scale.x;
         const float scale_y = view->current_scale.y;
         bool isstack1;
         bool isstack2;
-        float *xy = SDL_small_alloc(float, 4 * 2 * count, &isstack1);
-        int *indices = SDL_small_alloc(int, (4) * 3 * (count - 1) + (2) * 3 * (count), &isstack2);
+        float *xy = SDL_small_alloc(float, (size_t)count * 8u, &isstack1);
+        int *indices = SDL_small_alloc(int, (size_t)(count - 1) * 12u + (size_t)count * 6u, &isstack2);
 
         if (xy && indices) {
             int i;
@@ -4477,6 +4524,8 @@ bool SDL_RenderLines(SDL_Renderer *renderer, const SDL_FPoint *points, int count
                                       xy, xy_stride, &renderer->color, 0 /* color_stride */, NULL, 0,
                                       num_vertices, indices, num_indices, size_indices,
                                       1.0f, 1.0f, SDL_TEXTURE_ADDRESS_CLAMP, SDL_TEXTURE_ADDRESS_CLAMP);
+        } else {
+            result = false;
         }
 
         SDL_small_free(xy, isstack1);
@@ -5022,14 +5071,25 @@ static bool SDL_RenderTextureTiled_Wrap(SDL_Renderer *renderer, SDL_Texture *tex
 
 static bool SDL_RenderTextureTiled_Iterate(SDL_Renderer *renderer, SDL_Texture *texture, const SDL_FRect *srcrect, float scale, const SDL_FRect *dstrect)
 {
+    if (SDL_isnanf(scale) || SDL_isinff(scale) || scale <= 0.0f ||
+        SDL_isnanf(srcrect->w) || SDL_isinff(srcrect->w) || SDL_isnanf(srcrect->h) || SDL_isinff(srcrect->h) ||
+        SDL_isnanf(dstrect->w) || SDL_isinff(dstrect->w) || SDL_isnanf(dstrect->h) || SDL_isinff(dstrect->h) ||
+        dstrect->w <= 0.0f || dstrect->h <= 0.0f) {
+        return true;
+    }
     float tile_width = srcrect->w * scale;
     float tile_height = srcrect->h * scale;
-    if (tile_width <= 0.0f || tile_height <= 0.0f) {
+    if (SDL_isnanf(tile_width) || SDL_isinff(tile_width) || SDL_isnanf(tile_height) || SDL_isinff(tile_height) || tile_width <= 0.0f || tile_height <= 0.0f) {
         return true;
     }
 
-    int rows = (int)(dstrect->h / tile_height);
-    int cols = (int)(dstrect->w / tile_width);
+    const float rows_f = dstrect->h / tile_height;
+    const float cols_f = dstrect->w / tile_width;
+    if (SDL_isnanf(rows_f) || SDL_isinff(rows_f) || SDL_isnanf(cols_f) || SDL_isinff(cols_f) || rows_f > (float)(1 << 24) || cols_f > (float)(1 << 24)) {
+        return SDL_SetError("Tiled destination requires too many iterations");
+    }
+    int rows = (int)rows_f;
+    int cols = (int)cols_f;
     // These have to be exact for integer sizes, because the software renderer truncates them
     float remaining_dst_w = dstrect->w - (float)cols * tile_width;
     float remaining_dst_h = dstrect->h - (float)rows * tile_height;
@@ -5097,7 +5157,7 @@ bool SDL_RenderTextureTiled(SDL_Renderer *renderer, SDL_Texture *texture, const 
         return SDL_SetError("Texture was not created with this renderer");
     }
 
-    CHECK_PARAM(scale <= 0.0f) {
+    CHECK_PARAM(SDL_isnanf(scale) || SDL_isinff(scale) || scale <= 0.0f) {
         return SDL_InvalidParamError("scale");
     }
 
@@ -5172,6 +5232,16 @@ bool SDL_RenderTexture9Grid(SDL_Renderer *renderer, SDL_Texture *texture, const 
     if (!dstrect) {
         GetRenderViewportSize(renderer, &full_dst);
         dstrect = &full_dst;
+    }
+
+    CHECK_PARAM(SDL_isnanf(left_width) || SDL_isinff(left_width) || left_width < 0.0f ||
+                SDL_isnanf(right_width) || SDL_isinff(right_width) || right_width < 0.0f ||
+                SDL_isnanf(top_height) || SDL_isinff(top_height) || top_height < 0.0f ||
+                SDL_isnanf(bottom_height) || SDL_isinff(bottom_height) || bottom_height < 0.0f) {
+        return SDL_InvalidParamError("grid dimensions");
+    }
+    CHECK_PARAM(SDL_isnanf(scale) || SDL_isinff(scale)) {
+        return SDL_InvalidParamError("scale");
     }
 
     if (scale <= 0.0f || scale == 1.0f) {
@@ -5309,6 +5379,16 @@ bool SDL_RenderTexture9GridTiled(SDL_Renderer *renderer, SDL_Texture *texture, c
     if (!dstrect) {
         GetRenderViewportSize(renderer, &full_dst);
         dstrect = &full_dst;
+    }
+
+    CHECK_PARAM(SDL_isnanf(left_width) || SDL_isinff(left_width) || left_width < 0.0f ||
+                SDL_isnanf(right_width) || SDL_isinff(right_width) || right_width < 0.0f ||
+                SDL_isnanf(top_height) || SDL_isinff(top_height) || top_height < 0.0f ||
+                SDL_isnanf(bottom_height) || SDL_isinff(bottom_height) || bottom_height < 0.0f) {
+        return SDL_InvalidParamError("grid dimensions");
+    }
+    CHECK_PARAM(SDL_isnanf(scale) || SDL_isinff(scale)) {
+        return SDL_InvalidParamError("scale");
     }
 
     if (scale <= 0.0f || scale == 1.0f) {
@@ -5936,8 +6016,14 @@ bool SDL_RenderGeometryRaw(SDL_Renderer *renderer,
         return SDL_InvalidParamError("uv");
     }
 
+    CHECK_PARAM(num_vertices < 0) {
+        return SDL_InvalidParamError("num_vertices");
+    }
+    CHECK_PARAM(indices && num_indices < 0) {
+        return SDL_InvalidParamError("num_indices");
+    }
     (void)count;    // In case parameter checking is disabled
-    CHECK_PARAM(count % 3 != 0) {
+    CHECK_PARAM(count < 0 || count % 3 != 0) {
         return SDL_InvalidParamError(indices ? "num_indices" : "num_vertices");
     }
 
@@ -5955,7 +6041,7 @@ bool SDL_RenderGeometryRaw(SDL_Renderer *renderer,
         return SDL_Unsupported();
     }
 
-    if (num_vertices < 3) {
+    if (num_vertices < 3 || count < 3) {
         return true;
     }
 

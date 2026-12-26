@@ -541,6 +541,9 @@ static void HIDAPI_DriverFlydigi_HandleInfoResponse(SDL_Joystick *joystick, SDL_
 {
     SDL_PowerState state;
     int percent;
+    if (size < 12) {
+        return;
+    }
     Uint8 status = (data[11] >> 4) & 0x0F;
     Uint8 level = (data[11] & 0x0F);
 
@@ -899,6 +902,10 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV1(SDL_Joystick *joystick, SDL
     Sint16 axis;
     Uint64 timestamp = SDL_GetTicksNS();
 
+    if (size < 25) {
+        return;
+    }
+
     Uint8 extra_button_index = SDL_GAMEPAD_NUM_BASE_FLYDIGI_BUTTONS;
 
     if (ctx->last_state[9] != data[9]) {
@@ -995,7 +1002,7 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV1(SDL_Joystick *joystick, SDL
     }
 #undef READ_TRIGGER_AXIS
 
-    if (ctx->sensors_enabled) {
+    if (ctx->sensors_enabled && size >= 31) {
         Uint64 sensor_timestamp;
         float values[3];
 
@@ -1021,7 +1028,7 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV1(SDL_Joystick *joystick, SDL
 
 static void HIDAPI_DriverFlydigi_HandlePacketV1(SDL_Joystick *joystick, SDL_DriverFlydigi_Context *ctx, Uint8 *data, int size)
 {
-    if (data[0] != 0x04 || data[1] != 0xFE) {
+    if (size < 2 || data[0] != 0x04 || data[1] != 0xFE) {
         // We don't know how to handle this report, ignore it
         return;
     }
@@ -1143,7 +1150,7 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV2(SDL_Joystick *joystick, SDL
     }
 #undef READ_TRIGGER_AXIS
 
-    if (ctx->sensors_enabled) {
+    if (ctx->sensors_enabled && size >= 31) {
         Uint64 sensor_timestamp;
         float values[3];
 

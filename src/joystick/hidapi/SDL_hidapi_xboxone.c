@@ -1973,6 +1973,10 @@ static bool HIDAPI_GIP_CreateChunkBuffer(SDL_DriverXboxOne_Context *ctx, Uint32 
 {
     HIDAPI_GIP_DestroyChunkBuffer(ctx);
 
+    if (size == 0 || size > 65536u) {
+        return false;
+    }
+
     ctx->chunk_buffer = (Uint8 *)SDL_malloc(size);
     if (ctx->chunk_buffer) {
         ctx->chunk_length = size;
@@ -1991,7 +1995,7 @@ static bool HIDAPI_GIP_ProcessPacketChunked(SDL_Joystick *joystick, SDL_DriverXb
         return false;
     }
 
-    if ((hdr->chunk_offset + hdr->packet_length) > ctx->chunk_length) {
+    if (hdr->packet_length > ctx->chunk_length || hdr->chunk_offset > ctx->chunk_length - hdr->packet_length) {
         return false;
     }
 

@@ -1284,7 +1284,13 @@ SDL_Palette *SDL_CreatePalette(int ncolors)
     if (!palette) {
         return NULL;
     }
-    palette->colors = (SDL_Color *)SDL_malloc(ncolors * sizeof(*palette->colors));
+    size_t colors_bytes = 0;
+    if (!SDL_size_mul_check_overflow((size_t)ncolors, sizeof(*palette->colors), &colors_bytes)) {
+        SDL_free(palette);
+        SDL_OutOfMemory();
+        return NULL;
+    }
+    palette->colors = (SDL_Color *)SDL_malloc(colors_bytes);
     if (!palette->colors) {
         SDL_free(palette);
         return NULL;
@@ -1293,7 +1299,7 @@ SDL_Palette *SDL_CreatePalette(int ncolors)
     palette->version = SDL_GetNextPaletteVersion();
     palette->refcount = 1;
 
-    SDL_memset(palette->colors, 0xFF, ncolors * sizeof(*palette->colors));
+    SDL_memset(palette->colors, 0xFF, colors_bytes);
 
     return palette;
 }
@@ -1315,6 +1321,9 @@ bool SDL_SetPaletteColors(SDL_Palette *palette, const SDL_Color *colors, int fir
     }
     if (ncolors <= 0) {
         return true;
+    }
+    CHECK_PARAM(!colors) {
+        return SDL_InvalidParamError("colors");
     }
 
     if (colors != (palette->colors + firstcolor)) {

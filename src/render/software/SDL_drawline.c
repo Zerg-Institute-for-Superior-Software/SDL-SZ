@@ -199,6 +199,12 @@ bool SDL_DrawLines(SDL_Surface *dst, const SDL_Point *points, int count, Uint32 
     CHECK_PARAM(!SDL_SurfaceValid(dst)) {
         return SDL_InvalidParamError("SDL_DrawLines(): dst");
     }
+    CHECK_PARAM(!points) {
+        return SDL_InvalidParamError("SDL_DrawLines(): points");
+    }
+    if (count <= 0) {
+        return true;
+    }
 
     func = SDL_CalculateDrawLineFunc(dst->fmt);
     if (!func) {

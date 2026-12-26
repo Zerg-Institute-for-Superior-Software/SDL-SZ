@@ -684,7 +684,12 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
     if (ctx->sensors_enabled && size >= 27) {
         Uint64 sensor_timestamp;
         float values[3];
-        ABITDO_SENSORS *sensors = (ABITDO_SENSORS *)&data[15];
+        const Sint16 sAccelX = LOAD16(data[15], data[16]);
+        const Sint16 sAccelY = LOAD16(data[17], data[18]);
+        const Sint16 sAccelZ = LOAD16(data[19], data[20]);
+        const Sint16 sGyroX = LOAD16(data[21], data[22]);
+        const Sint16 sGyroY = LOAD16(data[23], data[24]);
+        const Sint16 sGyroZ = LOAD16(data[25], data[26]);
 
          if (ctx->sensor_timestamp_supported && size >= 31) {
             Uint32 delta;
@@ -718,18 +723,18 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
         // Hardware x is reporting roll (rotation about the power jack's axis)
         // Hardware y is reporting pitch (rotation about the horizontal axis)
         // Hardware z is reporting yaw (rotation about the joysticks' center axis)
-        values[0] = -sensors->sGyroY * ctx->gyroScale;  // Rotation around pitch axis
-        values[1] = sensors->sGyroZ * ctx->gyroScale;   // Rotation around yaw axis
-        values[2] = -sensors->sGyroX * ctx->gyroScale;  // Rotation around roll axis
+        values[0] = -sGyroY * ctx->gyroScale;  // Rotation around pitch axis
+        values[1] = sGyroZ * ctx->gyroScale;   // Rotation around yaw axis
+        values[2] = -sGyroX * ctx->gyroScale;  // Rotation around roll axis
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, sensor_timestamp, values, 3);
 
         // By observation of this device:
         // Accelerometer X is positive when front of the controller points toward the sky.
         // Accelerometer y is positive when left side of the controller points toward the sky.
         // Accelerometer Z is positive when sticks point toward the sky.
-        values[0] = -sensors->sAccelY * ctx->accelScale; // Acceleration along pitch axis
-        values[1] = sensors->sAccelZ * ctx->accelScale;  // Acceleration along yaw axis
-        values[2] = -sensors->sAccelX * ctx->accelScale; // Acceleration along roll axis
+        values[0] = -sAccelY * ctx->accelScale; // Acceleration along pitch axis
+        values[1] = sAccelZ * ctx->accelScale;  // Acceleration along yaw axis
+        values[2] = -sAccelX * ctx->accelScale; // Acceleration along roll axis
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, sensor_timestamp, values, 3);
     }
 

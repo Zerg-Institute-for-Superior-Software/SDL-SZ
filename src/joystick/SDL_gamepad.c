@@ -2461,42 +2461,45 @@ static GamepadMapping_t *SDL_PrivateAddMappingForGUID(SDL_GUID jGUID, const char
     // Fix up the GUID and the mapping with the CRC, if needed
     SDL_GetJoystickGUIDInfo(jGUID, NULL, NULL, NULL, &crc);
     if (crc) {
-        // Make sure the mapping has the CRC
+        // Make sure the mapping has the CRC (match at field boundary only)
         char *new_mapping;
         const char *optional_comma;
-        size_t mapping_length;
-        char *crc_end = "";
-        char *crc_string = SDL_strstr(pchMapping, SDL_GAMEPAD_CRC_FIELD);
-        if (crc_string) {
-            crc_end = SDL_strchr(crc_string, ',');
-            if (crc_end) {
-                ++crc_end;
-            } else {
-                crc_end = "";
+        size_t prefix_len = SDL_strlen(pchMapping);
+        const char *crc_end = "";
+        const char *crc_string = pchMapping;
+        while ((crc_string = SDL_strstr(crc_string, SDL_GAMEPAD_CRC_FIELD)) != NULL) {
+            if (crc_string == pchMapping || crc_string[-1] == ',') {
+                const char *comma = SDL_strchr(crc_string, ',');
+                crc_end = comma ? (comma + 1) : "";
+                prefix_len = (size_t)(crc_string - pchMapping);
+                break;
             }
-            *crc_string = '\0';
+            crc_string += SDL_GAMEPAD_CRC_FIELD_SIZE;
         }
 
         // Make sure there's a comma before the CRC
-        mapping_length = SDL_strlen(pchMapping);
-        if (mapping_length == 0 || pchMapping[mapping_length - 1] == ',') {
+        if (prefix_len == 0 || pchMapping[prefix_len - 1] == ',') {
             optional_comma = "";
         } else {
             optional_comma = ",";
         }
 
-        if (SDL_asprintf(&new_mapping, "%s%s%s%.4x,%s", pchMapping, optional_comma, SDL_GAMEPAD_CRC_FIELD, crc, crc_end) >= 0) {
+        if (SDL_asprintf(&new_mapping, "%.*s%s%s%.4x,%s", (int)prefix_len, pchMapping, optional_comma, SDL_GAMEPAD_CRC_FIELD, crc, crc_end) >= 0) {
             SDL_free(pchMapping);
             pchMapping = new_mapping;
         }
     } else {
         // Make sure the GUID has the CRC, for matching purposes
-        char *crc_string = SDL_strstr(pchMapping, SDL_GAMEPAD_CRC_FIELD);
-        if (crc_string) {
-            crc = (Uint16)SDL_strtol(crc_string + SDL_GAMEPAD_CRC_FIELD_SIZE, NULL, 16);
-            if (crc) {
-                SDL_SetJoystickGUIDCRC(&jGUID, crc);
+        const char *crc_string = pchMapping;
+        while ((crc_string = SDL_strstr(crc_string, SDL_GAMEPAD_CRC_FIELD)) != NULL) {
+            if (crc_string == pchMapping || crc_string[-1] == ',') {
+                crc = (Uint16)SDL_strtol(crc_string + SDL_GAMEPAD_CRC_FIELD_SIZE, NULL, 16);
+                if (crc) {
+                    SDL_SetJoystickGUIDCRC(&jGUID, crc);
+                }
+                break;
             }
+            crc_string += SDL_GAMEPAD_CRC_FIELD_SIZE;
         }
     }
 
@@ -2705,12 +2708,14 @@ static bool SDL_PrivateIsGamepadPlatformMatch(const char *platform, size_t platf
 {
 #ifdef SDL_PLATFORM_MACOS
     // We also accept the older SDL2 platform name for macOS
-    if (SDL_strncasecmp(platform, "Mac OS X", platform_len) == 0) {
+    if (platform_len == 8 && SDL_strncasecmp(platform, "Mac OS X", platform_len) == 0) {
         return true;
     }
 #endif
 
-    return SDL_strncasecmp(platform, SDL_GetPlatform(), platform_len) == 0;
+    const char *current_platform = SDL_GetPlatform();
+    return (SDL_strlen(current_platform) == platform_len) &&
+           (SDL_strncasecmp(platform, current_platform, platform_len) == 0);
 }
 
 /*
@@ -3200,7 +3205,7 @@ char **SDL_GetGamepadMappings(int *count)
     if (!failed) {
         result = (char **) SDL_malloc(final_allocation);
         if (result) {
-            final_allocation -= (sizeof (char *) * num_mappings + 1);
+            final_allocation -= (sizeof (char *) * (size_t)(num_mappings + 1));
             char *strptr = (char *) (result + (num_mappings + 1));
             for (int i = 0; i < num_mappings; i++) {
                 result[i] = strptr;

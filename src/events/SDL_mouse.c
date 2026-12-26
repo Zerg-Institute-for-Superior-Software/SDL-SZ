@@ -79,8 +79,14 @@ static void SDLCALL SDL_MouseNormalSpeedScaleChanged(void *userdata, const char 
     SDL_Mouse *mouse = (SDL_Mouse *)userdata;
 
     if (hint && *hint) {
-        mouse->enable_normal_speed_scale = true;
-        mouse->normal_speed_scale = (float)SDL_atof(hint);
+        const float scale = (float)SDL_atof(hint);
+        if (!SDL_isnanf(scale) && !SDL_isinff(scale)) {
+            mouse->enable_normal_speed_scale = true;
+            mouse->normal_speed_scale = scale;
+        } else {
+            mouse->enable_normal_speed_scale = false;
+            mouse->normal_speed_scale = 1.0f;
+        }
     } else {
         mouse->enable_normal_speed_scale = false;
         mouse->normal_speed_scale = 1.0f;
@@ -92,8 +98,14 @@ static void SDLCALL SDL_MouseRelativeSpeedScaleChanged(void *userdata, const cha
     SDL_Mouse *mouse = (SDL_Mouse *)userdata;
 
     if (hint && *hint) {
-        mouse->enable_relative_speed_scale = true;
-        mouse->relative_speed_scale = (float)SDL_atof(hint);
+        const float scale = (float)SDL_atof(hint);
+        if (!SDL_isnanf(scale) && !SDL_isinff(scale)) {
+            mouse->enable_relative_speed_scale = true;
+            mouse->relative_speed_scale = scale;
+        } else {
+            mouse->enable_relative_speed_scale = false;
+            mouse->relative_speed_scale = 1.0f;
+        }
     } else {
         mouse->enable_relative_speed_scale = false;
         mouse->relative_speed_scale = 1.0f;
@@ -1708,6 +1720,23 @@ SDL_Cursor *SDL_CreateCursor(const Uint8 *data, const Uint8 *mask, int w, int h,
     const Uint32 inverted = 0xFF000000;
 #endif // defined(SDL_PLATFORM_WIN32)
 
+    CHECK_PARAM(!data) {
+        SDL_InvalidParamError("data");
+        return NULL;
+    }
+    CHECK_PARAM(!mask) {
+        SDL_InvalidParamError("mask");
+        return NULL;
+    }
+    CHECK_PARAM(w <= 0 || w > SDL_MAX_SINT32 - 7) {
+        SDL_InvalidParamError("w");
+        return NULL;
+    }
+    CHECK_PARAM(h <= 0) {
+        SDL_InvalidParamError("h");
+        return NULL;
+    }
+
     // Make sure the width is a multiple of 8
     w = ((w + 7) & ~7);
 
@@ -1777,8 +1806,8 @@ static SDL_CursorAnimation *SDL_CreateCursorAnimation(SDL_CursorFrameInfo *frame
         }
 
         animation->durations[i] = frames[i].duration;
+        animation->num_frames = i + 1;
     }
-    animation->num_frames = frame_count;
 
     return animation;
 }
@@ -1824,13 +1853,13 @@ SDL_Cursor *SDL_CreateAnimatedCursor(SDL_CursorFrameInfo *frames, int frame_coun
         return NULL;
     }
 
-    CHECK_PARAM(!frames[0].surface) {
-        SDL_SetError("NULL surface in frame 0");
+    CHECK_PARAM(frame_count <= 0) {
+        SDL_InvalidParamError("frame_count");
         return NULL;
     }
 
-    CHECK_PARAM(frame_count <= 0) {
-        SDL_InvalidParamError("frame_count");
+    CHECK_PARAM(!frames[0].surface) {
+        SDL_SetError("NULL surface in frame 0");
         return NULL;
     }
 

@@ -117,6 +117,16 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
     angle = SDL_fmod(angle, 360.0);
 
     radangle = angle * (SDL_PI_D / 180.0);
+    if (width < 0 || height < 0 || SDL_isnan(angle) || SDL_isinf(angle) || !center || SDL_isnanf(center->x) || SDL_isinff(center->x) || SDL_isnanf(center->y) || SDL_isinff(center->y)) {
+        rect_dest->x = 0;
+        rect_dest->y = 0;
+        rect_dest->w = 0;
+        rect_dest->h = 0;
+        *sangle = 0.0;
+        *cangle = 1.0;
+        return;
+    }
+
     sinangle = SDL_sin(radangle);
     cosangle = SDL_cos(radangle);
 
@@ -128,11 +138,29 @@ void SDLgfx_rotozoomSurfaceSizeTrig(int width, int height, double angle, const S
     rotate(0.5, height - 0.5, sinangle, cosangle, center, &x2, &y2);
     rotate(width - 0.5, height - 0.5, sinangle, cosangle, center, &x3, &y3);
 
-    minx = (int)SDL_floor(SDL_min(SDL_min(x0, x1), SDL_min(x2, x3)));
-    maxx = (int)SDL_ceil(SDL_max(SDL_max(x0, x1), SDL_max(x2, x3)));
-
-    miny = (int)SDL_floor(SDL_min(SDL_min(y0, y1), SDL_min(y2, y3)));
-    maxy = (int)SDL_ceil(SDL_max(SDL_max(y0, y1), SDL_max(y2, y3)));
+    {
+        const double dminx = SDL_floor(SDL_min(SDL_min(x0, x1), SDL_min(x2, x3)));
+        const double dmaxx = SDL_ceil(SDL_max(SDL_max(x0, x1), SDL_max(x2, x3)));
+        const double dminy = SDL_floor(SDL_min(SDL_min(y0, y1), SDL_min(y2, y3)));
+        const double dmaxy = SDL_ceil(SDL_max(SDL_max(y0, y1), SDL_max(y2, y3)));
+        const double coord_limit = (double)(SDL_MAX_SINT32 / 4);
+        if (SDL_isnan(dminx) || SDL_isinf(dminx) || SDL_isnan(dmaxx) || SDL_isinf(dmaxx) ||
+            SDL_isnan(dminy) || SDL_isinf(dminy) || SDL_isnan(dmaxy) || SDL_isinf(dmaxy) ||
+            SDL_fabs(dminx) > coord_limit || SDL_fabs(dmaxx) > coord_limit ||
+            SDL_fabs(dminy) > coord_limit || SDL_fabs(dmaxy) > coord_limit) {
+            rect_dest->x = 0;
+            rect_dest->y = 0;
+            rect_dest->w = 0;
+            rect_dest->h = 0;
+            *sangle = 0.0;
+            *cangle = 1.0;
+            return;
+        }
+        minx = (int)dminx;
+        maxx = (int)dmaxx;
+        miny = (int)dminy;
+        maxy = (int)dmaxy;
+    }
 
     rect_dest->w = maxx - minx;
     rect_dest->h = maxy - miny;
@@ -210,23 +238,27 @@ static void computeSourceIncrements90(SDL_Surface *src, int bpp, int angle, int 
 
 // Performs a relatively fast rotation/flip when the angle is a multiple of 90 degrees.
 #define TRANSFORM_SURFACE_90(pixelType)                                                                     \
-    int dy, dincy = dst->pitch - dst->w * sizeof(pixelType), signx, signy;                                  \
+    int dy, signx, signy;                                                                                   \
+    ptrdiff_t dincy = (ptrdiff_t)dst->pitch - (ptrdiff_t)dst->w * (ptrdiff_t)sizeof(pixelType);             \
     intptr_t sincx, sincy;                                                                                  \
     Uint8 *sp = (Uint8 *)src->pixels, *dp = (Uint8 *)dst->pixels, *de;                                      \
                                                                                                             \
+    if (src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0) {                                         \
+        return;                                                                                             \
+    }                                                                                                       \
     computeSourceIncrements90(src, sizeof(pixelType), angle, flipx, flipy, &sincx, &sincy, &signx, &signy); \
     if (signx < 0)                                                                                          \
-        sp += (src->w - 1) * sizeof(pixelType);                                                             \
+        sp += (size_t)(src->w - 1) * sizeof(pixelType);                                                     \
     if (signy < 0)                                                                                          \
-        sp += (size_t)(src->h - 1) * src->pitch;                                                            \
+        sp += (size_t)(src->h - 1) * (size_t)src->pitch;                                                    \
                                                                                                             \
     for (dy = 0; dy < dst->h; sp += sincy, dp += dincy, dy++) {                                             \
-        if (sincx == sizeof(pixelType)) { /* if advancing src and dest equally, use SDL_memcpy */           \
-            SDL_memcpy(dp, sp, dst->w * sizeof(pixelType));                                                 \
-            sp += dst->w * sizeof(pixelType);                                                               \
-            dp += dst->w * sizeof(pixelType);                                                               \
+        if (sincx == (intptr_t)sizeof(pixelType)) { /* if advancing src and dest equally, use SDL_memcpy */ \
+            SDL_memcpy(dp, sp, (size_t)dst->w * sizeof(pixelType));                                         \
+            sp += (size_t)dst->w * sizeof(pixelType);                                                       \
+            dp += (size_t)dst->w * sizeof(pixelType);                                                       \
         } else {                                                                                            \
-            for (de = dp + dst->w * sizeof(pixelType); dp != de; sp += sincx, dp += sizeof(pixelType)) {    \
+            for (de = dp + (size_t)dst->w * sizeof(pixelType); dp != de; sp += sincx, dp += sizeof(pixelType)) { \
                 *(pixelType *)dp = *(pixelType *)sp;                                                        \
             }                                                                                               \
         }                                                                                                   \
@@ -278,12 +310,23 @@ static void transformSurfaceRGBA(SDL_Surface *src, SDL_Surface *dst, int isin, i
     /*
      * Variable setup
      */
+    if (src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0) {
+        return;
+    }
     sw = src->w - 1;
     sh = src->h - 1;
     pc = (tColorRGBA *)dst->pixels;
     gap = dst->pitch - dst->w * 4;
-    cx = (int)(center->x * 65536.0);
-    cy = (int)(center->y * 65536.0);
+    {
+        const double dcx = center->x * 65536.0;
+        const double dcy = center->y * 65536.0;
+        const double fp_limit = (double)(SDL_MAX_SINT32 / 2);
+        if (SDL_isnan(dcx) || SDL_isinf(dcx) || SDL_isnan(dcy) || SDL_isinf(dcy) || SDL_fabs(dcx) > fp_limit || SDL_fabs(dcy) > fp_limit) {
+            return;
+        }
+        cx = (int)dcx;
+        cy = (int)dcy;
+    }
 
     /*
      * Switch between interpolating and non-interpolating code
@@ -516,6 +559,12 @@ SDL_Surface *SDLgfx_rotateSurface(SDL_Surface *src, double angle, int smooth, in
     cangleinv = cangle * 65536.0;
 
     // Alloc space to completely contain the rotated surface
+    if (rect_dest->w < 0 || rect_dest->h < 0 || rect_dest->h > SDL_MAX_SINT32 - GUARD_ROWS ||
+        !center || SDL_isnanf(center->x) || SDL_isinff(center->x) || SDL_isnanf(center->y) || SDL_isinff(center->y) ||
+        SDL_isnan(sangle) || SDL_isinf(sangle) || SDL_isnan(cangle) || SDL_isinf(cangle)) {
+        SDL_InvalidParamError("rect_dest");
+        return NULL;
+    }
     rz_dst = NULL;
     if (is8bit) {
         // Target surface is 8 bit

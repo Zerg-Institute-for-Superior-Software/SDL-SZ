@@ -1128,16 +1128,16 @@ static void LoadStickCalibration(SDL_DriverSwitch_Context *ctx)
     ctx->m_StickCalData[1].axis[0].sMax = ((pRightStickCal[7] << 8) & 0xF00) | pRightStickCal[6];    // X Axis max above center
     ctx->m_StickCalData[1].axis[1].sMax = (pRightStickCal[8] << 4) | (pRightStickCal[7] >> 4);       // Y Axis max above center
 
-    // Filter out any values that were uninitialized (0xFFF) in the SPI read
+    // Filter out any values that were uninitialized (0xFFF or 0) in the SPI read
     for (stick = 0; stick < 2; ++stick) {
         for (axis = 0; axis < 2; ++axis) {
-            if (ctx->m_StickCalData[stick].axis[axis].sCenter == 0xFFF) {
+            if (ctx->m_StickCalData[stick].axis[axis].sCenter == 0xFFF || ctx->m_StickCalData[stick].axis[axis].sCenter == 0) {
                 ctx->m_StickCalData[stick].axis[axis].sCenter = 2048;
             }
-            if (ctx->m_StickCalData[stick].axis[axis].sMax == 0xFFF) {
+            if (ctx->m_StickCalData[stick].axis[axis].sMax == 0xFFF || ctx->m_StickCalData[stick].axis[axis].sMax == 0) {
                 ctx->m_StickCalData[stick].axis[axis].sMax = (Sint16)(ctx->m_StickCalData[stick].axis[axis].sCenter * 0.7f);
             }
-            if (ctx->m_StickCalData[stick].axis[axis].sMin == 0xFFF) {
+            if (ctx->m_StickCalData[stick].axis[axis].sMin == 0xFFF || ctx->m_StickCalData[stick].axis[axis].sMin == 0) {
                 ctx->m_StickCalData[stick].axis[axis].sMin = (Sint16)(ctx->m_StickCalData[stick].axis[axis].sCenter * 0.7f);
             }
         }
@@ -1965,6 +1965,10 @@ static bool HIDAPI_DriverSwitch_SetJoystickLED(SDL_HIDAPI_Device *device, SDL_Jo
 static bool HIDAPI_DriverSwitch_SendJoystickEffect(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, const void *data, int size)
 {
     SDL_DriverSwitch_Context *ctx = (SDL_DriverSwitch_Context *)device->context;
+
+    if (!data) {
+        return SDL_InvalidParamError("data");
+    }
 
     if (size == sizeof(SwitchCommonOutputPacket_t)) {
         const SwitchCommonOutputPacket_t *packet = (SwitchCommonOutputPacket_t *)data;
@@ -2893,7 +2897,9 @@ static bool HIDAPI_DriverSwitch_UpdateDevice(SDL_HIDAPI_Device *device)
         }
 
         if (ctx->m_bInputOnly) {
-            HandleInputOnlyControllerState(joystick, ctx, (SwitchInputOnlyControllerStatePacket_t *)&ctx->m_rgucReadBuffer[0]);
+            if (size >= (int)sizeof(SwitchInputOnlyControllerStatePacket_t)) {
+                HandleInputOnlyControllerState(joystick, ctx, (SwitchInputOnlyControllerStatePacket_t *)&ctx->m_rgucReadBuffer[0]);
+            }
         } else {
             if (ctx->m_rgucReadBuffer[0] == k_eSwitchInputReportIDs_SubcommandReply) {
                 continue;
@@ -2903,14 +2909,18 @@ static bool HIDAPI_DriverSwitch_UpdateDevice(SDL_HIDAPI_Device *device)
 
             switch (ctx->m_rgucReadBuffer[0]) {
             case k_eSwitchInputReportIDs_SimpleControllerState:
-                HandleSimpleControllerState(joystick, ctx, (SwitchSimpleStatePacket_t *)&ctx->m_rgucReadBuffer[1]);
+                if (size >= 1 + (int)sizeof(SwitchSimpleStatePacket_t)) {
+                    HandleSimpleControllerState(joystick, ctx, (SwitchSimpleStatePacket_t *)&ctx->m_rgucReadBuffer[1]);
+                }
                 break;
             case k_eSwitchInputReportIDs_FullControllerState:
             case k_eSwitchInputReportIDs_FullControllerAndMcuState:
-                // This is the extended report, we can enable sensors now in auto mode
-                UpdateEnhancedModeOnEnhancedReport(ctx);
+                if (size >= 1 + (int)sizeof(SwitchStatePacket_t)) {
+                    // This is the extended report, we can enable sensors now in auto mode
+                    UpdateEnhancedModeOnEnhancedReport(ctx);
 
-                HandleFullControllerState(joystick, ctx, (SwitchStatePacket_t *)&ctx->m_rgucReadBuffer[1]);
+                    HandleFullControllerState(joystick, ctx, (SwitchStatePacket_t *)&ctx->m_rgucReadBuffer[1]);
+                }
                 break;
             default:
                 break;

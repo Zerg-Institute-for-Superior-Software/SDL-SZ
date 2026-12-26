@@ -612,7 +612,6 @@ static void HIDAPI_DriverPS5_LoadCalibrationData(SDL_HIDAPI_Device *device)
         Sint16 sAccZPlus, sAccZMinus;
 
         float flNumerator;
-        Sint16 sRange2g;
 
 #ifdef DEBUG_PS5_CALIBRATION
         HIDAPI_DumpPacket("PS5 calibration packet: size = %d", data, size);
@@ -639,27 +638,42 @@ static void HIDAPI_DriverPS5_LoadCalibrationData(SDL_HIDAPI_Device *device)
         sAccZPlus = LOAD16(data[31], data[32]);
         sAccZMinus = LOAD16(data[33], data[34]);
 
-        flNumerator = (sGyroSpeedPlus + sGyroSpeedMinus) * GYRO_RES_PER_DEGREE;
+        flNumerator = ((int)sGyroSpeedPlus + (int)sGyroSpeedMinus) * GYRO_RES_PER_DEGREE;
         ctx->calibration[0].bias = sGyroPitchBias;
-        ctx->calibration[0].sensitivity = flNumerator / (sGyroPitchPlus - sGyroPitchMinus);
+        {
+            const int denom = (int)sGyroPitchPlus - (int)sGyroPitchMinus;
+            ctx->calibration[0].sensitivity = denom ? (flNumerator / (float)denom) : 0.0f;
+        }
 
         ctx->calibration[1].bias = sGyroYawBias;
-        ctx->calibration[1].sensitivity = flNumerator / (sGyroYawPlus - sGyroYawMinus);
+        {
+            const int denom = (int)sGyroYawPlus - (int)sGyroYawMinus;
+            ctx->calibration[1].sensitivity = denom ? (flNumerator / (float)denom) : 0.0f;
+        }
 
         ctx->calibration[2].bias = sGyroRollBias;
-        ctx->calibration[2].sensitivity = flNumerator / (sGyroRollPlus - sGyroRollMinus);
+        {
+            const int denom = (int)sGyroRollPlus - (int)sGyroRollMinus;
+            ctx->calibration[2].sensitivity = denom ? (flNumerator / (float)denom) : 0.0f;
+        }
 
-        sRange2g = sAccXPlus - sAccXMinus;
-        ctx->calibration[3].bias = sAccXPlus - sRange2g / 2;
-        ctx->calibration[3].sensitivity = 2.0f * ACCEL_RES_PER_G / (float)sRange2g;
+        {
+            const int range2g = (int)sAccXPlus - (int)sAccXMinus;
+            ctx->calibration[3].bias = (Sint16)((int)sAccXPlus - range2g / 2);
+            ctx->calibration[3].sensitivity = range2g ? (2.0f * ACCEL_RES_PER_G / (float)range2g) : 0.0f;
+        }
 
-        sRange2g = sAccYPlus - sAccYMinus;
-        ctx->calibration[4].bias = sAccYPlus - sRange2g / 2;
-        ctx->calibration[4].sensitivity = 2.0f * ACCEL_RES_PER_G / (float)sRange2g;
+        {
+            const int range2g = (int)sAccYPlus - (int)sAccYMinus;
+            ctx->calibration[4].bias = (Sint16)((int)sAccYPlus - range2g / 2);
+            ctx->calibration[4].sensitivity = range2g ? (2.0f * ACCEL_RES_PER_G / (float)range2g) : 0.0f;
+        }
 
-        sRange2g = sAccZPlus - sAccZMinus;
-        ctx->calibration[5].bias = sAccZPlus - sRange2g / 2;
-        ctx->calibration[5].sensitivity = 2.0f * ACCEL_RES_PER_G / (float)sRange2g;
+        {
+            const int range2g = (int)sAccZPlus - (int)sAccZMinus;
+            ctx->calibration[5].bias = (Sint16)((int)sAccZPlus - range2g / 2);
+            ctx->calibration[5].sensitivity = range2g ? (2.0f * ACCEL_RES_PER_G / (float)range2g) : 0.0f;
+        }
 
         ctx->hardware_calibration = true;
         for (i = 0; i < 6; ++i) {
@@ -1480,7 +1494,7 @@ static void HIDAPI_DriverPS5_HandleStatePacket(SDL_Joystick *joystick, SDL_hid_d
 
     HIDAPI_DriverPS5_HandleStatePacketCommon(joystick, dev, ctx, (PS5StatePacketCommon_t *)packet, timestamp);
 
-    SDL_memcpy(&ctx->last_state, packet, sizeof(ctx->last_state));
+    SDL_memcpy(&ctx->last_state, packet, SDL_min(sizeof(ctx->last_state), sizeof(*packet)));
 }
 
 static void HIDAPI_DriverPS5_HandleStatePacketAlt(SDL_Joystick *joystick, SDL_hid_device *dev, SDL_DriverPS5_Context *ctx, PS5StatePacketAlt_t *packet, Uint64 timestamp)
@@ -1559,7 +1573,7 @@ static void HIDAPI_DriverPS5_HandleStatePacketAlt(SDL_Joystick *joystick, SDL_hi
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, packet->rgucDeviceSpecific[2] > 0xF0);
     }
 
-    SDL_memcpy(&ctx->last_state, packet, sizeof(ctx->last_state));
+    SDL_memcpy(&ctx->last_state, packet, SDL_min(sizeof(ctx->last_state), sizeof(*packet)));
 }
 
 static bool VerifyCRC(Uint8 *data, int size)

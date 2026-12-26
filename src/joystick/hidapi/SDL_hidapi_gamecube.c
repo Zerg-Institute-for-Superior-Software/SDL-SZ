@@ -136,11 +136,11 @@ static bool HIDAPI_DriverGameCube_EnableAdapter(SDL_HIDAPI_Device *device)
         libusb_device_handle *handle = NULL;
         struct libusb_device_descriptor desc;
         ssize_t i, num_devs;
-        bool kernel_detached = false;
 
         if (libusb_ctx->init(&context) == 0) {
             num_devs = libusb_ctx->get_device_list(context, &devs);
             for (i = 0; i < num_devs; ++i) {
+                bool kernel_detached = false;
                 if (libusb_ctx->get_device_descriptor(devs[i], &desc) != 0) {
                     continue;
                 }

@@ -173,6 +173,14 @@ typedef struct
     Uint8 last_state[USB_PACKET_LENGTH];
 } SDL_DriverSwitch2_Context;
 
+static float Switch2_ReadFloatLE(const Uint8 *src)
+{
+    Uint32 bits = ((Uint32)src[0]) | ((Uint32)src[1] << 8) | ((Uint32)src[2] << 16) | ((Uint32)src[3] << 24);
+    float f = 0.0f;
+    SDL_memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
 static void ParseStickCalibration(Switch2_StickCalibration *stick_data, const Uint8 *data)
 {
     stick_data->x.neutral = data[0];
@@ -491,9 +499,9 @@ static bool HIDAPI_DriverSwitch2_InitUSB(SDL_HIDAPI_Device *device)
     if (res < 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Couldn't read factory calibration data: %d", res);
     } else {
-        ctx->gyro_bias_x = *(float*)&calibration_data[4];
-        ctx->gyro_bias_y = *(float*)&calibration_data[8];
-        ctx->gyro_bias_z = *(float*)&calibration_data[12];
+        ctx->gyro_bias_x = Switch2_ReadFloatLE(&calibration_data[4]);
+        ctx->gyro_bias_y = Switch2_ReadFloatLE(&calibration_data[8]);
+        ctx->gyro_bias_z = Switch2_ReadFloatLE(&calibration_data[12]);
     }
 
     res = ReadFlashBlock(ctx, 0x13080, calibration_data);
@@ -514,9 +522,9 @@ static bool HIDAPI_DriverSwitch2_InitUSB(SDL_HIDAPI_Device *device)
     if (res < 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Couldn't read factory calibration data: %d", res);
     } else {
-        ctx->accel_bias_x = *(float*)&calibration_data[12];
-        ctx->accel_bias_y = *(float*)&calibration_data[16];
-        ctx->accel_bias_z = *(float*)&calibration_data[20];
+        ctx->accel_bias_x = Switch2_ReadFloatLE(&calibration_data[12]);
+        ctx->accel_bias_y = Switch2_ReadFloatLE(&calibration_data[16]);
+        ctx->accel_bias_z = Switch2_ReadFloatLE(&calibration_data[20]);
     }
 
     if (device->product_id == USB_PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER) {
@@ -1767,17 +1775,17 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
                     ctx->sensor_ticks |= sample;
                 }
 
-                accel_data[0] = (Sint32)(motion_data[0x10] | (motion_data[0x11] << 8) | (motion_data[0x12] << 16) | (motion_data[0x13] << 24)) * accel_scale;
-                accel_data[1] = (Sint32)(motion_data[0x18] | (motion_data[0x19] << 8) | (motion_data[0x1a] << 16) | (motion_data[0x1b] << 24)) * accel_scale;
-                accel_data[2] = (Sint32)(motion_data[0x14] | (motion_data[0x15] << 8) | (motion_data[0x16] << 16) | (motion_data[0x17] << 24)) * -accel_scale;
+                accel_data[0] = (Sint32)(((Uint32)motion_data[0x10]) | ((Uint32)motion_data[0x11] << 8) | ((Uint32)motion_data[0x12] << 16) | ((Uint32)motion_data[0x13] << 24)) * accel_scale;
+                accel_data[1] = (Sint32)(((Uint32)motion_data[0x18]) | ((Uint32)motion_data[0x19] << 8) | ((Uint32)motion_data[0x1a] << 16) | ((Uint32)motion_data[0x1b] << 24)) * accel_scale;
+                accel_data[2] = (Sint32)(((Uint32)motion_data[0x14]) | ((Uint32)motion_data[0x15] << 8) | ((Uint32)motion_data[0x16] << 16) | ((Uint32)motion_data[0x17] << 24)) * -accel_scale;
 
                 // In this report format we don't get gyroscope data directly, we get a packed
                 // quaternion format that we need to process to recover angular velocity data
                 quat_index = motion_data[4] & 3;
                 quat_data[quat_swiz[quat_index][0]] = (float) 0x1FFFFFF;
-                quat_data[quat_swiz[quat_index][1]] = (Sint32) ((motion_data[5] >> 1) | motion_data[6] << 7 | motion_data[7] << 15 | ((motion_data[8] & 0x3) << 23));
-                quat_data[quat_swiz[quat_index][2]] = (Sint32) (motion_data[9] | motion_data[10] << 8 | motion_data[11] << 16 | ((motion_data[12] & 0x1) << 24));
-                quat_data[quat_swiz[quat_index][3]] = (Sint32) ((motion_data[12] >> 7) | motion_data[13] << 1 | motion_data[14] << 9 | motion_data[15] << 17);
+                quat_data[quat_swiz[quat_index][1]] = (float)(Sint32)(((Uint32)motion_data[5] >> 1) | ((Uint32)motion_data[6] << 7) | ((Uint32)motion_data[7] << 15) | (((Uint32)motion_data[8] & 0x3u) << 23));
+                quat_data[quat_swiz[quat_index][2]] = (float)(Sint32)(((Uint32)motion_data[9]) | ((Uint32)motion_data[10] << 8) | ((Uint32)motion_data[11] << 16) | (((Uint32)motion_data[12] & 0x1u) << 24));
+                quat_data[quat_swiz[quat_index][3]] = (float)(Sint32)(((Uint32)motion_data[12] >> 7) | ((Uint32)motion_data[13] << 1) | ((Uint32)motion_data[14] << 9) | ((Uint32)motion_data[15] << 17));
 
                 quat_data[0] = quat_data[0] / (float) 0x1FFFFFF * 2 - 1;
                 quat_data[1] = quat_data[1] / (float) 0x1FFFFFF * 2 - 1;
@@ -1792,6 +1800,9 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
                 }
 
                 norm = SDL_sqrtf(quat_data[0] * quat_data[0] + quat_data[1] * quat_data[1] + quat_data[2] * quat_data[2] + quat_data[3] * quat_data[3]);
+                if (norm <= 0.0f) {
+                    break;
+                }
                 quat_data[0] /= norm;
                 quat_data[1] /= norm;
                 quat_data[2] /= norm;
@@ -1806,7 +1817,10 @@ static void HIDAPI_DriverSwitch2_HandleStatePacket(SDL_HIDAPI_Device *device, SD
                 // Convert into Euler angles and divide by time to get angular velocity
                 gyro_data[0] = SDL_atan2f(2 * (diff_quat[0] * diff_quat[3] + diff_quat[1] * diff_quat[2]), 1 - 2 * (diff_quat[2] * diff_quat[2] + diff_quat[3] * diff_quat[3]));
                 gyro_data[1] = -SDL_atan2f(2 * (diff_quat[0] * diff_quat[1] + diff_quat[2] * diff_quat[3]), 1 - 2 * (diff_quat[1] * diff_quat[1] + diff_quat[2] * diff_quat[2]));
-                gyro_data[2] = SDL_asinf(2 * (diff_quat[0] * diff_quat[2] - diff_quat[1] * diff_quat[3]));
+                {
+                    const float sinp = SDL_clamp(2.0f * (diff_quat[0] * diff_quat[2] - diff_quat[1] * diff_quat[3]), -1.0f, 1.0f);
+                    gyro_data[2] = SDL_asinf(sinp);
+                }
                 gyro_data[0] *= 800.0f / delta;
                 gyro_data[1] *= 800.0f / delta;
                 gyro_data[2] *= 800.0f / delta;

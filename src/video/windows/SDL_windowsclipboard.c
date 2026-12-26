@@ -202,24 +202,31 @@ static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
         if (dib) {
             BITMAPINFOHEADER *pbih = (BITMAPINFOHEADER *)dib;
 
-            Uint64 bih_size = pbih->biSize + GetColorTableSize(pbih);
-            if (HasRepeatedColorMasks(pbih, mem_size)) {
-                bih_size += 3 * sizeof(DWORD);
-            }
+            if (pbih->biSize >= sizeof(BITMAPINFOHEADER) && pbih->biSize <= mem_size) {
+                Uint64 bih_size = (Uint64)pbih->biSize + GetColorTableSize(pbih);
+                if (HasRepeatedColorMasks(pbih, mem_size)) {
+                    bih_size += 3 * sizeof(DWORD);
+                }
 
-            Uint64 dib_size = bih_size + pbih->biSizeImage;
-            if (dib_size <= mem_size) {
-                size_t bmp_size = sizeof(BITMAPFILEHEADER) + mem_size;
-                bmp = SDL_malloc(bmp_size);
-                if (bmp) {
-                    BITMAPFILEHEADER *pbfh = (BITMAPFILEHEADER *)bmp;
-                    pbfh->bfType = BFT_BITMAP;
-                    pbfh->bfSize = (DWORD)bmp_size;
-                    pbfh->bfReserved1 = 0;
-                    pbfh->bfReserved2 = 0;
-                    pbfh->bfOffBits = (DWORD)(sizeof(BITMAPFILEHEADER) + bih_size);
-                    SDL_memcpy((Uint8 *)bmp + sizeof(BITMAPFILEHEADER), dib, mem_size);
-                    *size = bmp_size;
+                Uint64 dib_size = bih_size + pbih->biSizeImage;
+                size_t bmp_size = 0;
+                if (dib_size <= mem_size &&
+                    SDL_size_add_check_overflow(sizeof(BITMAPFILEHEADER), mem_size, &bmp_size) &&
+                    bmp_size <= SDL_MAX_UINT32 &&
+                    (Uint64)sizeof(BITMAPFILEHEADER) + bih_size <= SDL_MAX_UINT32) {
+                    bmp = SDL_malloc(bmp_size);
+                    if (bmp) {
+                        BITMAPFILEHEADER *pbfh = (BITMAPFILEHEADER *)bmp;
+                        pbfh->bfType = BFT_BITMAP;
+                        pbfh->bfSize = (DWORD)bmp_size;
+                        pbfh->bfReserved1 = 0;
+                        pbfh->bfReserved2 = 0;
+                        pbfh->bfOffBits = (DWORD)(sizeof(BITMAPFILEHEADER) + bih_size);
+                        SDL_memcpy((Uint8 *)bmp + sizeof(BITMAPFILEHEADER), dib, mem_size);
+                        *size = bmp_size;
+                    }
+                } else {
+                    SDL_SetError("Invalid BMP data");
                 }
             } else {
                 SDL_SetError("Invalid BMP data");
@@ -234,32 +241,72 @@ static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
     return bmp;
 }
 
-static void *WIN_ConvertHDropToURI(const DROPFILES *files, size_t *size)
+static void *WIN_ConvertHDropToURI(const DROPFILES *files, size_t hdrop_size, size_t *size)
 {
     SDL_VideoData *viddata = SDL_GetVideoDevice()->internal;
-    int len = 0;
+    size_t len = 0;
+
+    if (!files || hdrop_size < sizeof(DROPFILES) || files->pFiles < sizeof(DROPFILES) || files->pFiles >= hdrop_size) {
+        WIN_SetError("Invalid DROPFILES data");
+        return NULL;
+    }
+
+    const BYTE *base = (const BYTE *)files;
+    const BYTE *end = base + hdrop_size;
 
     // Compute the total size.
     if (files->fWide) {
         WCHAR url[INTERNET_MAX_URL_LENGTH];
-
-        for (const WCHAR *fs = (WCHAR *)((BYTE *)files + files->pFiles); *fs; fs += SDL_wcslen(fs) + 1) {
+        if (!viddata->UrlCreateFromPathW) {
+            SDL_Unsupported();
+            return NULL;
+        }
+        const WCHAR *fs = (const WCHAR *)(base + files->pFiles);
+        const WCHAR *fend = (const WCHAR *)(base + ((hdrop_size - files->pFiles) / sizeof(WCHAR)) * sizeof(WCHAR) + files->pFiles);
+        while (fs < fend && *fs) {
+            const WCHAR *nul = fs;
+            while (nul < fend && *nul) {
+                ++nul;
+            }
+            if (nul >= fend) {
+                break;
+            }
             DWORD urlLen = SDL_arraysize(url);
             if (SUCCEEDED(viddata->UrlCreateFromPathW(fs, url, &urlLen, 0))) {
                 const int utf8Len = WIN_WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, url, -1, NULL, 0, NULL, NULL);
-                if (utf8Len) {
-                    len += utf8Len + 1;
+                if (utf8Len > 0) {
+                    if (!SDL_size_add_check_overflow(len, (size_t)utf8Len + 1u, &len)) {
+                        SDL_OutOfMemory();
+                        return NULL;
+                    }
                 }
             }
+            fs = nul + 1;
         }
     } else {
         CHAR url[INTERNET_MAX_URL_LENGTH];
-
-        for (const CHAR *fs = (CHAR *)((BYTE *)files + files->pFiles); *fs; fs += SDL_strlen(fs) + 1) {
+        if (!viddata->UrlCreateFromPathA) {
+            SDL_Unsupported();
+            return NULL;
+        }
+        const CHAR *fs = (const CHAR *)(base + files->pFiles);
+        const CHAR *fend = (const CHAR *)end;
+        while (fs < fend && *fs) {
+            const CHAR *nul = fs;
+            while (nul < fend && *nul) {
+                ++nul;
+            }
+            if (nul >= fend) {
+                break;
+            }
             DWORD urlLen = SDL_arraysize(url);
             if (SUCCEEDED(viddata->UrlCreateFromPathA(fs, url, &urlLen, 0))) {
-                len += urlLen + 2;
+                if (!SDL_size_add_check_overflow(len, (size_t)urlLen + 2u, &len)) {
+                    SDL_OutOfMemory();
+                    return NULL;
+                }
             }
+            fs = nul + 1;
         }
     }
 
@@ -268,40 +315,67 @@ static void *WIN_ConvertHDropToURI(const DROPFILES *files, size_t *size)
         return NULL;
     }
 
-    ++len;
-    char *buf = SDL_malloc(len);
+    size_t alloc_len = 0;
+    if (!SDL_size_add_check_overflow(len, 1u, &alloc_len)) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+    char *buf = (char *)SDL_malloc(alloc_len);
     if (!buf) {
         return NULL;
     }
     char *pos = buf;
+    size_t remaining = alloc_len;
 
     // Build the URI list.
     if (files->fWide) {
         WCHAR url[INTERNET_MAX_URL_LENGTH];
-
-        for (const WCHAR *fs = (WCHAR *)((BYTE *)files + files->pFiles); *fs; fs += SDL_wcslen(fs) + 1) {
+        const WCHAR *fs = (const WCHAR *)(base + files->pFiles);
+        const WCHAR *fend = (const WCHAR *)(base + ((hdrop_size - files->pFiles) / sizeof(WCHAR)) * sizeof(WCHAR) + files->pFiles);
+        while (fs < fend && *fs) {
+            const WCHAR *nul = fs;
+            while (nul < fend && *nul) {
+                ++nul;
+            }
+            if (nul >= fend) {
+                break;
+            }
             DWORD urlLen = SDL_arraysize(url);
             if (SUCCEEDED(viddata->UrlCreateFromPathW(fs, url, &urlLen, 0))) {
-                const int utf8Len = WIN_WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, url, -1, pos, len, NULL, NULL);
-                if (utf8Len) {
+                const int max_bytes = (remaining > (size_t)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)remaining;
+                const int utf8Len = WIN_WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, url, -1, pos, max_bytes, NULL, NULL);
+                if (utf8Len > 0 && (size_t)utf8Len + 2u <= remaining) {
                     pos += utf8Len - 1; // Overwrite the trailing zero
                     *pos++ = '\r';
                     *pos++ = '\n';
-                    len -= utf8Len + 1;
+                    remaining -= (size_t)utf8Len + 1u;
                 }
             }
+            fs = nul + 1;
         }
     } else {
         CHAR url[INTERNET_MAX_URL_LENGTH];
-
-        for (const CHAR *fs = (CHAR *)((BYTE *)files + files->pFiles); *fs; fs += SDL_strlen(fs) + 1) {
+        const CHAR *fs = (const CHAR *)(base + files->pFiles);
+        const CHAR *fend = (const CHAR *)end;
+        while (fs < fend && *fs) {
+            const CHAR *nul = fs;
+            while (nul < fend && *nul) {
+                ++nul;
+            }
+            if (nul >= fend) {
+                break;
+            }
             DWORD urlLen = SDL_arraysize(url);
             if (SUCCEEDED(viddata->UrlCreateFromPathA(fs, url, &urlLen, 0))) {
-                pos += urlLen;
-                *pos++ = '\r';
-                *pos++ = '\n';
-                len -= urlLen + 2;
+                if ((size_t)urlLen + 3u <= remaining) {
+                    SDL_memcpy(pos, url, urlLen);
+                    pos += urlLen;
+                    *pos++ = '\r';
+                    *pos++ = '\n';
+                    remaining -= (size_t)urlLen + 2u;
+                }
             }
+            fs = nul + 1;
         }
     }
 
@@ -313,9 +387,13 @@ static void *WIN_ConvertHDropToURI(const DROPFILES *files, size_t *size)
 static bool WIN_SetClipboardHDrop(SDL_VideoDevice *_this)
 {
     SDL_VideoData *viddata = SDL_GetVideoDevice()->internal;
-    int len = 0;
+    size_t len = 0;
     WCHAR url[INTERNET_MAX_URL_LENGTH];
     WCHAR path[MAX_PATH];
+
+    if (!viddata->PathCreateFromUrlW) {
+        return false;
+    }
 
     size_t clipboard_data_size = 0;
     const char *uri = _this->clipboard_callback(_this->clipboard_userdata, "text/uri-list", &clipboard_data_size);
@@ -323,7 +401,7 @@ static bool WIN_SetClipboardHDrop(SDL_VideoDevice *_this)
         return false;
     }
 
-    char *str = SDL_strdup(uri);
+    char *str = SDL_strndup(uri, clipboard_data_size);
     if (!str) {
         return false;
     }
@@ -336,7 +414,10 @@ static bool WIN_SetClipboardHDrop(SDL_VideoDevice *_this)
             if (MultiByteToWideChar(CP_UTF8, 0, token, -1, url, SDL_arraysize(url))) {
                 DWORD pathLen = SDL_arraysize(path);
                 if (SUCCEEDED(viddata->PathCreateFromUrlW(url, path, &pathLen, 0))) {
-                    len += pathLen + 1; // pathLen does not contain the terminating null character.
+                    if (!SDL_size_add_check_overflow(len, (size_t)pathLen + 1u, &len)) {
+                        SDL_free(str);
+                        return SDL_OutOfMemory();
+                    }
                 }
             }
         }
@@ -350,22 +431,29 @@ static bool WIN_SetClipboardHDrop(SDL_VideoDevice *_this)
     }
 
     // The DROPFILES list terminates with a double trailing null.
-    ++len;
+    size_t total_chars = 0;
+    size_t total_wbytes = 0;
+    size_t total_alloc = 0;
+    if (!SDL_size_add_check_overflow(len, 1u, &total_chars) ||
+        !SDL_size_mul_check_overflow(total_chars, sizeof(WCHAR), &total_wbytes) ||
+        !SDL_size_add_check_overflow(sizeof(DROPFILES), total_wbytes, &total_alloc)) {
+        return SDL_OutOfMemory();
+    }
 
     // Allocate for the fill pass.
-    str = SDL_strdup(uri);
+    str = SDL_strndup(uri, clipboard_data_size);
     if (!str) {
         return false;
     }
 
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + (sizeof(WCHAR) * len));
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_alloc);
     if (!hMem) {
         SDL_OutOfMemory();
         SDL_free(str);
         return false;
     }
 
-    DROPFILES *files = GlobalLock(hMem);
+    DROPFILES *files = (DROPFILES *)GlobalLock(hMem);
     if (!files) {
         WIN_SetError("GlobalLock()");
         GlobalFree(hMem);
@@ -376,15 +464,19 @@ static bool WIN_SetClipboardHDrop(SDL_VideoDevice *_this)
     files->fWide = TRUE;
     files->pFiles = sizeof(DROPFILES);
     WCHAR *fs = (WCHAR *)((BYTE *)files + files->pFiles);
+    size_t rem_chars = len;
 
     saveptr = NULL;
     token = SDL_strtok_r(str, "\r\n", &saveptr);
-    while (token) {
+    while (token && rem_chars > 0) {
         if (SDL_strncasecmp(token, "file:/", 6) == 0) {
             if (MultiByteToWideChar(CP_UTF8, 0, token, -1, url, SDL_arraysize(url))) {
-                DWORD pathLen = SDL_arraysize(path);
+                DWORD pathLen = (DWORD)SDL_min((size_t)SDL_arraysize(path), rem_chars);
                 if (SUCCEEDED(viddata->PathCreateFromUrlW(url, fs, &pathLen, 0))) {
-                    fs += pathLen + 1; // pathLen does not contain the terminating null character.
+                    if ((size_t)pathLen + 1u <= rem_chars) {
+                        fs += pathLen + 1u; // pathLen does not contain the terminating null character.
+                        rem_chars -= (size_t)pathLen + 1u;
+                    }
                 }
             }
         }
@@ -392,8 +484,10 @@ static bool WIN_SetClipboardHDrop(SDL_VideoDevice *_this)
         token = SDL_strtok_r(NULL, "\r\n", &saveptr);
     }
     SDL_free(str);
+    GlobalUnlock(hMem);
 
     if (!SetClipboardData(CF_HDROP, hMem)) {
+        GlobalFree(hMem);
         WIN_SetError("Couldn't set clipboard data");
         return false;
     }
@@ -435,6 +529,7 @@ static bool WIN_SetClipboardImage(SDL_VideoDevice *_this, const char *mime_type)
         if (hMem) {
             // Save the image to the clipboard
             if (!SetClipboardData(format, hMem)) {
+                GlobalFree(hMem);
                 result = WIN_SetError("Couldn't set clipboard data");
             }
         } else {
@@ -483,10 +578,13 @@ static bool WIN_SetClipboardText(SDL_VideoDevice *_this, const char *mime_type)
                 }
                 *dst = 0;
                 GlobalUnlock(hMem);
-            }
-
-            if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
-                result = WIN_SetError("Couldn't set clipboard data");
+                if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+                    GlobalFree(hMem);
+                    result = WIN_SetError("Couldn't set clipboard data");
+                }
+            } else {
+                GlobalFree(hMem);
+                result = WIN_SetError("GlobalLock()");
             }
         } else {
             result = SDL_OutOfMemory();
@@ -560,9 +658,10 @@ void *WIN_GetClipboardData(SDL_VideoDevice *_this, const char *mime_type, size_t
             if (WIN_OpenClipboard(_this)) {
                 HANDLE hMem = GetClipboardData(CF_HDROP);
                 if (hMem) {
+                    const size_t hdrop_size = GlobalSize(hMem);
                     data = GlobalLock(hMem);
                     if (data) {
-                        data = WIN_ConvertHDropToURI(data, size);
+                        data = WIN_ConvertHDropToURI((const DROPFILES *)data, hdrop_size, size);
                         GlobalUnlock(hMem);
                     }
                 } else {

@@ -102,6 +102,10 @@ bool SDL_SaveClipboardMimeTypes(const char *const *mime_types, size_t num_mime_t
         _this->num_clipboard_mime_types = num_mime_types;
 
         for (size_t i = 0; i < num_mime_types; ++i) {
+            if (!mime_types[i]) {
+                SDL_FreeClipboardMimeTypes(_this);
+                return SDL_InvalidParamError("mime_types");
+            }
             _this->clipboard_mime_types[i] = SDL_strdup(mime_types[i]);
             if (!_this->clipboard_mime_types[i]) {
                 SDL_FreeClipboardMimeTypes(_this);
@@ -160,6 +164,10 @@ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardClean
             if (SDL_IsTextMimeType(mime_type)) {
                 const void *data = _this->clipboard_callback(_this->clipboard_userdata, mime_type, &size);
                 if (data) {
+                    if (size > SDL_SIZE_MAX - 1) {
+                        SDL_OutOfMemory();
+                        goto failed;
+                    }
                     text = (char *)SDL_malloc(size + 1);
                     if (!text) {
                         goto failed;
@@ -219,7 +227,8 @@ void *SDL_GetInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type
 
         const void *provided_data = _this->clipboard_callback(_this->clipboard_userdata, mime_type, size);
         if (provided_data) {
-            if (!SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_CLIPBOARD, (Uint64)(*size))) {
+            if (*size > SDL_SIZE_MAX - sizeof(Uint32) ||
+                !SDL_CheckSubsystemMemoryBudget(SDL_MEM_SUBSYSTEM_CLIPBOARD, (Uint64)(*size))) {
                 *size = 0;
                 return NULL;
             }

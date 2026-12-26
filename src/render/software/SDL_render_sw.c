@@ -728,14 +728,16 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
                         SDL_DestroySurface(src_rotated_rgb);
                     }
                 }
-                SDL_DestroySurface(mask_rotated);
-            }
-            if (src_rotated) {
-                SDL_DestroySurface(src_rotated);
             }
         }
     }
 
+    if (mask_rotated) {
+        SDL_DestroySurface(mask_rotated);
+    }
+    if (src_rotated) {
+        SDL_DestroySurface(src_rotated);
+    }
     if (SDL_MUSTLOCK(src)) {
         SDL_UnlockSurface(src);
     }
@@ -776,9 +778,13 @@ static int GetGeometryPosition(float pos)
  * slightly below the texel again, that must not select the previous one. */
 static int GetGeometryTexel(float coord, int size)
 {
-    const float texel = coord * size;
-    const float nearest = SDL_roundf(texel);
-    return (int)((SDL_fabsf(texel - nearest) < (1.0f / 64.0f)) ? nearest : SDL_floorf(texel));
+    const float texel = coord * (float)size;
+    if (SDL_isnanf(texel) || SDL_isinff(texel)) {
+        return 0;
+    }
+    const float clamped = SDL_clamp(texel, (float)SDL_MIN_SINT32, (float)(SDL_MAX_SINT32 - 128));
+    const float nearest = SDL_roundf(clamped);
+    return (int)((SDL_fabsf(clamped - nearest) < (1.0f / 64.0f)) ? nearest : SDL_floorf(clamped));
 }
 
 static bool SW_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, SDL_Texture *texture,

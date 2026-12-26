@@ -1112,6 +1112,12 @@ bool SDL_BlendLines(SDL_Surface *dst, const SDL_Point *points, int count, SDL_Bl
     if (!SDL_SurfaceValid(dst)) {
         return SDL_SetError("SDL_BlendLines(): Passed NULL destination surface");
     }
+    if (!points) {
+        return SDL_InvalidParamError("SDL_BlendLines(): points");
+    }
+    if (count <= 0) {
+        return true;
+    }
 
     func = SDL_CalculateBlendLineFunc(dst->fmt);
     if (!func) {

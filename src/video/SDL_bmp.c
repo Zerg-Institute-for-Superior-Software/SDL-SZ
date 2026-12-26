@@ -64,12 +64,17 @@
 #define LCS_GM_GRAPHICS 0x00000002
 #endif
 
-static void SetRlePixel(SDL_Surface *surface, int isRle8, Sint64 x, Sint64 y, Uint8 pixelvalue)
+static bool SetRlePixel(SDL_Surface *surface, int isRle8, Sint64 x, Sint64 y, Uint8 pixelvalue)
 {
     const Sint64 ofs = (isRle8 ? x : (x / 2));
 
-    if (x >= surface->w || y < 0) {
-        return;
+    if (x < 0 || x >= surface->w || y < 0 || y >= surface->h) {
+        return true;
+    }
+
+    const Uint32 pix_index = isRle8 ? (Uint32)pixelvalue : (Uint32)(pixelvalue & 0x0F);
+    if (surface->palette && pix_index >= (Uint32)surface->palette->ncolors) {
+        return false;
     }
 
     Uint8 *spot = (Uint8 *)surface->pixels + ((size_t)y * surface->pitch) + (size_t)ofs;
@@ -80,6 +85,7 @@ static void SetRlePixel(SDL_Surface *surface, int isRle8, Sint64 x, Sint64 y, Ui
     } else {
         *spot = (Uint8)((*spot & 0x0F) | (pixelvalue << 4));
     }
+    return true;
 }
 
 static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
@@ -109,7 +115,9 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
                 return false;
             }
             for (i = 0; i < ch; ++i) {
-                SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4));
+                if (!SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4))) {
+                    return false;
+                }
             }
         } else {
             /*
@@ -142,7 +150,9 @@ static bool readRlePixels(SDL_Surface *surface, SDL_IOStream *src, int isRle8)
                     if ((isRle8 || !(i & 1)) && !SDL_ReadU8(src, &pixelvalue)) {
                         return false;
                     }
-                    SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4));
+                    if (!SetRlePixel(surface, isRle8, x++, y, (isRle8 || (i & 1)) ? pixelvalue : (pixelvalue >> 4))) {
+                        return false;
+                    }
                 }
 
                 // pad at even boundary
@@ -442,6 +452,10 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
 
     case BI_RLE8:
     case BI_RLE4:
+        if (topDown) {
+            SDL_SetError("Top-down RLE BMP images are not supported");
+            goto done;
+        }
         if (biBitCount != ((biCompression == BI_RLE8) ? 8 : 4)) {
             SDL_SetError("%u bpp BMP images with RLE%d compression are not supported", biBitCount, (biCompression == BI_RLE8) ? 8 : 4);
             goto done;
@@ -553,11 +567,37 @@ SDL_Surface *SDL_LoadBMPInternal_IO(SDL_IOStream *src, bool closeio)
         if (SDL_ReadIO(src, bits, surface->pitch) != (size_t)surface->pitch) {
             goto done;
         }
-        if (biBitCount == 8 && surface->palette && biClrUsed < (1u << biBitCount)) {
-            for (i = 0; i < surface->w; ++i) {
-                if (bits[i] >= biClrUsed) {
-                    SDL_SetError("A BMP image contains a pixel with a color out of the palette");
-                    goto done;
+        if (surface->palette && biBitCount <= 8 && biClrUsed < (1u << biBitCount)) {
+            if (biBitCount == 8) {
+                for (i = 0; i < surface->w; ++i) {
+                    if (bits[i] >= biClrUsed) {
+                        SDL_SetError("A BMP image contains a pixel with a color out of the palette");
+                        goto done;
+                    }
+                }
+            } else if (biBitCount == 4) {
+                for (i = 0; i < surface->w; ++i) {
+                    const Uint8 idx = (i & 1) ? (bits[i / 2] & 0x0F) : (bits[i / 2] >> 4);
+                    if (idx >= biClrUsed) {
+                        SDL_SetError("A BMP image contains a pixel with a color out of the palette");
+                        goto done;
+                    }
+                }
+            } else if (biBitCount == 2) {
+                for (i = 0; i < surface->w; ++i) {
+                    const Uint8 idx = (bits[i / 4] >> (6 - 2 * (i & 3))) & 0x03;
+                    if (idx >= biClrUsed) {
+                        SDL_SetError("A BMP image contains a pixel with a color out of the palette");
+                        goto done;
+                    }
+                }
+            } else if (biBitCount == 1) {
+                for (i = 0; i < surface->w; ++i) {
+                    const Uint8 idx = (bits[i / 8] >> (7 - (i & 7))) & 0x01;
+                    if (idx >= biClrUsed) {
+                        SDL_SetError("A BMP image contains a pixel with a color out of the palette");
+                        goto done;
+                    }
                 }
             }
         }

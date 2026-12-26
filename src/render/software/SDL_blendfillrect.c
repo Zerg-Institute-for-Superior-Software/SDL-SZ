@@ -365,6 +365,9 @@ bool SDL_BlendFillRect(SDL_Surface *dst, const SDL_Rect *rect, SDL_BlendMode ble
         rect = &clipped;
     } else {
         rect = &dst->clip_rect;
+        if (SDL_RectEmpty(rect)) {
+            return true;
+        }
     }
 
     if (blendMode == SDL_BLENDMODE_BLEND || blendMode == SDL_BLENDMODE_ADD) {

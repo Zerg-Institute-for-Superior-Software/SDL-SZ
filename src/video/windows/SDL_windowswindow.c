@@ -979,15 +979,33 @@ static HICON create_hicon(SDL_Surface *icon)
 {
     HICON hicon = NULL;
     BYTE *icon_bmp;
-    int icon_len, mask_len, row_len, y;
+    size_t icon_len = 0, color_len = 0, mask_len = 0, row_len = 0, mask_row_len = 0;
+    int y;
     BITMAPINFOHEADER *bmi;
     Uint8 *dst;
     bool isstack;
 
-    // Create temporary buffer for ICONIMAGE structure
+    if (!icon || !icon->pixels || icon->w <= 0 || icon->h <= 0 || icon->h > SDL_MAX_SINT32 / 2) {
+        return NULL;
+    }
+
+    // Create temporary buffer for ICONIMAGE structure (1bpp AND mask rows are 32-bit DWORD aligned)
     SDL_COMPILE_TIME_ASSERT(WIN_SetWindowIcon_uses_BITMAPINFOHEADER_to_prepare_an_ICONIMAGE, sizeof(BITMAPINFOHEADER) == 40);
-    mask_len = (icon->h * (icon->w + 7) / 8);
-    icon_len = sizeof(BITMAPINFOHEADER) + icon->h * icon->w * sizeof(Uint32) + mask_len;
+    if (!SDL_size_mul_check_overflow((size_t)icon->w, sizeof(Uint32), &row_len) ||
+        (size_t)icon->pitch < row_len ||
+        !SDL_size_mul_check_overflow((size_t)icon->h, row_len, &color_len) ||
+        color_len > SDL_MAX_UINT32) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+    mask_row_len = (((size_t)icon->w + 31u) / 32u) * 4u;
+    if (!SDL_size_mul_check_overflow((size_t)icon->h, mask_row_len, &mask_len) ||
+        !SDL_size_add_check_overflow(sizeof(BITMAPINFOHEADER), color_len, &icon_len) ||
+        !SDL_size_add_check_overflow(icon_len, mask_len, &icon_len) ||
+        icon_len > SDL_MAX_UINT32) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
     icon_bmp = SDL_small_alloc(BYTE, icon_len, &isstack);
     if (!icon_bmp) {
         return NULL;
@@ -1001,7 +1019,7 @@ static HICON create_hicon(SDL_Surface *icon)
     bmi->biPlanes = SDL_Swap16LE(1);
     bmi->biBitCount = SDL_Swap16LE(32);
     bmi->biCompression = SDL_Swap32LE(BI_RGB);
-    bmi->biSizeImage = SDL_Swap32LE(icon->h * icon->w * sizeof(Uint32));
+    bmi->biSizeImage = SDL_Swap32LE((Uint32)color_len);
     bmi->biXPelsPerMeter = SDL_Swap32LE(0);
     bmi->biYPelsPerMeter = SDL_Swap32LE(0);
     bmi->biClrUsed = SDL_Swap32LE(0);
@@ -1009,10 +1027,9 @@ static HICON create_hicon(SDL_Surface *icon)
 
     // Write the pixels upside down into the bitmap buffer
     dst = &icon_bmp[sizeof(BITMAPINFOHEADER)];
-    row_len = icon->w * sizeof(Uint32);
     y = icon->h;
     while (y--) {
-        Uint8 *src = (Uint8 *)icon->pixels + y * icon->pitch;
+        Uint8 *src = (Uint8 *)icon->pixels + (size_t)y * (size_t)icon->pitch;
         SDL_memcpy(dst, src, row_len);
         dst += row_len;
     }
@@ -1020,7 +1037,7 @@ static HICON create_hicon(SDL_Surface *icon)
     // Write the mask
     SDL_memset(icon_bmp + icon_len - mask_len, 0xFF, mask_len);
 
-    hicon = CreateIconFromResource(icon_bmp, icon_len, TRUE, 0x00030000);
+    hicon = CreateIconFromResource(icon_bmp, (DWORD)icon_len, TRUE, 0x00030000);
 
     SDL_small_free(icon_bmp, isstack);
 
@@ -1636,6 +1653,11 @@ void *WIN_GetWindowICCProfile(SDL_VideoDevice *_this, SDL_Window *window, size_t
     SDL_WindowData *data = window->internal;
     char *filename_utf8;
     void *iccProfileData = NULL;
+
+    if (!data->ICMFileName || !data->ICMFileName[0]) {
+        SDL_SetError("No ICC profile available for this window");
+        return NULL;
+    }
 
     filename_utf8 = WIN_StringToUTF8W(data->ICMFileName);
     if (filename_utf8) {
@@ -2345,30 +2367,39 @@ static STDMETHODIMP SDLDropTarget_Drop(SDLDropTarget *target,
                          ". In Drop File for      GetData, format %08x '%s', HRESULT is %08" SDL_PRIxSLONG,
                          fetc.cfFormat, format_mime, hres);
             if (SUCCEEDED(hres)) {
-                const size_t bsize = GlobalSize(med.hGlobal);
-                HDROP drop = (HDROP)GlobalLock(med.hGlobal);
-                SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                             ". In Drop File for   GlobalLock, format %08x '%s', memory (%lu) %p",
-                             fetc.cfFormat, format_mime, (unsigned long)bsize, drop);
-                UINT count = DragQueryFile(drop, 0xFFFFFFFF, NULL, 0);
-                for (UINT i = 0; i < count; ++i) {
-                    UINT size = DragQueryFile(drop, i, NULL, 0) + 1;
-                    LPTSTR buffer = (LPTSTR)SDL_malloc(size * sizeof(TCHAR));
-                    if (buffer) {
-                        if (DragQueryFile(drop, i, buffer, size)) {
-                            char *file = WIN_StringToUTF8(buffer);
-                            if (file) {
-                                SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
-                                             ". In Drop File, file (%lu of %lu) '%s'",
-                                             (unsigned long)SDL_strlen(file), (unsigned long)bsize, file);
-                                SDL_SendDropFile(target->window, NULL, file);
-                                SDL_free(file);
-                            }
+                if (med.tymed == TYMED_HGLOBAL && med.hGlobal != NULL) {
+                    const size_t bsize = GlobalSize(med.hGlobal);
+                    HDROP drop = (HDROP)med.hGlobal;
+                    SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
+                                 ". In Drop File for   HDROP, format %08x '%s', memory (%lu) %p",
+                                 fetc.cfFormat, format_mime, (unsigned long)bsize, (void *)drop);
+                    UINT count = DragQueryFile(drop, 0xFFFFFFFF, NULL, 0);
+                    for (UINT i = 0; i < count; ++i) {
+                        UINT qlen = DragQueryFile(drop, i, NULL, 0);
+                        if (qlen == 0 || qlen == (UINT)-1) {
+                            continue;
                         }
-                        SDL_free(buffer);
+                        size_t size = (size_t)qlen + 1u;
+                        size_t alloc_bytes = 0;
+                        if (!SDL_size_mul_check_overflow(size, sizeof(TCHAR), &alloc_bytes)) {
+                            continue;
+                        }
+                        LPTSTR buffer = (LPTSTR)SDL_malloc(alloc_bytes);
+                        if (buffer) {
+                            if (DragQueryFile(drop, i, buffer, (UINT)size)) {
+                                char *file = WIN_StringToUTF8(buffer);
+                                if (file) {
+                                    SDL_LogTrace(SDL_LOG_CATEGORY_INPUT,
+                                                 ". In Drop File, file (%lu of %lu) '%s'",
+                                                 (unsigned long)SDL_strlen(file), (unsigned long)bsize, file);
+                                    SDL_SendDropFile(target->window, NULL, file);
+                                    SDL_free(file);
+                                }
+                            }
+                            SDL_free(buffer);
+                        }
                     }
                 }
-                GlobalUnlock(med.hGlobal);
                 ReleaseStgMedium(&med);
                 SDL_SendDropComplete(target->window);
                 return S_OK;
