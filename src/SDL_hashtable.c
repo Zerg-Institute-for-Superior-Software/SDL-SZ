@@ -131,7 +131,7 @@ SDL_HashTable *SDL_CreateHashTable(int estimated_capacity, bool threadsafe, SDL_
     return table;
 }
 
-static SDL_FORCE_INLINE Uint32 hash_string_inline(const char *str)
+SDL_FORCE_INLINE Uint32 hash_string_inline(const char *str)
 {
     const unsigned char *s = (const unsigned char *)str;
     Uint32 hash = 5381;
@@ -142,7 +142,7 @@ static SDL_FORCE_INLINE Uint32 hash_string_inline(const char *str)
     return hash;
 }
 
-static SDL_FORCE_INLINE Uint32 hash_pointer_inline(const void *key)
+SDL_FORCE_INLINE Uint32 hash_pointer_inline(const void *key)
 {
     uintptr_t v = (uintptr_t)key;
 #if SIZE_MAX > 0xFFFFFFFFu
@@ -163,7 +163,7 @@ static SDL_FORCE_INLINE Uint32 hash_pointer_inline(const void *key)
 #endif
 }
 
-static SDL_FORCE_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void *key)
+SDL_FORCE_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void *key)
 {
     const Uint32 BitMixer = 0x9E3779B1u;
     Uint32 h;
@@ -184,7 +184,7 @@ static SDL_FORCE_INLINE Uint32 calc_hash(const SDL_HashTable *table, const void 
     return h * BitMixer;
 }
 
-static SDL_FORCE_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const void *b)
+SDL_FORCE_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, const void *b)
 {
     if (ht->keymatch_kind == SDL_KEYMATCH_KIND_DIRECT) {
         return (a == b);
@@ -203,7 +203,7 @@ static SDL_FORCE_INLINE bool keys_match(const SDL_HashTable *ht, const void *a, 
     return ht->keymatch(ht->userdata, a, b);
 }
 
-static SDL_FORCE_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Uint32 num_buckets)
+SDL_FORCE_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_idx, Uint32 num_buckets)
 {
     // returns the probe sequence length from zero_idx to actual_idx
     if (actual_idx < zero_idx) {
@@ -213,7 +213,7 @@ static SDL_FORCE_INLINE Uint32 get_probe_length(Uint32 zero_idx, Uint32 actual_i
     return actual_idx - zero_idx;
 }
 
-static SDL_FORCE_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 hash, Uint32 *i, Uint32 *probe_len)
+SDL_FORCE_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const void *key, Uint32 hash, Uint32 *i, Uint32 *probe_len)
 {
     Uint32 hash_mask = ht->hash_mask;
     Uint32 max_probe_len = ht->max_probe_len;
@@ -247,7 +247,7 @@ static SDL_FORCE_INLINE SDL_HashItem *find_item(const SDL_HashTable *ht, const v
     }
 }
 
-static SDL_FORCE_INLINE SDL_HashItem *find_first_item(const SDL_HashTable *ht, const void *key, Uint32 hash)
+SDL_FORCE_INLINE SDL_HashItem *find_first_item(const SDL_HashTable *ht, const void *key, Uint32 hash)
 {
     Uint32 i = hash & ht->hash_mask;
     Uint32 probe_len = 0;

@@ -322,7 +322,7 @@ extern bool SDLCALL SDL_WaitConditionTimeoutNS(SDL_Condition *cond, SDL_Mutex *m
 extern bool SDLCALL SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS);
 
 // Fast header-inline atomic loads for hot read-mostly internal flags
-static SDL_FORCE_INLINE int SDL_AtomicLoadIntRelaxed(const SDL_AtomicInt *a)
+SDL_FORCE_INLINE int SDL_AtomicLoadIntRelaxed(const SDL_AtomicInt *a)
 {
 #if defined(__GNUC__) || defined(__clang__)
     return __atomic_load_n(&a->value, __ATOMIC_RELAXED);
@@ -333,7 +333,7 @@ static SDL_FORCE_INLINE int SDL_AtomicLoadIntRelaxed(const SDL_AtomicInt *a)
 #endif
 }
 
-static SDL_FORCE_INLINE int SDL_AtomicLoadIntAcquire(const SDL_AtomicInt *a)
+SDL_FORCE_INLINE int SDL_AtomicLoadIntAcquire(const SDL_AtomicInt *a)
 {
 #if defined(__GNUC__) || defined(__clang__)
     return __atomic_load_n(&a->value, __ATOMIC_ACQUIRE);
@@ -346,7 +346,7 @@ static SDL_FORCE_INLINE int SDL_AtomicLoadIntAcquire(const SDL_AtomicInt *a)
 #endif
 }
 
-static SDL_FORCE_INLINE Uint32 SDL_AtomicLoadU32Relaxed(const SDL_AtomicU32 *a)
+SDL_FORCE_INLINE Uint32 SDL_AtomicLoadU32Relaxed(const SDL_AtomicU32 *a)
 {
 #if defined(__GNUC__) || defined(__clang__)
     return __atomic_load_n(&a->value, __ATOMIC_RELAXED);
@@ -357,7 +357,7 @@ static SDL_FORCE_INLINE Uint32 SDL_AtomicLoadU32Relaxed(const SDL_AtomicU32 *a)
 #endif
 }
 
-static SDL_FORCE_INLINE void *SDL_AtomicLoadPtrRelaxed(void *const *a)
+SDL_FORCE_INLINE void *SDL_AtomicLoadPtrRelaxed(void *const *a)
 {
 #if defined(__GNUC__) || defined(__clang__)
     return __atomic_load_n(a, __ATOMIC_RELAXED);

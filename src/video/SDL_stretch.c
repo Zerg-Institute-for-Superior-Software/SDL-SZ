@@ -463,6 +463,7 @@ static bool SDL_TARGETING("avx2") scale_mat_AVX2(const Uint32 *src, int src_w, i
     }
 
     BILINEAR___START
+    (void)dst_gap;
 
     // 32-byte aligned stack buffer for vertically interpolated row (4 x Uint16 per source pixel)
     SDL_ALIGNED(32) Uint16 vrow[STRETCH_AVX2_VROW_MAX * 4];

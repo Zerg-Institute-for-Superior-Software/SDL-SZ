@@ -529,7 +529,7 @@ static bool SW_RenderCopyEx(SDL_Renderer *renderer, SDL_Surface *surface, SDL_Te
 {
     SDL_Surface *src = (SDL_Surface *)texture->internal;
     SDL_Rect tmp_rect;
-    SDL_Surface *src_clone, *src_rotated, *src_scaled;
+    SDL_Surface *src_clone = NULL, *src_rotated = NULL, *src_scaled = NULL;
     SDL_Surface *mask = NULL, *mask_rotated = NULL;
     bool result = true;
     SDL_BlendMode blendmode;

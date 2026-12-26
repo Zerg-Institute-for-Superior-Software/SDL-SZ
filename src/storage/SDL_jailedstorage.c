@@ -1291,6 +1291,29 @@ static int JailedPosix_WalkParentDirFd(JailedStorageData *jail, const JailedPath
     return cur;
 }
 
+static int JailedPosix_OpenLeaf(
+    JailedStorageData *jail,
+    int parent_fd,
+    const char *leaf,
+    int oflags,
+    mode_t mode,
+    bool creating)
+{
+    int fd = openat(parent_fd, leaf, oflags | O_NOFOLLOW | O_CLOEXEC, mode);
+    if (fd < 0) {
+        int saved_errno = errno;
+        if (saved_errno == ELOOP) {
+            jail->stats.escape_attempts_blocked++;
+            SDL_SetError("Jailed storage blocked symlink leaf (O_NOFOLLOW)");
+        } else if (!(creating && saved_errno == EEXIST)) {
+            SDL_SetError("Jailed storage openat failed (errno=%d)", saved_errno);
+        }
+        errno = saved_errno;
+        return -1;
+    }
+    return fd;
+}
+
 static int JailedPosix_OpenConfined(
     JailedStorageData *jail,
     const char *rel_path,
