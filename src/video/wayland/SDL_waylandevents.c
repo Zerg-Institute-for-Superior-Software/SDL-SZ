@@ -586,13 +586,23 @@ int Wayland_WaitEventTimeout(SDL_VideoDevice *_this, Sint64 timeoutNS)
 
         ret = WAYLAND_wl_display_flush(d->display);
 
-        if (ret == -1 && errno == EAGAIN) {
+        while (ret == -1 && errno == EAGAIN) {
+            if (timeoutNS > 0) {
+                const Uint64 now = SDL_GetTicksNS();
+                const Uint64 elapsed = now - start;
+                start = now;
+                timeoutNS = elapsed <= timeoutNS ? timeoutNS - elapsed : 0;
+            }
+
             // Unable to write to the socket; poll until the socket can be written to, it times out, or is interrupted.
             ret = SDL_IOReady(display_fd, SDL_IOR_WRITE | SDL_IOR_NO_RETRY, timeoutNS);
 
-            if (ret <= 0) {
+            if (ret > 0) {
+                ret = WAYLAND_wl_display_flush(d->display);
+            } else {
                 // The poll operation timed out or experienced an error, so see if there are any events to read without waiting.
                 timeoutNS = 0;
+                break;
             }
         }
 

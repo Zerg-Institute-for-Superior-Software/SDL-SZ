@@ -27,6 +27,7 @@ static int config, surface;
 static int contexts[4];
 static atomic_int next_context;
 static atomic_int bad_swap_interval_calls;
+static atomic_int bad_bind_api_calls;
 static pthread_mutex_t surface_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool surface_bound;
 static pthread_t surface_owner;
@@ -74,6 +75,11 @@ const char *eglQueryString(EGLDisplay dpy, EGLint name)
 
 EGLBoolean eglBindAPI(EGLenum api)
 {
+    if (api == 0) {
+        atomic_fetch_add(&bad_bind_api_calls, 1);
+        last_error = EGL_BAD_PARAMETER;
+        return EGL_FALSE;
+    }
     return EGL_TRUE;
 }
 
@@ -205,6 +211,11 @@ static int fake_egl_bad_swap_interval_calls(void)
     return atomic_load(&bad_swap_interval_calls);
 }
 
+static int fake_egl_bad_bind_api_calls(void)
+{
+    return atomic_load(&bad_bind_api_calls);
+}
+
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *procname)
 {
     if (strcmp(procname, "glGetString") == 0) {
@@ -213,6 +224,8 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *procname)
         return (__eglMustCastToProperFunctionPointerType)glGetIntegerv;
     } else if (strcmp(procname, "fake_egl_bad_swap_interval_calls") == 0) {
         return (__eglMustCastToProperFunctionPointerType)fake_egl_bad_swap_interval_calls;
+    } else if (strcmp(procname, "fake_egl_bad_bind_api_calls") == 0) {
+        return (__eglMustCastToProperFunctionPointerType)fake_egl_bad_bind_api_calls;
     }
     return NULL;
 }

@@ -451,6 +451,32 @@ static void WIN_UpdateFocus(SDL_Window *window, bool expect_focus, LPPOINT pos)
         WIN_ReconcileKeyboardState(timestamp);
         WIN_UpdateClipCursor(window);
 
+        // Re-apply cursor state on focus regain so hidden cursors stay hidden after
+        // shell/Start menu dismissal even when the mouse has not moved.
+        {
+            const SDL_Mouse *mouse = SDL_GetMouse();
+            if (!mouse->cursor_visible || mouse->relative_mode) {
+                POINT screenPos;
+                if (GetCursorPos(&screenPos)) {
+                    POINT clientPos = screenPos;
+                    RECT clientRect;
+                    const bool in_client = ScreenToClient(hwnd, &clientPos) &&
+                                           GetClientRect(hwnd, &clientRect) &&
+                                           PtInRect(&clientRect, clientPos);
+                    if (mouse->relative_mode || in_client || (!g_WindowFrameUsableWhileCursorHidden && !SDL_cursor)) {
+                        SetCursor(SDL_cursor);
+                        if (!SDL_cursor && !data->in_title_click && !data->focus_click_pending) {
+                            SendMessage(hwnd, WM_SETCURSOR, (WPARAM)hwnd,
+                                        MAKELPARAM((in_client || mouse->relative_mode) ? HTCLIENT : HTNOWHERE, WM_MOUSEMOVE));
+                            if (in_client || mouse->relative_mode) {
+                                SetCursorPos(screenPos.x, screenPos.y);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         WIN_CheckClipboardUpdate(data->videodata);
 
         WIN_UpdateWindowICCProfile(data->window, true);

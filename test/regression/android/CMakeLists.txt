@@ -83,6 +83,12 @@ add_android_regression_test(iostream
         open_directory
 )
 
+add_android_regression_test(pen
+    SOURCES regress_android_pen.c
+    CASES
+        pen_proximity_out_on_lift_and_cancel
+)
+
 # The Java code. This needs a JDK, and is skipped if there is none.
 add_custom_target(regress_android_java SOURCES # There is nothing to build
     regress_android_java.py

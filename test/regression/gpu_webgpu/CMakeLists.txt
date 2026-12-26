@@ -79,6 +79,8 @@ add_sdl_regression_test(gpu_webgpu
         depth_download_padding
         unaligned_copy
         pipeline_cache_noop_lifecycle
+        depth_only_without_fragment_shader
+        blit_preserves_fragment_uniform_slot0
 )
 
 if(MSVC)

@@ -104,9 +104,9 @@ static SDL_GPUGraphicsPipeline *Fake_CreateGraphicsPipeline(SDL_GPURenderer *ren
 
     REQUIRE(i < SDL_arraysize(driver.pipelines));
     pipeline = &driver.pipelines[i];
-    pipeline->header.num_fragment_samplers = 1;
-    pipeline->header.num_fragment_uniform_buffers = 1;
-    pipeline->format = info->target_info.color_target_descriptions[0].format;
+    pipeline->header.num_fragment_samplers = info->fragment_shader ? 1 : 0;
+    pipeline->header.num_fragment_uniform_buffers = info->fragment_shader ? 1 : 0;
+    pipeline->format = (info->target_info.num_color_targets > 0) ? info->target_info.color_target_descriptions[0].format : SDL_GPU_TEXTUREFORMAT_INVALID;
     pipeline->fragment_shader = info->fragment_shader;
     return (SDL_GPUGraphicsPipeline *)pipeline;
 }
@@ -2088,6 +2088,48 @@ static void pipeline_cache_validation(void)
     SDL_Quit();
 }
 
+static void optional_fragment_shader(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUColorTargetDescription color_target;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_AssertionHandler old_handler;
+
+    old_handler = SDL_GetAssertionHandler(NULL);
+    SDL_SetAssertionHandler(IgnoreAssertion, NULL);
+
+    /* Depth-only pipeline with NULL fragment shader and zero color targets must succeed */
+    SDL_zero(info);
+    info.vertex_shader = (SDL_GPUShader *)&driver.vertex_shader;
+    info.fragment_shader = NULL;
+    info.target_info.num_color_targets = 0;
+    info.target_info.has_depth_stencil_target = true;
+    info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    assertion_count = 0;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    CHECK(pipeline != NULL);
+    CHECK_INT(assertion_count, 0);
+    if (pipeline) {
+        CHECK(((FakePipeline *)pipeline)->fragment_shader == NULL);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    }
+
+    /* Pipeline with color targets still requires a non-NULL fragment shader */
+    SDL_zero(color_target);
+    color_target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.target_info.num_color_targets = 1;
+    info.target_info.color_target_descriptions = &color_target;
+    assertion_count = 0;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    CHECK(pipeline == NULL);
+    CHECK_INT(assertion_count, 1);
+
+    SDL_SetAssertionHandler(old_handler, NULL);
+    SDL_DestroyGPUDevice(device);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "blit_in_two_threads", blit_in_two_threads },
     { "blit_without_memory", blit_without_memory },
@@ -2104,6 +2146,7 @@ static const RegressionCase cases[] = {
     { "overflow_and_invalid_enum_guards", overflow_and_invalid_enum_guards },
     { "wait_timeouts", wait_timeouts },
     { "pipeline_cache_validation", pipeline_cache_validation },
+    { "optional_fragment_shader", optional_fragment_shader },
     { NULL, NULL }
 };
 

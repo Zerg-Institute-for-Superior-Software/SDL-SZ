@@ -4011,6 +4011,129 @@ static void pipeline_cache_noop_lifecycle(void)
     DestroyDevice(device);
 }
 
+static void depth_only_without_fragment_shader(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUTexture *depth_target = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 4, 4);
+    SDL_GPUShader *vert = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, NULL);
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_GPUGraphicsPipeline *pipeline;
+    SDL_GPUDepthStencilTargetInfo ds_info;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPURenderPass *pass;
+
+    REQUIRE(vert != NULL);
+    SDL_zero(info);
+    info.vertex_shader = vert;
+    info.fragment_shader = NULL;
+    info.depth_stencil_state.enable_depth_test = true;
+    info.depth_stencil_state.enable_depth_write = true;
+    info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
+    info.target_info.has_depth_stencil_target = true;
+    info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    SDL_ReleaseGPUShader(device, vert);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    SDL_zero(ds_info);
+    ds_info.texture = depth_target;
+    ds_info.load_op = SDL_GPU_LOADOP_CLEAR;
+    ds_info.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(cmd, NULL, 0, &ds_info);
+    REQUIRE(pass != NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK_INT(fake.num_draws, 1);
+
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    SDL_ReleaseGPUTexture(device, depth_target);
+    DestroyDevice(device);
+}
+
+static void blit_preserves_fragment_uniform_slot0(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    UniformPipelines pipelines;
+    SDL_GPUTexture *src = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 8, 8);
+    SDL_GPUTexture *dst = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 8, 8);
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPURenderPass *render_pass = NULL;
+    SDL_GPUComputePass *compute_pass = NULL;
+    SDL_GPUBlitInfo blit_info;
+    Uint32 user_uniform[4] = { 0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u };
+    Uint32 filler[256];
+    int draw_before_blit;
+    int draw_after_blit;
+
+    CreateUniformPipelines(device, &pipelines);
+    SDL_zeroa(filler);
+
+    /* Case 1: Normal blit in the same uniform buffer preserves slot 0 */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    SDL_PushGPUFragmentUniformData(cmd, 0, user_uniform, sizeof(user_uniform));
+    BeginUniformPass(cmd, UNIFORMS_FRAGMENT, &pipelines, &render_pass, &compute_pass);
+    RunUniformShader(render_pass, compute_pass);
+    EndUniformPass(render_pass, compute_pass);
+
+    SDL_zero(blit_info);
+    blit_info.source.texture = src;
+    blit_info.source.w = 8;
+    blit_info.source.h = 8;
+    blit_info.destination.texture = dst;
+    blit_info.destination.w = 8;
+    blit_info.destination.h = 8;
+    blit_info.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    blit_info.filter = SDL_GPU_FILTER_NEAREST;
+    SDL_BlitGPUTexture(cmd, &blit_info);
+
+    BeginUniformPass(cmd, UNIFORMS_FRAGMENT, &pipelines, &render_pass, &compute_pass);
+    RunUniformShader(render_pass, compute_pass);
+    EndUniformPass(render_pass, compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+
+    /* Draws recorded: 0 = before blit, 1 = internal blit draw, 2 = after blit */
+    CHECK_INT(fake.num_uniforms / 8, 3);
+    draw_before_blit = 0;
+    draw_after_blit = 2;
+    CHECK_INT((int)GetUniform(UNIFORMS_FRAGMENT, draw_before_blit, 0), (int)user_uniform[0]);
+    CHECK_INT((int)GetUniform(UNIFORMS_FRAGMENT, draw_after_blit, 0), (int)user_uniform[0]);
+
+    /* Case 2: Blit right on a uniform-buffer rollover boundary also preserves slot 0 */
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    /* Rollover triggers at writeOffset + UNIFORM_BUFFER_SIZE > DEFAULT_UNIFORM_BUFFER_SIZE.
+     * Filling to DEFAULT_UNIFORM_BUFFER_SIZE - UNIFORM_BUFFER_SIZE places user_uniform at the last
+     * slot of buffer 0 so SDL_BlitGPUTexture triggers rollover to buffer 1. */
+    for (int i = 0; i < (DEFAULT_UNIFORM_BUFFER_SIZE - UNIFORM_BUFFER_SIZE) / 256; ++i) {
+        filler[0] = (Uint32)i;
+        SDL_PushGPUFragmentUniformData(cmd, 0, filler, 256);
+    }
+    user_uniform[0] = 0xCAFEBABEu;
+    SDL_PushGPUFragmentUniformData(cmd, 0, user_uniform, sizeof(user_uniform));
+    CHECK_INT((int)((WebGPUCommandBuffer *)cmd)->uniformBufferIndices[MAX_UNIFORM_BUFFERS_PER_STAGE], 0);
+    SDL_BlitGPUTexture(cmd, &blit_info);
+    CHECK_INT((int)((WebGPUCommandBuffer *)cmd)->uniformBufferIndices[MAX_UNIFORM_BUFFERS_PER_STAGE], 1);
+
+    BeginUniformPass(cmd, UNIFORMS_FRAGMENT, &pipelines, &render_pass, &compute_pass);
+    RunUniformShader(render_pass, compute_pass);
+    EndUniformPass(render_pass, compute_pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    /* Draws recorded: 3 = internal blit draw, 4 = after blit */
+    CHECK_INT(fake.num_uniforms / 8, 5);
+    draw_after_blit = 4;
+    CHECK_INT((int)GetUniform(UNIFORMS_FRAGMENT, draw_after_blit, 0), (int)user_uniform[0]);
+
+    ReleaseUniformPipelines(device, &pipelines);
+    SDL_ReleaseGPUTexture(device, dst);
+    SDL_ReleaseGPUTexture(device, src);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "index_buffer_offset", index_buffer_offset },
     { "cancelled_command_buffer", cancelled_command_buffer },
@@ -4090,6 +4213,8 @@ static const RegressionCase cases[] = {
     { "depth_download_padding", depth_download_padding },
     { "unaligned_copy", unaligned_copy },
     { "pipeline_cache_noop_lifecycle", pipeline_cache_noop_lifecycle },
+    { "depth_only_without_fragment_shader", depth_only_without_fragment_shader },
+    { "blit_preserves_fragment_uniform_slot0", blit_preserves_fragment_uniform_slot0 },
     { NULL, NULL }
 };
 

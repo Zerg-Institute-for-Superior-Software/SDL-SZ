@@ -44,12 +44,12 @@
    Also added macOS Monotonic clock support
    Based on work in https://github.com/ThomasHabets/monotonic_clock
  */
-#if defined(HAVE_NANOSLEEP) || defined(HAVE_CLOCK_GETTIME)
+#if defined(HAVE_NANOSLEEP) || defined(HAVE_CLOCK_GETTIME) || defined(SDL_PLATFORM_APPLE)
 #include <time.h>
 #endif
 
 // Use CLOCK_MONOTONIC_RAW, if available, which is not subject to adjustment by NTP
-#ifdef HAVE_CLOCK_GETTIME
+#if defined(HAVE_CLOCK_GETTIME) && !(defined(SDL_PLATFORM_APPLE) && defined(CLOCK_UPTIME_RAW))
 // Older Android phones have a buggy CLOCK_MONOTONIC_RAW, use CLOCK_MONOTONIC
 // See fix: https://github.com/torvalds/linux/commit/dbb236c1ceb697a559e0694ac4c9e7b9131d0b16
 #if defined(CLOCK_MONOTONIC_RAW) && !defined(__ANDROID__)
@@ -64,14 +64,14 @@ static bool has_monotonic_time = false;
 
 static void CheckMonotonicTime(void)
 {
-#ifdef HAVE_CLOCK_GETTIME
+#if defined(SDL_PLATFORM_APPLE) && defined(CLOCK_UPTIME_RAW)
+    // CLOCK_UPTIME_RAW (via clock_gettime_nsec_np) is the preferred monotonic clock on Apple platforms
+    has_monotonic_time = true;
+#elif defined(HAVE_CLOCK_GETTIME)
     struct timespec value;
     if (clock_gettime(SDL_MONOTONIC_CLOCK, &value) == 0) {
         has_monotonic_time = true;
     }
-#elif defined(SDL_PLATFORM_APPLE)
-    // CLOCK_UPTIME_RAW (via clock_gettime_nsec_np) is always available on Apple platforms
-    has_monotonic_time = true;
 #endif
     checked_monotonic_time = true;
 }
@@ -85,16 +85,15 @@ Uint64 SDL_SYS_GetPerformanceCounter(void)
     }
 
     if (has_monotonic_time) {
-#ifdef HAVE_CLOCK_GETTIME
+#if defined(SDL_PLATFORM_APPLE) && defined(CLOCK_UPTIME_RAW)
+        ticks = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#elif defined(HAVE_CLOCK_GETTIME)
         struct timespec now;
 
         clock_gettime(SDL_MONOTONIC_CLOCK, &now);
         ticks = now.tv_sec;
         ticks *= SDL_NS_PER_SECOND;
         ticks += now.tv_nsec;
-#elif defined(SDL_PLATFORM_APPLE)
-        // With HAVE_NANOSLEEP defined, time.h is included
-        ticks = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #else
         SDL_assert(false);
         ticks = 0;
@@ -117,9 +116,7 @@ Uint64 SDL_SYS_GetPerformanceFrequency(void)
     }
 
     if (has_monotonic_time) {
-#ifdef HAVE_CLOCK_GETTIME
-        return SDL_NS_PER_SECOND;
-#elif defined(SDL_PLATFORM_APPLE)
+#if (defined(SDL_PLATFORM_APPLE) && defined(CLOCK_UPTIME_RAW)) || defined(HAVE_CLOCK_GETTIME)
         return SDL_NS_PER_SECOND;
 #endif
     }

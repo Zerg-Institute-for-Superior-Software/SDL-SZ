@@ -90,6 +90,8 @@ typedef struct SDL_evdevlist_item
        keyboard, touchpad, etc.). Also there's probably some things in here we
        can pull out to the SDL_evdevlist_item i.e. name */
     bool is_touchscreen;
+    bool is_touchpad;
+    bool touchpad_mouse_registered;
     struct
     {
         char *name;
@@ -100,12 +102,15 @@ typedef struct SDL_evdevlist_item
 
         int max_slots;
         int current_slot;
+        int prev_active_fingers;
         struct
         {
             int tracking_id; // the contact in this slot, 0 if there is none
             int finger_id;   // the contact that was sent as a finger, 0 if there is none
             bool moved;
+            bool has_prev;
             int x, y, pressure;
+            int prev_x, prev_y;
         } *slots;
 
     } *touchscreen_data;
@@ -373,8 +378,139 @@ int SDL_EVDEV_GetDeviceCount(int device_class)
     return count;
 }
 
+static void SDL_EVDEV_send_touchpad(SDL_evdevlist_item *item, Uint64 timestamp)
+{
+    SDL_Mouse *mouse = SDL_GetMouse();
+    SDL_Window *window = mouse->focus;
+    int active_fingers = 0;
+
+    for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
+        if (item->touchscreen_data->slots[j].tracking_id == 0) {
+            item->touchscreen_data->slots[j].finger_id = 0;
+            item->touchscreen_data->slots[j].has_prev = false;
+            item->touchscreen_data->slots[j].moved = false;
+        } else {
+            ++active_fingers;
+            if (item->touchscreen_data->slots[j].finger_id != item->touchscreen_data->slots[j].tracking_id) {
+                item->touchscreen_data->slots[j].finger_id = item->touchscreen_data->slots[j].tracking_id;
+                item->touchscreen_data->slots[j].prev_x = item->touchscreen_data->slots[j].x;
+                item->touchscreen_data->slots[j].prev_y = item->touchscreen_data->slots[j].y;
+                item->touchscreen_data->slots[j].has_prev = true;
+                item->touchscreen_data->slots[j].moved = false;
+            }
+        }
+    }
+
+    if (active_fingers != item->touchscreen_data->prev_active_fingers) {
+        // Avoid pointer jumps when transitioning between 1, 2, or more fingers.
+        for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
+            if (item->touchscreen_data->slots[j].tracking_id != 0) {
+                item->touchscreen_data->slots[j].prev_x = item->touchscreen_data->slots[j].x;
+                item->touchscreen_data->slots[j].prev_y = item->touchscreen_data->slots[j].y;
+                item->touchscreen_data->slots[j].has_prev = true;
+            }
+            item->touchscreen_data->slots[j].moved = false;
+        }
+        item->touchscreen_data->prev_active_fingers = active_fingers;
+        return;
+    }
+
+    if (active_fingers == 0 ||
+        item->touchscreen_data->range_x <= 0 ||
+        item->touchscreen_data->range_y <= 0) {
+        return;
+    }
+
+    int screen_w = 1280;
+    int screen_h = 720;
+    const SDL_DisplayMode *mode = NULL;
+    if (window) {
+        mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    }
+    if (!mode) {
+        mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+    }
+    if (mode && mode->w > 0 && mode->h > 0) {
+        screen_w = mode->w;
+        screen_h = mode->h;
+    }
+
+    if (active_fingers == 1) {
+        for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
+            if (item->touchscreen_data->slots[j].tracking_id != 0) {
+                if (item->touchscreen_data->slots[j].moved && item->touchscreen_data->slots[j].has_prev) {
+                    const float dx = (float)(item->touchscreen_data->slots[j].x - item->touchscreen_data->slots[j].prev_x) *
+                                     (float)screen_w / (float)item->touchscreen_data->range_x;
+                    const float dy = (float)(item->touchscreen_data->slots[j].y - item->touchscreen_data->slots[j].prev_y) *
+                                     (float)screen_h / (float)item->touchscreen_data->range_y;
+                    item->touchscreen_data->slots[j].prev_x = item->touchscreen_data->slots[j].x;
+                    item->touchscreen_data->slots[j].prev_y = item->touchscreen_data->slots[j].y;
+                    item->touchscreen_data->slots[j].moved = false;
+                    if (dx != 0.0f || dy != 0.0f) {
+                        SDL_LatencyPushRawMouseMotion(timestamp, (Uint32)item->fd, true, dx, dy, (int)dx, (int)dy);
+                        SDL_SendMouseMotion(timestamp, window, (SDL_MouseID)item->fd, true, dx, dy);
+                    }
+                } else {
+                    item->touchscreen_data->slots[j].prev_x = item->touchscreen_data->slots[j].x;
+                    item->touchscreen_data->slots[j].prev_y = item->touchscreen_data->slots[j].y;
+                    item->touchscreen_data->slots[j].has_prev = true;
+                    item->touchscreen_data->slots[j].moved = false;
+                }
+                break;
+            }
+        }
+    } else if (active_fingers == 2) {
+        float sum_dx = 0.0f;
+        float sum_dy = 0.0f;
+        int moved_count = 0;
+
+        for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
+            if (item->touchscreen_data->slots[j].tracking_id != 0) {
+                if (item->touchscreen_data->slots[j].moved && item->touchscreen_data->slots[j].has_prev) {
+                    sum_dx += (float)(item->touchscreen_data->slots[j].x - item->touchscreen_data->slots[j].prev_x);
+                    sum_dy += (float)(item->touchscreen_data->slots[j].y - item->touchscreen_data->slots[j].prev_y);
+                    ++moved_count;
+                }
+                item->touchscreen_data->slots[j].prev_x = item->touchscreen_data->slots[j].x;
+                item->touchscreen_data->slots[j].prev_y = item->touchscreen_data->slots[j].y;
+                item->touchscreen_data->slots[j].has_prev = true;
+                item->touchscreen_data->slots[j].moved = false;
+            }
+        }
+
+        if (moved_count > 0) {
+            const float avg_dx = sum_dx / (float)moved_count;
+            const float avg_dy = sum_dy / (float)moved_count;
+            // Scale full touchpad travel to ~12 wheel notches; upward swipe scrolls up (positive Y).
+            const float scroll_x = (avg_dx / (float)item->touchscreen_data->range_x) * 12.0f;
+            const float scroll_y = -(avg_dy / (float)item->touchscreen_data->range_y) * 12.0f;
+            if (scroll_x != 0.0f || scroll_y != 0.0f) {
+                SDL_SendMouseWheel(timestamp, window, (SDL_MouseID)item->fd, scroll_x, scroll_y, SDL_MOUSEWHEEL_NORMAL);
+            }
+        }
+    } else {
+        for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
+            if (item->touchscreen_data->slots[j].tracking_id != 0) {
+                item->touchscreen_data->slots[j].prev_x = item->touchscreen_data->slots[j].x;
+                item->touchscreen_data->slots[j].prev_y = item->touchscreen_data->slots[j].y;
+                item->touchscreen_data->slots[j].has_prev = true;
+            }
+            item->touchscreen_data->slots[j].moved = false;
+        }
+    }
+}
+
 static void SDL_EVDEV_send_touches(SDL_evdevlist_item *item, Uint64 timestamp)
 {
+    if (item->is_touchpad) {
+        SDL_EVDEV_send_touchpad(item, timestamp);
+        return;
+    }
+
+    if (item->touchscreen_data->range_x <= 0 || item->touchscreen_data->range_y <= 0) {
+        return;
+    }
+
     SDL_Window *window = SDL_GetMouse()->focus;
 
     for (int j = 0; j < item->touchscreen_data->max_slots; j++) {
@@ -493,7 +629,9 @@ void SDL_EVDEV_Poll(void)
                         if (!item->is_touchscreen) { // FIXME: temp hack
                             break;
                         }
-                        item->touchscreen_data->current_slot = event->value;
+                        if (event->value >= 0 && event->value < item->touchscreen_data->max_slots) {
+                            item->touchscreen_data->current_slot = event->value;
+                        }
                         break;
                     case ABS_MT_TRACKING_ID:
                         if (!item->is_touchscreen) { // FIXME: temp hack
@@ -761,13 +899,18 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
 
     ret = ioctl(item->fd, EVIOCGABS(ABS_MT_SLOT), &abs_info);
     if (ret < 0) {
-        SDL_free(item->touchscreen_data->name);
-        SDL_free(item->touchscreen_data);
-        SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
-        return false;
-    }
-
-    if (abs_info.maximum == 0) {
+        if (item->is_touchpad) {
+            item->touchscreen_data->max_slots = 1;
+            xreq = EVIOCGABS(ABS_X);
+            yreq = EVIOCGABS(ABS_Y);
+        } else {
+            SDL_free(item->touchscreen_data->name);
+            SDL_free(item->touchscreen_data);
+            item->touchscreen_data = NULL;
+            SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
+            return false;
+        }
+    } else if (abs_info.maximum == 0) {
         item->touchscreen_data->max_slots = 1;
         xreq = EVIOCGABS(ABS_X);
         yreq = EVIOCGABS(ABS_Y);
@@ -781,6 +924,7 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
     if (ret < 0) {
         SDL_free(item->touchscreen_data->name);
         SDL_free(item->touchscreen_data);
+        item->touchscreen_data = NULL;
         SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
         return false;
     }
@@ -793,6 +937,7 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
     if (ret < 0) {
         SDL_free(item->touchscreen_data->name);
         SDL_free(item->touchscreen_data);
+        item->touchscreen_data = NULL;
         SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
         return false;
     }
@@ -803,15 +948,24 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
 
     ret = ioctl(item->fd, EVIOCGABS(ABS_MT_PRESSURE), &abs_info);
     if (ret < 0) {
-        SDL_free(item->touchscreen_data->name);
-        SDL_free(item->touchscreen_data);
-        SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
-        return false;
+        if (item->is_touchpad) {
+            initial_pressure = 0;
+            item->touchscreen_data->min_pressure = 0;
+            item->touchscreen_data->max_pressure = 0;
+            item->touchscreen_data->range_pressure = 0;
+        } else {
+            SDL_free(item->touchscreen_data->name);
+            SDL_free(item->touchscreen_data);
+            item->touchscreen_data = NULL;
+            SDL_LogError(SDL_LOG_CATEGORY_INPUT, "Failed to get evdev touchscreen limits");
+            return false;
+        }
+    } else {
+        initial_pressure = abs_info.value;
+        item->touchscreen_data->min_pressure = abs_info.minimum;
+        item->touchscreen_data->max_pressure = abs_info.maximum;
+        item->touchscreen_data->range_pressure = abs_info.maximum - abs_info.minimum;
     }
-    initial_pressure = abs_info.value;
-    item->touchscreen_data->min_pressure = abs_info.minimum;
-    item->touchscreen_data->max_pressure = abs_info.maximum;
-    item->touchscreen_data->range_pressure = abs_info.maximum - abs_info.minimum;
 
     item->touchscreen_data->slots = SDL_calloc(
         item->touchscreen_data->max_slots,
@@ -819,23 +973,34 @@ static bool SDL_EVDEV_init_touchscreen(SDL_evdevlist_item *item, int udev_class)
     if (!item->touchscreen_data->slots) {
         SDL_free(item->touchscreen_data->name);
         SDL_free(item->touchscreen_data);
+        item->touchscreen_data = NULL;
         return false;
     }
 
     for (i = 0; i < item->touchscreen_data->max_slots; i++) {
         item->touchscreen_data->slots[i].x = initial_x;
         item->touchscreen_data->slots[i].y = initial_y;
+        item->touchscreen_data->slots[i].prev_x = initial_x;
+        item->touchscreen_data->slots[i].prev_y = initial_y;
         item->touchscreen_data->slots[i].pressure = initial_pressure;
     }
 
-    ret = SDL_AddTouch(item->fd, // I guess our fd is unique enough
-                       (udev_class & SDL_UDEV_DEVICE_TOUCHPAD) ? SDL_TOUCH_DEVICE_INDIRECT_ABSOLUTE : SDL_TOUCH_DEVICE_DIRECT,
-                       item->touchscreen_data->name);
-    if (ret < 0) {
-        SDL_free(item->touchscreen_data->slots);
-        SDL_free(item->touchscreen_data->name);
-        SDL_free(item->touchscreen_data);
-        return false;
+    if (item->is_touchpad) {
+        if (!(udev_class & SDL_UDEV_DEVICE_MOUSE)) {
+            SDL_AddMouse((SDL_MouseID)item->fd, item->touchscreen_data->name);
+            item->touchpad_mouse_registered = true;
+        }
+    } else {
+        ret = SDL_AddTouch(item->fd, // I guess our fd is unique enough
+                           SDL_TOUCH_DEVICE_DIRECT,
+                           item->touchscreen_data->name);
+        if (ret < 0) {
+            SDL_free(item->touchscreen_data->slots);
+            SDL_free(item->touchscreen_data->name);
+            SDL_free(item->touchscreen_data);
+            item->touchscreen_data = NULL;
+            return false;
+        }
     }
 
     return true;
@@ -847,10 +1012,18 @@ static void SDL_EVDEV_destroy_touchscreen(SDL_evdevlist_item *item)
         return;
     }
 
-    SDL_DelTouch(item->fd);
+    if (item->is_touchpad) {
+        if (item->touchpad_mouse_registered) {
+            SDL_RemoveMouse((SDL_MouseID)item->fd);
+            item->touchpad_mouse_registered = false;
+        }
+    } else {
+        SDL_DelTouch(item->fd);
+    }
     SDL_free(item->touchscreen_data->slots);
     SDL_free(item->touchscreen_data->name);
     SDL_free(item->touchscreen_data);
+    item->touchscreen_data = NULL;
 }
 
 #ifdef EVIOCGMTSLOTS
@@ -1030,9 +1203,10 @@ static bool SDL_EVDEV_device_added(const char *dev_path, int udev_class)
         item->high_res_hwheel = test_bit(REL_HWHEEL_HI_RES, relbit);
     }
 
-    // For now, we just treat a touchpad like a touchscreen
     if (udev_class & (SDL_UDEV_DEVICE_TOUCHSCREEN | SDL_UDEV_DEVICE_TOUCHPAD)) {
         item->is_touchscreen = true;
+        item->is_touchpad = ((udev_class & SDL_UDEV_DEVICE_TOUCHPAD) != 0) &&
+                            ((udev_class & SDL_UDEV_DEVICE_TOUCHSCREEN) == 0);
         if (!SDL_EVDEV_init_touchscreen(item, udev_class)) {
             close(item->fd);
             SDL_free(item->path);

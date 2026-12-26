@@ -51,6 +51,8 @@ static struct
     bool device_lost;        /* the queue doesn't work anymore */
     bool lost_after_submit;  /* the device gets lost by the next submission that succeeds */
     uint32_t max_extent_clamp; /* if non-zero, clamps capabilities maxImageExtent & currentExtent */
+    uint32_t max_image_count;  /* capabilities maxImageCount (0 = unlimited) */
+    bool enable_mailbox;       /* advertise VK_PRESENT_MODE_MAILBOX_KHR */
     Uint64 refresh_duration_ns; /* returned by vkGetRefreshCycleDurationGOOGLE */
     void (*after_view_is_destroyed)(void);
     void (*present_hook)(void);
@@ -71,6 +73,7 @@ static struct
     Uint64 last_waited_present_id;
     VkSwapchainCreateFlagsKHR last_swapchain_flags;
     VkExtent2D last_swapchain_extent;
+    uint32_t last_swapchain_image_count;
     Uint64 last_wait_timeout;
     Uint64 last_acquire_timeout;
 } fake_queue;
@@ -161,6 +164,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceCapabilitie
     }
     SDL_zerop(capabilities);
     capabilities->minImageCount = 2;
+    capabilities->maxImageCount = fake_queue.max_image_count;
     if (!fake_queue.minimized) {
         int w = 64;
         int h = 64;
@@ -208,8 +212,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfacePresentMode
     if (modes) {
         modes[0] = VK_PRESENT_MODE_FIFO_KHR;
         modes[1] = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        if (fake_queue.enable_mailbox) {
+            modes[2] = VK_PRESENT_MODE_MAILBOX_KHR;
+        }
     }
-    *count = 2;
+    *count = fake_queue.enable_mailbox ? 3 : 2;
     return VK_SUCCESS;
 }
 
@@ -238,6 +245,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
         return VK_ERROR_SURFACE_LOST_KHR;
     }
 
+    if (fake_queue.max_image_count > 0 && info->minImageCount > fake_queue.max_image_count) {
+        FakeError("vkCreateSwapchainKHR minImageCount exceeds surface maxImageCount");
+    }
     data = (FakeSwapchain *)calloc(1, sizeof(*data));
     if (!data) {
         abort();
@@ -253,6 +263,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
     *swapchain = (VkSwapchainKHR)(uintptr_t)object;
     fake_queue.last_swapchain_flags = info->flags;
     fake_queue.last_swapchain_extent = info->imageExtent;
+    fake_queue.last_swapchain_image_count = info->minImageCount;
     ++fake_queue.num_new_swapchains;
     return VK_SUCCESS;
 }

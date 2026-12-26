@@ -1214,7 +1214,7 @@ bool SDL_EGL_MakeCurrent(SDL_VideoDevice *_this, EGLSurface egl_surface, SDL_GLC
     }
 
     // Make sure current thread has a valid API bound to it.
-    if (_this->egl_data->eglBindAPI) {
+    if (_this->egl_data->eglBindAPI && _this->egl_data->apitype) {
         _this->egl_data->eglBindAPI(_this->egl_data->apitype);
     }
 

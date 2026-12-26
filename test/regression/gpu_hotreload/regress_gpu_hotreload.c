@@ -804,12 +804,96 @@ static void test_pipeline_created_after_shader_hotreload_uses_active_handle(void
     SDL_Quit();
 }
 
+/* Depth-only graphics pipeline (fragment_shader == NULL) must hot-reload cleanly when its vertex shader changes (libsdl-org/SDL#12311). */
+static void test_depth_only_pipeline_hotreload_without_fragment_shader(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    char *tmp_dir = SDL_CreateTempDirectory();
+    REQUIRE(tmp_dir != NULL);
+    char vs_path[512];
+    SDL_snprintf(vs_path, sizeof(vs_path), "%s/depth.vert.glsl", tmp_dir);
+    WriteTextFile(vs_path, "// VERSION 1\n");
+
+    SDL_GPUDevice *dev = CreateHRMockDevice();
+    HRMockDriver *drv = (HRMockDriver *)dev->driverData;
+    REQUIRE(SDL_SetGPUShaderHotReloadEnabled(dev, true));
+    EventLog evlog;
+    SDL_zero(evlog);
+    REQUIRE(SDL_SetGPUShaderHotReloadCompiler(dev, TestShaderCompiler, NULL));
+    REQUIRE(SDL_SetGPUShaderHotReloadEventCallback(dev, OnHotReloadEvent, &evlog));
+
+    const Uint32 v1 = 1u;
+    SDL_PropertiesID vs_props = SDL_CreateProperties();
+    SDL_SetStringProperty(vs_props, SDL_PROP_GPU_SHADER_CREATE_SOURCE_PATH_STRING, vs_path);
+    SDL_GPUShaderCreateInfo2 vs_ci;
+    SDL_zero(vs_ci);
+    vs_ci.code = (const Uint8 *)&v1;
+    vs_ci.code_size = sizeof(v1);
+    vs_ci.entrypoint = "vs_main";
+    vs_ci.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    vs_ci.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    vs_ci.props = vs_props;
+    SDL_GPUShader *vs = SDL_CreateGPUShader2(dev, &vs_ci);
+    SDL_DestroyProperties(vs_props);
+    REQUIRE(vs != NULL);
+
+    SDL_GPUGraphicsPipelineCreateInfo gpci;
+    SDL_zero(gpci);
+    gpci.vertex_shader = vs;
+    gpci.fragment_shader = NULL;
+    gpci.target_info.num_color_targets = 0;
+    gpci.target_info.has_depth_stencil_target = true;
+    gpci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    SDL_GPUGraphicsPipeline *pipe = SDL_CreateGPUGraphicsPipeline(dev, &gpci);
+    REQUIRE(pipe != NULL);
+
+    /* Reload vertex shader -> depth-only pipeline must rebuild cleanly with vs_version=7 and fs_version=0 */
+    WriteTextFile(vs_path, "// VERSION 7\n");
+    REQUIRE(WaitForGeneration(dev, &evlog, 1));
+    CHECK_INT(SDL_GetAtomicInt(&evlog.successes), 1);
+
+    HRTexture ds;
+    SDL_zero(ds);
+    ds.common.info.type = SDL_GPU_TEXTURETYPE_2D;
+    ds.common.info.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    ds.common.info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    ds.common.info.width = 64;
+    ds.common.info.height = 64;
+    ds.common.info.layer_count_or_depth = 1;
+    ds.common.info.num_levels = 1;
+    SDL_GPUDepthStencilTargetInfo dsi;
+    SDL_zero(dsi);
+    dsi.texture = (SDL_GPUTexture *)&ds;
+
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cb, NULL, 0, &dsi);
+    SDL_BindGPUGraphicsPipeline(pass, pipe);
+    CHECK_INT(drv->last_bound_gfx->vs_version, 7);
+    CHECK_INT(drv->last_bound_gfx->fs_version, 0);
+    SDL_EndGPURenderPass(pass);
+    CHECK(SDL_SubmitGPUCommandBuffer(cb));
+
+    SDL_ReleaseGPUGraphicsPipeline(dev, pipe);
+    SDL_ReleaseGPUShader(dev, vs);
+    CHECK(SDL_WaitForGPUIdle(dev));
+    CHECK_INT(drv->gfx_released, drv->gfx_created);
+    CHECK_INT(drv->shaders_released, drv->shaders_created);
+
+    SDL_DestroyGPUDevice(dev);
+    SDL_RemovePath(vs_path);
+    SDL_RemovePath(tmp_dir);
+    SDL_free(tmp_dir);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "syntax_error_rollback_fix_and_atomic_swap", test_syntax_error_rollback_fix_and_atomic_swap },
     { "include_dependency_edit_triggers_reload", test_include_dependency_edit_triggers_reload },
     { "deferred_retirement_prevents_uaf_during_active_rendering", test_deferred_retirement_prevents_uaf_during_active_rendering },
     { "compute_pipeline_hotreload_and_clean_teardown", test_compute_pipeline_hotreload_and_clean_teardown },
     { "pipeline_created_after_shader_hotreload_uses_active_handle", test_pipeline_created_after_shader_hotreload_uses_active_handle },
+    { "depth_only_pipeline_hotreload_without_fragment_shader", test_depth_only_pipeline_hotreload_without_fragment_shader },
     { NULL, NULL }
 };
 

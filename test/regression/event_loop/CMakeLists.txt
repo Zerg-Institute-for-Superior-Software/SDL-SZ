@@ -28,4 +28,5 @@ add_sdl_regression_test(event_loop
         filter_changes_queue
         filter_polls_events
         filter_quits_events
+        multi_keyboard_simultaneous_release
 )

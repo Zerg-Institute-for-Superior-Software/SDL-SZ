@@ -45,6 +45,16 @@
 #define KEYCODE_OPTION_LATIN_LETTERS    0x04
 #define DEFAULT_KEYCODE_OPTIONS         (KEYCODE_OPTION_FRENCH_NUMBERS | KEYCODE_OPTION_LATIN_LETTERS)
 
+#define SDL_KEYBOARD_BITSET_WORDS ((SDL_SCANCODE_COUNT + 63) / 64)
+#define SDL_KEYBOARD_INLINE_DEVICES 4
+
+typedef struct SDL_KeyboardDeviceState
+{
+    SDL_KeyboardID id;
+    Uint64 pressed[SDL_KEYBOARD_BITSET_WORDS];
+    Uint32 pressed_count;
+} SDL_KeyboardDeviceState;
+
 typedef struct SDL_Keyboard
 {
     // Data common to all keyboards
@@ -52,6 +62,10 @@ typedef struct SDL_Keyboard
     SDL_Keymod modstate;
     Uint8 keysource[SDL_SCANCODE_COUNT];
     bool keystate[SDL_SCANCODE_COUNT];
+    SDL_KeyboardDeviceState inline_devices[SDL_KEYBOARD_INLINE_DEVICES];
+    SDL_KeyboardDeviceState *overflow_devices;
+    int num_overflow_devices;
+    int max_overflow_devices;
     SDL_Keymap *keymap;
     bool non_latin_events;
     Uint32 keycode_options;
@@ -160,12 +174,135 @@ void SDL_AddKeyboard(SDL_KeyboardID keyboardID, const char *name)
     SDL_PushEvent(&event);
 }
 
+static bool SDL_KeyboardDeviceHasKey(const SDL_KeyboardDeviceState *ds, SDL_Scancode scancode)
+{
+    const Uint32 word = (Uint32)scancode / 64u;
+    const Uint64 bit = SDL_UINT64_C(1) << ((Uint32)scancode % 64u);
+    return (ds->pressed[word] & bit) != 0;
+}
+
+static void SDL_KeyboardDeviceSetKey(SDL_KeyboardDeviceState *ds, SDL_Scancode scancode, bool down)
+{
+    const Uint32 word = (Uint32)scancode / 64u;
+    const Uint64 bit = SDL_UINT64_C(1) << ((Uint32)scancode % 64u);
+    const bool was_down = (ds->pressed[word] & bit) != 0;
+    if (down && !was_down) {
+        ds->pressed[word] |= bit;
+        ++ds->pressed_count;
+    } else if (!down && was_down) {
+        ds->pressed[word] &= ~bit;
+        SDL_assert(ds->pressed_count > 0);
+        --ds->pressed_count;
+    }
+}
+
+static SDL_KeyboardDeviceState *SDL_FindKeyboardDeviceState(SDL_Keyboard *keyboard, SDL_KeyboardID keyboardID)
+{
+    for (int i = 0; i < SDL_KEYBOARD_INLINE_DEVICES; ++i) {
+        if (keyboard->inline_devices[i].pressed_count > 0 && keyboard->inline_devices[i].id == keyboardID) {
+            return &keyboard->inline_devices[i];
+        }
+    }
+    for (int i = 0; i < keyboard->num_overflow_devices; ++i) {
+        if (keyboard->overflow_devices[i].pressed_count > 0 && keyboard->overflow_devices[i].id == keyboardID) {
+            return &keyboard->overflow_devices[i];
+        }
+    }
+    return NULL;
+}
+
+static SDL_KeyboardDeviceState *SDL_GetOrCreateKeyboardDeviceState(SDL_Keyboard *keyboard, SDL_KeyboardID keyboardID)
+{
+    SDL_KeyboardDeviceState *existing = SDL_FindKeyboardDeviceState(keyboard, keyboardID);
+    if (existing) {
+        return existing;
+    }
+    for (int i = 0; i < SDL_KEYBOARD_INLINE_DEVICES; ++i) {
+        if (keyboard->inline_devices[i].pressed_count == 0) {
+            SDL_zero(keyboard->inline_devices[i]);
+            keyboard->inline_devices[i].id = keyboardID;
+            return &keyboard->inline_devices[i];
+        }
+    }
+    for (int i = 0; i < keyboard->num_overflow_devices; ++i) {
+        if (keyboard->overflow_devices[i].pressed_count == 0) {
+            SDL_zero(keyboard->overflow_devices[i]);
+            keyboard->overflow_devices[i].id = keyboardID;
+            return &keyboard->overflow_devices[i];
+        }
+    }
+    if (keyboard->num_overflow_devices == keyboard->max_overflow_devices) {
+        int new_max = keyboard->max_overflow_devices ? (keyboard->max_overflow_devices * 2) : 4;
+        SDL_KeyboardDeviceState *grown = (SDL_KeyboardDeviceState *)SDL_realloc(keyboard->overflow_devices, (size_t)new_max * sizeof(*grown));
+        if (!grown) {
+            return NULL;
+        }
+        keyboard->overflow_devices = grown;
+        keyboard->max_overflow_devices = new_max;
+    }
+    SDL_KeyboardDeviceState *slot = &keyboard->overflow_devices[keyboard->num_overflow_devices++];
+    SDL_zero(*slot);
+    slot->id = keyboardID;
+    return slot;
+}
+
+static bool SDL_AnyKeyboardDeviceHasKey(const SDL_Keyboard *keyboard, SDL_Scancode scancode)
+{
+    for (int i = 0; i < SDL_KEYBOARD_INLINE_DEVICES; ++i) {
+        if (keyboard->inline_devices[i].pressed_count > 0 &&
+            SDL_KeyboardDeviceHasKey(&keyboard->inline_devices[i], scancode)) {
+            return true;
+        }
+    }
+    for (int i = 0; i < keyboard->num_overflow_devices; ++i) {
+        if (keyboard->overflow_devices[i].pressed_count > 0 &&
+            SDL_KeyboardDeviceHasKey(&keyboard->overflow_devices[i], scancode)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void SDL_ClearKeyAcrossAllKeyboardDevices(SDL_Keyboard *keyboard, SDL_Scancode scancode)
+{
+    for (int i = 0; i < SDL_KEYBOARD_INLINE_DEVICES; ++i) {
+        if (keyboard->inline_devices[i].pressed_count > 0) {
+            SDL_KeyboardDeviceSetKey(&keyboard->inline_devices[i], scancode, false);
+        }
+    }
+    for (int i = 0; i < keyboard->num_overflow_devices; ++i) {
+        if (keyboard->overflow_devices[i].pressed_count > 0) {
+            SDL_KeyboardDeviceSetKey(&keyboard->overflow_devices[i], scancode, false);
+        }
+    }
+}
+
 void SDL_RemoveKeyboard(SDL_KeyboardID keyboardID)
 {
     int keyboard_index = SDL_GetKeyboardIndex(keyboardID);
     if (keyboard_index < 0) {
         // We don't know about this keyboard
         return;
+    }
+
+    if (!SDL_keyboard_quitting) {
+        SDL_KeyboardDeviceState *ds = SDL_FindKeyboardDeviceState(&SDL_keyboard, keyboardID);
+        if (ds && ds->pressed_count > 0) {
+            for (int scancode = SDL_SCANCODE_UNKNOWN + 1; scancode < SDL_SCANCODE_COUNT; ++scancode) {
+                ds = SDL_FindKeyboardDeviceState(&SDL_keyboard, keyboardID);
+                if (!ds || ds->pressed_count == 0) {
+                    break;
+                }
+                if (SDL_KeyboardDeviceHasKey(ds, (SDL_Scancode)scancode)) {
+                    SDL_SendKeyboardKey(0, keyboardID, 0, (SDL_Scancode)scancode, false);
+                }
+            }
+        }
+    } else {
+        SDL_KeyboardDeviceState *ds = SDL_FindKeyboardDeviceState(&SDL_keyboard, keyboardID);
+        if (ds) {
+            SDL_zerop(ds);
+        }
     }
 
     if (keyboard_index != SDL_keyboard_count - 1) {
@@ -591,26 +728,69 @@ static bool SDL_SendKeyboardKeyInternal(Uint64 timestamp, Uint32 flags, SDL_Keyb
         type = SDL_EVENT_KEY_UP;
     }
 
+    bool update_modifiers = true;
+
     if (scancode > SDL_SCANCODE_UNKNOWN && scancode < SDL_SCANCODE_COUNT) {
-        // Drop events that don't change state
+        // Drop events that don't change state, tracking pressed keys per keyboard ID
+        // so releasing the same key simultaneously on two keyboards delivers both KEY_UP events.
         if (down) {
-            if (keyboard->keystate[scancode]) {
+            SDL_KeyboardDeviceState *ds = SDL_FindKeyboardDeviceState(keyboard, keyboardID);
+            const bool device_was_down = ds ? SDL_KeyboardDeviceHasKey(ds, scancode) : false;
+            if (device_was_down) {
                 if (!(keyboard->keysource[scancode] & source)) {
                     keyboard->keysource[scancode] |= source;
                     return false;
                 }
                 repeat = true;
+            } else if (keyboard->keystate[scancode] &&
+                       keyboardID == SDL_GLOBAL_KEYBOARD_ID &&
+                       !(keyboard->keysource[scancode] & source)) {
+                keyboard->keysource[scancode] |= source;
+                return false;
+            } else {
+                ds = SDL_GetOrCreateKeyboardDeviceState(keyboard, keyboardID);
+                if (ds) {
+                    SDL_KeyboardDeviceSetKey(ds, scancode, true);
+                }
             }
             keyboard->keysource[scancode] |= source;
+            keyboard->keystate[scancode] = true;
         } else {
-            if (!keyboard->keystate[scancode]) {
+            SDL_KeyboardDeviceState *ds = SDL_FindKeyboardDeviceState(keyboard, keyboardID);
+            const bool device_was_down = ds ? SDL_KeyboardDeviceHasKey(ds, scancode) : false;
+            if (device_was_down) {
+                SDL_KeyboardDeviceSetKey(ds, scancode, false);
+                const bool still_held = SDL_AnyKeyboardDeviceHasKey(keyboard, scancode);
+                keyboard->keystate[scancode] = still_held;
+                if (!still_held) {
+                    keyboard->keysource[scancode] = 0;
+                } else {
+                    update_modifiers = false;
+                }
+            } else if (keyboard->keystate[scancode]) {
+                if (keyboardID == SDL_GLOBAL_KEYBOARD_ID) {
+                    SDL_ClearKeyAcrossAllKeyboardDevices(keyboard, scancode);
+                    keyboard->keystate[scancode] = false;
+                    keyboard->keysource[scancode] = 0;
+                } else {
+                    SDL_KeyboardDeviceState *global_ds = SDL_FindKeyboardDeviceState(keyboard, SDL_GLOBAL_KEYBOARD_ID);
+                    if (global_ds && SDL_KeyboardDeviceHasKey(global_ds, scancode)) {
+                        SDL_KeyboardDeviceSetKey(global_ds, scancode, false);
+                        const bool still_held = SDL_AnyKeyboardDeviceHasKey(keyboard, scancode);
+                        keyboard->keystate[scancode] = still_held;
+                        if (!still_held) {
+                            keyboard->keysource[scancode] = 0;
+                        } else {
+                            update_modifiers = false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+            } else {
                 return false;
             }
-            keyboard->keysource[scancode] = 0;
         }
-
-        // Update internal keyboard state
-        keyboard->keystate[scancode] = down;
 
         keycode = SDL_GetKeyFromScancode(scancode, keyboard->modstate, true);
 
@@ -626,7 +806,7 @@ static bool SDL_SendKeyboardKeyInternal(Uint64 timestamp, Uint32 flags, SDL_Keyb
     }
 
     // Update modifiers state if applicable
-    if (!(flags & KEYBOARD_IGNOREMODIFIERS) && !repeat) {
+    if (!(flags & KEYBOARD_IGNOREMODIFIERS) && !repeat && update_modifiers) {
         SDL_Keymod modifier;
 
         switch (keycode) {
@@ -967,6 +1147,14 @@ void SDL_QuitKeyboard(void)
     }
     SDL_free(SDL_keyboards);
     SDL_keyboards = NULL;
+
+    SDL_zeroa(SDL_keyboard.inline_devices);
+    SDL_free(SDL_keyboard.overflow_devices);
+    SDL_keyboard.overflow_devices = NULL;
+    SDL_keyboard.num_overflow_devices = 0;
+    SDL_keyboard.max_overflow_devices = 0;
+    SDL_zeroa(SDL_keyboard.keystate);
+    SDL_zeroa(SDL_keyboard.keysource);
 
     SDL_DestroyHashTable(SDL_keyboard_names);
     SDL_keyboard_names = NULL;

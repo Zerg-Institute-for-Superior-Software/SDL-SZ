@@ -1171,6 +1171,8 @@ static bool Wayland_ShowCursor(SDL_Cursor *cursor)
         }
     }
 
+    WAYLAND_wl_display_flush(d->display);
+
     return true;
 }
 

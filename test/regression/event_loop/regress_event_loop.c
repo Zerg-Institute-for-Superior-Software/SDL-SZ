@@ -1717,6 +1717,88 @@ static void drop_window_events(void)
     SDL_Quit();
 }
 
+/* Releasing the same key on two keyboards must deliver both SDL_EVENT_KEY_UP events (libsdl-org/SDL#12920) */
+static void multi_keyboard_simultaneous_release(void)
+{
+    const SDL_KeyboardID kbd1 = 0x0001004fu;
+    const SDL_KeyboardID kbd2 = 0x01b509c1u;
+    SDL_Window *window;
+    SDL_Event event;
+    const bool *state;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    window = SDL_CreateWindow("multi_kbd", 100, 100, 0);
+    REQUIRE(window != NULL);
+    SDL_SetKeyboardFocus(window);
+
+    SDL_AddKeyboard(kbd1, "Keyboard 1");
+    SDL_AddKeyboard(kbd2, "Keyboard 2");
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    /* Press W on kbd1, then W on kbd2 */
+    CHECK(SDL_SendKeyboardKey(1, kbd1, 0x11, SDL_SCANCODE_W, true));
+    CHECK(SDL_SendKeyboardKey(2, kbd2, 0x11, SDL_SCANCODE_W, true));
+    /* Repeat on kbd1 should still be marked as repeat */
+    CHECK(SDL_SendKeyboardKey(3, kbd1, 0x11, SDL_SCANCODE_W, true));
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 1);
+    CHECK_INT(event.type, SDL_EVENT_KEY_DOWN);
+    CHECK_INT((int)event.key.which, (int)kbd1);
+    CHECK(!event.key.repeat);
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 1);
+    CHECK_INT(event.type, SDL_EVENT_KEY_DOWN);
+    CHECK_INT((int)event.key.which, (int)kbd2);
+    CHECK(!event.key.repeat);
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 1);
+    CHECK_INT(event.type, SDL_EVENT_KEY_DOWN);
+    CHECK_INT((int)event.key.which, (int)kbd1);
+    CHECK(event.key.repeat);
+
+    /* Release W on kbd2: kbd2 gets KEY_UP, global keystate stays pressed while kbd1 holds W */
+    CHECK(SDL_SendKeyboardKey(4, kbd2, 0x11, SDL_SCANCODE_W, false));
+    state = SDL_GetKeyboardState(NULL);
+    CHECK(state[SDL_SCANCODE_W]);
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 1);
+    CHECK_INT(event.type, SDL_EVENT_KEY_UP);
+    CHECK_INT((int)event.key.which, (int)kbd2);
+
+    /* Release W on kbd1: kbd1 must ALSO get KEY_UP and global keystate clears */
+    CHECK(SDL_SendKeyboardKey(5, kbd1, 0x11, SDL_SCANCODE_W, false));
+    CHECK(!state[SDL_SCANCODE_W]);
+
+    REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) == 1);
+    CHECK_INT(event.type, SDL_EVENT_KEY_UP);
+    CHECK_INT((int)event.key.which, (int)kbd1);
+
+    /* Duplicate release must still be ignored */
+    CHECK(!SDL_SendKeyboardKey(6, kbd1, 0x11, SDL_SCANCODE_W, false));
+    CHECK_INT(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP), 0);
+
+    /* Modifiers stay active while the other keyboard still holds the modifier key */
+    CHECK(SDL_SendKeyboardKey(7, kbd1, 0x2a, SDL_SCANCODE_LSHIFT, true));
+    CHECK(SDL_SendKeyboardKey(8, kbd2, 0x2a, SDL_SCANCODE_LSHIFT, true));
+    CHECK((SDL_GetModState() & SDL_KMOD_LSHIFT) != 0);
+    CHECK(SDL_SendKeyboardKey(9, kbd2, 0x2a, SDL_SCANCODE_LSHIFT, false));
+    CHECK((SDL_GetModState() & SDL_KMOD_LSHIFT) != 0);
+    CHECK(SDL_SendKeyboardKey(10, kbd1, 0x2a, SDL_SCANCODE_LSHIFT, false));
+    CHECK((SDL_GetModState() & SDL_KMOD_LSHIFT) == 0);
+
+    /* Removing a keyboard while it holds a key releases the key cleanly */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    CHECK(SDL_SendKeyboardKey(11, kbd1, 0x1e, SDL_SCANCODE_A, true));
+    CHECK(state[SDL_SCANCODE_A]);
+    SDL_RemoveKeyboard(kbd1);
+    CHECK(!state[SDL_SCANCODE_A]);
+    SDL_RemoveKeyboard(kbd2);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "notification_action_id", notification_action_id },
     { "register_all_events", register_all_events },
@@ -1745,6 +1827,7 @@ static const RegressionCase cases[] = {
     { "filter_changes_queue", filter_changes_queue },
     { "filter_polls_events", filter_polls_events },
     { "filter_quits_events", filter_quits_events },
+    { "multi_keyboard_simultaneous_release", multi_keyboard_simultaneous_release },
     { NULL, NULL }
 };
 

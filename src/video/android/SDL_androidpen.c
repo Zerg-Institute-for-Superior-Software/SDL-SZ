@@ -82,6 +82,10 @@ void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_t
         break;
 
     case ACTION_CANCEL:
+        // Touch gesture was cancelled (e.g. pen left digitizer while down); lift and leave proximity immediately.
+        SDL_SendPenProximity(0, pen, window, false, true);
+        break;
+
     case ACTION_HOVER_EXIT:  // strictly speaking, this can mean both "proximity out" and "left the View" but close enough.
         SDL_SendPenProximity(0, pen, window, false, false);
         break;
@@ -94,6 +98,10 @@ void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_t
     case ACTION_UP:
     case ACTION_POINTER_UP:
         SDL_SendPenTouch(0, pen, window, (button & SDL_PEN_INPUT_ERASER_TIP) != 0, false);
+        // Android does not send ACTION_HOVER_EXIT if the pen lifts straight out of hover range
+        // or exits the tablet while touching; schedule deferred proximity out which is cancelled
+        // automatically if an ACTION_HOVER_* event follows immediately.
+        SDL_SendPenProximity(0, pen, window, false, false);
         break;
 
     default:

@@ -872,7 +872,7 @@ void SDL_GPU_HotReload_TrackGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraph
 
     SDL_LockMutex(st->lock);
     const int vs_idx = FindTrackedShaderByOriginalLocked(st, createinfo->vertex_shader);
-    const int fs_idx = FindTrackedShaderByOriginalLocked(st, createinfo->fragment_shader);
+    const int fs_idx = createinfo->fragment_shader ? FindTrackedShaderByOriginalLocked(st, createinfo->fragment_shader) : -1;
     const bool watches_vs = (vs_idx >= 0 && st->shaders[vs_idx].source_path[0] != '\0');
     const bool watches_fs = (fs_idx >= 0 && st->shaders[fs_idx].source_path[0] != '\0');
     if (!watches_vs && !watches_fs) {
@@ -1417,19 +1417,21 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                     const Uint64 pipe_gen = tp->slot_generation;
                     SDL_GPUGraphicsPipelineCreateInfo gpci = tp->gfx_info;
                     const int vs_idx = FindTrackedShaderByOriginalLocked(st, tp->orig_vertex_shader);
-                    const int fs_idx = FindTrackedShaderByOriginalLocked(st, tp->orig_fragment_shader);
+                    const int fs_idx = tp->orig_fragment_shader ? FindTrackedShaderByOriginalLocked(st, tp->orig_fragment_shader) : -1;
                     gpci.vertex_shader = (tp->orig_vertex_shader == orig_shader)
                                              ? new_shader
                                              : ((vs_idx >= 0) ? st->shaders[vs_idx].active_handle : tp->orig_vertex_shader);
-                    gpci.fragment_shader = (tp->orig_fragment_shader == orig_shader)
-                                               ? new_shader
-                                               : ((fs_idx >= 0) ? st->shaders[fs_idx].active_handle : tp->orig_fragment_shader);
+                    gpci.fragment_shader = (tp->orig_fragment_shader == NULL)
+                                               ? NULL
+                                               : ((tp->orig_fragment_shader == orig_shader)
+                                                      ? new_shader
+                                                      : ((fs_idx >= 0) ? st->shaders[fs_idx].active_handle : tp->orig_fragment_shader));
 
                     /* Deep-copy descriptor arrays before unlocking so concurrent pipeline release cannot UAF */
                     SDL_GPUColorTargetDescription *tmp_color = NULL;
                     SDL_GPUVertexBufferDescription *tmp_vb = NULL;
                     SDL_GPUVertexAttribute *tmp_va = NULL;
-                    bool copy_ok = (gpci.vertex_shader != NULL && gpci.fragment_shader != NULL);
+                    bool copy_ok = (gpci.vertex_shader != NULL && (tp->orig_fragment_shader == NULL || gpci.fragment_shader != NULL));
                     if (gpci.target_info.num_color_targets > 0 && tp->color_descs) {
                         const size_t sz = (size_t)gpci.target_info.num_color_targets * sizeof(SDL_GPUColorTargetDescription);
                         tmp_color = (SDL_GPUColorTargetDescription *)SDL_malloc(sz);

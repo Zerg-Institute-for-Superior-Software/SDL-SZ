@@ -169,8 +169,117 @@ static void system_scale_curves(void)
     SDL_Quit();
 }
 
+/* All-zero-alpha colored surfaces must produce a pure transparent 1bpp cursor (AND=1, XOR=0),
+ * while explicit monochrome cursors retain XOR inversion and non-zero alpha keeps 32bpp color (libsdl-org/SDL#15490). */
+static void transparent_color_cursor(void)
+{
+    SDL_Surface *surface;
+    SDL_Cursor *cursor;
+    HCURSOR hcursor;
+    ICONINFO ii;
+    HDC hdc;
+    struct
+    {
+        BITMAPINFOHEADER bmiHeader;
+        RGBQUAD bmiColors[2];
+    } bi;
+    Uint8 bits[20 * 4];
+    int y;
+
+    curve = &curves[0];
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "windows", SDL_HINT_OVERRIDE);
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        SKIP("No video device");
+    }
+
+    hdc = GetDC(NULL);
+    REQUIRE(hdc != NULL);
+
+    /* Case 1: Transparent green (R=0, G=1, B=0, A=0) via SDL_CreateColorCursor */
+    surface = SDL_CreateSurface(10, 10, SDL_PIXELFORMAT_ARGB8888);
+    REQUIRE(surface != NULL);
+    REQUIRE(SDL_ClearSurface(surface, 0.0f, 1.0f, 0.0f, 0.0f));
+    cursor = SDL_CreateColorCursor(surface, 0, 0);
+    REQUIRE(cursor != NULL);
+    hcursor = GetCachedCursor(cursor);
+    REQUIRE(hcursor != NULL);
+
+    SDL_zero(ii);
+    REQUIRE(GetIconInfo(hcursor, &ii));
+    CHECK(ii.hbmColor == NULL);
+    REQUIRE(ii.hbmMask != NULL);
+
+    SDL_zero(bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 10;
+    bi.bmiHeader.biHeight = -20; /* top-down: rows 0..9 AND mask, rows 10..19 XOR mask */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 1;
+    bi.bmiHeader.biCompression = BI_RGB;
+    SDL_zeroa(bits);
+    REQUIRE(GetDIBits(hdc, ii.hbmMask, 0, 20, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS) == 20);
+    for (y = 0; y < 10; ++y) {
+        /* Top 10 pixels of AND mask must all be 1 (0xFF, 0xC0) */
+        CHECK_INT(bits[y * 4 + 0], 0xFF);
+        CHECK_INT(bits[y * 4 + 1] & 0xC0, 0xC0);
+        /* Top 10 pixels of XOR mask must all be 0 (not inverted!) */
+        CHECK_INT(bits[(10 + y) * 4 + 0], 0x00);
+        CHECK_INT(bits[(10 + y) * 4 + 1] & 0xC0, 0x00);
+    }
+    DeleteObject(ii.hbmMask);
+    SDL_DestroyCursor(cursor);
+    SDL_DestroySurface(surface);
+
+    /* Case 2: Explicit monochrome cursor with alpha=0, RGB=white preserves XOR inversion */
+    surface = SDL_CreateSurface(10, 10, SDL_PIXELFORMAT_ARGB8888);
+    REQUIRE(surface != NULL);
+    REQUIRE(SDL_ClearSurface(surface, 1.0f, 1.0f, 1.0f, 0.0f));
+    REQUIRE(SDL_SetBooleanProperty(SDL_GetSurfaceProperties(surface), SDL_PROP_SURFACE_MONOCHROME_CURSOR_BOOLEAN, true));
+    cursor = SDL_CreateColorCursor(surface, 0, 0);
+    REQUIRE(cursor != NULL);
+    hcursor = GetCachedCursor(cursor);
+    REQUIRE(hcursor != NULL);
+
+    SDL_zero(ii);
+    REQUIRE(GetIconInfo(hcursor, &ii));
+    CHECK(ii.hbmColor == NULL);
+    REQUIRE(ii.hbmMask != NULL);
+    SDL_zeroa(bits);
+    REQUIRE(GetDIBits(hdc, ii.hbmMask, 0, 20, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS) == 20);
+    CHECK_INT(bits[0], 0xFF);        /* AND=1 */
+    CHECK_INT(bits[10 * 4 + 0], 0xFF); /* XOR=1 (inverted) */
+    DeleteObject(ii.hbmMask);
+    SDL_DestroyCursor(cursor);
+    SDL_DestroySurface(surface);
+
+    /* Case 3: Non-zero alpha pixel still produces a 32bpp color cursor */
+    surface = SDL_CreateSurface(10, 10, SDL_PIXELFORMAT_ARGB8888);
+    REQUIRE(surface != NULL);
+    REQUIRE(SDL_ClearSurface(surface, 0.0f, 1.0f, 0.0f, 0.5f));
+    cursor = SDL_CreateColorCursor(surface, 0, 0);
+    REQUIRE(cursor != NULL);
+    hcursor = GetCachedCursor(cursor);
+    REQUIRE(hcursor != NULL);
+
+    SDL_zero(ii);
+    REQUIRE(GetIconInfo(hcursor, &ii));
+    CHECK(ii.hbmColor != NULL);
+    if (ii.hbmColor) {
+        DeleteObject(ii.hbmColor);
+    }
+    if (ii.hbmMask) {
+        DeleteObject(ii.hbmMask);
+    }
+    SDL_DestroyCursor(cursor);
+    SDL_DestroySurface(surface);
+
+    ReleaseDC(NULL, hdc);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "system_scale_curves", system_scale_curves },
+    { "transparent_color_cursor", transparent_color_cursor },
     { NULL, NULL }
 };
 

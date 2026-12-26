@@ -41,6 +41,12 @@
 #ifndef KEY_ALS_TOGGLE
 #define KEY_ALS_TOGGLE 0x230
 #endif
+#ifndef INPUT_PROP_POINTER
+#define INPUT_PROP_POINTER 0x00
+#endif
+#ifndef INPUT_PROP_DIRECT
+#define INPUT_PROP_DIRECT 0x01
+#endif
 
 static const struct input_id known_joysticks[] = {
     { BUS_USB, USB_VENDOR_CH_PRODUCTS, USB_PRODUCT_CH_PRO_PEDALS, 0 },                     // https://github.com/libsdl-org/SDL/issues/7500
@@ -140,9 +146,11 @@ int SDL_EVDEV_GuessDeviceClass(unsigned int bus_type,
         } else if (test_bit(BTN_MOUSE, bitmask_key)) {
             devclass |= SDL_UDEV_DEVICE_MOUSE; // ID_INPUT_MOUSE
         } else if (test_bit(BTN_TOUCH, bitmask_key)) {
-            /* TODO: better determining between touchscreen and multitouch touchpad,
-               see https://github.com/systemd/systemd/blob/master/src/udev/udev-builtin-input_id.c */
-            devclass |= SDL_UDEV_DEVICE_TOUCHSCREEN; // ID_INPUT_TOUCHSCREEN
+            if (test_bit(INPUT_PROP_POINTER, bitmask_props) && !test_bit(INPUT_PROP_DIRECT, bitmask_props)) {
+                devclass |= SDL_UDEV_DEVICE_TOUCHPAD; // ID_INPUT_TOUCHPAD (e.g. I2C/ELAN touchpad)
+            } else {
+                devclass |= SDL_UDEV_DEVICE_TOUCHSCREEN; // ID_INPUT_TOUCHSCREEN
+            }
         }
 
         if (test_bit(BTN_TRIGGER, bitmask_key) ||

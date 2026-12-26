@@ -17,4 +17,5 @@ add_sdl_regression_test(evdev
         single_touch
         sync_after_overflow
         sync_single_touch_after_overflow
+        touchpad_relative_and_scroll
 )

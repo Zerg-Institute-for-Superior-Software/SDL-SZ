@@ -2243,6 +2243,45 @@ static void display_timing_fallback_paces_vsync_frames(void)
     SDL_Quit();
 }
 
+/* MAILBOX prefers 3 swapchain images when allowed, but must clamp to surface maxImageCount (libsdl-org/SDL#12539) */
+static void mailbox_respects_max_image_count(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+
+    FakeSwapchain_Init();
+    fake_queue.enable_mailbox = true;
+    fake_queue.max_image_count = 2;
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX));
+    CHECK_INT((int)fake_queue.last_swapchain_image_count, 2);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(fake.num_errors, 0);
+
+    fake_queue.max_image_count = 0; /* unlimited */
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX));
+    CHECK_INT((int)fake_queue.last_swapchain_image_count, 3);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(fake.num_errors, 0);
+
+    fake_queue.max_image_count = 4;
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX));
+    CHECK_INT((int)fake_queue.last_swapchain_image_count, 3);
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT(fake.num_errors, 0);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -2276,6 +2315,7 @@ static const RegressionCase cases[] = {
     { "async_present_transient_submit_error_recovers", async_present_transient_submit_error_recovers },
     { "present_wait2_preferred_and_paces_frames", present_wait2_preferred_and_paces_frames },
     { "display_timing_fallback_paces_vsync_frames", display_timing_fallback_paces_vsync_frames },
+    { "mailbox_respects_max_image_count", mailbox_respects_max_image_count },
     { NULL, NULL }
 };
 

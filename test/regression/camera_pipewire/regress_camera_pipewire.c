@@ -112,6 +112,8 @@ struct pw_stream
     FakeNode *node; /* the camera that it is linked to */
     FakeBuffer buffers[NUM_BUFFERS];
     int num_pictures;
+    int num_update_params;
+    uint32_t last_update_param_id;
 };
 
 typedef struct FakeProperties
@@ -704,6 +706,15 @@ int pw_stream_connect(struct pw_stream *s, enum pw_direction direction, uint32_t
     }
     SetStreamState(PW_STREAM_STATE_CONNECTING);
     PostJob(&job);
+    return 0;
+}
+
+int pw_stream_update_params(struct pw_stream *s, const struct spa_pod **params, uint32_t n_params)
+{
+    s->num_update_params++;
+    if (params && n_params > 0 && params[0]) {
+        s->last_update_param_id = SPA_POD_OBJECT_ID(params[0]);
+    }
     return 0;
 }
 
@@ -1340,6 +1351,39 @@ static void unplug_while_open(void)
     SDL_Quit();
 }
 
+static void SendStreamFormatParamChanged(const Job *job)
+{
+    Uint8 buffer[256];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+    struct spa_video_info_raw info;
+    struct spa_pod *param;
+
+    SDL_zero(info);
+    info.format = stream->node->format;
+    info.size.width = (uint32_t)stream->node->w;
+    info.size.height = (uint32_t)stream->node->h;
+    info.framerate.num = 30;
+    info.framerate.denom = 1;
+    param = spa_format_video_raw_build(&b, SPA_PARAM_Format, &info);
+    spa_hook_list_call(&stream->listeners, struct pw_stream_events, param_changed, 0, SPA_PARAM_Format, param);
+}
+
+static void param_changed_updates_buffers(void)
+{
+    SDL_Camera *camera;
+    const Job job = { SendStreamFormatParamChanged, NULL };
+
+    SetupRGB(&nodes[0], "Webcam");
+    StartCameras();
+    camera = OpenCamera("Webcam");
+    REQUIRE(stream != NULL);
+    RunOnLoop(job.run, NULL);
+    CHECK(stream->num_update_params >= 1);
+    CHECK_INT((int)stream->last_update_param_id, SPA_PARAM_Buffers);
+    SDL_CloseCamera(camera);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "capture", capture },
     { "daemon_quits_during_init", daemon_quits_during_init },
@@ -1347,6 +1391,7 @@ static const RegressionCase cases[] = {
     { "failed_connect", failed_connect },
     { "open_second_camera", open_second_camera },
     { "open_unplugged_camera", open_unplugged_camera },
+    { "param_changed_updates_buffers", param_changed_updates_buffers },
     { "properties_are_freed", properties_are_freed },
     { "stream_restarts", stream_restarts },
     { "unplug", unplug },

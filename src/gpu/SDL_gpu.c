@@ -1349,8 +1349,8 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
             SDL_assert_release(!"Vertex shader cannot be NULL!");
             return NULL;
         }
-        if (graphicsPipelineCreateInfo->fragment_shader == NULL) {
-            SDL_assert_release(!"Fragment shader cannot be NULL!");
+        if (graphicsPipelineCreateInfo->fragment_shader == NULL && graphicsPipelineCreateInfo->target_info.num_color_targets > 0) {
+            SDL_assert_release(!"Fragment shader cannot be NULL when color targets are present!");
             return NULL;
         }
         if (graphicsPipelineCreateInfo->target_info.num_color_targets > 0 && graphicsPipelineCreateInfo->target_info.color_target_descriptions == NULL) {
@@ -1481,7 +1481,9 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
     SDL_GPUGraphicsPipelineCreateInfo resolvedCreateInfo = *graphicsPipelineCreateInfo;
     if (SDL_GetAtomicPointer(&device->hot_reload_state) != NULL) {
         resolvedCreateInfo.vertex_shader = SDL_GPU_HotReload_ResolveShader(device, resolvedCreateInfo.vertex_shader);
-        resolvedCreateInfo.fragment_shader = SDL_GPU_HotReload_ResolveShader(device, resolvedCreateInfo.fragment_shader);
+        if (resolvedCreateInfo.fragment_shader != NULL) {
+            resolvedCreateInfo.fragment_shader = SDL_GPU_HotReload_ResolveShader(device, resolvedCreateInfo.fragment_shader);
+        }
     }
 
     SDL_GPUGraphicsPipeline *pipeline = device->CreateGraphicsPipeline(

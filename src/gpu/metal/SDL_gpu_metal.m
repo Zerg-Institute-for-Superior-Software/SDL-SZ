@@ -1366,7 +1366,7 @@ static SDL_GPUGraphicsPipeline *METAL_CreateGraphicsPipeline(
             if (vertexShader->stage != SDL_GPU_SHADERSTAGE_VERTEX) {
                 SDL_assert_release(!"CreateGraphicsPipeline was passed a fragment shader for the vertex stage");
             }
-            if (fragmentShader->stage != SDL_GPU_SHADERSTAGE_FRAGMENT) {
+            if (fragmentShader != NULL && fragmentShader->stage != SDL_GPU_SHADERSTAGE_FRAGMENT) {
                 SDL_assert_release(!"CreateGraphicsPipeline was passed a vertex shader for the fragment stage");
             }
         }
@@ -1442,7 +1442,7 @@ static SDL_GPUGraphicsPipeline *METAL_CreateGraphicsPipeline(
         // Shaders
 
         pipelineDescriptor.vertexFunction = vertexShader->function;
-        pipelineDescriptor.fragmentFunction = fragmentShader->function;
+        pipelineDescriptor.fragmentFunction = fragmentShader ? fragmentShader->function : nil;
 
         // Vertex Descriptor
 
@@ -1490,12 +1490,14 @@ static SDL_GPUGraphicsPipeline *METAL_CreateGraphicsPipeline(
         result->header.num_vertex_readonly_storage_textures = vertexShader->numReadOnlyStorageTextures;
         result->header.num_vertex_readwrite_storage_buffers = vertexShader->numReadWriteStorageBuffers;
         result->header.num_vertex_readwrite_storage_textures = vertexShader->numReadWriteStorageTextures;
-        result->header.num_fragment_samplers = fragmentShader->numSamplers;
-        result->header.num_fragment_uniform_buffers = fragmentShader->numUniformBuffers;
-        result->header.num_fragment_readonly_storage_buffers = fragmentShader->numReadOnlyStorageBuffers;
-        result->header.num_fragment_readonly_storage_textures = fragmentShader->numReadOnlyStorageTextures;
-        result->header.num_fragment_readwrite_storage_buffers = fragmentShader->numReadWriteStorageBuffers;
-        result->header.num_fragment_readwrite_storage_textures = fragmentShader->numReadWriteStorageTextures;
+        if (fragmentShader != NULL) {
+            result->header.num_fragment_samplers = fragmentShader->numSamplers;
+            result->header.num_fragment_uniform_buffers = fragmentShader->numUniformBuffers;
+            result->header.num_fragment_readonly_storage_buffers = fragmentShader->numReadOnlyStorageBuffers;
+            result->header.num_fragment_readonly_storage_textures = fragmentShader->numReadOnlyStorageTextures;
+            result->header.num_fragment_readwrite_storage_buffers = fragmentShader->numReadWriteStorageBuffers;
+            result->header.num_fragment_readwrite_storage_textures = fragmentShader->numReadWriteStorageTextures;
+        }
         return (SDL_GPUGraphicsPipeline *)result;
     }
 }

@@ -1018,6 +1018,127 @@ static void initial_slot_coordinates(void)
     SDL_Quit();
 }
 
+static void touchpad_relative_and_scroll(void)
+{
+    unsigned long props[NBITS(INPUT_PROP_MAX)] = { 0 };
+    unsigned long ev[NBITS(EV_MAX)] = { 0 };
+    unsigned long absbits[NBITS(ABS_MAX)] = { 0 };
+    unsigned long keybits[NBITS(KEY_MAX)] = { 0 };
+    unsigned long relbits[NBITS(REL_MAX)] = { 0 };
+    SDL_Window *window;
+    SDL_Event event;
+    int touch_count = 0;
+    SDL_TouchID *touch_devices;
+    int motion_count = 0;
+    float total_xrel = 0.0f;
+    float total_yrel = 0.0f;
+    int finger_events = 0;
+    int wheel_count = 0;
+    float total_wheel_y = 0.0f;
+
+    /* 1. Verify ELAN/I2C-style touchpad classification via INPUT_PROP_POINTER vs INPUT_PROP_DIRECT */
+    ev[EV_ABS / BITS_PER_LONG] |= (1UL << (EV_ABS % BITS_PER_LONG));
+    ev[EV_KEY / BITS_PER_LONG] |= (1UL << (EV_KEY % BITS_PER_LONG));
+    absbits[ABS_X / BITS_PER_LONG] |= (1UL << (ABS_X % BITS_PER_LONG));
+    absbits[ABS_Y / BITS_PER_LONG] |= (1UL << (ABS_Y % BITS_PER_LONG));
+    keybits[BTN_TOUCH / BITS_PER_LONG] |= (1UL << (BTN_TOUCH % BITS_PER_LONG));
+
+    props[INPUT_PROP_POINTER / BITS_PER_LONG] |= (1UL << (INPUT_PROP_POINTER % BITS_PER_LONG));
+    {
+        const int cls = SDL_EVDEV_GuessDeviceClass(BUS_I2C, 0x04f3, 0x3123, 1, props, ev, absbits, keybits, relbits);
+        CHECK((cls & SDL_UDEV_DEVICE_TOUCHPAD) != 0);
+        CHECK((cls & SDL_UDEV_DEVICE_TOUCHSCREEN) == 0);
+    }
+
+    SDL_zeroa(props);
+    props[INPUT_PROP_DIRECT / BITS_PER_LONG] |= (1UL << (INPUT_PROP_DIRECT % BITS_PER_LONG));
+    {
+        const int cls = SDL_EVDEV_GuessDeviceClass(BUS_I2C, 0x04f3, 0x3124, 1, props, ev, absbits, keybits, relbits);
+        CHECK((cls & SDL_UDEV_DEVICE_TOUCHSCREEN) != 0);
+        CHECK((cls & SDL_UDEV_DEVICE_TOUCHPAD) == 0);
+    }
+
+    /* 2. Verify evdev touchpad emits relative mouse motion and two-finger scroll (libsdl-org/SDL#14361) */
+    Start(SDL_UDEV_DEVICE_TOUCHPAD);
+    window = SDL_CreateWindow("touchpad", 640, 480, 0);
+    REQUIRE(window != NULL);
+    SDL_SetMouseFocus(window);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+
+    touch_devices = SDL_GetTouchDevices(&touch_count);
+    CHECK_INT(touch_count, 0);
+    SDL_free(touch_devices);
+
+    /* Single finger touch-down should not jump cursor */
+    AddContact(0, 1, 200, 200);
+    EndPacket();
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            ++motion_count;
+        } else if (event.type >= SDL_EVENT_FINGER_DOWN && event.type <= SDL_EVENT_FINGER_CANCELED) {
+            ++finger_events;
+        }
+    }
+    CHECK_INT(motion_count, 0);
+    CHECK_INT(finger_events, 0);
+
+    /* Single finger slide emits relative motion */
+    MoveContact(0, 300, 250);
+    EndPacket();
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            ++motion_count;
+            total_xrel += event.motion.xrel;
+            total_yrel += event.motion.yrel;
+        } else if (event.type >= SDL_EVENT_FINGER_DOWN && event.type <= SDL_EVENT_FINGER_CANCELED) {
+            ++finger_events;
+        }
+    }
+    CHECK(motion_count >= 1);
+    CHECK(total_xrel > 0.0f);
+    CHECK(total_yrel > 0.0f);
+    CHECK_INT(finger_events, 0);
+
+    /* Adding a second finger switches to 2-finger mode without a pointer jump */
+    motion_count = 0;
+    AddContact(1, 2, 600, 600);
+    EndPacket();
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            ++motion_count;
+        }
+    }
+    CHECK_INT(motion_count, 0);
+
+    /* Two-finger upward swipe produces mouse wheel scroll */
+    MoveContact(0, 300, 150);
+    MoveContact(1, 600, 500);
+    EndPacket();
+    SDL_PumpEvents();
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+            ++wheel_count;
+            total_wheel_y += event.wheel.y;
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            ++motion_count;
+        }
+    }
+    CHECK(wheel_count >= 1);
+    CHECK(total_wheel_y > 0.0f);
+    CHECK_INT(motion_count, 0);
+
+    RemoveContact(0);
+    RemoveContact(1);
+    EndPacket();
+    SDL_PumpEvents();
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "accented_letters", accented_letters },
     { "accented_unicode_letters", accented_unicode_letters },
@@ -1030,6 +1151,7 @@ static const RegressionCase cases[] = {
     { "single_touch", single_touch },
     { "sync_after_overflow", sync_after_overflow },
     { "sync_single_touch_after_overflow", sync_single_touch_after_overflow },
+    { "touchpad_relative_and_scroll", touchpad_relative_and_scroll },
     { NULL, NULL }
 };
 

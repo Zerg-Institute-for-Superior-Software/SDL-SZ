@@ -201,7 +201,7 @@ static bool FillIconEntry(CURSORICONFILEDIRENTRY *entry, SDL_Surface *surface, i
 /* For info on the expected mask format see:
  * https://devblogs.microsoft.com/oldnewthing/20101018-00/?p=12513
  */
-static void *CreateIconMask(SDL_Surface *surface, bool monochrome, size_t *mask_size)
+static void *CreateIconMask(SDL_Surface *surface, bool monochrome, bool force_transparent, size_t *mask_size)
 {
     const int w = (surface->w + 7) / 8;
     const int pad = (((w) % 4) ? (4 - ((w) % 4)) : 0);
@@ -225,21 +225,23 @@ static void *CreateIconMask(SDL_Surface *surface, bool monochrome, size_t *mask_
 
     // Make the mask completely transparent.
     SDL_memset(and_dst, 0xff, size);
-    for (int y = surface->h - 1; y >= 0; --y) {
-        const Uint32 *pixels = (const Uint32 *)((const Uint8 *)surface->pixels + y * surface->pitch);
-        for (int x = 0; x < surface->w; ++x) {
-            if (pixels[x] & 0xFF000000) {
-                // Reset bit of an opaque pixel.
-                and_dst[x >> 3] &= ~masks[x & 7];
+    if (!force_transparent) {
+        for (int y = surface->h - 1; y >= 0; --y) {
+            const Uint32 *pixels = (const Uint32 *)((const Uint8 *)surface->pixels + y * surface->pitch);
+            for (int x = 0; x < surface->w; ++x) {
+                if (pixels[x] & 0xFF000000u) {
+                    // Reset bit of an opaque pixel.
+                    and_dst[x >> 3] &= ~masks[x & 7];
+                }
+                if (xor_dst && (pixels[x] & 0x00FFFFFFu)) {
+                    // Set bit of a white or inverted pixel.
+                    xor_dst[x >> 3] |= masks[x & 7];
+                }
             }
-            if (xor_dst && (pixels[x] & 0x00FFFFFF)) {
-                // Set bit of a white or inverted pixel.
-                xor_dst[x >> 3] |= masks[x & 7];
+            and_dst += pitch;
+            if (xor_dst) {
+                xor_dst += pitch;
             }
-        }
-        and_dst += pitch;
-        if (xor_dst) {
-            xor_dst += pitch;
         }
     }
     *mask_size = total_size;
@@ -250,26 +252,29 @@ static bool WriteIconSurface(SDL_IOStream *dst, SDL_Surface *surface)
 {
     // Cursor data is double height (DIB and mask), stored bottom-up
     bool monochrome = SDL_GetBooleanProperty(surface->props, SDL_PROP_SURFACE_MONOCHROME_CURSOR_BOOLEAN, false);
+    bool force_transparent = false;
     if (!monochrome) {
-        // Windows ignores alpha=0 in 32bpp cursors when every pixel has alpha=0, rendering a solid black square.
-        // Emit completely zeroed transparent cursors as a 1bpp monochrome transparent cursor instead.
-        bool all_zero = true;
-        for (int y = 0; y < surface->h && all_zero; ++y) {
+        // Windows ignores alpha=0 in 32bpp cursors when every pixel has alpha=0, rendering the RGB values
+        // as an opaque box (e.g. transparent green renders as an opaque green square).
+        // Emit all-zero-alpha color cursors as a pure transparent 1bpp monochrome cursor (AND=0xFF, XOR=0x00).
+        bool all_transparent = true;
+        for (int y = 0; y < surface->h && all_transparent; ++y) {
             const Uint32 *pixels = (const Uint32 *)((const Uint8 *)surface->pixels + y * surface->pitch);
             for (int x = 0; x < surface->w; ++x) {
-                if (pixels[x] != 0) {
-                    all_zero = false;
+                if ((pixels[x] & 0xFF000000u) != 0) {
+                    all_transparent = false;
                     break;
                 }
             }
         }
-        if (all_zero) {
+        if (all_transparent) {
             monochrome = true;
+            force_transparent = true;
         }
     }
     bool ok = true;
     size_t mask_size = 0;
-    void *mask = CreateIconMask(surface, monochrome, &mask_size);
+    void *mask = CreateIconMask(surface, monochrome, force_transparent, &mask_size);
     if (!mask) {
         ok = false;
         goto done;

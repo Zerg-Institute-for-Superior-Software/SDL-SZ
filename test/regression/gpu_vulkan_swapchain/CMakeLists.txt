@@ -33,6 +33,7 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         async_present_transient_submit_error_recovers
         present_wait2_preferred_and_paces_frames
         display_timing_fallback_paces_vsync_frames
+        mailbox_respects_max_image_count
 )
 
 # SDL_stack_alloc() uses the heap here

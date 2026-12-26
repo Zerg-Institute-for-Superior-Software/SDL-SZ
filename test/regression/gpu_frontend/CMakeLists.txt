@@ -20,4 +20,5 @@ add_sdl_regression_test(gpu_frontend
         overflow_and_invalid_enum_guards
         wait_timeouts
         pipeline_cache_validation
+        optional_fragment_shader
 )

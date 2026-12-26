@@ -1099,6 +1099,7 @@ static void surfaceless_worker_thread(void)
     SDL_Thread *thread;
     SurfacelessWorkerData data;
     int (*bad_swap_interval_calls)(void);
+    int (*bad_bind_api_calls)(void);
     SDL_VideoDevice *video;
 
     use_fake_egl();
@@ -1123,7 +1124,8 @@ static void surfaceless_worker_thread(void)
     data.get_current_context = (void *(*)(void))SDL_GL_GetProcAddress("eglGetCurrentContext");
     data.get_current_surface = (void *(*)(int))SDL_GL_GetProcAddress("eglGetCurrentSurface");
     bad_swap_interval_calls = (int (*)(void))SDL_GL_GetProcAddress("fake_egl_bad_swap_interval_calls");
-    REQUIRE(data.get_current_context && data.get_current_surface && bad_swap_interval_calls);
+    bad_bind_api_calls = (int (*)(void))SDL_GL_GetProcAddress("fake_egl_bad_bind_api_calls");
+    REQUIRE(data.get_current_context && data.get_current_surface && bad_swap_interval_calls && bad_bind_api_calls);
 
     thread = SDL_CreateThread(surfaceless_gl_worker, "gl_worker", &data);
     REQUIRE(thread != NULL);
@@ -1142,6 +1144,7 @@ static void surfaceless_worker_thread(void)
     CHECK(video->current_glwin == window);
     CHECK(video->current_glctx == main_context);
     CHECK_INT(bad_swap_interval_calls(), 0);
+    CHECK_INT(bad_bind_api_calls(), 0);
 
     SDL_GL_DestroyContext(worker_context);
     SDL_GL_DestroyContext(main_context);

@@ -2916,124 +2916,126 @@ static D3D12GraphicsRootSignature *D3D12_INTERNAL_CreateGraphicsRootSignature(
         parameterCount += 1;
     }
 
-    if (fragmentShader->numSamplers) {
-        // Fragment Samplers
-        descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
-        descriptorRange.NumDescriptors = fragmentShader->numSamplers;
-        descriptorRange.BaseShaderRegister = 0;
-        descriptorRange.RegisterSpace = 2;
-        descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        descriptorRanges[rangeCount] = descriptorRange;
+    if (fragmentShader != NULL) {
+        if (fragmentShader->numSamplers) {
+            // Fragment Samplers
+            descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+            descriptorRange.NumDescriptors = fragmentShader->numSamplers;
+            descriptorRange.BaseShaderRegister = 0;
+            descriptorRange.RegisterSpace = 2;
+            descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            descriptorRanges[rangeCount] = descriptorRange;
 
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-        rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentSamplerRootIndex = parameterCount;
-        rangeCount += 1;
-        parameterCount += 1;
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+            rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentSamplerRootIndex = parameterCount;
+            rangeCount += 1;
+            parameterCount += 1;
 
-        descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        descriptorRange.NumDescriptors = fragmentShader->numSamplers;
-        descriptorRange.BaseShaderRegister = 0;
-        descriptorRange.RegisterSpace = 2;
-        descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        descriptorRanges[rangeCount] = descriptorRange;
+            descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            descriptorRange.NumDescriptors = fragmentShader->numSamplers;
+            descriptorRange.BaseShaderRegister = 0;
+            descriptorRange.RegisterSpace = 2;
+            descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            descriptorRanges[rangeCount] = descriptorRange;
 
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-        rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentSamplerTextureRootIndex = parameterCount;
-        rangeCount += 1;
-        parameterCount += 1;
-    }
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+            rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentSamplerTextureRootIndex = parameterCount;
+            rangeCount += 1;
+            parameterCount += 1;
+        }
 
-    if (fragmentShader->numReadonlyStorageTextures) {
-        // Fragment Storage Textures
-        descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        descriptorRange.NumDescriptors = fragmentShader->numReadonlyStorageTextures;
-        descriptorRange.BaseShaderRegister = fragmentShader->numSamplers;
-        descriptorRange.RegisterSpace = 2;
-        descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        descriptorRanges[rangeCount] = descriptorRange;
+        if (fragmentShader->numReadonlyStorageTextures) {
+            // Fragment Storage Textures
+            descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            descriptorRange.NumDescriptors = fragmentShader->numReadonlyStorageTextures;
+            descriptorRange.BaseShaderRegister = fragmentShader->numSamplers;
+            descriptorRange.RegisterSpace = 2;
+            descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            descriptorRanges[rangeCount] = descriptorRange;
 
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-        rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentReadonlyStorageTextureRootIndex = parameterCount;
-        rangeCount += 1;
-        parameterCount += 1;
-    }
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+            rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentReadonlyStorageTextureRootIndex = parameterCount;
+            rangeCount += 1;
+            parameterCount += 1;
+        }
 
-    if (fragmentShader->numReadonlyStorageBuffers) {
-        // Fragment Storage Buffers
-        descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        descriptorRange.NumDescriptors = fragmentShader->numReadonlyStorageBuffers;
-        descriptorRange.BaseShaderRegister = fragmentShader->numSamplers + fragmentShader->numReadonlyStorageTextures;
-        descriptorRange.RegisterSpace = 2;
-        descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        descriptorRanges[rangeCount] = descriptorRange;
+        if (fragmentShader->numReadonlyStorageBuffers) {
+            // Fragment Storage Buffers
+            descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            descriptorRange.NumDescriptors = fragmentShader->numReadonlyStorageBuffers;
+            descriptorRange.BaseShaderRegister = fragmentShader->numSamplers + fragmentShader->numReadonlyStorageTextures;
+            descriptorRange.RegisterSpace = 2;
+            descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            descriptorRanges[rangeCount] = descriptorRange;
 
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-        rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentReadonlyStorageBufferRootIndex = parameterCount;
-        rangeCount += 1;
-        parameterCount += 1;
-    }
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+            rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentReadonlyStorageBufferRootIndex = parameterCount;
+            rangeCount += 1;
+            parameterCount += 1;
+        }
 
-    if (fragmentShader->numReadWriteStorageTextures) {
-        descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        descriptorRange.NumDescriptors = fragmentShader->numReadWriteStorageTextures;
-        descriptorRange.BaseShaderRegister = 0;
-        descriptorRange.RegisterSpace = 2;
-        descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        descriptorRanges[rangeCount] = descriptorRange;
+        if (fragmentShader->numReadWriteStorageTextures) {
+            descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+            descriptorRange.NumDescriptors = fragmentShader->numReadWriteStorageTextures;
+            descriptorRange.BaseShaderRegister = 0;
+            descriptorRange.RegisterSpace = 2;
+            descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            descriptorRanges[rangeCount] = descriptorRange;
 
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-        rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentReadWriteStorageTextureRootIndex = parameterCount;
-        rangeCount += 1;
-        parameterCount += 1;
-    }
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+            rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentReadWriteStorageTextureRootIndex = parameterCount;
+            rangeCount += 1;
+            parameterCount += 1;
+        }
 
-    if (fragmentShader->numReadWriteStorageBuffers) {
-        descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        descriptorRange.NumDescriptors = fragmentShader->numReadWriteStorageBuffers;
-        descriptorRange.BaseShaderRegister = fragmentShader->numReadWriteStorageTextures;
-        descriptorRange.RegisterSpace = 2;
-        descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        descriptorRanges[rangeCount] = descriptorRange;
+        if (fragmentShader->numReadWriteStorageBuffers) {
+            descriptorRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+            descriptorRange.NumDescriptors = fragmentShader->numReadWriteStorageBuffers;
+            descriptorRange.BaseShaderRegister = fragmentShader->numReadWriteStorageTextures;
+            descriptorRange.RegisterSpace = 2;
+            descriptorRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+            descriptorRanges[rangeCount] = descriptorRange;
 
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rootParameter.DescriptorTable.NumDescriptorRanges = 1;
-        rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentReadWriteStorageBufferRootIndex = parameterCount;
-        rangeCount += 1;
-        parameterCount += 1;
-    }
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            rootParameter.DescriptorTable.NumDescriptorRanges = 1;
+            rootParameter.DescriptorTable.pDescriptorRanges = &descriptorRanges[rangeCount];
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentReadWriteStorageBufferRootIndex = parameterCount;
+            rangeCount += 1;
+            parameterCount += 1;
+        }
 
-    // Fragment Uniforms
-    for (Uint32 i = 0; i < fragmentShader->numUniformBuffers; i += 1) {
-        rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        rootParameter.Descriptor.ShaderRegister = i;
-        rootParameter.Descriptor.RegisterSpace = 3;
-        rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rootParameters[parameterCount] = rootParameter;
-        d3d12GraphicsRootSignature->fragmentUniformBufferRootIndex[i] = parameterCount;
-        parameterCount += 1;
+        // Fragment Uniforms
+        for (Uint32 i = 0; i < fragmentShader->numUniformBuffers; i += 1) {
+            rootParameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+            rootParameter.Descriptor.ShaderRegister = i;
+            rootParameter.Descriptor.RegisterSpace = 3;
+            rootParameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            rootParameters[parameterCount] = rootParameter;
+            d3d12GraphicsRootSignature->fragmentUniformBufferRootIndex[i] = parameterCount;
+            parameterCount += 1;
+        }
     }
 
     // Create the root signature description
@@ -3390,12 +3392,12 @@ static void D3D12_INTERNAL_ComputeGraphicsPSOKey(
     shaderCounts[3] = vertShader->numReadWriteStorageTextures;
     shaderCounts[4] = vertShader->numReadWriteStorageBuffers;
     shaderCounts[5] = vertShader->numUniformBuffers;
-    shaderCounts[6] = fragShader->numSamplers;
-    shaderCounts[7] = fragShader->numReadonlyStorageTextures;
-    shaderCounts[8] = fragShader->numReadonlyStorageBuffers;
-    shaderCounts[9] = fragShader->numReadWriteStorageTextures;
-    shaderCounts[10] = fragShader->numReadWriteStorageBuffers;
-    shaderCounts[11] = fragShader->numUniformBuffers;
+    shaderCounts[6] = fragShader ? fragShader->numSamplers : 0;
+    shaderCounts[7] = fragShader ? fragShader->numReadonlyStorageTextures : 0;
+    shaderCounts[8] = fragShader ? fragShader->numReadonlyStorageBuffers : 0;
+    shaderCounts[9] = fragShader ? fragShader->numReadWriteStorageTextures : 0;
+    shaderCounts[10] = fragShader ? fragShader->numReadWriteStorageBuffers : 0;
+    shaderCounts[11] = fragShader ? fragShader->numUniformBuffers : 0;
     D3D12_INTERNAL_HashBytes(&h1, &h2, shaderCounts, sizeof(shaderCounts));
 
     if (desc->VS.pShaderBytecode && desc->VS.BytecodeLength > 0) {
@@ -3752,7 +3754,7 @@ static SDL_GPUGraphicsPipeline *D3D12_CreateGraphicsPipeline(
         if (vertShader->stage != SDL_GPU_SHADERSTAGE_VERTEX) {
             SDL_assert_release(!"CreateGraphicsPipeline was passed a fragment shader for the vertex stage");
         }
-        if (fragShader->stage != SDL_GPU_SHADERSTAGE_FRAGMENT) {
+        if (fragShader != NULL && fragShader->stage != SDL_GPU_SHADERSTAGE_FRAGMENT) {
             SDL_assert_release(!"CreateGraphicsPipeline was passed a vertex shader for the fragment stage");
         }
     }
@@ -3761,8 +3763,10 @@ static SDL_GPUGraphicsPipeline *D3D12_CreateGraphicsPipeline(
     SDL_zero(psoDesc);
     psoDesc.VS.pShaderBytecode = vertShader->bytecode;
     psoDesc.VS.BytecodeLength = vertShader->bytecodeSize;
-    psoDesc.PS.pShaderBytecode = fragShader->bytecode;
-    psoDesc.PS.BytecodeLength = fragShader->bytecodeSize;
+    if (fragShader != NULL) {
+        psoDesc.PS.pShaderBytecode = fragShader->bytecode;
+        psoDesc.PS.BytecodeLength = fragShader->bytecodeSize;
+    }
 
     D3D12_INPUT_ELEMENT_DESC inputElementDescs[D3D12_IA_VERTEX_INPUT_STRUCTURE_ELEMENT_COUNT];
     if (createinfo->vertex_input_state.num_vertex_attributes > 0) {
@@ -3878,12 +3882,14 @@ static SDL_GPUGraphicsPipeline *D3D12_CreateGraphicsPipeline(
     pipeline->header.num_vertex_readwrite_storage_buffers = vertShader->numReadWriteStorageBuffers;
     pipeline->header.num_vertex_uniform_buffers = vertShader->numUniformBuffers;
 
-    pipeline->header.num_fragment_samplers = fragShader->numSamplers;
-    pipeline->header.num_fragment_readonly_storage_textures = fragShader->numReadonlyStorageTextures;
-    pipeline->header.num_fragment_readonly_storage_buffers = fragShader->numReadonlyStorageBuffers;
-    pipeline->header.num_fragment_readwrite_storage_textures = fragShader->numReadWriteStorageTextures;
-    pipeline->header.num_fragment_readwrite_storage_buffers = fragShader->numReadWriteStorageBuffers;
-    pipeline->header.num_fragment_uniform_buffers = fragShader->numUniformBuffers;
+    if (fragShader != NULL) {
+        pipeline->header.num_fragment_samplers = fragShader->numSamplers;
+        pipeline->header.num_fragment_readonly_storage_textures = fragShader->numReadonlyStorageTextures;
+        pipeline->header.num_fragment_readonly_storage_buffers = fragShader->numReadonlyStorageBuffers;
+        pipeline->header.num_fragment_readwrite_storage_textures = fragShader->numReadWriteStorageTextures;
+        pipeline->header.num_fragment_readwrite_storage_buffers = fragShader->numReadWriteStorageBuffers;
+        pipeline->header.num_fragment_uniform_buffers = fragShader->numUniformBuffers;
+    }
 
     SDL_SetAtomicInt(&pipeline->referenceCount, 0);
 
