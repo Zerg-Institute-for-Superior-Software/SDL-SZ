@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #undef SDL_FILESYSTEM_UNIX
+#undef HAVE_INOTIFY
 #define SDL_FILESYSTEM_DOS 1
 
 /* The drives are folders in the real current directory here */

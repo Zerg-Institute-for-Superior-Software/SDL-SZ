@@ -37,6 +37,7 @@ typedef struct WatchCollector
     int count;
 } WatchCollector;
 
+#if TEST_PATHWATCH_SUPPORTED
 static void CollectorInit(WatchCollector *c)
 {
     SDL_zero(*c);
@@ -121,6 +122,7 @@ static char *JoinTempPath(const char *dir, const char *name)
     }
     return out;
 }
+#endif
 
 static void case_param_validation_and_quit_cycle(void)
 {
@@ -282,6 +284,7 @@ static void case_single_file_modify_and_remove_self(void)
 #endif
 }
 
+#if TEST_PATHWATCH_SUPPORTED
 typedef struct ReentrantCtx
 {
     const char *dir1;
@@ -307,6 +310,7 @@ static void SDLCALL ReentrantSelfRemoveCallback(void *userdata, const char *path
         SDL_SetAtomicInt(&ctx->reentered, added ? 1 : -1);
     }
 }
+#endif
 
 static void case_multi_watcher_same_path_and_reentrant_callback(void)
 {
@@ -381,6 +385,7 @@ static void case_multi_watcher_same_path_and_reentrant_callback(void)
 #endif
 }
 
+#if TEST_PATHWATCH_SUPPORTED
 typedef struct StressWorkerArg
 {
     const char *dir;
@@ -415,6 +420,7 @@ static int SDLCALL StressWorkerThread(void *arg)
     }
     return 0;
 }
+#endif
 
 static void case_concurrent_init_add_remove_stress(void)
 {
