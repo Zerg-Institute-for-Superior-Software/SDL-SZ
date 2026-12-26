@@ -537,14 +537,14 @@ drm_atomic_set_plane_props(SDL_DisplayData *dispdata, struct KMSDRM_PlaneInfo *i
 
     add_plane_property(dispdata->atomic_req, info->plane, "FB_ID", info->fb_id);
     add_plane_property(dispdata->atomic_req, info->plane, "CRTC_ID", info->crtc_id);
-    add_plane_property(dispdata->atomic_req, info->plane, "SRC_W", info->src_w << 16);
-    add_plane_property(dispdata->atomic_req, info->plane, "SRC_H", info->src_h << 16);
-    add_plane_property(dispdata->atomic_req, info->plane, "SRC_X", info->src_x);
-    add_plane_property(dispdata->atomic_req, info->plane, "SRC_Y", info->src_y);
-    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_W", info->crtc_w);
-    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_H", info->crtc_h);
-    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_X", info->crtc_x);
-    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_Y", info->crtc_y);
+    add_plane_property(dispdata->atomic_req, info->plane, "SRC_W", ((uint64_t)(uint32_t)info->src_w) << 16);
+    add_plane_property(dispdata->atomic_req, info->plane, "SRC_H", ((uint64_t)(uint32_t)info->src_h) << 16);
+    add_plane_property(dispdata->atomic_req, info->plane, "SRC_X", ((uint64_t)(uint32_t)info->src_x) << 16);
+    add_plane_property(dispdata->atomic_req, info->plane, "SRC_Y", ((uint64_t)(uint32_t)info->src_y) << 16);
+    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_W", (uint64_t)(uint32_t)info->crtc_w);
+    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_H", (uint64_t)(uint32_t)info->crtc_h);
+    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_X", (uint64_t)(int64_t)info->crtc_x);
+    add_plane_property(dispdata->atomic_req, info->plane, "CRTC_Y", (uint64_t)(int64_t)info->crtc_y);
 }
 
 int drm_atomic_commit(SDL_VideoDevice *_this, SDL_DisplayData *dispdata, bool blocking, bool allow_modeset)
@@ -1878,6 +1878,10 @@ static void KMSDRM_GetModeToSet(SDL_Window *window, drmModeModeInfo *out_mode)
     } else if (windata->fullscreen) {
         // Fullscreen desktop windows keep the desktop mode, whatever their windowed size is
         *out_mode = dispdata->original_mode;
+    } else if (windata->viddata && windata->viddata->is_atomic &&
+               SDL_GetHintBoolean(SDL_HINT_KMSDRM_ATOMIC_SCALING, false)) {
+        // Keep the native display mode and scale in hardware on the atomic primary plane
+        *out_mode = dispdata->original_mode;
     } else {
         const int w = window->last_size_pending ? window->pending.w : window->windowed.w;
         const int h = window->last_size_pending ? window->pending.h : window->windowed.h;
@@ -1890,10 +1894,67 @@ static void KMSDRM_GetModeToSet(SDL_Window *window, drmModeModeInfo *out_mode)
     }
 }
 
+static void KMSDRM_ComputePlaneScaling(
+    SDL_Window *window,
+    const drmModeModeInfo *mode,
+    int *out_src_w,
+    int *out_src_h,
+    int *out_x,
+    int *out_y,
+    int *out_w,
+    int *out_h)
+{
+    SDL_WindowData *windata = window->internal;
+    const int mw = (int)mode->hdisplay;
+    const int mh = (int)mode->vdisplay;
+    int sw = mw;
+    int sh = mh;
+    int ox = 0;
+    int oy = 0;
+    int ow = mw;
+    int oh = mh;
+
+    if (windata->viddata && windata->viddata->is_atomic &&
+        !window->fullscreen_exclusive && !windata->fullscreen &&
+        mw > 0 && mh > 0) {
+        const int req_w = window->last_size_pending ? window->pending.w : window->windowed.w;
+        const int req_h = window->last_size_pending ? window->pending.h : window->windowed.h;
+        if (req_w > 0 && req_h > 0 && (req_w != mw || req_h != mh)) {
+            sw = SDL_min(req_w, mw);
+            sh = SDL_min(req_h, mh);
+            const Uint64 lhs = (Uint64)sw * (Uint64)mh;
+            const Uint64 rhs = (Uint64)sh * (Uint64)mw;
+            if (lhs <= rhs) {
+                // Pillarbox (or exact aspect match): fit display height
+                ow = (int)((lhs + (Uint64)sh / 2u) / (Uint64)sh);
+                ow = SDL_clamp(ow, 1, mw);
+                oh = mh;
+                ox = (mw - ow) / 2;
+                oy = 0;
+            } else {
+                // Letterbox: fit display width
+                ow = mw;
+                oh = (int)((rhs + (Uint64)sw / 2u) / (Uint64)sw);
+                oh = SDL_clamp(oh, 1, mh);
+                ox = 0;
+                oy = (mh - oh) / 2;
+            }
+        }
+    }
+
+    *out_src_w = sw;
+    *out_src_h = sh;
+    *out_x = ox;
+    *out_y = oy;
+    *out_w = ow;
+    *out_h = oh;
+}
+
 static void KMSDRM_DirtySurfaces(SDL_Window *window)
 {
     SDL_WindowData *windata = window->internal;
     drmModeModeInfo mode;
+    int src_w, src_h, out_x, out_y, out_w, out_h;
 
     // Vulkan sets the mode of these windows, and their surfaces can't be resized.
     if (window->flags & SDL_WINDOW_VULKAN) {
@@ -1908,7 +1969,8 @@ static void KMSDRM_DirtySurfaces(SDL_Window *window)
        or SetWindowFullscreen, send a fake event for now since the actual
        recreation is deferred */
     KMSDRM_GetModeToSet(window, &mode);
-    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, mode.hdisplay, mode.vdisplay);
+    KMSDRM_ComputePlaneScaling(window, &mode, &src_w, &src_h, &out_x, &out_y, &out_w, &out_h);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, src_w, src_h);
 }
 
 static bool KMSDRM_PlaneSupportsFormat(const KMSDRM_plane *plane, uint32_t format)
@@ -1998,11 +2060,15 @@ bool KMSDRM_CreateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
            FIXME: How do we do that now? Can we get a better idea at the higher level?
          */
         KMSDRM_GetModeToSet(window, &windata->mode);
+        KMSDRM_ComputePlaneScaling(window, &windata->mode,
+                                   &windata->src_w, &windata->src_h,
+                                   &windata->output_x, &windata->output_y,
+                                   &windata->output_w, &windata->output_h);
 
-        windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, windata->mode.hdisplay, windata->mode.vdisplay, surface_fmt, surface_flags);
+        windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, windata->src_w, windata->src_h, surface_fmt, surface_flags);
         if (!windata->gs && errno == ENOSYS) {
             // Try again without the scanout flags, needed on NVIDIA drivers
-            windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, windata->mode.hdisplay, windata->mode.vdisplay, surface_fmt, 0);
+            windata->gs = KMSDRM_gbm_surface_create(viddata->gbm_dev, windata->src_w, windata->src_h, surface_fmt, 0);
         }
         if (!windata->gs) {
             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "KMSDRM: gbm_surface_create(GBM_FORMAT_%s) failed.", gbm_formats[i].name);
@@ -2041,7 +2107,7 @@ bool KMSDRM_CreateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 
         result = true;
 
-        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, windata->mode.hdisplay, windata->mode.vdisplay);
+        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, windata->src_w, windata->src_h);
 
         break;
     }
@@ -2064,15 +2130,22 @@ bool KMSDRM_UpdateSurfaces(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *windata = window->internal;
     drmModeModeInfo mode;
+    int src_w, src_h, out_x, out_y, out_w, out_h;
+    bool mode_changed;
 
     KMSDRM_GetModeToSet(window, &mode);
-    if (windata->gs && SDL_memcmp(&mode, &windata->mode, sizeof(mode)) == 0) {
+    KMSDRM_ComputePlaneScaling(window, &mode, &src_w, &src_h, &out_x, &out_y, &out_w, &out_h);
+    mode_changed = (SDL_memcmp(&mode, &windata->mode, sizeof(mode)) != 0);
+    if (windata->gs && !mode_changed &&
+        src_w == windata->src_w && src_h == windata->src_h &&
+        out_x == windata->output_x && out_y == windata->output_y &&
+        out_w == windata->output_w && out_h == windata->output_h) {
         windata->egl_surface_dirty = false;
         return false;
     }
 
     KMSDRM_CreateSurfaces(_this, window);
-    return true;
+    return mode_changed;
 }
 
 #ifdef SDL_INPUT_LINUXEV

@@ -33,8 +33,12 @@ typedef struct FakeKMSScreen
 {
     int w; /* the size of the video mode */
     int h;
+    int picture_x; /* destination offset and size of the picture in the mode */
+    int picture_y;
     int picture_w; /* the size of the picture in it */
     int picture_h;
+    int src_w;     /* source framebuffer width/height sampled by primary plane */
+    int src_h;
     int frame; /* the number of the frame, 0 for the text console and -1 if the screen is black */
 
     struct gbm_bo *cursor; /* NULL if the cursor is hidden */

@@ -38,6 +38,7 @@ add_sdl_regression_test(kmsdrm
         vulkan_surface_without_memory
         vulkan_and_other_windows
         missing_properties
+        atomic_hardware_fullscreen_scaling
 )
 
 # Don't show warnings about the headers of the libraries.

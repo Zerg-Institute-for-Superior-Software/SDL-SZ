@@ -2870,6 +2870,27 @@ extern "C" {
 #define SDL_HINT_KMSDRM_ATOMIC "SDL_KMSDRM_ATOMIC"
 
 /**
+ * A variable that controls whether KMSDRM atomic mode prefers hardware plane
+ * scaling over CRTC modesetting for windowed resolutions.
+ *
+ * When atomic KMSDRM is active and this hint is enabled, non-fullscreen
+ * windows stay on the display's native mode and are aspect-ratio scaled onto
+ * the primary DRM plane in hardware instead of switching CRTC video modes.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "0": Match native connector display modes when available, falling back to
+ *   atomic hardware plane scaling for non-native window sizes. (default)
+ * - "1": Keep the native display mode and use atomic hardware plane scaling
+ *   for all non-fullscreen window sizes.
+ *
+ * This hint can be set anytime before creating or resizing a window.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_KMSDRM_ATOMIC_SCALING "SDL_KMSDRM_ATOMIC_SCALING"
+
+/**
  * A variable controlling the default SDL log levels.
  *
  * This variable is a comma separated set of category=level tokens that define

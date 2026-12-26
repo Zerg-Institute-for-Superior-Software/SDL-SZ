@@ -169,7 +169,10 @@ struct SDL_WindowData
     struct gbm_surface *gs;
     struct gbm_bo *bo;
     struct gbm_bo *next_bo;
-    drmModeModeInfo mode; // The surfaces have the size of this mode.
+    drmModeModeInfo mode; // The CRTC mode for this window.
+    int src_w, src_h;     // Size of the GBM surface / primary plane source rect.
+    int output_x, output_y;
+    int output_w, output_h; // Scaled destination rect on the CRTC mode.
 
     bool waiting_for_flip;
     bool double_buffer;

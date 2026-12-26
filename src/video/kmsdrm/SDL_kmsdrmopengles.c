@@ -206,19 +206,26 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
     }
 
     if (!windata->bo) {
-        /* On the first swap, immediately present the new front buffer. Before
-           drmModePageFlip can be used the CRTC has to be configured to use
-           the current connector and mode with drmModeSetCrtc */
-        ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
-                                    dispdata->crtc.crtc->crtc_id, fb->fb_id, 0, 0,
-                                    &dispdata->connector.connector->connector_id, 1, &windata->mode);
+        const bool plane_scaled = (windata->src_w != windata->mode.hdisplay || windata->src_h != windata->mode.vdisplay);
+        if (plane_scaled) {
+            /* Legacy drmModeSetCrtc cannot scale an FB smaller than the CRTC mode;
+               perform the initial modeset atomically together with plane scaling. */
+            modesetting = true;
+        } else {
+            /* On the first swap, immediately present the new front buffer. Before
+               drmModePageFlip can be used the CRTC has to be configured to use
+               the current connector and mode with drmModeSetCrtc */
+            ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
+                                        dispdata->crtc.crtc->crtc_id, fb->fb_id, 0, 0,
+                                        &dispdata->connector.connector->connector_id, 1, &windata->mode);
 
-        if (ret) {
-            CancelFrame(windata, dispdata);
-            return SDL_SetError("Could not set videomode on CRTC.");
+            if (ret) {
+                CancelFrame(windata, dispdata);
+                return SDL_SetError("Could not set videomode on CRTC.");
+            }
+            windata->bo = windata->next_bo;
+            dispdata->mode = windata->mode;
         }
-        windata->bo = windata->next_bo;
-        dispdata->mode = windata->mode;
     } else if (SDL_memcmp(&windata->mode, &dispdata->mode, sizeof(windata->mode)) != 0) {
         // Another window has set its own mode
         modesetting = true;
@@ -228,11 +235,12 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
     info.plane = dispdata->display_plane;
     info.crtc_id = dispdata->crtc.crtc->crtc_id;
     info.fb_id = fb->fb_id;
-    info.src_w = window->w;  // !!! FIXME: was windata->src_w in the original atomic patch
-    info.src_h = window->h;  // !!! FIXME: was windata->src_h in the original atomic patch
-    info.crtc_w = windata->mode.hdisplay;  // !!! FIXME: was windata->output_w in the original atomic patch
-    info.crtc_h = windata->mode.vdisplay;  // !!! FIXME: was windata->output_h in the original atomic patch
-    info.crtc_x = 0;  // !!! FIXME: was windata->output_x in the original atomic patch
+    info.src_w = windata->src_w;
+    info.src_h = windata->src_h;
+    info.crtc_w = windata->output_w;
+    info.crtc_h = windata->output_h;
+    info.crtc_x = windata->output_x;
+    info.crtc_y = windata->output_y;
 
     drm_atomic_set_plane_props(dispdata, &info);
 
@@ -287,7 +295,7 @@ static bool KMSDRM_GLES_SwapWindowFenced(SDL_VideoDevice *_this, SDL_Window * wi
 
     /* Release the previous front buffer so EGL can chose it as back buffer
        and render on it again. */
-    if (windata->bo != windata->next_bo) {
+    if (windata->bo && windata->bo != windata->next_bo) {
         KMSDRM_gbm_surface_release_buffer(windata->gs, windata->bo);
     }
     /* Take note of the buffer about to become front buffer, so next
@@ -364,19 +372,26 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
     }
 
     if (!windata->bo) {
-        /* On the first swap, immediately present the new front buffer. Before
-           drmModePageFlip can be used the CRTC has to be configured to use
-           the current connector and mode with drmModeSetCrtc */
-        ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
-                                    dispdata->crtc.crtc->crtc_id, fb->fb_id, 0, 0,
-                                    &dispdata->connector.connector->connector_id, 1, &windata->mode);
+        const bool plane_scaled = (windata->src_w != windata->mode.hdisplay || windata->src_h != windata->mode.vdisplay);
+        if (plane_scaled) {
+            /* Legacy drmModeSetCrtc cannot scale an FB smaller than the CRTC mode;
+               perform the initial modeset atomically together with plane scaling. */
+            modesetting = true;
+        } else {
+            /* On the first swap, immediately present the new front buffer. Before
+               drmModePageFlip can be used the CRTC has to be configured to use
+               the current connector and mode with drmModeSetCrtc */
+            ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd,
+                                        dispdata->crtc.crtc->crtc_id, fb->fb_id, 0, 0,
+                                        &dispdata->connector.connector->connector_id, 1, &windata->mode);
 
-        if (ret) {
-            CancelFrame(windata, dispdata);
-            return SDL_SetError("Could not set videomode on CRTC.");
+            if (ret) {
+                CancelFrame(windata, dispdata);
+                return SDL_SetError("Could not set videomode on CRTC.");
+            }
+            windata->bo = windata->next_bo;
+            dispdata->mode = windata->mode;
         }
-        windata->bo = windata->next_bo;
-        dispdata->mode = windata->mode;
     } else if (SDL_memcmp(&windata->mode, &dispdata->mode, sizeof(windata->mode)) != 0) {
         // Another window has set its own mode
         modesetting = true;
@@ -386,11 +401,12 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
     info.plane = dispdata->display_plane;
     info.crtc_id = dispdata->crtc.crtc->crtc_id;
     info.fb_id = fb->fb_id;
-    info.src_w = window->w;  // !!! FIXME: was windata->src_w in the original atomic patch
-    info.src_h = window->h;  // !!! FIXME: was windata->src_h in the original atomic patch
-    info.crtc_w = windata->mode.hdisplay;  // !!! FIXME: was windata->output_w in the original atomic patch
-    info.crtc_h = windata->mode.vdisplay;  // !!! FIXME: was windata->output_h in the original atomic patch
-    info.crtc_x = 0;  // !!! FIXME: was windata->output_x in the original atomic patch
+    info.src_w = windata->src_w;
+    info.src_h = windata->src_h;
+    info.crtc_w = windata->output_w;
+    info.crtc_h = windata->output_h;
+    info.crtc_x = windata->output_x;
+    info.crtc_y = windata->output_y;
 
     drm_atomic_set_plane_props(dispdata, &info);
 
@@ -416,7 +432,7 @@ static bool KMSDRM_GLES_SwapWindowDoubleBuffered(SDL_VideoDevice *_this, SDL_Win
     dispdata->mode = windata->mode;
 
     /* Release last front buffer so EGL can chose it as back buffer and render on it again. */
-    if (windata->bo != windata->next_bo) {
+    if (windata->bo && windata->bo != windata->next_bo) {
         KMSDRM_gbm_surface_release_buffer(windata->gs, windata->bo);
     }
 
