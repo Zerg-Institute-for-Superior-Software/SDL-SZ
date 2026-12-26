@@ -333,6 +333,8 @@ static void unplugged_device_becomes_default(void)
     device_unplugged = SDL_CreateSemaphore(0);
     REQUIRE(default_found && device_unplugged);
 
+    WAIT_FOR(FakePulse_GetNumWaitingThreads() == 1); /* wait until the hotplug thread has subscribed */
+    REQUIRE(FakePulse_GetNumWaitingThreads() == 1);
     before_default_change = WaitUntilUnplugged;
     SetDefaultSink("sink.usb");
     REQUIRE(SDL_WaitSemaphoreTimeout(default_found, 5000));

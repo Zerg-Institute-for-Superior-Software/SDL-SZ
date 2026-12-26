@@ -213,12 +213,12 @@ static int SDLCALL MainloopThread(void *data)
             RunOperation(o);
             pa_operation_unref(o);
         }
-        for (i = 0; i < num_events; i++) {
-            if (context && context->subscribe_callback) {
+        if (context && context->subscribe_callback) {
+            for (i = 0; i < num_events; i++) {
                 context->subscribe_callback(context, events[i].type, events[i].index, context->subscribe_userdata);
             }
+            num_events = 0;
         }
-        num_events = 0;
         for (s = streams; s; s = s->next) {
             RunStream(s);
         }
@@ -375,6 +375,7 @@ pa_threaded_mainloop *pa_threaded_mainloop_new(void)
     mainloop.quit = false;
     mainloop.waiting = 0;
     mainloop.defer_events = NULL;
+    num_events = 0;
     mainloop_api.defer_new = FakePulse_DeferNew;
     mainloop_api.defer_free = FakePulse_DeferFree;
     return &mainloop;
