@@ -59,6 +59,7 @@ extern CVReturn CVDisplayLinkCreateWithActiveCGDisplays(CVDisplayLinkRef *displa
 extern CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef displayLink, CVDisplayLinkOutputCallback callback, void *userInfo);
 extern CVReturn CVDisplayLinkStart(CVDisplayLinkRef displayLink);
 extern CVReturn CVDisplayLinkStop(CVDisplayLinkRef displayLink);
+extern unsigned char CVDisplayLinkIsRunning(CVDisplayLinkRef displayLink);
 extern void CVDisplayLinkRelease(CVDisplayLinkRef displayLink);
 
 #endif /* fake_CoreVideo_h_ */

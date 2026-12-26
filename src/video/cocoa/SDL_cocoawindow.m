@@ -3671,10 +3671,15 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
                 [data.nswindow close];
 
                 /* AppKit defers the window server side of the close to the next
-                 * main runloop pass; give it one so the window actually leaves
-                 * the screen even if the app never pumps events again.
-                 * This does not dispatch NSEvents, only runloop sources. */
-                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.020, false);
+                 * main runloop pass; drain pending runloop sources (without
+                 * dispatching NSEvents or unconditionally sleeping 20ms) so the
+                 * window leaves the screen even if the app never pumps events again. */
+                for (int i = 0; i < 8; i++) {
+                    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) != kCFRunLoopRunHandledSource) {
+                        break;
+                    }
+                }
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
             }
 
 #ifdef SDL_VIDEO_OPENGL

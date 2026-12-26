@@ -4893,11 +4893,15 @@ static void METAL_INTERNAL_WaitForDisplayLink(
     bool *timedOut)
 {
     *timedOut = false;
-    if (windowData->displayLink == NULL || windowData->displayLinkWaited) {
+    if (windowData->displayLink == NULL || windowData->displayReadyMutex == NULL) {
         return;
     }
 
     SDL_LockMutex(windowData->displayReadyMutex);
+    if (windowData->displayLinkWaited) {
+        SDL_UnlockMutex(windowData->displayReadyMutex);
+        return;
+    }
     if (timeoutMS == 0) {
         if (windowData->displayLinkSignaled) {
             windowData->displayLinkWaited = true;
@@ -4910,8 +4914,11 @@ static void METAL_INTERNAL_WaitForDisplayLink(
 
     const Uint64 deadlineNS = (timeoutMS > 0) ? (SDL_GetTicksNS() + SDL_MS_TO_NS((Uint64)timeoutMS)) : 0;
     while (!windowData->displayLinkSignaled) {
+        if (!CVDisplayLinkIsRunning(windowData->displayLink)) {
+            break;
+        }
         if (timeoutMS < 0) {
-            SDL_WaitCondition(windowData->displayReadyCond, windowData->displayReadyMutex);
+            SDL_WaitConditionTimeout(windowData->displayReadyCond, windowData->displayReadyMutex, 250);
         } else {
             Uint64 now = SDL_GetTicksNS();
             if (now >= deadlineNS) {
@@ -5392,6 +5399,15 @@ static bool METAL_SetSwapchainParameters(
 
         windowData->textureContainer.header.info.format = SwapchainCompositionToFormat[swapchainComposition];
 
+#ifdef SDL_GPU_METAL_DISPLAY_LINK
+        if (windowData->displayReadyMutex != NULL) {
+            SDL_LockMutex(windowData->displayReadyMutex);
+            windowData->displayLinkSignaled = false;
+            windowData->displayLinkWaited = false;
+            SDL_UnlockMutex(windowData->displayReadyMutex);
+        }
+#endif
+
         return true;
     }
 }
@@ -5453,7 +5469,9 @@ static bool METAL_INTERNAL_Submit(
             if (windowData->layer.presentsWithTransaction != presentWithTransaction) {
                 windowData->layer.presentsWithTransaction = presentWithTransaction;
             }
-            if ((renderer->lowLatency || renderer->useDisplayLink) && windowData->presentTracker != NULL) {
+            if ((renderer->lowLatency || renderer->useDisplayLink) &&
+                windowData->presentMode != SDL_GPU_PRESENTMODE_IMMEDIATE &&
+                windowData->presentTracker != NULL) {
                 if (@available(macOS 10.15.4, iOS 13.4, tvOS 13.4, *)) {
                     if ([windowData->drawable respondsToSelector:@selector(addPresentedHandler:)]) {
                         MetalPresentTracker *tracker = windowData->presentTracker;

@@ -900,6 +900,11 @@ CVReturn CVDisplayLinkStop(CVDisplayLinkRef displayLink)
     return kCVReturnSuccess;
 }
 
+unsigned char CVDisplayLinkIsRunning(CVDisplayLinkRef displayLink)
+{
+    return (displayLink && displayLink->running) ? 1 : 0;
+}
+
 void CVDisplayLinkRelease(CVDisplayLinkRef displayLink)
 {
     if (displayLink) {
@@ -920,6 +925,13 @@ void FakeMetal_TickDisplayLink(void)
     }
 }
 
+void FakeMetal_StopActiveDisplayLink(void)
+{
+    if (active_display_link) {
+        active_display_link->running = NO;
+    }
+}
+
 int FakeMetal_CountDisplayLinks(void)
 {
     return num_live_display_links;
@@ -927,6 +939,11 @@ int FakeMetal_CountDisplayLinks(void)
 
 static void (^pending_presented_handlers[16])(id<MTLDrawable>);
 static int num_pending_presented_handlers;
+
+int FakeMetal_CountPendingPresentedHandlers(void)
+{
+    return num_pending_presented_handlers;
+}
 
 void FakeMetal_CompletePresentedHandlers(void)
 {

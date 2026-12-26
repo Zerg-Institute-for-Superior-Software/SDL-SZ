@@ -48,8 +48,14 @@ extern int FakeMetal_CountObjects(void);
 /* Fires all queued MTLDrawable presented handlers */
 extern void FakeMetal_CompletePresentedHandlers(void);
 
+/* Returns the number of queued MTLDrawable presented handlers */
+extern int FakeMetal_CountPendingPresentedHandlers(void);
+
 /* Triggers the active fake CVDisplayLink callback once */
 extern void FakeMetal_TickDisplayLink(void);
+
+/* Stops the active fake CVDisplayLink without releasing it */
+extern void FakeMetal_StopActiveDisplayLink(void);
 
 /* Returns the number of live CVDisplayLink instances */
 extern int FakeMetal_CountDisplayLinks(void);

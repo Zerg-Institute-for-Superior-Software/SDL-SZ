@@ -36,6 +36,7 @@ typedef struct FakeSwapchain
     Uint32 next_image;
     Uint32 acquired_images; /* a bit for each image that has to be presented */
     Uint32 target_images;   /* a bit for each image with the layout of a color attachment, if commands are tracked */
+    Uint64 max_succeeded_present_id;
 } FakeSwapchain;
 
 static struct
@@ -49,6 +50,7 @@ static struct
     bool busy;               /* submissions don't finish on their own */
     bool device_lost;        /* the queue doesn't work anymore */
     bool lost_after_submit;  /* the device gets lost by the next submission that succeeds */
+    uint32_t max_extent_clamp; /* if non-zero, clamps capabilities maxImageExtent & currentExtent */
     void (*after_view_is_destroyed)(void);
     void (*present_hook)(void);
 
@@ -61,6 +63,7 @@ static struct
     int num_new_surfaces;
     int num_acquire_calls;
     int num_present_waits;
+    int num_wait_fences;
     Uint64 last_present_id;
     Uint64 last_waited_present_id;
     VkExtent2D last_swapchain_extent;
@@ -163,12 +166,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetPhysicalDeviceSurfaceCapabilitie
                 SDL_GetWindowSizeInPixels(window, &w, &h);
             }
         }
-        capabilities->currentExtent.width = (uint32_t)((w > 0) ? w : 64);
-        capabilities->currentExtent.height = (uint32_t)((h > 0) ? h : 64);
         capabilities->minImageExtent.width = 1;
         capabilities->minImageExtent.height = 1;
-        capabilities->maxImageExtent.width = 4096;
-        capabilities->maxImageExtent.height = 4096;
+        capabilities->maxImageExtent.width = fake_queue.max_extent_clamp ? fake_queue.max_extent_clamp : 4096;
+        capabilities->maxImageExtent.height = fake_queue.max_extent_clamp ? fake_queue.max_extent_clamp : 4096;
+        capabilities->currentExtent.width = SDL_min((uint32_t)((w > 0) ? w : 64), capabilities->maxImageExtent.width);
+        capabilities->currentExtent.height = SDL_min((uint32_t)((h > 0) ? h : 64), capabilities->maxImageExtent.height);
     }
     capabilities->maxImageArrayLayers = 1;
     capabilities->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -363,6 +366,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
                 const VkPresentIdKHR *pid = (const VkPresentIdKHR *)ext;
                 if (pid->swapchainCount > 0 && pid->pPresentIds) {
                     fake_queue.last_present_id = pid->pPresentIds[0];
+                    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+                        for (i = 0; i < info->swapchainCount && i < pid->swapchainCount; ++i) {
+                            const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(info->pSwapchains[i]));
+                            if (object && object->memory && pid->pPresentIds[i] > 0) {
+                                ((FakeSwapchain *)object->memory)->max_succeeded_present_id = pid->pPresentIds[i];
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -374,16 +385,22 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForPresentKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t presentId, uint64_t timeout)
 {
+    const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
     (void)device;
     (void)timeout;
-    if (!FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain))) {
+    if (!object) {
         return VK_ERROR_UNKNOWN;
     }
     if (fake_queue.device_lost) {
         return VK_ERROR_DEVICE_LOST;
     }
+    SDL_LockSpinlock(&fake_queue.lock);
+    if (object->memory && (presentId == 0 || presentId > ((const FakeSwapchain *)object->memory)->max_succeeded_present_id)) {
+        FakeError("vkWaitForPresentKHR called for an un-presented presentId");
+    }
     ++fake_queue.num_present_waits;
     fake_queue.last_waited_present_id = presentId;
+    SDL_UnlockSpinlock(&fake_queue.lock);
     return VK_SUCCESS;
 }
 
@@ -498,6 +515,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
     Uint32 ready = 0;
 
     SDL_LockSpinlock(&fake_queue.lock);
+    ++fake_queue.num_wait_fences;
     fake_queue.last_wait_timeout = timeout;
     if (fake_queue.device_lost) {
         SDL_UnlockSpinlock(&fake_queue.lock);

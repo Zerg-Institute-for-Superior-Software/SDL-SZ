@@ -1708,9 +1708,20 @@ static void display_link_frame_pacing(void)
     FakeMetal_CompletePresentedHandlers();
     CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
 
-    /* IMMEDIATE mode bypasses CVDisplayLink pacing */
+    /* IMMEDIATE mode bypasses CVDisplayLink pacing and must not attach addPresentedHandler: */
     REQUIRE(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
     CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    PresentFrame(device, window);
+    CHECK_INT(FakeMetal_CountPendingPresentedHandlers(), 0);
+    CHECK(SDL_WaitForGPUIdle(device));
+    CHECK(SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+
+    /* Switching back to VSYNC resets stale displayLinkWaited/Signaled, and a stopped
+     * CVDisplayLink must not hang infinite WaitForGPUSwapchain(). */
+    REQUIRE(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC));
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+    FakeMetal_StopActiveDisplayLink();
+    CHECK(SDL_WaitForGPUSwapchain(device, window));
 
     SDL_ReleaseWindowFromGPUDevice(device, window);
     CHECK_INT(FakeMetal_CountDisplayLinks(), 0);

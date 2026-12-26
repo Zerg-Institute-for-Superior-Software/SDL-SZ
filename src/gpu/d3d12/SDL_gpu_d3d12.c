@@ -928,6 +928,8 @@ typedef struct D3D12WindowData
     SDL_GPUFence *inFlightFences[MAX_FRAMES_IN_FLIGHT];
     Uint32 width;
     Uint32 height;
+    int lastWindowPixelWidth;
+    int lastWindowPixelHeight;
     bool needsSwapchainRecreate;
     Uint32 acquiredTextureCount; // Acquired by command buffers that weren't submitted yet
 } D3D12WindowData;
@@ -9211,7 +9213,7 @@ static bool D3D12_INTERNAL_OnWindowResize(void *userdata, SDL_Event *e)
             int cur_w = 0, cur_h = 0;
             if (!SDL_GetWindowSizeInPixels(w, &cur_w, &cur_h) ||
                 cur_w <= 0 || cur_h <= 0 ||
-                (Uint32)cur_w != data->width || (Uint32)cur_h != data->height) {
+                cur_w != data->lastWindowPixelWidth || cur_h != data->lastWindowPixelHeight) {
                 data->needsSwapchainRecreate = true;
             }
         }
@@ -9349,6 +9351,8 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     windowData->swapchainIndex = 0;
     windowData->width = width;
     windowData->height = height;
+    windowData->lastWindowPixelWidth = width;
+    windowData->lastWindowPixelHeight = height;
 
     // Precache blit pipelines for the swapchain format
     for (Uint32 i = 0; i < 5; i += 1) {
@@ -9588,7 +9592,7 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
     int width = 0, height = 0;
     SDL_GetWindowSizeInPixels(windowData->window, &width, &height);
     if (width > 0 && height > 0 &&
-        (Uint32)width == windowData->width && (Uint32)height == windowData->height) {
+        width == windowData->lastWindowPixelWidth && height == windowData->lastWindowPixelHeight) {
         windowData->needsSwapchainRecreate = false;
         return true;
     }
@@ -9627,6 +9631,8 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
 
     windowData->width = swapchainDesc.Width;
     windowData->height = swapchainDesc.Height;
+    windowData->lastWindowPixelWidth = width;
+    windowData->lastWindowPixelHeight = height;
     windowData->needsSwapchainRecreate = false;
     return true;
 }
@@ -9830,6 +9836,8 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     windowData->frameCounter = 0;
     windowData->width = swapchainDesc.Width;
     windowData->height = swapchainDesc.Height;
+    windowData->lastWindowPixelWidth = width;
+    windowData->lastWindowPixelHeight = height;
 
     // Precache blit pipelines for the swapchain format
     for (Uint32 i = 0; i < 5; i += 1) {
@@ -10423,6 +10431,18 @@ static D3D12WaitResult D3D12_INTERNAL_WaitForFrameLatency(
         if (!D3D12_Wait((SDL_GPURenderer *)renderer)) {
             return D3D12_WAIT_ERROR;
         }
+
+        // Never tear down the swapchain while a command buffer still holds an acquired
+        // swapchain texture, or while the window is minimized/zero-sized (where DXGI
+        // swapchain recreation cannot succeed).
+        int cur_w = 0, cur_h = 0;
+        if (windowData->acquiredTextureCount > 0 ||
+            (SDL_GetWindowFlags(windowData->window) & SDL_WINDOW_MINIMIZED) ||
+            !SDL_GetWindowSizeInPixels(windowData->window, &cur_w, &cur_h) ||
+            cur_w <= 0 || cur_h <= 0) {
+            return D3D12_WAIT_SUCCESS;
+        }
+
         D3D12_INTERNAL_DestroySwapchain(renderer, windowData);
         if (!D3D12_INTERNAL_CreateSwapchain(
                 renderer,
@@ -10522,7 +10542,7 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
         int cur_w = 0, cur_h = 0;
         if (SDL_GetWindowSizeInPixels(window, &cur_w, &cur_h) &&
             cur_w > 0 && cur_h > 0 &&
-            ((Uint32)cur_w != windowData->width || (Uint32)cur_h != windowData->height)) {
+            (cur_w != windowData->lastWindowPixelWidth || cur_h != windowData->lastWindowPixelHeight)) {
             windowData->needsSwapchainRecreate = true;
         }
     }
@@ -11138,10 +11158,9 @@ static bool D3D12_INTERNAL_Submit(
             presentFlags = DXGI_PRESENT_ALLOW_TEARING;
         }
 
-        // Drop any unconsumed waitable signals before presenting if the caller skipped waiting
+        // Consume one waitable token for this present if the caller skipped waiting
         if (!windowData->frameLatencyWaited && windowData->frameLatencyWaitableObject != NULL) {
-            while (WaitForSingleObject(windowData->frameLatencyWaitableObject, 0) == WAIT_OBJECT_0) {
-            }
+            (void)WaitForSingleObject(windowData->frameLatencyWaitableObject, 0);
         }
         windowData->frameLatencyWaited = false;
 
