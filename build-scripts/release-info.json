@@ -1,6 +1,6 @@
 {
   "name": "SDL3",
-  "remote": "libsdl-org/SDL",
+  "remote": "Zerg-Institute-for-Superior-Software/SDL-SZ",
   "version": {
     "file": "include/SDL3/SDL_version.h",
     "re_major": "^#define SDL_MAJOR_VERSION\\s+([0-9]+)$",
@@ -39,7 +39,7 @@
         "-DSDL_RELOCATABLE=ON",
         "-DSDL_TEST_LIBRARY=ON",
         "-DSDL_TESTS=OFF",
-        "-DSDL_VENDOR_INFO=libsdl.org"
+        "-DSDL_VENDOR_INFO=SDL-SZ"
       ],
       "shared-static": "args"
     },
@@ -92,7 +92,7 @@
         "-DSDL_TESTS=OFF",
         "-DSDL_DISABLE_INSTALL_DOCS=ON",
         "-DSDL_RELOCATABLE=ON",
-        "-DSDL_VENDOR_INFO=libsdl.org"
+        "-DSDL_VENDOR_INFO=SDL-SZ"
       ],
       "files-lib": {
         "": [
@@ -141,7 +141,7 @@
         "-DSDL_ANDROID_JAR=ON",
         "-DSDL_INSTALL=ON",
         "-DSDL_INSTALL_DOCS=ON",
-        "-DSDL_VENDOR_INFO=libsdl.org"
+        "-DSDL_VENDOR_INFO=SDL-SZ"
       ]
     },
     "modules": {

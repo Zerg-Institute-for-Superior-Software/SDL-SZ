@@ -1,5 +1,15 @@
 # Versioning
 
+## SDL-SZ Versioning
+
+SDL-SZ closely mirrors upstream SDL3's odd/even numeric versioning (`SDL_MAJOR_VERSION`, `SDL_MINOR_VERSION`, `SDL_MICRO_VERSION`) so that CMake `find_package(SDL3)`, `SDL_VERSION_ATLEAST()`, pkg-config, and dynamic library SONAME/dylib versioning remain drop-in compatible with upstream SDL3:
+
+* **Preview / development prereleases** use an odd minor version and even micro version (for example `3.5.4`), tagged `preview-3.Y.Z-sz.N` and published as GitHub Pre-releases.
+* **Stable releases** use an even minor version and even micro version (for example `3.6.0`), tagged `release-3.Y.Z-sz.N` and published as stable GitHub Releases.
+* **Active `main` development** between releases uses an odd micro version (for example `3.5.5`).
+* The `-sz.N` Git tag suffix distinguishes SDL-SZ releases from upstream `libsdl-org/SDL` tags (avoiding tag collisions when syncing upstream remotes and enabling multiple SDL-SZ releases per upstream version cycle).
+* Official SDL-SZ builds identify themselves in `SDL_GetRevision()` via `SDL_VENDOR_INFO="SDL-SZ"`.
+
 ## Since 3.2.0
 
 SDL follows an "odd/even" versioning policy, similar to GLib, GTK, Flatpak

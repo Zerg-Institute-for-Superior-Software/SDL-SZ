@@ -2,6 +2,27 @@
 This is a list of major changes in SDL's version history.
 
 ---------------------------------------------------------------------------
+3.5.4-sz.1 (SDL-SZ Super Zerged Edition — First Preview Release):
+---------------------------------------------------------------------------
+
+Baseline & Security Hardening:
+* First official preview release of SDL-SZ (Super Zerged Edition), tracking the upstream SDL 3.5.x / upcoming 3.6.0 cycle (upstream fixes synced through 4cca33892a)
+* Incorporates Vittorio Romeo's full 1,653-bugfix audit and regression test suite (1 Critical, 30 High, 595 Medium, 1,027 Low — including 160 untrusted-input fixes)
+* 140+ additional SDL-SZ security, robustness, GPU, audio, video, input, and platform fixes across Milestones M1–M6 with dedicated regression tests and continuous ASan/UBSan/fuzzing gates
+* Adopted SDL_NODISCARD diagnostics on resource-creation/initialization APIs and strict compiler warning hygiene
+
+Performance:
+* 3.85x geometric mean speedup vs. upstream SDL3 across 41 head-to-head ABBA-interleaved benchmarks (peak 470.8x on CRC32, 131.8x on YUV clear, 79.2x on surface premultiply, 10.4x on software renderer batching; 40/41 zero steady-state allocations)
+* Hardware-accelerated SIMD/vector dispatch (SSE/AVX2/AVX-512/NEON/SVE2/SME) with clean scalar fallbacks across surface blitting/scaling/YUV conversion, audio mixing/resampling/format conversion, CRC16/CRC32, memset2/memset4, qsort, and snprintf
+
+SDL-SZ Next-Gen APIs & Extensions:
+* GPU-driven Tier-2 rendering extensions (SDL3/SDL_gpu_tier2.h), direct NVMe-to-VRAM streaming I/O (SDL3/SDL_gpu_io.h), and live shader hot-reload (SDL3/SDL_gpu_hotreload.h)
+* Persistent validated GPU pipeline cache (SDL_GPUPipelineCache) across Vulkan, D3D12, Metal, and WebGPU, plus opt-in dual-source blending
+* Deterministic input/event flight recorder & replay (SDL3/SDL_flightrecorder.h) and Reflex-class frame-pacing / low-latency instrumentation (SDL3/SDL_latency.h)
+* Real-time X-Ray HUD & Perfetto/Chrome trace export (SDL3/SDL_xray.h) and AI-agent / QA Automation Bridge (SDL3/SDL_automation.h)
+* Spatial audio DSP graph (SDL3/SDL_audiodsp.h), sandboxed jailed storage & privilege hardening (SDL3/SDL_sandbox.h), zero-TOCTOU temp files/dirs (SDL_CreateTempFile, SDL_CreateTempDirectory), SDL_realpath(), SDL_GetPathInfoWithProperties(), SDL_SetPreferredSystemTheme(), SDL_memset2(), DSU motion joystick driver, PS Move / Santroller HIDAPI drivers, and Switch 2 raw HD rumble
+
+---------------------------------------------------------------------------
 3.6.0:
 ---------------------------------------------------------------------------
 

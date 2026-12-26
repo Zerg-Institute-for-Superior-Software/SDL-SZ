@@ -105,11 +105,12 @@ jobs:
           cmake -S ${{ steps.tar.outputs.path }} -B /tmp/build -DSDL_TEST_LIBRARY=TRUE -DSDL_TESTS=TRUE -DSDL_EXAMPLES=TRUE
           cmake --build /tmp/build --verbose
           ctest --test-dir /tmp/build --no-tests=error --output-on-failure
-      - name: 'Verify SDL_REVISION contains SDL-'
+      - name: 'Verify SDL_REVISION contains expected revision'
         run: |
           set -e
-          if test "x$(strings /tmp/build/libSDL3.so.0 | grep SDL- | wc -l)" != x1; then
-            echo "SDL- string not found: must be present in SDL_REVISION"
+          expected_rev="SDL-$(cat ${{ steps.tar.outputs.path }}/REVISION.txt)"
+          if ! strings /tmp/build/libSDL3.so.0 | grep -Fq "$expected_rev"; then
+            echo "Expected revision string '$expected_rev' not found in libSDL3.so.0"
             exit 1
           fi
 
