@@ -49,6 +49,9 @@
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
 #endif
+#ifndef GL_BGRA_EXT
+#define GL_BGRA_EXT 0x80E1
+#endif
 
 /*************************************************************************************************
  * Context structures                                                                            *
@@ -142,10 +145,10 @@ typedef enum
     GLES2_IMAGESOURCE_INVALID,
     GLES2_IMAGESOURCE_SOLID,
     GLES2_IMAGESOURCE_TEXTURE_INDEX8,
-    GLES2_IMAGESOURCE_TEXTURE_ABGR,
-    GLES2_IMAGESOURCE_TEXTURE_ARGB,
-    GLES2_IMAGESOURCE_TEXTURE_RGB,
-    GLES2_IMAGESOURCE_TEXTURE_BGR,
+    GLES2_IMAGESOURCE_TEXTURE,
+    GLES2_IMAGESOURCE_TEXTURE_COLORSWAP,
+    GLES2_IMAGESOURCE_TEXTURE_OPAQUE_COLORSWAP,
+    GLES2_IMAGESOURCE_TEXTURE_OPAQUE,
     GLES2_IMAGESOURCE_TEXTURE_YUV,
     GLES2_IMAGESOURCE_TEXTURE_NV12,
     GLES2_IMAGESOURCE_TEXTURE_NV21,
@@ -182,6 +185,7 @@ typedef struct GLES2_RenderData
 
     bool GL_OES_EGL_image_external_supported;
     bool GL_EXT_blend_minmax_supported;
+    bool GL_EXT_texture_format_BGRA8888_supported;
 
 #define SDL_PROC(ret, func, params) ret (APIENTRY *func) params;
 #include "SDL_gles2funcs.h"
@@ -289,6 +293,15 @@ static bool GLES2_LoadFunctions(GLES2_RenderData *data)
 #include "SDL_gles2funcs.h"
 #undef SDL_PROC
     return true;
+}
+
+static bool GLES2_NeedColorSwap(SDL_Texture *texture)
+{
+    GLES2_TextureData *tdata = texture ? (GLES2_TextureData *)texture->internal : NULL;
+    if (tdata && tdata->pixel_format == GL_BGRA_EXT) {
+        return false;
+    }
+    return (texture && (texture->format == SDL_PIXELFORMAT_BGRA32 || texture->format == SDL_PIXELFORMAT_BGRX32));
 }
 
 static bool GLES2_ActivateRenderer(SDL_Renderer *renderer)
@@ -600,7 +613,7 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
     GLES2_ShaderType vtype, ftype;
     GLES2_ProgramCacheEntry *program;
     GLES2_TextureData *tdata = texture ? (GLES2_TextureData *)texture->internal : NULL;
-    const bool colorswap = (data->drawstate.target && (data->drawstate.target->format == SDL_PIXELFORMAT_BGRA32 || data->drawstate.target->format == SDL_PIXELFORMAT_BGRX32));
+    const bool colorswap = GLES2_NeedColorSwap(data->drawstate.target);
     const float *shader_params = NULL;
     int shader_params_len = 0;
     float swapped_params[16];
@@ -644,40 +657,40 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
             goto fault;
         }
         break;
-    case GLES2_IMAGESOURCE_TEXTURE_ABGR:
+    case GLES2_IMAGESOURCE_TEXTURE:
         if (scale_mode == SDL_SCALEMODE_PIXELART) {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_ABGR_PIXELART;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_PIXELART;
             shader_params = tdata->texel_size;
             shader_params_len = 4 * sizeof(float);
         } else {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_ABGR;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE;
         }
         break;
-    case GLES2_IMAGESOURCE_TEXTURE_ARGB:
+    case GLES2_IMAGESOURCE_TEXTURE_COLORSWAP:
         if (scale_mode == SDL_SCALEMODE_PIXELART) {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_ARGB_PIXELART;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_PIXELART_COLORSWAP;
             shader_params = tdata->texel_size;
             shader_params_len = 4 * sizeof(float);
         } else {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_ARGB;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_COLORSWAP;
         }
         break;
-    case GLES2_IMAGESOURCE_TEXTURE_RGB:
+    case GLES2_IMAGESOURCE_TEXTURE_OPAQUE_COLORSWAP:
         if (scale_mode == SDL_SCALEMODE_PIXELART) {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_RGB_PIXELART;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_OPAQUE_PIXELART_COLORSWAP;
             shader_params = tdata->texel_size;
             shader_params_len = 4 * sizeof(float);
         } else {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_RGB;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_OPAQUE_COLORSWAP;
         }
         break;
-    case GLES2_IMAGESOURCE_TEXTURE_BGR:
+    case GLES2_IMAGESOURCE_TEXTURE_OPAQUE:
         if (scale_mode == SDL_SCALEMODE_PIXELART) {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_BGR_PIXELART;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_OPAQUE_PIXELART;
             shader_params = tdata->texel_size;
             shader_params_len = 4 * sizeof(float);
         } else {
-            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_BGR;
+            ftype = GLES2_SHADER_FRAGMENT_TEXTURE_OPAQUE;
         }
         break;
     case GLES2_IMAGESOURCE_TEXTURE_YUV:
@@ -839,7 +852,7 @@ static bool GLES2_QueueNoOp(SDL_Renderer *renderer, SDL_RenderCommand *cmd)
 
 static bool GLES2_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FPoint *points, int count)
 {
-    const bool colorswap = (renderer->target && (renderer->target->format == SDL_PIXELFORMAT_BGRA32 || renderer->target->format == SDL_PIXELFORMAT_BGRX32));
+    const bool colorswap = GLES2_NeedColorSwap(renderer->target);
     SDL_VertexSolid *verts = (SDL_VertexSolid *)SDL_AllocateRenderVertices(renderer, count * sizeof(*verts), 0, &cmd->data.draw.first);
     int i;
     SDL_FColor color = cmd->data.draw.color;
@@ -872,7 +885,7 @@ static bool GLES2_QueueDrawPoints(SDL_Renderer *renderer, SDL_RenderCommand *cmd
 
 static bool GLES2_QueueDrawLines(SDL_Renderer *renderer, SDL_RenderCommand *cmd, const SDL_FPoint *points, int count)
 {
-    const bool colorswap = (renderer->target && (renderer->target->format == SDL_PIXELFORMAT_BGRA32 || renderer->target->format == SDL_PIXELFORMAT_BGRX32));
+    const bool colorswap = GLES2_NeedColorSwap(renderer->target);
     int i;
     GLfloat prevx, prevy;
     SDL_VertexSolid *verts = (SDL_VertexSolid *)SDL_AllocateRenderVertices(renderer, count * sizeof(*verts), 0, &cmd->data.draw.first);
@@ -933,7 +946,7 @@ static bool GLES2_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                                float scale_x, float scale_y)
 {
     int i;
-    const bool colorswap = (renderer->target && (renderer->target->format == SDL_PIXELFORMAT_BGRA32 || renderer->target->format == SDL_PIXELFORMAT_BGRX32));
+    const bool colorswap = GLES2_NeedColorSwap(renderer->target);
     int count = indices ? num_indices : num_vertices;
     const float color_scale = cmd->data.draw.color_scale;
 
@@ -1190,131 +1203,49 @@ static void SetTextureAddressMode(GLES2_RenderData *data, GLenum textype, SDL_Te
 static bool SetCopyState(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, void *vertices)
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
-    GLES2_ImageSource sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR;
+    GLES2_ImageSource sourceType = GLES2_IMAGESOURCE_TEXTURE;
     SDL_Texture *texture = cmd->data.draw.texture;
     GLES2_TextureData *tdata = (GLES2_TextureData *)texture->internal;
     int ret;
 
     // Pick an appropriate shader
-    if (renderer->target) {
-        // Check if we need to do color mapping between the source and render target textures
-        if (renderer->target->format != texture->format) {
-            switch (texture->format) {
-            case SDL_PIXELFORMAT_INDEX8:
-                sourceType = GLES2_IMAGESOURCE_TEXTURE_INDEX8;
-                break;
-            case SDL_PIXELFORMAT_BGRA32:
-                switch (renderer->target->format) {
-                case SDL_PIXELFORMAT_RGBA32:
-                case SDL_PIXELFORMAT_RGBX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
-                    break;
-                case SDL_PIXELFORMAT_BGRX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR;
-                    break;
-                default:
-                    break;
-                }
-                break;
-            case SDL_PIXELFORMAT_RGBA32:
-                switch (renderer->target->format) {
-                case SDL_PIXELFORMAT_BGRA32:
-                case SDL_PIXELFORMAT_BGRX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
-                    break;
-                case SDL_PIXELFORMAT_RGBX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR;
-                    break;
-                default:
-                    break;
-                }
-                break;
-            case SDL_PIXELFORMAT_BGRX32:
-                switch (renderer->target->format) {
-                case SDL_PIXELFORMAT_RGBA32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
-                    break;
-                case SDL_PIXELFORMAT_BGRA32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR;
-                    break;
-                case SDL_PIXELFORMAT_RGBX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
-                    break;
-                default:
-                    break;
-                }
-                break;
-            case SDL_PIXELFORMAT_RGBX32:
-                switch (renderer->target->format) {
-                case SDL_PIXELFORMAT_RGBA32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR;
-                    break;
-                case SDL_PIXELFORMAT_BGRA32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
-                    break;
-                case SDL_PIXELFORMAT_BGRX32:
-                    sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
-                    break;
-                default:
-                    break;
-                }
-                break;
-            case SDL_PIXELFORMAT_IYUV:
-            case SDL_PIXELFORMAT_YV12:
-            case SDL_PIXELFORMAT_I444:
-                sourceType = GLES2_IMAGESOURCE_TEXTURE_YUV;
-                break;
-            case SDL_PIXELFORMAT_NV12:
-                sourceType = GLES2_IMAGESOURCE_TEXTURE_NV12;
-                break;
-            case SDL_PIXELFORMAT_NV21:
-                sourceType = GLES2_IMAGESOURCE_TEXTURE_NV21;
-                break;
-            case SDL_PIXELFORMAT_EXTERNAL_OES:
-                sourceType = GLES2_IMAGESOURCE_TEXTURE_EXTERNAL_OES;
-                break;
-            default:
-                return SDL_SetError("Unsupported texture format");
-            }
-        } else if (texture->format == SDL_PIXELFORMAT_BGRX32 || texture->format == SDL_PIXELFORMAT_RGBX32) {
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR; // Texture formats match, but the unused byte is not an alpha value
+    switch (texture->format) {
+    case SDL_PIXELFORMAT_INDEX8:
+        sourceType = GLES2_IMAGESOURCE_TEXTURE_INDEX8;
+        break;
+    case SDL_PIXELFORMAT_BGRA32:
+    case SDL_PIXELFORMAT_RGBA32:
+    case SDL_PIXELFORMAT_BGRX32:
+    case SDL_PIXELFORMAT_RGBX32:
+    case SDL_PIXELFORMAT_RGB565:
+    case SDL_PIXELFORMAT_RGBA5551:
+    case SDL_PIXELFORMAT_RGBA4444:
+    {
+        const bool need_swap = (GLES2_NeedColorSwap(texture) != GLES2_NeedColorSwap(renderer->target));
+        const bool need_opaque = (texture->format == SDL_PIXELFORMAT_BGRX32 || texture->format == SDL_PIXELFORMAT_RGBX32);
+        if (need_opaque) {
+            sourceType = need_swap ? GLES2_IMAGESOURCE_TEXTURE_OPAQUE_COLORSWAP : GLES2_IMAGESOURCE_TEXTURE_OPAQUE;
         } else {
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR; // Texture formats match, use the non color mapping shader (even if the formats are not ABGR)
+            sourceType = need_swap ? GLES2_IMAGESOURCE_TEXTURE_COLORSWAP : GLES2_IMAGESOURCE_TEXTURE;
         }
-    } else {
-        switch (texture->format) {
-        case SDL_PIXELFORMAT_INDEX8:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_INDEX8;
-            break;
-        case SDL_PIXELFORMAT_BGRA32:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_ARGB;
-            break;
-        case SDL_PIXELFORMAT_RGBA32:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_ABGR;
-            break;
-        case SDL_PIXELFORMAT_BGRX32:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_RGB;
-            break;
-        case SDL_PIXELFORMAT_RGBX32:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_BGR;
-            break;
-        case SDL_PIXELFORMAT_IYUV:
-        case SDL_PIXELFORMAT_YV12:
-        case SDL_PIXELFORMAT_I444:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_YUV;
-            break;
-        case SDL_PIXELFORMAT_NV12:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_NV12;
-            break;
-        case SDL_PIXELFORMAT_NV21:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_NV21;
-            break;
-        case SDL_PIXELFORMAT_EXTERNAL_OES:
-            sourceType = GLES2_IMAGESOURCE_TEXTURE_EXTERNAL_OES;
-            break;
-        default:
-            return SDL_SetError("Unsupported texture format");
-        }
+        break;
+    }
+    case SDL_PIXELFORMAT_IYUV:
+    case SDL_PIXELFORMAT_YV12:
+    case SDL_PIXELFORMAT_I444:
+        sourceType = GLES2_IMAGESOURCE_TEXTURE_YUV;
+        break;
+    case SDL_PIXELFORMAT_NV12:
+        sourceType = GLES2_IMAGESOURCE_TEXTURE_NV12;
+        break;
+    case SDL_PIXELFORMAT_NV21:
+        sourceType = GLES2_IMAGESOURCE_TEXTURE_NV21;
+        break;
+    case SDL_PIXELFORMAT_EXTERNAL_OES:
+        sourceType = GLES2_IMAGESOURCE_TEXTURE_EXTERNAL_OES;
+        break;
+    default:
+        return SDL_SetError("Unsupported texture format");
     }
 
     ret = SetDrawState(data, cmd, sourceType, vertices);
@@ -1431,7 +1362,7 @@ static void GLES2_InvalidateCachedState(SDL_Renderer *renderer)
 static bool GLES2_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
-    const bool colorswap = (renderer->target && (renderer->target->format == SDL_PIXELFORMAT_BGRA32 || renderer->target->format == SDL_PIXELFORMAT_BGRX32));
+    const bool colorswap = GLES2_NeedColorSwap(renderer->target);
 
 #if USE_VERTEX_BUFFER_OBJECTS
     const int vboidx = data->current_vertex_buffer;
@@ -1765,11 +1696,29 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
     // Determine the corresponding GLES texture format params
     switch (texture->format) {
     case SDL_PIXELFORMAT_BGRA32:
-    case SDL_PIXELFORMAT_RGBA32:
     case SDL_PIXELFORMAT_BGRX32:
+        if (renderdata->GL_EXT_texture_format_BGRA8888_supported) {
+            format = GL_BGRA_EXT;
+            type = GL_UNSIGNED_BYTE;
+            break;
+        }
+        SDL_FALLTHROUGH;
+    case SDL_PIXELFORMAT_RGBA32:
     case SDL_PIXELFORMAT_RGBX32:
         format = GL_RGBA;
         type = GL_UNSIGNED_BYTE;
+        break;
+    case SDL_PIXELFORMAT_RGB565:
+        format = GL_RGB;
+        type = GL_UNSIGNED_SHORT_5_6_5;
+        break;
+    case SDL_PIXELFORMAT_RGBA5551:
+        format = GL_RGBA;
+        type = GL_UNSIGNED_SHORT_5_5_5_1;
+        break;
+    case SDL_PIXELFORMAT_RGBA4444:
+        format = GL_RGBA;
+        type = GL_UNSIGNED_SHORT_4_4_4_4;
         break;
     case SDL_PIXELFORMAT_INDEX8:
     case SDL_PIXELFORMAT_IYUV:
@@ -1961,7 +1910,17 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
         renderdata->glGenFramebuffers(1, &data->fbo);
         renderdata->glBindFramebuffer(GL_FRAMEBUFFER, data->fbo);
         renderdata->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, data->texture_type, data->texture, 0);
-        const GLenum status = renderdata->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        GLenum status = renderdata->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE && !data->texture_external && data->pixel_format == GL_BGRA_EXT) {
+            // Some GLES2 drivers allow GL_BGRA_EXT for sampling but not FBO color attachments;
+            // fall back cleanly to GL_RGBA + shader color-swap.
+            data->pixel_format = GL_RGBA;
+            data->pixel_type = GL_UNSIGNED_BYTE;
+            renderdata->glBindTexture(data->texture_type, data->texture);
+            renderdata->glTexImage2D(data->texture_type, 0, GL_RGBA, texture->w, texture->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            renderdata->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, data->texture_type, data->texture, 0);
+            status = renderdata->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        }
         renderdata->glBindFramebuffer(GL_FRAMEBUFFER, renderer->target ? ((GLES2_TextureData *)renderer->target->internal)->fbo : renderdata->window_framebuffer);  // rebind previous fbo.
         if (status != GL_FRAMEBUFFER_COMPLETE) {
             return SDL_SetError("Texture framebuffer was incomplete");
@@ -2292,8 +2251,27 @@ static void GLES2_DestroyTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect)
 {
     GLES2_RenderData *data = (GLES2_RenderData *)renderer->internal;
-    SDL_PixelFormat format = renderer->target ? renderer->target->format : SDL_PIXELFORMAT_RGBA32;
+    // GLES2 guarantees glReadPixels with GL_RGBA/GL_UNSIGNED_BYTE
+    SDL_PixelFormat format = SDL_PIXELFORMAT_RGBA32;
     SDL_Surface *surface;
+
+    if (renderer->target) {
+        switch (renderer->target->format) {
+        case SDL_PIXELFORMAT_BGRA32:
+            if (GLES2_NeedColorSwap(renderer->target)) {
+                format = SDL_PIXELFORMAT_BGRA32;
+            }
+            break;
+        case SDL_PIXELFORMAT_BGRX32:
+            format = GLES2_NeedColorSwap(renderer->target) ? SDL_PIXELFORMAT_BGRX32 : SDL_PIXELFORMAT_RGBX32;
+            break;
+        case SDL_PIXELFORMAT_RGBX32:
+            format = SDL_PIXELFORMAT_RGBX32;
+            break;
+        default:
+            break;
+        }
+    }
 
     GLES2_ActivateRenderer(renderer);
 
@@ -2472,10 +2450,25 @@ static bool GLES2_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL
     data->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &window_framebuffer);
     data->window_framebuffer = (GLuint)window_framebuffer;
 
-    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_BGRA32);    // SDL_PIXELFORMAT_ARGB8888 on little endian systems
-    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBA32);
-    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_BGRX32);
-    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBX32);
+    if (SDL_GL_ExtensionSupported("GL_EXT_texture_format_BGRA8888")) {
+        data->GL_EXT_texture_format_BGRA8888_supported = true;
+    }
+
+    if (data->GL_EXT_texture_format_BGRA8888_supported) {
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_BGRA32);    // SDL_PIXELFORMAT_ARGB8888 on little endian systems
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_BGRX32);
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBA32);
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBX32);
+    } else {
+        // BGRA32 is emulated using shaders - prefer RGBA32 when GL_EXT_texture_format_BGRA8888 is unavailable
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBA32);
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBX32);
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_BGRA32);    // SDL_PIXELFORMAT_ARGB8888 on little endian systems
+        SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_BGRX32);
+    }
+    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGB565);
+    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBA5551);
+    SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_RGBA4444);
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_INDEX8);
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_YV12);
     SDL_AddSupportedTextureFormat(renderer, SDL_PIXELFORMAT_IYUV);

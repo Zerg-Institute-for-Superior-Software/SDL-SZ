@@ -1028,7 +1028,7 @@ static void CheckWrappedFormats(void)
         SDL_ClearError();
         texture = SDL_CreateTextureWithProperties(renderer, props);
         printf("%s: %s\n", SDL_GetPixelFormatName(formats[i]), texture ? "created" : SDL_GetError());
-        if (formats[i] == SDL_PIXELFORMAT_RGBA32) {
+        if (formats[i] == SDL_PIXELFORMAT_RGBA32 || (!opengl && formats[i] == SDL_PIXELFORMAT_RGB565)) {
             REQUIRE(texture != NULL);
             CHECK_INT((int)SDL_GetNumberProperty(SDL_GetTextureProperties(texture), result_property, 0), (int)app_texture);
         } else {
@@ -2063,6 +2063,101 @@ static void streaming_vbo_rendering_and_fallback(void)
     RunWithDrivers(OPENGL, CheckStreamingVBO);
 }
 
+static void CheckGLES2ExtraTextureFormatsPass(void)
+{
+    static const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_RGB565,
+        SDL_PIXELFORMAT_RGBA5551,
+        SDL_PIXELFORMAT_RGBA4444,
+        SDL_PIXELFORMAT_BGRA32,
+        SDL_PIXELFORMAT_BGRX32,
+        SDL_PIXELFORMAT_RGBA32,
+        SDL_PIXELFORMAT_RGBX32
+    };
+    SDL_Renderer *renderer = CreateRenderer();
+    int i, j;
+
+    for (i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_PixelFormat fmt = formats[i];
+        SDL_Texture *src = SDL_CreateTexture(renderer, fmt, SDL_TEXTUREACCESS_STATIC, 16, 16);
+        SDL_Surface *surf;
+
+        REQUIRE(src != NULL);
+        CHECK_INT((int)src->format, (int)fmt);
+
+        surf = SDL_CreateSurface(16, 16, fmt);
+        REQUIRE(surf != NULL);
+        if (fmt == SDL_PIXELFORMAT_BGRX32 || fmt == SDL_PIXELFORMAT_RGBX32) {
+            /* Set red with zero in the unused X byte to verify opaque shader path under blending */
+            Uint8 *px = (Uint8 *)surf->pixels;
+            int k;
+            for (k = 0; k < 16 * 16; ++k) {
+                if (fmt == SDL_PIXELFORMAT_BGRX32) {
+                    px[k * 4 + 0] = 0x00; /* B */
+                    px[k * 4 + 1] = 0x00; /* G */
+                    px[k * 4 + 2] = 0xFF; /* R */
+                    px[k * 4 + 3] = 0x00; /* X (must be treated as opaque) */
+                } else {
+                    px[k * 4 + 0] = 0xFF; /* R */
+                    px[k * 4 + 1] = 0x00; /* G */
+                    px[k * 4 + 2] = 0x00; /* B */
+                    px[k * 4 + 3] = 0x00; /* X (must be treated as opaque) */
+                }
+            }
+        } else {
+            REQUIRE(SDL_FillSurfaceRect(surf, NULL, SDL_MapSurfaceRGBA(surf, 0xFF, 0x00, 0x00, 0xFF)));
+        }
+        REQUIRE(SDL_UpdateTexture(src, NULL, surf->pixels, surf->pitch));
+        SDL_DestroySurface(surf);
+        REQUIRE(SDL_SetTextureBlendMode(src, SDL_BLENDMODE_BLEND));
+
+        /* Render directly to window framebuffer */
+        REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+        Clear(renderer, 0x00FF00);
+        REQUIRE(SDL_RenderTexture(renderer, src, NULL, NULL));
+        CHECK_PIXEL(renderer, 5, 5, 0xFF0000);
+
+        /* Render onto every target format and verify both target readback and blit to window */
+        for (j = 0; j < SDL_arraysize(formats); ++j) {
+            SDL_Texture *target = SDL_CreateTexture(renderer, formats[j], SDL_TEXTUREACCESS_TARGET, 16, 16);
+            REQUIRE(target != NULL);
+            CHECK_INT((int)target->format, (int)formats[j]);
+
+            REQUIRE(SDL_SetRenderTarget(renderer, target));
+            Clear(renderer, 0x0000FF);
+            REQUIRE(SDL_RenderTexture(renderer, src, NULL, NULL));
+            CHECK_PIXEL(renderer, 5, 5, 0xFF0000);
+
+            REQUIRE(SDL_SetRenderTarget(renderer, NULL));
+            Clear(renderer, 0x0000FF);
+            REQUIRE(SDL_RenderTexture(renderer, target, NULL, NULL));
+            CHECK_PIXEL(renderer, 5, 5, 0xFF0000);
+
+            SDL_DestroyTexture(target);
+        }
+
+        SDL_DestroyTexture(src);
+    }
+
+    DestroyRenderer(renderer);
+}
+
+static void CheckGLES2ExtraTextureFormats(void)
+{
+    /* Pass 1: default driver capabilities (with GL_EXT_texture_format_BGRA8888 if available) */
+    CheckGLES2ExtraTextureFormatsPass();
+
+    /* Pass 2: explicitly disable GL_EXT_texture_format_BGRA8888 to verify shader colorswap fallback */
+    SDL_SetHint("GL_EXT_texture_format_BGRA8888", "0");
+    CheckGLES2ExtraTextureFormatsPass();
+    SDL_ResetHint("GL_EXT_texture_format_BGRA8888");
+}
+
+static void gles2_extra_texture_formats(void)
+{
+    RunWithDrivers(OPENGLES2, CheckGLES2ExtraTextureFormats);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -2093,6 +2188,7 @@ int main(int argc, char *argv[])
         { "destroy_indexed_texture_after_draw", destroy_indexed_texture_after_draw },
         { "window_shape_with_viewport", window_shape_with_viewport },
         { "streaming_vbo_rendering_and_fallback", streaming_vbo_rendering_and_fallback },
+        { "gles2_extra_texture_formats", gles2_extra_texture_formats },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

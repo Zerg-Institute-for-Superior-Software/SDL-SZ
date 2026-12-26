@@ -38,4 +38,5 @@ add_sdl_regression_test(render_gl
         destroy_indexed_texture_after_draw
         window_shape_with_viewport
         streaming_vbo_rendering_and_fallback
+        gles2_extra_texture_formats
 )
