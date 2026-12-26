@@ -15,6 +15,8 @@ add_sdl_regression_test(pipewire
         record_large_buffers
         channel_order
         default_format
+        sample_rate_negotiation
+        playback_quantum_pacing
 )
 
 # Don't show warnings about the headers of PipeWire.

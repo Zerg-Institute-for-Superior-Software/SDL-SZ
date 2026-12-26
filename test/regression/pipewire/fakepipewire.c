@@ -95,6 +95,10 @@ static struct pw_core core;
 static struct pw_proxy *registry;
 static struct pw_proxy *metadata;
 static struct pw_stream *recording_stream;
+static struct pw_stream *playback_stream;
+static bool fail_next_playback_dequeue;
+static uint32_t last_queued_size;
+static bool playback_queued_this_cycle;
 
 /* Loops */
 
@@ -168,7 +172,7 @@ static int SDLCALL LoopThread(void *data)
             job->run(job);
             free(job);
         }
-        if (loop->stream && loop->stream->state == PW_STREAM_STATE_STREAMING && loop->stream->direction == PW_DIRECTION_OUTPUT) {
+        if (!fakepipewire.manual_playback && loop->stream && loop->stream->state == PW_STREAM_STATE_STREAMING && loop->stream->direction == PW_DIRECTION_OUTPUT) {
             loop->stream->events->process(loop->stream->data);
         }
         pw_thread_loop_unlock(loop);
@@ -263,11 +267,15 @@ int pw_thread_loop_timed_wait(struct pw_thread_loop *loop, int wait_max_sec)
 
 static const struct pw_node_info *GetNodeInfo(const FakePipeWireNode *node, struct pw_node_info *info, struct spa_dict *props, struct spa_dict_item *items)
 {
+    uint32_t n_items = 4;
     items[0] = SPA_DICT_ITEM_INIT(PW_KEY_MEDIA_CLASS, node->media_class);
     items[1] = SPA_DICT_ITEM_INIT(PW_KEY_NODE_NAME, node->name);
     items[2] = SPA_DICT_ITEM_INIT(PW_KEY_NODE_DESCRIPTION, node->description);
     items[3] = SPA_DICT_ITEM_INIT(PW_KEY_AUDIO_CHANNELS, "2");
-    *props = SPA_DICT_INIT(items, 4);
+    if (node->prop_audio_rate) {
+        items[n_items++] = SPA_DICT_ITEM_INIT(PW_KEY_AUDIO_RATE, node->prop_audio_rate);
+    }
+    *props = SPA_DICT_INIT(items, n_items);
     SDL_zerop(info);
     info->id = node->id;
     info->change_mask = PW_NODE_CHANGE_MASK_ALL;
@@ -313,7 +321,7 @@ static void SendGlobal(const Job *job)
     } else {
         struct pw_node_info info;
         struct spa_dict props;
-        struct spa_dict_item items[4];
+        struct spa_dict_item items[5];
         GetNodeInfo(FindNode(job->id), &info, &props, items);
         spa_hook_list_call(&registry->listeners, struct pw_registry_events, global, 0, job->id, PW_PERM_ALL, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, &props);
     }
@@ -329,19 +337,58 @@ static void SendNodeInfo(const Job *job)
     struct pw_proxy *proxy = (struct pw_proxy *)job->object;
     struct pw_node_info info;
     struct spa_dict props;
-    struct spa_dict_item items[4];
-    struct spa_param_info param = SPA_PARAM_INFO(SPA_PARAM_Format, SPA_PARAM_INFO_READ);
+    struct spa_dict_item items[5];
+    struct spa_param_info params[2];
+    const FakePipeWireNode *node = FindNode(proxy->id);
+    uint32_t n_params = 0;
 
-    GetNodeInfo(FindNode(proxy->id), &info, &props, items);
-    info.params = &param;
-    info.n_params = 1;
+    if (node->enum_range_default || node->enum_choice_rate) {
+        params[n_params++] = SPA_PARAM_INFO(SPA_PARAM_EnumFormat, SPA_PARAM_INFO_READ);
+    }
+    params[n_params++] = SPA_PARAM_INFO(SPA_PARAM_Format, SPA_PARAM_INFO_READ);
+
+    GetNodeInfo(node, &info, &props, items);
+    info.params = params;
+    info.n_params = n_params;
     spa_hook_list_call(&proxy->listeners, struct pw_node_events, info, 0, &info);
+}
+
+static void SendNodeEnumFormat(const Job *job)
+{
+    struct pw_proxy *proxy = (struct pw_proxy *)job->object;
+    const FakePipeWireNode *node = FindNode(proxy->id);
+    Uint8 buffer[1024];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
+    struct spa_pod *pod = NULL;
+
+    if (node->enum_range_default) {
+        pod = (struct spa_pod *)spa_pod_builder_add_object(
+            &b,
+            SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+            SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
+            SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+            SPA_FORMAT_AUDIO_rate, SPA_POD_CHOICE_RANGE_Int((int32_t)node->enum_range_default, 8000, 192000),
+            SPA_FORMAT_AUDIO_channels, SPA_POD_Int(2));
+    } else if (node->enum_choice_rate) {
+        pod = (struct spa_pod *)spa_pod_builder_add_object(
+            &b,
+            SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+            SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
+            SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+            SPA_FORMAT_AUDIO_rate, SPA_POD_CHOICE_ENUM_Int(2, (int32_t)node->enum_choice_rate, 48000),
+            SPA_FORMAT_AUDIO_channels, SPA_POD_Int(2));
+    }
+    if (pod) {
+        spa_hook_list_call(&proxy->listeners, struct pw_node_events, param, 0, job->seq, SPA_PARAM_EnumFormat, 0, 1, pod);
+    }
 }
 
 static void SendNodeFormat(const Job *job)
 {
     struct pw_proxy *proxy = (struct pw_proxy *)job->object;
-    struct spa_audio_info_raw format = SPA_AUDIO_INFO_RAW_INIT(.format = FindNode(proxy->id)->format, .rate = 48000, .channels = 2);
+    const FakePipeWireNode *node = FindNode(proxy->id);
+    const uint32_t rate = node->rate ? node->rate : 48000;
+    struct spa_audio_info_raw format = SPA_AUDIO_INFO_RAW_INIT(.format = node->format, .rate = rate, .channels = 2);
     Uint8 buffer[1024];
     struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
 
@@ -392,9 +439,14 @@ void pw_proxy_destroy(struct pw_proxy *proxy)
 static int NodeEnumParams(void *object, int seq, uint32_t id, uint32_t start, uint32_t num, const struct spa_pod *filter)
 {
     const struct pw_proxy *proxy = (const struct pw_proxy *)object;
-    Job job = { SendNodeFormat, object };
+    const FakePipeWireNode *node = FindNode(proxy->id);
 
-    if (id == SPA_PARAM_Format && FindNode(proxy->id)->format != SPA_AUDIO_FORMAT_UNKNOWN) {
+    if (id == SPA_PARAM_EnumFormat && (node->enum_range_default || node->enum_choice_rate)) {
+        Job job = { SendNodeEnumFormat, object };
+        job.seq = seq;
+        SendEvent(&job);
+    } else if (id == SPA_PARAM_Format && node->format != SPA_AUDIO_FORMAT_UNKNOWN) {
+        Job job = { SendNodeFormat, object };
         job.seq = seq;
         SendEvent(&job);
     }
@@ -583,6 +635,9 @@ void pw_stream_destroy(struct pw_stream *stream)
     if (stream == recording_stream) {
         recording_stream = NULL;
     }
+    if (stream == playback_stream) {
+        playback_stream = NULL;
+    }
     free(stream);
 }
 
@@ -593,6 +648,8 @@ int pw_stream_connect(struct pw_stream *stream, enum pw_direction direction, uin
     stream->direction = direction;
     if (direction == PW_DIRECTION_INPUT) {
         recording_stream = stream;
+    } else {
+        playback_stream = stream;
     }
     SDL_zero(fakepipewire.stream_format);
     spa_format_audio_raw_parse(params[0], &fakepipewire.stream_format);
@@ -616,6 +673,8 @@ struct pw_buffer *pw_stream_dequeue_buffer(struct pw_stream *stream)
             return NULL;
         }
         stream->buffer_is_filled = false;
+    } else if (fail_next_playback_dequeue) {
+        return NULL;
     }
     return &stream->buffer;
 }
@@ -623,6 +682,10 @@ struct pw_buffer *pw_stream_dequeue_buffer(struct pw_stream *stream)
 int pw_stream_queue_buffer(struct pw_stream *stream, struct pw_buffer *buffer)
 {
     stream->buffer_is_queued = true;
+    if (stream->direction == PW_DIRECTION_OUTPUT && buffer && buffer->buffer && buffer->buffer->datas[0].chunk) {
+        last_queued_size = buffer->buffer->datas[0].chunk->size;
+        playback_queued_this_cycle = true;
+    }
     return 0;
 }
 
@@ -705,6 +768,62 @@ bool FakePipeWire_Record(const void *data, size_t size)
     SDL_WaitSemaphore(recording.done);
     SDL_DestroySemaphore(recording.done);
     return recording.result;
+}
+
+typedef struct PlaybackRequest
+{
+    uint64_t requested_frames;
+    uint32_t maxsize;
+    bool fail_dequeue;
+    void *out_data;
+    size_t out_cap;
+    int result_size;
+    SDL_Semaphore *done;
+} PlaybackRequest;
+
+static void PlayData(const Job *job)
+{
+    struct pw_stream *stream = (struct pw_stream *)job->object;
+    PlaybackRequest *req = (PlaybackRequest *)job->data;
+    uint32_t saved_maxsize = stream->spa_data.maxsize;
+
+    req->result_size = -1;
+    if (stream->state == PW_STREAM_STATE_STREAMING) {
+#if PW_CHECK_VERSION(0, 3, 49)
+        stream->buffer.requested = req->requested_frames;
+#endif
+        if (req->maxsize > 0 && req->maxsize <= sizeof(stream->mem)) {
+            stream->spa_data.maxsize = req->maxsize;
+        }
+        fail_next_playback_dequeue = req->fail_dequeue;
+        playback_queued_this_cycle = false;
+        last_queued_size = 0;
+        SDL_memset(stream->mem, 0xA5, stream->spa_data.maxsize);
+        stream->events->process(stream->data);
+        fail_next_playback_dequeue = false;
+        if (playback_queued_this_cycle) {
+            req->result_size = (int)last_queued_size;
+            if (req->out_data && req->out_cap > 0) {
+                const size_t n = SDL_min(req->out_cap, (size_t)last_queued_size);
+                SDL_memcpy(req->out_data, stream->mem, n);
+            }
+        }
+        stream->spa_data.maxsize = saved_maxsize;
+    }
+    SDL_SignalSemaphore(req->done);
+}
+
+int FakePipeWire_Play(uint64_t requested_frames, uint32_t maxsize, bool fail_dequeue, void *out_data, size_t out_cap)
+{
+    PlaybackRequest req = { requested_frames, maxsize, fail_dequeue, out_data, out_cap, -1, NULL };
+    Job job = { PlayData, playback_stream };
+
+    req.done = SDL_CreateSemaphore(0);
+    job.data = &req;
+    PostJob(playback_stream->loop, &job);
+    SDL_WaitSemaphore(req.done);
+    SDL_DestroySemaphore(req.done);
+    return req.result_size;
 }
 
 void FakePipeWire_RemoveNode(uint32_t id)

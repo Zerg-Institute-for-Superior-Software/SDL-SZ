@@ -242,6 +242,7 @@ struct io_node
 
     Uint32 id;
     bool recording;
+    bool has_format_rate; // True once authoritative SPA_PARAM_Format rate has been parsed
     SDL_AudioSpec spec;
     int alsa_card; // ALSA card number, or -1 if unknown
 
@@ -541,6 +542,22 @@ static bool get_range_param(const struct spa_pod *param, Uint32 key, int *def, i
 
                 return true;
             }
+        } else if (n_values >= 1 && choice == SPA_CHOICE_Enum) {
+            Uint32 *v = SPA_POD_BODY(value);
+
+            if (v) {
+                if (def) {
+                    *def = (int)v[0];
+                }
+                if (min) {
+                    *min = (int)v[0];
+                }
+                if (max) {
+                    *max = (int)v[n_values - 1];
+                }
+
+                return true;
+            }
         }
     }
 
@@ -562,6 +579,24 @@ static bool get_int_param(const struct spa_pod *param, Uint32 key, int *val)
         return true;
     }
 
+    return false;
+}
+
+static bool get_rate_param(const struct spa_pod *param, Uint32 key, int *rate)
+{
+    int val = 0;
+    if (get_int_param(param, key, &val) && val > 0) {
+        if (rate) {
+            *rate = val;
+        }
+        return true;
+    }
+    if (get_range_param(param, key, &val, NULL, NULL) && val > 0) {
+        if (rate) {
+            *rate = val;
+        }
+        return true;
+    }
     return false;
 }
 
@@ -598,6 +633,14 @@ static void node_event_info(void *object, const struct pw_node_info *info)
             io->spec.channels = (Uint8)SDL_atoi(prop_val);
         }
 
+        prop_val = spa_dict_lookup(info->props, PW_KEY_AUDIO_RATE);
+        if (prop_val && !io->has_format_rate) {
+            const int rate = SDL_atoi(prop_val);
+            if (rate > 0) {
+                io->spec.freq = rate;
+            }
+        }
+
         prop_val = spa_dict_lookup(info->props, "api.alsa.card");
         if (!prop_val) {
             prop_val = spa_dict_lookup(info->props, "alsa.card");
@@ -620,18 +663,28 @@ static void node_event_param(void *object, int seq, uint32_t id, uint32_t index,
     struct node_object *node = object;
     struct io_node *io = node->userdata;
 
-    if ((id == SPA_PARAM_Format) && (io->spec.format == SDL_AUDIO_UNKNOWN)) {
+    if (id == SPA_PARAM_Format) {
         struct spa_audio_info_raw info;
         SDL_zero(info);
         if (spa_format_audio_raw_parse(param, &info) >= 0) {  // this returns the number of values it has found.
-            //SDL_Log("Sink Format: %d, Rate: %d Hz, Channels: %d", info.format, info.rate, info.channels);
-            io->spec.format = SPAFormatToSDL(info.format);
+            if (io->spec.format == SDL_AUDIO_UNKNOWN) {
+                io->spec.format = SPAFormatToSDL(info.format);
+            }
+            if (info.rate > 0) {
+                // SPA_PARAM_Format carries the active hardware rate, which supersedes
+                // generic SPA_PARAM_EnumFormat range defaults (commonly 44100 Hz).
+                io->spec.freq = (int)info.rate;
+                io->has_format_rate = true;
+            }
+            if (io->spec.channels == 0 && info.channels > 0) {
+                io->spec.channels = (Uint8)info.channels;
+            }
         }
     }
 
-    // Get the default frequency
-    if (io->spec.freq == 0) {
-        get_range_param(param, SPA_FORMAT_AUDIO_rate, &io->spec.freq, NULL, NULL);
+    // Fallback to EnumFormat / prop rate if no authoritative SPA_PARAM_Format rate has arrived yet
+    if (!io->has_format_rate && io->spec.freq == 0) {
+        get_rate_param(param, SPA_FORMAT_AUDIO_rate, &io->spec.freq);
     }
 
     /*
@@ -1042,35 +1095,93 @@ static void initialize_spa_info(const SDL_AudioSpec *spec, struct spa_audio_info
 static Uint8 *PIPEWIRE_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 {
     // See if a buffer is available. If this sets *buffer_size=0, then SDL_PlaybackAudioThreadIterate will skip this iteration but try again next time.
-    struct pw_stream *stream = device->hidden->stream;
-    struct pw_buffer *pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
-    if (pw_buf == NULL) {
+    struct SDL_PrivateAudioData *priv = device->hidden;
+    struct pw_stream *stream = priv->stream;
+    struct pw_buffer *pw_buf = priv->pw_buf;
+    const Uint32 stride = (Uint32)priv->stride;
+
+    if (stride == 0) {
         *buffer_size = 0;
         return NULL;
+    }
+
+    if (pw_buf == NULL) {
+        pw_buf = PIPEWIRE_pw_stream_dequeue_buffer(stream);
+        if (pw_buf == NULL) {
+            *buffer_size = 0;
+            return NULL;
+        }
+
+        struct spa_buffer *spa_buf = pw_buf->buffer;
+        if (spa_buf == NULL || spa_buf->datas[0].data == NULL) {
+            PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+            *buffer_size = 0;
+            return NULL;
+        }
+
+        const Uint32 maxsize = (spa_buf->datas[0].maxsize / stride) * stride;
+        Uint64 target = (Uint64)((*buffer_size > 0) ? *buffer_size : device->buffer_size);
+#if PW_CHECK_VERSION(0, 3, 49)
+        if (pw_buf->requested > 0) {
+            const Uint64 req_bytes = pw_buf->requested * (Uint64)stride;
+            if (req_bytes > 0) {
+                target = req_bytes;
+            }
+        }
+#endif
+        if (target > (Uint64)maxsize) {
+            target = (Uint64)maxsize;
+        }
+        target = (target / stride) * stride;
+        if (target == 0) {
+            PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+            *buffer_size = 0;
+            return NULL;
+        }
+
+        priv->pw_buf = pw_buf;
+        priv->pw_buf_offset = 0;
+        priv->pw_buf_target = (Uint32)target;
     }
 
     struct spa_buffer *spa_buf = pw_buf->buffer;
-    if (spa_buf->datas[0].data == NULL) {
-        PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+    const Uint32 remaining = (priv->pw_buf_offset < priv->pw_buf_target) ? (priv->pw_buf_target - priv->pw_buf_offset) : 0;
+    const Uint32 req_chunk = (*buffer_size > 0) ? (Uint32)(*buffer_size) : (Uint32)device->buffer_size;
+    const Uint32 chunk_size = SDL_min(req_chunk, remaining);
+
+    if (chunk_size == 0) {
         *buffer_size = 0;
         return NULL;
     }
 
-    device->hidden->pw_buf = pw_buf;
-    return (Uint8 *) spa_buf->datas[0].data;
+    *buffer_size = (int)chunk_size;
+    return (Uint8 *)spa_buf->datas[0].data + priv->pw_buf_offset;
 }
 
 static bool PIPEWIRE_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buffer_size)
 {
-    struct pw_stream *stream = device->hidden->stream;
-    struct pw_buffer *pw_buf = device->hidden->pw_buf;
-    struct spa_buffer *spa_buf = pw_buf->buffer;
-    spa_buf->datas[0].chunk->offset = 0;
-    spa_buf->datas[0].chunk->stride = device->hidden->stride;
-    spa_buf->datas[0].chunk->size = buffer_size;
+    struct SDL_PrivateAudioData *priv = device->hidden;
+    struct pw_stream *stream = priv->stream;
+    struct pw_buffer *pw_buf = priv->pw_buf;
+    if (!pw_buf) {
+        return true;
+    }
 
-    PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
-    device->hidden->pw_buf = NULL;
+    if (buffer_size > 0) {
+        priv->pw_buf_offset += (Uint32)buffer_size;
+    }
+
+    if (priv->pw_buf_offset >= priv->pw_buf_target || buffer_size <= 0) {
+        struct spa_buffer *spa_buf = pw_buf->buffer;
+        spa_buf->datas[0].chunk->offset = 0;
+        spa_buf->datas[0].chunk->stride = priv->stride;
+        spa_buf->datas[0].chunk->size = priv->pw_buf_offset;
+
+        PIPEWIRE_pw_stream_queue_buffer(stream, pw_buf);
+        priv->pw_buf = NULL;
+        priv->pw_buf_offset = 0;
+        priv->pw_buf_target = 0;
+    }
 
     return true;
 }
@@ -1078,20 +1189,32 @@ static bool PIPEWIRE_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, in
 static void output_callback(void *data)
 {
     SDL_AudioDevice *device = (SDL_AudioDevice *) data;
+    struct SDL_PrivateAudioData *priv = device->hidden;
 
     // this callback can fire in a background thread during OpenDevice, while we're still blocking
     // _with the device lock_ until the stream is ready, causing a deadlock. Write silence in this case.
-    if (device->hidden->stream_init_status != PW_READY_FLAG_ALL_BITS) {
-        int bufsize = 0;
+    if (priv->stream_init_status != PW_READY_FLAG_ALL_BITS) {
+        int bufsize = device->buffer_size;
         Uint8 *buf = PIPEWIRE_GetDeviceBuf(device, &bufsize);
-        if (buf && bufsize) {
-            SDL_memset(buf, device->silence_value, bufsize);
+        if (buf && priv->pw_buf) {
+            const Uint32 total = priv->pw_buf_target;
+            SDL_memset(priv->pw_buf->buffer->datas[0].data, device->silence_value, total);
+            priv->pw_buf_offset = 0;
+            PIPEWIRE_PlayDevice(device, buf, (int)total);
         }
-        PIPEWIRE_PlayDevice(device, buf, bufsize);
         return;
     }
 
-    SDL_PlaybackAudioThreadIterate(device);
+    // The graph can run with a larger quantum than device->sample_frames (or a smaller one).
+    // Fill the exact requested buffer size before queuing to avoid xruns or silence gaps.
+    Uint32 prev_offset;
+    do {
+        prev_offset = priv->pw_buf ? priv->pw_buf_offset : 0;
+    } while (SDL_PlaybackAudioThreadIterate(device) && priv->pw_buf && (priv->pw_buf_offset > prev_offset));
+
+    if (priv->pw_buf) {
+        PIPEWIRE_PlayDevice(device, NULL, 0);
+    }
 }
 
 static void PIPEWIRE_FlushRecording(SDL_AudioDevice *device)

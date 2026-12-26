@@ -42,6 +42,8 @@ struct SDL_PrivateAudioData
     // For recording, this is set and queued in RecordDevice, and it's only kept if there is more data in it than SDL's buffer can hold.
     struct pw_buffer *pw_buf;
     Uint32 pw_buf_consumed; // How many bytes of pw_buf were already recorded
+    Uint32 pw_buf_offset;   // How many bytes of pw_buf were already written for playback
+    Uint32 pw_buf_target;   // Target byte count for the active playback pw_buf
 };
 
 #endif // SDL_pipewire_h_

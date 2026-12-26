@@ -465,6 +465,101 @@ static void default_format(void)
     SDL_Quit();
 }
 
+static void sample_rate_negotiation(void)
+{
+    SDL_AudioSpec spec;
+
+    SetupServer();
+    /* Node 0: EnumFormat range defaults to 44100, but active SPA_PARAM_Format is 48000 Hz */
+    fakepipewire.nodes[0].format = SPA_AUDIO_FORMAT_S16_LE;
+    fakepipewire.nodes[0].rate = 48000;
+    fakepipewire.nodes[0].enum_range_default = 44100;
+
+    /* Node 1: Suspended (no SPA_PARAM_Format), EnumFormat offers SPA_CHOICE_Enum 96000 Hz */
+    fakepipewire.nodes[1].format = SPA_AUDIO_FORMAT_UNKNOWN;
+    fakepipewire.nodes[1].enum_choice_rate = 96000;
+
+    /* Node 2: Suspended (no SPA_PARAM_Format or EnumFormat), PW_KEY_AUDIO_RATE prop gives 48000 Hz */
+    fakepipewire.nodes[2].format = SPA_AUDIO_FORMAT_UNKNOWN;
+    fakepipewire.nodes[2].prop_audio_rate = "48000";
+
+    InitAudio();
+
+    SDL_zero(spec);
+    CHECK(SDL_GetAudioDeviceFormat(FindDevice(false, "Speakers"), &spec, NULL));
+    CHECK_INT(spec.freq, 48000);
+
+    SDL_zero(spec);
+    CHECK(SDL_GetAudioDeviceFormat(FindDevice(false, "Headset"), &spec, NULL));
+    CHECK_INT(spec.freq, 96000);
+
+    SDL_zero(spec);
+    CHECK(SDL_GetAudioDeviceFormat(FindDevice(true, "Microphone"), &spec, NULL));
+    CHECK_INT(spec.freq, 48000);
+
+    SDL_Quit();
+}
+
+static void playback_quantum_pacing(void)
+{
+    SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, 48000 };
+    SDL_AudioDeviceID dev;
+    SDL_AudioStream *stream;
+    Sint16 input[4096];
+    Sint16 output[4096];
+    int sample_frames = 0;
+    int stride;
+    int queued;
+
+    SetupServer();
+    fakepipewire.manual_playback = true;
+    fakepipewire.nodes[0].format = SPA_AUDIO_FORMAT_S16_LE;
+    fakepipewire.nodes[0].rate = 48000;
+    InitAudio();
+
+    dev = SDL_OpenAudioDevice(FindDevice(false, "Speakers"), &spec);
+    REQUIRE(dev != 0);
+    CHECK(SDL_GetAudioDeviceFormat(dev, &spec, &sample_frames));
+    REQUIRE(sample_frames > 128);
+    stride = SDL_AUDIO_FRAMESIZE(spec);
+
+    stream = SDL_CreateAudioStream(&spec, &spec);
+    REQUIRE(stream != NULL);
+    CHECK(SDL_BindAudioStream(dev, stream));
+
+    for (int i = 0; i < (int)SDL_arraysize(input); ++i) {
+        input[i] = (Sint16)(i + 1);
+    }
+    CHECK(SDL_PutAudioStreamData(stream, input, sizeof(input)));
+
+    /* Smaller graph quantum than sample_frames (e.g. 117 frames): must queue exact 117 * stride bytes */
+    SDL_zeroa(output);
+    queued = FakePipeWire_Play(117, 0, false, output, sizeof(output));
+    CHECK_INT(queued, 117 * stride);
+    CHECK_INT(output[0], input[0]);
+    CHECK_INT(output[117 * 2 - 1], input[117 * 2 - 1]);
+
+    /* Larger graph quantum than sample_frames (2x sample_frames): must fill all chunks without silence gaps */
+    const int big_frames = SDL_min(sample_frames * 2, 1500);
+    SDL_zeroa(output);
+    queued = FakePipeWire_Play((uint64_t)big_frames, 0, false, output, sizeof(output));
+    CHECK_INT(queued, big_frames * stride);
+    CHECK_INT(output[0], input[117 * 2]);
+    CHECK_INT(output[big_frames * 2 - 1], input[(117 + big_frames) * 2 - 1]);
+
+    /* Buffer maxsize smaller than requested must clamp cleanly without overflow */
+    queued = FakePipeWire_Play(512, (uint32_t)(64 * stride), false, output, sizeof(output));
+    CHECK_INT(queued, 64 * stride);
+
+    /* NULL dequeue must not crash or queue */
+    queued = FakePipeWire_Play(128, 0, true, NULL, 0);
+    CHECK_INT(queued, -1);
+
+    SDL_DestroyAudioStream(stream);
+    SDL_CloseAudioDevice(dev);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "default_changes_during_open", default_changes_during_open },
     { "daemon_quits_during_init", daemon_quits_during_init },
@@ -474,6 +569,8 @@ static const RegressionCase cases[] = {
     { "record_large_buffers", record_large_buffers },
     { "channel_order", channel_order },
     { "default_format", default_format },
+    { "sample_rate_negotiation", sample_rate_negotiation },
+    { "playback_quantum_pacing", playback_quantum_pacing },
     { NULL, NULL }
 };
 

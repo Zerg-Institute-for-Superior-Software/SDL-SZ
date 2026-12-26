@@ -27,6 +27,10 @@ typedef struct FakePipeWireNode
     const char *name;
     const char *description;
     enum spa_audio_format format; /* 0 if it has none, like a suspended node */
+    uint32_t rate;                /* active SPA_PARAM_Format rate (default 48000 if 0) */
+    uint32_t enum_range_default;  /* if non-zero, also emit SPA_PARAM_EnumFormat Range with this default */
+    uint32_t enum_choice_rate;    /* if non-zero, also emit SPA_PARAM_EnumFormat Enum with this default */
+    const char *prop_audio_rate;  /* if non-NULL, emit PW_KEY_AUDIO_RATE in node props */
 } FakePipeWireNode;
 
 #define FAKEPIPEWIRE_MAX_NODES 8
@@ -39,6 +43,7 @@ typedef struct FakePipeWireServer
     const char *default_source; /* the JSON value of default.audio.source */
 
     bool connection_lost; /* the daemon quits right after it has accepted the connection */
+    bool manual_playback; /* if true, playback process() only runs via FakePipeWire_Play() */
     void (*context_hook)(void); /* called when the client creates a context */
 
     /* What the client did */
@@ -54,6 +59,10 @@ extern void FakePipeWire_SetDefaultSink(const char *value, SDL_Semaphore *starte
 /* Passes one buffer of up to 64 KB with recorded data to the recording stream of the client and lets it handle
    that. Returns false if the client hasn't given the buffer back. */
 extern bool FakePipeWire_Record(const void *data, size_t size);
+
+/* Triggers one playback process callback with a given requested frame count (0 = unspecified) and buffer maxsize
+   (0 = default 64 KB). Optionally simulates NULL dequeue_buffer. Returns the queued chunk size, or -1 if not queued. */
+extern int FakePipeWire_Play(uint64_t requested_frames, uint32_t maxsize, bool fail_dequeue, void *out_data, size_t out_cap);
 
 /* Tells the client that a sink or source is gone. */
 extern void FakePipeWire_RemoveNode(uint32_t id);
