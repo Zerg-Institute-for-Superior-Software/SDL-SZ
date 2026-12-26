@@ -118,6 +118,17 @@ typedef struct
     // Shader support
     GL_ShaderContext *shaders;
 
+    // Streaming VBO support (OpenGL 1.5+ or GL_ARB_vertex_buffer_object)
+    bool GL_ARB_vertex_buffer_object_supported;
+    PFNGLGENBUFFERSARBPROC glGenBuffersARB;
+    PFNGLDELETEBUFFERSARBPROC glDeleteBuffersARB;
+    PFNGLBINDBUFFERARBPROC glBindBufferARB;
+    PFNGLBUFFERDATAARBPROC glBufferDataARB;
+    PFNGLBUFFERSUBDATAARBPROC glBufferSubDataARB;
+    GLuint vertex_buffers[8];
+    size_t vertex_buffer_size[8];
+    int current_vertex_buffer;
+
     GL_DrawStateCache drawstate;
 } GL_RenderData;
 
@@ -1418,8 +1429,8 @@ static void GL_InvalidateCachedState(SDL_Renderer *renderer)
 
 static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, void *vertices, size_t vertsize)
 {
-    // !!! FIXME: it'd be nice to use a vertex buffer instead of immediate mode...
     GL_RenderData *data = (GL_RenderData *)renderer->internal;
+    bool use_vbo = false;
 
     if (!GL_ActivateRenderer(renderer)) {
         return false;
@@ -1435,6 +1446,23 @@ static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
             data->drawstate.drawablew = w;
             data->drawstate.drawableh = h;
         }
+    }
+
+    if (data->GL_ARB_vertex_buffer_object_supported && vertsize > 0) {
+        const int vboidx = data->current_vertex_buffer;
+        const GLuint vbo = data->vertex_buffers[vboidx];
+
+        data->glBindBufferARB(GL_ARRAY_BUFFER_ARB, vbo);
+        if (data->vertex_buffer_size[vboidx] < vertsize) {
+            data->glBufferDataARB(GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)vertsize, vertices, GL_STREAM_DRAW_ARB);
+            data->vertex_buffer_size[vboidx] = vertsize;
+        } else {
+            // Orphan the current ring buffer storage before uploading to avoid GPU pipeline stalls
+            data->glBufferDataARB(GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)data->vertex_buffer_size[vboidx], NULL, GL_STREAM_DRAW_ARB);
+            data->glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 0, (GLsizeiptrARB)vertsize, vertices);
+        }
+        data->current_vertex_buffer = (vboidx + 1) % (int)SDL_arraysize(data->vertex_buffers);
+        use_vbo = true;
     }
 
 #ifdef SDL_PLATFORM_MACOS
@@ -1534,10 +1562,10 @@ static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
         {
             if (SetDrawState(data, cmd, SHADER_SOLID, NULL)) {
                 size_t count = cmd->data.draw.count;
-                const GLfloat *verts = (GLfloat *)(((Uint8 *)vertices) + cmd->data.draw.first);
+                const uintptr_t vert_addr = use_vbo ? (uintptr_t)cmd->data.draw.first : ((uintptr_t)vertices + cmd->data.draw.first);
 
                 // SetDrawState handles glEnableClientState.
-                data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 2, verts);
+                data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 2, (const GLvoid *)vert_addr);
 
                 if (count > 2) {
                     // joined lines cannot be grouped
@@ -1609,7 +1637,7 @@ static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
             }
 
             if (ret) {
-                const GLfloat *verts = (GLfloat *)(((Uint8 *)vertices) + cmd->data.draw.first);
+                const uintptr_t vert_addr = use_vbo ? (uintptr_t)cmd->data.draw.first : ((uintptr_t)vertices + cmd->data.draw.first);
                 int op = GL_TRIANGLES; // SDL_RENDERCMD_GEOMETRY
                 if (thiscmdtype == SDL_RENDERCMD_DRAW_POINTS) {
                     op = GL_POINTS;
@@ -1617,16 +1645,16 @@ static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
 
                 if (thiscmdtype == SDL_RENDERCMD_DRAW_POINTS) {
                     // SetDrawState handles glEnableClientState.
-                    data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 2, verts);
+                    data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 2, (const GLvoid *)vert_addr);
                 } else {
                     // SetDrawState handles glEnableClientState.
                     if (thistexture) {
-                        data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 8, verts + 0);
-                        data->glColorPointer(4, GL_FLOAT, sizeof(float) * 8, verts + 2);
-                        data->glTexCoordPointer(2, GL_FLOAT, sizeof(float) * 8, verts + 6);
+                        data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 8, (const GLvoid *)vert_addr);
+                        data->glColorPointer(4, GL_FLOAT, sizeof(float) * 8, (const GLvoid *)(vert_addr + sizeof(float) * 2));
+                        data->glTexCoordPointer(2, GL_FLOAT, sizeof(float) * 8, (const GLvoid *)(vert_addr + sizeof(float) * 6));
                     } else {
-                        data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 6, verts + 0);
-                        data->glColorPointer(4, GL_FLOAT, sizeof(float) * 6, verts + 2);
+                        data->glVertexPointer(2, GL_FLOAT, sizeof(float) * 6, (const GLvoid *)vert_addr);
+                        data->glColorPointer(4, GL_FLOAT, sizeof(float) * 6, (const GLvoid *)(vert_addr + sizeof(float) * 2));
                     }
                 }
 
@@ -1666,6 +1694,9 @@ static bool GL_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, v
     if (data->drawstate.texture_array) {
         data->glDisableClientState(GL_TEXTURE_COORD_ARRAY);
         data->drawstate.texture_array = false;
+    }
+    if (use_vbo) {
+        data->glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
     }
 
     return GL_CheckError("", renderer);
@@ -1782,6 +1813,10 @@ static void GL_DestroyRenderer(SDL_Renderer *renderer)
             // Uh oh, we don't have a safe way of removing ourselves from the callback chain, if it changed after we set our callback.
             // For now, just always replace the callback with the original one
             glDebugMessageCallbackARBFunc(data->next_error_callback, data->next_error_userparam);
+        }
+        if (data->GL_ARB_vertex_buffer_object_supported) {
+            data->glDeleteBuffersARB(SDL_arraysize(data->vertex_buffers), data->vertex_buffers);
+            data->GL_ARB_vertex_buffer_object_supported = false;
         }
         if (data->shaders) {
             GL_DestroyShaderContext(data->shaders);
@@ -1978,6 +2013,34 @@ static bool GL_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_Pr
     } else {
         data->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &value);
         SDL_SetNumberProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, value);
+    }
+
+    // Check for streaming VBO support (OpenGL 1.5+ or GL_ARB_vertex_buffer_object)
+    hint = SDL_GetHint("GL_ARB_vertex_buffer_object");
+    if (!hint || *hint != '0') {
+        if ((real_major > 1 || (real_major == 1 && real_minor >= 5)) ||
+            SDL_GL_ExtensionSupported("GL_ARB_vertex_buffer_object")) {
+            data->glGenBuffersARB = (PFNGLGENBUFFERSARBPROC)SDL_GL_GetProcAddress("glGenBuffers");
+            data->glDeleteBuffersARB = (PFNGLDELETEBUFFERSARBPROC)SDL_GL_GetProcAddress("glDeleteBuffers");
+            data->glBindBufferARB = (PFNGLBINDBUFFERARBPROC)SDL_GL_GetProcAddress("glBindBuffer");
+            data->glBufferDataARB = (PFNGLBUFFERDATAARBPROC)SDL_GL_GetProcAddress("glBufferData");
+            data->glBufferSubDataARB = (PFNGLBUFFERSUBDATAARBPROC)SDL_GL_GetProcAddress("glBufferSubData");
+            if (!data->glGenBuffersARB || !data->glDeleteBuffersARB || !data->glBindBufferARB ||
+                !data->glBufferDataARB || !data->glBufferSubDataARB) {
+                data->glGenBuffersARB = (PFNGLGENBUFFERSARBPROC)SDL_GL_GetProcAddress("glGenBuffersARB");
+                data->glDeleteBuffersARB = (PFNGLDELETEBUFFERSARBPROC)SDL_GL_GetProcAddress("glDeleteBuffersARB");
+                data->glBindBufferARB = (PFNGLBINDBUFFERARBPROC)SDL_GL_GetProcAddress("glBindBufferARB");
+                data->glBufferDataARB = (PFNGLBUFFERDATAARBPROC)SDL_GL_GetProcAddress("glBufferDataARB");
+                data->glBufferSubDataARB = (PFNGLBUFFERSUBDATAARBPROC)SDL_GL_GetProcAddress("glBufferSubDataARB");
+            }
+            if (data->glGenBuffersARB && data->glDeleteBuffersARB && data->glBindBufferARB &&
+                data->glBufferDataARB && data->glBufferSubDataARB) {
+                data->glGenBuffersARB(SDL_arraysize(data->vertex_buffers), data->vertex_buffers);
+                if (data->vertex_buffers[0] != 0) {
+                    data->GL_ARB_vertex_buffer_object_supported = true;
+                }
+            }
+        }
     }
 
     // Check for multitexture support

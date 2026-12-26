@@ -1661,10 +1661,20 @@ static void APIENTRY CheckingDrawArrays(GLenum mode, GLint first, GLsizei count)
     static const GLenum arrays[] = { GL_VERTEX_ARRAY, GL_COLOR_ARRAY, GL_TEXTURE_COORD_ARRAY };
     static const GLenum pointers[] = { GL_VERTEX_ARRAY_POINTER, GL_COLOR_ARRAY_POINTER, GL_TEXTURE_COORD_ARRAY_POINTER };
     static const GLenum strides[] = { GL_VERTEX_ARRAY_STRIDE, GL_COLOR_ARRAY_STRIDE, GL_TEXTURE_COORD_ARRAY_STRIDE };
+    static const GLenum buffer_bindings[] = {
+        0x8896, /* GL_VERTEX_ARRAY_BUFFER_BINDING */
+        0x8898, /* GL_COLOR_ARRAY_BUFFER_BINDING */
+        0x889A  /* GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING */
+    };
     const uintptr_t vertices = (uintptr_t)checked_renderer->vertex_data;
     const uintptr_t end = vertices + checked_renderer->vertex_data_used;
+    GLint bound_vbo = 0;
     bool valid = true;
     int i;
+
+    if (SDL_strcmp(driver, "opengl") == 0) {
+        AppGetIntegerv(0x8894 /* GL_ARRAY_BUFFER_BINDING */, &bound_vbo);
+    }
 
     for (i = 0; i < SDL_arraysize(arrays); ++i) {
         if (AppIsEnabled(arrays[i])) {
@@ -1673,7 +1683,15 @@ static void APIENTRY CheckingDrawArrays(GLenum mode, GLint first, GLsizei count)
 
             AppGetPointerv(pointers[i], &pointer);
             AppGetIntegerv(strides[i], &stride);
-            if ((uintptr_t)pointer < vertices || (uintptr_t)pointer + (uintptr_t)(first + count - 1) * stride >= end) {
+            if (bound_vbo != 0) {
+                GLint array_vbo = 0;
+                AppGetIntegerv(buffer_bindings[i], &array_vbo);
+                if (array_vbo != bound_vbo ||
+                    (uintptr_t)pointer + (uintptr_t)(first + count - 1) * stride >= checked_renderer->vertex_data_used) {
+                    printf("%s: array 0x%x is not in the current VBO vertices\n", driver, (unsigned int)arrays[i]);
+                    valid = false;
+                }
+            } else if ((uintptr_t)pointer < vertices || (uintptr_t)pointer + (uintptr_t)(first + count - 1) * stride >= end) {
                 printf("%s: array 0x%x is not in the current vertices\n", driver, (unsigned int)arrays[i]);
                 valid = false;
             }
@@ -1893,6 +1911,158 @@ static void window_shape_with_viewport(void)
     RunWithDrivers(ALL_GL, CheckWindowShape);
 }
 
+/* Streaming VBO ring buffer hooks and verification for the desktop OpenGL renderer */
+static PFNGLGENBUFFERSARBPROC RealGenBuffers;
+static PFNGLDELETEBUFFERSARBPROC RealDeleteBuffers;
+static PFNGLBINDBUFFERARBPROC RealBindBuffer;
+static PFNGLBUFFERDATAARBPROC RealBufferData;
+static PFNGLBUFFERSUBDATAARBPROC RealBufferSubData;
+
+static struct
+{
+    int gen_count;
+    int delete_count;
+    int bind_nonzero_count;
+    int bind_zero_count;
+    int orphan_count;
+    int subdata_count;
+    GLuint last_bound;
+} vbo_stats;
+
+static void APIENTRY HookedGenBuffers(GLsizei n, GLuint *buffers)
+{
+    vbo_stats.gen_count += n;
+    RealGenBuffers(n, buffers);
+}
+
+static void APIENTRY HookedDeleteBuffers(GLsizei n, const GLuint *buffers)
+{
+    int i;
+    for (i = 0; i < n; ++i) {
+        if (buffers[i] != 0) {
+            ++vbo_stats.delete_count;
+        }
+    }
+    RealDeleteBuffers(n, buffers);
+}
+
+static void APIENTRY HookedBindBuffer(GLenum target, GLuint buffer)
+{
+    if (target == GL_ARRAY_BUFFER_ARB) {
+        if (buffer != 0) {
+            ++vbo_stats.bind_nonzero_count;
+        } else {
+            ++vbo_stats.bind_zero_count;
+        }
+        vbo_stats.last_bound = buffer;
+    }
+    RealBindBuffer(target, buffer);
+}
+
+static void APIENTRY HookedBufferData(GLenum target, GLsizeiptrARB size, const GLvoid *data, GLenum usage)
+{
+    if (target == GL_ARRAY_BUFFER_ARB && data == NULL && size > 0) {
+        ++vbo_stats.orphan_count;
+    }
+    RealBufferData(target, size, data, usage);
+}
+
+static void APIENTRY HookedBufferSubData(GLenum target, GLintptrARB offset, GLsizeiptrARB size, const GLvoid *data)
+{
+    if (target == GL_ARRAY_BUFFER_ARB && size > 0) {
+        ++vbo_stats.subdata_count;
+    }
+    RealBufferSubData(target, offset, size, data);
+}
+
+static const FunctionHook vbo_hooks[] = {
+    { "glGenBuffers", (SDL_FunctionPointer)HookedGenBuffers, (SDL_FunctionPointer *)&RealGenBuffers },
+    { "glGenBuffersARB", (SDL_FunctionPointer)HookedGenBuffers, (SDL_FunctionPointer *)&RealGenBuffers },
+    { "glDeleteBuffers", (SDL_FunctionPointer)HookedDeleteBuffers, (SDL_FunctionPointer *)&RealDeleteBuffers },
+    { "glDeleteBuffersARB", (SDL_FunctionPointer)HookedDeleteBuffers, (SDL_FunctionPointer *)&RealDeleteBuffers },
+    { "glBindBuffer", (SDL_FunctionPointer)HookedBindBuffer, (SDL_FunctionPointer *)&RealBindBuffer },
+    { "glBindBufferARB", (SDL_FunctionPointer)HookedBindBuffer, (SDL_FunctionPointer *)&RealBindBuffer },
+    { "glBufferData", (SDL_FunctionPointer)HookedBufferData, (SDL_FunctionPointer *)&RealBufferData },
+    { "glBufferDataARB", (SDL_FunctionPointer)HookedBufferData, (SDL_FunctionPointer *)&RealBufferData },
+    { "glBufferSubData", (SDL_FunctionPointer)HookedBufferSubData, (SDL_FunctionPointer *)&RealBufferSubData },
+    { "glBufferSubDataARB", (SDL_FunctionPointer)HookedBufferSubData, (SDL_FunctionPointer *)&RealBufferSubData },
+    { NULL, NULL, NULL }
+};
+
+static void VerifyPrimitivesRender(SDL_Renderer *renderer)
+{
+    SDL_Texture *tex = CreateSolidTexture(renderer, SDL_PIXELFORMAT_RGBA32, 8, 8, 0xFF0000FFu);
+    const SDL_FRect quad = { 4.0f, 4.0f, 16.0f, 16.0f };
+    const SDL_FRect tex_dst = { 28.0f, 4.0f, 16.0f, 16.0f };
+    int frame;
+
+    for (frame = 0; frame < 12; ++frame) {
+        Clear(renderer, 0x000000);
+
+        /* Untextured filled rect (geometry) */
+        REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 255, 0, 255));
+        REQUIRE(SDL_RenderFillRect(renderer, &quad));
+
+        /* Textured quad */
+        REQUIRE(SDL_RenderTexture(renderer, tex, NULL, &tex_dst));
+
+        /* Lines */
+        REQUIRE(SDL_SetRenderDrawColor(renderer, 255, 255, 0, 255));
+        REQUIRE(SDL_RenderLine(renderer, 4.0f, 36.0f, 40.0f, 36.0f));
+
+        /* Points */
+        REQUIRE(SDL_SetRenderDrawColor(renderer, 0, 255, 255, 255));
+        REQUIRE(SDL_RenderPoint(renderer, 12.0f, 50.0f));
+
+        REQUIRE(SDL_FlushRenderer(renderer));
+    }
+
+    CHECK_PIXEL(renderer, 10, 10, 0x00ff00);
+    CHECK_PIXEL(renderer, 34, 10, 0xff0000);
+    CHECK_PIXEL(renderer, 20, 36, 0xffff00);
+    CHECK_PIXEL(renderer, 12, 50, 0x00ffff);
+    CHECK_PIXEL(renderer, 58, 58, 0x000000);
+
+    SDL_DestroyTexture(tex);
+}
+
+static void CheckStreamingVBO(void)
+{
+    SDL_Renderer *renderer;
+
+    /* 1. VBO streaming path enabled (default on GL 1.5+ / GL_ARB_vertex_buffer_object) */
+    SDL_zero(vbo_stats);
+    HookFunctions(vbo_hooks);
+    SDL_ResetHint("GL_ARB_vertex_buffer_object");
+    renderer = CreateRenderer();
+    VerifyPrimitivesRender(renderer);
+    CHECK_INT(vbo_stats.gen_count, 8);
+    CHECK(vbo_stats.bind_nonzero_count >= 12);
+    CHECK_INT(vbo_stats.bind_zero_count, vbo_stats.bind_nonzero_count);
+    CHECK_INT((int)vbo_stats.last_bound, 0);
+    CHECK(vbo_stats.orphan_count > 0);
+    CHECK(vbo_stats.subdata_count > 0);
+    DestroyRenderer(renderer);
+    CHECK_INT(vbo_stats.delete_count, 8);
+
+    /* 2. Client-side vertex array fallback when VBO support is disabled */
+    SDL_zero(vbo_stats);
+    SDL_SetHint("GL_ARB_vertex_buffer_object", "0");
+    renderer = CreateRenderer();
+    VerifyPrimitivesRender(renderer);
+    CHECK_INT(vbo_stats.gen_count, 0);
+    CHECK_INT(vbo_stats.bind_nonzero_count, 0);
+    DestroyRenderer(renderer);
+    static const FunctionHook no_hooks[] = { { NULL, NULL, NULL } };
+    SDL_ResetHint("GL_ARB_vertex_buffer_object");
+    HookFunctions(no_hooks);
+}
+
+static void streaming_vbo_rendering_and_fallback(void)
+{
+    RunWithDrivers(OPENGL, CheckStreamingVBO);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1922,6 +2092,7 @@ int main(int argc, char *argv[])
         { "draw_after_failed_target", draw_after_failed_target },
         { "destroy_indexed_texture_after_draw", destroy_indexed_texture_after_draw },
         { "window_shape_with_viewport", window_shape_with_viewport },
+        { "streaming_vbo_rendering_and_fallback", streaming_vbo_rendering_and_fallback },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);
