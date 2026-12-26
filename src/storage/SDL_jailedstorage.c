@@ -1305,7 +1305,9 @@ static int JailedPosix_OpenLeaf(
         if (saved_errno == ELOOP) {
             jail->stats.escape_attempts_blocked++;
             SDL_SetError("Jailed storage blocked symlink leaf (O_NOFOLLOW)");
-        } else if (!(creating && saved_errno == EEXIST)) {
+        } else if (creating && saved_errno == EEXIST) {
+            SDL_SetError("Jailed storage destination already exists");
+        } else {
             SDL_SetError("Jailed storage openat failed (errno=%d)", saved_errno);
         }
         errno = saved_errno;
