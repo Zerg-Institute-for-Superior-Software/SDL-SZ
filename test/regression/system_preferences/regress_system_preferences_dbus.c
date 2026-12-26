@@ -163,7 +163,7 @@ static void case_valid_portal_and_a11y_signals(void)
     {
         dbus_uint32_t c = 1u;
         DBusMessage *msg = MakeSettingChangedVariant("org.freedesktop.appearance", "contrast", "u", DBUS_TYPE_UINT32, &c);
-        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_HANDLED);
+        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_NOT_YET_HANDLED);
         CHECK(Test_Unix_GetSystemPreference(SDL_SYSTEM_PREFERENCE_HIGH_CONTRAST));
         dbus_message_unref(msg);
     }
@@ -172,7 +172,7 @@ static void case_valid_portal_and_a11y_signals(void)
     {
         double ts = 1.5;
         DBusMessage *msg = MakeSettingChangedVariant("org.gnome.desktop.interface", "text-scaling-factor", "d", DBUS_TYPE_DOUBLE, &ts);
-        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_HANDLED);
+        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_NOT_YET_HANDLED);
         CHECK(Test_Unix_GetSystemTextScale() == 1.5f);
         dbus_message_unref(msg);
     }
@@ -198,7 +198,7 @@ static void case_valid_portal_and_a11y_signals(void)
         REQUIRE(dbus_message_iter_close_container(&var, &st));
         REQUIRE(dbus_message_iter_close_container(&iter, &var));
 
-        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_HANDLED);
+        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_NOT_YET_HANDLED);
         SDL_Color col = { 0, 0, 0, 0 };
         CHECK(Test_Unix_GetSystemAccentColor(&col));
         CHECK_INT(col.r, 51);
@@ -229,7 +229,7 @@ static void case_valid_portal_and_a11y_signals(void)
         REQUIRE(dbus_message_iter_close_container(&arr, &entry));
         REQUIRE(dbus_message_iter_close_container(&iter, &arr));
 
-        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_HANDLED);
+        CHECK_INT(DBus_SystemPrefMessageFilter(NULL, msg, &dbus_ctx), DBUS_HANDLER_RESULT_NOT_YET_HANDLED);
         CHECK(Test_Unix_GetSystemPreference(SDL_SYSTEM_PREFERENCE_SCREEN_READER));
         dbus_message_unref(msg);
     }

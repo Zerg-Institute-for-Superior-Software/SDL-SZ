@@ -325,7 +325,9 @@ static DBusHandlerResult DBus_SystemPrefMessageFilter(DBusConnection *conn, DBus
             } else {
                 SDL_SendAppEvent(prop->event_type);
             }
-            return DBUS_HANDLER_RESULT_HANDLED;
+            /* Return NOT_YET_HANDLED for broadcast signals so downstream D-Bus filters
+             * (e.g. Wayland's cursor-size handler) still observe the same signal. */
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
         } else if (second_type == DBUS_TYPE_ARRAY) {
             // org.freedesktop.DBus.Properties.PropertiesChanged (s a{sv} as)
             DBusMessageIter array_iter;
@@ -349,7 +351,7 @@ static DBusHandlerResult DBus_SystemPrefMessageFilter(DBusConnection *conn, DBus
                         } else {
                             SDL_SendAppEvent(prop->event_type);
                         }
-                        return DBUS_HANDLER_RESULT_HANDLED;
+                        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
                     }
                 }
                 if (!dbus->message_iter_next(&array_iter)) {
