@@ -52,8 +52,15 @@ typedef int dsu_socket_t;
 #define DSU_POLL_TIMEOUT_MS         20
 #define DSU_KEEPALIVE_INTERVAL_MS   2000
 #define DSU_SLOT_TIMEOUT_MS         5000
+#define DSU_MAX_PACKETS_PER_POLL    64
 #define DSU_TOUCHPAD_WIDTH          1920.0f
 #define DSU_TOUCHPAD_HEIGHT         943.0f
+
+#ifdef SDL_PLATFORM_WINDOWS
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET 0x9800000Cu
+#endif
+#endif
 
 /* Wire little-endian helpers (alignment-safe, zero packed structs) */
 static Uint16 DSU_ReadU16LE(const Uint8 *p)
@@ -133,6 +140,7 @@ typedef int (WSAAPI *PFN_bind)(SOCKET, const struct sockaddr *, int);
 typedef int (WSAAPI *PFN_sendto)(SOCKET, const char *, int, int, const struct sockaddr *, int);
 typedef int (WSAAPI *PFN_recvfrom)(SOCKET, char *, int, int, struct sockaddr *, int *);
 typedef int (WSAAPI *PFN_ioctlsocket)(SOCKET, long, u_long *);
+typedef int (WSAAPI *PFN_WSAIoctl)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
 typedef int (WSAAPI *PFN_setsockopt)(SOCKET, int, int, const char *, int);
 typedef INT (WSAAPI *PFN_getaddrinfo)(PCSTR, PCSTR, const ADDRINFOA *, PADDRINFOA *);
 typedef VOID (WSAAPI *PFN_freeaddrinfo)(PADDRINFOA);
@@ -151,6 +159,7 @@ typedef struct DSU_WinsockAPI
     PFN_sendto sendto;
     PFN_recvfrom recvfrom;
     PFN_ioctlsocket ioctlsocket;
+    PFN_WSAIoctl WSAIoctl;
     PFN_setsockopt setsockopt;
     PFN_getaddrinfo getaddrinfo;
     PFN_freeaddrinfo freeaddrinfo;
@@ -243,6 +252,7 @@ struct joystick_hwdata
 };
 
 static DSU_Context *s_dsu_ctx = NULL;
+static void DSU_JoystickQuit(void);
 
 static bool DSU_InitSockets(DSU_Context *ctx)
 {
@@ -277,6 +287,8 @@ static bool DSU_InitSockets(DSU_Context *ctx)
     DSU_LOAD_WS(getaddrinfo);
     DSU_LOAD_WS(freeaddrinfo);
 #undef DSU_LOAD_WS
+    /* Optional: silence ICMP Port Unreachable -> WSAECONNRESET on UDP sockets */
+    ctx->ws.WSAIoctl = (PFN_WSAIoctl)SDL_LoadFunction(ctx->ws.dll, "WSAIoctl");
 
     if (ctx->ws.WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
         SDL_UnloadObject(ctx->ws.dll);
@@ -382,6 +394,13 @@ static dsu_socket_t DSU_CreateSocket(DSU_Context *ctx, Uint16 client_port, bool 
     if (ctx->ws.ioctlsocket(sock, FIONBIO, &mode) != 0) {
         DSU_CloseSocket(ctx, sock);
         return DSU_INVALID_SOCKET;
+    }
+    if (ctx->ws.WSAIoctl) {
+        BOOL new_behavior = FALSE;
+        DWORD bytes_returned = 0;
+        (void)ctx->ws.WSAIoctl(sock, SIO_UDP_CONNRESET,
+                               &new_behavior, (DWORD)sizeof(new_behavior),
+                               NULL, 0, &bytes_returned, NULL, NULL);
     }
 #else
     int flags;
@@ -519,14 +538,15 @@ static void DSU_ProcessControllerData(DSU_ServerConnection *conn, const Uint8 *b
     model = buf[22];
     conn_type = buf[23];
     battery = buf[30];
-    is_connected_state = (slot_state == DSU_STATE_CONNECTED);
+    /* Cemuhook DATA packet byte 31 is explicit is_connected flag (0 = inactive) */
+    is_connected_state = (slot_state == DSU_STATE_CONNECTED && buf[31] != 0);
 
     SDL_LockMutex(ctx->slots_mutex);
     slot = &conn->slots[slot_id];
 
     if (!is_connected_state) {
         if (slot->connected) {
-            slot->connected = false;
+            SDL_zerop(slot);
             state_changed = true;
         }
         SDL_UnlockMutex(ctx->slots_mutex);
@@ -538,6 +558,7 @@ static void DSU_ProcessControllerData(DSU_ServerConnection *conn, const Uint8 *b
     }
 
     if (!slot->connected) {
+        SDL_zerop(slot);
         slot->connected = true;
         slot->slot_id = slot_id;
         (void)SDL_snprintf(slot->name, sizeof(slot->name), "DSU Controller %d/%u", conn->server_index, (unsigned int)slot_id);
@@ -577,8 +598,19 @@ static void DSU_ProcessControllerData(DSU_ServerConnection *conn, const Uint8 *b
     slot->axes[1] = DSU_ScaleStickY(buf[41]);
     slot->axes[2] = DSU_ScaleStickX(buf[42]);
     slot->axes[3] = DSU_ScaleStickY(buf[43]);
-    slot->axes[4] = DSU_ScaleTrigger(buf[55]); /* analog_trigger_l2 */
-    slot->axes[5] = DSU_ScaleTrigger(buf[54]); /* analog_trigger_r2 */
+    {
+        /* Support both analog triggers (DualShock/DualSense) and digital-only triggers (Switch Pro/Joy-Con) */
+        Uint8 analog_l2 = buf[55];
+        Uint8 analog_r2 = buf[54];
+        if (analog_l2 == 0 && (btn2 & DSU_BUTTON_L2)) {
+            analog_l2 = 255;
+        }
+        if (analog_r2 == 0 && (btn2 & DSU_BUTTON_R2)) {
+            analog_r2 = 255;
+        }
+        slot->axes[4] = DSU_ScaleTrigger(analog_l2);
+        slot->axes[5] = DSU_ScaleTrigger(analog_r2);
+    }
 
     slot->hat = SDL_HAT_CENTERED;
     if (btn1 & DSU_BUTTON_DPAD_UP) slot->hat |= SDL_HAT_UP;
@@ -637,7 +669,7 @@ static void DSU_CheckKeepaliveAndTimeouts(DSU_ServerConnection *conn)
 
     SDL_zeroa(need_resub);
 
-    if (now >= conn->last_keepalive_time + DSU_KEEPALIVE_INTERVAL_MS) {
+    if ((now - conn->last_keepalive_time) >= DSU_KEEPALIVE_INTERVAL_MS) {
         conn->last_keepalive_time = now;
         do_keepalive = true;
     }
@@ -646,8 +678,8 @@ static void DSU_CheckKeepaliveAndTimeouts(DSU_ServerConnection *conn)
     for (i = 0; i < DSU_MAX_SLOTS; ++i) {
         DSU_ControllerSlot *slot = &conn->slots[i];
         if (slot->connected) {
-            if (now >= slot->last_packet_time + DSU_SLOT_TIMEOUT_MS) {
-                slot->connected = false;
+            if ((now - slot->last_packet_time) >= DSU_SLOT_TIMEOUT_MS) {
+                SDL_zerop(slot);
                 disconnected_any = true;
             } else if (do_keepalive) {
                 need_resub[i] = true;
@@ -714,14 +746,37 @@ static int SDLCALL DSU_ReceiverThread(void *data)
         }
 
         if (poll_rc > 0) {
-            /* Drain all ready datagrams */
-            for (;;) {
+            if (pfd.revents & POLLNVAL) {
+                break;
+            }
+#ifdef SDL_PLATFORM_WINDOWS
+            if (!(pfd.revents & POLLRDNORM)) {
+                if (pfd.revents & (POLLERR | POLLHUP)) {
+                    SDL_Delay(DSU_POLL_TIMEOUT_MS);
+                }
+                DSU_CheckKeepaliveAndTimeouts(conn);
+                continue;
+            }
+#else
+            if (!(pfd.revents & POLLIN)) {
+                if (pfd.revents & (POLLERR | POLLHUP)) {
+                    SDL_Delay(DSU_POLL_TIMEOUT_MS);
+                }
+                DSU_CheckKeepaliveAndTimeouts(conn);
+                continue;
+            }
+#endif
+            /* Drain a bounded batch of ready datagrams so floods cannot starve keepalives or SDL_Quit() */
+            for (int pkt_idx = 0; pkt_idx < DSU_MAX_PACKETS_PER_POLL && SDL_GetAtomicInt(&conn->running) != 0; ++pkt_idx) {
                 struct sockaddr_in sender;
                 int received;
 #ifdef SDL_PLATFORM_WINDOWS
                 int sender_len = (int)sizeof(sender);
                 received = ctx->ws.recvfrom(conn->sock, (char *)buffer, (int)sizeof(buffer), 0,
                                             (struct sockaddr *)&sender, &sender_len);
+                if (received < 0 && ctx->ws.WSAGetLastError() == WSAECONNRESET) {
+                    continue;
+                }
 #else
                 socklen_t sender_len = (socklen_t)sizeof(sender);
                 received = (int)recvfrom(conn->sock, buffer, sizeof(buffer), 0,
@@ -778,7 +833,7 @@ static int SDLCALL DSU_ReceiverThread(void *data)
                                     bool was_connected = false;
                                     SDL_LockMutex(ctx->slots_mutex);
                                     if (conn->slots[slot_id].connected) {
-                                        conn->slots[slot_id].connected = false;
+                                        SDL_zerop(&conn->slots[slot_id]);
                                         was_connected = true;
                                     }
                                     SDL_UnlockMutex(ctx->slots_mutex);
@@ -806,11 +861,18 @@ static int SDLCALL DSU_ReceiverThread(void *data)
 
 static bool DSU_ParsePort(const char *str, Uint16 *out_port, bool allow_zero)
 {
-    int val;
+    char *endptr = NULL;
+    long val;
     if (!str || !*str) {
         return false;
     }
-    val = SDL_atoi(str);
+    if (str[0] < '0' || str[0] > '9') {
+        return false;
+    }
+    val = SDL_strtol(str, &endptr, 10);
+    if (!endptr || *endptr != '\0') {
+        return false;
+    }
     if ((allow_zero && val == 0) || (val >= 1 && val <= 65535)) {
         *out_port = (Uint16)val;
         return true;
@@ -818,7 +880,7 @@ static bool DSU_ParsePort(const char *str, Uint16 *out_port, bool allow_zero)
     return false;
 }
 
-static void DSU_ParseServerEntry(const char *entry, Uint16 default_port, char *host_out, size_t host_size, Uint16 *port_out)
+static bool DSU_ParseServerEntry(const char *entry, Uint16 default_port, char *host_out, size_t host_size, Uint16 *port_out)
 {
     const char *start = entry;
     const char *end;
@@ -832,6 +894,9 @@ static void DSU_ParseServerEntry(const char *entry, Uint16 default_port, char *h
     while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
         end--;
     }
+    if (start >= end) {
+        return false;
+    }
 
     *port_out = default_port;
     colon = SDL_strchr(start, ':');
@@ -839,20 +904,24 @@ static void DSU_ParseServerEntry(const char *entry, Uint16 default_port, char *h
         char port_buf[16];
         size_t port_len = (size_t)(end - (colon + 1));
         host_len = (size_t)(colon - start);
-        if (port_len > 0 && port_len < sizeof(port_buf)) {
-            SDL_memcpy(port_buf, colon + 1, port_len);
-            port_buf[port_len] = '\0';
-            (void)DSU_ParsePort(port_buf, port_out, false);
+        if (host_len == 0 || port_len == 0 || port_len >= sizeof(port_buf)) {
+            return false;
+        }
+        SDL_memcpy(port_buf, colon + 1, port_len);
+        port_buf[port_len] = '\0';
+        if (!DSU_ParsePort(port_buf, port_out, false)) {
+            return false;
         }
     } else {
         host_len = (size_t)(end - start);
     }
 
-    if (host_len >= host_size) {
-        host_len = host_size - 1;
+    if (host_len == 0 || host_len >= host_size) {
+        return false;
     }
     SDL_memcpy(host_out, start, host_len);
     host_out[host_len] = '\0';
+    return true;
 }
 
 static bool DSU_JoystickInit(void)
@@ -915,40 +984,35 @@ static bool DSU_JoystickInit(void)
     token = SDL_strtok_r(server_list, ",", &saveptr);
     while (token && ctx->server_count < DSU_MAX_SERVERS) {
         DSU_ServerConnection *conn = &ctx->servers[ctx->server_count];
-        Uint16 bind_port = (ctx->client_port != 0) ? (Uint16)(ctx->client_port + (Uint16)ctx->server_count) : 0;
+        Uint16 bind_port = 0;
         Uint32 host_ipv4;
+
+        if (ctx->client_port != 0) {
+            Uint32 candidate = (Uint32)ctx->client_port + (Uint32)ctx->server_count;
+            if (candidate > 65535u) {
+                token = SDL_strtok_r(NULL, ",", &saveptr);
+                continue;
+            }
+            bind_port = (Uint16)candidate;
+        }
 
         conn->parent = ctx;
         conn->server_index = ctx->server_count;
-        DSU_ParseServerEntry(token, default_server_port,
-                             conn->server_address, sizeof(conn->server_address),
-                             &conn->server_port);
-
-        if (conn->server_address[0] != '\0' &&
+        if (DSU_ParseServerEntry(token, default_server_port,
+                                 conn->server_address, sizeof(conn->server_address),
+                                 &conn->server_port) &&
             DSU_ResolveServerAddress(ctx, conn->server_address, conn->server_port, &conn->server_addr)) {
             host_ipv4 = SDL_Swap32BE(conn->server_addr.sin_addr.s_addr);
             conn->server_is_loopback = ((host_ipv4 & 0xFF000000u) == 0x7F000000u);
 
             conn->sock = DSU_CreateSocket(ctx, bind_port, conn->server_is_loopback);
             if (conn->sock != DSU_INVALID_SOCKET) {
-                char thread_name[32];
                 conn->client_id = (Uint32)(SDL_GetTicksNS() ^ ((Uint64)(conn->server_index + 1) * 0x9E3779B9u));
                 if (conn->client_id == 0) {
                     conn->client_id = (Uint32)(conn->server_index + 1);
                 }
                 conn->last_keepalive_time = SDL_GetTicks();
-                SDL_SetAtomicInt(&conn->running, 1);
-
-                (void)SDL_snprintf(thread_name, sizeof(thread_name), "SDL_DSU_%d", conn->server_index);
-                conn->receiver_thread = SDL_CreateThread(DSU_ReceiverThread, thread_name, conn);
-                if (conn->receiver_thread) {
-                    DSU_RequestPortsInfo(conn);
-                    ctx->server_count++;
-                } else {
-                    SDL_SetAtomicInt(&conn->running, 0);
-                    DSU_CloseSocket(ctx, conn->sock);
-                    conn->sock = DSU_INVALID_SOCKET;
-                }
+                ctx->server_count++;
             }
         }
 
@@ -962,7 +1026,31 @@ static bool DSU_JoystickInit(void)
         return true;
     }
 
+    /* Publish context before starting receiver threads so early hotplug notifications never see NULL s_dsu_ctx */
     s_dsu_ctx = ctx;
+
+    {
+        int started = 0;
+        for (s = 0; s < ctx->server_count; ++s) {
+            DSU_ServerConnection *conn = &ctx->servers[s];
+            char thread_name[32];
+            SDL_SetAtomicInt(&conn->running, 1);
+            (void)SDL_snprintf(thread_name, sizeof(thread_name), "SDL_DSU_%d", conn->server_index);
+            conn->receiver_thread = SDL_CreateThread(DSU_ReceiverThread, thread_name, conn);
+            if (conn->receiver_thread) {
+                DSU_RequestPortsInfo(conn);
+                started++;
+            } else {
+                SDL_SetAtomicInt(&conn->running, 0);
+                DSU_CloseSocket(ctx, conn->sock);
+                conn->sock = DSU_INVALID_SOCKET;
+            }
+        }
+        if (started == 0) {
+            DSU_JoystickQuit();
+        }
+    }
+
     return true;
 }
 

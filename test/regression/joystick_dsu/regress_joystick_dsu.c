@@ -506,9 +506,209 @@ static void handshake_input_and_spoof_rejection(void)
 #endif
 }
 
+typedef struct DSUFloodArgs
+{
+    test_socket_t sock;
+    struct sockaddr_in dest;
+    SDL_AtomicInt stop;
+} DSUFloodArgs;
+
+static int SDLCALL dsu_udp_flood_thread(void *userdata)
+{
+    DSUFloodArgs *args = (DSUFloodArgs *)userdata;
+    Uint8 junk[DSU_HEADER_SIZE];
+    SDL_memset(junk, 0x55, sizeof(junk));
+    while (SDL_GetAtomicInt(&args->stop) == 0) {
+#ifdef SDL_PLATFORM_WINDOWS
+        (void)sendto(args->sock, (const char *)junk, (int)sizeof(junk), 0,
+                     (const struct sockaddr *)&args->dest, (int)sizeof(args->dest));
+#else
+        (void)sendto(args->sock, junk, sizeof(junk), 0,
+                     (const struct sockaddr *)&args->dest, (socklen_t)sizeof(args->dest));
+#endif
+    }
+    return 0;
+}
+
+static void reconnect_digital_triggers_multiserver_and_flood(void)
+{
+#ifdef SDL_PLATFORM_WINDOWS
+    WSADATA wsa_data;
+    CHECK(WSAStartup(MAKEWORD(2, 2), &wsa_data) == 0);
+#endif
+    Uint16 server1_port = 0;
+    Uint16 server2_port = 0;
+    Uint16 unused_default_port = 0;
+    test_socket_t server1_sock = bind_loopback_udp(&server1_port);
+    test_socket_t server2_sock = bind_loopback_udp(&server2_port);
+    test_socket_t unused_sock = bind_loopback_udp(&unused_default_port);
+    char hint_servers[128];
+    char def_port_str[16];
+    Uint8 rx[512];
+    struct sockaddr_in client1_addr;
+    struct sockaddr_in client2_addr;
+    Uint8 pkt[DSU_DATA_PACKET_SIZE];
+    int n;
+
+    /* 1. Malformed host:badport must NOT silently fall back to SDL_HINT_DSU_SERVER_PORT */
+    (void)SDL_snprintf(def_port_str, sizeof(def_port_str), "%u", (unsigned int)unused_default_port);
+    (void)SDL_snprintf(hint_servers, sizeof(hint_servers),
+                       "127.0.0.1:notaport,127.0.0.1:%u,127.0.0.1:%u",
+                       (unsigned int)server1_port, (unsigned int)server2_port);
+
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    SDL_SetHint(SDL_HINT_JOYSTICK_DSU, "1");
+    SDL_SetHint(SDL_HINT_DSU_SERVER, hint_servers);
+    SDL_SetHint(SDL_HINT_DSU_SERVER_PORT, def_port_str);
+    SDL_SetHint(SDL_HINT_DSU_CLIENT_PORT, "notaport");
+
+    CHECK(SDL_Init(SDL_INIT_GAMEPAD));
+
+    /* Both valid servers must receive PORTS_INFO; unused_default_port must NOT receive anything */
+    SDL_zero(client1_addr);
+    SDL_zero(client2_addr);
+    n = recv_udp_timeout(server1_sock, rx, (int)sizeof(rx), &client1_addr, 2000);
+    CHECK(n == DSU_PORTS_INFO_REQ_SIZE);
+    n = recv_udp_timeout(server2_sock, rx, (int)sizeof(rx), &client2_addr, 2000);
+    CHECK(n == DSU_PORTS_INFO_REQ_SIZE);
+    {
+        struct sockaddr_in dummy_from;
+        n = recv_udp_timeout(unused_sock, rx, (int)sizeof(rx), &dummy_from, 100);
+        CHECK(n <= 0);
+    }
+
+    /* 2. Connect slot 0 on server 1 as FULL_GYRO with digital L2/R2 fallback (analog bytes 0) */
+    build_data_packet(pkt, 0, DSU_STATE_CONNECTED, 1, 0,
+                      DSU_BUTTON_L2 | DSU_BUTTON_R2, 0, 0, 1000000ULL);
+    pkt[54] = 0; /* analog R2 = 0 */
+    pkt[55] = 0; /* analog L2 = 0 */
+    sign_server_packet(pkt, sizeof(pkt), DSU_PROTOCOL_VERSION,
+                       DSU_DATA_PACKET_SIZE - DSU_COMMON_HEADER_SIZE, DSU_MSG_DATA);
+    send_udp(server1_sock, &client1_addr, pkt, sizeof(pkt));
+
+    /* Also send packet on server 2 with state=CONNECTED but byte 31 (is_connected) == 0 -> must NOT connect */
+    build_data_packet(pkt, 0, DSU_STATE_CONNECTED, 1, 0, 0, 0, 0, 0);
+    pkt[31] = 0;
+    sign_server_packet(pkt, sizeof(pkt), DSU_PROTOCOL_VERSION,
+                       DSU_DATA_PACKET_SIZE - DSU_COMMON_HEADER_SIZE, DSU_MSG_DATA);
+    send_udp(server2_sock, &client2_addr, pkt, sizeof(pkt));
+
+    SDL_JoystickID id1 = 0;
+    {
+        Uint64 deadline = SDL_GetTicks() + 2000;
+        while (SDL_GetTicks() < deadline) {
+            SDL_UpdateJoysticks();
+            id1 = find_dsu_joystick();
+            if (id1 != 0) {
+                break;
+            }
+            SDL_Delay(10);
+        }
+    }
+    CHECK(id1 != 0);
+
+    /* Ensure only 1 DSU joystick connected (server 2's is_connected==0 packet was ignored) */
+    {
+        int count = 0;
+        int dsu_count = 0;
+        SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+        for (int i = 0; ids && i < count; ++i) {
+            const char *path = SDL_GetJoystickPathForID(ids[i]);
+            if (path && SDL_strncmp(path, "dsu://", 6) == 0) {
+                dsu_count++;
+            }
+        }
+        SDL_free(ids);
+        CHECK_INT(dsu_count, 1);
+    }
+
+    {
+        SDL_Gamepad *gp = SDL_OpenGamepad(id1);
+        REQUIRE(gp != NULL);
+        SDL_UpdateJoysticks();
+        CHECK(SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO));
+        CHECK(SDL_GamepadHasSensor(gp, SDL_SENSOR_ACCEL));
+        /* Digital L2/R2 bits must drive trigger axes when analog bytes are 0 */
+        CHECK_INT(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER), SDL_JOYSTICK_AXIS_MAX);
+        CHECK_INT(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), SDL_JOYSTICK_AXIS_MAX);
+        SDL_CloseGamepad(gp);
+    }
+
+    /* 3. Disconnect slot 0 and reconnect as DSU_MODEL_NO_GYRO with motion_ts=0:
+     *    must NOT inherit stale has_gyro / has_accel capabilities from previous controller! */
+    build_data_packet(pkt, 0, DSU_STATE_DISCONNECTED, 2, 0, 0, 0, 0, 0);
+    send_udp(server1_sock, &client1_addr, pkt, sizeof(pkt));
+    {
+        Uint64 deadline = SDL_GetTicks() + 2000;
+        while (SDL_GetTicks() < deadline) {
+            SDL_UpdateJoysticks();
+            if (find_dsu_joystick() == 0) {
+                break;
+            }
+            SDL_Delay(10);
+        }
+        CHECK(find_dsu_joystick() == 0);
+    }
+
+    build_data_packet(pkt, 0, DSU_STATE_CONNECTED, 3, 0, 0, 0, 0, 0);
+    pkt[22] = DSU_MODEL_NO_GYRO;
+    sign_server_packet(pkt, sizeof(pkt), DSU_PROTOCOL_VERSION,
+                       DSU_DATA_PACKET_SIZE - DSU_COMMON_HEADER_SIZE, DSU_MSG_DATA);
+    send_udp(server1_sock, &client1_addr, pkt, sizeof(pkt));
+
+    {
+        SDL_JoystickID id_nogyro = 0;
+        Uint64 deadline = SDL_GetTicks() + 2000;
+        while (SDL_GetTicks() < deadline) {
+            SDL_UpdateJoysticks();
+            id_nogyro = find_dsu_joystick();
+            if (id_nogyro != 0) {
+                break;
+            }
+            SDL_Delay(10);
+        }
+        REQUIRE(id_nogyro != 0);
+        SDL_Gamepad *gp = SDL_OpenGamepad(id_nogyro);
+        REQUIRE(gp != NULL);
+        CHECK(!SDL_GamepadHasSensor(gp, SDL_SENSOR_GYRO));
+        CHECK(!SDL_GamepadHasSensor(gp, SDL_SENSOR_ACCEL));
+        SDL_CloseGamepad(gp);
+    }
+
+    /* 4. UDP flood during joystick shutdown must NOT hang DSU_ReceiverThread */
+    {
+        DSUFloodArgs flood;
+        SDL_Thread *flooder;
+        Uint64 freq = SDL_GetPerformanceFrequency();
+        Uint64 t0, t1, elapsed_ms;
+        flood.sock = server1_sock;
+        flood.dest = client1_addr;
+        SDL_SetAtomicInt(&flood.stop, 0);
+        flooder = SDL_CreateThread(dsu_udp_flood_thread, "dsu_flood", &flood);
+        REQUIRE(flooder != NULL);
+        SDL_Delay(30);
+        t0 = SDL_GetPerformanceCounter();
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK);
+        t1 = SDL_GetPerformanceCounter();
+        elapsed_ms = (freq > 0 && t1 >= t0) ? ((t1 - t0) * 1000ULL) / freq : 0;
+        SDL_SetAtomicInt(&flood.stop, 1);
+        SDL_WaitThread(flooder, NULL);
+        SDL_Quit();
+        CHECK(elapsed_ms < 1500);
+    }
+
+    test_closesocket(unused_sock);
+    test_closesocket(server2_sock);
+    test_closesocket(server1_sock);
+#ifdef SDL_PLATFORM_WINDOWS
+    WSACleanup();
+#endif
+}
+
 static const RegressionCase cases[] = {
     { "disabled_by_default", disabled_by_default },
     { "handshake_input_and_spoof_rejection", handshake_input_and_spoof_rejection },
+    { "reconnect_digital_triggers_multiserver_and_flood", reconnect_digital_triggers_multiserver_and_flood },
     { NULL, NULL }
 };
 

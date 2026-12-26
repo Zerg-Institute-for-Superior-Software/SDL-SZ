@@ -485,6 +485,7 @@ if(DOS)
   set(SDL_RENDER_GPU       OFF)
   set(SDL_TRAY             OFF)
   set(SDL_PROCESS          OFF)
+  set(SDL_DSU_JOYSTICK     OFF)
 endif()
 
 if (NGAGE)
@@ -1525,7 +1526,7 @@ if(SDL_JOYSTICK)
       "${SDL3_SOURCE_DIR}/src/joystick/virtual/*.h"
     )
   endif()
-  if(SDL_DSU_JOYSTICK AND NOT (EMSCRIPTEN OR VITA OR PSP OR PS2 OR N3DS OR NGAGE))
+  if(SDL_DSU_JOYSTICK AND NOT (EMSCRIPTEN OR VITA OR PSP OR PS2 OR N3DS OR NGAGE OR DOS))
     set(HAVE_DSU_JOYSTICK TRUE)
     set(SDL_JOYSTICK_DSU 1)
     sdl_glob_sources(

@@ -14,5 +14,6 @@ if(SDL_JOYSTICK_DSU)
         CASES
             disabled_by_default
             handshake_input_and_spoof_rejection
+            reconnect_digital_triggers_multiserver_and_flood
     )
 endif()
