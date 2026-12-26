@@ -21,6 +21,7 @@
 #include "SDL_internal.h"
 
 #include "SDL_audiodsp_c.h"
+#include "../cpuinfo/SDL_cpuinfo_c.h"
 
 #ifdef SDL_SSE2_INTRINSICS
 #include <emmintrin.h>
@@ -93,8 +94,42 @@ static SDL_INLINE float ClampF(float v, float lo, float hi)
 }
 
 /* ========================================================================= */
-/* Multi-ISA SIMD 16-Tap FIR Dot Product (AVX-512/AVX2/SSE2/SVE2/NEON/RVV)   */
+/* Multi-ISA SIMD Sanitization, FIR Dot Product, Biquad & FDN Helpers        */
 /* ========================================================================= */
+
+#ifdef SDL_SSE2_INTRINSICS
+static SDL_INLINE __m128 SDL_TARGETING("sse2") SanitizeVec4_SSE2(__m128 v)
+{
+    const __m128i abs_mask = _mm_set1_epi32(0x7FFFFFFF);
+    const __m128i min_norm = _mm_set1_epi32(0x1E7FFFFF); /* abs_u >= 0x1E800000 */
+    const __m128i inf_bits = _mm_set1_epi32(0x7F800000); /* abs_u <  0x7F800000 */
+    const __m128i abs_u = _mm_and_si128(_mm_castps_si128(v), abs_mask);
+    const __m128i valid = _mm_and_si128(_mm_cmpgt_epi32(abs_u, min_norm), _mm_cmpgt_epi32(inf_bits, abs_u));
+    return _mm_and_ps(v, _mm_castsi128_ps(valid));
+}
+#endif
+
+#ifdef SDL_AVX2_INTRINSICS
+static SDL_INLINE __m256 SDL_TARGETING("avx2") SanitizeVec8_AVX2(__m256 v)
+{
+    const __m256i abs_mask = _mm256_set1_epi32(0x7FFFFFFF);
+    const __m256i min_norm = _mm256_set1_epi32(0x1E7FFFFF);
+    const __m256i inf_bits = _mm256_set1_epi32(0x7F800000);
+    const __m256i abs_u = _mm256_and_si256(_mm256_castps_si256(v), abs_mask);
+    const __m256i valid = _mm256_and_si256(_mm256_cmpgt_epi32(abs_u, min_norm), _mm256_cmpgt_epi32(inf_bits, abs_u));
+    return _mm256_and_ps(v, _mm256_castsi256_ps(valid));
+}
+#endif
+
+#ifdef SDL_NEON_INTRINSICS
+static SDL_INLINE float32x4_t SanitizeVec4_NEON(float32x4_t v)
+{
+    const uint32x4_t abs_u = vandq_u32(vreinterpretq_u32_f32(v), vdupq_n_u32(0x7FFFFFFFu));
+    const uint32x4_t ge_min = vcgeq_u32(abs_u, vdupq_n_u32(0x1E800000u));
+    const uint32x4_t lt_inf = vcltq_u32(abs_u, vdupq_n_u32(0x7F800000u));
+    return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(v), vandq_u32(ge_min, lt_inf)));
+}
+#endif
 
 static float DotProduct16_Scalar(const float *a, const float *b)
 {
@@ -104,62 +139,6 @@ static float DotProduct16_Scalar(const float *a, const float *b)
     float s3 = a[12] * b[12] + a[13] * b[13] + a[14] * b[14] + a[15] * b[15];
     return (s0 + s1) + (s2 + s3);
 }
-
-#ifdef SDL_SSE2_INTRINSICS
-static float SDL_TARGETING("sse2") DotProduct16_SSE2(const float *a, const float *b)
-{
-    __m128 v0 = _mm_mul_ps(_mm_loadu_ps(a + 0), _mm_loadu_ps(b + 0));
-    __m128 v1 = _mm_mul_ps(_mm_loadu_ps(a + 4), _mm_loadu_ps(b + 4));
-    __m128 v2 = _mm_mul_ps(_mm_loadu_ps(a + 8), _mm_loadu_ps(b + 8));
-    __m128 v3 = _mm_mul_ps(_mm_loadu_ps(a + 12), _mm_loadu_ps(b + 12));
-    __m128 sum = _mm_add_ps(_mm_add_ps(v0, v1), _mm_add_ps(v2, v3));
-    __m128 shuf = _mm_shuffle_ps(sum, sum, _MM_SHUFFLE(2, 3, 0, 1));
-    sum = _mm_add_ps(sum, shuf);
-    shuf = _mm_movehl_ps(shuf, sum);
-    sum = _mm_add_ss(sum, shuf);
-    return _mm_cvtss_f32(sum);
-}
-#endif
-
-#ifdef SDL_AVX2_INTRINSICS
-static float SDL_TARGETING("avx2") DotProduct16_AVX2(const float *a, const float *b)
-{
-    __m256 v0 = _mm256_mul_ps(_mm256_loadu_ps(a + 0), _mm256_loadu_ps(b + 0));
-    __m256 v1 = _mm256_mul_ps(_mm256_loadu_ps(a + 8), _mm256_loadu_ps(b + 8));
-    __m256 s8 = _mm256_add_ps(v0, v1);
-    __m128 lo = _mm256_castps256_ps128(s8);
-    __m128 hi = _mm256_extractf128_ps(s8, 1);
-    __m128 sum = _mm_add_ps(lo, hi);
-    __m128 shuf = _mm_shuffle_ps(sum, sum, _MM_SHUFFLE(2, 3, 0, 1));
-    sum = _mm_add_ps(sum, shuf);
-    shuf = _mm_movehl_ps(shuf, sum);
-    sum = _mm_add_ss(sum, shuf);
-    const float result = _mm_cvtss_f32(sum);
-    _mm256_zeroupper();
-    return result;
-}
-#endif
-
-#ifdef SDL_AVX512F_INTRINSICS
-static float SDL_TARGETING("avx512f") DotProduct16_AVX512F(const float *a, const float *b)
-{
-    const __m512 prod = _mm512_mul_ps(_mm512_loadu_ps(a), _mm512_loadu_ps(b));
-    return _mm512_reduce_add_ps(prod);
-}
-#endif
-
-#ifdef SDL_NEON_INTRINSICS
-static float DotProduct16_NEON(const float *a, const float *b)
-{
-    float32x4_t v0 = vmulq_f32(vld1q_f32(a + 0), vld1q_f32(b + 0));
-    float32x4_t v1 = vmulq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4));
-    float32x4_t v2 = vmulq_f32(vld1q_f32(a + 8), vld1q_f32(b + 8));
-    float32x4_t v3 = vmulq_f32(vld1q_f32(a + 12), vld1q_f32(b + 12));
-    float32x4_t sum = vaddq_f32(vaddq_f32(v0, v1), vaddq_f32(v2, v3));
-    float32x2_t s2 = vadd_f32(vget_low_f32(sum), vget_high_f32(sum));
-    return vget_lane_f32(vpadd_f32(s2, s2), 0);
-}
-#endif
 
 #ifdef SDL_AUDIODSP_HAS_SVE2
 static float SDL_TARGETING("arch=armv8-a+sve2") DotProduct16_SVE2(const float *a, const float *b)
@@ -448,10 +427,26 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
     float rz = fx * uy - fy * ux;
     float rlen = SanitizeSample(SDL_sqrtf(rx * rx + ry * ry + rz * rz));
     if (rlen < 1e-5f) {
-        rx = 1.0f; ry = 0.0f; rz = 0.0f;
+        /* forward and up are collinear: build a perpendicular right axis from a non-collinear world axis */
+        const float ax = (SDL_fabsf(fy) < 0.9f) ? 0.0f : 1.0f;
+        const float ay = (SDL_fabsf(fy) < 0.9f) ? 1.0f : 0.0f;
+        const float az = 0.0f;
+        rx = fy * az - fz * ay;
+        ry = fz * ax - fx * az;
+        rz = fx * ay - fy * ax;
+        rlen = SanitizeSample(SDL_sqrtf(rx * rx + ry * ry + rz * rz));
+        if (rlen < 1e-5f) {
+            rx = 1.0f; ry = 0.0f; rz = 0.0f;
+        } else {
+            rx /= rlen; ry /= rlen; rz /= rlen;
+        }
     } else {
         rx /= rlen; ry /= rlen; rz /= rlen;
     }
+    /* Re-orthonormalize up = cross(right, forward) so pitched listeners have exact elevation */
+    ux = ry * fz - rz * fy;
+    uy = rz * fx - rx * fz;
+    uz = rx * fy - ry * fx;
 
     float azimuth = 0.0f;
     float elevation = 0.0f;
@@ -494,11 +489,12 @@ static void ComputeHRTFSnapshot(int sample_rate, int channels, const SDL_AudioHR
     const float master = gain_valid ? ClampF(p->gain, 0.0f, 16.0f) : 1.0f;
     out->attenuation_gain = ClampF(SanitizeSample(atten), 0.0f, 4.0f) * master;
 
-    /* Woodworth spherical head ITD (head radius 0.0875m, c = 343 m/s -> max ~0.66ms) */
+    /* Woodworth spherical head ITD (head radius 0.0875m, c = 343 m/s -> max ~0.66ms at +/-90 deg, 0 at front and rear) */
     const float raw_c = SanitizeSample(p->speed_of_sound);
     const float c = (raw_c > 10.0f) ? ClampF(raw_c, 10.0f, 10000.0f) : 343.0f;
     const float abs_az = SDL_fabsf(azimuth);
-    const float itd_sec = (0.0875f / c) * (abs_az + SDL_sinf(abs_az)) * SDL_cosf(elevation);
+    const float lateral_az = (abs_az > 0.5f * SDL_DSP_PI) ? (SDL_DSP_PI - abs_az) : abs_az;
+    const float itd_sec = (0.0875f / c) * (lateral_az + SDL_sinf(lateral_az)) * SDL_cosf(elevation);
     const float itd_samples = ClampF(SanitizeSample(itd_sec * (float)sample_rate), 0.0f, 64.0f);
     if (azimuth >= 0.0f) {
         /* Sound on right -> left ear delayed */
@@ -813,21 +809,24 @@ static float ReadDelayLinear(const float *ring, Uint32 write_pos, float delay_sa
     return ring[idx0] * (1.0f - frac) + ring[idx1] * frac;
 }
 
-#define DEFINE_PROCESS_HRTF3D_LOOP(SUFFIX, DOT16_EXPR)                                                             \
-static void ProcessHRTF3D_##SUFFIX(SDL_AudioDSPNode *node, const HRTFSnapshot *p, const float *in, int in_ch,      \
-                                   float *out, Uint32 frames)                                                      \
+#define DEFINE_PROCESS_HRTF3D_LOOP(SUFFIX, TARGET_ATTR, HOIST_IR, DOT16_L_EXPR, DOT16_R_EXPR, EPILOGUE)            \
+static void TARGET_ATTR ProcessHRTF3D_##SUFFIX(SDL_AudioDSPNode *node, const HRTFSnapshot *p, const float *in,     \
+                                               int in_ch, float *out, Uint32 frames)                               \
 {                                                                                                                  \
     const float inv_ch = 1.0f / (float)in_ch;                                                                      \
     const int out_ch = node->channels;                                                                             \
     const bool doppler_active = (SDL_fabsf(p->doppler_ratio - 1.0f) >= 1e-5f);                                     \
     const float doppler_step = 1.0f - p->doppler_ratio;                                                            \
+    const float gain = inv_ch * p->attenuation_gain;                                                               \
+    HOIST_IR                                                                                                       \
                                                                                                                    \
     for (Uint32 i = 0; i < frames; ++i) {                                                                          \
+        const size_t in_base = (size_t)i * (size_t)in_ch;                                                          \
         float mono = 0.0f;                                                                                         \
         for (int c = 0; c < in_ch; ++c) {                                                                          \
-            mono += SanitizeSample(in[i * (Uint32)in_ch + (Uint32)c]);                                             \
+            mono += SanitizeSample(in[in_base + (size_t)c]);                                                       \
         }                                                                                                          \
-        mono *= inv_ch * p->attenuation_gain;                                                                      \
+        mono *= gain;                                                                                              \
                                                                                                                    \
         node->itd_write_pos = (node->itd_write_pos + 1u) & SDL_DSP_ITD_DELAY_MASK;                                 \
         node->itd_ring[node->itd_write_pos] = mono;                                                                \
@@ -860,39 +859,128 @@ static void ProcessHRTF3D_##SUFFIX(SDL_AudioDSPNode *node, const HRTFSnapshot *p
         node->fir_hist_r[pos] = sr;                                                                                \
         node->fir_hist_r[pos + SDL_DSP_HRTF_TAPS] = sr;                                                            \
                                                                                                                    \
-        const float out_l = SanitizeSample(DOT16_EXPR(&node->fir_hist_l[pos], p->ir_l));                           \
-        const float out_r = SanitizeSample(DOT16_EXPR(&node->fir_hist_r[pos], p->ir_r));                           \
+        const float *hl = &node->fir_hist_l[pos];                                                                  \
+        const float *hr = &node->fir_hist_r[pos];                                                                  \
+        const float out_l = SanitizeSample(DOT16_L_EXPR);                                                          \
+        const float out_r = SanitizeSample(DOT16_R_EXPR);                                                          \
                                                                                                                    \
+        const size_t out_base = (size_t)i * (size_t)out_ch;                                                        \
         if (out_ch == 2) {                                                                                         \
-            out[i * 2u + 0u] = out_l;                                                                              \
-            out[i * 2u + 1u] = out_r;                                                                              \
+            out[out_base + 0u] = out_l;                                                                            \
+            out[out_base + 1u] = out_r;                                                                            \
         } else {                                                                                                   \
             const float colored = 0.5f * (out_l + out_r);                                                          \
             for (int c = 0; c < out_ch; ++c) {                                                                     \
-                out[i * (Uint32)out_ch + (Uint32)c] = colored * p->channel_gains[c];                               \
+                out[out_base + (size_t)c] = colored * p->channel_gains[c];                                         \
             }                                                                                                      \
         }                                                                                                          \
     }                                                                                                              \
+    EPILOGUE                                                                                                       \
 }
 
-DEFINE_PROCESS_HRTF3D_LOOP(Scalar, DotProduct16_Scalar)
+DEFINE_PROCESS_HRTF3D_LOOP(Scalar, , , DotProduct16_Scalar(hl, p->ir_l), DotProduct16_Scalar(hr, p->ir_r), )
+
 #ifdef SDL_SSE2_INTRINSICS
-DEFINE_PROCESS_HRTF3D_LOOP(SSE2, DotProduct16_SSE2)
+static SDL_INLINE float SDL_TARGETING("sse2") HSum4_SSE2(__m128 sum)
+{
+    __m128 shuf = _mm_shuffle_ps(sum, sum, _MM_SHUFFLE(2, 3, 0, 1));
+    sum = _mm_add_ps(sum, shuf);
+    shuf = _mm_movehl_ps(shuf, sum);
+    sum = _mm_add_ss(sum, shuf);
+    return _mm_cvtss_f32(sum);
+}
+DEFINE_PROCESS_HRTF3D_LOOP(
+    SSE2,
+    SDL_TARGETING("sse2"),
+    const __m128 irl0 = _mm_loadu_ps(p->ir_l + 0);
+    const __m128 irl1 = _mm_loadu_ps(p->ir_l + 4);
+    const __m128 irl2 = _mm_loadu_ps(p->ir_l + 8);
+    const __m128 irl3 = _mm_loadu_ps(p->ir_l + 12);
+    const __m128 irr0 = _mm_loadu_ps(p->ir_r + 0);
+    const __m128 irr1 = _mm_loadu_ps(p->ir_r + 4);
+    const __m128 irr2 = _mm_loadu_ps(p->ir_r + 8);
+    const __m128 irr3 = _mm_loadu_ps(p->ir_r + 12);,
+    HSum4_SSE2(_mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(hl + 0), irl0), _mm_mul_ps(_mm_loadu_ps(hl + 4), irl1)),
+                          _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(hl + 8), irl2), _mm_mul_ps(_mm_loadu_ps(hl + 12), irl3)))),
+    HSum4_SSE2(_mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(hr + 0), irr0), _mm_mul_ps(_mm_loadu_ps(hr + 4), irr1)),
+                          _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(hr + 8), irr2), _mm_mul_ps(_mm_loadu_ps(hr + 12), irr3)))),
+    )
 #endif
+
 #ifdef SDL_AVX2_INTRINSICS
-DEFINE_PROCESS_HRTF3D_LOOP(AVX2, DotProduct16_AVX2)
+static SDL_INLINE float SDL_TARGETING("avx2") HSum8_AVX2(__m256 s8)
+{
+    const __m128 lo = _mm256_castps256_ps128(s8);
+    const __m128 hi = _mm256_extractf128_ps(s8, 1);
+    __m128 sum = _mm_add_ps(lo, hi);
+    __m128 shuf = _mm_shuffle_ps(sum, sum, _MM_SHUFFLE(2, 3, 0, 1));
+    sum = _mm_add_ps(sum, shuf);
+    shuf = _mm_movehl_ps(shuf, sum);
+    sum = _mm_add_ss(sum, shuf);
+    return _mm_cvtss_f32(sum);
+}
+DEFINE_PROCESS_HRTF3D_LOOP(
+    AVX2,
+    SDL_TARGETING("avx2"),
+    const __m256 irl0 = _mm256_loadu_ps(p->ir_l + 0);
+    const __m256 irl1 = _mm256_loadu_ps(p->ir_l + 8);
+    const __m256 irr0 = _mm256_loadu_ps(p->ir_r + 0);
+    const __m256 irr1 = _mm256_loadu_ps(p->ir_r + 8);,
+    HSum8_AVX2(_mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(hl + 0), irl0), _mm256_mul_ps(_mm256_loadu_ps(hl + 8), irl1))),
+    HSum8_AVX2(_mm256_add_ps(_mm256_mul_ps(_mm256_loadu_ps(hr + 0), irr0), _mm256_mul_ps(_mm256_loadu_ps(hr + 8), irr1))),
+    _mm256_zeroupper();)
+DEFINE_PROCESS_HRTF3D_LOOP(
+    AVX2_FMA,
+    SDL_TARGETING("avx2,fma"),
+    const __m256 irl0 = _mm256_loadu_ps(p->ir_l + 0);
+    const __m256 irl1 = _mm256_loadu_ps(p->ir_l + 8);
+    const __m256 irr0 = _mm256_loadu_ps(p->ir_r + 0);
+    const __m256 irr1 = _mm256_loadu_ps(p->ir_r + 8);,
+    HSum8_AVX2(_mm256_fmadd_ps(_mm256_loadu_ps(hl + 8), irl1, _mm256_mul_ps(_mm256_loadu_ps(hl + 0), irl0))),
+    HSum8_AVX2(_mm256_fmadd_ps(_mm256_loadu_ps(hr + 8), irr1, _mm256_mul_ps(_mm256_loadu_ps(hr + 0), irr0))),
+    _mm256_zeroupper();)
 #endif
+
 #ifdef SDL_AVX512F_INTRINSICS
-DEFINE_PROCESS_HRTF3D_LOOP(AVX512F, DotProduct16_AVX512F)
+DEFINE_PROCESS_HRTF3D_LOOP(
+    AVX512F,
+    SDL_TARGETING("avx512f"),
+    const __m512 irl = _mm512_loadu_ps(p->ir_l);
+    const __m512 irr = _mm512_loadu_ps(p->ir_r);,
+    _mm512_reduce_add_ps(_mm512_mul_ps(_mm512_loadu_ps(hl), irl)),
+    _mm512_reduce_add_ps(_mm512_mul_ps(_mm512_loadu_ps(hr), irr)),
+    _mm256_zeroupper();)
 #endif
+
 #ifdef SDL_NEON_INTRINSICS
-DEFINE_PROCESS_HRTF3D_LOOP(NEON, DotProduct16_NEON)
+static SDL_INLINE float HSum4_NEON(float32x4_t sum)
+{
+    const float32x2_t s2 = vadd_f32(vget_low_f32(sum), vget_high_f32(sum));
+    return vget_lane_f32(vpadd_f32(s2, s2), 0);
+}
+DEFINE_PROCESS_HRTF3D_LOOP(
+    NEON,
+    ,
+    const float32x4_t irl0 = vld1q_f32(p->ir_l + 0);
+    const float32x4_t irl1 = vld1q_f32(p->ir_l + 4);
+    const float32x4_t irl2 = vld1q_f32(p->ir_l + 8);
+    const float32x4_t irl3 = vld1q_f32(p->ir_l + 12);
+    const float32x4_t irr0 = vld1q_f32(p->ir_r + 0);
+    const float32x4_t irr1 = vld1q_f32(p->ir_r + 4);
+    const float32x4_t irr2 = vld1q_f32(p->ir_r + 8);
+    const float32x4_t irr3 = vld1q_f32(p->ir_r + 12);,
+    HSum4_NEON(vaddq_f32(vmlaq_f32(vmulq_f32(vld1q_f32(hl + 0), irl0), vld1q_f32(hl + 4), irl1),
+                         vmlaq_f32(vmulq_f32(vld1q_f32(hl + 8), irl2), vld1q_f32(hl + 12), irl3))),
+    HSum4_NEON(vaddq_f32(vmlaq_f32(vmulq_f32(vld1q_f32(hr + 0), irr0), vld1q_f32(hr + 4), irr1),
+                         vmlaq_f32(vmulq_f32(vld1q_f32(hr + 8), irr2), vld1q_f32(hr + 12), irr3))),
+    )
 #endif
+
 #ifdef SDL_AUDIODSP_HAS_SVE2
-DEFINE_PROCESS_HRTF3D_LOOP(SVE2, DotProduct16_SVE2)
+DEFINE_PROCESS_HRTF3D_LOOP(SVE2, , , DotProduct16_SVE2(hl, p->ir_l), DotProduct16_SVE2(hr, p->ir_r), )
 #endif
 #ifdef SDL_RVV_INTRINSICS
-DEFINE_PROCESS_HRTF3D_LOOP(RVV, DotProduct16_RVV)
+DEFINE_PROCESS_HRTF3D_LOOP(RVV, , , DotProduct16_RVV(hl, p->ir_l), DotProduct16_RVV(hr, p->ir_r), )
 #endif
 #undef DEFINE_PROCESS_HRTF3D_LOOP
 
@@ -910,7 +998,11 @@ static void ProcessHRTF3D(SDL_AudioDSPNode *node, const HRTFSnapshot *p, const f
 #endif
 #ifdef SDL_AVX2_INTRINSICS
     if (SDL_HasAVX2()) {
-        ProcessHRTF3D_AVX2(node, p, in, in_ch, out, frames);
+        if (SDL_HasFMA3()) {
+            ProcessHRTF3D_AVX2_FMA(node, p, in, in_ch, out, frames);
+        } else {
+            ProcessHRTF3D_AVX2(node, p, in, in_ch, out, frames);
+        }
         return;
     }
 #endif
@@ -941,25 +1033,270 @@ static void ProcessHRTF3D(SDL_AudioDSPNode *node, const HRTFSnapshot *p, const f
     ProcessHRTF3D_Scalar(node, p, in, in_ch, out, frames);
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2,fma") ProcessBiquad8_AVX2_FMA(SDL_AudioDSPNode *node, const BiquadSnapshot *p, const float *in, float *out, Uint32 frames)
+{
+    const __m256 vb0 = _mm256_set1_ps(p->b0);
+    const __m256 vb1 = _mm256_set1_ps(p->b1);
+    const __m256 vb2 = _mm256_set1_ps(p->b2);
+    const __m256 va1 = _mm256_set1_ps(p->a1);
+    const __m256 va2 = _mm256_set1_ps(p->a2);
+    __m256 vz1 = _mm256_loadu_ps(node->bq_z1);
+    __m256 vz2 = _mm256_loadu_ps(node->bq_z2);
+
+    for (Uint32 i = 0; i < frames; ++i) {
+        const size_t base = (size_t)i * 8u;
+        const __m256 x = SanitizeVec8_AVX2(_mm256_loadu_ps(in + base));
+        const __m256 y = SanitizeVec8_AVX2(_mm256_fmadd_ps(vb0, x, vz1));
+        vz1 = SanitizeVec8_AVX2(_mm256_fnmadd_ps(va1, y, _mm256_fmadd_ps(vb1, x, vz2)));
+        vz2 = SanitizeVec8_AVX2(_mm256_fnmadd_ps(va2, y, _mm256_mul_ps(vb2, x)));
+        _mm256_storeu_ps(out + base, y);
+    }
+
+    _mm256_storeu_ps(node->bq_z1, vz1);
+    _mm256_storeu_ps(node->bq_z2, vz2);
+    _mm256_zeroupper();
+}
+#endif
+
+#ifdef SDL_SSE2_INTRINSICS
+static void SDL_TARGETING("sse2") ProcessBiquad2_SSE2(SDL_AudioDSPNode *node, const BiquadSnapshot *p, const float *in, float *out, Uint32 frames)
+{
+    const __m128 vb0 = _mm_set1_ps(p->b0);
+    const __m128 vb1 = _mm_set1_ps(p->b1);
+    const __m128 vb2 = _mm_set1_ps(p->b2);
+    const __m128 va1 = _mm_set1_ps(p->a1);
+    const __m128 va2 = _mm_set1_ps(p->a2);
+    __m128 vz1 = _mm_castpd_ps(_mm_load_sd((const double *)node->bq_z1));
+    __m128 vz2 = _mm_castpd_ps(_mm_load_sd((const double *)node->bq_z2));
+
+    for (Uint32 i = 0; i < frames; ++i) {
+        const size_t base = (size_t)i * 2u;
+        const __m128 x = SanitizeVec4_SSE2(_mm_castpd_ps(_mm_load_sd((const double *)(in + base))));
+        const __m128 y = SanitizeVec4_SSE2(_mm_add_ps(_mm_mul_ps(vb0, x), vz1));
+        vz1 = SanitizeVec4_SSE2(_mm_add_ps(_mm_sub_ps(_mm_mul_ps(vb1, x), _mm_mul_ps(va1, y)), vz2));
+        vz2 = SanitizeVec4_SSE2(_mm_sub_ps(_mm_mul_ps(vb2, x), _mm_mul_ps(va2, y)));
+        _mm_store_sd((double *)(out + base), _mm_castps_pd(y));
+    }
+
+    _mm_store_sd((double *)node->bq_z1, _mm_castps_pd(vz1));
+    _mm_store_sd((double *)node->bq_z2, _mm_castps_pd(vz2));
+}
+
+static void SDL_TARGETING("sse2") ProcessBiquad6_SSE2(SDL_AudioDSPNode *node, const BiquadSnapshot *p, const float *in, float *out, Uint32 frames)
+{
+    const __m128 vb0 = _mm_set1_ps(p->b0);
+    const __m128 vb1 = _mm_set1_ps(p->b1);
+    const __m128 vb2 = _mm_set1_ps(p->b2);
+    const __m128 va1 = _mm_set1_ps(p->a1);
+    const __m128 va2 = _mm_set1_ps(p->a2);
+    __m128 vz1_lo = _mm_loadu_ps(node->bq_z1 + 0);
+    __m128 vz2_lo = _mm_loadu_ps(node->bq_z2 + 0);
+    __m128 vz1_hi = _mm_castpd_ps(_mm_load_sd((const double *)(node->bq_z1 + 4)));
+    __m128 vz2_hi = _mm_castpd_ps(_mm_load_sd((const double *)(node->bq_z2 + 4)));
+
+    for (Uint32 i = 0; i < frames; ++i) {
+        const size_t base = (size_t)i * 6u;
+        const __m128 x_lo = SanitizeVec4_SSE2(_mm_loadu_ps(in + base));
+        const __m128 y_lo = SanitizeVec4_SSE2(_mm_add_ps(_mm_mul_ps(vb0, x_lo), vz1_lo));
+        vz1_lo = SanitizeVec4_SSE2(_mm_add_ps(_mm_sub_ps(_mm_mul_ps(vb1, x_lo), _mm_mul_ps(va1, y_lo)), vz2_lo));
+        vz2_lo = SanitizeVec4_SSE2(_mm_sub_ps(_mm_mul_ps(vb2, x_lo), _mm_mul_ps(va2, y_lo)));
+        _mm_storeu_ps(out + base, y_lo);
+
+        const __m128 x_hi = SanitizeVec4_SSE2(_mm_castpd_ps(_mm_load_sd((const double *)(in + base + 4u))));
+        const __m128 y_hi = SanitizeVec4_SSE2(_mm_add_ps(_mm_mul_ps(vb0, x_hi), vz1_hi));
+        vz1_hi = SanitizeVec4_SSE2(_mm_add_ps(_mm_sub_ps(_mm_mul_ps(vb1, x_hi), _mm_mul_ps(va1, y_hi)), vz2_hi));
+        vz2_hi = SanitizeVec4_SSE2(_mm_sub_ps(_mm_mul_ps(vb2, x_hi), _mm_mul_ps(va2, y_hi)));
+        _mm_store_sd((double *)(out + base + 4u), _mm_castps_pd(y_hi));
+    }
+
+    _mm_storeu_ps(node->bq_z1 + 0, vz1_lo);
+    _mm_storeu_ps(node->bq_z2 + 0, vz2_lo);
+    _mm_store_sd((double *)(node->bq_z1 + 4), _mm_castps_pd(vz1_hi));
+    _mm_store_sd((double *)(node->bq_z2 + 4), _mm_castps_pd(vz2_hi));
+}
+
+static void SDL_TARGETING("sse2") ProcessBiquad8_SSE2(SDL_AudioDSPNode *node, const BiquadSnapshot *p, const float *in, float *out, Uint32 frames)
+{
+    const __m128 vb0 = _mm_set1_ps(p->b0);
+    const __m128 vb1 = _mm_set1_ps(p->b1);
+    const __m128 vb2 = _mm_set1_ps(p->b2);
+    const __m128 va1 = _mm_set1_ps(p->a1);
+    const __m128 va2 = _mm_set1_ps(p->a2);
+    __m128 vz1_lo = _mm_loadu_ps(node->bq_z1 + 0);
+    __m128 vz2_lo = _mm_loadu_ps(node->bq_z2 + 0);
+    __m128 vz1_hi = _mm_loadu_ps(node->bq_z1 + 4);
+    __m128 vz2_hi = _mm_loadu_ps(node->bq_z2 + 4);
+
+    for (Uint32 i = 0; i < frames; ++i) {
+        const size_t base = (size_t)i * 8u;
+        const __m128 x_lo = SanitizeVec4_SSE2(_mm_loadu_ps(in + base));
+        const __m128 y_lo = SanitizeVec4_SSE2(_mm_add_ps(_mm_mul_ps(vb0, x_lo), vz1_lo));
+        vz1_lo = SanitizeVec4_SSE2(_mm_add_ps(_mm_sub_ps(_mm_mul_ps(vb1, x_lo), _mm_mul_ps(va1, y_lo)), vz2_lo));
+        vz2_lo = SanitizeVec4_SSE2(_mm_sub_ps(_mm_mul_ps(vb2, x_lo), _mm_mul_ps(va2, y_lo)));
+        _mm_storeu_ps(out + base, y_lo);
+
+        const __m128 x_hi = SanitizeVec4_SSE2(_mm_loadu_ps(in + base + 4u));
+        const __m128 y_hi = SanitizeVec4_SSE2(_mm_add_ps(_mm_mul_ps(vb0, x_hi), vz1_hi));
+        vz1_hi = SanitizeVec4_SSE2(_mm_add_ps(_mm_sub_ps(_mm_mul_ps(vb1, x_hi), _mm_mul_ps(va1, y_hi)), vz2_hi));
+        vz2_hi = SanitizeVec4_SSE2(_mm_sub_ps(_mm_mul_ps(vb2, x_hi), _mm_mul_ps(va2, y_hi)));
+        _mm_storeu_ps(out + base + 4u, y_hi);
+    }
+
+    _mm_storeu_ps(node->bq_z1 + 0, vz1_lo);
+    _mm_storeu_ps(node->bq_z2 + 0, vz2_lo);
+    _mm_storeu_ps(node->bq_z1 + 4, vz1_hi);
+    _mm_storeu_ps(node->bq_z2 + 4, vz2_hi);
+}
+#endif
+
 static void ProcessBiquad(SDL_AudioDSPNode *node, const BiquadSnapshot *p, const float *in, float *out, Uint32 frames)
 {
     const int ch = node->channels;
     const float b0 = p->b0, b1 = p->b1, b2 = p->b2, a1 = p->a1, a2 = p->a2;
 
+    if (!SDL_GetAtomicInt(&g_dsp_force_scalar)) {
+#ifdef SDL_AVX2_INTRINSICS
+        if (ch == 8 && SDL_HasAVX2() && SDL_HasFMA3()) {
+            ProcessBiquad8_AVX2_FMA(node, p, in, out, frames);
+            return;
+        }
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+        if (SDL_HasSSE2()) {
+            if (ch == 2) {
+                ProcessBiquad2_SSE2(node, p, in, out, frames);
+                return;
+            } else if (ch == 6) {
+                ProcessBiquad6_SSE2(node, p, in, out, frames);
+                return;
+            } else if (ch == 8) {
+                ProcessBiquad8_SSE2(node, p, in, out, frames);
+                return;
+            }
+        }
+#endif
+    }
+
+    if (ch == 1) {
+        float z1 = node->bq_z1[0];
+        float z2 = node->bq_z2[0];
+        for (Uint32 i = 0; i < frames; ++i) {
+            const float x = SanitizeSample(in[i]);
+            const float y = SanitizeSample(b0 * x + z1);
+            z1 = SanitizeSample(b1 * x - a1 * y + z2);
+            z2 = SanitizeSample(b2 * x - a2 * y);
+            out[i] = y;
+        }
+        node->bq_z1[0] = z1;
+        node->bq_z2[0] = z2;
+        return;
+    }
+
     for (Uint32 i = 0; i < frames; ++i) {
-        const Uint32 base = i * (Uint32)ch;
+        const size_t base = (size_t)i * (size_t)ch;
         for (int c = 0; c < ch; ++c) {
-            const float x = SanitizeSample(in[base + (Uint32)c]);
+            const float x = SanitizeSample(in[base + (size_t)c]);
             const float y = SanitizeSample(b0 * x + node->bq_z1[c]);
             node->bq_z1[c] = SanitizeSample(b1 * x - a1 * y + node->bq_z2[c]);
             node->bq_z2[c] = SanitizeSample(b2 * x - a2 * y);
-            out[base + (Uint32)c] = y;
+            out[base + (size_t)c] = y;
         }
     }
 }
 
+#ifdef SDL_SSE2_INTRINSICS
+static void SDL_TARGETING("sse2") ProcessFDNReverb_SSE2(SDL_AudioDSPNode *node, const ReverbSnapshot *p, const float *in, float *out, Uint32 frames)
+{
+    const int ch = node->channels;
+    const __m128 v_fb = _mm_set1_ps(p->feedback);
+    const __m128 v_damp = _mm_set1_ps(p->damping);
+    const __m128 v_one_minus_damp = _mm_set1_ps(1.0f - p->damping);
+    const __m128 v_half = _mm_set1_ps(0.5f);
+    const __m128 sign_alt = _mm_set_ps(-0.0f, 0.0f, -0.0f, 0.0f);
+    const __m128 sign_hi = _mm_set_ps(-0.0f, -0.0f, 0.0f, 0.0f);
+    const float wet = p->wet;
+    const float dry = p->dry;
+
+    float * const b0 = node->fdn_buf[0];
+    float * const b1 = node->fdn_buf[1];
+    float * const b2 = node->fdn_buf[2];
+    float * const b3 = node->fdn_buf[3];
+    const Uint32 l0 = node->fdn_len[0], l1 = node->fdn_len[1], l2 = node->fdn_len[2], l3 = node->fdn_len[3];
+    Uint32 p0 = node->fdn_pos[0], p1 = node->fdn_pos[1], p2 = node->fdn_pos[2], p3 = node->fdn_pos[3];
+    __m128 v_lp = _mm_loadu_ps(node->fdn_lp);
+
+    for (Uint32 i = 0; i < frames; ++i) {
+        const size_t base = (size_t)i * (size_t)ch;
+        const float x0 = SanitizeSample(in[base]);
+        const float x1 = (ch >= 2) ? SanitizeSample(in[base + 1u]) : x0;
+        const float mono_in = 0.5f * (x0 + x1);
+
+        const __m128 d = _mm_set_ps(b3[p3], b2[p2], b1[p1], b0[p0]);
+        v_lp = SanitizeVec4_SSE2(_mm_add_ps(_mm_mul_ps(d, v_one_minus_damp), _mm_mul_ps(v_lp, v_damp)));
+
+        /* 4-wide Hadamard butterfly: mixed = 0.5 * H4 * v_lp */
+        const __m128 even = _mm_shuffle_ps(v_lp, v_lp, _MM_SHUFFLE(2, 2, 0, 0));
+        const __m128 odd = _mm_xor_ps(_mm_shuffle_ps(v_lp, v_lp, _MM_SHUFFLE(3, 3, 1, 1)), sign_alt);
+        const __m128 abcd = _mm_add_ps(even, odd);
+        const __m128 lo_dup = _mm_movelh_ps(abcd, abcd);
+        const __m128 hi_dup = _mm_xor_ps(_mm_movehl_ps(abcd, abcd), sign_hi);
+        const __m128 v_mixed = _mm_mul_ps(v_half, _mm_add_ps(lo_dup, hi_dup));
+
+        __m128 v_feed;
+        if (ch <= 2) {
+            v_feed = _mm_set_ps(x1, x0, x1, x0);
+        } else {
+            float feed[4] = { x0, x1, 0.0f, 0.0f };
+            for (int c = 2; c < ch; ++c) {
+                const float xc = SanitizeSample(in[base + (size_t)c]);
+                const float weight = (c == 3 && ch >= 6) ? 0.25f : 0.70710678f;
+                feed[c & 3] += xc * weight;
+            }
+            v_feed = _mm_loadu_ps(feed);
+        }
+
+        const __m128 v_write = SanitizeVec4_SSE2(_mm_add_ps(v_feed, _mm_mul_ps(v_mixed, v_fb)));
+        float wbuf[4], mbuf[4];
+        _mm_storeu_ps(wbuf, v_write);
+        _mm_storeu_ps(mbuf, v_mixed);
+
+        b0[p0] = wbuf[0]; if (++p0 >= l0) p0 = 0;
+        b1[p1] = wbuf[1]; if (++p1 >= l1) p1 = 0;
+        b2[p2] = wbuf[2]; if (++p2 >= l2) p2 = 0;
+        b3[p3] = wbuf[3]; if (++p3 >= l3) p3 = 0;
+
+        const float wet_l = 0.5f * (mbuf[0] + mbuf[2]);
+        const float wet_r = 0.5f * (mbuf[1] + mbuf[3]);
+
+        if (ch == 1) {
+            out[base] = SanitizeSample(mono_in * dry + 0.5f * (wet_l + wet_r) * wet);
+        } else {
+            out[base + 0u] = SanitizeSample(x0 * dry + wet_l * wet);
+            out[base + 1u] = SanitizeSample(x1 * dry + wet_r * wet);
+            for (int c = 2; c < ch; ++c) {
+                const float xc = SanitizeSample(in[base + (size_t)c]);
+                out[base + (size_t)c] = SanitizeSample(xc * dry + mbuf[c & 3] * wet);
+            }
+        }
+    }
+
+    _mm_storeu_ps(node->fdn_lp, v_lp);
+    node->fdn_pos[0] = p0;
+    node->fdn_pos[1] = p1;
+    node->fdn_pos[2] = p2;
+    node->fdn_pos[3] = p3;
+}
+#endif
+
 static void ProcessFDNReverb(SDL_AudioDSPNode *node, const ReverbSnapshot *p, const float *in, float *out, Uint32 frames)
 {
+#ifdef SDL_SSE2_INTRINSICS
+    if (!SDL_GetAtomicInt(&g_dsp_force_scalar) && SDL_HasSSE2()) {
+        ProcessFDNReverb_SSE2(node, p, in, out, frames);
+        return;
+    }
+#endif
     const int ch = node->channels;
     const float fb = p->feedback;
     const float damp = p->damping;
@@ -968,7 +1305,7 @@ static void ProcessFDNReverb(SDL_AudioDSPNode *node, const ReverbSnapshot *p, co
     const float dry = p->dry;
 
     for (Uint32 i = 0; i < frames; ++i) {
-        const Uint32 base = i * (Uint32)ch;
+        const size_t base = (size_t)i * (size_t)ch;
         const float x0 = SanitizeSample(in[base]);
         const float x1 = (ch >= 2) ? SanitizeSample(in[base + 1u]) : x0;
         const float mono_in = 0.5f * (x0 + x1);
@@ -997,7 +1334,7 @@ static void ProcessFDNReverb(SDL_AudioDSPNode *node, const ReverbSnapshot *p, co
             feed[2] = 0.0f;
             feed[3] = 0.0f;
             for (int c = 2; c < ch; ++c) {
-                const float xc = SanitizeSample(in[base + (Uint32)c]);
+                const float xc = SanitizeSample(in[base + (size_t)c]);
                 /* Keep LFE (ch 3 in 5.1/7.1) gently attenuated so sub-bass does not muddy reverb */
                 const float weight = (c == 3 && ch >= 6) ? 0.25f : 0.70710678f;
                 feed[c & 3] += xc * weight;
@@ -1021,8 +1358,8 @@ static void ProcessFDNReverb(SDL_AudioDSPNode *node, const ReverbSnapshot *p, co
             out[base + 0u] = SanitizeSample(x0 * dry + wet_l * wet);
             out[base + 1u] = SanitizeSample(x1 * dry + wet_r * wet);
             for (int c = 2; c < ch; ++c) {
-                const float xc = SanitizeSample(in[base + (Uint32)c]);
-                out[base + (Uint32)c] = SanitizeSample(xc * dry + mixed[c & 3] * wet);
+                const float xc = SanitizeSample(in[base + (size_t)c]);
+                out[base + (size_t)c] = SanitizeSample(xc * dry + mixed[c & 3] * wet);
             }
         }
     }
@@ -1036,11 +1373,11 @@ static void ProcessLimiter(SDL_AudioDSPNode *node, const LimiterSnapshot *p, con
     float env = node->limiter_env;
 
     for (Uint32 i = 0; i < frames; ++i) {
-        const Uint32 base = i * (Uint32)ch;
+        const size_t base = (size_t)i * (size_t)ch;
         float s_buf[SDL_DSP_MAX_CHANNELS];
         float peak = 0.0f;
         for (int c = 0; c < ch; ++c) {
-            const float s = SanitizeSample(in[base + (Uint32)c]);
+            const float s = SanitizeSample(in[base + (size_t)c]);
             s_buf[c] = s;
             const float a = SDL_fabsf(s);
             if (a > peak) {
@@ -1062,7 +1399,7 @@ static void ProcessLimiter(SDL_AudioDSPNode *node, const LimiterSnapshot *p, con
             } else if (s < -ceil) {
                 s = -ceil;
             }
-            out[base + (Uint32)c] = s;
+            out[base + (size_t)c] = s;
         }
     }
 
@@ -1082,9 +1419,16 @@ bool SDL_ProcessAudioDSPNode(SDL_AudioDSPNode *node, const float *input, int in_
     AcquireParamSnapshotRT(node, &snap);
 
     switch (node->type) {
-    case SDL_AUDIO_DSP_HRTF_3D:
-        ProcessHRTF3D(node, &snap.hrtf, input, in_channels, output, num_frames);
+    case SDL_AUDIO_DSP_HRTF_3D: {
+        const float *effective_input = input;
+        if (input == output && in_channels < node->channels) {
+            float *moved = output + (size_t)num_frames * (size_t)(node->channels - in_channels);
+            SDL_memmove(moved, input, (size_t)num_frames * (size_t)in_channels * sizeof(float));
+            effective_input = moved;
+        }
+        ProcessHRTF3D(node, &snap.hrtf, effective_input, in_channels, output, num_frames);
         return true;
+    }
     case SDL_AUDIO_DSP_BIQUAD:
         if (in_channels != node->channels) {
             return SDL_SetError("Biquad node expects %d input channels, got %d", node->channels, in_channels);
@@ -1158,6 +1502,43 @@ bool SDL_AddAudioGraphNode(SDL_AudioGraph *graph, SDL_AudioDSPNode *node)
     return true;
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static double SDL_TARGETING("avx2,fma") AccumulateSumSq_AVX2_FMA(const float *buf, size_t count)
+{
+    size_t s = 0;
+    __m256d acc0 = _mm256_setzero_pd();
+    __m256d acc1 = _mm256_setzero_pd();
+    for (; s + 8 <= count; s += 8) {
+        const __m256d d0 = _mm256_cvtps_pd(_mm_loadu_ps(buf + s));
+        const __m256d d1 = _mm256_cvtps_pd(_mm_loadu_ps(buf + s + 4));
+        acc0 = _mm256_fmadd_pd(d0, d0, acc0);
+        acc1 = _mm256_fmadd_pd(d1, d1, acc1);
+    }
+    const __m256d sum4 = _mm256_add_pd(acc0, acc1);
+    const __m128d sum2 = _mm_add_pd(_mm256_castpd256_pd128(sum4), _mm256_extractf128_pd(sum4, 1));
+    double total = _mm_cvtsd_f64(_mm_add_sd(sum2, _mm_unpackhi_pd(sum2, sum2)));
+    _mm256_zeroupper();
+    for (; s < count; ++s) {
+        total += (double)buf[s] * (double)buf[s];
+    }
+    return total;
+}
+#endif
+
+static double AccumulateSumSq(const float *buf, size_t count)
+{
+#ifdef SDL_AVX2_INTRINSICS
+    if (!SDL_GetAtomicInt(&g_dsp_force_scalar) && count >= 8 && SDL_HasAVX2() && SDL_HasFMA3()) {
+        return AccumulateSumSq_AVX2_FMA(buf, count);
+    }
+#endif
+    double total = 0.0;
+    for (size_t s = 0; s < count; ++s) {
+        total += (double)buf[s] * (double)buf[s];
+    }
+    return total;
+}
+
 bool SDL_ProcessAudioGraph(SDL_AudioGraph *graph, const float *input, int in_channels, float *output, Uint32 num_frames)
 {
     if (!graph || !input || !output || in_channels <= 0 || in_channels > SDL_DSP_MAX_CHANNELS) {
@@ -1169,19 +1550,36 @@ bool SDL_ProcessAudioGraph(SDL_AudioGraph *graph, const float *input, int in_cha
 
     const Uint32 count = SDL_GetAtomicU32(&graph->node_count);
     const int out_ch = graph->channels;
+    if (count > 0u && graph->nodes[0]->type != SDL_AUDIO_DSP_HRTF_3D && in_channels != out_ch) {
+        return SDL_SetError("First DSP node expects %d input channels, got %d", out_ch, in_channels);
+    }
+
+    const float *effective_input = input;
+    if (input == output && in_channels < out_ch) {
+        /* Shift input to tail of output so expanding in-place never clobbers unread frames */
+        float *moved = output + (size_t)num_frames * (size_t)(out_ch - in_channels);
+        SDL_memmove(moved, input, (size_t)num_frames * (size_t)in_channels * sizeof(float));
+        effective_input = moved;
+    }
+
     double sum_sq = 0.0;
 
     Uint32 processed = 0;
     while (processed < num_frames) {
         const Uint32 chunk = ((num_frames - processed) > SDL_DSP_GRAPH_SCRATCH_FR) ? SDL_DSP_GRAPH_SCRATCH_FR : (num_frames - processed);
-        const float *src = input + (size_t)processed * (size_t)in_channels;
+        const float *src = effective_input + (size_t)processed * (size_t)in_channels;
         float *dst = output + (size_t)processed * (size_t)out_ch;
 
         if (count == 0u) {
             for (Uint32 i = 0; i < chunk; ++i) {
+                const size_t src_base = (size_t)i * (size_t)in_channels;
+                const size_t dst_base = (size_t)i * (size_t)out_ch;
+                float frame_in[SDL_DSP_MAX_CHANNELS];
+                for (int c = 0; c < in_channels; ++c) {
+                    frame_in[c] = SanitizeSample(src[src_base + (size_t)c]);
+                }
                 for (int c = 0; c < out_ch; ++c) {
-                    const float s = SanitizeSample(src[i * (Uint32)in_channels + (Uint32)(c < in_channels ? c : 0)]);
-                    dst[i * (Uint32)out_ch + (Uint32)c] = s;
+                    dst[dst_base + (size_t)c] = frame_in[c < in_channels ? c : 0];
                 }
             }
         } else if (count == 1u) {
@@ -1201,9 +1599,7 @@ bool SDL_ProcessAudioGraph(SDL_AudioGraph *graph, const float *input, int in_cha
             }
         }
 
-        for (Uint32 s = 0; s < chunk * (Uint32)out_ch; ++s) {
-            sum_sq += (double)dst[s] * (double)dst[s];
-        }
+        sum_sq += AccumulateSumSq(dst, (size_t)chunk * (size_t)out_ch);
         processed += chunk;
     }
 
@@ -1291,8 +1687,42 @@ bool SDL_EncodeAudioToHapticsFrame(
 
     for (Uint32 i = 0; i < num_frames; ++i) {
         /* Clamp extreme finite values (e.g. FLT_MAX) so sl+sr cannot overflow to Inf -> NaN */
-        const float sl = ClampF(SanitizeSample(pcm[i * (Uint32)channels + 0u]), -1e6f, 1e6f);
-        const float sr = (channels >= 2) ? ClampF(SanitizeSample(pcm[i * (Uint32)channels + 1u]), -1e6f, 1e6f) : sl;
+        const size_t base = (size_t)i * (size_t)channels;
+        float sl = ClampF(SanitizeSample(pcm[base + 0u]), -1e6f, 1e6f);
+        float sr = (channels >= 2) ? ClampF(SanitizeSample(pcm[base + 1u]), -1e6f, 1e6f) : sl;
+        if (channels > 2) {
+            float lfe = 0.0f;
+            if (channels == 3) {
+                lfe = ClampF(SanitizeSample(pcm[base + 2u]), -1e6f, 1e6f);
+            } else if (channels == 4) {
+                sl = ClampF(sl + 0.5f * ClampF(SanitizeSample(pcm[base + 2u]), -1e6f, 1e6f), -1e6f, 1e6f);
+                sr = ClampF(sr + 0.5f * ClampF(SanitizeSample(pcm[base + 3u]), -1e6f, 1e6f), -1e6f, 1e6f);
+            } else if (channels == 5) {
+                lfe = ClampF(SanitizeSample(pcm[base + 2u]), -1e6f, 1e6f);
+                sl = ClampF(sl + 0.5f * ClampF(SanitizeSample(pcm[base + 3u]), -1e6f, 1e6f), -1e6f, 1e6f);
+                sr = ClampF(sr + 0.5f * ClampF(SanitizeSample(pcm[base + 4u]), -1e6f, 1e6f), -1e6f, 1e6f);
+            } else {
+                const float fc = ClampF(SanitizeSample(pcm[base + 2u]), -1e6f, 1e6f);
+                lfe = ClampF(SanitizeSample(pcm[base + 3u]), -1e6f, 1e6f);
+                sl = ClampF(sl + 0.70710678f * fc, -1e6f, 1e6f);
+                sr = ClampF(sr + 0.70710678f * fc, -1e6f, 1e6f);
+                if (channels == 6) {
+                    sl = ClampF(sl + 0.5f * ClampF(SanitizeSample(pcm[base + 4u]), -1e6f, 1e6f), -1e6f, 1e6f);
+                    sr = ClampF(sr + 0.5f * ClampF(SanitizeSample(pcm[base + 5u]), -1e6f, 1e6f), -1e6f, 1e6f);
+                } else if (channels == 7) {
+                    const float bc = ClampF(SanitizeSample(pcm[base + 4u]), -1e6f, 1e6f);
+                    sl = ClampF(sl + 0.5f * (bc + ClampF(SanitizeSample(pcm[base + 5u]), -1e6f, 1e6f)), -1e6f, 1e6f);
+                    sr = ClampF(sr + 0.5f * (bc + ClampF(SanitizeSample(pcm[base + 6u]), -1e6f, 1e6f)), -1e6f, 1e6f);
+                } else {
+                    sl = ClampF(sl + 0.35f * (ClampF(SanitizeSample(pcm[base + 4u]), -1e6f, 1e6f) + ClampF(SanitizeSample(pcm[base + 6u]), -1e6f, 1e6f)), -1e6f, 1e6f);
+                    sr = ClampF(sr + 0.35f * (ClampF(SanitizeSample(pcm[base + 5u]), -1e6f, 1e6f) + ClampF(SanitizeSample(pcm[base + 7u]), -1e6f, 1e6f)), -1e6f, 1e6f);
+                }
+            }
+            if (lfe != 0.0f) {
+                sl = ClampF(sl + lfe, -1e6f, 1e6f);
+                sr = ClampF(sr + lfe, -1e6f, 1e6f);
+            }
+        }
         const float mono = 0.5f * (sl + sr);
 
         lp_lo += alpha_lo * (mono - lp_lo);
@@ -1389,6 +1819,8 @@ SDL_AudioHapticsBinding *SDL_BindAudioStreamToGamepad(SDL_AudioStream *stream, S
     }
     if (b->config.update_interval_ms == 0) {
         b->config.update_interval_ms = 12u;
+    } else if (b->config.update_interval_ms > 10000u) {
+        b->config.update_interval_ms = 10000u;
     }
     b->resolved_target = DetectGamepadHapticsTarget(gamepad, b->config.target);
     b->config.target = b->resolved_target;
@@ -1414,6 +1846,8 @@ SDL_AudioHapticsBinding *SDL_BindAudioStreamToHaptic(SDL_AudioStream *stream, SD
     }
     if (b->config.update_interval_ms == 0) {
         b->config.update_interval_ms = 12u;
+    } else if (b->config.update_interval_ms > 10000u) {
+        b->config.update_interval_ms = 10000u;
     }
     b->resolved_target = (b->config.target == SDL_AUDIO_HAPTICS_TARGET_AUTO) ? SDL_AUDIO_HAPTICS_TARGET_COREHAPTICS : b->config.target;
     b->config.target = b->resolved_target;
@@ -1435,17 +1869,23 @@ bool SDL_UpdateAudioHapticsBinding(SDL_AudioHapticsBinding *binding, SDL_AudioHa
     if (!SDL_GetAudioStreamFormat(binding->stream, &src_spec, &dst_spec)) {
         return false;
     }
-    const int ch = (dst_spec.channels > 0 && dst_spec.channels <= SDL_DSP_MAX_CHANNELS) ? dst_spec.channels : 2;
+    if (dst_spec.channels <= 0 || dst_spec.channels > SDL_DSP_MAX_CHANNELS) {
+        return SDL_SetError("Unsupported channel count (%d) for Audio-to-Haptics binding", dst_spec.channels);
+    }
+    const int ch = dst_spec.channels;
     const int freq = (dst_spec.freq >= 8000) ? dst_spec.freq : 48000;
     const SDL_AudioFormat fmt = dst_spec.format;
 
     int elem_bytes = 0;
     switch (fmt) {
-    case SDL_AUDIO_F32:
-    case SDL_AUDIO_S32:
+    case SDL_AUDIO_F32LE:
+    case SDL_AUDIO_F32BE:
+    case SDL_AUDIO_S32LE:
+    case SDL_AUDIO_S32BE:
         elem_bytes = 4;
         break;
-    case SDL_AUDIO_S16:
+    case SDL_AUDIO_S16LE:
+    case SDL_AUDIO_S16BE:
         elem_bytes = 2;
         break;
     case SDL_AUDIO_S8:
@@ -1469,20 +1909,34 @@ bool SDL_UpdateAudioHapticsBinding(SDL_AudioHapticsBinding *binding, SDL_AudioHa
         return false;
     }
 
-    /* Convert integer PCM formats in-place (backwards so wider float writes never clobber unread samples) */
+    /* Convert integer / foreign-endian PCM formats in-place (backwards so wider float writes never clobber unread samples) */
     const Uint32 total_samples = frames * (Uint32)ch;
     const Uint8 *raw = (const Uint8 *)binding->scratch_pcm;
-    if (fmt == SDL_AUDIO_S16) {
-        for (Uint32 idx = total_samples; idx > 0u; --idx) {
-            Sint16 s = 0;
-            SDL_memcpy(&s, raw + (size_t)(idx - 1u) * 2u, sizeof(s));
-            binding->scratch_pcm[idx - 1u] = (float)s * (1.0f / 32768.0f);
-        }
-    } else if (fmt == SDL_AUDIO_S32) {
+    if (fmt == (SDL_AUDIO_F32 ^ SDL_AUDIO_MASK_BIG_ENDIAN)) {
         for (Uint32 idx = 0; idx < total_samples; ++idx) {
-            Sint32 s = 0;
-            SDL_memcpy(&s, raw + (size_t)idx * 4u, sizeof(s));
-            binding->scratch_pcm[idx] = (float)((double)s * (1.0 / 2147483648.0));
+            float f = 0.0f;
+            SDL_memcpy(&f, raw + (size_t)idx * 4u, sizeof(f));
+            binding->scratch_pcm[idx] = SDL_SwapFloat(f);
+        }
+    } else if (fmt == SDL_AUDIO_S16LE || fmt == SDL_AUDIO_S16BE) {
+        const bool swap = (fmt != SDL_AUDIO_S16);
+        for (Uint32 idx = total_samples; idx > 0u; --idx) {
+            Uint16 u = 0;
+            SDL_memcpy(&u, raw + (size_t)(idx - 1u) * 2u, sizeof(u));
+            if (swap) {
+                u = SDL_Swap16(u);
+            }
+            binding->scratch_pcm[idx - 1u] = (float)(Sint16)u * (1.0f / 32768.0f);
+        }
+    } else if (fmt == SDL_AUDIO_S32LE || fmt == SDL_AUDIO_S32BE) {
+        const bool swap = (fmt != SDL_AUDIO_S32);
+        for (Uint32 idx = 0; idx < total_samples; ++idx) {
+            Uint32 u = 0;
+            SDL_memcpy(&u, raw + (size_t)idx * 4u, sizeof(u));
+            if (swap) {
+                u = SDL_Swap32(u);
+            }
+            binding->scratch_pcm[idx] = (float)((double)(Sint32)u * (1.0 / 2147483648.0));
         }
     } else if (fmt == SDL_AUDIO_S8) {
         for (Uint32 idx = total_samples; idx > 0u; --idx) {

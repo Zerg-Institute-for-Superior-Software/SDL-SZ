@@ -29,12 +29,40 @@
 #define SDL_INT_MAX ((int)(~0u>>1))
 #endif
 
+#ifdef SDL_AVX512F_INTRINSICS
+static void SDL_TARGETING("avx512f") ApplyAudioGain_AVX512F(float *dst, const float *src, int total_samples, float gain)
+{
+    int i = 0;
+    if (total_samples >= 16) {
+        const __m512 vgain = _mm512_set1_ps(gain);
+        for (; i + 64 <= total_samples; i += 64) {
+            _mm512_storeu_ps(&dst[i + 0], _mm512_mul_ps(_mm512_loadu_ps(&src[i + 0]), vgain));
+            _mm512_storeu_ps(&dst[i + 16], _mm512_mul_ps(_mm512_loadu_ps(&src[i + 16]), vgain));
+            _mm512_storeu_ps(&dst[i + 32], _mm512_mul_ps(_mm512_loadu_ps(&src[i + 32]), vgain));
+            _mm512_storeu_ps(&dst[i + 48], _mm512_mul_ps(_mm512_loadu_ps(&src[i + 48]), vgain));
+        }
+        for (; i + 16 <= total_samples; i += 16) {
+            _mm512_storeu_ps(&dst[i], _mm512_mul_ps(_mm512_loadu_ps(&src[i]), vgain));
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < total_samples; ++i) {
+        dst[i] = src[i] * gain;
+    }
+}
+#endif
 #ifdef SDL_AVX_INTRINSICS
 static void SDL_TARGETING("avx") ApplyAudioGain_AVX(float *dst, const float *src, int total_samples, float gain)
 {
     int i = 0;
     if (total_samples >= 8) {
         const __m256 vgain = _mm256_set1_ps(gain);
+        for (; i + 32 <= total_samples; i += 32) {
+            _mm256_storeu_ps(&dst[i + 0], _mm256_mul_ps(_mm256_loadu_ps(&src[i + 0]), vgain));
+            _mm256_storeu_ps(&dst[i + 8], _mm256_mul_ps(_mm256_loadu_ps(&src[i + 8]), vgain));
+            _mm256_storeu_ps(&dst[i + 16], _mm256_mul_ps(_mm256_loadu_ps(&src[i + 16]), vgain));
+            _mm256_storeu_ps(&dst[i + 24], _mm256_mul_ps(_mm256_loadu_ps(&src[i + 24]), vgain));
+        }
         for (; i + 8 <= total_samples; i += 8) {
             _mm256_storeu_ps(&dst[i], _mm256_mul_ps(_mm256_loadu_ps(&src[i]), vgain));
         }
@@ -50,6 +78,12 @@ static void SDL_TARGETING("sse") ApplyAudioGain_SSE(float *dst, const float *src
 {
     const __m128 vgain = _mm_set1_ps(gain);
     int i = 0;
+    for (; i + 16 <= total_samples; i += 16) {
+        _mm_storeu_ps(&dst[i + 0], _mm_mul_ps(_mm_loadu_ps(&src[i + 0]), vgain));
+        _mm_storeu_ps(&dst[i + 4], _mm_mul_ps(_mm_loadu_ps(&src[i + 4]), vgain));
+        _mm_storeu_ps(&dst[i + 8], _mm_mul_ps(_mm_loadu_ps(&src[i + 8]), vgain));
+        _mm_storeu_ps(&dst[i + 12], _mm_mul_ps(_mm_loadu_ps(&src[i + 12]), vgain));
+    }
     for (; i + 4 <= total_samples; i += 4) {
         _mm_storeu_ps(&dst[i], _mm_mul_ps(_mm_loadu_ps(&src[i]), vgain));
     }
@@ -62,6 +96,12 @@ static void SDL_TARGETING("sse") ApplyAudioGain_SSE(float *dst, const float *src
 static void ApplyAudioGain_NEON(float *dst, const float *src, int total_samples, float gain)
 {
     int i = 0;
+    for (; i + 16 <= total_samples; i += 16) {
+        vst1q_f32(&dst[i + 0], vmulq_n_f32(vld1q_f32(&src[i + 0]), gain));
+        vst1q_f32(&dst[i + 4], vmulq_n_f32(vld1q_f32(&src[i + 4]), gain));
+        vst1q_f32(&dst[i + 8], vmulq_n_f32(vld1q_f32(&src[i + 8]), gain));
+        vst1q_f32(&dst[i + 12], vmulq_n_f32(vld1q_f32(&src[i + 12]), gain));
+    }
     for (; i + 4 <= total_samples; i += 4) {
         vst1q_f32(&dst[i], vmulq_n_f32(vld1q_f32(&src[i]), gain));
     }
@@ -73,6 +113,12 @@ static void ApplyAudioGain_NEON(float *dst, const float *src, int total_samples,
 
 static void ApplyAudioGain(float *dst, const float *src, int total_samples, float gain)
 {
+#ifdef SDL_AVX512F_INTRINSICS
+    if (SDL_HasAVX512F() && total_samples >= 16) {
+        ApplyAudioGain_AVX512F(dst, src, total_samples, gain);
+        return;
+    }
+#endif
 #ifdef SDL_AVX_INTRINSICS
     if (SDL_HasAVX() && total_samples >= 8) {
         ApplyAudioGain_AVX(dst, src, total_samples, gain);
@@ -95,6 +141,173 @@ static void ApplyAudioGain(float *dst, const float *src, int total_samples, floa
         dst[i] = src[i] * gain;
     }
 }
+
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") SDL_ConvertStereoToMono_AVX2(float *dst, const float *src, int num_frames)
+{
+    LOG_DEBUG_AUDIO_CONVERT("stereo", "mono (using AVX2)");
+
+    int i = 0;
+    if (num_frames >= 8) {
+        const __m256 half = _mm256_set1_ps(0.5f);
+        for (; i + 16 <= num_frames; i += 16) {
+            const float *s = src + (size_t)i * 2u;
+            const __m256 v0 = _mm256_loadu_ps(s + 0);
+            const __m256 v1 = _mm256_loadu_ps(s + 8);
+            const __m256 v2 = _mm256_loadu_ps(s + 16);
+            const __m256 v3 = _mm256_loadu_ps(s + 24);
+            const __m256 l0 = _mm256_shuffle_ps(v0, v1, _MM_SHUFFLE(2, 0, 2, 0));
+            const __m256 r0 = _mm256_shuffle_ps(v0, v1, _MM_SHUFFLE(3, 1, 3, 1));
+            const __m256 l1 = _mm256_shuffle_ps(v2, v3, _MM_SHUFFLE(2, 0, 2, 0));
+            const __m256 r1 = _mm256_shuffle_ps(v2, v3, _MM_SHUFFLE(3, 1, 3, 1));
+            const __m256 m0 = _mm256_mul_ps(_mm256_add_ps(l0, r0), half);
+            const __m256 m1 = _mm256_mul_ps(_mm256_add_ps(l1, r1), half);
+            _mm256_storeu_ps(dst + i + 0, _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(m0), _MM_SHUFFLE(3, 1, 2, 0))));
+            _mm256_storeu_ps(dst + i + 8, _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(m1), _MM_SHUFFLE(3, 1, 2, 0))));
+        }
+        for (; i + 8 <= num_frames; i += 8) {
+            const float *s = src + (size_t)i * 2u;
+            const __m256 v0 = _mm256_loadu_ps(s + 0);
+            const __m256 v1 = _mm256_loadu_ps(s + 8);
+            const __m256 l0 = _mm256_shuffle_ps(v0, v1, _MM_SHUFFLE(2, 0, 2, 0));
+            const __m256 r0 = _mm256_shuffle_ps(v0, v1, _MM_SHUFFLE(3, 1, 3, 1));
+            const __m256 m0 = _mm256_mul_ps(_mm256_add_ps(l0, r0), half);
+            _mm256_storeu_ps(dst + i, _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(m0), _MM_SHUFFLE(3, 1, 2, 0))));
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < num_frames; ++i) {
+        dst[i] = (src[(size_t)i * 2u] + src[(size_t)i * 2u + 1u]) * 0.5f;
+    }
+}
+
+static void SDL_TARGETING("avx2") SDL_Convert71ToStereo_AVX2(float *dst, const float *src, int num_frames)
+{
+    LOG_DEBUG_AUDIO_CONVERT("7.1", "stereo (using AVX2)");
+
+    const __m256 wL = _mm256_setr_ps(0.211866662f, 0.0f, 0.150266662f, 0.066666670f,
+                                     0.181066677f, 0.111066669f, 0.194133341f, 0.085866667f);
+    const __m256 wR = _mm256_setr_ps(0.0f, 0.211866662f, 0.150266662f, 0.066666670f,
+                                     0.111066669f, 0.181066677f, 0.085866667f, 0.194133341f);
+    int i = 0;
+    for (; i + 2 <= num_frames; i += 2) {
+        const __m256 f0 = _mm256_loadu_ps(src + (size_t)i * 8u + 0);
+        const __m256 f1 = _mm256_loadu_ps(src + (size_t)i * 8u + 8);
+        const __m256 pL0 = _mm256_mul_ps(f0, wL);
+        const __m256 pR0 = _mm256_mul_ps(f0, wR);
+        const __m256 pL1 = _mm256_mul_ps(f1, wL);
+        const __m256 pR1 = _mm256_mul_ps(f1, wR);
+        const __m128 sL0 = _mm_add_ps(_mm256_castps256_ps128(pL0), _mm256_extractf128_ps(pL0, 1));
+        const __m128 sR0 = _mm_add_ps(_mm256_castps256_ps128(pR0), _mm256_extractf128_ps(pR0, 1));
+        const __m128 sL1 = _mm_add_ps(_mm256_castps256_ps128(pL1), _mm256_extractf128_ps(pL1, 1));
+        const __m128 sR1 = _mm_add_ps(_mm256_castps256_ps128(pR1), _mm256_extractf128_ps(pR1, 1));
+        const __m128 h0 = _mm_hadd_ps(sL0, sR0);
+        const __m128 h1 = _mm_hadd_ps(sL1, sR1);
+        _mm_storeu_ps(dst + (size_t)i * 2u, _mm_hadd_ps(h0, h1));
+    }
+    for (; i < num_frames; ++i) {
+        const __m256 f0 = _mm256_loadu_ps(src + (size_t)i * 8u);
+        const __m256 pL0 = _mm256_mul_ps(f0, wL);
+        const __m256 pR0 = _mm256_mul_ps(f0, wR);
+        const __m128 sL0 = _mm_add_ps(_mm256_castps256_ps128(pL0), _mm256_extractf128_ps(pL0, 1));
+        const __m128 sR0 = _mm_add_ps(_mm256_castps256_ps128(pR0), _mm256_extractf128_ps(pR0, 1));
+        const __m128 h0 = _mm_hadd_ps(sL0, sR0);
+        _mm_storel_pi((__m64 *)(dst + (size_t)i * 2u), _mm_hadd_ps(h0, h0));
+    }
+    _mm256_zeroupper();
+}
+#endif
+
+#ifdef SDL_AVX_INTRINSICS
+static void SDL_TARGETING("avx") SDL_ConvertMonoToStereo_AVX(float *dst, const float *src, int num_frames)
+{
+    LOG_DEBUG_AUDIO_CONVERT("mono", "stereo (using AVX)");
+
+    const bool overlaps = ((uintptr_t)dst < (uintptr_t)(src + num_frames)) && ((uintptr_t)src < (uintptr_t)(dst + (size_t)num_frames * 2u));
+    if (!overlaps) {
+        int i = 0;
+        if (num_frames >= 8) {
+            for (; i + 16 <= num_frames; i += 16) {
+                const __m256 v0 = _mm256_loadu_ps(src + i + 0);
+                const __m256 v1 = _mm256_loadu_ps(src + i + 8);
+                const __m256 lo0 = _mm256_unpacklo_ps(v0, v0);
+                const __m256 hi0 = _mm256_unpackhi_ps(v0, v0);
+                const __m256 lo1 = _mm256_unpacklo_ps(v1, v1);
+                const __m256 hi1 = _mm256_unpackhi_ps(v1, v1);
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 0, _mm256_permute2f128_ps(lo0, hi0, 0x20));
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 8, _mm256_permute2f128_ps(lo0, hi0, 0x31));
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 16, _mm256_permute2f128_ps(lo1, hi1, 0x20));
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 24, _mm256_permute2f128_ps(lo1, hi1, 0x31));
+            }
+            for (; i + 8 <= num_frames; i += 8) {
+                const __m256 v0 = _mm256_loadu_ps(src + i);
+                const __m256 lo0 = _mm256_unpacklo_ps(v0, v0);
+                const __m256 hi0 = _mm256_unpackhi_ps(v0, v0);
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 0, _mm256_permute2f128_ps(lo0, hi0, 0x20));
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 8, _mm256_permute2f128_ps(lo0, hi0, 0x31));
+            }
+            _mm256_zeroupper();
+        }
+        for (; i < num_frames; ++i) {
+            const float s = src[i];
+            dst[(size_t)i * 2u + 0] = s;
+            dst[(size_t)i * 2u + 1] = s;
+        }
+    } else {
+        int i = num_frames;
+        if (i >= 8) {
+            while (i >= 8) {
+                i -= 8;
+                const __m256 v0 = _mm256_loadu_ps(src + i);
+                const __m256 lo0 = _mm256_unpacklo_ps(v0, v0);
+                const __m256 hi0 = _mm256_unpackhi_ps(v0, v0);
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 0, _mm256_permute2f128_ps(lo0, hi0, 0x20));
+                _mm256_storeu_ps(dst + (size_t)i * 2u + 8, _mm256_permute2f128_ps(lo0, hi0, 0x31));
+            }
+            _mm256_zeroupper();
+        }
+        while (i > 0) {
+            --i;
+            const float s = src[i];
+            dst[(size_t)i * 2u + 1] = s;
+            dst[(size_t)i * 2u + 0] = s;
+        }
+    }
+}
+#endif
+
+#ifdef SDL_NEON_INTRINSICS
+static void SDL_ConvertStereoToMono_NEON(float *dst, const float *src, int num_frames)
+{
+    LOG_DEBUG_AUDIO_CONVERT("stereo", "mono (using NEON)");
+    int i = 0;
+    for (; i + 4 <= num_frames; i += 4) {
+        const float32x4x2_t lr = vld2q_f32(src + (size_t)i * 2u);
+        vst1q_f32(dst + i, vmulq_n_f32(vaddq_f32(lr.val[0], lr.val[1]), 0.5f));
+    }
+    for (; i < num_frames; ++i) {
+        dst[i] = (src[(size_t)i * 2u] + src[(size_t)i * 2u + 1u]) * 0.5f;
+    }
+}
+
+static void SDL_ConvertMonoToStereo_NEON(float *dst, const float *src, int num_frames)
+{
+    LOG_DEBUG_AUDIO_CONVERT("mono", "stereo (using NEON)");
+    int i = num_frames;
+    while (i >= 4) {
+        i -= 4;
+        const float32x4_t v = vld1q_f32(src + i);
+        const float32x4x2_t lr = { { v, v } };
+        vst2q_f32(dst + (size_t)i * 2u, lr);
+    }
+    while (i > 0) {
+        --i;
+        const float s = src[i];
+        dst[(size_t)i * 2u + 1] = s;
+        dst[(size_t)i * 2u + 0] = s;
+    }
+}
+#endif
 
 #ifdef SDL_SSE3_INTRINSICS
 // Convert from stereo to mono. Average left and right.
@@ -378,7 +591,7 @@ void ConvertAudio(int num_frames,
             if (dst_map) {
                 SwizzleAudio(num_frames, dst, src, dst_channels, dst_map, dst_format);
             } else if (src != dst) {
-                SDL_memcpy(dst, src, num_frames * dst_sample_frame_size);
+                SDL_memcpy(dst, src, (size_t)num_frames * (size_t)dst_sample_frame_size);
             }
             return;
         }
@@ -432,12 +645,28 @@ void ConvertAudio(int num_frames,
 
         // swap in some SIMD versions for a few of these.
         if (channel_converter == SDL_ConvertStereoToMono) {
+            #ifdef SDL_AVX2_INTRINSICS
+            if (!override && SDL_HasAVX2() && num_frames >= 8) { override = SDL_ConvertStereoToMono_AVX2; }
+            #endif
             #ifdef SDL_SSE3_INTRINSICS
             if (!override && SDL_HasSSE3()) { override = SDL_ConvertStereoToMono_SSE3; }
             #endif
+            #ifdef SDL_NEON_INTRINSICS
+            if (!override && SDL_HasNEON()) { override = SDL_ConvertStereoToMono_NEON; }
+            #endif
         } else if (channel_converter == SDL_ConvertMonoToStereo) {
+            #ifdef SDL_AVX_INTRINSICS
+            if (!override && SDL_HasAVX() && num_frames >= 8) { override = SDL_ConvertMonoToStereo_AVX; }
+            #endif
             #ifdef SDL_SSE_INTRINSICS
             if (!override && SDL_HasSSE()) { override = SDL_ConvertMonoToStereo_SSE; }
+            #endif
+            #ifdef SDL_NEON_INTRINSICS
+            if (!override && SDL_HasNEON()) { override = SDL_ConvertMonoToStereo_NEON; }
+            #endif
+        } else if (channel_converter == SDL_Convert71ToStereo) {
+            #ifdef SDL_AVX2_INTRINSICS
+            if (!override && SDL_HasAVX2()) { override = SDL_Convert71ToStereo_AVX2; }
             #endif
         }
 
@@ -1037,6 +1266,217 @@ GENERIC_INTERLEAVE_WITH_NULLS_FUNCTION(32)
 //GENERIC_INTERLEAVE_WITH_NULLS_FUNCTION(64)   (we don't have any 64-bit audio data types at the moment.)
 #undef GENERIC_INTERLEAVE_WITH_NULLS_FUNCTION
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") InterleaveStereo32_AVX2(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    if (num_samples >= 8) {
+        for (; i + 16 <= num_samples; i += 16) {
+            const __m256i l0 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + (size_t)i * 4u));
+            const __m256i r0 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + (size_t)i * 4u));
+            const __m256i l1 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + (size_t)i * 4u + 32u));
+            const __m256i r1 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + (size_t)i * 4u + 32u));
+            const __m256i lo0 = _mm256_unpacklo_epi32(l0, r0);
+            const __m256i hi0 = _mm256_unpackhi_epi32(l0, r0);
+            const __m256i lo1 = _mm256_unpacklo_epi32(l1, r1);
+            const __m256i hi1 = _mm256_unpackhi_epi32(l1, r1);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 8u + 0u), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 8u + 32u), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 8u + 64u), _mm256_permute2x128_si256(lo1, hi1, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 8u + 96u), _mm256_permute2x128_si256(lo1, hi1, 0x31));
+        }
+        for (; i + 8 <= num_samples; i += 8) {
+            const __m256i l0 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + (size_t)i * 4u));
+            const __m256i r0 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + (size_t)i * 4u));
+            const __m256i lo0 = _mm256_unpacklo_epi32(l0, r0);
+            const __m256i hi0 = _mm256_unpackhi_epi32(l0, r0);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 8u + 0u), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 8u + 32u), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < num_samples; ++i) {
+        SDL_memcpy(dst + (size_t)i * 8u + 0u, pl + (size_t)i * 4u, 4);
+        SDL_memcpy(dst + (size_t)i * 8u + 4u, pr + (size_t)i * 4u, 4);
+    }
+}
+
+static void SDL_TARGETING("avx2") InterleaveStereo16_AVX2(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    if (num_samples >= 16) {
+        for (; i + 32 <= num_samples; i += 32) {
+            const __m256i l0 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + (size_t)i * 2u));
+            const __m256i r0 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + (size_t)i * 2u));
+            const __m256i l1 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + (size_t)i * 2u + 32u));
+            const __m256i r1 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + (size_t)i * 2u + 32u));
+            const __m256i lo0 = _mm256_unpacklo_epi16(l0, r0);
+            const __m256i hi0 = _mm256_unpackhi_epi16(l0, r0);
+            const __m256i lo1 = _mm256_unpacklo_epi16(l1, r1);
+            const __m256i hi1 = _mm256_unpackhi_epi16(l1, r1);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 4u + 0u), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 4u + 32u), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 4u + 64u), _mm256_permute2x128_si256(lo1, hi1, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 4u + 96u), _mm256_permute2x128_si256(lo1, hi1, 0x31));
+        }
+        for (; i + 16 <= num_samples; i += 16) {
+            const __m256i l0 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + (size_t)i * 2u));
+            const __m256i r0 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + (size_t)i * 2u));
+            const __m256i lo0 = _mm256_unpacklo_epi16(l0, r0);
+            const __m256i hi0 = _mm256_unpackhi_epi16(l0, r0);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 4u + 0u), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 4u + 32u), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < num_samples; ++i) {
+        SDL_memcpy(dst + (size_t)i * 4u + 0u, pl + (size_t)i * 2u, 2);
+        SDL_memcpy(dst + (size_t)i * 4u + 2u, pr + (size_t)i * 2u, 2);
+    }
+}
+
+static void SDL_TARGETING("avx2") InterleaveStereo8_AVX2(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    if (num_samples >= 32) {
+        for (; i + 32 <= num_samples; i += 32) {
+            const __m256i l0 = _mm256_loadu_si256((const __m256i *)(const void *)(pl + i));
+            const __m256i r0 = _mm256_loadu_si256((const __m256i *)(const void *)(pr + i));
+            const __m256i lo0 = _mm256_unpacklo_epi8(l0, r0);
+            const __m256i hi0 = _mm256_unpackhi_epi8(l0, r0);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 2u + 0u), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + (size_t)i * 2u + 32u), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < num_samples; ++i) {
+        dst[(size_t)i * 2u + 0u] = pl[i];
+        dst[(size_t)i * 2u + 1u] = pr[i];
+    }
+}
+#endif
+
+#ifdef SDL_SSE2_INTRINSICS
+static void SDL_TARGETING("sse2") InterleaveStereo32_SSE2(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    for (; i + 4 <= num_samples; i += 4) {
+        const __m128i l0 = _mm_loadu_si128((const __m128i *)(const void *)(pl + (size_t)i * 4u));
+        const __m128i r0 = _mm_loadu_si128((const __m128i *)(const void *)(pr + (size_t)i * 4u));
+        _mm_storeu_si128((__m128i *)(void *)(dst + (size_t)i * 8u + 0u), _mm_unpacklo_epi32(l0, r0));
+        _mm_storeu_si128((__m128i *)(void *)(dst + (size_t)i * 8u + 16u), _mm_unpackhi_epi32(l0, r0));
+    }
+    for (; i < num_samples; ++i) {
+        SDL_memcpy(dst + (size_t)i * 8u + 0u, pl + (size_t)i * 4u, 4);
+        SDL_memcpy(dst + (size_t)i * 8u + 4u, pr + (size_t)i * 4u, 4);
+    }
+}
+
+static void SDL_TARGETING("sse2") InterleaveStereo16_SSE2(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    for (; i + 8 <= num_samples; i += 8) {
+        const __m128i l0 = _mm_loadu_si128((const __m128i *)(const void *)(pl + (size_t)i * 2u));
+        const __m128i r0 = _mm_loadu_si128((const __m128i *)(const void *)(pr + (size_t)i * 2u));
+        _mm_storeu_si128((__m128i *)(void *)(dst + (size_t)i * 4u + 0u), _mm_unpacklo_epi16(l0, r0));
+        _mm_storeu_si128((__m128i *)(void *)(dst + (size_t)i * 4u + 16u), _mm_unpackhi_epi16(l0, r0));
+    }
+    for (; i < num_samples; ++i) {
+        SDL_memcpy(dst + (size_t)i * 4u + 0u, pl + (size_t)i * 2u, 2);
+        SDL_memcpy(dst + (size_t)i * 4u + 2u, pr + (size_t)i * 2u, 2);
+    }
+}
+
+static void SDL_TARGETING("sse2") InterleaveStereo8_SSE2(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    for (; i + 16 <= num_samples; i += 16) {
+        const __m128i l0 = _mm_loadu_si128((const __m128i *)(const void *)(pl + i));
+        const __m128i r0 = _mm_loadu_si128((const __m128i *)(const void *)(pr + i));
+        _mm_storeu_si128((__m128i *)(void *)(dst + (size_t)i * 2u + 0u), _mm_unpacklo_epi8(l0, r0));
+        _mm_storeu_si128((__m128i *)(void *)(dst + (size_t)i * 2u + 16u), _mm_unpackhi_epi8(l0, r0));
+    }
+    for (; i < num_samples; ++i) {
+        dst[(size_t)i * 2u + 0u] = pl[i];
+        dst[(size_t)i * 2u + 1u] = pr[i];
+    }
+}
+#endif
+
+#ifdef SDL_NEON_INTRINSICS
+static void InterleaveStereo32_NEON(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    for (; i + 4 <= num_samples; i += 4) {
+        uint32x4x2_t lr;
+        SDL_memcpy(&lr.val[0], pl + (size_t)i * 4u, 16);
+        SDL_memcpy(&lr.val[1], pr + (size_t)i * 4u, 16);
+        vst2q_u32((Uint32 *)(void *)(dst + (size_t)i * 8u), lr);
+    }
+    for (; i < num_samples; ++i) {
+        SDL_memcpy(dst + (size_t)i * 8u + 0u, pl + (size_t)i * 4u, 4);
+        SDL_memcpy(dst + (size_t)i * 8u + 4u, pr + (size_t)i * 4u, 4);
+    }
+}
+
+static void InterleaveStereo16_NEON(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    for (; i + 8 <= num_samples; i += 8) {
+        uint16x8x2_t lr;
+        SDL_memcpy(&lr.val[0], pl + (size_t)i * 2u, 16);
+        SDL_memcpy(&lr.val[1], pr + (size_t)i * 2u, 16);
+        vst2q_u16((Uint16 *)(void *)(dst + (size_t)i * 4u), lr);
+    }
+    for (; i < num_samples; ++i) {
+        SDL_memcpy(dst + (size_t)i * 4u + 0u, pl + (size_t)i * 2u, 2);
+        SDL_memcpy(dst + (size_t)i * 4u + 2u, pr + (size_t)i * 2u, 2);
+    }
+}
+
+static void InterleaveStereo8_NEON(void *output, const void *src_l, const void *src_r, int num_samples)
+{
+    Uint8 *dst = (Uint8 *)output;
+    const Uint8 *pl = (const Uint8 *)src_l;
+    const Uint8 *pr = (const Uint8 *)src_r;
+    int i = 0;
+    for (; i + 16 <= num_samples; i += 16) {
+        uint8x16x2_t lr;
+        lr.val[0] = vld1q_u8(pl + i);
+        lr.val[1] = vld1q_u8(pr + i);
+        vst2q_u8(dst + (size_t)i * 2u, lr);
+    }
+    for (; i < num_samples; ++i) {
+        dst[(size_t)i * 2u + 0u] = pl[i];
+        dst[(size_t)i * 2u + 1u] = pr[i];
+    }
+}
+#endif
+
 static void InterleaveAudioChannels(void *output, const void * const *channel_buffers, int channels, int num_samples, const SDL_AudioSpec *spec)
 {
     bool have_null_channel = false;
@@ -1063,23 +1503,49 @@ static void InterleaveAudioChannels(void *output, const void * const *channel_bu
         }
     }
 
+    const int bitsize = (int)SDL_AUDIO_BITSIZE(spec->format);
+
     if (have_null_channel) {
         const int silence = SDL_GetSilenceValueForFormat(spec->format);
-        switch (SDL_AUDIO_BITSIZE(spec->format)) {
+        switch (bitsize) {
             case 8: InterleaveAudioChannelsWithNullsGeneric8(output, channel_buffers, channels, num_samples, silence); break;
             case 16: InterleaveAudioChannelsWithNullsGeneric16(output, channel_buffers, channels, num_samples, silence); break;
             case 32: InterleaveAudioChannelsWithNullsGeneric32(output, channel_buffers, channels, num_samples, silence); break;
             //case 64: InterleaveAudioChannelsGeneric64(output, channel_buffers, channels, num_samples); break;  (we don't have any 64-bit audio data types at the moment.)
-            default: SDL_assert(!"Missing needed generic audio interleave function!"); SDL_memset(output, 0, SDL_AUDIO_FRAMESIZE(*spec) * num_samples); break;
+            default: SDL_assert(!"Missing needed generic audio interleave function!"); SDL_memset(output, 0, (size_t)SDL_AUDIO_FRAMESIZE(*spec) * (size_t)num_samples); break;
         }
     } else {
-        // !!! FIXME: it would be possible to do this really well in SIMD for stereo data, using unpack (intel) or zip (arm) instructions, etc.
-        switch (SDL_AUDIO_BITSIZE(spec->format)) {
+        if (channels == 2) {
+            const void *src_l = channel_buffers[0];
+            const void *src_r = channel_buffers[1];
+#ifdef SDL_AVX2_INTRINSICS
+            if (SDL_HasAVX2()) {
+                if (bitsize == 32 && num_samples >= 8) { InterleaveStereo32_AVX2(output, src_l, src_r, num_samples); return; }
+                if (bitsize == 16 && num_samples >= 16) { InterleaveStereo16_AVX2(output, src_l, src_r, num_samples); return; }
+                if (bitsize == 8 && num_samples >= 32) { InterleaveStereo8_AVX2(output, src_l, src_r, num_samples); return; }
+            }
+#endif
+#ifdef SDL_SSE2_INTRINSICS
+            if (SDL_HasSSE2()) {
+                if (bitsize == 32 && num_samples >= 4) { InterleaveStereo32_SSE2(output, src_l, src_r, num_samples); return; }
+                if (bitsize == 16 && num_samples >= 8) { InterleaveStereo16_SSE2(output, src_l, src_r, num_samples); return; }
+                if (bitsize == 8 && num_samples >= 16) { InterleaveStereo8_SSE2(output, src_l, src_r, num_samples); return; }
+            }
+#endif
+#ifdef SDL_NEON_INTRINSICS
+            if (SDL_HasNEON()) {
+                if (bitsize == 32 && num_samples >= 4) { InterleaveStereo32_NEON(output, src_l, src_r, num_samples); return; }
+                if (bitsize == 16 && num_samples >= 8) { InterleaveStereo16_NEON(output, src_l, src_r, num_samples); return; }
+                if (bitsize == 8 && num_samples >= 16) { InterleaveStereo8_NEON(output, src_l, src_r, num_samples); return; }
+            }
+#endif
+        }
+        switch (bitsize) {
             case 8: InterleaveAudioChannelsGeneric8(output, channel_buffers, channels, num_samples); break;
             case 16: InterleaveAudioChannelsGeneric16(output, channel_buffers, channels, num_samples); break;
             case 32: InterleaveAudioChannelsGeneric32(output, channel_buffers, channels, num_samples); break;
             //case 64: InterleaveAudioChannelsGeneric64(output, channel_buffers, channels, num_samples); break;  (we don't have any 64-bit audio data types at the moment.)
-            default: SDL_assert(!"Missing needed generic audio interleave function!"); SDL_memset(output, 0, SDL_AUDIO_FRAMESIZE(*spec) * num_samples); break;
+            default: SDL_assert(!"Missing needed generic audio interleave function!"); SDL_memset(output, 0, (size_t)SDL_AUDIO_FRAMESIZE(*spec) * (size_t)num_samples); break;
         }
     }
 }
@@ -1350,7 +1816,7 @@ static void ReattachAudioStreamWorkBuffer(SDL_AudioStream *stream, Uint8 *work_b
 //
 // SDL_ReadFromAudioQueue() can call completion callbacks of the app, which can use this stream for anything but destroying it.
 // So nothing in here can depend on the state of the stream after that.
-static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int output_frames, float gain)
+static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int output_frames, float gain, Sint64 resample_rate)
 {
     const SDL_AudioSpec *src_spec = &stream->input_spec;
     const SDL_AudioSpec *dst_spec = &stream->dst_spec;
@@ -1368,7 +1834,6 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     }
 
     const int max_frame_size = CalculateMaxFrameSize(src_format, src_channels, dst_format, dst_channels);
-    const Sint64 resample_rate = GetAudioStreamResampleRate(stream, src_spec->freq, stream->resample_offset);
 
 #if DEBUG_AUDIOSTREAM
     SDL_Log("AUDIOSTREAM: asking for %d frames.", output_frames);
@@ -1382,7 +1847,7 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
 
         // Ensure we have enough scratch space for any conversions or channel-map swizzles (alignment safety)
         if ((src_format != dst_format) || (src_channels != dst_channels) || (gain != 1.0f) || (stream->input_chmap != NULL) || (dst_map != NULL)) {
-            work_buffer = EnsureAudioStreamWorkBufferSize(stream, output_frames * max_frame_size);
+            work_buffer = EnsureAudioStreamWorkBufferSize(stream, (size_t)output_frames * (size_t)max_frame_size);
 
             if (!work_buffer) {
                 return false;
@@ -1430,26 +1895,27 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
     //   resample_frame_size * output_frames
     //
     // Note, ConvertAudio requires (num_frames * max_sample_frame_size) of scratch space
-    const int work_buffer_frames = input_frames + (padding_frames * 2);
-    int work_buffer_capacity = work_buffer_frames * max_frame_size;
-    int resample_buffer_offset = -1;
+    const size_t work_buffer_frames = (size_t)input_frames + ((size_t)padding_frames * 2u);
+    size_t work_buffer_capacity = work_buffer_frames * (size_t)max_frame_size;
+    size_t resample_buffer_offset = 0;
+    bool has_resample_buffer = false;
 
     // Check if we can resample directly into the output buffer.
     // Note, this is just to avoid extra copies.
     // Some other formats may fit directly into the output buffer, but i'd rather process data in a SIMD-aligned buffer.
     if ((dst_format != resample_format) || (dst_channels != resample_channels)) {
         // Allocate space for converting the resampled output to the destination format
-        int resample_convert_bytes = output_frames * max_frame_size;
+        const size_t resample_convert_bytes = (size_t)output_frames * (size_t)max_frame_size;
         work_buffer_capacity = SDL_max(work_buffer_capacity, resample_convert_bytes);
 
         // SIMD-align the buffer
-        int simd_alignment = (int) SDL_GetSIMDAlignment();
-        work_buffer_capacity += simd_alignment - 1;
-        work_buffer_capacity -= work_buffer_capacity % simd_alignment;
+        const size_t simd_alignment = SDL_GetSIMDAlignment();
+        work_buffer_capacity = ((work_buffer_capacity + simd_alignment - 1u) / simd_alignment) * simd_alignment;
 
         // Allocate space for the resampled output
-        int resample_bytes = output_frames * resample_frame_size;
+        const size_t resample_bytes = (size_t)output_frames * (size_t)resample_frame_size;
         resample_buffer_offset = work_buffer_capacity;
+        has_resample_buffer = true;
         work_buffer_capacity += resample_bytes;
     }
 
@@ -1462,7 +1928,7 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
 
     // This is where SDL_ResampleAudio() will arrive.
     Sint64 resample_offset = stream->resample_offset;
-    stream->resample_offset += (output_frames * resample_rate) - ((Sint64)input_frames << 32);
+    stream->resample_offset += ((Sint64)output_frames * resample_rate) - ((Sint64)input_frames << 32);
 
     // adjust gain either before resampling or after, depending on which point has less
     // samples to process.
@@ -1479,10 +1945,10 @@ static bool GetAudioStreamDataInternal(SDL_AudioStream *stream, void *buf, int o
         return SDL_SetError("Not enough data in queue (resample)");
     }
 
-    input_buffer += padding_frames * resample_frame_size;
+    input_buffer += (size_t)padding_frames * (size_t)resample_frame_size;
 
     // Decide where the resampled output goes
-    void *resample_buffer = (resample_buffer_offset != -1) ? (work_buffer + resample_buffer_offset) : buf;
+    void *resample_buffer = has_resample_buffer ? (work_buffer + resample_buffer_offset) : buf;
 
     SDL_ResampleAudio(resample_channels,
                   (const float *)input_buffer, input_frames,
@@ -1624,7 +2090,7 @@ int SDL_GetAudioStreamDataAdjustGain(SDL_AudioStream *stream, void *voidbuf, int
             output_frames = (int) SDL_clamp(max_output_frames, 1, output_frames);
         }
 
-        if (!GetAudioStreamDataInternal(stream, dst, output_frames, gain)) {
+        if (!GetAudioStreamDataInternal(stream, dst, output_frames, gain, resample_rate)) {
             total = total ? total : -1;
             break;
         }
