@@ -222,6 +222,18 @@ static int test_native_menubar_lifecycle_and_dispatch(void)
         ASSERT_TRUE(saw_button);
         ASSERT_TRUE(saw_checkable);
         ASSERT_TRUE(unknown_menu_events == 0);
+
+        /* Disabled menu item MUST NOT dispatch click events even if WM_COMMAND arrives. */
+        ASSERT_TRUE(SDL_SetMenuItemEnabled(open_btn, false));
+        SendMessageW(hwnd1, WM_COMMAND, MAKEWPARAM(101, 0), 0);
+        bool saw_disabled = false;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_MENU_BUTTON_CLICKED && ev.menu.user_event_type == 101) {
+                saw_disabled = true;
+            }
+        }
+        ASSERT_TRUE(!saw_disabled);
+        ASSERT_TRUE(SDL_SetMenuItemEnabled(open_btn, true));
     }
 #endif
 
@@ -251,6 +263,10 @@ static int test_native_menubar_lifecycle_and_dispatch(void)
     ASSERT_TRUE(SDL_SetWindowMenuBar(win1, bar2));
     ASSERT_TRUE(SDL_DestroyMenuItem(bar2));
     ASSERT_TRUE(SDL_GetWindowMenuBar(win1) == NULL);
+
+    /* Stale destroyed menu bar handle must be rejected safely via SDL_ObjectValid without UAF. */
+    ASSERT_TRUE(!SDL_SetWindowMenuBar(win1, bar2));
+    ASSERT_TRUE(SDL_GetMenuBarAppMenu(bar2) == NULL);
 
     /* Attach bar1 to win2 so SDL_DestroyWindow(win2) owns and destroys bar1 cleanly. */
     ASSERT_TRUE(SDL_SetWindowMenuBar(win2, bar1));

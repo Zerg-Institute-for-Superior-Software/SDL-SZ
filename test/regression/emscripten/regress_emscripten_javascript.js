@@ -964,7 +964,7 @@ class ClipboardPage extends Page {
         return res;
     }
 
-    setData(entries) {
+    setData(entries, commitModeOverride = null) {
         const blocks = this.blocks('Emscripten_SetClipboardData');
         this.runBlock(blocks[0], {});
         for (const [mime, payload] of entries) {
@@ -980,7 +980,8 @@ class ClipboardPage extends Page {
             this.heap.free(pData);
             this.heap.free(pMime);
         }
-        this.runBlock(blocks[2], { '(int)(staged_count > 0 ? 1 : 0)': entries.length > 0 ? 1 : 0 });
+        const mode = (commitModeOverride !== null) ? commitModeOverride : (entries.length > 0 ? 1 : 0);
+        this.runBlock(blocks[2], { commit_mode: mode });
     }
 
     getData(mime) {
@@ -1052,6 +1053,13 @@ async function clipboardWasm64() {
         check(`${platform}: get text/html`, page.getData('text/html'), '<b>hello</b>');
         check(`${platform}: missing mime`, page.getData('image/png'), null);
         check(`${platform}: dirty stayed 0 on own set`, page.pumpDirtyMimes(), null);
+
+        // 3. Overflow/OOM rollback (commit_mode = -1) must clear pending_contents and staged contents without writing.
+        page.setData([['text/plain', 'partial-before-oom']], -1);
+        check(`${platform}: rollback did not write`, page.written.length, 1);
+        check(`${platform}: rollback cleared pending_contents`, page.SDL3.clipboard.pending_contents, null);
+        check(`${platform}: rollback cleared staged contents`, page.has('text/plain'), 0);
+
         page.quit();
         check(`${platform}: clipboardchange listener removed`, page.listeners.size, 0);
     }

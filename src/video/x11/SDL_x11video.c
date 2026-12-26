@@ -63,6 +63,13 @@ static void X11_DeleteDevice(SDL_VideoDevice *device)
 {
     SDL_VideoData *data = device->internal;
 
+#ifdef SDL_USE_LIBDBUS
+    if (data && data->system_pref_inited) {
+        Unix_SystemPref_Quit();
+        data->system_pref_inited = false;
+    }
+#endif
+
     // We ran into a really broken X11+Mesa+remoteGLX that triggers an X11 error on
     //  shutdown. Doesn't hurt to catch, and ignore, the error here. It probably leaks in
     //  Xlib, but it's better than crashing in Xlib! Normal X11 setups don't ever trigger
@@ -297,6 +304,7 @@ static SDL_VideoDevice *X11_CreateDevice(void)
         device->system_theme = SDL_SystemTheme_Get();
 
     if (Unix_SystemPref_Init()) {
+        data->system_pref_inited = true;
         device->GetSystemPreference = Unix_GetSystemPreference;
         device->GetSystemAccentColor = Unix_GetSystemAccentColor;
         device->GetSystemTextScale = Unix_GetSystemTextScale;
@@ -529,7 +537,10 @@ void X11_VideoQuit(SDL_VideoDevice *_this)
     X11_QuitClipboard(_this);
     X11_QuitXsettings(_this);
 #ifdef SDL_USE_LIBDBUS
-    Unix_SystemPref_Quit();
+    if (data && data->system_pref_inited) {
+        Unix_SystemPref_Quit();
+        data->system_pref_inited = false;
+    }
 #endif
 }
 

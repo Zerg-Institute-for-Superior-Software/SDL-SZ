@@ -248,7 +248,11 @@ static bool Emscripten_GetSystemAccentColor(SDL_Color *color)
         if (parts.length >= 4) {
             const af = parseFloat(parts[3]);
             if (isFinite(af)) {
-                a = clamp255(af <= 1.0 ? (af * 255.0) : af);
+                if (parts[3].indexOf("%") >= 0) {
+                    a = clamp255(af * 2.55);
+                } else {
+                    a = clamp255(af <= 1.0 ? (af * 255.0) : af);
+                }
             }
         }
         const outPtr = (typeof $0 === "bigint") ? Number($0) : ($0 >>> 0);

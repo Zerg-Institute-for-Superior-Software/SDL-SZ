@@ -2893,7 +2893,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (HIWORD(wParam) == 0 && lParam == 0 && data && data->window && data->window->menu_bar) {
             const Uint16 command_id = (Uint16)LOWORD(wParam);
             SDL_MenuItem *item = SDL_FindMenuItemByEventType((SDL_MenuItem *)data->window->menu_bar, command_id);
-            if (item) {
+            if (item && item->common.enabled) {
                 const SDL_EventType ev_type = (item->common.type == SDL_MENUITEM_CHECKABLE)
                                                   ? SDL_EVENT_MENU_CHECKABLE_CLICKED
                                                   : SDL_EVENT_MENU_BUTTON_CLICKED;

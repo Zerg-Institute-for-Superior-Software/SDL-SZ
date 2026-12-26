@@ -899,7 +899,9 @@ static SDL_InitState win_pathwatch_init;
 static SDL_Mutex *win_pathwatch_lock = NULL;
 static HANDLE win_pathwatch_iocp = NULL;
 static SDL_Thread *win_pathwatch_thread = NULL;
+static SDL_ThreadID win_pathwatch_worker_tid = 0;
 static SDL_AtomicInt win_pathwatch_quit;
+static SDL_AtomicInt win_pathwatch_active_calls;
 static WinWatchDir *win_pathwatch_dirs = NULL;
 static WinWatchDir *win_pathwatch_retiring = NULL;
 
@@ -1050,6 +1052,20 @@ static void WinDispatchWatchBatch(WinWatchDispatch *batch, size_t count)
     SDL_free(batch);
 }
 
+static void WinAppendRemovedSelfLocked(WinWatchDir *dir, WinWatchDispatch **batch, size_t *batch_count, size_t *batch_cap)
+{
+    size_t idx = 0;
+    for (WinWatchSub *s = dir->subs; s; s = s->next) {
+        char *p = SDL_strdup(s->orig_path);
+        if (p) {
+            (void)WinAppendDispatch(batch, batch_count, batch_cap,
+                                    s->callback, s->userdata, p,
+                                    SDL_PATHWATCH_REMOVED_SELF, idx == 0);
+            ++idx;
+        }
+    }
+}
+
 static int SDLCALL WinPathWatchThread(void *userdata)
 {
     (void)userdata;
@@ -1105,23 +1121,17 @@ static int SDLCALL WinPathWatchThread(void *userdata)
         }
 
         if (!ok || bytes == 0) {
-            if (err == ERROR_NOTIFY_ENUM_DIR) {
+            /* On Windows IOCP, ReadDirectoryChangesW buffer overflow completes with
+             * ok == TRUE and bytes == 0 (often with Internal == STATUS_NOTIFY_ENUM_DIR),
+             * or with !ok and err == ERROR_NOTIFY_ENUM_DIR. Directory deletion also
+             * completes with bytes == 0 / ERROR_ACCESS_DENIED, but re-arming immediately
+             * fails with ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING). */
+            const bool overflow_candidate = (!ok && err == ERROR_NOTIFY_ENUM_DIR) || (ok && bytes == 0);
+            if (overflow_candidate && dir->subs && WinArmDirWatchLocked(dir)) {
                 send_overflow_error = true;
-                if (dir->subs && !WinArmDirWatchLocked(dir)) {
-                    WinRetireDirLocked(dir);
-                }
             } else {
                 // Watched directory itself was removed or became inaccessible.
-                size_t idx = 0;
-                for (WinWatchSub *s = dir->subs; s; s = s->next) {
-                    char *p = SDL_strdup(s->orig_path);
-                    if (p) {
-                        (void)WinAppendDispatch(&batch, &batch_count, &batch_cap,
-                                                s->callback, s->userdata, p,
-                                                SDL_PATHWATCH_REMOVED_SELF, idx == 0);
-                        ++idx;
-                    }
-                }
+                WinAppendRemovedSelfLocked(dir, &batch, &batch_count, &batch_cap);
                 WinRetireDirLocked(dir);
             }
             SDL_UnlockMutex(win_pathwatch_lock);
@@ -1214,6 +1224,7 @@ static int SDLCALL WinPathWatchThread(void *userdata)
         if (!dir->subs) {
             WinRetireDirLocked(dir);
         } else if (!WinArmDirWatchLocked(dir)) {
+            WinAppendRemovedSelfLocked(dir, &batch, &batch_count, &batch_cap);
             WinRetireDirLocked(dir);
         }
 
@@ -1230,8 +1241,27 @@ static int SDLCALL WinPathWatchThread(void *userdata)
 
 static bool WinEnsurePathWatchInit(void)
 {
-    if (!SDL_ShouldInit(&win_pathwatch_init)) {
-        return (win_pathwatch_lock != NULL && win_pathwatch_iocp != NULL);
+    for (;;) {
+        const int st = SDL_GetAtomicInt(&win_pathwatch_init.status);
+        if (st == SDL_INIT_STATUS_INITIALIZED) {
+            return (win_pathwatch_lock != NULL && win_pathwatch_iocp != NULL);
+        }
+        if (st == SDL_INIT_STATUS_UNINITIALIZING) {
+            /* If a path watch callback invokes SDL_AddPathWatch() while SDL_Quit() is
+             * joining the worker thread, spinning in SDL_ShouldInit() would deadlock. */
+            if (SDL_GetCurrentThreadID() == win_pathwatch_worker_tid) {
+                return SDL_SetError("Path watch subsystem is shutting down");
+            }
+            SDL_Delay(1);
+            continue;
+        }
+        if (SDL_CompareAndSwapAtomicInt(&win_pathwatch_init.status,
+                                        SDL_INIT_STATUS_UNINITIALIZED,
+                                        SDL_INIT_STATUS_INITIALIZING)) {
+            win_pathwatch_init.thread = SDL_GetCurrentThreadID();
+            break;
+        }
+        SDL_Delay(1);
     }
 
     bool ok = false;
@@ -1251,11 +1281,13 @@ static bool WinEnsurePathWatchInit(void)
     if (!win_pathwatch_thread) {
         goto done;
     }
+    win_pathwatch_worker_tid = SDL_GetThreadID(win_pathwatch_thread);
 
     ok = true;
 
 done:
     if (!ok) {
+        win_pathwatch_worker_tid = 0;
         if (win_pathwatch_lock) {
             SDL_DestroyMutex(win_pathwatch_lock);
             win_pathwatch_lock = NULL;
@@ -1397,7 +1429,26 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     sub->target_filename = target_file_w;
     target_file_w = NULL;
 
+    SDL_AddAtomicInt(&win_pathwatch_active_calls, 1);
+    if (SDL_GetAtomicInt(&win_pathwatch_quit) != 0 ||
+        SDL_GetAtomicInt(&win_pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED ||
+        !win_pathwatch_lock) {
+        SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
+        WinFreeWatchSub(sub);
+        CloseHandle(dir_handle);
+        SDL_free(watch_dir_w);
+        return SDL_SetError("Path watch subsystem is shutting down");
+    }
+
     SDL_LockMutex(win_pathwatch_lock);
+    if (SDL_GetAtomicInt(&win_pathwatch_quit) != 0) {
+        SDL_UnlockMutex(win_pathwatch_lock);
+        SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
+        WinFreeWatchSub(sub);
+        CloseHandle(dir_handle);
+        SDL_free(watch_dir_w);
+        return SDL_SetError("Path watch subsystem is shutting down");
+    }
 
     for (WinWatchDir *existing = win_pathwatch_dirs; existing; existing = existing->next) {
         if (existing->closing) {
@@ -1415,6 +1466,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
             sub->next = existing->subs;
             existing->subs = sub;
             SDL_UnlockMutex(win_pathwatch_lock);
+            SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
             CloseHandle(dir_handle);
             SDL_free(watch_dir_w);
             return true;
@@ -1424,6 +1476,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     WinWatchDir *dir = (WinWatchDir *)SDL_calloc(1, sizeof(*dir));
     if (!dir) {
         SDL_UnlockMutex(win_pathwatch_lock);
+        SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
         WinFreeWatchSub(sub);
         CloseHandle(dir_handle);
         SDL_free(watch_dir_w);
@@ -1441,6 +1494,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
 
     if (!CreateIoCompletionPort(dir->dir_handle, win_pathwatch_iocp, (ULONG_PTR)dir, 0)) {
         SDL_UnlockMutex(win_pathwatch_lock);
+        SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
         WinFreeWatchDir(dir);
         return WIN_SetError("Could not associate directory handle with completion port");
     }
@@ -1448,6 +1502,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     if (!WinArmDirWatchLocked(dir)) {
         const DWORD arm_err = GetLastError();
         SDL_UnlockMutex(win_pathwatch_lock);
+        SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
         WinFreeWatchDir(dir);
         SetLastError(arm_err);
         return WIN_SetError("ReadDirectoryChangesW failed");
@@ -1457,6 +1512,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     win_pathwatch_dirs = dir;
 
     SDL_UnlockMutex(win_pathwatch_lock);
+    SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
     return true;
 #else
     (void)path;
@@ -1469,33 +1525,41 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
 void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata)
 {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
-    if (SDL_GetAtomicInt(&win_pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED) {
+    SDL_AddAtomicInt(&win_pathwatch_active_calls, 1);
+    if (SDL_GetAtomicInt(&win_pathwatch_quit) != 0 ||
+        SDL_GetAtomicInt(&win_pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED ||
+        !win_pathwatch_lock) {
+        SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
         return;
     }
 
     const size_t slen = SDL_strlen(path);
 
     SDL_LockMutex(win_pathwatch_lock);
-    for (WinWatchDir *dir = win_pathwatch_dirs; dir; dir = dir->next) {
-        WinWatchSub **pp = &dir->subs;
-        while (*pp) {
-            WinWatchSub *s = *pp;
-            if (s->callback == cb &&
-                s->userdata == userdata &&
-                s->orig_path_len == slen &&
-                SDL_strcmp(s->orig_path, path) == 0) {
-                *pp = s->next;
-                WinFreeWatchSub(s);
-                if (!dir->subs) {
-                    WinRetireDirLocked(dir);
+    if (SDL_GetAtomicInt(&win_pathwatch_quit) == 0) {
+        for (WinWatchDir *dir = win_pathwatch_dirs; dir; dir = dir->next) {
+            WinWatchSub **pp = &dir->subs;
+            while (*pp) {
+                WinWatchSub *s = *pp;
+                if (s->callback == cb &&
+                    s->userdata == userdata &&
+                    s->orig_path_len == slen &&
+                    SDL_strcmp(s->orig_path, path) == 0) {
+                    *pp = s->next;
+                    WinFreeWatchSub(s);
+                    if (!dir->subs) {
+                        WinRetireDirLocked(dir);
+                    }
+                    SDL_UnlockMutex(win_pathwatch_lock);
+                    SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
+                    return;
                 }
-                SDL_UnlockMutex(win_pathwatch_lock);
-                return;
+                pp = &s->next;
             }
-            pp = &s->next;
         }
     }
     SDL_UnlockMutex(win_pathwatch_lock);
+    SDL_AddAtomicInt(&win_pathwatch_active_calls, -1);
 #else
     (void)path;
     (void)cb;
@@ -1510,8 +1574,9 @@ void SDL_SYS_QuitPathWatch(void)
         return;
     }
 
-    SDL_LockMutex(win_pathwatch_lock);
     SDL_SetAtomicInt(&win_pathwatch_quit, 1);
+
+    SDL_LockMutex(win_pathwatch_lock);
     while (win_pathwatch_dirs) {
         WinRetireDirLocked(win_pathwatch_dirs);
     }
@@ -1522,6 +1587,11 @@ void SDL_SYS_QuitPathWatch(void)
         SDL_WaitThread(win_pathwatch_thread, NULL);
         win_pathwatch_thread = NULL;
     }
+
+    while (SDL_GetAtomicInt(&win_pathwatch_active_calls) > 0) {
+        SDL_Delay(1);
+    }
+    win_pathwatch_worker_tid = 0;
 
     if (win_pathwatch_iocp) {
         CloseHandle(win_pathwatch_iocp);

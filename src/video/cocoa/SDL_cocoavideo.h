@@ -64,6 +64,8 @@ typedef enum
 @property(nonatomic) SDL_Mutex *swaplock;
 @property(nonatomic) OptionAsAlt option_as_alt;
 @property(nonatomic) CGFloat mainDisplayHeight;
+@property(nonatomic) NSMenu *default_main_menu;
+@property(nonatomic) bool has_saved_default_menu;
 @end
 
 @interface SDL_CocoaPlatformMenuData : NSObject

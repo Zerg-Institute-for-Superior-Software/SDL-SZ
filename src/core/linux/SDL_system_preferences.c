@@ -406,36 +406,53 @@ bool Unix_SystemPref_Init(void)
     ResetSystemPrefDefaults();
 
     SDL_DBusContext *dbus = SDL_DBus_GetContext();
-    if (!dbus || !dbus->session_conn) {
+    if (!dbus || !dbus->session_conn || !dbus->connection_add_filter) {
         return false;
     }
 
     for (size_t i = 0; i < SDL_arraysize(pref_props); ++i) {
         const SystemPrefProperty *prop = &pref_props[i];
-        DBusMessage *msg = dbus->message_new_method_call(prop->destination, prop->path, prop->interface, prop->method);
-        if (msg) {
-            if (dbus->message_append_args(msg, DBUS_TYPE_STRING, &prop->ns, DBUS_TYPE_STRING, &prop->key, DBUS_TYPE_INVALID)) {
-                DBusMessage *reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, 300, NULL);
-                if (reply) {
-                    DBusMessageIter reply_iter;
-                    if (dbus->message_iter_init(reply, &reply_iter) &&
-                        dbus->message_iter_get_arg_type(&reply_iter) == DBUS_TYPE_VARIANT) {
-                        (void)DBus_ExtractPref(dbus, &reply_iter, prop->value_kind, prop->setting);
+        if (dbus->message_new_method_call && dbus->message_append_args && dbus->connection_send_with_reply_and_block) {
+            DBusMessage *msg = dbus->message_new_method_call(prop->destination, prop->path, prop->interface, prop->method);
+            if (msg) {
+                if (dbus->message_append_args(msg, DBUS_TYPE_STRING, &prop->ns, DBUS_TYPE_STRING, &prop->key, DBUS_TYPE_INVALID)) {
+                    DBusMessage *reply = dbus->connection_send_with_reply_and_block(dbus->session_conn, msg, 300, NULL);
+                    if (reply) {
+                        DBusMessageIter reply_iter;
+                        if (dbus->message_iter_init(reply, &reply_iter) &&
+                            dbus->message_iter_get_arg_type(&reply_iter) == DBUS_TYPE_VARIANT) {
+                            (void)DBus_ExtractPref(dbus, &reply_iter, prop->value_kind, prop->setting);
+                        }
+                        dbus->message_unref(reply);
                     }
-                    dbus->message_unref(reply);
                 }
+                dbus->message_unref(msg);
             }
-            dbus->message_unref(msg);
         }
 
-        char rule[512];
-        if (FormatSystemPrefMatchRule(prop, rule, sizeof(rule))) {
-            dbus->bus_add_match(dbus->session_conn, rule, NULL);
+        if (dbus->bus_add_match) {
+            char rule[512];
+            if (FormatSystemPrefMatchRule(prop, rule, sizeof(rule))) {
+                dbus->bus_add_match(dbus->session_conn, rule, NULL);
+            }
         }
     }
 
-    dbus->connection_add_filter(dbus->session_conn, &DBus_SystemPrefMessageFilter, dbus, NULL);
-    dbus->connection_flush(dbus->session_conn);
+    if (!dbus->connection_add_filter(dbus->session_conn, &DBus_SystemPrefMessageFilter, dbus, NULL)) {
+        if (dbus->bus_remove_match) {
+            for (size_t i = 0; i < SDL_arraysize(pref_props); ++i) {
+                char rule[512];
+                if (FormatSystemPrefMatchRule(&pref_props[i], rule, sizeof(rule))) {
+                    dbus->bus_remove_match(dbus->session_conn, rule, NULL);
+                }
+            }
+        }
+        ResetSystemPrefDefaults();
+        return false;
+    }
+    if (dbus->connection_flush) {
+        dbus->connection_flush(dbus->session_conn);
+    }
 
     system_pref_refcount = 1;
     return true;
@@ -464,7 +481,9 @@ void Unix_SystemPref_Quit(void)
                 }
             }
         }
-        dbus->connection_flush(dbus->session_conn);
+        if (dbus->connection_flush) {
+            dbus->connection_flush(dbus->session_conn);
+        }
     }
 
     ResetSystemPrefDefaults();

@@ -1046,7 +1046,9 @@ static SDL_InitState pathwatch_init;
 static SDL_Mutex *pathwatch_lock = NULL;
 static SDL_HashTable *pathwatch_groups = NULL;
 static SDL_Thread *pathwatch_thread = NULL;
+static SDL_ThreadID pathwatch_worker_tid = 0;
 static SDL_AtomicInt pathwatch_quit;
+static SDL_AtomicInt pathwatch_active_calls;
 static int pathwatch_inotify_fd = -1;
 static int pathwatch_wakeup_pipe[2] = { -1, -1 };
 
@@ -1196,6 +1198,7 @@ static int SDLCALL PosixPathWatchThread(void *userdata)
                 bool remove_group = false;
 
                 if (ev.mask & IN_UNMOUNT) {
+                    mapped_type = (int)SDL_PATHWATCH_REMOVED_SELF;
                     remove_group = true;
                 } else if (child_len > 0) {
                     if (ev.mask & (IN_CREATE | IN_MOVED_TO)) {
@@ -1273,8 +1276,27 @@ static int SDLCALL PosixPathWatchThread(void *userdata)
 
 static bool PosixEnsurePathWatchInit(void)
 {
-    if (!SDL_ShouldInit(&pathwatch_init)) {
-        return (pathwatch_lock != NULL && pathwatch_groups != NULL && pathwatch_inotify_fd >= 0);
+    for (;;) {
+        const int st = SDL_GetAtomicInt(&pathwatch_init.status);
+        if (st == SDL_INIT_STATUS_INITIALIZED) {
+            return (pathwatch_lock != NULL && pathwatch_groups != NULL && pathwatch_inotify_fd >= 0);
+        }
+        if (st == SDL_INIT_STATUS_UNINITIALIZING) {
+            /* If a path watch callback invokes SDL_AddPathWatch() while SDL_Quit() is
+             * joining the worker thread, spinning in SDL_ShouldInit() would deadlock. */
+            if (SDL_GetCurrentThreadID() == pathwatch_worker_tid) {
+                return SDL_SetError("Path watch subsystem is shutting down");
+            }
+            SDL_Delay(1);
+            continue;
+        }
+        if (SDL_CompareAndSwapAtomicInt(&pathwatch_init.status,
+                                        SDL_INIT_STATUS_UNINITIALIZED,
+                                        SDL_INIT_STATUS_INITIALIZING)) {
+            pathwatch_init.thread = SDL_GetCurrentThreadID();
+            break;
+        }
+        SDL_Delay(1);
     }
 
     bool ok = false;
@@ -1308,11 +1330,13 @@ static bool PosixEnsurePathWatchInit(void)
     if (!pathwatch_thread) {
         goto done;
     }
+    pathwatch_worker_tid = SDL_GetThreadID(pathwatch_thread);
 
     ok = true;
 
 done:
     if (!ok) {
+        pathwatch_worker_tid = 0;
         if (pathwatch_lock) {
             SDL_DestroyMutex(pathwatch_lock);
             pathwatch_lock = NULL;
@@ -1398,14 +1422,34 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     sub->callback = cb;
     sub->userdata = userdata;
 
+    SDL_AddAtomicInt(&pathwatch_active_calls, 1);
+    if (SDL_GetAtomicInt(&pathwatch_quit) != 0 ||
+        SDL_GetAtomicInt(&pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED ||
+        !pathwatch_lock) {
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
+        SDL_free(sub->path);
+        SDL_free(sub);
+        return SDL_SetError("Path watch subsystem is shutting down");
+    }
+
     SDL_LockMutex(pathwatch_lock);
+    if (SDL_GetAtomicInt(&pathwatch_quit) != 0 || pathwatch_inotify_fd < 0 || !pathwatch_groups) {
+        SDL_UnlockMutex(pathwatch_lock);
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
+        SDL_free(sub->path);
+        SDL_free(sub);
+        return SDL_SetError("Path watch subsystem is shutting down");
+    }
+
     const Uint32 mask = IN_MODIFY | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVED_TO | IN_MOVED_FROM | IN_MOVE_SELF;
     int wd = inotify_add_watch(pathwatch_inotify_fd, path, mask);
     if (wd < 0) {
+        const int err = errno;
         SDL_UnlockMutex(pathwatch_lock);
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
         SDL_free(sub->path);
         SDL_free(sub);
-        return SDL_SetError("inotify_add_watch failed: %s", strerror(errno));
+        return SDL_SetError("inotify_add_watch failed: %s", strerror(err));
     }
 
     PosixWatchGroup *group = NULL;
@@ -1413,6 +1457,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
         sub->next = group->subs;
         group->subs = sub;
         SDL_UnlockMutex(pathwatch_lock);
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
         return true;
     }
 
@@ -1420,6 +1465,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     if (!group) {
         (void)inotify_rm_watch(pathwatch_inotify_fd, wd);
         SDL_UnlockMutex(pathwatch_lock);
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
         SDL_free(sub->path);
         SDL_free(sub);
         return false;
@@ -1430,6 +1476,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     if (!SDL_InsertIntoHashTable(pathwatch_groups, (const void *)(intptr_t)wd, group, false)) {
         (void)inotify_rm_watch(pathwatch_inotify_fd, wd);
         SDL_UnlockMutex(pathwatch_lock);
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
         SDL_free(sub->path);
         SDL_free(sub);
         SDL_free(group);
@@ -1437,6 +1484,7 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
     }
 
     SDL_UnlockMutex(pathwatch_lock);
+    SDL_AddAtomicInt(&pathwatch_active_calls, -1);
     return true;
 #else
     (void)path;
@@ -1449,7 +1497,11 @@ bool SDL_SYS_AddPathWatch(const char *path, SDL_PathWatchCallback cb, void *user
 void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *userdata)
 {
 #ifdef HAVE_INOTIFY
-    if (SDL_GetAtomicInt(&pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED) {
+    SDL_AddAtomicInt(&pathwatch_active_calls, 1);
+    if (SDL_GetAtomicInt(&pathwatch_quit) != 0 ||
+        SDL_GetAtomicInt(&pathwatch_init.status) != SDL_INIT_STATUS_INITIALIZED ||
+        !pathwatch_lock) {
+        SDL_AddAtomicInt(&pathwatch_active_calls, -1);
         return;
     }
 
@@ -1462,7 +1514,7 @@ void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *u
     ctx.found = false;
 
     SDL_LockMutex(pathwatch_lock);
-    if (pathwatch_groups) {
+    if (SDL_GetAtomicInt(&pathwatch_quit) == 0 && pathwatch_groups) {
         (void)SDL_IterateHashTable(pathwatch_groups, PosixRemoveWatchIter, &ctx);
         if (ctx.empty_wd >= 0) {
             (void)inotify_rm_watch(pathwatch_inotify_fd, ctx.empty_wd);
@@ -1470,6 +1522,7 @@ void SDL_SYS_RemovePathWatch(const char *path, SDL_PathWatchCallback cb, void *u
         }
     }
     SDL_UnlockMutex(pathwatch_lock);
+    SDL_AddAtomicInt(&pathwatch_active_calls, -1);
 #else
     (void)path;
     (void)cb;
@@ -1495,6 +1548,11 @@ void SDL_SYS_QuitPathWatch(void)
         SDL_WaitThread(pathwatch_thread, NULL);
         pathwatch_thread = NULL;
     }
+
+    while (SDL_GetAtomicInt(&pathwatch_active_calls) > 0) {
+        SDL_Delay(1);
+    }
+    pathwatch_worker_tid = 0;
 
     if (pathwatch_groups) {
         SDL_DestroyHashTable(pathwatch_groups);

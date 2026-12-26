@@ -111,6 +111,9 @@ struct SDL_VideoData
     bool display_disconnected;
     bool display_externally_owned;
     bool scale_to_display_enabled;
+#ifdef SDL_USE_LIBDBUS
+    bool system_pref_inited;
+#endif
 };
 
 struct SDL_DisplayData

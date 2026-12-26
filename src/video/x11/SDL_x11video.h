@@ -196,6 +196,9 @@ struct SDL_VideoData
     bool use_steam_screen_keyboard;
 
     bool is_xwayland;
+#ifdef SDL_USE_LIBDBUS
+    bool system_pref_inited;
+#endif
 };
 
 extern bool X11_UseDirectColorVisuals(void);

@@ -467,6 +467,159 @@ static void case_concurrent_init_add_remove_stress(void)
 #endif
 }
 
+#if TEST_PATHWATCH_SUPPORTED
+typedef struct QuitRaceCtx
+{
+    const char *dir2;
+    SDL_AtomicInt entered;
+    SDL_AtomicInt add_result;
+} QuitRaceCtx;
+
+static void SDLCALL QuitRaceCallback(void *userdata, const char *path, SDL_PathWatchEventType ev)
+{
+    QuitRaceCtx *ctx = (QuitRaceCtx *)userdata;
+    (void)path;
+    (void)ev;
+    if (SDL_CompareAndSwapAtomicInt(&ctx->entered, 0, 1)) {
+        // Give the main thread time to enter SDL_Quit() -> SDL_QuitPathWatch().
+        SDL_Delay(120);
+        const bool added = SDL_AddPathWatch(ctx->dir2, NULL, NULL);
+        SDL_SetAtomicInt(&ctx->add_result, added ? 1 : -1);
+    }
+}
+
+typedef struct OverflowCtx
+{
+    SDL_AtomicInt stalled;
+    SDL_AtomicInt saw_removed_self;
+    SDL_AtomicInt saw_after_burst;
+} OverflowCtx;
+
+static void SDLCALL OverflowBurstCallback(void *userdata, const char *path, SDL_PathWatchEventType ev)
+{
+    OverflowCtx *ctx = (OverflowCtx *)userdata;
+    if (SDL_CompareAndSwapAtomicInt(&ctx->stalled, 0, 1)) {
+        // Stall worker thread briefly so rapid directory churn overflows the OS notify buffer.
+        SDL_Delay(350);
+    }
+    if (ev == SDL_PATHWATCH_REMOVED_SELF) {
+        SDL_AddAtomicInt(&ctx->saw_removed_self, 1);
+    }
+    if (path && SDL_strstr(path, "after_burst.txt") != NULL) {
+        SDL_AddAtomicInt(&ctx->saw_after_burst, 1);
+    }
+}
+#endif
+
+static void case_callback_add_during_quit_no_deadlock(void)
+{
+#if !TEST_PATHWATCH_SUPPORTED
+    SKIP("path watching not supported on this platform");
+#else
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    char *dir1 = SDL_CreateTempDirectory();
+    char *dir2 = SDL_CreateTempDirectory();
+    REQUIRE(dir1 != NULL && dir2 != NULL);
+
+    QuitRaceCtx ctx;
+    SDL_zero(ctx);
+    ctx.dir2 = dir2;
+
+    REQUIRE(SDL_AddPathWatch(dir1, QuitRaceCallback, &ctx));
+
+    char *trigger = JoinTempPath(dir1, "trigger_quit.txt");
+    REQUIRE(trigger != NULL);
+    REQUIRE(WriteFileContent(trigger, "wake"));
+
+    const Uint64 deadline = SDL_GetTicks() + 3000;
+    while (SDL_GetAtomicInt(&ctx.entered) == 0 && SDL_GetTicks() < deadline) {
+        SDL_Delay(2);
+    }
+    REQUIRE(SDL_GetAtomicInt(&ctx.entered) == 1);
+
+    // Must not deadlock when QuitRaceCallback calls SDL_AddPathWatch() during shutdown!
+    SDL_Quit();
+    REQUIRE(SDL_GetAtomicInt(&ctx.add_result) == -1);
+
+    // Subsystem must remain cleanly reusable after shutdown race.
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+    REQUIRE(SDL_AddPathWatch(dir2, NULL, NULL));
+    SDL_RemovePathWatch(dir2, NULL, NULL);
+    SDL_Quit();
+
+    (void)SDL_RemovePath(trigger);
+    REQUIRE(SDL_RemovePath(dir1));
+    REQUIRE(SDL_RemovePath(dir2));
+    SDL_free(trigger);
+    SDL_free(dir1);
+    SDL_free(dir2);
+#endif
+}
+
+static void case_burst_overflow_keeps_watch_alive(void)
+{
+#if !TEST_PATHWATCH_SUPPORTED
+    SKIP("path watching not supported on this platform");
+#else
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS));
+
+    char *dir = SDL_CreateTempDirectory();
+    REQUIRE(dir != NULL);
+
+    OverflowCtx ctx;
+    SDL_zero(ctx);
+    REQUIRE(SDL_AddPathWatch(dir, OverflowBurstCallback, &ctx));
+
+    char *trigger = JoinTempPath(dir, "000_trigger.txt");
+    REQUIRE(trigger != NULL);
+    REQUIRE(WriteFileContent(trigger, "go"));
+
+    const Uint64 wait_dl = SDL_GetTicks() + 3000;
+    while (SDL_GetAtomicInt(&ctx.stalled) == 0 && SDL_GetTicks() < wait_dl) {
+        SDL_Delay(2);
+    }
+    REQUIRE(SDL_GetAtomicInt(&ctx.stalled) == 1);
+
+    // Generate >64KB of directory notifications while the worker thread is stalled.
+    for (int i = 0; i < 400; ++i) {
+        char name[96];
+        SDL_snprintf(name, sizeof(name), "overflow_burst_long_filename_padding_0123456789_%04d.txt", i);
+        char *f = JoinTempPath(dir, name);
+        REQUIRE(f != NULL);
+        (void)WriteFileContent(f, "z");
+        (void)SDL_RemovePath(f);
+        SDL_free(f);
+    }
+
+    // Allow the worker thread to finish processing the burst / overflow notification.
+    SDL_Delay(500);
+
+    // Even if the OS buffer overflowed, the directory still exists: REMOVED_SELF must NOT fire,
+    // and the watch MUST remain active for subsequent changes!
+    char *after = JoinTempPath(dir, "after_burst.txt");
+    REQUIRE(after != NULL);
+    REQUIRE(WriteFileContent(after, "alive"));
+
+    const Uint64 after_dl = SDL_GetTicks() + 3000;
+    while (SDL_GetAtomicInt(&ctx.saw_after_burst) == 0 && SDL_GetTicks() < after_dl) {
+        SDL_Delay(10);
+    }
+    REQUIRE(SDL_GetAtomicInt(&ctx.saw_removed_self) == 0);
+    REQUIRE(SDL_GetAtomicInt(&ctx.saw_after_burst) > 0);
+
+    SDL_RemovePathWatch(dir, OverflowBurstCallback, &ctx);
+    SDL_Quit();
+
+    (void)SDL_RemovePath(trigger);
+    (void)SDL_RemovePath(after);
+    REQUIRE(SDL_RemovePath(dir));
+    SDL_free(trigger);
+    SDL_free(after);
+    SDL_free(dir);
+#endif
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -475,6 +628,8 @@ int main(int argc, char *argv[])
         { "single_file_modify_and_remove_self", case_single_file_modify_and_remove_self },
         { "multi_watcher_same_path_and_reentrant_callback", case_multi_watcher_same_path_and_reentrant_callback },
         { "concurrent_init_add_remove_stress", case_concurrent_init_add_remove_stress },
+        { "callback_add_during_quit_no_deadlock", case_callback_add_during_quit_no_deadlock },
+        { "burst_overflow_keeps_watch_alive", case_burst_overflow_keeps_watch_alive },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

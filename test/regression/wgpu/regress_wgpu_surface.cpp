@@ -283,6 +283,11 @@ static int test_cocoa_backend_surface(void)
     WGPUInstance inst = (WGPUInstance)(uintptr_t)0xC0C0A111u;
     WGPUSurface surf = NULL;
 
+    /* NULL _this reports '_this', not 'surface' */
+    SDL_ClearError();
+    ASSERT_TRUE(!Cocoa_WGPU_CreateSurface(NULL, win, inst, &surf));
+    ASSERT_TRUE(SDL_strstr(SDL_GetError(), "_this") != NULL);
+
     /* CreateView failure */
     reset_mocks();
     g_fail_metal_create = true;
@@ -333,6 +338,11 @@ static int test_uikit_backend_surface(void)
     SDL_VideoDevice *dev = (SDL_VideoDevice *)(uintptr_t)0xD3000002u;
     WGPUInstance inst = (WGPUInstance)(uintptr_t)0x01F01111u;
     WGPUSurface surf = NULL;
+
+    /* NULL _this reports '_this', not 'surface' */
+    SDL_ClearError();
+    ASSERT_TRUE(!UIKit_WGPU_CreateSurface(NULL, win, inst, &surf));
+    ASSERT_TRUE(SDL_strstr(SDL_GetError(), "_this") != NULL);
 
     /* CreateView failure */
     reset_mocks();

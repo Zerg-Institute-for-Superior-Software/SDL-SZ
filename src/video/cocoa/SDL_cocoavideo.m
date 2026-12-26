@@ -271,6 +271,11 @@ void Cocoa_VideoQuit(SDL_VideoDevice *_this)
         Cocoa_QuitGCMouse();
         Cocoa_QuitMouse(_this);
         Cocoa_QuitPen(_this);
+        if (data.has_saved_default_menu) {
+            [NSApp setMainMenu:data.default_main_menu];
+            data.default_main_menu = nil;
+            data.has_saved_default_menu = false;
+        }
         SDL_DestroyMutex(data.swaplock);
         data.swaplock = NULL;
     }
@@ -354,6 +359,9 @@ static float Cocoa_GetSystemCursorScale(void)
 - (void)cocoaMenuItemClicked:(id)sender
 {
     (void)sender;
+    if (menu_item && ![menu_item isEnabled]) {
+        return;
+    }
     const SDL_EventType ev_type = (item_type == SDL_MENUITEM_CHECKABLE)
                                       ? SDL_EVENT_MENU_CHECKABLE_CLICKED
                                       : SDL_EVENT_MENU_BUTTON_CLICKED;
@@ -386,6 +394,7 @@ bool Cocoa_CreateMenuBar(SDL_MenuBar *menu_bar)
         bar_data->menu_bar = menu_bar;
         bar_data->item_type = SDL_MENUITEM_MENUBAR;
         bar_data->menu = [NSMenu new];
+        [bar_data->menu setAutoenablesItems:NO];
 
         SDL_CocoaPlatformMenuData *app_data = [SDL_CocoaPlatformMenuData new];
         app_data->menu_bar = menu_bar;
@@ -409,9 +418,11 @@ bool Cocoa_SetWindowMenuBar(SDL_Window *window, SDL_MenuBar *menu_bar)
         if (!window) {
             return SDL_InvalidParamError("window");
         }
+        SDL_VideoDevice *device = SDL_GetVideoDevice();
+        SDL_CocoaVideoData *vdata = (device && device->internal) ? (__bridge SDL_CocoaVideoData *)device->internal : nil;
         if (menu_bar == NULL) {
             if (window->flags & SDL_WINDOW_INPUT_FOCUS) {
-                [NSApp setMainMenu:nil];
+                [NSApp setMainMenu:(vdata && vdata.has_saved_default_menu) ? vdata.default_main_menu : nil];
             }
             return true;
         }
@@ -421,6 +432,10 @@ bool Cocoa_SetWindowMenuBar(SDL_Window *window, SDL_MenuBar *menu_bar)
         SDL_CocoaPlatformMenuData *bar_data = (__bridge SDL_CocoaPlatformMenuData *)menu_bar->common.item_common.platform_data;
         if (!bar_data) {
             return SDL_SetError("Invalid Cocoa menu bar data");
+        }
+        if (vdata && !vdata.has_saved_default_menu) {
+            vdata.default_main_menu = [NSApp mainMenu];
+            vdata.has_saved_default_menu = true;
         }
         [NSApp setMainMenu:bar_data->menu];
         return true;

@@ -169,6 +169,7 @@ bool Emscripten_SetClipboardData(SDL_VideoDevice *device)
     });
 
     size_t staged_count = 0;
+    bool overflow_oom = false;
     for (size_t i = 0; i < device->num_clipboard_mime_types; ++i) {
         const char *mime_type = device->clipboard_mime_types[i];
         if (!mime_type || !device->clipboard_callback) {
@@ -178,7 +179,8 @@ bool Emscripten_SetClipboardData(SDL_VideoDevice *device)
         const void *clipboard_data = device->clipboard_callback(device->clipboard_userdata, mime_type, &clipboard_data_size);
         if (clipboard_data && clipboard_data_size > 0) {
             if (clipboard_data_size > (size_t)0x7FFFFFFF) {
-                return SDL_OutOfMemory();
+                overflow_oom = true;
+                break;
             }
             MAIN_THREAD_EM_ASM({
                 const SDL3 = Module['SDL3'];
@@ -200,6 +202,7 @@ bool Emscripten_SetClipboardData(SDL_VideoDevice *device)
         }
     }
 
+    const int commit_mode = overflow_oom ? -1 : (staged_count > 0 ? 1 : 0);
     MAIN_THREAD_EM_ASM({
         const SDL3 = Module['SDL3'];
         if (!SDL3 || !SDL3.clipboard) {
@@ -207,6 +210,10 @@ bool Emscripten_SetClipboardData(SDL_VideoDevice *device)
         }
         const pending = SDL3.clipboard.pending_contents;
         SDL3.clipboard.pending_contents = null;
+        if ($0 < 0) {
+            SDL3.clipboard.contents = Object.create(null);
+            return;
+        }
         if (!pending || $0 === 0) {
             return;
         }
@@ -222,7 +229,11 @@ bool Emscripten_SetClipboardData(SDL_VideoDevice *device)
                 // Ignore unsupported MIME types for ClipboardItem.
             }
         }
-    }, (int)(staged_count > 0 ? 1 : 0));
+    }, commit_mode);
+
+    if (overflow_oom) {
+        return SDL_OutOfMemory();
+    }
 
     return true;
 }
@@ -341,7 +352,8 @@ void Emscripten_PumpClipboardEvents(SDL_VideoDevice *device)
                 SDL3.clipboard.pending_mime_list = null;
             }
         });
-        SDL_SendClipboardUpdate(false, NULL, 0);
+        char **empty_mimes = SDL_CopyClipboardMimeTypes(NULL, 0, true);
+        SDL_SendClipboardUpdate(false, empty_mimes, 0);
         return;
     }
 
@@ -367,7 +379,7 @@ void Emscripten_PumpClipboardEvents(SDL_VideoDevice *device)
             return (typeof s === 'string') ? lengthBytesUTF8(s) : -1;
         }, i);
 
-        if (byte_len < 0 || (size_t)byte_len > SDL_SIZE_MAX - 1) {
+        if (byte_len < 0 || byte_len >= SDL_MAX_SINT32) {
             continue;
         }
 
@@ -392,6 +404,11 @@ void Emscripten_PumpClipboardEvents(SDL_VideoDevice *device)
             SDL3.clipboard.pending_mime_list = null;
         }
     });
+
+    if (valid_count == 0) {
+        SDL_free(raw_types);
+        return;
+    }
 
     char **mime_types_copy = SDL_CopyClipboardMimeTypes((const char *const *)raw_types, valid_count, true);
     for (size_t i = 0; i < valid_count; ++i) {

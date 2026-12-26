@@ -185,6 +185,8 @@ static CVReturn Cocoa_CVDisplayLinkCallback(CVDisplayLinkRef displayLink,
 - (void)onCADisplayLink:(id)sender
 {
     (void)sender;
+    __strong SDL_CocoaAnimationController *keepAlive = self;
+    (void)keepAlive;
     SDL_macOSAnimationCallback cb = animationCallback;
     void *param = animationCallbackParam;
     if (!cb) {
@@ -221,7 +223,7 @@ static CVReturn Cocoa_CVDisplayLinkCallback(CVDisplayLinkRef displayLink,
             CADisplayLink *link = [nswindow displayLinkWithTarget:self selector:@selector(onCADisplayLink:)];
             if (link) {
                 caDisplayLink = link;
-                [link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+                [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
                 return true;
             }
         }
@@ -1626,10 +1628,14 @@ void Cocoa_UpdateWindowPosition(SDL_CocoaWindowData *data)
     SDL_Window *window = _data.window;
 
     if (window->menu_bar && window->menu_bar->common.item_common.platform_data) {
+        if (_data.videodata && !_data.videodata.has_saved_default_menu) {
+            _data.videodata.default_main_menu = [NSApp mainMenu];
+            _data.videodata.has_saved_default_menu = true;
+        }
         SDL_CocoaPlatformMenuData *bar_data = (__bridge SDL_CocoaPlatformMenuData *)window->menu_bar->common.item_common.platform_data;
         [NSApp setMainMenu:bar_data->menu];
-    } else if (_data.videodata && SDL_GetVideoDevice() && SDL_GetVideoDevice()->num_menu_bars > 0) {
-        [NSApp setMainMenu:nil];
+    } else if (_data.videodata && _data.videodata.has_saved_default_menu) {
+        [NSApp setMainMenu:_data.videodata.default_main_menu];
     }
 
     // We're going to get keyboard events, since we're key.
@@ -3879,7 +3885,7 @@ bool SDL_SetmacOSAnimationCallback(SDL_Window *window, int interval, SDL_macOSAn
     if (!_this || SDL_strcmp(_this->name, "cocoa") != 0) {
         return SDL_Unsupported();
     }
-    if (!window || !window->internal) {
+    if (!SDL_ObjectValid(window, SDL_OBJECT_TYPE_WINDOW) || !window->internal) {
         return SDL_SetError("Invalid window");
     }
 

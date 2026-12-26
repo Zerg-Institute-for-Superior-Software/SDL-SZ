@@ -76,6 +76,8 @@ static int test_validation_and_lifecycle(void)
                 (void)SDL_SetmacOSAnimationCallback(win, 1, noop_anim_callback, &count);
             }
             SDL_DestroyWindow(win);
+            /* Stale destroyed window handle must be rejected safely via SDL_ObjectValid without UAF. */
+            ASSERT_TRUE(!SDL_SetmacOSAnimationCallback(win, 1, noop_anim_callback, &count));
         }
         SDL_Quit();
     }

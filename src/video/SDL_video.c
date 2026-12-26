@@ -6820,8 +6820,9 @@ bool SDL_SetWindowMenuBar(SDL_Window *window, SDL_MenuItem *menu_bar)
         return true;
     }
 
-    if (menu_bar->common.type != SDL_MENUITEM_MENUBAR) {
-        return SDL_SetError("menu_bar must be an SDL_MENUITEM_MENUBAR");
+    if (!SDL_ObjectValid(menu_bar, SDL_OBJECT_TYPE_MENUBAR) ||
+        menu_bar->common.type != SDL_MENUITEM_MENUBAR) {
+        return SDL_SetError("menu_bar must be a valid SDL_MENUITEM_MENUBAR");
     }
 
     SDL_MenuBar *menu_bar_real = (SDL_MenuBar *)menu_bar;
@@ -7010,8 +7011,9 @@ SDL_MenuItem *SDL_GetMenuBarAppMenu(SDL_MenuItem *menu_bar)
 {
     CHECK_MENUITEM_MAGIC(menu_bar, NULL);
 
-    if (menu_bar->common.type != SDL_MENUITEM_MENUBAR) {
-        SDL_SetError("menu_bar must be an SDL_MENUITEM_MENUBAR");
+    if (!SDL_ObjectValid(menu_bar, SDL_OBJECT_TYPE_MENUBAR) ||
+        menu_bar->common.type != SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("menu_bar must be a valid SDL_MENUITEM_MENUBAR");
         return NULL;
     }
     if (!menu_bar->menu_bar.app_menu) {
@@ -7184,6 +7186,9 @@ bool SDL_DestroyMenuItem(SDL_MenuItem *menu_item)
     }
 
     if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        if (!SDL_ObjectValid(menu_item, SDL_OBJECT_TYPE_MENUBAR)) {
+            return SDL_SetError("Invalid SDL_MENUITEM_MENUBAR");
+        }
         if (menu_item->menu_bar.window) {
             (void)SDL_SetWindowMenuBar(menu_item->menu_bar.window, NULL);
         }
@@ -7212,9 +7217,7 @@ bool SDL_DestroyMenuItem(SDL_MenuItem *menu_item)
         }
     }
 
-    if (!_this->DestroyMenuItem(menu_item)) {
-        return false;
-    }
+    const bool ok = _this->DestroyMenuItem(menu_item);
 
     if (menu_item->common.prev) {
         menu_item->common.prev->common.next = menu_item->common.next;
@@ -7238,7 +7241,7 @@ bool SDL_DestroyMenuItem(SDL_MenuItem *menu_item)
     SDL_free(menu_item->common.label);
     menu_item->common.label = NULL;
     SDL_free(menu_item);
-    return true;
+    return ok;
 }
 
 #define NOT_A_VULKAN_WINDOW "The specified window isn't a Vulkan window"

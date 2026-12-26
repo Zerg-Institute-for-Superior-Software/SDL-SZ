@@ -37,7 +37,7 @@ extern void *Cocoa_Metal_GetLayer(SDL_VideoDevice *_this, SDL_MetalView view);
 bool Cocoa_WGPU_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window, WGPUInstance instance, WGPUSurface *surface)
 {
     if (!_this || !window || !instance || !surface) {
-        return SDL_InvalidParamError(!window ? "window" : (!instance ? "instance" : "surface"));
+        return SDL_InvalidParamError(!_this ? "_this" : (!window ? "window" : (!instance ? "instance" : "surface")));
     }
 
     *surface = NULL;
