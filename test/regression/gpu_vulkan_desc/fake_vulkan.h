@@ -71,6 +71,8 @@ static struct
     bool busy; /* nothing that was submitted finishes until SDL waits for it */
     bool enable_debug_utils;
     bool enable_present_wait;
+    bool enable_present_wait2;
+    bool enable_display_timing;
     Uint32 num_devices;
     VkPhysicalDeviceType device_types[2];
     VkDeviceSize device_memory[2];
@@ -794,7 +796,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateInstanceExtensionPropertie
     if (fake.enable_debug_utils) {
         names[n++] = "VK_EXT_debug_utils";
     }
-    if (fake.enable_present_wait) {
+    if (fake.enable_present_wait || fake.enable_present_wait2) {
         names[n++] = "VK_KHR_get_physical_device_properties2";
     }
     return FakeExtensions(names, n, count, properties);
@@ -834,13 +836,20 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkCmdInsertDebugUtilsLabelEXT(VkCommandBu
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkEnumerateDeviceExtensionProperties(VkPhysicalDevice device, const char *layer, uint32_t *count, VkExtensionProperties *properties)
 {
-    const char *names[5];
+    const char *names[8];
     Uint32 n = 0;
     names[n++] = "VK_KHR_swapchain";
     names[n++] = "VK_KHR_maintenance1";
     if (fake.enable_present_wait) {
         names[n++] = "VK_KHR_present_id";
         names[n++] = "VK_KHR_present_wait";
+    }
+    if (fake.enable_present_wait2) {
+        names[n++] = "VK_KHR_present_id2";
+        names[n++] = "VK_KHR_present_wait2";
+    }
+    if (fake.enable_display_timing) {
+        names[n++] = "VK_GOOGLE_display_timing";
     }
     return FakeExtensions(names, n, count, properties);
 }
@@ -882,6 +891,10 @@ static VKAPI_ATTR void VKAPI_CALL fake_vkGetPhysicalDeviceFeatures2KHR(VkPhysica
             ((VkPhysicalDevicePresentIdFeaturesKHR *)node)->presentId = fake.enable_present_wait ? VK_TRUE : VK_FALSE;
         } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR) {
             ((VkPhysicalDevicePresentWaitFeaturesKHR *)node)->presentWait = fake.enable_present_wait ? VK_TRUE : VK_FALSE;
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR) {
+            ((VkPhysicalDevicePresentId2FeaturesKHR *)node)->presentId2 = fake.enable_present_wait2 ? VK_TRUE : VK_FALSE;
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR) {
+            ((VkPhysicalDevicePresentWait2FeaturesKHR *)node)->presentWait2 = fake.enable_present_wait2 ? VK_TRUE : VK_FALSE;
         }
     }
 }

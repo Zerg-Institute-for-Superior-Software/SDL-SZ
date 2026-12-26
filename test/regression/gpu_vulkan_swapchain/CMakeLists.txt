@@ -31,6 +31,8 @@ add_sdl_regression_test(gpu_vulkan_swapchain
         async_present_thread_unblocks_submit_and_propagates_out_of_date
         async_present_wait_out_of_date_and_clamped_extent
         async_present_transient_submit_error_recovers
+        present_wait2_preferred_and_paces_frames
+        display_timing_fallback_paces_vsync_frames
 )
 
 # SDL_stack_alloc() uses the heap here

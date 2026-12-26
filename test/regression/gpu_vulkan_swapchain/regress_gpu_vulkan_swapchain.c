@@ -2125,6 +2125,124 @@ static void async_present_transient_submit_error_recovers(void)
     SDL_Quit();
 }
 
+/* VK_KHR_present_id2 + VK_KHR_present_wait2 is preferred over v1 when available, sets the
+ * required swapchain create flags, attaches VkPresentId2KHR, and waits via vkWaitForPresent2KHR (#32). */
+static void present_wait2_preferred_and_paces_frames(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+
+    FakeSwapchain_Init();
+    fake.enable_present_wait = true;
+    fake.enable_present_wait2 = true;
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+
+    CHECK((fake_queue.last_swapchain_flags & VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR) != 0);
+    CHECK((fake_queue.last_swapchain_flags & VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR) != 0);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 1);
+    CHECK_INT(fake_queue.num_present_wait2s, 0);
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 2);
+    CHECK_INT(fake_queue.num_present_wait2s, 0);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 3);
+    CHECK_INT(fake_queue.num_present_wait2s, 1);
+    CHECK_INT((int)fake_queue.last_waited_present_id, 1);
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    CHECK_INT((int)fake_queue.last_present_id, 4);
+    CHECK_INT(fake_queue.num_present_wait2s, 2);
+    CHECK_INT((int)fake_queue.last_waited_present_id, 2);
+    CHECK_INT(fake_queue.num_present_waits, 0);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
+/* When neither VK_KHR_present_wait2 nor VK_KHR_present_wait is supported, VK_GOOGLE_display_timing
+ * provides the refresh cycle duration for monotonic anti-burst VSync pacing, preventing WSI FIFO
+ * overflow stutters while respecting IMMEDIATE mode, timeouts, and opt-out hint (#32). */
+static void display_timing_fallback_paces_vsync_frames(void)
+{
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    Uint64 startNS, elapsedNS;
+    int i;
+
+    FakeSwapchain_Init();
+    fake.enable_present_wait = false;
+    fake.enable_present_wait2 = false;
+    fake.enable_display_timing = true;
+    fake_queue.refresh_duration_ns = SDL_MS_TO_NS(12);
+
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+    CHECK(fake_queue.num_refresh_queries >= 1);
+
+    /* Prime allowedFramesInFlight=2 + first pacing anchor, then measure 4 paced frames */
+    for (i = 0; i < 3; ++i) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    }
+
+    /* Non-blocking timeout=0 during the paced interval must report timeout cleanly */
+    CHECK(!SDL_WaitForGPUSwapchainTimeout(device, window, 0));
+
+    startNS = SDL_GetTicksNS();
+    for (i = 0; i < 4; ++i) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    }
+    elapsedNS = SDL_GetTicksNS() - startNS;
+    /* 4 paced intervals of 12ms should take at least ~36ms (avoiding 0ms bursts) */
+    CHECK(elapsedNS >= SDL_MS_TO_NS(36));
+
+    /* IMMEDIATE mode must NOT be artificially paced */
+    CHECK(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    startNS = SDL_GetTicksNS();
+    for (i = 0; i < 6; ++i) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    }
+    elapsedNS = SDL_GetTicksNS() - startNS;
+    CHECK(elapsedNS < SDL_MS_TO_NS(30));
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+
+    /* Hint SDL_GPU_VULKAN_VSYNC_PACE_FALLBACK=0 disables fallback pacing cleanly */
+    SDL_SetHint("SDL_GPU_VULKAN_VSYNC_PACE_FALLBACK", "0");
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, true, "vulkan");
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+    startNS = SDL_GetTicksNS();
+    for (i = 0; i < 6; ++i) {
+        CHECK_INT(PresentFrame(device, window), FRAME_PRESENTED);
+    }
+    elapsedNS = SDL_GetTicksNS() - startNS;
+    CHECK(elapsedNS < SDL_MS_TO_NS(30));
+    SDL_ResetHint("SDL_GPU_VULKAN_VSYNC_PACE_FALLBACK");
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -2156,6 +2274,8 @@ static const RegressionCase cases[] = {
     { "async_present_thread_unblocks_submit_and_propagates_out_of_date", async_present_thread_unblocks_submit_and_propagates_out_of_date },
     { "async_present_wait_out_of_date_and_clamped_extent", async_present_wait_out_of_date_and_clamped_extent },
     { "async_present_transient_submit_error_recovers", async_present_transient_submit_error_recovers },
+    { "present_wait2_preferred_and_paces_frames", present_wait2_preferred_and_paces_frames },
+    { "display_timing_fallback_paces_vsync_frames", display_timing_fallback_paces_vsync_frames },
     { NULL, NULL }
 };
 
