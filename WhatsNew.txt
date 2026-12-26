@@ -2,11 +2,11 @@
 This is a list of major changes in SDL's version history.
 
 ---------------------------------------------------------------------------
-3.5.4-sz.1 (SDL-SZ Super Zerged Edition — First Preview Release):
+3.6.0-sz.1 (SDL-SZ Super Zerged Edition — First Stable Release):
 ---------------------------------------------------------------------------
 
 Baseline & Security Hardening:
-* First official preview release of SDL-SZ (Super Zerged Edition), tracking the upstream SDL 3.5.x / upcoming 3.6.0 cycle (upstream fixes synced through 4cca33892a)
+* First official stable release of SDL-SZ (Super Zerged Edition), built on the SDL 3.6.0 ABI/API milestone (upstream fixes synced through 4cca33892a)
 * Incorporates Vittorio Romeo's full 1,653-bugfix audit and regression test suite (1 Critical, 30 High, 595 Medium, 1,027 Low — including 160 untrusted-input fixes)
 * 140+ additional SDL-SZ security, robustness, GPU, audio, video, input, and platform fixes across Milestones M1–M6 with dedicated regression tests and continuous ASan/UBSan/fuzzing gates
 * Adopted SDL_NODISCARD diagnostics on resource-creation/initialization APIs and strict compiler warning hygiene
