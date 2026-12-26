@@ -168,7 +168,8 @@ int SDL_GetDefaultSampleFramesFromFreq(const int freq)
     if (hint) {
         const int val = SDL_atoi(hint);
         if (val > 0) {
-            return val;
+            const int max_frames = (int)(SDL_MAX_SINT32 / (sizeof(float) * SDL_MAX_CHANNELMAP_CHANNELS));
+            return SDL_min(val, max_frames);
         }
     }
 
@@ -354,8 +355,13 @@ bool SDL_AudioChannelMapsEqual(int channels, const int *channel_map_a, const int
 static bool ZombieWaitDevice(SDL_AudioDevice *device)
 {
     if (!SDL_GetAtomicInt(&device->shutdown)) {
-        const int frames = device->buffer_size / SDL_AUDIO_FRAMESIZE(device->spec);
-        SDL_Delay((frames * 1000) / device->spec.freq);
+        const int frame_size = SDL_AUDIO_FRAMESIZE(device->spec);
+        const int freq = device->spec.freq;
+        if (frame_size > 0 && freq > 0 && device->buffer_size > 0) {
+            const Uint64 frames = (Uint64)(device->buffer_size / frame_size);
+            const Uint64 delay_ms = (frames * 1000ULL) / (Uint64)freq;
+            SDL_Delay((Uint32)SDL_min(delay_ms, (Uint64)SDL_MAX_UINT32));
+        }
     }
     return true;
 }
@@ -1621,14 +1627,16 @@ bool SDL_PlaybackAudioThreadIterate(SDL_AudioDevice *device)
 void SDL_PlaybackAudioThreadShutdown(SDL_AudioDevice *device)
 {
     SDL_assert(!device->recording);
-    const int frames = device->buffer_size / SDL_AUDIO_FRAMESIZE(device->spec);
+    const int frame_size = SDL_AUDIO_FRAMESIZE(device->spec);
+    const int freq = device->spec.freq;
     // Wait for the audio to drain if device didn't die.
-    if (!SDL_GetAtomicInt(&device->zombie)) {
-        int delay = ((frames * 1000) / device->spec.freq) * 2;
-        if (delay > 100) {
-            delay = 100;
+    if (!SDL_GetAtomicInt(&device->zombie) && frame_size > 0 && freq > 0 && device->buffer_size > 0) {
+        const Uint64 frames = (Uint64)(device->buffer_size / frame_size);
+        Uint64 delay = ((frames * 1000ULL) / (Uint64)freq) * 2ULL;
+        if (delay > 100ULL) {
+            delay = 100ULL;
         }
-        SDL_Delay(delay);
+        SDL_Delay((Uint32)delay);
     }
     current_audio.impl.ThreadDeinit(device);
     SDL_AudioThreadFinalize(device);
@@ -2080,6 +2088,9 @@ static void ClosePhysicalAudioDevice(SDL_AudioDevice *device)
     }
 
     SDL_SetAtomicInt(&device->shutdown, 1);
+    while (device->active_gain_ops > 0) {
+        SDL_WaitCondition(device->close_cond, device->lock);
+    }
     if (device->thread) {
         device->UnblockWaitDevice(device);
     }
@@ -2289,14 +2300,22 @@ static void PrepareAudioFormat(SDL_AudioSpec *spec, const SDL_AudioSpec *devspec
 
 void SDL_UpdatedAudioDeviceFormat(SDL_AudioDevice *device)
 {
+    const int frame_size = SDL_AUDIO_FRAMESIZE(device->spec);
+    const int max_frames = (frame_size > 0) ? (SDL_MAX_SINT32 / frame_size) : 0;
+    if (device->sample_frames < 0) {
+        device->sample_frames = 0;
+    } else if (max_frames > 0 && device->sample_frames > max_frames) {
+        device->sample_frames = max_frames;
+    }
     device->silence_value = SDL_GetSilenceValueForFormat(device->spec.format);
-    device->buffer_size = device->sample_frames * SDL_AUDIO_FRAMESIZE(device->spec);
+    device->buffer_size = device->sample_frames * frame_size;
 }
 
 static void UpdateAudioWorkBufferSize(SDL_AudioDevice *device)
 {
-    device->work_buffer_size = device->sample_frames * sizeof (float) * device->spec.channels;
-    device->work_buffer_size = SDL_max(device->buffer_size, device->work_buffer_size);  // just in case we end up with a 64-bit audio format at some point.
+    const Uint64 f32_bytes = (Uint64)(device->sample_frames > 0 ? device->sample_frames : 0) * sizeof(float) * (Uint64)(device->spec.channels > 0 ? device->spec.channels : 0);
+    const int clamped_f32 = (f32_bytes > (Uint64)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)f32_bytes;
+    device->work_buffer_size = SDL_max(device->buffer_size, clamped_f32);  // just in case we end up with a 64-bit audio format at some point.
 }
 
 static bool AudioDeviceNeedsMixBuffer(const SDL_AudioDevice *device)
@@ -2374,6 +2393,10 @@ static bool OpenPhysicalAudioDevice(SDL_AudioDevice *device, const SDL_AudioSpec
         SDL_LogDebug(SDL_LOG_CATEGORY_AUDIO, "AUDIO: %s device '%s' is now at spec (%s,%d,%d)", devtypestr, device->name, GetShortAudioFormatName(device->spec.format), device->spec.channels, device->spec.freq);
 
         return true;  // carry on with the reconfigured device!
+    }
+
+    while (device->active_gain_ops > 0) {
+        SDL_WaitCondition(device->close_cond, device->lock);
     }
 
     SDL_copyp(&device->spec, &spec);  // this is what current_audio.impl.OpenDevice() will use for the requested format.  !!! FIXME: maybe we should move this to a param instead of changing state, though.
@@ -2604,7 +2627,14 @@ float SDL_GetAudioDeviceGain(SDL_AudioDeviceID devid)
         }
         device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
         if (device) {
+            SerializePhysicalDeviceClose(device);
+            device->active_gain_ops++;
+            SDL_UnlockMutex(device->lock);
             const float backend_gain = current_audio.impl.GetDeviceGain(device);
+            SDL_LockMutex(device->lock);
+            if (--device->active_gain_ops == 0) {
+                SDL_BroadcastCondition(device->close_cond);
+            }
             if (backend_gain >= 0.0f && !SDL_isinf(backend_gain)) {
                 result = backend_gain;
             }
@@ -2638,7 +2668,14 @@ bool SDL_SetAudioDeviceGain(SDL_AudioDeviceID devid, float gain)
         }
         device = ObtainPhysicalAudioDeviceDefaultAllowed(devid);
         if (device) {
+            SerializePhysicalDeviceClose(device);
+            device->active_gain_ops++;
+            SDL_UnlockMutex(device->lock);
             result = current_audio.impl.SetDeviceGain(device, gain);
+            SDL_LockMutex(device->lock);
+            if (--device->active_gain_ops == 0) {
+                SDL_BroadcastCondition(device->close_cond);
+            }
         }
     } else {
         SDL_LogicalAudioDevice *logdev = ObtainLogicalAudioDevice(devid, &device);
@@ -3255,42 +3292,74 @@ bool SDL_AudioDeviceFormatChangedAlreadyLocked(SDL_AudioDevice *device, const SD
         return SDL_SetError("Audio device has an unsupported number of channels (%d)", newspec->channels);
     }
 
-    SDL_copyp(&device->spec, newspec);
-    UpdateAudioStreamFormatsPhysical(device);
+    const int new_frame_size = SDL_AUDIO_FRAMESIZE(*newspec);
+    if (new_sample_frames <= 0 || new_frame_size <= 0 ||
+        (Uint64)new_sample_frames > ((Uint64)SDL_MAX_SINT32 / (Uint64)SDL_max((size_t)new_frame_size, sizeof(float) * (size_t)newspec->channels))) {
+        return SDL_SetError("Audio device format size overflow");
+    }
 
+    const int new_buffer_size = new_sample_frames * new_frame_size;
+    const int new_f32_size = (int)((size_t)new_sample_frames * sizeof(float) * (size_t)newspec->channels);
+    const int new_work_buffer_size = SDL_max(new_buffer_size, new_f32_size);
+    const bool reallocate_work_buffer = (new_work_buffer_size > orig_work_buffer_size);
+    const bool need_mix_buffer = device->recording || (newspec->format != SDL_AUDIO_F32);
+    const size_t simd_align = SDL_GetSIMDAlignment();
+
+    /* Pre-allocate replacement buffers before mutating device state or freeing existing buffers
+     * so OOM leaves the device's existing buffers intact (preventing NULL deref in zombie threads). */
+    Uint8 *new_work_buffer = NULL;
+    float *new_postmix_buffer = NULL;
+    Uint8 *new_mix_buffer = NULL;
     bool kill_device = false;
 
-    device->sample_frames = new_sample_frames;
-    SDL_UpdatedAudioDeviceFormat(device);
-    UpdateAudioWorkBufferSize(device);
-
-    bool reallocate_work_buffer = (device->work_buffer_size > orig_work_buffer_size);
     if (reallocate_work_buffer) {
         if (device->work_buffer) {
-            SDL_aligned_free(device->work_buffer);
-            device->work_buffer = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
-            if (!device->work_buffer) {
+            new_work_buffer = (Uint8 *)SDL_aligned_alloc(simd_align, new_work_buffer_size);
+            if (!new_work_buffer) {
                 kill_device = true;
             }
         }
-
-        if (device->postmix_buffer) {
-            SDL_aligned_free(device->postmix_buffer);
-            device->postmix_buffer = (float *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
-            if (!device->postmix_buffer) {
+        if (!kill_device && device->postmix_buffer) {
+            new_postmix_buffer = (float *)SDL_aligned_alloc(simd_align, new_work_buffer_size);
+            if (!new_postmix_buffer) {
                 kill_device = true;
             }
         }
     }
 
-    if (!AudioDeviceNeedsMixBuffer(device)) {
-        SDL_aligned_free(device->mix_buffer);
-        device->mix_buffer = NULL;
-    } else if (device->work_buffer && (reallocate_work_buffer || !device->mix_buffer)) {  // without a work_buffer, the device is still opening and will allocate this later.
-        SDL_aligned_free(device->mix_buffer);
-        device->mix_buffer = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), device->work_buffer_size);
-        if (!device->mix_buffer) {
+    if (!kill_device && need_mix_buffer && device->work_buffer && (reallocate_work_buffer || !device->mix_buffer)) {
+        new_mix_buffer = (Uint8 *)SDL_aligned_alloc(simd_align, new_work_buffer_size);
+        if (!new_mix_buffer) {
             kill_device = true;
+        }
+    }
+
+    if (kill_device) {
+        SDL_aligned_free(new_work_buffer);
+        SDL_aligned_free(new_postmix_buffer);
+        SDL_aligned_free(new_mix_buffer);
+    } else {
+        SDL_copyp(&device->spec, newspec);
+        UpdateAudioStreamFormatsPhysical(device);
+
+        device->sample_frames = new_sample_frames;
+        SDL_UpdatedAudioDeviceFormat(device);
+        UpdateAudioWorkBufferSize(device);
+
+        if (new_work_buffer) {
+            SDL_aligned_free(device->work_buffer);
+            device->work_buffer = new_work_buffer;
+        }
+        if (new_postmix_buffer) {
+            SDL_aligned_free(device->postmix_buffer);
+            device->postmix_buffer = new_postmix_buffer;
+        }
+        if (!need_mix_buffer) {
+            SDL_aligned_free(device->mix_buffer);
+            device->mix_buffer = NULL;
+        } else if (new_mix_buffer) {
+            SDL_aligned_free(device->mix_buffer);
+            device->mix_buffer = new_mix_buffer;
         }
     }
 

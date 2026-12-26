@@ -120,13 +120,25 @@ static bool DISKAUDIO_OpenDevice(SDL_AudioDevice *device)
         return false;
     }
 
-    device->hidden->io_delay = ((device->sample_frames * 1000) / device->spec.freq);
+    if (device->sample_frames > 0 && device->spec.freq > 0) {
+        const Uint64 base_delay = ((Uint64)device->sample_frames * 1000ULL) / (Uint64)device->spec.freq;
+        device->hidden->io_delay = (Uint32)SDL_min(base_delay, (Uint64)SDL_MAX_UINT32);
+    } else {
+        device->hidden->io_delay = 0;
+    }
 
     const char *hint = SDL_GetHint(SDL_HINT_AUDIO_DISK_TIMESCALE);
     if (hint) {
-        double scale = SDL_atof(hint);
-        if (scale >= 0.0) {
-            device->hidden->io_delay = (Uint32)SDL_round(device->hidden->io_delay * scale);
+        const double scale = SDL_atof(hint);
+        if (scale >= 0.0 && !SDL_isinf(scale)) {
+            const double scaled = SDL_round((double)device->hidden->io_delay * scale);
+            if (scaled >= (double)SDL_MAX_UINT32) {
+                device->hidden->io_delay = SDL_MAX_UINT32;
+            } else if (scaled > 0.0) {
+                device->hidden->io_delay = (Uint32)scaled;
+            } else {
+                device->hidden->io_delay = 0;
+            }
         }
     }
 

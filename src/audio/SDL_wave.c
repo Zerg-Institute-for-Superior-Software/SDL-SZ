@@ -1533,20 +1533,17 @@ static void WaveFreeChunkData(WaveChunk *chunk)
 static int WaveNextChunk(SDL_IOStream *src, WaveChunk *chunk)
 {
     Uint32 chunkheader[2];
-    Sint64 nextposition = chunk->position + chunk->length;
+    const Sint64 padded_len = (Sint64)chunk->length + (Sint64)(chunk->length & 1u);
 
     // Data is no longer valid after this function returns.
     WaveFreeChunkData(chunk);
 
-    // Error on overflows.
-    if (SDL_MAX_SINT64 - chunk->length < chunk->position || SDL_MAX_SINT64 - 8 < nextposition) {
+    // Error on overflows before performing signed addition (RIFF chunks have 2-byte alignment + 8-byte header).
+    if (chunk->position < 0 || chunk->position > SDL_MAX_SINT64 - padded_len - 8) {
         return -1;
     }
 
-    // RIFF chunks have a 2-byte alignment. Skip padding byte.
-    if (chunk->length & 1) {
-        nextposition++;
-    }
+    const Sint64 nextposition = chunk->position + padded_len;
 
     if (SDL_SeekIO(src, nextposition, SDL_IO_SEEK_SET) != nextposition) {
         // Not sure how we ended up here. Just abort.

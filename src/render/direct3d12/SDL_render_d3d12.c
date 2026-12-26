@@ -1100,6 +1100,10 @@ static HRESULT D3D12_CreateDeviceResources(SDL_Renderer *renderer)
 
     data->fenceEvent = pCreateEventExW(NULL, NULL, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
     if (!data->fenceEvent) {
+        result = HRESULT_FROM_WIN32(GetLastError());
+        if (SUCCEEDED(result)) {
+            result = E_FAIL;
+        }
         WIN_SetErrorFromHRESULT("CreateEventEx", result);
         goto done;
     }
@@ -1346,10 +1350,11 @@ static HRESULT D3D12_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
             WIN_SetErrorFromHRESULT("IDXGISwapChain3::SetColorSpace1", result);
             goto done;
         }
-    } else {
+    } else if (colorspace != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
         // Not the default, we're not going to be able to present in this colorspace
         SDL_SetError("Unsupported output colorspace");
         result = DXGI_ERROR_UNSUPPORTED;
+        goto done;
     }
 
     D3D12_UpdateHDRMetadata(renderer);
@@ -2150,9 +2155,13 @@ static bool D3D12_UpdateTextureInternal(D3D12_RenderData *rendererData, ID3D12Re
              &srcLocation,
              NULL);
 
-    // Transition the texture to be shader accessible
-    D3D12_TransitionResource(rendererData, texture, *resourceState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    *resourceState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    // Transition the texture back to render-target if it is the currently bound RT, else shader-accessible.
+    const D3D12_RESOURCE_STATES targetState =
+        (rendererData->textureRenderTarget && texture == rendererData->textureRenderTarget->mainTexture)
+            ? D3D12_RESOURCE_STATE_RENDER_TARGET
+            : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    D3D12_TransitionResource(rendererData, texture, *resourceState, targetState);
+    *resourceState = targetState;
 
     rendererData->currentUploadBuffer++;
     // If we've used up all the upload buffers, we need to issue the batch
@@ -2169,8 +2178,8 @@ static bool D3D12_UpdateLumaNV(D3D12_RenderData *rendererData, SDL_Texture *text
     D3D12_TextureData *textureData = (D3D12_TextureData *)texture->internal;
     ID3D12Resource *mainTexture = textureData->mainTexture;
     D3D12_RESOURCE_STATES *resourceState = &textureData->mainResourceState;
-    const Uint8 *lastColumn = pixels + (rect->w - 1) * SDL_BYTESPERPIXEL(texture->format);
-    const int lastRow = (rect->h - 1) * pitch;
+    const Uint8 *lastColumn = pixels + (ptrdiff_t)(rect->w - 1) * SDL_BYTESPERPIXEL(texture->format);
+    const ptrdiff_t lastRow = (ptrdiff_t)(rect->h - 1) * pitch;
     // If the size was rounded up, filtering at the edge reads the extra pixels, so they repeat the last ones
     const bool extraColumn = (texture->w < textureData->w && rect->x + rect->w == texture->w);
     const bool extraRow = (texture->h < textureData->h && rect->y + rect->h == texture->h);
@@ -2211,13 +2220,13 @@ static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (textureData->yuv) {
         if (texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_I4FL) {
             // Skip to the correct offset into the next texture
-            srcPixels = (const void *)((const Uint8 *)srcPixels + rect->h * srcPitch);
+            srcPixels = (const void *)((const Uint8 *)srcPixels + (ptrdiff_t)rect->h * srcPitch);
             if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTextureU, 0, rect->x, rect->y, rect->w, rect->h, srcPixels, srcPitch, &textureData->mainResourceStateU)) {
                 return false;
             }
 
             // Skip to the correct offset into the next texture
-            srcPixels = (const void *)((const Uint8 *)srcPixels + rect->h * srcPitch);
+            srcPixels = (const void *)((const Uint8 *)srcPixels + (ptrdiff_t)rect->h * srcPitch);
             if (!D3D12_UpdateTextureInternal(rendererData, textureData->mainTextureV, 0, rect->x, rect->y, rect->w, rect->h, srcPixels, srcPitch, &textureData->mainResourceStateV)) {
                 return false;
             }
@@ -2226,13 +2235,13 @@ static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
             const int UVpitch = ((srcPitch / bpp + 1) / 2) * bpp;
 
             // Skip to the correct offset into the next texture
-            srcPixels = (const void *)((const Uint8 *)srcPixels + rect->h * srcPitch);
+            srcPixels = (const void *)((const Uint8 *)srcPixels + (ptrdiff_t)rect->h * srcPitch);
             if (!D3D12_UpdateTextureInternal(rendererData, texture->format == SDL_PIXELFORMAT_YV12 ? textureData->mainTextureV : textureData->mainTextureU, 0, rect->x / 2, rect->y / 2, (rect->w + 1) / 2, (rect->h + 1) / 2, srcPixels, UVpitch, texture->format == SDL_PIXELFORMAT_YV12 ? &textureData->mainResourceStateV : &textureData->mainResourceStateU)) {
                 return false;
             }
 
             // Skip to the correct offset into the next texture
-            srcPixels = (const void *)((const Uint8 *)srcPixels + ((rect->h + 1) / 2) * UVpitch);
+            srcPixels = (const void *)((const Uint8 *)srcPixels + (ptrdiff_t)((rect->h + 1) / 2) * UVpitch);
             if (!D3D12_UpdateTextureInternal(rendererData, texture->format == SDL_PIXELFORMAT_YV12 ? textureData->mainTextureU : textureData->mainTextureV, 0, rect->x / 2, rect->y / 2, (rect->w + 1) / 2, (rect->h + 1) / 2, srcPixels, UVpitch, texture->format == SDL_PIXELFORMAT_YV12 ? &textureData->mainResourceStateU : &textureData->mainResourceStateV)) {
                 return false;
             }
@@ -2241,7 +2250,7 @@ static bool D3D12_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
 
     if (textureData->nv12) {
         // Skip to the correct offset into the next texture
-        srcPixels = (const void *)((const Uint8 *)srcPixels + rect->h * srcPitch);
+        srcPixels = (const void *)((const Uint8 *)srcPixels + (ptrdiff_t)rect->h * srcPitch);
 
         if (texture->format == SDL_PIXELFORMAT_P010) {
             srcPitch = (srcPitch + 3) & ~3;
@@ -3362,14 +3371,18 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             size_t line_start = 0;
             size_t line_end = line_start + count - 1;
             if (verts[line_start].pos.x != verts[line_end].pos.x || verts[line_start].pos.y != verts[line_end].pos.y) {
-                D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, 0, NULL, 0, NULL);
+                if (!D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, 0, NULL, 0, NULL)) {
+                    return false;
+                }
                 D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_POINTLIST, start + line_end, 1);
                 have_point_draw_state = true;
             }
 
             if (count > 2) {
                 // joined lines cannot be grouped
-                D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE, 0, NULL, 0, NULL);
+                if (!D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE, 0, NULL, 0, NULL)) {
+                    return false;
+                }
                 D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_LINESTRIP, start, count);
             } else {
                 // let's group non joined lines
@@ -3399,7 +3412,9 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
                         line_end = line_start + nextcmd->data.draw.count - 1;
                         if (verts[line_start].pos.x != verts[line_end].pos.x || verts[line_start].pos.y != verts[line_end].pos.y) {
                             if (!have_point_draw_state) {
-                                D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, 0, NULL, 0, NULL);
+                                if (!D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, 0, NULL, 0, NULL)) {
+                                    return false;
+                                }
                                 have_point_draw_state = true;
                             }
                             D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_POINTLIST, start + line_end, 1);
@@ -3408,7 +3423,9 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
                     }
                 }
 
-                D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE, 0, NULL, 0, NULL);
+                if (!D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE, 0, NULL, 0, NULL)) {
+                    return false;
+                }
                 D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_LINELIST, start, count);
                 cmd = finalcmd; // skip any copy commands we just combined in here.
             }
@@ -3464,13 +3481,19 @@ static bool D3D12_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
 
             if (thiscmdtype == SDL_RENDERCMD_GEOMETRY) {
                 if (thistexture) {
-                    D3D12_SetCopyState(renderer, cmd);
+                    if (!D3D12_SetCopyState(renderer, cmd)) {
+                        return false;
+                    }
                 } else {
-                    D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, 0, NULL, 0, NULL);
+                    if (!D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, 0, NULL, 0, NULL)) {
+                        return false;
+                    }
                 }
                 D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, start, count);
             } else {
-                D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, 0, NULL, 0, NULL);
+                if (!D3D12_SetDrawState(renderer, cmd, NULL, D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, 0, NULL, 0, NULL)) {
+                    return false;
+                }
                 D3D12_DrawPrimitives(renderer, D3D_PRIMITIVE_TOPOLOGY_POINTLIST, start, count);
             }
             cmd = finalcmd; // skip any copy commands we just combined in here.
@@ -3563,13 +3586,19 @@ static SDL_Surface *D3D12_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
         goto done;
     }
 
-    // Transition the render target to be copyable from
-    D3D12_TransitionResource(data, backBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-
-    // Copy the desired portion of the back buffer to the staging texture:
+    // Validate the viewport-aligned rect before mutating resource states
     if (!D3D12_GetViewportAlignedD3DRect(renderer, rect, &srcRect, FALSE)) {
         // D3D12_GetViewportAlignedD3DRect will have set the SDL error
         goto done;
+    }
+
+    // Transition the render target to be copyable from
+    const D3D12_RESOURCE_STATES prevState = data->textureRenderTarget
+        ? data->textureRenderTarget->mainResourceState
+        : D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_TransitionResource(data, backBuffer, prevState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (data->textureRenderTarget) {
+        data->textureRenderTarget->mainResourceState = D3D12_RESOURCE_STATE_COPY_SOURCE;
     }
     srcBox.left = srcRect.left;
     srcBox.right = srcRect.right;
@@ -3610,8 +3639,11 @@ static SDL_Surface *D3D12_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     // We need to issue the command list for the copy to finish
     D3D12_IssueBatch(data);
 
-    // Transition the render target back to a render target
-    D3D12_TransitionResource(data, backBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    // Transition the render target back to its prior state
+    D3D12_TransitionResource(data, backBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, prevState);
+    if (data->textureRenderTarget) {
+        data->textureRenderTarget->mainResourceState = prevState;
+    }
 
     // Map the staging texture's data to CPU-accessible memory:
     result = ID3D12Resource_Map(readbackBuffer,
@@ -3666,6 +3698,10 @@ static bool D3D12_RenderPresent(SDL_Renderer *renderer)
 
     // Issue the command list
     result = ID3D12GraphicsCommandList2_Close(data->commandList);
+    if (FAILED(result)) {
+        WIN_SetErrorFromHRESULT("ID3D12GraphicsCommandList::Close", result);
+        return false;
+    }
     ID3D12CommandQueue_ExecuteCommandLists(data->commandQueue, 1, (ID3D12CommandList *const *)&data->commandList);
 
 #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)

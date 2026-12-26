@@ -723,6 +723,7 @@ static HRESULT D3D11_CreateDeviceResources(SDL_Renderer *renderer)
     SDL_SetNumberProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
 
     if (!D3D11_CreateVertexShader(data->d3dDevice, &data->vertexShader, &data->inputLayout)) {
+        result = E_FAIL;
         goto done;
     }
 
@@ -768,6 +769,7 @@ static HRESULT D3D11_CreateDeviceResources(SDL_Renderer *renderer)
     // Create blending states:
     if (!D3D11_CreateBlendState(renderer, SDL_BLENDMODE_BLEND)) {
         // D3D11_CreateBlendState will set the SDL error, if it fails
+        result = E_FAIL;
         goto done;
     }
 
@@ -1574,10 +1576,36 @@ static bool D3D11_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 static void D3D11_DestroyTexture(SDL_Renderer *renderer,
                                  SDL_Texture *texture)
 {
+    D3D11_RenderData *rendererData = (D3D11_RenderData *)renderer->internal;
     D3D11_TextureData *data = (D3D11_TextureData *)texture->internal;
 
     if (!data) {
         return;
+    }
+
+    if (rendererData) {
+        for (int i = 0; i < rendererData->numCurrentShaderResources; ++i) {
+            ID3D11ShaderResourceView *srv = rendererData->currentShaderResources[i];
+            if (srv && (srv == data->mainTextureResourceView ||
+                        srv == data->mainTextureResourceViewU ||
+                        srv == data->mainTextureResourceViewV ||
+                        srv == data->mainTextureResourceViewNV)) {
+                SDL_zeroa(rendererData->currentShaderResources);
+                rendererData->numCurrentShaderResources = 0;
+                break;
+            }
+        }
+        if (data->mainTextureRenderTargetView) {
+            if (rendererData->currentRenderTargetView == data->mainTextureRenderTargetView) {
+                if (rendererData->d3dContext) {
+                    ID3D11DeviceContext_OMSetRenderTargets(rendererData->d3dContext, 0, NULL, NULL);
+                }
+                rendererData->currentRenderTargetView = NULL;
+            }
+            if (rendererData->currentOffscreenRenderTargetView == data->mainTextureRenderTargetView) {
+                rendererData->currentOffscreenRenderTargetView = NULL;
+            }
+        }
     }
 
     SAFE_RELEASE(data->mainTexture);
@@ -1725,15 +1753,15 @@ static bool D3D11_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
         int Ypitch = srcPitch;
         int UVpitch = (srcPitch + (UVbpp - 1)) & ~(UVbpp - 1);
         const Uint8 *plane0 = (const Uint8 *)srcPixels;
-        const Uint8 *plane1 = plane0 + rect->h * srcPitch;
+        const Uint8 *plane1 = plane0 + (ptrdiff_t)rect->h * srcPitch;
 
         return D3D11_UpdateTextureNV(renderer, texture, rect, plane0, Ypitch, plane1, UVpitch);
 
     } else if (textureData->yuv) {
         if (texture->format == SDL_PIXELFORMAT_I444 || texture->format == SDL_PIXELFORMAT_I4FL) {
             const Uint8 *plane0 = (const Uint8 *)srcPixels;
-            const Uint8 *plane1 = plane0 + rect->h * srcPitch;
-            const Uint8 *plane2 = plane1 + rect->h * srcPitch;
+            const Uint8 *plane1 = plane0 + (ptrdiff_t)rect->h * srcPitch;
+            const Uint8 *plane2 = plane1 + (ptrdiff_t)rect->h * srcPitch;
 
             if (!D3D11_UpdateTextureInternal(rendererData, textureData->mainTextureU, SDL_BYTESPERPIXEL(texture->format), rect->x, rect->y, rect->w, rect->h, plane1, srcPitch)) {
                 return false;
@@ -1746,8 +1774,8 @@ static bool D3D11_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
             const int Ypitch = srcPitch;
             const int UVpitch = ((Ypitch / bpp + 1) / 2) * bpp;
             const Uint8 *plane0 = (const Uint8 *)srcPixels;
-            const Uint8 *plane1 = plane0 + rect->h * Ypitch;
-            const Uint8 *plane2 = plane1 + ((rect->h + 1) / 2) * UVpitch;
+            const Uint8 *plane1 = plane0 + (ptrdiff_t)rect->h * Ypitch;
+            const Uint8 *plane2 = plane1 + (ptrdiff_t)((rect->h + 1) / 2) * UVpitch;
 
             if (texture->format == SDL_PIXELFORMAT_YV12) {
                 return D3D11_UpdateTextureYUV(renderer, texture, rect, plane0, Ypitch, plane2, UVpitch, plane1, UVpitch);
@@ -1842,6 +1870,7 @@ static bool D3D11_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     ID3D11Texture2D_GetDesc(textureData->mainTexture, &stagingTextureDesc);
     stagingTextureDesc.Width = right - left;
     stagingTextureDesc.Height = bottom - top;
+    stagingTextureDesc.MipLevels = 1;
     stagingTextureDesc.BindFlags = 0;
     stagingTextureDesc.MiscFlags = 0;
     stagingTextureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -2077,6 +2106,22 @@ static bool D3D11_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *tex
     }
     if (!textureData || !textureData->has_mipmaps || !textureData->mainTextureResourceView) {
         return SDL_SetError("Texture was not created with SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN");
+    }
+
+    if (textureData->mainTextureRenderTargetView &&
+        rendererData->currentRenderTargetView == textureData->mainTextureRenderTargetView) {
+        ID3D11DeviceContext_OMSetRenderTargets(rendererData->d3dContext, 0, NULL, NULL);
+        rendererData->currentRenderTargetView = NULL;
+    }
+    for (int i = 0; i < rendererData->numCurrentShaderResources; ++i) {
+        if (rendererData->currentShaderResources[i] == textureData->mainTextureResourceView) {
+            ID3D11ShaderResourceView *null_srvs[SDL_arraysize(rendererData->currentShaderResources)];
+            SDL_zeroa(null_srvs);
+            ID3D11DeviceContext_PSSetShaderResources(rendererData->d3dContext, 0, rendererData->numCurrentShaderResources, null_srvs);
+            SDL_zeroa(rendererData->currentShaderResources);
+            rendererData->numCurrentShaderResources = 0;
+            break;
+        }
     }
 
     ID3D11DeviceContext_GenerateMips(rendererData->d3dContext, textureData->mainTextureResourceView);
@@ -2924,7 +2969,9 @@ static bool D3D11_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             const size_t start = first / sizeof(D3D11_VertexPositionColor);
             const D3D11_VertexPositionColor *verts = (D3D11_VertexPositionColor *)(((Uint8 *)vertices) + first);
 
-            D3D11_SetDrawState(renderer, cmd, NULL, 0, NULL, 0, NULL, NULL);
+            if (!D3D11_SetDrawState(renderer, cmd, NULL, 0, NULL, 0, NULL, NULL)) {
+                return false;
+            }
 
             // Add the final point in the line
             size_t line_start = 0;
@@ -3023,9 +3070,13 @@ static bool D3D11_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd
             }
 
             if (thistexture) {
-                D3D11_SetCopyState(renderer, cmd, NULL);
+                if (!D3D11_SetCopyState(renderer, cmd, NULL)) {
+                    return false;
+                }
             } else {
-                D3D11_SetDrawState(renderer, cmd, NULL, 0, NULL, 0, NULL, NULL);
+                if (!D3D11_SetDrawState(renderer, cmd, NULL, 0, NULL, 0, NULL, NULL)) {
+                    return false;
+                }
             }
 
             if (thiscmdtype == SDL_RENDERCMD_GEOMETRY) {
@@ -3076,6 +3127,7 @@ static SDL_Surface *D3D11_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
     ID3D11Texture2D_GetDesc(backBuffer, &stagingTextureDesc);
     stagingTextureDesc.Width = rect->w;
     stagingTextureDesc.Height = rect->h;
+    stagingTextureDesc.MipLevels = 1;
     stagingTextureDesc.BindFlags = 0;
     stagingTextureDesc.MiscFlags = 0;
     stagingTextureDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;

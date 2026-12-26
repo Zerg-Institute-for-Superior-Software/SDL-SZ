@@ -189,7 +189,9 @@ static BOOL CALLBACK FindAllDevs(LPGUID guid, LPCWSTR desc, LPCWSTR module, LPVO
                 // device before getting the channel mask and output format, making
                 // this information inaccessible at enumeration time
                 SDL_AudioDevice *device = SDL_AddAudioDevice(data->recording, str, NULL, NULL, NULL, cpyguid);
-                if (device && data->default_device && data->default_device_guid) {
+                if (!device) {
+                    SDL_free(cpyguid);
+                } else if (data->default_device && data->default_device_guid) {
                     if (SDL_memcmp(cpyguid, data->default_device_guid, sizeof (GUID)) == 0) {
                         *data->default_device = device;
                     }
@@ -550,7 +552,11 @@ static bool DSOUND_OpenDevice(SDL_AudioDevice *device)
             // Update the fragment size as size in bytes
             SDL_UpdatedAudioDeviceFormat(device);
 
-            bufsize = numchunks * device->buffer_size;
+            if (device->buffer_size <= 0 || device->buffer_size > (int)(DSBSIZE_MAX / numchunks)) {
+                bufsize = 0;
+            } else {
+                bufsize = numchunks * (DWORD)device->buffer_size;
+            }
             if ((bufsize < DSBSIZE_MIN) || (bufsize > DSBSIZE_MAX)) {
                 SDL_SetError("Sound buffer size must be between %d and %d",
                              (int)((DSBSIZE_MIN < numchunks) ? 1 : DSBSIZE_MIN / numchunks),

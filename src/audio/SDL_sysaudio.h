@@ -315,6 +315,9 @@ struct SDL_AudioDevice
     // A condition variable to protect device close, where we can't hold the device lock forever.
     SDL_Condition *close_cond;
 
+    // Count of unlocked backend gain operations in flight (blocks ClosePhysicalAudioDevice).
+    int active_gain_ops;
+
     // Reference count of the device; logical devices, device threads, etc, add to this.
     SDL_AtomicInt refcount;
 

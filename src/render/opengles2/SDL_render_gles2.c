@@ -555,6 +555,10 @@ static bool GLES2_CacheShader(GLES2_RenderData *data, GLES2_ShaderType type, GLe
         data->glShaderSource(id, num_src, shader_src_list, NULL);
         data->glCompileShader(id);
         data->glGetShaderiv(id, GL_COMPILE_STATUS, &compileSuccessful);
+        if (!compileSuccessful && attempt == 0 && id) {
+            data->glDeleteShader(id);
+            id = 0;
+        }
     }
 
     if (!compileSuccessful) {
@@ -762,10 +766,10 @@ static bool GLES2_SelectProgram(GLES2_RenderData *data, SDL_Texture *texture, GL
     // Load the requested shaders
     vertex = data->shader_id_cache[(Uint32)vtype];
     if (!vertex) {
-        vertex = GLES2_CacheShader(data, vtype, GL_VERTEX_SHADER);
-        if (!vertex) {
+        if (!GLES2_CacheShader(data, vtype, GL_VERTEX_SHADER)) {
             goto fault;
         }
+        vertex = data->shader_id_cache[(Uint32)vtype];
     }
 
     fragment = data->shader_id_cache[(Uint32)ftype];
@@ -1607,8 +1611,10 @@ static void GLES2_DestroyRenderer(SDL_Renderer *renderer)
 
         if (data->context) {
 #if USE_VERTEX_BUFFER_OBJECTS
-            data->glDeleteBuffers(SDL_arraysize(data->vertex_buffers), data->vertex_buffers);
-            GL_CheckError("", renderer);
+            if (data->glDeleteBuffers && data->vertex_buffers[0]) {
+                data->glDeleteBuffers(SDL_arraysize(data->vertex_buffers), data->vertex_buffers);
+                GL_CheckError("", renderer);
+            }
 #endif
 
             SDL_GL_DestroyContext(data->context);
@@ -1655,6 +1661,7 @@ static bool GLES2_UpdatePalette(SDL_Renderer *renderer, SDL_TexturePalette *pale
     data->drawstate.texture = NULL; // we trash this state.
 
     data->glBindTexture(GL_TEXTURE_2D, palettedata->texture);
+    data->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     data->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ncolors, 1, GL_RGBA, GL_UNSIGNED_BYTE, colors);
 
     return GL_CheckError("glTexSubImage2D()", renderer);
@@ -1774,19 +1781,44 @@ static bool GLES2_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SD
 
     // Allocate a blob for image renderdata
     if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
-        size_t size;
-        data->pitch = texture->w * SDL_BYTESPERPIXEL(texture->format);
-        size = (size_t)texture->h * data->pitch;
+        size_t size = 0;
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(texture->format);
+        size_t pitch_sz = 0;
+        if (!SDL_size_mul_check_overflow((size_t)texture->w, bpp, &pitch_sz) ||
+            pitch_sz > (size_t)SDL_MAX_SINT32 ||
+            !SDL_size_mul_check_overflow((size_t)texture->h, pitch_sz, &size)) {
+            SDL_free(data);
+            return SDL_SetError("Texture dimensions too large");
+        }
+        data->pitch = (int)pitch_sz;
         if (data->yuv) {
-            // Need to add size for the U and V planes
+            size_t chroma_size = 0;
             if (texture->format == SDL_PIXELFORMAT_I444) {
-                size += 2 * texture->h * data->pitch;
+                if (!SDL_size_mul_check_overflow(size, 2u, &chroma_size) ||
+                    !SDL_size_add_check_overflow(size, chroma_size, &size)) {
+                    SDL_free(data);
+                    return SDL_SetError("Texture dimensions too large");
+                }
             } else {
-                size += 2 * ((texture->h + 1) / 2) * ((data->pitch + 1) / 2);
+                const size_t uv_h = ((size_t)texture->h + 1u) / 2u;
+                const size_t uv_p = (pitch_sz + 1u) / 2u;
+                if (!SDL_size_mul_check_overflow(uv_h, uv_p, &chroma_size) ||
+                    !SDL_size_mul_check_overflow(chroma_size, 2u, &chroma_size) ||
+                    !SDL_size_add_check_overflow(size, chroma_size, &size)) {
+                    SDL_free(data);
+                    return SDL_SetError("Texture dimensions too large");
+                }
             }
         } else if (data->nv12) {
-            // Need to add size for the U/V plane
-            size += 2 * ((texture->h + 1) / 2) * ((data->pitch + 1) / 2);
+            size_t chroma_size = 0;
+            const size_t uv_h = ((size_t)texture->h + 1u) / 2u;
+            const size_t uv_p = (pitch_sz + 1u) / 2u;
+            if (!SDL_size_mul_check_overflow(uv_h, uv_p, &chroma_size) ||
+                !SDL_size_mul_check_overflow(chroma_size, 2u, &chroma_size) ||
+                !SDL_size_add_check_overflow(size, chroma_size, &size)) {
+                SDL_free(data);
+                return SDL_SetError("Texture dimensions too large");
+            }
         }
         data->pixel_data = SDL_calloc(1, size);
         if (!data->pixel_data) {
@@ -1964,6 +1996,7 @@ static bool GLES2_TexSubImage2D(GLES2_RenderData *data, GLenum target, GLint xof
         src = blob;
     }
 
+    data->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     data->glTexSubImage2D(target, 0, xoffset, yoffset, width, height, format, type, src);
     SDL_free(blob);
     return true;
@@ -1986,81 +2019,93 @@ static bool GLES2_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture, co
 
     // Create a texture subimage with the supplied data
     data->glBindTexture(tdata->texture_type, tdata->texture);
-    GLES2_TexSubImage2D(data, tdata->texture_type,
-                        rect->x,
-                        rect->y,
-                        rect->w,
-                        rect->h,
-                        tdata->pixel_format,
-                        tdata->pixel_type,
-                        pixels, pitch, SDL_BYTESPERPIXEL(texture->format));
+    if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                             rect->x,
+                             rect->y,
+                             rect->w,
+                             rect->h,
+                             tdata->pixel_format,
+                             tdata->pixel_type,
+                             pixels, pitch, SDL_BYTESPERPIXEL(texture->format))) {
+        return false;
+    }
 
     if (tdata->yuv) {
         if (texture->format == SDL_PIXELFORMAT_I444) {
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
             data->glBindTexture(tdata->texture_type, tdata->texture_u);
-            GLES2_TexSubImage2D(data, tdata->texture_type,
-                                rect->x, rect->y,
-                                rect->w, rect->h,
-                                tdata->pixel_format,
-                                tdata->pixel_type,
-                                pixels, pitch, 1);
+            if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                     rect->x, rect->y,
+                                     rect->w, rect->h,
+                                     tdata->pixel_format,
+                                     tdata->pixel_type,
+                                     pixels, pitch, 1)) {
+                return false;
+            }
 
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
             data->glBindTexture(tdata->texture_type, tdata->texture_v);
-            GLES2_TexSubImage2D(data, tdata->texture_type,
-                                rect->x, rect->y,
-                                rect->w, rect->h,
-                                tdata->pixel_format,
-                                tdata->pixel_type,
-                                pixels, pitch, 1);
+            if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                     rect->x, rect->y,
+                                     rect->w, rect->h,
+                                     tdata->pixel_format,
+                                     tdata->pixel_type,
+                                     pixels, pitch, 1)) {
+                return false;
+            }
         } else {
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
             if (texture->format == SDL_PIXELFORMAT_YV12) {
                 data->glBindTexture(tdata->texture_type, tdata->texture_v);
             } else {
                 data->glBindTexture(tdata->texture_type, tdata->texture_u);
             }
-            GLES2_TexSubImage2D(data, tdata->texture_type,
-                                rect->x / 2,
-                                rect->y / 2,
-                                (rect->w + 1) / 2,
-                                (rect->h + 1) / 2,
-                                tdata->pixel_format,
-                                tdata->pixel_type,
-                                pixels, (pitch + 1) / 2, 1);
+            if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                     rect->x / 2,
+                                     rect->y / 2,
+                                     (rect->w + 1) / 2,
+                                     (rect->h + 1) / 2,
+                                     tdata->pixel_format,
+                                     tdata->pixel_type,
+                                     pixels, (pitch + 1) / 2, 1)) {
+                return false;
+            }
 
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + ((rect->h + 1) / 2) * ((pitch + 1) / 2));
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)((rect->h + 1) / 2) * ((pitch + 1) / 2));
             if (texture->format == SDL_PIXELFORMAT_YV12) {
                 data->glBindTexture(tdata->texture_type, tdata->texture_u);
             } else {
                 data->glBindTexture(tdata->texture_type, tdata->texture_v);
             }
-            GLES2_TexSubImage2D(data, tdata->texture_type,
-                                rect->x / 2,
-                                rect->y / 2,
-                                (rect->w + 1) / 2,
-                                (rect->h + 1) / 2,
-                                tdata->pixel_format,
-                                tdata->pixel_type,
-                                pixels, (pitch + 1) / 2, 1);
+            if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                     rect->x / 2,
+                                     rect->y / 2,
+                                     (rect->w + 1) / 2,
+                                     (rect->h + 1) / 2,
+                                     tdata->pixel_format,
+                                     tdata->pixel_type,
+                                     pixels, (pitch + 1) / 2, 1)) {
+                return false;
+            }
         }
     } else if (tdata->nv12) {
         // Skip to the correct offset into the next texture
-        pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+        pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
         data->glBindTexture(tdata->texture_type, tdata->texture_u);
-        GLES2_TexSubImage2D(data, tdata->texture_type,
-                            rect->x / 2,
-                            rect->y / 2,
-                            (rect->w + 1) / 2,
-                            (rect->h + 1) / 2,
-                            GL_LUMINANCE_ALPHA,
-                            GL_UNSIGNED_BYTE,
-                            pixels, 2 * ((pitch + 1) / 2), 2);
+        if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                 rect->x / 2,
+                                 rect->y / 2,
+                                 (rect->w + 1) / 2,
+                                 (rect->h + 1) / 2,
+                                 GL_LUMINANCE_ALPHA,
+                                 GL_UNSIGNED_BYTE,
+                                 pixels, 2 * ((pitch + 1) / 2), 2)) {
+            return false;
+        }
     }
 
     return GL_CheckError("glTexSubImage2D()", renderer);
@@ -2086,51 +2131,61 @@ static bool GLES2_UpdateTextureYUV(SDL_Renderer *renderer, SDL_Texture *texture,
 
     if (texture->format == SDL_PIXELFORMAT_I444) {
         data->glBindTexture(tdata->texture_type, tdata->texture_v);
-        GLES2_TexSubImage2D(data, tdata->texture_type,
-                            rect->x, rect->y,
-                            rect->w, rect->h,
-                            tdata->pixel_format,
-                            tdata->pixel_type,
-                            Vplane, Vpitch, 1);
+        if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                 rect->x, rect->y,
+                                 rect->w, rect->h,
+                                 tdata->pixel_format,
+                                 tdata->pixel_type,
+                                 Vplane, Vpitch, 1)) {
+            return false;
+        }
 
         data->glBindTexture(tdata->texture_type, tdata->texture_u);
-        GLES2_TexSubImage2D(data, tdata->texture_type,
-                            rect->x, rect->y,
-                            rect->w, rect->h,
-                            tdata->pixel_format,
-                            tdata->pixel_type,
-                            Uplane, Upitch, 1);
+        if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                 rect->x, rect->y,
+                                 rect->w, rect->h,
+                                 tdata->pixel_format,
+                                 tdata->pixel_type,
+                                 Uplane, Upitch, 1)) {
+            return false;
+        }
     } else {
         data->glBindTexture(tdata->texture_type, tdata->texture_v);
-        GLES2_TexSubImage2D(data, tdata->texture_type,
-                            rect->x / 2,
-                            rect->y / 2,
-                            (rect->w + 1) / 2,
-                            (rect->h + 1) / 2,
-                            tdata->pixel_format,
-                            tdata->pixel_type,
-                            Vplane, Vpitch, 1);
+        if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                 rect->x / 2,
+                                 rect->y / 2,
+                                 (rect->w + 1) / 2,
+                                 (rect->h + 1) / 2,
+                                 tdata->pixel_format,
+                                 tdata->pixel_type,
+                                 Vplane, Vpitch, 1)) {
+            return false;
+        }
 
         data->glBindTexture(tdata->texture_type, tdata->texture_u);
-        GLES2_TexSubImage2D(data, tdata->texture_type,
-                            rect->x / 2,
-                            rect->y / 2,
-                            (rect->w + 1) / 2,
-                            (rect->h + 1) / 2,
-                            tdata->pixel_format,
-                            tdata->pixel_type,
-                            Uplane, Upitch, 1);
+        if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                                 rect->x / 2,
+                                 rect->y / 2,
+                                 (rect->w + 1) / 2,
+                                 (rect->h + 1) / 2,
+                                 tdata->pixel_format,
+                                 tdata->pixel_type,
+                                 Uplane, Upitch, 1)) {
+            return false;
+        }
     }
 
     data->glBindTexture(tdata->texture_type, tdata->texture);
-    GLES2_TexSubImage2D(data, tdata->texture_type,
-                        rect->x,
-                        rect->y,
-                        rect->w,
-                        rect->h,
-                        tdata->pixel_format,
-                        tdata->pixel_type,
-                        Yplane, Ypitch, 1);
+    if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                             rect->x,
+                             rect->y,
+                             rect->w,
+                             rect->h,
+                             tdata->pixel_format,
+                             tdata->pixel_type,
+                             Yplane, Ypitch, 1)) {
+        return false;
+    }
 
     return GL_CheckError("glTexSubImage2D()", renderer);
 }
@@ -2153,24 +2208,28 @@ static bool GLES2_UpdateTextureNV(SDL_Renderer *renderer, SDL_Texture *texture,
     data->drawstate.texture = NULL; // we trash this state.
 
     data->glBindTexture(tdata->texture_type, tdata->texture_u);
-    GLES2_TexSubImage2D(data, tdata->texture_type,
-                        rect->x / 2,
-                        rect->y / 2,
-                        (rect->w + 1) / 2,
-                        (rect->h + 1) / 2,
-                        GL_LUMINANCE_ALPHA,
-                        GL_UNSIGNED_BYTE,
-                        UVplane, UVpitch, 2);
+    if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                             rect->x / 2,
+                             rect->y / 2,
+                             (rect->w + 1) / 2,
+                             (rect->h + 1) / 2,
+                             GL_LUMINANCE_ALPHA,
+                             GL_UNSIGNED_BYTE,
+                             UVplane, UVpitch, 2)) {
+        return false;
+    }
 
     data->glBindTexture(tdata->texture_type, tdata->texture);
-    GLES2_TexSubImage2D(data, tdata->texture_type,
-                        rect->x,
-                        rect->y,
-                        rect->w,
-                        rect->h,
-                        tdata->pixel_format,
-                        tdata->pixel_type,
-                        Yplane, Ypitch, 1);
+    if (!GLES2_TexSubImage2D(data, tdata->texture_type,
+                             rect->x,
+                             rect->y,
+                             rect->w,
+                             rect->h,
+                             tdata->pixel_format,
+                             tdata->pixel_type,
+                             Yplane, Ypitch, 1)) {
+        return false;
+    }
 
     return GL_CheckError("glTexSubImage2D()", renderer);
 }
@@ -2187,8 +2246,8 @@ static bool GLES2_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture, cons
         *pixels = tdata->pixel_data;
     } else {
         *pixels = (Uint8 *)tdata->pixel_data +
-                  (tdata->pitch * rect->y) +
-                  (rect->x * SDL_BYTESPERPIXEL(texture->format));
+                  ((ptrdiff_t)tdata->pitch * rect->y) +
+                  ((ptrdiff_t)rect->x * SDL_BYTESPERPIXEL(texture->format));
     }
     *pitch = tdata->pitch;
 
@@ -2202,7 +2261,7 @@ static void GLES2_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
     const Uint8 *pixels = (const Uint8 *)tdata->pixel_data;
 
     if (!tdata->yuv && !tdata->nv12) {
-        pixels += (tdata->pitch * rect->y) + (rect->x * SDL_BYTESPERPIXEL(texture->format));
+        pixels += ((ptrdiff_t)tdata->pitch * rect->y) + ((ptrdiff_t)rect->x * SDL_BYTESPERPIXEL(texture->format));
     }
     GLES2_UpdateTexture(renderer, texture, rect, pixels, tdata->pitch);
 }
@@ -2226,10 +2285,13 @@ static bool GLES2_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *tex
     renderdata->glActiveTexture(GL_TEXTURE0);
     renderdata->glBindTexture(tdata->texture_type, tdata->texture);
 
-    GL_CheckError("", renderer);
+    while (renderdata->glGetError() != GL_NO_ERROR) {
+        // drain stale GL errors unconditionally so glGenerateMipmap is verified even in non-debug contexts
+    }
     renderdata->glGenerateMipmap(tdata->texture_type);
-    if (!GL_CheckError("glGenerateMipmap()", renderer)) {
-        return false;
+    const GLenum err = renderdata->glGetError();
+    if (err != GL_NO_ERROR) {
+        return SDL_SetError("glGenerateMipmap() failed: %s (0x%X)", GL_TranslateError(err), err);
     }
 
     tdata->has_mipmaps = true;
@@ -2324,6 +2386,7 @@ static SDL_Surface *GLES2_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rec
         y = (h - y) - rect->h;
     }
 
+    data->glPixelStorei(GL_PACK_ALIGNMENT, 1);
     data->glReadPixels(rect->x, y, rect->w, rect->h, GL_RGBA, GL_UNSIGNED_BYTE, surface->pixels);
     if (!GL_CheckError("glReadPixels()", renderer)) {
         SDL_DestroySurface(surface);

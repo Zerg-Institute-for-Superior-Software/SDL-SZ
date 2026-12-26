@@ -3261,6 +3261,9 @@ bool SDL_GenerateTextureMipmap(SDL_Texture *texture)
     }
 
     if (texture->native) {
+        if (texture->palette_surface && !UpdateTexturePalette(texture)) {
+            return false;
+        }
         return SDL_GenerateTextureMipmap(texture->native);
     }
 

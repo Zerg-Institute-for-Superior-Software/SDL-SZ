@@ -591,22 +591,36 @@ static bool GL_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_P
     }
 
     if (texture->access == SDL_TEXTUREACCESS_STREAMING) {
-        size_t size;
-        data->pitch = texture->w * SDL_BYTESPERPIXEL(texture->format);
-        size = (size_t)texture->h * data->pitch;
+        size_t size = 0;
+        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(texture->format);
+        size_t pitch_sz = 0;
+        if (!SDL_size_mul_check_overflow((size_t)texture->w, bpp, &pitch_sz) ||
+            pitch_sz > (size_t)SDL_MAX_SINT32 ||
+            !SDL_size_mul_check_overflow((size_t)texture->h, pitch_sz, &size)) {
+            SDL_free(data);
+            return SDL_SetError("Texture dimensions too large");
+        }
+        data->pitch = (int)pitch_sz;
         if (texture->format == SDL_PIXELFORMAT_YV12 ||
-            texture->format == SDL_PIXELFORMAT_IYUV) {
-            // Need to add size for the U and V planes
-            size += 2 * ((texture->h + 1) / 2) * ((data->pitch + 1) / 2);
-        }
-        if (texture->format == SDL_PIXELFORMAT_I444) {
-            // Need to add size for the U and V planes
-            size += 2 * texture->h * data->pitch;
-        }
-        if (texture->format == SDL_PIXELFORMAT_NV12 ||
+            texture->format == SDL_PIXELFORMAT_IYUV ||
+            texture->format == SDL_PIXELFORMAT_NV12 ||
             texture->format == SDL_PIXELFORMAT_NV21) {
-            // Need to add size for the U/V plane
-            size += 2 * ((texture->h + 1) / 2) * ((data->pitch + 1) / 2);
+            size_t chroma_size = 0;
+            const size_t uv_h = ((size_t)texture->h + 1u) / 2u;
+            const size_t uv_p = (pitch_sz + 1u) / 2u;
+            if (!SDL_size_mul_check_overflow(uv_h, uv_p, &chroma_size) ||
+                !SDL_size_mul_check_overflow(chroma_size, 2u, &chroma_size) ||
+                !SDL_size_add_check_overflow(size, chroma_size, &size)) {
+                SDL_free(data);
+                return SDL_SetError("Texture dimensions too large");
+            }
+        } else if (texture->format == SDL_PIXELFORMAT_I444) {
+            size_t chroma_size = 0;
+            if (!SDL_size_mul_check_overflow(size, 2u, &chroma_size) ||
+                !SDL_size_add_check_overflow(size, chroma_size, &size)) {
+                SDL_free(data);
+                return SDL_SetError("Texture dimensions too large");
+            }
         }
         data->pixels = SDL_calloc(1, size);
         if (!data->pixels) {
@@ -879,13 +893,13 @@ static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
     if (data->yuv) {
         if (texture->format == SDL_PIXELFORMAT_I444) {
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
             renderdata->glBindTexture(textype, data->utexture);
             renderdata->glTexSubImage2D(textype, 0, rect->x, rect->y, rect->w, rect->h,
                                         data->format, data->formattype, pixels);
 
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
             renderdata->glBindTexture(textype, data->vtexture);
             renderdata->glTexSubImage2D(textype, 0, rect->x, rect->y, rect->w, rect->h,
                                         data->format, data->formattype, pixels);
@@ -893,7 +907,7 @@ static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
             renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, ((pitch + 1) / 2));
 
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
             if (texture->format == SDL_PIXELFORMAT_YV12) {
                 renderdata->glBindTexture(textype, data->vtexture);
             } else {
@@ -904,7 +918,7 @@ static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
                                         data->format, data->formattype, pixels);
 
             // Skip to the correct offset into the next texture
-            pixels = (const void *)((const Uint8 *)pixels + ((rect->h + 1) / 2) * ((pitch + 1) / 2));
+            pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)((rect->h + 1) / 2) * ((pitch + 1) / 2));
             if (texture->format == SDL_PIXELFORMAT_YV12) {
                 renderdata->glBindTexture(textype, data->utexture);
             } else {
@@ -920,7 +934,7 @@ static bool GL_UpdateTexture(SDL_Renderer *renderer, SDL_Texture *texture,
         renderdata->glPixelStorei(GL_UNPACK_ROW_LENGTH, ((pitch + 1) / 2));
 
         // Skip to the correct offset into the next texture
-        pixels = (const void *)((const Uint8 *)pixels + rect->h * pitch);
+        pixels = (const void *)((const Uint8 *)pixels + (ptrdiff_t)rect->h * pitch);
         renderdata->glBindTexture(textype, data->utexture);
         renderdata->glTexSubImage2D(textype, 0, rect->x / 2, rect->y / 2,
                                     (rect->w + 1) / 2, (rect->h + 1) / 2,
@@ -1015,8 +1029,8 @@ static bool GL_LockTexture(SDL_Renderer *renderer, SDL_Texture *texture,
         *pixels = data->pixels;
     } else {
         *pixels =
-            (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+            (void *)((Uint8 *)data->pixels + (ptrdiff_t)rect->y * data->pitch +
+                     (ptrdiff_t)rect->x * SDL_BYTESPERPIXEL(texture->format));
     }
     *pitch = data->pitch;
     return true;
@@ -1033,8 +1047,8 @@ static void GL_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
         pixels = data->pixels;
     } else {
         pixels =
-            (void *)((Uint8 *)data->pixels + rect->y * data->pitch +
-                     rect->x * SDL_BYTESPERPIXEL(texture->format));
+            (void *)((Uint8 *)data->pixels + (ptrdiff_t)rect->y * data->pitch +
+                     (ptrdiff_t)rect->x * SDL_BYTESPERPIXEL(texture->format));
     }
     GL_UpdateTexture(renderer, texture, rect, pixels, data->pitch);
 }
@@ -1063,10 +1077,17 @@ static bool GL_GenerateTextureMipmap(SDL_Renderer *renderer, SDL_Texture *textur
     }
     renderdata->glBindTexture(textype, data->texture);
 
-    GL_CheckError("", renderer);
+    if (renderdata->glGetError) {
+        while (renderdata->glGetError() != GL_NO_ERROR) {
+            // drain stale GL errors unconditionally even in non-debug contexts
+        }
+    }
     renderdata->glGenerateMipmap(textype);
-    if (!GL_CheckError("glGenerateMipmap()", renderer)) {
-        return false;
+    if (renderdata->glGetError) {
+        const GLenum err = renderdata->glGetError();
+        if (err != GL_NO_ERROR) {
+            return SDL_SetError("glGenerateMipmap() failed: %s (0x%X)", GL_TranslateError(err), err);
+        }
     }
 
     data->has_mipmaps = true;

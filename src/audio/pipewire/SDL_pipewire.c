@@ -1480,6 +1480,13 @@ static bool PIPEWIRE_OpenDevice(SDL_AudioDevice *device)
         return SDL_SetError("Pipewire: Failed to create stream context (%i)", errno);
     }
 
+    // node_name/description describes the app, media_name what's currently playing
+    const char *node_name = (app_name && *app_name) ? app_name : stream_name;
+    priv->node_name = SDL_strdup(node_name);
+    if (!priv->node_name) {
+        return false;  // already set error string.
+    }
+
     props = PIPEWIRE_pw_properties_new(NULL, NULL);
     if (!props) {
         return SDL_SetError("Pipewire: Failed to create stream properties (%i)", errno);
@@ -1492,12 +1499,6 @@ static bool PIPEWIRE_OpenDevice(SDL_AudioDevice *device)
     PIPEWIRE_pw_properties_set(props, PW_KEY_APP_ICON_NAME, icon_name);
     if (app_id) {
         PIPEWIRE_pw_properties_set(props, PW_KEY_APP_ID, app_id);
-    }
-    // node_name/description describes the app, media_name what's currently playing
-    const char *node_name = (app_name && *app_name) ? app_name : stream_name;
-    priv->node_name = SDL_strdup(node_name);
-    if (!priv->node_name) {
-        return false;  // already set error string.
     }
 
     PIPEWIRE_pw_properties_set(props, PW_KEY_NODE_NAME, node_name);
