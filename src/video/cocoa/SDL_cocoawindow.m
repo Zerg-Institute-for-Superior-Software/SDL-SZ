@@ -1521,7 +1521,7 @@ void Cocoa_UpdateWindowPosition(SDL_CocoaWindowData *data)
         _data.drop_target = found;
         if (found) {
             const float dx = (float)(cocoaLocation.x - found->x);
-            const float dy = (float)((CGDisplayPixelsHigh(kCGDirectMainDisplay) - cocoaLocation.y) - found->y);
+            const float dy = (float)((_data.videodata.mainDisplayHeight - cocoaLocation.y) - found->y);
             SDL_SendDropPosition(found, dx, dy, window);
         }
     }
@@ -3061,7 +3061,7 @@ bool Cocoa_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
                 SDL_CocoaWindowData *drag_data = (__bridge SDL_CocoaWindowData *)drag_source->internal;
                 drag_data.implicit_drag = window;
                 drag_data.drag_offset = NSMakePoint(window->x - cursor.x,
-                                                    (CGDisplayPixelsHigh(kCGDirectMainDisplay) - (window->y + window->h)) - cursor.y);
+                                                    (videodata.mainDisplayHeight - (window->y + window->h)) - cursor.y);
                 SDL_PropertiesID props = SDL_GetWindowProperties(window);
                 SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_X_NUMBER, -(int)drag_data.drag_offset.x);
                 SDL_SetNumberProperty(props, SDL_PROP_WINDOW_DRAG_OFFSET_Y_NUMBER, ((int)drag_data.drag_offset.y) + window->h);
