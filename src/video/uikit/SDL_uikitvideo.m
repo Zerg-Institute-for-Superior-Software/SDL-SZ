@@ -36,6 +36,7 @@
 #include "SDL_uikitopengles.h"
 #include "SDL_uikitclipboard.h"
 #include "SDL_uikitvulkan.h"
+#include "SDL_uikitwgpu.h"
 #include "SDL_uikitmetalview.h"
 #include "SDL_uikitmessagebox.h"
 #include "SDL_uikitpen.h"
@@ -139,6 +140,11 @@ static SDL_VideoDevice *UIKit_CreateDevice(void)
         device->Metal_CreateView = UIKit_Metal_CreateView;
         device->Metal_DestroyView = UIKit_Metal_DestroyView;
         device->Metal_GetLayer = UIKit_Metal_GetLayer;
+#endif
+
+#ifdef SDL_VIDEO_WEBGPU
+        device->WGPU_CreateSurface = UIKit_WGPU_CreateSurface;
+        device->WGPU_DestroySurface = UIKit_WGPU_DestroySurface;
 #endif
 
         device->device_caps = VIDEO_DEVICE_CAPS_SENDS_FULLSCREEN_DIMENSIONS;

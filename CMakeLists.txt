@@ -1726,6 +1726,10 @@ if(ANDROID)
         endif()
       endif()
     endif()
+
+    if(SDL_WEBGPU)
+      CheckWebGPU()
+    endif()
   else()
     # SDL_events.c pumps Android events even with video disabled; this TU supplies the stub implementations.
     sdl_sources("${SDL3_SOURCE_DIR}/src/video/android/SDL_androidevents.c")
@@ -3054,7 +3058,7 @@ elseif(APPLE)
       set(HAVE_OPENGLES TRUE)
     endif()
 
-    if(SDL_VULKAN OR SDL_METAL OR SDL_RENDER_METAL)
+    if(SDL_VULKAN OR SDL_METAL OR SDL_RENDER_METAL OR SDL_WEBGPU)
       check_objc_source_compiles("
         #include <AvailabilityMacros.h>
         #import <Metal/Metal.h>
@@ -3088,6 +3092,10 @@ elseif(APPLE)
           set(HAVE_RENDER_METAL TRUE)
         endif()
       endif()
+    endif()
+
+    if(SDL_WEBGPU AND HAVE_FRAMEWORK_METAL)
+      CheckWebGPU()
     endif()
   endif()
 

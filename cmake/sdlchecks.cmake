@@ -994,6 +994,18 @@ macro(CheckWebGPU)
         sdl_sources("${SDL3_SOURCE_DIR}/src/video/emscripten/SDL_emscriptenwgpu_dawn.cpp")
       endif()
 
+      if(ANDROID)
+        sdl_sources("${SDL3_SOURCE_DIR}/src/video/android/SDL_androidwgpu_dawn.cpp")
+      endif()
+
+      if(APPLE)
+        if(IOS OR TVOS OR VISIONOS OR WATCHOS)
+          sdl_sources("${SDL3_SOURCE_DIR}/src/video/uikit/SDL_uikitwgpu_dawn.cpp")
+        else()
+          sdl_sources("${SDL3_SOURCE_DIR}/src/video/cocoa/SDL_cocoawgpu_dawn.cpp")
+        endif()
+      endif()
+
       set(WEBGPU_STATIC 1)
     endif()
   endif()

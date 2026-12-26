@@ -31,7 +31,7 @@
 #include "../SDL_sysvideo.h"
 #include "SDL_uikitwindow.h"
 
-#if defined(SDL_VIDEO_DRIVER_UIKIT) && (defined(SDL_VIDEO_VULKAN) || defined(SDL_VIDEO_METAL))
+#if defined(SDL_VIDEO_DRIVER_UIKIT) && (defined(SDL_VIDEO_VULKAN) || defined(SDL_VIDEO_METAL) || defined(SDL_VIDEO_WEBGPU))
 
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>

@@ -27,7 +27,7 @@
 
 #include "SDL_internal.h"
 
-#if defined(SDL_VIDEO_DRIVER_UIKIT) && (defined(SDL_VIDEO_VULKAN) || defined(SDL_VIDEO_METAL))
+#if defined(SDL_VIDEO_DRIVER_UIKIT) && (defined(SDL_VIDEO_VULKAN) || defined(SDL_VIDEO_METAL) || defined(SDL_VIDEO_WEBGPU))
 
 #include "../SDL_sysvideo.h"
 #include "../../events/SDL_windowevents_c.h"

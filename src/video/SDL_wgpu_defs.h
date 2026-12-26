@@ -30,10 +30,17 @@
 
 // TODO: We already have the entire webgpu header in the GPU backend, we should just use that instead of this.
 
+#ifndef SDL_wgpu_defs_h_
+#define SDL_wgpu_defs_h_
+
 #include "SDL_internal.h"
 
 // define to prevent C++ name mangling on extern functions
+#ifdef __cplusplus
 #define WGPU_EXTERN extern "C"
+#else
+#define WGPU_EXTERN extern
+#endif
 
 #ifndef WEBGPU_H_
 #define NO_WEBGPU_HEADER
@@ -117,9 +124,23 @@ typedef struct WGPUEmscriptenSurfaceSourceCanvasHTMLSelector
     WGPUStringView selector;
 } WGPUEmscriptenSurfaceSourceCanvasHTMLSelector;
 
+typedef struct WGPUSurfaceSourceMetalLayer
+{
+    WGPUChainedStruct chain;
+    void *layer;
+} WGPUSurfaceSourceMetalLayer;
+
+typedef struct WGPUSurfaceSourceAndroidNativeWindow
+{
+    WGPUChainedStruct chain;
+    void *window;
+} WGPUSurfaceSourceAndroidNativeWindow;
+
 typedef WGPUSurface (*WGPUProcInstanceCreateSurface)(WGPUInstance instance, WGPUSurfaceDescriptor const *descriptor) WGPU_FUNCTION_ATTRIBUTE;
 
 WGPU_EXTERN WGPUSurface wgpuInstanceCreateSurface(WGPUInstance instance, WGPUSurfaceDescriptor const *descriptor) WGPU_FUNCTION_ATTRIBUTE;
 WGPU_EXTERN void wgpuSurfaceRelease(WGPUSurface surface) WGPU_FUNCTION_ATTRIBUTE;
 
 #endif
+
+#endif // SDL_wgpu_defs_h_

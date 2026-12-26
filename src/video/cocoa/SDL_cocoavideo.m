@@ -28,6 +28,7 @@
 
 #include "SDL_cocoavideo.h"
 #include "SDL_cocoavulkan.h"
+#include "SDL_cocoawgpu.h"
 #include "SDL_cocoametalview.h"
 #include "SDL_cocoaopengles.h"
 #include "SDL_cocoamessagebox.h"
@@ -175,6 +176,11 @@ static SDL_VideoDevice *Cocoa_CreateDevice(void)
         device->Metal_CreateView = Cocoa_Metal_CreateView;
         device->Metal_DestroyView = Cocoa_Metal_DestroyView;
         device->Metal_GetLayer = Cocoa_Metal_GetLayer;
+#endif
+
+#ifdef SDL_VIDEO_WEBGPU
+        device->WGPU_CreateSurface = Cocoa_WGPU_CreateSurface;
+        device->WGPU_DestroySurface = Cocoa_WGPU_DestroySurface;
 #endif
 
         device->StartTextInput = Cocoa_StartTextInput;
