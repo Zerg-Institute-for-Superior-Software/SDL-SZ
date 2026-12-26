@@ -1405,6 +1405,13 @@ void Cocoa_UpdateWindowPosition(SDL_CocoaWindowData *data)
 {
     SDL_Window *window = _data.window;
 
+    if (window->menu_bar && window->menu_bar->common.item_common.platform_data) {
+        SDL_CocoaPlatformMenuData *bar_data = (__bridge SDL_CocoaPlatformMenuData *)window->menu_bar->common.item_common.platform_data;
+        [NSApp setMainMenu:bar_data->menu];
+    } else if (_data.videodata && SDL_GetVideoDevice() && SDL_GetVideoDevice()->num_menu_bars > 0) {
+        [NSApp setMainMenu:nil];
+    }
+
     // We're going to get keyboard events, since we're key.
     // This needs to be done before restoring the relative mouse mode.
     Cocoa_SetKeyboardFocus(window->keyboard_focus ? window->keyboard_focus : window, true);

@@ -413,6 +413,13 @@ static SDL_VideoDevice *WIN_CreateDevice(void)
     device->GetSystemAccentColor = WIN_GetSystemAccentColor;
     device->GetSystemTextScale = WIN_GetSystemTextScale;
     device->GetSystemCursorScale = WIN_GetSystemCursorScale;
+    device->CreateMenuBar = Win32_CreateMenuBar;
+    device->SetWindowMenuBar = Win32_SetWindowMenuBar;
+    device->CreateMenuItemAt = Win32_CreateMenuItemAt;
+    device->SetMenuItemLabel = Win32_SetMenuItemLabel;
+    device->SetMenuItemChecked = Win32_SetMenuItemChecked;
+    device->SetMenuItemEnabled = Win32_SetMenuItemEnabled;
+    device->DestroyMenuItem = Win32_DestroyMenuItem;
 #endif
 
 #ifdef SDL_VIDEO_OPENGL_WGL
@@ -1090,6 +1097,206 @@ static float WIN_GetSystemCursorScale(void)
         return ((float)cursor_px) / 32.0f;
     }
     return 1.0f;
+}
+
+static Win32PlatformMenuData *Win32_CreatePlatformMenuData(HMENU owner_handle, UINT_PTR self_handle, Uint16 user_event_type)
+{
+    Win32PlatformMenuData *platform = (Win32PlatformMenuData *)SDL_calloc(1, sizeof(*platform));
+    if (!platform) {
+        return NULL;
+    }
+    platform->owner_handle = owner_handle;
+    platform->self_handle = self_handle;
+    platform->user_event_type = user_event_type;
+    return platform;
+}
+
+static void Win32_RefreshMenuBarIfAttached(SDL_MenuItem *menu_item)
+{
+    if (menu_item && menu_item->common.menu_bar &&
+        menu_item->common.menu_bar->window &&
+        menu_item->common.menu_bar->window->internal) {
+        (void)DrawMenuBar(menu_item->common.menu_bar->window->internal->hwnd);
+    }
+}
+
+bool Win32_CreateMenuBar(SDL_MenuBar *menu_bar)
+{
+    HMENU menu_handle = CreateMenu();
+    if (!menu_handle) {
+        return WIN_SetError("Unable to create Win32 menu bar");
+    }
+
+    Win32PlatformMenuData *platform = Win32_CreatePlatformMenuData(NULL, (UINT_PTR)menu_handle, 0);
+    if (!platform) {
+        DestroyMenu(menu_handle);
+        return false;
+    }
+
+    menu_bar->common.item_common.platform_data = platform;
+    return true;
+}
+
+bool Win32_SetWindowMenuBar(SDL_Window *window, SDL_MenuBar *menu_bar)
+{
+    if (!window || !window->internal || !window->internal->hwnd) {
+        return SDL_SetError("Invalid Win32 window");
+    }
+
+    HWND hwnd = window->internal->hwnd;
+    HMENU hmenu = NULL;
+    if (menu_bar) {
+        const Win32PlatformMenuData *menu_platform = (const Win32PlatformMenuData *)menu_bar->common.item_common.platform_data;
+        if (!menu_platform) {
+            return SDL_SetError("Invalid Win32 menu bar data");
+        }
+        hmenu = (HMENU)menu_platform->self_handle;
+    }
+
+    if (!SetMenu(hwnd, hmenu)) {
+        return WIN_SetError("SetMenu failed");
+    }
+    (void)DrawMenuBar(hwnd);
+    return true;
+}
+
+bool Win32_CreateMenuItemAt(SDL_MenuItem *menu_item, size_t index, const char *label, Uint16 event_type)
+{
+    SDL_Menu_CommonData *parent = (SDL_Menu_CommonData *)menu_item->common.parent;
+    Win32PlatformMenuData *parent_platform = (Win32PlatformMenuData *)menu_item->common.parent->common.platform_data;
+    if (!parent_platform) {
+        return SDL_SetError("Invalid parent menu data");
+    }
+
+    UINT flags = MF_BYPOSITION | MF_STRING;
+    UINT_PTR item_handle = (UINT_PTR)event_type;
+    HMENU created_submenu = NULL;
+
+    if (menu_item->common.type == SDL_MENUITEM_SUBMENU) {
+        created_submenu = CreatePopupMenu();
+        if (!created_submenu) {
+            return WIN_SetError("CreatePopupMenu failed");
+        }
+        item_handle = (UINT_PTR)created_submenu;
+        flags |= MF_POPUP;
+    }
+
+    Win32PlatformMenuData *platform = Win32_CreatePlatformMenuData((HMENU)parent_platform->self_handle, item_handle, event_type);
+    if (!platform) {
+        if (created_submenu) {
+            DestroyMenu(created_submenu);
+        }
+        return false;
+    }
+
+    wchar_t *label_w = WIN_UTF8ToStringW(label);
+    if (!label_w) {
+        SDL_free(platform);
+        if (created_submenu) {
+            DestroyMenu(created_submenu);
+        }
+        return false;
+    }
+
+    UINT win_index = ((Sint64)index == parent->num_children) ? (UINT)-1 : (UINT)index;
+    if (!InsertMenuW((HMENU)parent_platform->self_handle, win_index, flags, item_handle, label_w)) {
+        const DWORD err = GetLastError();
+        SDL_free(label_w);
+        SDL_free(platform);
+        if (created_submenu) {
+            DestroyMenu(created_submenu);
+        }
+        SetLastError(err);
+        return WIN_SetError("InsertMenuW failed");
+    }
+
+    SDL_free(label_w);
+    menu_item->common.platform_data = platform;
+    Win32_RefreshMenuBarIfAttached(menu_item);
+    return true;
+}
+
+bool Win32_SetMenuItemLabel(SDL_MenuItem *menu_item, const char *label)
+{
+    Win32PlatformMenuData *platform = (Win32PlatformMenuData *)menu_item->common.platform_data;
+    if (!platform) {
+        return SDL_SetError("Invalid Win32 menu item data");
+    }
+
+    wchar_t *label_w = WIN_UTF8ToStringW(label);
+    if (!label_w) {
+        return false;
+    }
+
+    MENUITEMINFOW info;
+    SDL_zero(info);
+    info.cbSize = sizeof(info);
+    info.fMask = MIIM_STRING;
+    info.dwTypeData = label_w;
+
+    const BOOL ok = SetMenuItemInfoW(platform->owner_handle, SDL_GetIndexInMenu(menu_item), TRUE, &info);
+    SDL_free(label_w);
+    if (!ok) {
+        return WIN_SetError("SetMenuItemInfoW failed");
+    }
+
+    Win32_RefreshMenuBarIfAttached(menu_item);
+    return true;
+}
+
+bool Win32_SetMenuItemChecked(SDL_MenuItem *menu_item, bool checked)
+{
+    Win32PlatformMenuData *platform = (Win32PlatformMenuData *)menu_item->common.platform_data;
+    if (!platform) {
+        return SDL_SetError("Invalid Win32 menu item data");
+    }
+
+    const UINT flag = checked ? MF_CHECKED : MF_UNCHECKED;
+    if (CheckMenuItem(platform->owner_handle, SDL_GetIndexInMenu(menu_item), MF_BYPOSITION | flag) == (DWORD)-1) {
+        return WIN_SetError("CheckMenuItem failed");
+    }
+
+    Win32_RefreshMenuBarIfAttached(menu_item);
+    return true;
+}
+
+bool Win32_SetMenuItemEnabled(SDL_MenuItem *menu_item, bool enabled)
+{
+    Win32PlatformMenuData *platform = (Win32PlatformMenuData *)menu_item->common.platform_data;
+    if (!platform) {
+        return SDL_SetError("Invalid Win32 menu item data");
+    }
+
+    const UINT flag = enabled ? MF_ENABLED : MF_GRAYED;
+    if (EnableMenuItem(platform->owner_handle, SDL_GetIndexInMenu(menu_item), MF_BYPOSITION | flag) == -1) {
+        return WIN_SetError("EnableMenuItem failed");
+    }
+
+    Win32_RefreshMenuBarIfAttached(menu_item);
+    return true;
+}
+
+bool Win32_DestroyMenuItem(SDL_MenuItem *menu_item)
+{
+    Win32PlatformMenuData *platform = (Win32PlatformMenuData *)menu_item->common.platform_data;
+    if (!platform) {
+        return true;
+    }
+
+    bool ok = true;
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        if (platform->self_handle && !DestroyMenu((HMENU)platform->self_handle)) {
+            WIN_SetError("DestroyMenu failed");
+            ok = false;
+        }
+    } else if (platform->owner_handle) {
+        (void)DeleteMenu(platform->owner_handle, SDL_GetIndexInMenu(menu_item), MF_BYPOSITION);
+        Win32_RefreshMenuBarIfAttached(menu_item);
+    }
+
+    SDL_free(platform);
+    menu_item->common.platform_data = NULL;
+    return ok;
 }
 #endif // !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
 

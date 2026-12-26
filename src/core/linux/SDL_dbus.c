@@ -34,7 +34,7 @@
 
 typedef struct SDL_DBusMenuItem
 {
-    SDL_MenuItem _parent;
+    SDL_InternalMenuItem _parent;
 
     SDL_DBusContext *dbus;
     dbus_int32_t id;
@@ -1082,7 +1082,7 @@ static SDL_DBusMenuItem *MenuGetItemById(SDL_ListNode *menu, dbus_int32_t id)
 
     cursor = menu;
     while (cursor) {
-        SDL_MenuItem *item;
+        SDL_InternalMenuItem *item;
         SDL_DBusMenuItem *dbus_item;
 
         item = cursor->entry;
@@ -1108,7 +1108,7 @@ static SDL_DBusMenuItem *MenuGetItemById(SDL_ListNode *menu, dbus_int32_t id)
 
 static void MenuAppendItemProperties(SDL_DBusContext *ctx, SDL_DBusMenuItem *dbus_item, DBusMessageIter *dict_iter)
 {
-    SDL_MenuItem *item;
+    SDL_InternalMenuItem *item;
     DBusMessageIter entry_iter;
     DBusMessageIter variant_iter;
     const char *key;
@@ -1116,7 +1116,7 @@ static void MenuAppendItemProperties(SDL_DBusContext *ctx, SDL_DBusMenuItem *dbu
     int value_int;
     dbus_bool_t value_bool;
 
-    item = (SDL_MenuItem *)dbus_item;
+    item = (SDL_InternalMenuItem *)dbus_item;
 
     key = "label";
     value = item->utf8 ? item->utf8 : "";
@@ -1188,10 +1188,10 @@ static void MenuAppendItemProperties(SDL_DBusContext *ctx, SDL_DBusMenuItem *dbu
 
 static void MenuAppendItem(SDL_DBusContext *ctx, SDL_DBusMenuItem *dbus_item, DBusMessageIter *array_iter, int depth)
 {
-    SDL_MenuItem *item;
+    SDL_InternalMenuItem *item;
     DBusMessageIter struct_iter, dict_iter, children_iter;
 
-    item = (SDL_MenuItem *)dbus_item;
+    item = (SDL_InternalMenuItem *)dbus_item;
 
     ctx->message_iter_open_container(array_iter, DBUS_TYPE_STRUCT, NULL, &struct_iter);
     ctx->message_iter_append_basic(&struct_iter, DBUS_TYPE_INT32, &dbus_item->id);
@@ -1306,7 +1306,7 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
 
         cursor = menu;
         while (cursor) {
-            SDL_MenuItem *item;
+            SDL_InternalMenuItem *item;
             SDL_DBusMenuItem *dbus_item;
             DBusMessageIter cvariant_iter, item_struct, item_dict, item_children;
 
@@ -1341,15 +1341,15 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
             cursor = cursor->next;
         }
     } else if (parent) {
-        SDL_MenuItem *parent_item;
+        SDL_InternalMenuItem *parent_item;
 
-        parent_item = (SDL_MenuItem *)parent;
+        parent_item = (SDL_InternalMenuItem *)parent;
         if (parent_item->sub_menu) {
             SDL_ListNode *cursor;
 
             cursor = parent_item->sub_menu;
             while (cursor) {
-                SDL_MenuItem *item;
+                SDL_InternalMenuItem *item;
                 SDL_DBusMenuItem *dbus_item;
                 DBusMessageIter cvariant_iter, item_struct, item_dict, item_children;
 
@@ -1397,7 +1397,7 @@ static DBusHandlerResult MenuHandleGetLayout(SDL_DBusContext *ctx, SDL_ListNode 
 
 static DBusHandlerResult MenuHandleEvent(SDL_DBusContext *ctx, SDL_ListNode *menu, DBusConnection *conn, DBusMessage *msg)
 {
-    SDL_MenuItem *item;
+    SDL_InternalMenuItem *item;
     SDL_DBusMenuItem *dbus_item;
     DBusMessage *reply;
     const char *event_id;
@@ -1421,7 +1421,7 @@ static DBusHandlerResult MenuHandleEvent(SDL_DBusContext *ctx, SDL_ListNode *men
     dbus_item = NULL;
     if (!SDL_strcmp(event_id, "clicked")) {
         dbus_item = MenuGetItemById(menu, id);
-        item = (SDL_MenuItem *)dbus_item;
+        item = (SDL_InternalMenuItem *)dbus_item;
     }
 
     reply = ctx->message_new_method_return(msg);
@@ -1478,14 +1478,14 @@ static DBusHandlerResult MenuHandleEventGroup(SDL_DBusContext *ctx, SDL_ListNode
 
                     if (!SDL_strcmp(event_id, "clicked")) {
                         SDL_DBusMenuItem *dbus_item;
-                        SDL_MenuItem *item;
+                        SDL_InternalMenuItem *item;
                         void *current_menu;
 
                         // The callback of an earlier event may have changed the menu, so don't use the old list
                         current_menu = NULL;
                         ctx->connection_get_object_path_data(conn, DBUS_MENU_OBJECT_PATH, &current_menu);
                         dbus_item = MenuGetItemById(current_menu, id);
-                        item = (SDL_MenuItem *)dbus_item;
+                        item = (SDL_InternalMenuItem *)dbus_item;
 
                         if (item) {
                             if (item->type == SDL_MENU_ITEM_TYPE_CHECKBOX) {
@@ -1514,7 +1514,7 @@ static DBusHandlerResult MenuHandleEventGroup(SDL_DBusContext *ctx, SDL_ListNode
 
 static DBusHandlerResult MenuHandleGetProperty(SDL_DBusContext *ctx, SDL_ListNode *menu, DBusConnection *conn, DBusMessage *msg)
 {
-    SDL_MenuItem *item;
+    SDL_InternalMenuItem *item;
     SDL_DBusMenuItem *dbus_item;
     DBusMessage *reply;
     const char *property;
@@ -1539,7 +1539,7 @@ static DBusHandlerResult MenuHandleGetProperty(SDL_DBusContext *ctx, SDL_ListNod
     ctx->message_iter_get_basic(&args, &property);
 
     dbus_item = MenuGetItemById(menu, id);
-    item = (SDL_MenuItem *)dbus_item;
+    item = (SDL_InternalMenuItem *)dbus_item;
     if (!item) {
         DBusMessage *error;
 
@@ -1660,11 +1660,11 @@ static DBusHandlerResult MenuHandleGetGroupProperties(SDL_DBusContext *ctx, SDL_
     ctx->message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "(ia{sv})", &reply_array_iter);
 
     for (i = 0; i < ids_sz; i++) {
-        SDL_MenuItem *item;
+        SDL_InternalMenuItem *item;
         SDL_DBusMenuItem *dbus_item;
 
         dbus_item = MenuGetItemById(menu, ids[i]);
-        item = (SDL_MenuItem *)dbus_item;
+        item = (SDL_InternalMenuItem *)dbus_item;
         if (item) {
             DBusMessageIter struct_iter, dict_iter;
 
@@ -1762,7 +1762,7 @@ static dbus_int32_t MenuGetMaxItemId(SDL_ListNode *menu)
     max_id = 0;
     cursor = menu;
     while (cursor) {
-        SDL_MenuItem *item;
+        SDL_InternalMenuItem *item;
         SDL_DBusMenuItem *dbus_item;
 
         dbus_item = cursor->entry;
@@ -1792,7 +1792,7 @@ static void MenuAssignItemIds(SDL_ListNode *menu, dbus_int32_t *next_id)
 
     cursor = menu;
     while (cursor) {
-        SDL_MenuItem *item;
+        SDL_InternalMenuItem *item;
         SDL_DBusMenuItem *dbus_item;
 
         dbus_item = cursor->entry;
@@ -1810,7 +1810,7 @@ static void MenuAssignItemIds(SDL_ListNode *menu, dbus_int32_t *next_id)
     }
 }
 
-SDL_MenuItem *SDL_DBus_CreateMenuItem(void)
+SDL_InternalMenuItem *SDL_DBus_CreateMenuItem(void)
 {
     SDL_DBusMenuItem *item;
     item = SDL_malloc(sizeof(SDL_DBusMenuItem));
@@ -1819,7 +1819,7 @@ SDL_MenuItem *SDL_DBus_CreateMenuItem(void)
     }
     item->id = 0;
     item->revision = 0;
-    return (SDL_MenuItem *)item;
+    return (SDL_InternalMenuItem *)item;
 }
 
 static DBusHandlerResult MenuMessageHandler(DBusConnection *conn, DBusMessage *msg, void *user_data)
@@ -2140,7 +2140,7 @@ SEND_SIGNAL:
     }
 }
 
-void SDL_DBus_TransferMenuItemProperties(SDL_MenuItem *src, SDL_MenuItem *dst)
+void SDL_DBus_TransferMenuItemProperties(SDL_InternalMenuItem *src, SDL_InternalMenuItem *dst)
 {
     SDL_DBusMenuItem *src_dbus;
     SDL_DBusMenuItem *dst_dbus;

@@ -320,6 +320,12 @@ typedef enum SDL_EventType
     SDL_EVENT_RENDER_FIRST = SDL_EVENT_RENDER_TARGETS_RESET,
     SDL_EVENT_RENDER_LAST = SDL_EVENT_RENDER_DEVICE_LOST,
 
+    /* Menu events */
+    SDL_EVENT_MENU_BUTTON_CLICKED = 0x2100, /**< A native menu bar button item was clicked (since SDL 3.6.0) */
+    SDL_EVENT_MENU_CHECKABLE_CLICKED,       /**< A native menu bar checkable item was clicked (since SDL 3.6.0) */
+    SDL_EVENT_MENU_FIRST = SDL_EVENT_MENU_BUTTON_CLICKED,
+    SDL_EVENT_MENU_LAST = SDL_EVENT_MENU_CHECKABLE_CLICKED,
+
     /* Reserved events for private platforms */
     SDL_EVENT_PRIVATE0 = 0x4000,
     SDL_EVENT_PRIVATE1,
@@ -1178,6 +1184,20 @@ typedef struct SDL_PreferenceEvent
     SDL_SystemPreference pref;  /**< The preference setting that changed */
 } SDL_PreferenceEvent;
 
+/**
+ * Native menu bar event structure (event.menu.*)
+ *
+ * \since This struct is available since SDL 3.6.0.
+ */
+typedef struct SDL_MenuEvent
+{
+    SDL_EventType type;     /**< SDL_EVENT_MENU_BUTTON_CLICKED or SDL_EVENT_MENU_CHECKABLE_CLICKED */
+    Uint32 reserved;
+    Uint64 timestamp;       /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    SDL_WindowID windowID;  /**< The associated window, if any */
+    Uint16 user_event_type; /**< The user-defined event ID assigned to the menu item */
+} SDL_MenuEvent;
+
 
 /**
  * The structure for all events in SDL.
@@ -1242,6 +1262,7 @@ typedef union SDL_Event
     SDL_NotificationEvent notification;     /**< Notification event data (since SDL 3.6.0) */
     SDL_PathWatchEvent path_watch;          /**< Path watch event data (since SDL 3.6.0) */
     SDL_PreferenceEvent pref;               /**< System preference event data (since SDL 3.6.0) */
+    SDL_MenuEvent menu;                     /**< Menu bar event data (since SDL 3.6.0) */
 
     /* This is necessary for ABI compatibility between Visual C++ and GCC.
        Visual C++ will respect the push pack pragma and use 52 bytes (size of

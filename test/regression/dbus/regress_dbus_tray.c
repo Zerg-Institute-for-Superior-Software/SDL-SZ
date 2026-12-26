@@ -1065,9 +1065,9 @@ static void layout_revision(void)
     destroy_tray(tray);
 }
 
-static SDL_MenuItem *create_menu_item(const char *label)
+static SDL_InternalMenuItem *create_menu_item(const char *label)
 {
-    SDL_MenuItem *item = SDL_DBus_CreateMenuItem();
+    SDL_InternalMenuItem *item = SDL_DBus_CreateMenuItem();
 
     REQUIRE(item != NULL);
     item->utf8 = label;
@@ -1084,7 +1084,7 @@ static void layout_revision_with_new_first_item(void)
     SDL_Tray *tray = create_tray();
     SDL_DBusContext *ctx = SDL_DBus_GetContext();
     DBusConnection *connection = ConnectToTestBus();
-    SDL_MenuItem *items[3];
+    SDL_InternalMenuItem *items[3];
     SDL_ListNode *menu = NULL;
     const char *path;
     dbus_uint32_t last_revision = 0;

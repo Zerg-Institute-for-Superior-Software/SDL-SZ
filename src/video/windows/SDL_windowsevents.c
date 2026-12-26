@@ -2888,6 +2888,28 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_DWMCOLORIZATIONCOLORCHANGED:
         SDL_SendAppEvent(SDL_EVENT_SYSTEM_ACCENT_COLOR_CHANGED);
         break;
+
+    case WM_COMMAND:
+        if (HIWORD(wParam) == 0 && lParam == 0 && data && data->window && data->window->menu_bar) {
+            const Uint16 command_id = (Uint16)LOWORD(wParam);
+            SDL_MenuItem *item = SDL_FindMenuItemByEventType((SDL_MenuItem *)data->window->menu_bar, command_id);
+            if (item) {
+                const SDL_EventType ev_type = (item->common.type == SDL_MENUITEM_CHECKABLE)
+                                                  ? SDL_EVENT_MENU_CHECKABLE_CLICKED
+                                                  : SDL_EVENT_MENU_BUTTON_CLICKED;
+                if (SDL_EventEnabled(ev_type)) {
+                    SDL_Event event;
+                    SDL_zero(event);
+                    event.type = ev_type;
+                    event.menu.timestamp = 0;
+                    event.menu.windowID = data->window->id;
+                    event.menu.user_event_type = command_id;
+                    SDL_PushEvent(&event);
+                }
+                return 0;
+            }
+        }
+        break;
 #else
     // Xbox does not support WM_WINDOWPOSCHANGED, so use WM_SIZE instead to detect window resizes
     case WM_SIZE:

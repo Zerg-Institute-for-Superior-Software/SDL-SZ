@@ -157,10 +157,10 @@ extern bool SDL_DBus_PortalsPreferred(void);
 
 // Menu export functions
 #define SDL_DBUS_UPDATE_MENU_FLAGS_NONE 0
-extern SDL_MenuItem *SDL_DBus_CreateMenuItem(void);
+extern SDL_InternalMenuItem *SDL_DBus_CreateMenuItem(void);
 extern const char *SDL_DBus_ExportMenu(SDL_DBusContext *ctx, DBusConnection *conn, SDL_ListNode *menu);
 extern void SDL_DBus_UpdateMenu(SDL_DBusContext *ctx, DBusConnection *conn, SDL_ListNode *menu, const char *path, void (*cb)(SDL_ListNode *, const char *, void *), void *cbdata, unsigned char flags);
-extern void SDL_DBus_TransferMenuItemProperties(SDL_MenuItem *src, SDL_MenuItem *dst);
+extern void SDL_DBus_TransferMenuItemProperties(SDL_InternalMenuItem *src, SDL_InternalMenuItem *dst);
 extern void SDL_DBus_RetractMenu(SDL_DBusContext *ctx, DBusConnection *conn, const char **path);
 
 #endif // HAVE_DBUS_DBUS_H

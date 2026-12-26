@@ -4,7 +4,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const SDL_SZ_TOTAL_API_COUNT: usize = 1510;
+pub const SDL_SZ_TOTAL_API_COUNT: usize = 1527;
 pub const SDL_SZ_NATIVE_API_COUNT: usize = 142;
 
 pub const SDL_HINT_SZ_AUTOMATION_ENDPOINT: &[u8] = b"SDL_SZ_AUTOMATION_ENDPOINT\0";

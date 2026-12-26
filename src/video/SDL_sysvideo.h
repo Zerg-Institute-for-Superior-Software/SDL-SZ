@@ -35,6 +35,7 @@ typedef struct SDL_VideoDevice SDL_VideoDevice;
 typedef struct SDL_VideoData SDL_VideoData;
 typedef struct SDL_DisplayData SDL_DisplayData;
 typedef struct SDL_WindowData SDL_WindowData;
+typedef struct SDL_MenuBar SDL_MenuBar;
 
 typedef struct
 {
@@ -148,6 +149,8 @@ struct SDL_Window
     // If a toplevel window, holds the current keyboard focus for grabbing popups.
     SDL_Window *keyboard_focus;
 
+    SDL_MenuBar *menu_bar;
+
     SDL_Window *prev;
     SDL_Window *next;
 
@@ -220,6 +223,59 @@ typedef enum
     SDL_FULLSCREEN_SUCCEEDED,
     SDL_FULLSCREEN_PENDING
 } SDL_FullscreenResult;
+
+typedef struct SDL_MenuItem_CommonData
+{
+    void *platform_data;
+    SDL_MenuBar *menu_bar;
+    SDL_MenuItem *parent;
+    SDL_MenuItem *prev;
+    SDL_MenuItem *next;
+    char *label;
+    SDL_MenuItemType type;
+    Uint16 event_type;
+    bool enabled;
+} SDL_MenuItem_CommonData;
+
+typedef struct SDL_Menu_CommonData
+{
+    SDL_MenuItem_CommonData item_common;
+    SDL_MenuItem *children;
+    Sint64 num_children;
+} SDL_Menu_CommonData;
+
+typedef struct SDL_MenuBar
+{
+    SDL_Menu_CommonData common;
+    SDL_Window *window;
+    SDL_MenuItem *app_menu;
+} SDL_MenuBar;
+
+typedef struct SDL_SubMenu
+{
+    SDL_Menu_CommonData common;
+} SDL_SubMenu;
+
+typedef struct SDL_MenuItem_Button
+{
+    SDL_MenuItem_CommonData common;
+} SDL_MenuItem_Button;
+
+typedef struct SDL_MenuItem_Checkable
+{
+    SDL_MenuItem_CommonData common;
+    bool is_checked;
+} SDL_MenuItem_Checkable;
+
+typedef union SDL_MenuItem
+{
+    SDL_MenuItem_CommonData common;
+    SDL_Menu_CommonData menu_common;
+    SDL_MenuBar menu_bar;
+    SDL_SubMenu sub_menu;
+    SDL_MenuItem_Button button;
+    SDL_MenuItem_Checkable checkable;
+} SDL_MenuItem;
 
 struct SDL_VideoDevice
 {
@@ -441,6 +497,15 @@ struct SDL_VideoDevice
     float (*GetSystemTextScale)(void);
     float (*GetSystemCursorScale)(void);
 
+    // Native menu bars
+    bool (*CreateMenuBar)(SDL_MenuBar *menu_bar);
+    bool (*SetWindowMenuBar)(SDL_Window *window, SDL_MenuBar *menu_bar);
+    bool (*CreateMenuItemAt)(SDL_MenuItem *menu_item, size_t index, const char *name, Uint16 event_type);
+    bool (*SetMenuItemLabel)(SDL_MenuItem *menu_item, const char *label);
+    bool (*SetMenuItemChecked)(SDL_MenuItem *menu_item, bool checked);
+    bool (*SetMenuItemEnabled)(SDL_MenuItem *menu_item, bool enabled);
+    bool (*DestroyMenuItem)(SDL_MenuItem *menu_item);
+
     /* * * */
     // Data common to all drivers
     SDL_ThreadID thread;
@@ -463,6 +528,7 @@ struct SDL_VideoDevice
     Uint32 device_caps;
     SDL_SystemTheme system_theme;
     SDL_SystemTheme preferred_theme;
+    int num_menu_bars;
     bool screen_keyboard_shown;
     bool is_quitting;
 
@@ -663,5 +729,9 @@ extern void SDL_SendScreenKeyboardShown(void);
 extern void SDL_SendScreenKeyboardHidden(void);
 
 extern bool SDL_IsMousePassthroughWindow(SDL_Window *window);
+
+extern Uint32 SDL_GetIndexInMenu(SDL_MenuItem *menu_item);
+extern SDL_MenuItem *SDL_FindMenuItemByEventType(SDL_MenuItem *root, Uint16 event_type);
+extern void SDL_CleanupMenubars(void);
 
 #endif // SDL_sysvideo_h_

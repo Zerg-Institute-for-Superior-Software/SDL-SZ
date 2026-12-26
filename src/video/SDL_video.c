@@ -4949,6 +4949,12 @@ void SDL_DestroyWindow(SDL_Window *window)
 
     SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_DESTROYED, 0, 0);
 
+    if (window->menu_bar) {
+        SDL_MenuBar *mb = window->menu_bar;
+        (void)SDL_SetWindowMenuBar(window, NULL);
+        (void)SDL_DestroyMenuItem((SDL_MenuItem *)mb);
+    }
+
     SDL_DestroyWindowSurface(window);
 
     SDL_Renderer *renderer = SDL_GetRenderer(window);
@@ -5133,6 +5139,8 @@ void SDL_QuitVideo(void)
     while (_this->windows) {
         SDL_DestroyWindow(_this->windows);
     }
+
+    SDL_CleanupMenubars();
 
     if (_this->gl_config.driver_loaded && _this->GL_UnloadLibrary) {
         _this->GL_UnloadLibrary(_this);
@@ -6739,6 +6747,498 @@ void SDL_OnApplicationDidEnterForeground(void)
         }
         _this->background_focus_windowID = 0;
     }
+}
+
+#define CHECK_MENUITEM_MAGIC(menuitem, result) \
+    CHECK_PARAM(!menuitem) {                   \
+        SDL_InvalidParamError("menu_item");    \
+        return result;                         \
+    }
+
+SDL_MenuItem *SDL_CreateMenuBar(void)
+{
+    if (!_this) {
+        SDL_UninitializedVideo();
+        return NULL;
+    }
+    if (!_this->CreateMenuBar) {
+        SDL_Unsupported();
+        return NULL;
+    }
+
+    SDL_MenuBar *menu_bar = (SDL_MenuBar *)SDL_calloc(1, sizeof(SDL_MenuBar));
+    if (!menu_bar) {
+        return NULL;
+    }
+    menu_bar->common.item_common.menu_bar = menu_bar;
+    menu_bar->common.item_common.type = SDL_MENUITEM_MENUBAR;
+    menu_bar->common.item_common.enabled = true;
+
+    if (!_this->CreateMenuBar(menu_bar)) {
+        SDL_free(menu_bar);
+        return NULL;
+    }
+
+    if (!SDL_SetObjectValid(menu_bar, SDL_OBJECT_TYPE_MENUBAR, true)) {
+        if (_this->DestroyMenuItem) {
+            (void)_this->DestroyMenuItem((SDL_MenuItem *)menu_bar);
+        }
+        SDL_free(menu_bar);
+        return NULL;
+    }
+
+    ++_this->num_menu_bars;
+    return (SDL_MenuItem *)menu_bar;
+}
+
+SDL_MenuItem *SDL_GetWindowMenuBar(SDL_Window *window)
+{
+    CHECK_WINDOW_MAGIC(window, NULL);
+    return (SDL_MenuItem *)window->menu_bar;
+}
+
+bool SDL_SetWindowMenuBar(SDL_Window *window, SDL_MenuItem *menu_bar)
+{
+    CHECK_WINDOW_MAGIC(window, false);
+
+    if (!_this) {
+        return SDL_UninitializedVideo();
+    }
+    if (!_this->SetWindowMenuBar) {
+        return SDL_Unsupported();
+    }
+
+    if (!menu_bar) {
+        if (window->menu_bar) {
+            SDL_MenuBar *old_bar = window->menu_bar;
+            if (!_this->SetWindowMenuBar(window, NULL)) {
+                return false;
+            }
+            old_bar->window = NULL;
+            window->menu_bar = NULL;
+        }
+        return true;
+    }
+
+    if (menu_bar->common.type != SDL_MENUITEM_MENUBAR) {
+        return SDL_SetError("menu_bar must be an SDL_MENUITEM_MENUBAR");
+    }
+
+    SDL_MenuBar *menu_bar_real = (SDL_MenuBar *)menu_bar;
+    if (menu_bar_real->window == window) {
+        return true;
+    }
+
+    if (menu_bar_real->window) {
+        if (!SDL_SetWindowMenuBar(menu_bar_real->window, NULL)) {
+            return false;
+        }
+    }
+
+    if (window->menu_bar) {
+        if (!SDL_SetWindowMenuBar(window, NULL)) {
+            return false;
+        }
+    }
+
+    menu_bar_real->window = window;
+    window->menu_bar = menu_bar_real;
+
+    if (!_this->SetWindowMenuBar(window, menu_bar_real)) {
+        menu_bar_real->window = NULL;
+        window->menu_bar = NULL;
+        return false;
+    }
+
+    return true;
+}
+
+void SDL_CleanupMenubars(void)
+{
+    if (!_this || _this->num_menu_bars <= 0) {
+        return;
+    }
+
+    const int expected = _this->num_menu_bars;
+    void **menu_bars = (void **)SDL_malloc((size_t)expected * sizeof(*menu_bars));
+    if (!menu_bars) {
+        return;
+    }
+
+    const int count = SDL_GetObjects(SDL_OBJECT_TYPE_MENUBAR, menu_bars, expected);
+    for (int i = 0; i < count; ++i) {
+        (void)SDL_DestroyMenuItem((SDL_MenuItem *)menu_bars[i]);
+    }
+    SDL_free(menu_bars);
+}
+
+Uint32 SDL_GetIndexInMenu(SDL_MenuItem *menu_item)
+{
+    Uint32 i = 0;
+    SDL_MenuItem *current = menu_item ? menu_item->common.prev : NULL;
+    while (current) {
+        current = current->common.prev;
+        ++i;
+    }
+    return i;
+}
+
+SDL_MenuItem *SDL_FindMenuItemByEventType(SDL_MenuItem *root, Uint16 event_type)
+{
+    if (!root) {
+        return NULL;
+    }
+    if ((root->common.type == SDL_MENUITEM_BUTTON || root->common.type == SDL_MENUITEM_CHECKABLE) &&
+        root->common.event_type == event_type) {
+        return root;
+    }
+    if (root->common.type == SDL_MENUITEM_MENUBAR && root->menu_bar.app_menu) {
+        SDL_MenuItem *found = SDL_FindMenuItemByEventType(root->menu_bar.app_menu, event_type);
+        if (found) {
+            return found;
+        }
+    }
+    if (root->common.type == SDL_MENUITEM_MENUBAR || root->common.type == SDL_MENUITEM_SUBMENU) {
+        for (SDL_MenuItem *child = root->menu_common.children; child; child = child->common.next) {
+            SDL_MenuItem *found = SDL_FindMenuItemByEventType(child, event_type);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
+SDL_MenuItem *SDL_CreateMenuItemAt(SDL_MenuItem *menu_as_item, size_t index, const char *label, SDL_MenuItemType type, Uint16 event_type)
+{
+    CHECK_MENUITEM_MAGIC(menu_as_item, NULL);
+
+    if (!_this) {
+        SDL_UninitializedVideo();
+        return NULL;
+    }
+    if (!_this->CreateMenuItemAt) {
+        SDL_Unsupported();
+        return NULL;
+    }
+
+    if (menu_as_item->common.type != SDL_MENUITEM_SUBMENU && menu_as_item->common.type != SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("Can only create child items under an SDL_MENUITEM_MENUBAR or SDL_MENUITEM_SUBMENU");
+        return NULL;
+    }
+
+    if (type != SDL_MENUITEM_SUBMENU && type != SDL_MENUITEM_BUTTON && type != SDL_MENUITEM_CHECKABLE) {
+        SDL_InvalidParamError("type");
+        return NULL;
+    }
+
+    if (menu_as_item->common.type == SDL_MENUITEM_MENUBAR && type == SDL_MENUITEM_CHECKABLE) {
+        SDL_SetError("Cannot create a checkable item directly on a menu bar");
+        return NULL;
+    }
+
+    CHECK_PARAM(!label) {
+        SDL_InvalidParamError("label");
+        return NULL;
+    }
+
+    SDL_Menu_CommonData *menu = (SDL_Menu_CommonData *)menu_as_item;
+    if (menu->num_children < 0 || index > (size_t)menu->num_children) {
+        SDL_SetError("Menu item insertion index out of range");
+        return NULL;
+    }
+
+    SDL_MenuItem *menu_item = (SDL_MenuItem *)SDL_calloc(1, sizeof(SDL_MenuItem));
+    if (!menu_item) {
+        return NULL;
+    }
+    menu_item->common.label = SDL_strdup(label);
+    if (!menu_item->common.label) {
+        SDL_free(menu_item);
+        return NULL;
+    }
+    menu_item->common.parent = menu_as_item;
+    menu_item->common.menu_bar = menu->item_common.menu_bar;
+    menu_item->common.type = type;
+    menu_item->common.event_type = event_type;
+    menu_item->common.enabled = true;
+
+    if (!_this->CreateMenuItemAt(menu_item, index, label, event_type)) {
+        SDL_free(menu_item->common.label);
+        SDL_free(menu_item);
+        return NULL;
+    }
+
+    if (menu->children) {
+        if (index == 0) {
+            menu_item->common.next = menu->children;
+            menu->children->common.prev = menu_item;
+            menu->children = menu_item;
+        } else {
+            SDL_MenuItem *current = menu->children;
+            for (size_t i = 1; (i < index) && current->common.next; ++i) {
+                current = current->common.next;
+            }
+            if (current->common.next) {
+                current->common.next->common.prev = menu_item;
+                menu_item->common.next = current->common.next;
+            }
+            current->common.next = menu_item;
+            menu_item->common.prev = current;
+        }
+    } else {
+        menu->children = menu_item;
+    }
+
+    ++menu->num_children;
+    return menu_item;
+}
+
+SDL_MenuItem *SDL_CreateMenuItem(SDL_MenuItem *menu_as_item, const char *label, SDL_MenuItemType type, Uint16 event_type)
+{
+    CHECK_MENUITEM_MAGIC(menu_as_item, NULL);
+    if (menu_as_item->common.type != SDL_MENUITEM_SUBMENU && menu_as_item->common.type != SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("Can only create child items under an SDL_MENUITEM_MENUBAR or SDL_MENUITEM_SUBMENU");
+        return NULL;
+    }
+
+    SDL_Menu_CommonData *menu = (SDL_Menu_CommonData *)menu_as_item;
+    return SDL_CreateMenuItemAt(menu_as_item, (size_t)menu->num_children, label, type, event_type);
+}
+
+SDL_MenuItem *SDL_GetMenuBarAppMenu(SDL_MenuItem *menu_bar)
+{
+    CHECK_MENUITEM_MAGIC(menu_bar, NULL);
+
+    if (menu_bar->common.type != SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("menu_bar must be an SDL_MENUITEM_MENUBAR");
+        return NULL;
+    }
+    if (!menu_bar->menu_bar.app_menu) {
+        SDL_SetError("This platform does not support an application menu");
+        return NULL;
+    }
+    return menu_bar->menu_bar.app_menu;
+}
+
+Sint64 SDL_GetMenuChildItems(SDL_MenuItem *menu_as_item)
+{
+    CHECK_MENUITEM_MAGIC(menu_as_item, -1);
+    if (menu_as_item->common.type != SDL_MENUITEM_SUBMENU && menu_as_item->common.type != SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("menu_as_item must be an SDL_MENUITEM_MENUBAR or SDL_MENUITEM_SUBMENU");
+        return -1;
+    }
+    return menu_as_item->menu_common.num_children;
+}
+
+SDL_MenuItem *SDL_GetMenuChildItem(SDL_MenuItem *menu_as_item, size_t index)
+{
+    CHECK_MENUITEM_MAGIC(menu_as_item, NULL);
+    if (menu_as_item->common.type != SDL_MENUITEM_SUBMENU && menu_as_item->common.type != SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("menu_as_item must be an SDL_MENUITEM_MENUBAR or SDL_MENUITEM_SUBMENU");
+        return NULL;
+    }
+
+    SDL_MenuItem *it = menu_as_item->menu_common.children;
+    size_t i = 0;
+    while (it && i < index) {
+        it = it->common.next;
+        ++i;
+    }
+    if (!it) {
+        SDL_SetError("SDL_MenuItem index out of range");
+        return NULL;
+    }
+    return it;
+}
+
+const char *SDL_GetMenuItemLabel(SDL_MenuItem *menu_item)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, NULL);
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR ||
+        (menu_item->common.menu_bar && menu_item->common.menu_bar->app_menu == menu_item)) {
+        return "";
+    }
+    return menu_item->common.label ? menu_item->common.label : "";
+}
+
+bool SDL_SetMenuItemLabel(SDL_MenuItem *menu_item, const char *label)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, false);
+    CHECK_PARAM(!label) {
+        return SDL_InvalidParamError("label");
+    }
+    if (!_this) {
+        return SDL_UninitializedVideo();
+    }
+    if (!_this->SetMenuItemLabel) {
+        return SDL_Unsupported();
+    }
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        return SDL_SetError("Cannot set a label on an SDL_MENUITEM_MENUBAR");
+    }
+    if (menu_item->common.menu_bar && menu_item->common.menu_bar->app_menu == menu_item) {
+        return SDL_SetError("Cannot set a label on an application menu");
+    }
+
+    char *copy = SDL_strdup(label);
+    if (!copy) {
+        return false;
+    }
+    if (!_this->SetMenuItemLabel(menu_item, label)) {
+        SDL_free(copy);
+        return false;
+    }
+
+    SDL_free(menu_item->common.label);
+    menu_item->common.label = copy;
+    return true;
+}
+
+SDL_MenuItemType SDL_GetMenuItemType(SDL_MenuItem *menu_item)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, SDL_MENUITEM_INVALID);
+    return menu_item->common.type;
+}
+
+Sint32 SDL_GetMenuItemEventType(SDL_MenuItem *menu_item)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, -1);
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        SDL_SetError("SDL_MENUITEM_MENUBAR does not have a user event type");
+        return -1;
+    }
+    return (Sint32)menu_item->common.event_type;
+}
+
+bool SDL_GetMenuItemChecked(SDL_MenuItem *menu_item, bool *checked)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, false);
+    CHECK_PARAM(!checked) {
+        return SDL_InvalidParamError("checked");
+    }
+    if (menu_item->common.type != SDL_MENUITEM_CHECKABLE) {
+        return SDL_SetError("menu_item is not an SDL_MENUITEM_CHECKABLE");
+    }
+    *checked = menu_item->checkable.is_checked;
+    return true;
+}
+
+bool SDL_SetMenuItemChecked(SDL_MenuItem *menu_item, bool checked)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, false);
+    if (!_this) {
+        return SDL_UninitializedVideo();
+    }
+    if (!_this->SetMenuItemChecked) {
+        return SDL_Unsupported();
+    }
+    if (menu_item->common.type != SDL_MENUITEM_CHECKABLE) {
+        return SDL_SetError("menu_item is not an SDL_MENUITEM_CHECKABLE");
+    }
+    if (!_this->SetMenuItemChecked(menu_item, checked)) {
+        return false;
+    }
+    menu_item->checkable.is_checked = checked;
+    return true;
+}
+
+bool SDL_GetMenuItemEnabled(SDL_MenuItem *menu_item, bool *enabled)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, false);
+    CHECK_PARAM(!enabled) {
+        return SDL_InvalidParamError("enabled");
+    }
+    *enabled = menu_item->common.enabled;
+    return true;
+}
+
+bool SDL_SetMenuItemEnabled(SDL_MenuItem *menu_item, bool enabled)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, false);
+    if (!_this) {
+        return SDL_UninitializedVideo();
+    }
+    if (!_this->SetMenuItemEnabled) {
+        return SDL_Unsupported();
+    }
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        return SDL_SetError("An SDL_MENUITEM_MENUBAR cannot be disabled");
+    }
+    if (!_this->SetMenuItemEnabled(menu_item, enabled)) {
+        return false;
+    }
+    menu_item->common.enabled = enabled;
+    return true;
+}
+
+bool SDL_DestroyMenuItem(SDL_MenuItem *menu_item)
+{
+    CHECK_MENUITEM_MAGIC(menu_item, false);
+
+    if (!_this) {
+        return SDL_UninitializedVideo();
+    }
+    if (!_this->DestroyMenuItem) {
+        return SDL_Unsupported();
+    }
+
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        if (menu_item->menu_bar.window) {
+            (void)SDL_SetWindowMenuBar(menu_item->menu_bar.window, NULL);
+        }
+    }
+
+    if (menu_item->common.type == SDL_MENUITEM_SUBMENU || menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        SDL_MenuItem *current = menu_item->menu_common.children;
+        while (current) {
+            SDL_MenuItem *next = current->common.next;
+            if (!SDL_DestroyMenuItem(current)) {
+                return false;
+            }
+            current = next;
+        }
+    }
+
+    // Application menus are owned by the menu bar: user calls only clear their children.
+    if (menu_item->common.menu_bar && menu_item == menu_item->common.menu_bar->app_menu) {
+        return true;
+    }
+
+    if (menu_item->common.type == SDL_MENUITEM_MENUBAR) {
+        SDL_SetObjectValid(menu_item, SDL_OBJECT_TYPE_MENUBAR, false);
+        if (_this->num_menu_bars > 0) {
+            --_this->num_menu_bars;
+        }
+    }
+
+    if (!_this->DestroyMenuItem(menu_item)) {
+        return false;
+    }
+
+    if (menu_item->common.prev) {
+        menu_item->common.prev->common.next = menu_item->common.next;
+    }
+    if (menu_item->common.next) {
+        menu_item->common.next->common.prev = menu_item->common.prev;
+    }
+    if (menu_item->common.parent) {
+        if (menu_item->common.parent->menu_common.children == menu_item) {
+            menu_item->common.parent->menu_common.children = menu_item->common.next;
+        }
+        if (menu_item->common.parent->menu_common.num_children > 0) {
+            --menu_item->common.parent->menu_common.num_children;
+        }
+    }
+
+    menu_item->common.prev = NULL;
+    menu_item->common.next = NULL;
+    menu_item->common.parent = NULL;
+
+    SDL_free(menu_item->common.label);
+    menu_item->common.label = NULL;
+    SDL_free(menu_item);
+    return true;
 }
 
 #define NOT_A_VULKAN_WINDOW "The specified window isn't a Vulkan window"

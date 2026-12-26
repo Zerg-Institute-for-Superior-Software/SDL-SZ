@@ -67,7 +67,7 @@ typedef struct SDL_TrayMenuDBus
 
 typedef struct SDL_TrayEntryDBus
 {
-    SDL_MenuItem *item;
+    SDL_InternalMenuItem *item;
     SDL_TrayMenu *sub_menu;
 } SDL_TrayEntryDBus;
 
@@ -817,7 +817,7 @@ void DestroyMenu(SDL_TrayMenu *menu)
 
         cursor = menu_dbus->menu;
         while (cursor) {
-            SDL_MenuItem *item;
+            SDL_InternalMenuItem *item;
             SDL_TrayEntry *entry;
             SDL_TrayEntryDBus *entry_dbus;
 
@@ -1231,7 +1231,7 @@ SDL_TrayEntry **GetTrayEntries(SDL_TrayMenu *menu, int *count)
     i = 0;
     cursor = menu_dbus->menu;
     while (cursor) {
-        SDL_MenuItem *item;
+        SDL_InternalMenuItem *item;
 
         item = cursor->entry;
         array_representation[i] = item->udata;
@@ -1264,7 +1264,7 @@ void RemoveTrayEntry(SDL_TrayEntry *entry)
 
     tray_dbus->block = true;
     if (menu_dbus->menu->entry == entry_dbus->item && menu_dbus->menu->next) {
-        SDL_DBus_TransferMenuItemProperties(entry_dbus->item, (SDL_MenuItem *)menu_dbus->menu->next->entry);
+        SDL_DBus_TransferMenuItemProperties(entry_dbus->item, (SDL_InternalMenuItem *)menu_dbus->menu->next->entry);
     }
 
     old_path = NULL;
@@ -1299,7 +1299,7 @@ void RemoveTrayEntry(SDL_TrayEntry *entry)
     tray_dbus->block = false;
 }
 
-void EntryCallback(SDL_MenuItem *item, void *udata)
+void EntryCallback(SDL_InternalMenuItem *item, void *udata)
 {
     SDL_TrayCallback entry_cb;
 

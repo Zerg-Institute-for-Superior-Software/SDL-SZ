@@ -194,6 +194,13 @@ static SDL_VideoDevice *Cocoa_CreateDevice(void)
         device->GetSystemAccentColor = Cocoa_GetSystemAccentColor;
         device->GetSystemTextScale = Cocoa_GetSystemTextScale;
         device->GetSystemCursorScale = Cocoa_GetSystemCursorScale;
+        device->CreateMenuBar = Cocoa_CreateMenuBar;
+        device->SetWindowMenuBar = Cocoa_SetWindowMenuBar;
+        device->CreateMenuItemAt = Cocoa_CreateMenuItemAt;
+        device->SetMenuItemLabel = Cocoa_SetMenuItemLabel;
+        device->SetMenuItemChecked = Cocoa_SetMenuItemChecked;
+        device->SetMenuItemEnabled = Cocoa_SetMenuItemEnabled;
+        device->DestroyMenuItem = Cocoa_DestroyMenuItem;
         return device;
     }
 }
@@ -334,6 +341,228 @@ static float Cocoa_GetSystemTextScale(void)
 static float Cocoa_GetSystemCursorScale(void)
 {
     return 1.0f;
+}
+
+@implementation SDL_CocoaPlatformMenuData
+
+- (void)cocoaMenuItemClicked:(id)sender
+{
+    (void)sender;
+    const SDL_EventType ev_type = (item_type == SDL_MENUITEM_CHECKABLE)
+                                      ? SDL_EVENT_MENU_CHECKABLE_CLICKED
+                                      : SDL_EVENT_MENU_BUTTON_CLICKED;
+    if (SDL_EventEnabled(ev_type)) {
+        SDL_Event event;
+        SDL_zero(event);
+        event.type = ev_type;
+        event.menu.timestamp = 0;
+        event.menu.user_event_type = user_event_type;
+        event.menu.windowID = (menu_bar && menu_bar->window) ? menu_bar->window->id : 0;
+        SDL_PushEvent(&event);
+    }
+}
+
+@end
+
+bool Cocoa_CreateMenuBar(SDL_MenuBar *menu_bar)
+{
+    @autoreleasepool {
+        SDL_MenuItem *app_menu = (SDL_MenuItem *)SDL_calloc(1, sizeof(SDL_MenuItem));
+        if (!app_menu) {
+            return false;
+        }
+        app_menu->common.type = SDL_MENUITEM_SUBMENU;
+        app_menu->common.enabled = true;
+        app_menu->common.parent = (SDL_MenuItem *)menu_bar;
+        app_menu->common.menu_bar = menu_bar;
+
+        SDL_CocoaPlatformMenuData *bar_data = [SDL_CocoaPlatformMenuData new];
+        bar_data->menu_bar = menu_bar;
+        bar_data->item_type = SDL_MENUITEM_MENUBAR;
+        bar_data->menu = [NSMenu new];
+
+        SDL_CocoaPlatformMenuData *app_data = [SDL_CocoaPlatformMenuData new];
+        app_data->menu_bar = menu_bar;
+        app_data->item_type = SDL_MENUITEM_SUBMENU;
+        app_data->menu = [NSMenu new];
+        app_data->menu_item = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+        [app_data->menu setAutoenablesItems:NO];
+        [app_data->menu_item setSubmenu:app_data->menu];
+        [bar_data->menu addItem:app_data->menu_item];
+
+        app_menu->common.platform_data = (void *)CFBridgingRetain(app_data);
+        menu_bar->common.item_common.platform_data = (void *)CFBridgingRetain(bar_data);
+        menu_bar->app_menu = app_menu;
+        return true;
+    }
+}
+
+bool Cocoa_SetWindowMenuBar(SDL_Window *window, SDL_MenuBar *menu_bar)
+{
+    @autoreleasepool {
+        if (!window) {
+            return SDL_InvalidParamError("window");
+        }
+        if (menu_bar == NULL) {
+            if (window->flags & SDL_WINDOW_INPUT_FOCUS) {
+                [NSApp setMainMenu:nil];
+            }
+            return true;
+        }
+        if (!(window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            return true;
+        }
+        SDL_CocoaPlatformMenuData *bar_data = (__bridge SDL_CocoaPlatformMenuData *)menu_bar->common.item_common.platform_data;
+        if (!bar_data) {
+            return SDL_SetError("Invalid Cocoa menu bar data");
+        }
+        [NSApp setMainMenu:bar_data->menu];
+        return true;
+    }
+}
+
+bool Cocoa_CreateMenuItemAt(SDL_MenuItem *menu_item, size_t index, const char *name, Uint16 event_type)
+{
+    @autoreleasepool {
+        if (menu_item->common.parent->common.type == SDL_MENUITEM_MENUBAR &&
+            menu_item->common.type != SDL_MENUITEM_SUBMENU) {
+            return SDL_SetError("Top-level menu bar items on macOS must be submenus");
+        }
+
+        SDL_CocoaPlatformMenuData *parent_data = (__bridge SDL_CocoaPlatformMenuData *)menu_item->common.parent->common.platform_data;
+        if (!parent_data || !parent_data->menu) {
+            return SDL_SetError("Invalid Cocoa parent menu");
+        }
+
+        NSString *name_ns = [NSString stringWithUTF8String:name];
+        if (!name_ns) {
+            name_ns = @"";
+        }
+
+        SDL_CocoaPlatformMenuData *item_data = [SDL_CocoaPlatformMenuData new];
+        item_data->menu_bar = menu_item->common.menu_bar;
+        item_data->item_type = menu_item->common.type;
+        item_data->user_event_type = event_type;
+
+        // Offset index by +1 on top-level menu bar to preserve app_menu at index 0.
+        NSInteger ns_index = (NSInteger)index;
+        if (menu_item->common.parent->common.type == SDL_MENUITEM_MENUBAR &&
+            menu_item->common.parent->menu_bar.app_menu != NULL) {
+            ns_index += 1;
+        }
+        const NSInteger max_idx = [parent_data->menu numberOfItems];
+        if (ns_index > max_idx) {
+            ns_index = max_idx;
+        }
+
+        if (menu_item->common.type == SDL_MENUITEM_SUBMENU) {
+            item_data->menu = [[NSMenu alloc] initWithTitle:name_ns];
+            [item_data->menu setAutoenablesItems:NO];
+            item_data->menu_item = [[NSMenuItem alloc] initWithTitle:name_ns action:nil keyEquivalent:@""];
+            [item_data->menu_item setSubmenu:item_data->menu];
+            [parent_data->menu insertItem:item_data->menu_item atIndex:ns_index];
+        } else {
+            item_data->menu_item = [[NSMenuItem alloc] initWithTitle:name_ns
+                                                              action:@selector(cocoaMenuItemClicked:)
+                                                       keyEquivalent:@""];
+            [item_data->menu_item setTarget:item_data];
+            [item_data->menu_item setEnabled:YES];
+            [parent_data->menu insertItem:item_data->menu_item atIndex:ns_index];
+        }
+
+        menu_item->common.platform_data = (void *)CFBridgingRetain(item_data);
+        return true;
+    }
+}
+
+bool Cocoa_SetMenuItemLabel(SDL_MenuItem *menu_item, const char *label)
+{
+    @autoreleasepool {
+        SDL_CocoaPlatformMenuData *item_data = (__bridge SDL_CocoaPlatformMenuData *)menu_item->common.platform_data;
+        if (!item_data || !item_data->menu_item) {
+            return SDL_SetError("Invalid Cocoa menu item");
+        }
+        NSString *label_ns = [NSString stringWithUTF8String:label];
+        if (!label_ns) {
+            label_ns = @"";
+        }
+        [item_data->menu_item setTitle:label_ns];
+        if (item_data->menu) {
+            [item_data->menu setTitle:label_ns];
+        }
+        return true;
+    }
+}
+
+bool Cocoa_SetMenuItemChecked(SDL_MenuItem *menu_item, bool checked)
+{
+    @autoreleasepool {
+        SDL_CocoaPlatformMenuData *item_data = (__bridge SDL_CocoaPlatformMenuData *)menu_item->common.platform_data;
+        if (!item_data || !item_data->menu_item) {
+            return SDL_SetError("Invalid Cocoa menu item");
+        }
+        [item_data->menu_item setState:(checked ? NSControlStateValueOn : NSControlStateValueOff)];
+        if (item_data->menu_item.menu) {
+            [item_data->menu_item.menu update];
+        }
+        return true;
+    }
+}
+
+bool Cocoa_SetMenuItemEnabled(SDL_MenuItem *menu_item, bool enabled)
+{
+    @autoreleasepool {
+        SDL_CocoaPlatformMenuData *item_data = (__bridge SDL_CocoaPlatformMenuData *)menu_item->common.platform_data;
+        if (!item_data || !item_data->menu_item) {
+            return SDL_SetError("Invalid Cocoa menu item");
+        }
+        [item_data->menu_item setEnabled:(enabled ? YES : NO)];
+        if (item_data->menu_item.menu) {
+            [item_data->menu_item.menu update];
+        }
+        return true;
+    }
+}
+
+bool Cocoa_DestroyMenuItem(SDL_MenuItem *menu_item)
+{
+    @autoreleasepool {
+        if (menu_item->common.type == SDL_MENUITEM_MENUBAR && menu_item->menu_bar.app_menu) {
+            SDL_MenuItem *app_menu = menu_item->menu_bar.app_menu;
+            (void)SDL_DestroyMenuItem(app_menu);
+            if (app_menu->common.platform_data) {
+                SDL_CocoaPlatformMenuData *app_data = CFBridgingRelease(app_menu->common.platform_data);
+                app_menu->common.platform_data = NULL;
+                if (menu_item->common.platform_data && app_data->menu_item) {
+                    SDL_CocoaPlatformMenuData *bar_data = (__bridge SDL_CocoaPlatformMenuData *)menu_item->common.platform_data;
+                    if (bar_data->menu && [bar_data->menu indexOfItem:app_data->menu_item] != -1) {
+                        [bar_data->menu removeItem:app_data->menu_item];
+                    }
+                }
+            }
+            SDL_free(app_menu->common.label);
+            SDL_free(app_menu);
+            menu_item->menu_bar.app_menu = NULL;
+        }
+
+        if (menu_item->common.platform_data) {
+            SDL_CocoaPlatformMenuData *item_data = CFBridgingRelease(menu_item->common.platform_data);
+            menu_item->common.platform_data = NULL;
+            item_data->menu_bar = NULL;
+            if (item_data->menu_item) {
+                [item_data->menu_item setTarget:nil];
+                [item_data->menu_item setAction:nil];
+            }
+            if (menu_item->common.parent && menu_item->common.parent->common.platform_data && item_data->menu_item) {
+                SDL_CocoaPlatformMenuData *parent_data = (__bridge SDL_CocoaPlatformMenuData *)menu_item->common.parent->common.platform_data;
+                if (parent_data->menu && [parent_data->menu indexOfItem:item_data->menu_item] != -1) {
+                    [parent_data->menu removeItem:item_data->menu_item];
+                }
+            }
+        }
+
+        return true;
+    }
 }
 
 /*

@@ -582,6 +582,27 @@ typedef Uint32 SDL_GLContextResetNotification;
 #define SDL_GL_CONTEXT_RESET_NO_NOTIFICATION  0x0000
 #define SDL_GL_CONTEXT_RESET_LOSE_CONTEXT     0x0001
 
+/**
+ * The kind of native menu bar item.
+ *
+ * \since This enum is available since SDL 3.6.0.
+ */
+typedef enum SDL_MenuItemType
+{
+    SDL_MENUITEM_INVALID,   /**< Invalid or unknown menu item type */
+    SDL_MENUITEM_MENUBAR,   /**< Top-level menu bar container */
+    SDL_MENUITEM_SUBMENU,   /**< Submenu container */
+    SDL_MENUITEM_BUTTON,    /**< Clickable button menu item */
+    SDL_MENUITEM_CHECKABLE  /**< Checkable toggle menu item */
+} SDL_MenuItemType;
+
+/**
+ * An opaque handle representing a native menu bar, submenu, or menu item.
+ *
+ * \since This datatype is available since SDL 3.6.0.
+ */
+typedef union SDL_MenuItem SDL_MenuItem;
+
 
 /* Function prototypes */
 
@@ -3263,6 +3284,41 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetWindowProgressValue(SDL_Window *window, 
 extern SDL_DECLSPEC float SDLCALL SDL_GetWindowProgressValue(SDL_Window *window);
 
 /**
+ * Get the native menu bar currently assigned to a window.
+ *
+ * \param window the window to query.
+ * \returns the assigned menu bar, or NULL if no menu bar is set or on error.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_SetWindowMenuBar
+ */
+extern SDL_DECLSPEC SDL_MenuItem * SDLCALL SDL_GetWindowMenuBar(SDL_Window *window);
+
+/**
+ * Assign or remove a native menu bar on a window.
+ *
+ * Passing a non-NULL `menu_bar` transfers ownership to `window` (so destroying
+ * the window destroys the menu bar). Passing NULL detaches any existing menu
+ * bar from `window` without destroying it, returning ownership to the caller.
+ *
+ * \param window the window to modify.
+ * \param menu_bar the menu bar to attach, or NULL to detach the current menu bar.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetWindowMenuBar
+ * \sa SDL_CreateMenuBar
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetWindowMenuBar(SDL_Window *window, SDL_MenuItem *menu_bar);
+
+/**
  * Destroy a window.
  *
  * Any child windows owned by the window will be recursively destroyed as
@@ -3338,6 +3394,222 @@ extern SDL_DECLSPEC bool SDLCALL SDL_EnableScreenSaver(void);
  * \sa SDL_ScreenSaverEnabled
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_DisableScreenSaver(void);
+
+/**
+ * Create an empty native menu bar.
+ *
+ * On platforms that require an application menu (such as macOS), an empty
+ * application submenu is also created and can be retrieved with
+ * SDL_GetMenuBarAppMenu().
+ *
+ * \returns a newly created menu bar on success, or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_SetWindowMenuBar
+ * \sa SDL_DestroyMenuItem
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_MenuItem * SDLCALL SDL_CreateMenuBar(void);
+
+/**
+ * Get the platform application submenu of a menu bar, if supported.
+ *
+ * Most platforms (such as Windows) do not have a dedicated application menu
+ * and return NULL. macOS provides an application menu on every menu bar.
+ *
+ * \param menu_bar an `SDL_MENUITEM_MENUBAR` handle.
+ * \returns the application submenu handle, or NULL if unsupported or on error.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC SDL_MenuItem * SDLCALL SDL_GetMenuBarAppMenu(SDL_MenuItem *menu_bar);
+
+/**
+ * Create and insert a new menu item at a specific index in a menu bar or submenu.
+ *
+ * \param menu_as_item the parent menu bar or submenu (`SDL_MENUITEM_MENUBAR` or `SDL_MENUITEM_SUBMENU`).
+ * \param index zero-based insertion index (`0 .. SDL_GetMenuChildItems(menu_as_item)`).
+ * \param label non-NULL UTF-8 display label for the new item.
+ * \param type type of item to create (`SDL_MENUITEM_SUBMENU`, `SDL_MENUITEM_BUTTON`, or `SDL_MENUITEM_CHECKABLE`).
+ * \param event_type user-defined ID reported in `SDL_MenuEvent.user_event_type` when clicked.
+ * \returns the new menu item on success, or NULL on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateMenuItem
+ * \sa SDL_DestroyMenuItem
+ */
+extern SDL_DECLSPEC SDL_MenuItem * SDLCALL SDL_CreateMenuItemAt(SDL_MenuItem *menu_as_item, size_t index, const char *label, SDL_MenuItemType type, Uint16 event_type);
+
+/**
+ * Create and append a new menu item at the end of a menu bar or submenu.
+ *
+ * \param menu_as_item the parent menu bar or submenu.
+ * \param label non-NULL UTF-8 display label for the new item.
+ * \param type type of item to create (`SDL_MENUITEM_SUBMENU`, `SDL_MENUITEM_BUTTON`, or `SDL_MENUITEM_CHECKABLE`).
+ * \param event_type user-defined ID reported in `SDL_MenuEvent.user_event_type` when clicked.
+ * \returns the new menu item on success, or NULL on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateMenuItemAt
+ */
+extern SDL_DECLSPEC SDL_MenuItem * SDLCALL SDL_CreateMenuItem(SDL_MenuItem *menu_as_item, const char *label, SDL_MenuItemType type, Uint16 event_type);
+
+/**
+ * Get the number of child items in a menu bar or submenu.
+ *
+ * \param menu_as_item the menu bar or submenu to query.
+ * \returns the number of child items (`>= 0`), or -1 on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC Sint64 SDLCALL SDL_GetMenuChildItems(SDL_MenuItem *menu_as_item);
+
+/**
+ * Get the child item at a given index in a menu bar or submenu.
+ *
+ * \param menu_as_item the menu bar or submenu to query.
+ * \param index zero-based child index.
+ * \returns the child `SDL_MenuItem`, or NULL on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC SDL_MenuItem * SDLCALL SDL_GetMenuChildItem(SDL_MenuItem *menu_as_item, size_t index);
+
+/**
+ * Get the UTF-8 label of a menu item.
+ *
+ * Calling this on a menu bar or application menu returns `""`.
+ *
+ * \param menu_item the menu item to query.
+ * \returns the item's label string, or NULL on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC const char * SDLCALL SDL_GetMenuItemLabel(SDL_MenuItem *menu_item);
+
+/**
+ * Set the UTF-8 label of a menu item.
+ *
+ * Cannot set the label of a menu bar or application menu.
+ *
+ * \param menu_item the menu item to update.
+ * \param label the new non-NULL UTF-8 label string.
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetMenuItemLabel(SDL_MenuItem *menu_item, const char *label);
+
+/**
+ * Get the type of a menu item.
+ *
+ * \param menu_item the menu item to query.
+ * \returns the `SDL_MenuItemType`, or `SDL_MENUITEM_INVALID` on failure.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC SDL_MenuItemType SDLCALL SDL_GetMenuItemType(SDL_MenuItem *menu_item);
+
+/**
+ * Get the user-defined event ID associated with a menu item.
+ *
+ * \param menu_item the menu item to query (must not be `SDL_MENUITEM_MENUBAR`).
+ * \returns a non-negative `Uint16` event ID on success, or -1 on failure.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC Sint32 SDLCALL SDL_GetMenuItemEventType(SDL_MenuItem *menu_item);
+
+/**
+ * Query whether a checkable menu item is currently checked.
+ *
+ * \param menu_item an `SDL_MENUITEM_CHECKABLE` item.
+ * \param checked pointer filled with the current checked state (must not be NULL).
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetMenuItemChecked(SDL_MenuItem *menu_item, bool *checked);
+
+/**
+ * Set the checked state of a checkable menu item.
+ *
+ * \param menu_item an `SDL_MENUITEM_CHECKABLE` item.
+ * \param checked true to check the item, false to uncheck it.
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetMenuItemChecked(SDL_MenuItem *menu_item, bool checked);
+
+/**
+ * Query whether a menu item is currently enabled.
+ *
+ * \param menu_item the menu item to query.
+ * \param enabled pointer filled with the current enabled state (must not be NULL).
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetMenuItemEnabled(SDL_MenuItem *menu_item, bool *enabled);
+
+/**
+ * Enable or disable a menu item.
+ *
+ * \param menu_item the menu item to modify (must not be `SDL_MENUITEM_MENUBAR`).
+ * \param enabled true to enable the item, false to disable/gray it.
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetMenuItemEnabled(SDL_MenuItem *menu_item, bool enabled);
+
+/**
+ * Destroy a menu item and all of its descendant items.
+ *
+ * If called on an `SDL_MENUITEM_MENUBAR`, it is detached from any window it
+ * is currently assigned to before destruction. If called on a menu bar's
+ * platform application menu, only its children are destroyed.
+ *
+ * \param menu_item the menu item to destroy.
+ * \returns true on success or false on failure; call SDL_GetError() for more information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_DestroyMenuItem(SDL_MenuItem *menu_item);
 
 
 /**

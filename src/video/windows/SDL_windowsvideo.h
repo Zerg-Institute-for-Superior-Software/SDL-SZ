@@ -690,4 +690,21 @@ extern SDL_SystemTheme WIN_GetSystemTheme(void);
 extern void WIN_SetPreferredTheme(SDL_VideoDevice *_this, SDL_SystemTheme theme);
 extern bool WIN_IsPerMonitorV2DPIAware(SDL_VideoDevice *_this);
 
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+typedef struct Win32PlatformMenuData
+{
+    HMENU owner_handle;
+    UINT_PTR self_handle;
+    Uint16 user_event_type;
+} Win32PlatformMenuData;
+
+extern bool Win32_CreateMenuBar(SDL_MenuBar *menu_bar);
+extern bool Win32_SetWindowMenuBar(SDL_Window *window, SDL_MenuBar *menu_bar);
+extern bool Win32_CreateMenuItemAt(SDL_MenuItem *menu_item, size_t index, const char *label, Uint16 event_type);
+extern bool Win32_SetMenuItemLabel(SDL_MenuItem *menu_item, const char *label);
+extern bool Win32_SetMenuItemChecked(SDL_MenuItem *menu_item, bool checked);
+extern bool Win32_SetMenuItemEnabled(SDL_MenuItem *menu_item, bool enabled);
+extern bool Win32_DestroyMenuItem(SDL_MenuItem *menu_item);
+#endif
+
 #endif // SDL_windowsvideo_h_

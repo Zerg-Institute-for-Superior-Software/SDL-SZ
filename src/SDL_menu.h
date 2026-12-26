@@ -24,33 +24,33 @@
 
 #include "./SDL_list.h"
 
-typedef enum SDL_MenuItemType
+typedef enum SDL_InternalMenuItemType
 {
     SDL_MENU_ITEM_TYPE_NORMAL,
     SDL_MENU_ITEM_TYPE_SEPERATOR,
     SDL_MENU_ITEM_TYPE_CHECKBOX
-} SDL_MenuItemType;
+} SDL_InternalMenuItemType;
 
-typedef enum SDL_MenuItemFlags
+typedef enum SDL_InternalMenuItemFlags
 {
     SDL_MENU_ITEM_FLAGS_NONE = 0,
     SDL_MENU_ITEM_FLAGS_DISABLED = 1 << 0,
     SDL_MENU_ITEM_FLAGS_CHECKED = 1 << 1,
     SDL_MENU_ITEM_FLAGS_BAR_ITEM = 1 << 2
-} SDL_MenuItemFlags;
+} SDL_InternalMenuItemFlags;
 
 /* Do not create this struct directly, users of this structure like the DBUSMENU layer use extended versions of it which need to be allocated by specfic functions. */
 /* This struct is meant to be in an SDL_List just like sub_menu */
-typedef struct SDL_MenuItem
+typedef struct SDL_InternalMenuItem
 {
     /* Basic properties */
     const char *utf8;
-    SDL_MenuItemType type;
-    SDL_MenuItemFlags flags;
+    SDL_InternalMenuItemType type;
+    SDL_InternalMenuItemFlags flags;
 
     /* Callback */
     void *cb_data;
-    void (*cb)(struct SDL_MenuItem *, void *);
+    void (*cb)(struct SDL_InternalMenuItem *, void *);
 
     /* Submenu, set to NULL if none */
     SDL_ListNode *sub_menu;
@@ -59,6 +59,6 @@ typedef struct SDL_MenuItem
     void *udata;
     void *udata2;
     void *udata3;
-} SDL_MenuItem;
+} SDL_InternalMenuItem;
 
 #endif // SDL_menu_h_

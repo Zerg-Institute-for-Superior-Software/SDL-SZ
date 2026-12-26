@@ -66,6 +66,18 @@ typedef enum
 @property(nonatomic) CGFloat mainDisplayHeight;
 @end
 
+@interface SDL_CocoaPlatformMenuData : NSObject
+{
+@public
+    SDL_MenuBar *menu_bar;
+    NSMenu *menu;
+    NSMenuItem *menu_item;
+    SDL_MenuItemType item_type;
+    Uint16 user_event_type;
+}
+- (void)cocoaMenuItemClicked:(id)sender;
+@end
+
 // Utility functions
 extern SDL_SystemTheme Cocoa_GetSystemTheme(void);
 
