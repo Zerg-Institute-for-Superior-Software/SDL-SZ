@@ -296,8 +296,12 @@ static void ShowFramebuffer(int crtc_index, uint32_t fb_id, int w, int h)
 
     crtcs[crtc_index].fb_id = fb_id;
     if (display >= 0) {
+        fakekms.screens[display].picture_x = 0;
+        fakekms.screens[display].picture_y = 0;
         fakekms.screens[display].picture_w = w;
         fakekms.screens[display].picture_h = h;
+        fakekms.screens[display].src_w = w;
+        fakekms.screens[display].src_h = h;
     }
     UpdateScreen(crtc_index);
 }
@@ -1096,6 +1100,8 @@ int drmModeAtomicCommit(int fd, const drmModeAtomicReqPtr req, uint32_t flags, v
     uint32_t fb_id = 0;
     uint64_t src_w = 0;
     uint64_t src_h = 0;
+    int crtc_x = 0;
+    int crtc_y = 0;
     int crtc_w = 0;
     int crtc_h = 0;
     int i;
@@ -1136,6 +1142,12 @@ int drmModeAtomicCommit(int fd, const drmModeAtomicReqPtr req, uint32_t flags, v
             break;
         case PLANE_SRC_H:
             src_h = value;
+            break;
+        case PLANE_CRTC_X:
+            crtc_x = (int)(int64_t)value;
+            break;
+        case PLANE_CRTC_Y:
+            crtc_y = (int)(int64_t)value;
             break;
         case PLANE_CRTC_W:
             crtc_w = (int)value;
@@ -1185,6 +1197,12 @@ int drmModeAtomicCommit(int fd, const drmModeAtomicReqPtr req, uint32_t flags, v
             crtcs[display].mode = *mode;
         }
         ShowFramebuffer((int)display, fb_id, crtc_w, crtc_h);
+        if (display < FAKEKMS_MAX_DISPLAYS) {
+            fakekms.screens[display].picture_x = crtc_x;
+            fakekms.screens[display].picture_y = crtc_y;
+            fakekms.screens[display].src_w = (int)(src_w >> 16);
+            fakekms.screens[display].src_h = (int)(src_h >> 16);
+        }
     }
 
     if (out_fence) {

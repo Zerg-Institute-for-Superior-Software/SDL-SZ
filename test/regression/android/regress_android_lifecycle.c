@@ -88,41 +88,84 @@ void OPENSLES_ResumeDevices(void) { ++opensles_resume_calls; }
 void AAUDIO_PauseDevices(void) { ++aaudio_pause_calls; }
 void AAUDIO_ResumeDevices(void) { ++aaudio_resume_calls; }
 
+/* Thread-marshaling instrumentation for #33 */
+static SDL_ThreadID marshal_expected_tid;
+static int marshal_wrong_thread_calls;
+static int marshal_keydown_calls;
+static int marshal_keyup_calls;
+static int marshal_touch_calls;
+static int marshal_mouse_calls;
+static int marshal_pen_calls;
+static int marshal_resolution_calls;
+static int marshal_orientation_calls;
+static int marshal_insets_calls;
+static int marshal_darkmode_calls;
+static SDL_DisplayOrientation marshal_last_orientation;
+
+static void MarshalRecordCall(int *counter)
+{
+    if (marshal_expected_tid != 0 && SDL_GetCurrentThreadID() != marshal_expected_tid) {
+        ++marshal_wrong_thread_calls;
+    }
+    ++(*counter);
+}
+
 /* Minimal Android video stubs */
 void Android_SetScreenResolution(int sw, int sh, int dw, int dh, float density, float rate)
 {
     (void)dw; (void)dh; (void)rate;
+    MarshalRecordCall(&marshal_resolution_calls);
     Android_SurfaceWidth = sw;
     Android_SurfaceHeight = sh;
     Android_ScreenDensity = density;
 }
 void Android_SetScreenHDRHeadroom(float headroom) { (void)headroom; }
 void Android_SetFormat(int wanted, int got) { (void)wanted; (void)got; }
-void Android_SetOrientation(SDL_DisplayOrientation orientation) { (void)orientation; }
+void Android_SetOrientation(SDL_DisplayOrientation orientation)
+{
+    MarshalRecordCall(&marshal_orientation_calls);
+    marshal_last_orientation = orientation;
+}
 void Android_SendResize(SDL_Window *window) { (void)window; }
 void Android_SetWindowSafeAreaInsets(int l, int r, int t, int b)
 {
+    MarshalRecordCall(&marshal_insets_calls);
     Android_SafeInsetLeft = l;
     Android_SafeInsetRight = r;
     Android_SafeInsetTop = t;
     Android_SafeInsetBottom = b;
 }
-void Android_SetDarkMode(bool enabled) { (void)enabled; }
-void Android_OnKeyDown(int keycode) { (void)keycode; }
-void Android_OnKeyUp(int keycode) { (void)keycode; }
+void Android_SetDarkMode(bool enabled)
+{
+    (void)enabled;
+    MarshalRecordCall(&marshal_darkmode_calls);
+}
+void Android_OnKeyDown(int keycode)
+{
+    (void)keycode;
+    MarshalRecordCall(&marshal_keydown_calls);
+}
+void Android_OnKeyUp(int keycode)
+{
+    (void)keycode;
+    MarshalRecordCall(&marshal_keyup_calls);
+}
 void Android_RestoreScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window) { (void)_this; (void)window; }
 SDL_TouchID Android_ConvertJavaTouchID(int touch_device_id) { return (SDL_TouchID)touch_device_id; }
 void Android_OnTouch(SDL_Window *window, int touch_device_id_in, int pointer_finger_id_in, int action, float x, float y, float p)
 {
     (void)window; (void)touch_device_id_in; (void)pointer_finger_id_in; (void)action; (void)x; (void)y; (void)p;
+    MarshalRecordCall(&marshal_touch_calls);
 }
 void Android_OnMouse(SDL_Window *window, int state, int action, float x, float y, bool relative)
 {
     (void)window; (void)state; (void)action; (void)x; (void)y; (void)relative;
+    MarshalRecordCall(&marshal_mouse_calls);
 }
 void Android_OnPen(SDL_Window *window, int pen_id_in, SDL_PenDeviceType device_type, int button, int action, float x, float y, float p)
 {
     (void)window; (void)pen_id_in; (void)device_type; (void)button; (void)action; (void)x; (void)y; (void)p;
+    MarshalRecordCall(&marshal_pen_calls);
 }
 
 /* Fake NDK / Asset / System property stubs */
@@ -663,11 +706,202 @@ static void test_recreated_activity_clears_stale_destroy_event(void)
     SDL_Quit();
 }
 
+typedef struct MarshalWatchState
+{
+    SDL_ThreadID main_tid;
+    int wrong_thread_events;
+    int drop_file_events;
+    int drop_complete_events;
+    int text_input_events;
+    int locale_events;
+    int clipboard_events;
+    int focus_events;
+    int kbd_shown_events;
+    int kbd_hidden_events;
+    char last_drop_file[64];
+    char last_text[64];
+} MarshalWatchState;
+
+static bool SDLCALL marshal_event_watch(void *userdata, SDL_Event *event)
+{
+    MarshalWatchState *st = (MarshalWatchState *)userdata;
+    if (SDL_GetCurrentThreadID() != st->main_tid) {
+        ++st->wrong_thread_events;
+    }
+    switch (event->type) {
+    case SDL_EVENT_DROP_FILE:
+        ++st->drop_file_events;
+        if (event->drop.data) {
+            SDL_strlcpy(st->last_drop_file, event->drop.data, sizeof(st->last_drop_file));
+        }
+        break;
+    case SDL_EVENT_DROP_COMPLETE:
+        ++st->drop_complete_events;
+        break;
+    case SDL_EVENT_TEXT_INPUT:
+        ++st->text_input_events;
+        if (event->text.text) {
+            SDL_strlcpy(st->last_text, event->text.text, sizeof(st->last_text));
+        }
+        break;
+    case SDL_EVENT_LOCALE_CHANGED:
+        ++st->locale_events;
+        break;
+    case SDL_EVENT_CLIPBOARD_UPDATE:
+        ++st->clipboard_events;
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        ++st->focus_events;
+        break;
+    case SDL_EVENT_SCREEN_KEYBOARD_SHOWN:
+        ++st->kbd_shown_events;
+        break;
+    case SDL_EVENT_SCREEN_KEYBOARD_HIDDEN:
+        ++st->kbd_hidden_events;
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+typedef struct FakeUIThreadState
+{
+    bool ui_was_main_thread;
+} FakeUIThreadState;
+
+static int SDLCALL fake_android_ui_callbacks_worker(void *userdata)
+{
+    FakeUIThreadState *st = (FakeUIThreadState *)userdata;
+    st->ui_was_main_thread = SDL_IsMainThread();
+
+    SDL_JAVA_INTERFACE(nativeSetScreenResolution)(&fake_env, fake_activity, 1920, 1080, 1920, 1080, 2.5f, 120.0f);
+    SDL_JAVA_INTERFACE(nativeSetNaturalOrientation)(&fake_env, fake_activity, SDL_ORIENTATION_LANDSCAPE);
+    SDL_JAVA_INTERFACE(onNativeRotationChanged)(&fake_env, fake_activity, 0);
+    SDL_JAVA_INTERFACE(onNativeInsetsChanged)(&fake_env, fake_activity, 10, 20, 30, 40);
+    SDL_JAVA_INTERFACE(onNativeDarkModeChanged)(&fake_env, fake_activity, JNI_TRUE);
+    SDL_JAVA_INTERFACE(onNativeKeyDown)(&fake_env, fake_activity, 29);
+    SDL_JAVA_INTERFACE(onNativeKeyUp)(&fake_env, fake_activity, 29);
+    SDL_JAVA_INTERFACE(onNativeTouch)(&fake_env, fake_activity, 1, 0, 0, 0.5f, 0.5f, 1.0f);
+    SDL_JAVA_INTERFACE(onNativeMouse)(&fake_env, fake_activity, 1, 0, 100.0f, 200.0f, JNI_FALSE);
+    SDL_JAVA_INTERFACE(onNativePen)(&fake_env, fake_activity, 7, 1, 1, 0, 10.0f, 20.0f, 0.75f);
+    SDL_JAVA_INTERFACE(onNativeDropFile)(&fake_env, fake_activity, (jstring)"/sdcard/dropped.png");
+    SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(&fake_env, fake_activity, (jstring)"hello-android", 1);
+    SDL_JAVA_INTERFACE(onNativeClipboardChanged)(&fake_env, fake_activity);
+    SDL_JAVA_INTERFACE(onNativeLocaleChanged)(&fake_env, fake_activity);
+    SDL_JAVA_INTERFACE(nativeFocusChanged)(&fake_env, fake_activity, JNI_FALSE);
+    SDL_JAVA_INTERFACE(nativeFocusChanged)(&fake_env, fake_activity, JNI_TRUE);
+    SDL_JAVA_INTERFACE(onNativeScreenKeyboardShown)(&fake_env, fake_activity);
+    SDL_JAVA_INTERFACE(onNativeScreenKeyboardHidden)(&fake_env, fake_activity);
+    return 0;
+}
+
+/* JNI callbacks invoked on the Android Java UI thread must be marshaled onto the SDL
+ * main C thread and dispatched during Android_PumpEvents(), while SDL_IsMainThread()
+ * identifies the SDL main thread cleanly (#33). */
+static void test_jni_callbacks_marshaled_to_main_thread(void)
+{
+    SDL_Window *window;
+    SDL_Thread *ui_thread;
+    MarshalWatchState watch;
+    FakeUIThreadState ui_state;
+
+    marshal_expected_tid = 0;
+    marshal_wrong_thread_calls = 0;
+    marshal_keydown_calls = 0;
+    marshal_keyup_calls = 0;
+    marshal_touch_calls = 0;
+    marshal_mouse_calls = 0;
+    marshal_pen_calls = 0;
+    marshal_resolution_calls = 0;
+    marshal_orientation_calls = 0;
+    marshal_insets_calls = 0;
+    marshal_darkmode_calls = 0;
+    marshal_last_orientation = SDL_ORIENTATION_UNKNOWN;
+    SDL_zero(watch);
+    SDL_zero(ui_state);
+
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    init_fake_android();
+    SDL_JAVA_INTERFACE(nativeInitMainThread)(&fake_env, fake_activity);
+    Android_InitEvents();
+
+    CHECK(SDL_IsMainThread());
+    watch.main_tid = SDL_GetCurrentThreadID();
+    marshal_expected_tid = watch.main_tid;
+
+    window = SDL_CreateWindow("android_marshal", 640, 480, 0);
+    REQUIRE(window != NULL);
+    REQUIRE(SDL_StartTextInput(window));
+    Android_Window = window;
+    REQUIRE(SDL_AddEventWatch(marshal_event_watch, &watch));
+
+    /* Run all JNI callbacks from a separate thread simulating the Android Java UI thread */
+    ui_thread = SDL_CreateThread(fake_android_ui_callbacks_worker, "FakeAndroidUI", &ui_state);
+    REQUIRE(ui_thread != NULL);
+    SDL_WaitThread(ui_thread, NULL);
+
+    CHECK(!ui_state.ui_was_main_thread);
+    /* Nothing should have executed directly on the Java UI thread before Android_PumpEvents() */
+    CHECK_INT(marshal_wrong_thread_calls, 0);
+    CHECK_INT(watch.wrong_thread_events, 0);
+    CHECK_INT(marshal_keydown_calls, 0);
+    CHECK_INT(marshal_touch_calls, 0);
+    CHECK_INT(watch.drop_file_events, 0);
+    CHECK_INT(watch.text_input_events, 0);
+
+    /* Pump on the SDL main C thread: all callbacks and event watches must run here */
+    Android_PumpEvents(0);
+
+    CHECK_INT(marshal_wrong_thread_calls, 0);
+    CHECK_INT(watch.wrong_thread_events, 0);
+    CHECK_INT(marshal_resolution_calls, 1);
+    CHECK_INT(Android_SurfaceWidth, 1920);
+    CHECK_INT(Android_SurfaceHeight, 1080);
+    CHECK_INT(marshal_orientation_calls, 1);
+    CHECK_INT(marshal_last_orientation, SDL_ORIENTATION_LANDSCAPE);
+    CHECK_INT(marshal_insets_calls, 1);
+    CHECK_INT(Android_SafeInsetLeft, 10);
+    CHECK_INT(Android_SafeInsetBottom, 40);
+    CHECK_INT(marshal_darkmode_calls, 1);
+    CHECK_INT(marshal_keydown_calls, 1);
+    CHECK_INT(marshal_keyup_calls, 1);
+    CHECK_INT(marshal_touch_calls, 1);
+    CHECK_INT(marshal_mouse_calls, 1);
+    CHECK_INT(marshal_pen_calls, 1);
+    CHECK_INT(watch.drop_file_events, 1);
+    CHECK_INT(watch.drop_complete_events, 1);
+    CHECK(SDL_strcmp(watch.last_drop_file, "/sdcard/dropped.png") == 0);
+    CHECK_INT(watch.text_input_events, 1);
+    CHECK(SDL_strcmp(watch.last_text, "hello-android") == 0);
+    CHECK_INT(watch.clipboard_events, 1);
+    CHECK_INT(watch.locale_events, 1);
+    CHECK_INT(watch.focus_events, 2);
+    CHECK_INT(watch.kbd_shown_events, 1);
+    CHECK_INT(watch.kbd_hidden_events, 1);
+
+    /* Unconsumed queued string commands must be freed cleanly by nativeQuit() without leaks */
+    SDL_JAVA_INTERFACE(onNativeDropFile)(&fake_env, fake_activity, (jstring)"/sdcard/unconsumed.bin");
+    SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(&fake_env, fake_activity, (jstring)"unconsumed", 1);
+
+    SDL_RemoveEventWatch(marshal_event_watch, &watch);
+    Android_Window = NULL;
+    SDL_StopTextInput(window);
+    SDL_DestroyWindow(window);
+    Android_QuitEvents();
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+    SDL_JAVA_INTERFACE(nativeCleanupMainThread)(&fake_env, fake_activity);
+    marshal_expected_tid = 0;
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_null_context_and_exception", test_messagebox_null_context_and_exception },
     { "create_window_waits_for_recreated_surface", test_create_window_waits_for_recreated_surface },
     { "destroy_while_paused_skips_audio_resume_and_delivers_quit", test_destroy_while_paused_skips_audio_resume_and_delivers_quit },
     { "recreated_activity_clears_stale_destroy_event", test_recreated_activity_clears_stale_destroy_event },
+    { "jni_callbacks_marshaled_to_main_thread", test_jni_callbacks_marshaled_to_main_thread },
     { NULL, NULL }
 };
 

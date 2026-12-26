@@ -169,9 +169,10 @@ static void Android_OnDestroy(void)
      * already unblocks audio wait semaphores via UnblockWaitDevice(). */
     Android_PausedAudio = false;
 
-    /* Discard previous events. The user should have handled state storage
-     * in SDL_EVENT_WILL_ENTER_BACKGROUND. After nativeSendQuit() is called, no
-     * events other than SDL_EVENT_QUIT and SDL_EVENT_TERMINATING should fire */
+    /* Discard previous events and any queued JNI callbacks. The user should have
+     * handled state storage in SDL_EVENT_WILL_ENTER_BACKGROUND. After nativeSendQuit()
+     * is called, no events other than SDL_EVENT_QUIT and SDL_EVENT_TERMINATING should fire */
+    Android_ClearCommands();
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     SDL_SendQuit();
     SDL_OnApplicationWillTerminate();
@@ -219,12 +220,19 @@ void Android_PumpEvents(Sint64 timeoutNS)
     SDL_AndroidLifecycleEvent event;
     bool paused = Android_Paused;
 
+    if (!Android_Destroyed && Android_DrainCommands() && !paused) {
+        timeoutNS = 0;
+    }
+
     while (!Android_Destroyed &&
            Android_WaitLifecycleEvent(&event, GetLifecycleEventTimeout(paused, timeoutNS))) {
         Android_HandleLifecycleEvent(event);
 
         switch (event) {
         case SDL_ANDROID_LIFECYCLE_WAKE:
+            if (!Android_Destroyed) {
+                Android_DrainCommands();
+            }
             // Finish handling events quickly if we're not paused
             timeoutNS = 0;
             if (!Android_BlockOnPause) {
@@ -238,6 +246,9 @@ void Android_PumpEvents(Sint64 timeoutNS)
         case SDL_ANDROID_LIFECYCLE_RESUME:
             // Finish handling events at the resume state timeout
             paused = false;
+            if (!Android_Destroyed) {
+                Android_DrainCommands();
+            }
             break;
         default:
             break;
@@ -262,6 +273,7 @@ bool Android_WaitActiveAndLockActivity(void)
         return false;
     }
 
+    Android_DrainCommands();
     Android_LockActivityMutex();
     return true;
 }

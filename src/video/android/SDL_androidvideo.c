@@ -201,6 +201,9 @@ bool Android_VideoInit(SDL_VideoDevice *_this)
     videodata->isPaused = false;
     videodata->isPausing = false;
 
+    // Apply any screen/orientation/insets/dark-mode callbacks queued during Activity startup on this main C thread
+    Android_DrainCommands();
+
     SDL_zero(mode);
     mode.format = Android_ScreenFormat;
     mode.w = Android_DeviceWidth;

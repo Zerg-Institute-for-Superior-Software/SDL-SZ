@@ -229,6 +229,384 @@ static SDL_Semaphore *Android_LifecycleEventSem = NULL;
 static SDL_AndroidLifecycleEvent Android_LifecycleEvents[SDL_NUM_ANDROID_LIFECYCLE_EVENTS];
 static int Android_NumLifecycleEvents;
 
+// Thread-safe FIFO command queue marshaling Java UI thread JNI callbacks onto the SDL main C thread (#33)
+typedef enum Android_CommandType
+{
+    ANDROID_CMD_LOCALE_CHANGED,
+    ANDROID_CMD_DARK_MODE_CHANGED,
+    ANDROID_CMD_FOCUS_CHANGED,
+    ANDROID_CMD_COMMIT_TEXT,
+    ANDROID_CMD_UNICHAR,
+#ifndef SDL_VIDEO_DISABLED
+    ANDROID_CMD_DROP_FILE,
+    ANDROID_CMD_SET_SCREEN_RESOLUTION,
+    ANDROID_CMD_SET_SCREEN_HDR_HEADROOM,
+    ANDROID_CMD_RESIZE,
+    ANDROID_CMD_SET_NATURAL_ORIENTATION,
+    ANDROID_CMD_ROTATION_CHANGED,
+    ANDROID_CMD_INSETS_CHANGED,
+    ANDROID_CMD_ADD_TOUCH,
+    ANDROID_CMD_SCREEN_KEYBOARD_SHOWN,
+    ANDROID_CMD_SCREEN_KEYBOARD_HIDDEN,
+    ANDROID_CMD_KEY_DOWN,
+    ANDROID_CMD_KEY_UP,
+    ANDROID_CMD_STOP_TEXT_INPUT,
+    ANDROID_CMD_TOUCH,
+    ANDROID_CMD_PINCH_START,
+    ANDROID_CMD_PINCH_UPDATE,
+    ANDROID_CMD_PINCH_END,
+    ANDROID_CMD_MOUSE,
+    ANDROID_CMD_PEN,
+    ANDROID_CMD_CLIPBOARD_CHANGED,
+#endif
+#ifdef SDL_JOYSTICK_ANDROID
+    ANDROID_CMD_JOY_AXIS,
+    ANDROID_CMD_JOY_HAT,
+    ANDROID_CMD_JOY_SENSOR,
+    ANDROID_CMD_JOY_POWER_INFO,
+    ANDROID_CMD_ADD_JOYSTICK,
+    ANDROID_CMD_REMOVE_JOYSTICK,
+#endif
+#ifdef SDL_HAPTIC_ANDROID
+    ANDROID_CMD_ADD_HAPTIC,
+    ANDROID_CMD_REMOVE_HAPTIC,
+#endif
+} Android_CommandType;
+
+typedef struct Android_CommandNode
+{
+    Android_CommandType type;
+    struct Android_CommandNode *next;
+    char *str1;
+    char *str2;
+    union
+    {
+        bool flag;
+        Uint32 u32;
+        int i1;
+        float f1;
+        struct { int sw, sh, dw, dh; float density, rate; } resolution;
+        struct { int left, right, top, bottom; } insets;
+        struct { int dev_id, finger_id, action; float x, y, p; } touch;
+        struct { float scale, span_x, span_y, focus_x, focus_y; } pinch;
+        struct { int button, action; float x, y; bool relative; } mouse;
+        struct { int pen_id, device_type, button, action; float x, y, p; } pen;
+        struct { int device_id, axis; float value; } joy_axis;
+        struct { int device_id, hat_id, x, y; } joy_hat;
+        struct { int device_id, sensor_type; Uint64 timestamp; float x, y, z; } joy_sensor;
+        struct { int device_id, state, percent; } joy_power;
+        struct {
+            int device_id, vendor_id, product_id, button_mask, naxes, axis_mask, nhats;
+            bool can_rumble, has_rgb_led, has_accelerometer, has_gyroscope, is_usb;
+        } add_joy;
+    } data;
+} Android_CommandNode;
+
+static SDL_Mutex *Android_CommandMutex = NULL;
+static Android_CommandNode *Android_CommandHead = NULL;
+static Android_CommandNode *Android_CommandTail = NULL;
+
+static void Android_FreeCommandNode(Android_CommandNode *node)
+{
+    if (node) {
+        SDL_free(node->str1);
+        SDL_free(node->str2);
+        SDL_free(node);
+    }
+}
+
+static void Android_EnqueueCommand(Android_CommandNode *node)
+{
+    if (!node) {
+        return;
+    }
+    if (!Android_CommandMutex) {
+        Android_FreeCommandNode(node);
+        return;
+    }
+    node->next = NULL;
+    SDL_LockMutex(Android_CommandMutex);
+    if (Android_CommandTail) {
+        Android_CommandTail->next = node;
+    } else {
+        Android_CommandHead = node;
+    }
+    Android_CommandTail = node;
+    SDL_UnlockMutex(Android_CommandMutex);
+
+    Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
+}
+
+static void Android_DispatchCommand(const Android_CommandNode *node)
+{
+    switch (node->type) {
+    case ANDROID_CMD_LOCALE_CHANGED:
+        SDL_SendAppEvent(SDL_EVENT_LOCALE_CHANGED);
+        break;
+    case ANDROID_CMD_DARK_MODE_CHANGED:
+#ifndef SDL_VIDEO_DISABLED
+        Android_SetDarkMode(node->data.flag);
+#endif
+        break;
+    case ANDROID_CMD_FOCUS_CHANGED:
+        SDL_LockMutex(Android_ActivityMutex);
+#ifndef SDL_VIDEO_DISABLED
+        if (Android_Window) {
+            __android_log_print(ANDROID_LOG_VERBOSE, "SDL", "nativeFocusChanged()");
+            SDL_SendWindowEvent(Android_Window, (node->data.flag ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST), 0, 0);
+        }
+#endif
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_COMMIT_TEXT:
+        if (node->str1) {
+            SDL_SendKeyboardText(node->str1);
+        }
+        break;
+    case ANDROID_CMD_UNICHAR:
+        SDL_SendKeyboardUnicodeKey(0, node->data.u32);
+        break;
+#ifndef SDL_VIDEO_DISABLED
+    case ANDROID_CMD_DROP_FILE:
+        if (node->str1) {
+            SDL_SendDropFile(NULL, NULL, node->str1);
+        }
+        SDL_SendDropComplete(NULL);
+        break;
+    case ANDROID_CMD_SET_SCREEN_RESOLUTION:
+        SDL_LockMutex(Android_ActivityMutex);
+        Android_SetScreenResolution(
+            node->data.resolution.sw, node->data.resolution.sh,
+            node->data.resolution.dw, node->data.resolution.dh,
+            node->data.resolution.density, node->data.resolution.rate);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_SET_SCREEN_HDR_HEADROOM:
+        SDL_LockMutex(Android_ActivityMutex);
+        Android_SetScreenHDRHeadroom(node->data.f1);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_RESIZE:
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            Android_SendResize(Android_Window);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_SET_NATURAL_ORIENTATION:
+        SDL_LockMutex(Android_ActivityMutex);
+        displayNaturalOrientation = (SDL_DisplayOrientation)node->data.i1;
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_ROTATION_CHANGED:
+    {
+        int rotation = node->data.i1;
+        SDL_LockMutex(Android_ActivityMutex);
+        if (displayNaturalOrientation == SDL_ORIENTATION_LANDSCAPE) {
+            rotation += 90;
+        }
+        switch (((rotation % 360) + 360) % 360) {
+        case 0:
+            displayCurrentOrientation = SDL_ORIENTATION_PORTRAIT;
+            break;
+        case 90:
+            displayCurrentOrientation = SDL_ORIENTATION_LANDSCAPE;
+            break;
+        case 180:
+            displayCurrentOrientation = SDL_ORIENTATION_PORTRAIT_FLIPPED;
+            break;
+        case 270:
+            displayCurrentOrientation = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+            break;
+        default:
+            displayCurrentOrientation = SDL_ORIENTATION_UNKNOWN;
+            break;
+        }
+        Android_SetOrientation(displayCurrentOrientation);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    }
+    case ANDROID_CMD_INSETS_CHANGED:
+        SDL_LockMutex(Android_ActivityMutex);
+        Android_SetWindowSafeAreaInsets(
+            node->data.insets.left, node->data.insets.right,
+            node->data.insets.top, node->data.insets.bottom);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_ADD_TOUCH:
+        SDL_AddTouch(Android_ConvertJavaTouchID(node->data.i1),
+                     SDL_TOUCH_DEVICE_DIRECT, node->str1);
+        break;
+    case ANDROID_CMD_SCREEN_KEYBOARD_SHOWN:
+        SDL_SendScreenKeyboardShown();
+        break;
+    case ANDROID_CMD_SCREEN_KEYBOARD_HIDDEN:
+        SDL_SendScreenKeyboardHidden();
+        break;
+    case ANDROID_CMD_KEY_DOWN:
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            Android_OnKeyDown(node->data.i1);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_KEY_UP:
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            Android_OnKeyUp(node->data.i1);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_STOP_TEXT_INPUT:
+        SDL_LockMutex(Android_ActivityMutex);
+        SDL_StopTextInput(Android_Window);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_TOUCH:
+        SDL_LockMutex(Android_ActivityMutex);
+        Android_OnTouch(Android_Window,
+                        node->data.touch.dev_id, node->data.touch.finger_id,
+                        node->data.touch.action,
+                        node->data.touch.x, node->data.touch.y, node->data.touch.p);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_PINCH_START:
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            SDL_SendPinch(SDL_EVENT_PINCH_BEGIN, 0, Android_Window, 0,
+                          node->data.pinch.span_x, node->data.pinch.span_y,
+                          node->data.pinch.focus_x, node->data.pinch.focus_y);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_PINCH_UPDATE:
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            SDL_SendPinch(SDL_EVENT_PINCH_UPDATE, 0, Android_Window, node->data.pinch.scale,
+                          node->data.pinch.span_x, node->data.pinch.span_y,
+                          node->data.pinch.focus_x, node->data.pinch.focus_y);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_PINCH_END:
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            SDL_SendPinch(SDL_EVENT_PINCH_END, 0, Android_Window, 0, -1.0f, -1.0f, -1.0f, -1.0f);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_MOUSE:
+        SDL_LockMutex(Android_ActivityMutex);
+        Android_OnMouse(Android_Window,
+                        node->data.mouse.button, node->data.mouse.action,
+                        node->data.mouse.x, node->data.mouse.y, node->data.mouse.relative);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_PEN:
+        SDL_LockMutex(Android_ActivityMutex);
+        Android_OnPen(Android_Window,
+                      node->data.pen.pen_id, (SDL_PenDeviceType)node->data.pen.device_type,
+                      node->data.pen.button, node->data.pen.action,
+                      node->data.pen.x, node->data.pen.y, node->data.pen.p);
+        SDL_UnlockMutex(Android_ActivityMutex);
+        break;
+    case ANDROID_CMD_CLIPBOARD_CHANGED:
+        // TODO: compute new mime types
+        SDL_SendClipboardUpdate(false, NULL, 0);
+        break;
+#endif // !SDL_VIDEO_DISABLED
+#ifdef SDL_JOYSTICK_ANDROID
+    case ANDROID_CMD_JOY_AXIS:
+        Android_OnJoyAxis(node->data.joy_axis.device_id, node->data.joy_axis.axis, node->data.joy_axis.value);
+        break;
+    case ANDROID_CMD_JOY_HAT:
+        Android_OnJoyHat(node->data.joy_hat.device_id, node->data.joy_hat.hat_id, node->data.joy_hat.x, node->data.joy_hat.y);
+        break;
+    case ANDROID_CMD_JOY_SENSOR:
+        Android_OnJoySensor(node->data.joy_sensor.device_id, node->data.joy_sensor.sensor_type,
+                            node->data.joy_sensor.timestamp,
+                            node->data.joy_sensor.x, node->data.joy_sensor.y, node->data.joy_sensor.z);
+        break;
+    case ANDROID_CMD_JOY_POWER_INFO:
+        Android_OnJoyPowerInfo(node->data.joy_power.device_id, node->data.joy_power.state, node->data.joy_power.percent);
+        break;
+    case ANDROID_CMD_ADD_JOYSTICK:
+        Android_AddJoystick(node->data.add_joy.device_id, node->str1, node->str2,
+                            node->data.add_joy.vendor_id, node->data.add_joy.product_id,
+                            node->data.add_joy.button_mask, node->data.add_joy.naxes,
+                            node->data.add_joy.axis_mask, node->data.add_joy.nhats,
+                            node->data.add_joy.can_rumble, node->data.add_joy.has_rgb_led,
+                            node->data.add_joy.has_accelerometer, node->data.add_joy.has_gyroscope,
+                            node->data.add_joy.is_usb);
+        break;
+    case ANDROID_CMD_REMOVE_JOYSTICK:
+        Android_RemoveJoystick(node->data.i1);
+        break;
+#endif // SDL_JOYSTICK_ANDROID
+#ifdef SDL_HAPTIC_ANDROID
+    case ANDROID_CMD_ADD_HAPTIC:
+        Android_AddHaptic(node->data.i1, node->str1);
+        break;
+    case ANDROID_CMD_REMOVE_HAPTIC:
+        Android_RemoveHaptic(node->data.i1);
+        break;
+#endif // SDL_HAPTIC_ANDROID
+    default:
+        break;
+    }
+}
+
+bool Android_DrainCommands(void)
+{
+    Android_CommandNode *batch;
+    bool dispatched = false;
+
+    if (!Android_CommandMutex) {
+        return false;
+    }
+
+    for (;;) {
+        SDL_LockMutex(Android_CommandMutex);
+        batch = Android_CommandHead;
+        Android_CommandHead = NULL;
+        Android_CommandTail = NULL;
+        SDL_UnlockMutex(Android_CommandMutex);
+
+        if (!batch) {
+            break;
+        }
+        dispatched = true;
+        while (batch) {
+            Android_CommandNode *next = batch->next;
+            Android_DispatchCommand(batch);
+            Android_FreeCommandNode(batch);
+            batch = next;
+        }
+    }
+    return dispatched;
+}
+
+void Android_ClearCommands(void)
+{
+    Android_CommandNode *batch = NULL;
+    if (Android_CommandMutex) {
+        SDL_LockMutex(Android_CommandMutex);
+        batch = Android_CommandHead;
+        Android_CommandHead = NULL;
+        Android_CommandTail = NULL;
+        SDL_UnlockMutex(Android_CommandMutex);
+    } else {
+        batch = Android_CommandHead;
+        Android_CommandHead = NULL;
+        Android_CommandTail = NULL;
+    }
+    while (batch) {
+        Android_CommandNode *next = batch->next;
+        Android_FreeCommandNode(batch);
+        batch = next;
+    }
+}
+
 // Java class SDLActivity
 JNIEXPORT jstring JNICALL SDL_JAVA_INTERFACE(nativeGetVersion)(
     JNIEnv *env, jclass cls);
@@ -724,6 +1102,15 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
     // before the recreated Activity starts delivering events.
     Android_NumLifecycleEvents = 0;
 
+    Android_ClearCommands();
+    if (Android_CommandMutex) {
+        SDL_DestroyMutex(Android_CommandMutex);
+    }
+    Android_CommandMutex = SDL_CreateMutex();
+    if (!Android_CommandMutex) {
+        __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_CommandMutex mutex");
+    }
+
     if (mActivityClass) {
         (*env)->DeleteGlobalRef(env, mActivityClass);
     }
@@ -1036,8 +1423,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeInitMainThread)(
     __android_log_print(ANDROID_LOG_VERBOSE, "SDL", "nativeInitSDLThread() %d time", run_count);
     run_count += 1;
 
-    // Save JNIEnv of SDLThread
+    // Save JNIEnv of SDLThread and bind SDL's main thread ID to this C thread (#33)
     Android_JNI_SetEnv(env);
+    SDL_SetMainThreadID(SDL_GetCurrentThreadID());
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeCleanupMainThread)(
@@ -1045,6 +1433,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeCleanupMainThread)(
 {
     /* This is a Java thread, it doesn't need to be Detached from the JVM.
      * Set to mThreadKey value to NULL not to call pthread_create destructor 'Android_JNI_ThreadDestroyed' */
+    SDL_SetMainThreadID(0);
     Android_JNI_SetEnv(NULL);
 }
 
@@ -1162,7 +1551,14 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeAxis)(
     jint device_id, jint axis, jfloat value)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    Android_OnJoyAxis(device_id, axis, value);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_JOY_AXIS;
+        node->data.joy_axis.device_id = device_id;
+        node->data.joy_axis.axis = axis;
+        node->data.joy_axis.value = value;
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_JOYSTICK_ANDROID
 }
 
@@ -1172,7 +1568,15 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeHat)(
     jint device_id, jint hat_id, jint x, jint y)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    Android_OnJoyHat(device_id, hat_id, x, y);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_JOY_HAT;
+        node->data.joy_hat.device_id = device_id;
+        node->data.joy_hat.hat_id = hat_id;
+        node->data.joy_hat.x = x;
+        node->data.joy_hat.y = y;
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_JOYSTICK_ANDROID
 }
 
@@ -1181,8 +1585,18 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeSensor)(
     jint device_id, jint sensor_type, jlong sensor_timestamp, jfloat x, jfloat y, jfloat z)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    // In Java there's no Uint64 type, so pass Sint64 as if it was Uint64.
-    Android_OnJoySensor(device_id, sensor_type, sensor_timestamp, x, y, z);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_JOY_SENSOR;
+        node->data.joy_sensor.device_id = device_id;
+        node->data.joy_sensor.sensor_type = sensor_type;
+        // In Java there's no Uint64 type, so pass Sint64 as if it was Uint64.
+        node->data.joy_sensor.timestamp = (Uint64)sensor_timestamp;
+        node->data.joy_sensor.x = x;
+        node->data.joy_sensor.y = y;
+        node->data.joy_sensor.z = z;
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_JOYSTICK_ANDROID
 }
 
@@ -1191,7 +1605,14 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativePowerInfo)(
     jint device_id, jint state, jint percent)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    Android_OnJoyPowerInfo(device_id, state, percent);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_JOY_POWER_INFO;
+        node->data.joy_power.device_id = device_id;
+        node->data.joy_power.state = state;
+        node->data.joy_power.percent = percent;
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_JOYSTICK_ANDROID
 }
 
@@ -1203,14 +1624,25 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeAddJoystick)(
     jboolean has_accelerometer, jboolean has_gyroscope, jboolean is_usb)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    char *name = Android_JNI_GetStringUTF8(env, device_name);
-    char *desc = Android_JNI_GetStringUTF8(env, device_desc);
-
-    Android_AddJoystick(device_id, name, desc, vendor_id, product_id, button_mask, naxes, axis_mask, nhats,
-        can_rumble, has_rgb_led, has_accelerometer, has_gyroscope, is_usb);
-
-    SDL_free(name);
-    SDL_free(desc);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_ADD_JOYSTICK;
+        node->str1 = Android_JNI_GetStringUTF8(env, device_name);
+        node->str2 = Android_JNI_GetStringUTF8(env, device_desc);
+        node->data.add_joy.device_id = device_id;
+        node->data.add_joy.vendor_id = vendor_id;
+        node->data.add_joy.product_id = product_id;
+        node->data.add_joy.button_mask = button_mask;
+        node->data.add_joy.naxes = naxes;
+        node->data.add_joy.axis_mask = axis_mask;
+        node->data.add_joy.nhats = nhats;
+        node->data.add_joy.can_rumble = (can_rumble != JNI_FALSE);
+        node->data.add_joy.has_rgb_led = (has_rgb_led != JNI_FALSE);
+        node->data.add_joy.has_accelerometer = (has_accelerometer != JNI_FALSE);
+        node->data.add_joy.has_gyroscope = (has_gyroscope != JNI_FALSE);
+        node->data.add_joy.is_usb = (is_usb != JNI_FALSE);
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_JOYSTICK_ANDROID
 }
 
@@ -1219,7 +1651,12 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeRemoveJoystick)(
     jint device_id)
 {
 #ifdef SDL_JOYSTICK_ANDROID
-    Android_RemoveJoystick(device_id);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_REMOVE_JOYSTICK;
+        node->data.i1 = device_id;
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_JOYSTICK_ANDROID
 }
 #endif // SDL_ANDROID_NEED_CONTROLLER_MANAGER
@@ -1229,11 +1666,13 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeAddHaptic)(
     JNIEnv *env, jclass jcls, jint device_id, jstring device_name)
 {
 #ifdef SDL_HAPTIC_ANDROID
-    char *name = Android_JNI_GetStringUTF8(env, device_name);
-
-    Android_AddHaptic(device_id, name);
-
-    SDL_free(name);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_ADD_HAPTIC;
+        node->data.i1 = device_id;
+        node->str1 = Android_JNI_GetStringUTF8(env, device_name);
+        Android_EnqueueCommand(node);
+    }
 #endif // SDL_HAPTIC_ANDROID
 }
 
@@ -1241,8 +1680,13 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeRemoveHaptic)(
     JNIEnv *env, jclass jcls, jint device_id)
 {
 #ifdef SDL_HAPTIC_ANDROID
-    Android_RemoveHaptic(device_id);
-#endif
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_REMOVE_HAPTIC;
+        node->data.i1 = device_id;
+        Android_EnqueueCommand(node);
+    }
+#endif // SDL_HAPTIC_ANDROID
 }
 #endif // !SDL_HAPTIC_DISABLED
 
@@ -1252,12 +1696,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeDropFile)(
     JNIEnv *env, jclass jcls,
     jstring filename)
 {
-    char *path = Android_JNI_GetStringUTF8(env, filename);
-    if (path) {
-        SDL_SendDropFile(NULL, NULL, path);
-        SDL_free(path);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_DROP_FILE;
+        node->str1 = Android_JNI_GetStringUTF8(env, filename);
+        Android_EnqueueCommand(node);
     }
-    SDL_SendDropComplete(NULL);
 }
 
 // Set screen resolution
@@ -1266,11 +1710,17 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetScreenResolution)(
     jint surfaceWidth, jint surfaceHeight,
     jint deviceWidth, jint deviceHeight, jfloat density, jfloat rate)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    Android_SetScreenResolution(surfaceWidth, surfaceHeight, deviceWidth, deviceHeight, density, rate);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_SET_SCREEN_RESOLUTION;
+        node->data.resolution.sw = surfaceWidth;
+        node->data.resolution.sh = surfaceHeight;
+        node->data.resolution.dw = deviceWidth;
+        node->data.resolution.dh = deviceHeight;
+        node->data.resolution.density = density;
+        node->data.resolution.rate = rate;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Set screen HDR headroom
@@ -1278,87 +1728,75 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetScreenHDRHeadroom)(
     JNIEnv *env, jclass jcls,
     jfloat headroom)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    Android_SetScreenHDRHeadroom(headroom);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_SET_SCREEN_HDR_HEADROOM;
+        node->data.f1 = headroom;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Resize
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeResize)(
     JNIEnv *env, jclass jcls)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (Android_Window) {
-        Android_SendResize(Android_Window);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_RESIZE;
+        Android_EnqueueCommand(node);
     }
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetNaturalOrientation)(
     JNIEnv *env, jclass jcls,
     jint orientation)
 {
-    displayNaturalOrientation = (SDL_DisplayOrientation)orientation;
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_SET_NATURAL_ORIENTATION;
+        node->data.i1 = orientation;
+        Android_EnqueueCommand(node);
+    }
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeRotationChanged)(
     JNIEnv *env, jclass jcls,
     jint rotation)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (displayNaturalOrientation == SDL_ORIENTATION_LANDSCAPE) {
-        rotation += 90;
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_ROTATION_CHANGED;
+        node->data.i1 = rotation;
+        Android_EnqueueCommand(node);
     }
-
-    switch (rotation % 360) {
-    case 0:
-        displayCurrentOrientation = SDL_ORIENTATION_PORTRAIT;
-        break;
-    case 90:
-        displayCurrentOrientation = SDL_ORIENTATION_LANDSCAPE;
-        break;
-    case 180:
-        displayCurrentOrientation = SDL_ORIENTATION_PORTRAIT_FLIPPED;
-        break;
-    case 270:
-        displayCurrentOrientation = SDL_ORIENTATION_LANDSCAPE_FLIPPED;
-        break;
-    default:
-        displayCurrentOrientation = SDL_ORIENTATION_UNKNOWN;
-        break;
-    }
-
-    Android_SetOrientation(displayCurrentOrientation);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeInsetsChanged)(
     JNIEnv *env, jclass jcls,
     jint left, jint right, jint top, jint bottom)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    Android_SetWindowSafeAreaInsets(left, right, top, bottom);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_INSETS_CHANGED;
+        node->data.insets.left = left;
+        node->data.insets.right = right;
+        node->data.insets.top = top;
+        node->data.insets.bottom = bottom;
+        Android_EnqueueCommand(node);
+    }
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeAddTouch)(
     JNIEnv *env, jclass cls,
     jint touchId, jstring name)
 {
-    char *utfname = Android_JNI_GetStringUTF8(env, name);
-
-    SDL_AddTouch(Android_ConvertJavaTouchID(touchId),
-            SDL_TOUCH_DEVICE_DIRECT, utfname);
-
-    SDL_free(utfname);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_ADD_TOUCH;
+        node->data.i1 = touchId;
+        node->str1 = Android_JNI_GetStringUTF8(env, name);
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Called from surfaceCreated()
@@ -1453,12 +1891,20 @@ retry:
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeScreenKeyboardShown)(JNIEnv *env, jclass jcls)
 {
-    SDL_SendScreenKeyboardShown();
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_SCREEN_KEYBOARD_SHOWN;
+        Android_EnqueueCommand(node);
+    }
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeScreenKeyboardHidden)(JNIEnv *env, jclass jcls)
 {
-    SDL_SendScreenKeyboardHidden();
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_SCREEN_KEYBOARD_HIDDEN;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Keydown
@@ -1466,13 +1912,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyDown)(
     JNIEnv *env, jclass jcls,
     jint keycode)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (Android_Window) {
-        Android_OnKeyDown(keycode);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_KEY_DOWN;
+        node->data.i1 = keycode;
+        Android_EnqueueCommand(node);
     }
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 // Keyup
@@ -1480,13 +1925,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyUp)(
     JNIEnv *env, jclass jcls,
     jint keycode)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (Android_Window) {
-        Android_OnKeyUp(keycode);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_KEY_UP;
+        node->data.i1 = keycode;
+        Android_EnqueueCommand(node);
     }
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 // Virtual keyboard return key might stop text input
@@ -1494,7 +1938,11 @@ JNIEXPORT jboolean JNICALL SDL_JAVA_INTERFACE(onNativeSoftReturnKey)(
     JNIEnv *env, jclass jcls)
 {
     if (SDL_GetHintBoolean(SDL_HINT_RETURN_KEY_HIDES_IME, false)) {
-        SDL_StopTextInput(Android_Window);
+        Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+        if (node) {
+            node->type = ANDROID_CMD_STOP_TEXT_INPUT;
+            Android_EnqueueCommand(node);
+        }
         return JNI_TRUE;
     }
     return JNI_FALSE;
@@ -1505,7 +1953,11 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyboardFocusLost)(
     JNIEnv *env, jclass jcls)
 {
     // Calling SDL_StopTextInput will take care of hiding the keyboard and cleaning up the DummyText widget
-    SDL_StopTextInput(Android_Window);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_STOP_TEXT_INPUT;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Touch
@@ -1514,48 +1966,57 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeTouch)(
     jint touch_device_id_in, jint pointer_finger_id_in,
     jint action, jfloat x, jfloat y, jfloat p)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    Android_OnTouch(Android_Window, touch_device_id_in, pointer_finger_id_in, action, x, y, p);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_TOUCH;
+        node->data.touch.dev_id = touch_device_id_in;
+        node->data.touch.finger_id = pointer_finger_id_in;
+        node->data.touch.action = action;
+        node->data.touch.x = x;
+        node->data.touch.y = y;
+        node->data.touch.p = p;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Pinch
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchStart)(
     JNIEnv *env, jclass jcls, jfloat span_x, jfloat span_y, jfloat focus_x, jfloat focus_y)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (Android_Window) {
-        SDL_SendPinch(SDL_EVENT_PINCH_BEGIN, 0, Android_Window, 0, span_x, span_y, focus_x, focus_y);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_PINCH_START;
+        node->data.pinch.span_x = span_x;
+        node->data.pinch.span_y = span_y;
+        node->data.pinch.focus_x = focus_x;
+        node->data.pinch.focus_y = focus_y;
+        Android_EnqueueCommand(node);
     }
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchUpdate)(
     JNIEnv *env, jclass jcls, jfloat scale, jfloat span_x, jfloat span_y, jfloat focus_x, jfloat focus_y)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (Android_Window) {
-        SDL_SendPinch(SDL_EVENT_PINCH_UPDATE, 0, Android_Window, scale, span_x, span_y, focus_x, focus_y);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_PINCH_UPDATE;
+        node->data.pinch.scale = scale;
+        node->data.pinch.span_x = span_x;
+        node->data.pinch.span_y = span_y;
+        node->data.pinch.focus_x = focus_x;
+        node->data.pinch.focus_y = focus_y;
+        Android_EnqueueCommand(node);
     }
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchEnd)(
     JNIEnv *env, jclass jcls)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    if (Android_Window) {
-        SDL_SendPinch(SDL_EVENT_PINCH_END, 0, Android_Window, 0, -1.0f, -1.0f, -1.0f, -1.0f);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_PINCH_END;
+        Android_EnqueueCommand(node);
     }
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 // Mouse
@@ -1563,11 +2024,16 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeMouse)(
     JNIEnv *env, jclass jcls,
     jint button, jint action, jfloat x, jfloat y, jboolean relative)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    Android_OnMouse(Android_Window, button, action, x, y, relative);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_MOUSE;
+        node->data.mouse.button = button;
+        node->data.mouse.action = action;
+        node->data.mouse.x = x;
+        node->data.mouse.y = y;
+        node->data.mouse.relative = (relative != JNI_FALSE);
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Pen
@@ -1575,19 +2041,29 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
     JNIEnv *env, jclass jcls,
     jint pen_id_in, jint device_type, jint button, jint action, jfloat x, jfloat y, jfloat p)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p);
-
-    SDL_UnlockMutex(Android_ActivityMutex);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_PEN;
+        node->data.pen.pen_id = pen_id_in;
+        node->data.pen.device_type = device_type;
+        node->data.pen.button = button;
+        node->data.pen.action = action;
+        node->data.pen.x = x;
+        node->data.pen.y = y;
+        node->data.pen.p = p;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Clipboard
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeClipboardChanged)(
     JNIEnv *env, jclass jcls)
 {
-    // TODO: compute new mime types
-    SDL_SendClipboardUpdate(false, NULL, 0);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_CLIPBOARD_CHANGED;
+        Android_EnqueueCommand(node);
+    }
 }
 #endif // !SDL_VIDEO_DISABLED
 
@@ -1603,18 +2079,23 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeLowMemory)(
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeLocaleChanged)(
     JNIEnv *env, jclass cls)
 {
-    SDL_SendAppEvent(SDL_EVENT_LOCALE_CHANGED);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_LOCALE_CHANGED;
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Dark mode
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeDarkModeChanged)(
     JNIEnv *env, jclass cls, jboolean enabled)
 {
-#ifndef SDL_VIDEO_DISABLED
-    Android_SetDarkMode(enabled);
-#else
-    (void)enabled;
-#endif
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_DARK_MODE_CHANGED;
+        node->data.flag = (enabled != JNI_FALSE);
+        Android_EnqueueCommand(node);
+    }
 }
 
 // Send Quit event to "SDLThread" thread
@@ -1629,6 +2110,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeQuit)(
     JNIEnv *env, jclass cls)
 {
     const char *str;
+
+    Android_ClearCommands();
+    if (Android_CommandMutex) {
+        SDL_DestroyMutex(Android_CommandMutex);
+        Android_CommandMutex = NULL;
+    }
 
     if (Android_ActivityMutex) {
         SDL_DestroyMutex(Android_ActivityMutex);
@@ -1683,18 +2170,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeResume)(
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeFocusChanged)(
     JNIEnv *env, jclass cls, jboolean hasFocus)
 {
-    SDL_LockMutex(Android_ActivityMutex);
-
-#ifndef SDL_VIDEO_DISABLED
-    if (Android_Window) {
-        __android_log_print(ANDROID_LOG_VERBOSE, "SDL", "nativeFocusChanged()");
-        SDL_SendWindowEvent(Android_Window, (hasFocus ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST), 0, 0);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_FOCUS_CHANGED;
+        node->data.flag = (hasFocus != JNI_FALSE);
+        Android_EnqueueCommand(node);
     }
-#else
-    (void)hasFocus;
-#endif
-
-    SDL_UnlockMutex(Android_ActivityMutex);
 }
 
 JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(
@@ -1703,8 +2184,14 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(
 {
     char *utftext = Android_JNI_GetStringUTF8(env, text);
     if (utftext) {
-        SDL_SendKeyboardText(utftext);
-        SDL_free(utftext);
+        Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+        if (node) {
+            node->type = ANDROID_CMD_COMMIT_TEXT;
+            node->str1 = utftext;
+            Android_EnqueueCommand(node);
+        } else {
+            SDL_free(utftext);
+        }
     }
 }
 
@@ -1712,7 +2199,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeGenerateScancod
     JNIEnv *env, jclass cls,
     jchar chUnicode)
 {
-    SDL_SendKeyboardUnicodeKey(0, chUnicode);
+    Android_CommandNode *node = (Android_CommandNode *)SDL_calloc(1, sizeof(*node));
+    if (node) {
+        node->type = ANDROID_CMD_UNICHAR;
+        node->data.u32 = (Uint32)chUnicode;
+        Android_EnqueueCommand(node);
+    }
 }
 
 JNIEXPORT jstring JNICALL SDL_JAVA_INTERFACE(nativeGetHint)(

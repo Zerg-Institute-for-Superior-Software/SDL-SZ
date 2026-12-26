@@ -1589,6 +1589,31 @@ static void opengl_borderless_avoids_ws_popup(void)
     SDL_Quit();
 }
 
+/* The hidden skip-taskbar owner window created for SDL_WINDOW_UTILITY must be
+ * WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE and WS_DISABLED so Windows 11 never surfaces it (#25). */
+static void utility_owner_exstyle_noactivate_toolwindow(void)
+{
+    SDL_Window *util;
+    HWND owner;
+    LONG exstyle, style;
+
+    InitVideo();
+    util = CreateTestWindow(SDL_WINDOW_UTILITY | SDL_WINDOW_HIDDEN, NULL);
+    REQUIRE(util != NULL);
+    owner = GetWindow(util->internal->hwnd, GW_OWNER);
+    REQUIRE(owner != NULL);
+
+    exstyle = GetWindowLong(owner, GWL_EXSTYLE);
+    style = GetWindowLong(owner, GWL_STYLE);
+    CHECK((exstyle & WS_EX_TOOLWINDOW) != 0);
+    CHECK((exstyle & WS_EX_NOACTIVATE) != 0);
+    CHECK((style & WS_DISABLED) != 0);
+    CHECK((style & WS_VISIBLE) == 0);
+
+    SDL_DestroyWindow(util);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "nolegacy_hint_after_quit", nolegacy_hint_after_quit },
     { "utility_window_with_parent", utility_window_with_parent },
@@ -1609,6 +1634,7 @@ static const RegressionCase cases[] = {
     { "win32_corner_preference", win32_corner_preference },
     { "preferred_system_theme", preferred_system_theme },
     { "opengl_borderless_avoids_ws_popup", opengl_borderless_avoids_ws_popup },
+    { "utility_owner_exstyle_noactivate_toolwindow", utility_owner_exstyle_noactivate_toolwindow },
     { NULL, NULL }
 };
 

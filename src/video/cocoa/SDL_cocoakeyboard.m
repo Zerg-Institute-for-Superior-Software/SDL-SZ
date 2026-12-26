@@ -36,9 +36,12 @@
 #define DEBUG_IME(...)
 #endif
 
+#define SDL_COCOA_MAX_COMMITTED_TEXT_UNITS 4096
+
 @interface SDL3TranslatorResponder : NSView <NSTextInputClient>
 {
     NSString *_markedText;
+    NSMutableString *_committedText;
     NSRange _markedRange;
     NSRange _selectedRange;
     SDL_Rect _inputRect;
@@ -50,6 +53,7 @@
 }
 - (void)doCommandBySelector:(SEL)myselector;
 - (void)setInputRect:(const SDL_Rect *)rect;
+- (void)resetCommittedText;
 - (void)setPendingKey:(int)rawcode scancode:(SDL_Scancode)scancode timestamp:(Uint64)timestamp;
 - (void)sendPendingKey;
 - (void)finishPendingKey;
@@ -63,9 +67,52 @@
     self = [super initWithFrame:frameRect];
     if (self) {
         _markedRange = NSMakeRange(NSNotFound, 0);
+        _selectedRange = NSMakeRange(0, 0);
         _pendingRawCode = -1;
     }
     return self;
+}
+
+- (void)resetCommittedText
+{
+    _committedText = nil;
+    if (!_markedText) {
+        _selectedRange = NSMakeRange(0, 0);
+    }
+}
+
+- (void)trimCommittedTextToMax
+{
+    if (!_committedText) {
+        return;
+    }
+    NSUInteger len = [_committedText length];
+    if (len > SDL_COCOA_MAX_COMMITTED_TEXT_UNITS) {
+        NSUInteger drop = len - SDL_COCOA_MAX_COMMITTED_TEXT_UNITS;
+        NSRange seq = [_committedText rangeOfComposedCharacterSequenceAtIndex:drop];
+        if (seq.location < drop) {
+            drop = seq.location + seq.length;
+        }
+        if (drop > 0 && drop <= len) {
+            [_committedText deleteCharactersInRange:NSMakeRange(0, drop)];
+        }
+    }
+}
+
+- (void)sendSyntheticBackspaces:(size_t)count
+{
+    if (count == 0) {
+        return;
+    }
+    // Clear modifier state so synthetic backspaces are not interpreted as
+    // Option+Backspace (delete-word) or Command+Backspace by the application (#109).
+    SDL_Keymod saved = SDL_GetModState();
+    SDL_SetModState(SDL_KMOD_NONE);
+    for (size_t i = 0; i < count; ++i) {
+        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, true);
+        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, false);
+    }
+    SDL_SetModState(saved);
 }
 
 - (void)setInputRect:(const SDL_Rect *)rect
@@ -75,6 +122,7 @@
 
 - (void)insertText:(id)aString replacementRange:(NSRange)replacementRange
 {
+    NSString *inserted;
     const char *str;
 
     DEBUG_IME(@"insertText: %@ replacementRange: (%d, %d)", aString,
@@ -83,10 +131,14 @@
     /* Could be NSString or NSAttributedString, so we have
      * to test and convert it before return as SDL event */
     if ([aString isKindOfClass:[NSAttributedString class]]) {
-        str = [[aString string] UTF8String];
+        inserted = [aString string];
     } else {
-        str = [aString UTF8String];
+        inserted = aString;
     }
+    if (!inserted) {
+        inserted = @"";
+    }
+    str = [inserted UTF8String];
 
     // We're likely sending the composed text, so we reset the IME status.
     if ([self hasMarkedText]) {
@@ -96,10 +148,39 @@
     // Deliver the raw key event that generated this text
     [self sendPendingKey];
 
-    if ((int)replacementRange.location != -1) {
-        // We're replacing the last character
-        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, true);
-        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, false);
+    if (replacementRange.location != NSNotFound) {
+        NSUInteger committedLen = _committedText ? [_committedText length] : 0;
+        if (_committedText && replacementRange.length > 0 &&
+            replacementRange.location <= committedLen &&
+            replacementRange.length <= committedLen - replacementRange.location) {
+            NSString *replaced = [_committedText substringWithRange:replacementRange];
+            size_t delCount = SDL_utf8strlen([replaced UTF8String]);
+            [self sendSyntheticBackspaces:(delCount > 0) ? delCount : 1];
+            [_committedText replaceCharactersInRange:replacementRange withString:inserted];
+            [self trimCommittedTextToMax];
+            _selectedRange = NSMakeRange([_committedText length], 0);
+        } else {
+            // Replacing the last character (e.g., dead-key / accent popup)
+            [self sendSyntheticBackspaces:1];
+            if (!_committedText) {
+                _committedText = [NSMutableString string];
+            }
+            if ([_committedText length] > 0) {
+                NSRange last = [_committedText rangeOfComposedCharacterSequenceAtIndex:[_committedText length] - 1];
+                [_committedText deleteCharactersInRange:last];
+            }
+            [_committedText appendString:inserted];
+            [self trimCommittedTextToMax];
+            _selectedRange = NSMakeRange([_committedText length], 0);
+        }
+    } else {
+        // Track committed text so the IME can query it back (e.g., Korean Hanja / Japanese reconversion) (#109).
+        if (!_committedText) {
+            _committedText = [NSMutableString string];
+        }
+        [_committedText appendString:inserted];
+        [self trimCommittedTextToMax];
+        _selectedRange = NSMakeRange([_committedText length], 0);
     }
 
     SDL_SendKeyboardText(str);
@@ -107,11 +188,29 @@
 
 - (void)doCommandBySelector:(SEL)myselector
 {
-    /* No need to do anything since we are not using Cocoa
-       selectors to handle special keys, instead we use SDL
-       key events to do the same job.
-    */
     DEBUG_IME(@"doCommandBySelector: %@", NSStringFromSelector(myselector));
+
+    // Keep _committedText in sync for IME queries (e.g., CJK reconversion) (#109).
+    if (myselector == @selector(deleteBackward:)) {
+        if (_committedText) {
+            NSUInteger len = [_committedText length];
+            if (len > 0) {
+                NSRange last = [_committedText rangeOfComposedCharacterSequenceAtIndex:len - 1];
+                [_committedText deleteCharactersInRange:last];
+                _selectedRange = NSMakeRange([_committedText length], 0);
+            }
+        }
+    } else if (myselector == @selector(insertNewline:) ||
+               myselector == @selector(insertTab:) ||
+               myselector == @selector(cancelOperation:) ||
+               myselector == @selector(moveLeft:) ||
+               myselector == @selector(moveRight:) ||
+               myselector == @selector(moveUp:) ||
+               myselector == @selector(moveDown:) ||
+               myselector == @selector(moveToBeginningOfLine:) ||
+               myselector == @selector(moveToEndOfLine:)) {
+        [self resetCommittedText];
+    }
 
     // The input method passed this key on, so it belongs to the application
     _pendingPassedOn = YES;
@@ -147,12 +246,34 @@
         return;
     }
 
+    // Delete committed text being replaced by this composition (e.g., Hanja
+    // candidate replacing a previously committed Hangul syllable) (#109).
+    if (replacementRange.location != NSNotFound && replacementRange.length > 0 && _committedText) {
+        const NSUInteger committedLen = [_committedText length];
+        if (replacementRange.location <= committedLen &&
+            replacementRange.length <= committedLen - replacementRange.location) {
+            NSString *replaced = [_committedText substringWithRange:replacementRange];
+            size_t delCount = SDL_utf8strlen([replaced UTF8String]);
+            [self sendSyntheticBackspaces:(delCount > 0) ? delCount : 1];
+            [_committedText replaceCharactersInRange:replacementRange withString:@""];
+            _selectedRange = NSMakeRange(replacementRange.location, 0);
+        }
+    }
+
     if (_markedText != aString) {
         _markedText = aString;
     }
 
+    const NSUInteger markedLen = [aString length];
+    if (selectedRange.location > markedLen) {
+        selectedRange.location = markedLen;
+    }
+    if (selectedRange.length > markedLen - selectedRange.location) {
+        selectedRange.length = markedLen - selectedRange.location;
+    }
+
     _selectedRange = selectedRange;
-    _markedRange = NSMakeRange(0, [aString length]);
+    _markedRange = NSMakeRange(0, markedLen);
 
     // This key event was consumed by the IME
     [self clearPendingKey];
@@ -173,7 +294,7 @@
 {
     _markedText = nil;
     _markedRange = NSMakeRange(NSNotFound, 0);
-    _selectedRange = NSMakeRange(0, 0);
+    _selectedRange = NSMakeRange(_committedText ? [_committedText length] : 0, 0);
 
     // This key event was consumed by the IME
     [self clearPendingKey];
@@ -205,6 +326,18 @@
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)aRange actualRange:(NSRangePointer)actualRange
 {
     DEBUG_IME(@"attributedSubstringFromRange: (%d, %d)", (int)aRange.location, (int)aRange.length);
+
+    if (_committedText && aRange.location != NSNotFound && aRange.length > 0) {
+        const NSUInteger len = [_committedText length];
+        if (aRange.location < len) {
+            const NSUInteger clippedLen = SDL_min(aRange.length, len - aRange.location);
+            const NSRange clipped = NSMakeRange(aRange.location, clippedLen);
+            if (actualRange) {
+                *actualRange = clipped;
+            }
+            return [[NSAttributedString alloc] initWithString:[_committedText substringWithRange:clipped]];
+        }
+    }
     return nil;
 }
 
@@ -488,6 +621,7 @@ bool Cocoa_StartTextInput(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
 
         if (![[data.fieldEdit superview] isEqual:parentView]) {
             // DEBUG_IME(@"add fieldEdit to window contentView");
+            [data.fieldEdit resetCommittedText];
             [data.fieldEdit removeFromSuperview];
             [parentView addSubview:data.fieldEdit];
             [nswindow makeFirstResponder:data.fieldEdit];
@@ -604,7 +738,13 @@ void Cocoa_HandleKeyEvent(SDL_VideoDevice *_this, NSEvent *event)
 #endif
         if (SDL_TextInputActive(SDL_GetKeyboardFocus())) {
             [data.fieldEdit setPendingKey:scancode scancode:code timestamp:Cocoa_GetEventTimestamp([event timestamp])];
-            [data.fieldEdit interpretKeyEvents:[NSArray arrayWithObject:event]];
+            /* Let the input context handle IME events such as candidate reconversion
+             * (e.g., Option+Return for Korean Hanja). Fall back to interpretKeyEvents
+             * if no input context exists or it did not consume the event (#109). */
+            NSTextInputContext *inputContext = [data.fieldEdit inputContext];
+            if (!inputContext || ![inputContext handleEvent:event]) {
+                [data.fieldEdit interpretKeyEvents:[NSArray arrayWithObject:event]];
+            }
             if ([event modifierFlags] & NSEventModifierFlagCommand) {
                 // Command key shortcuts belong to the application, even while composing
                 [data.fieldEdit sendPendingKey];

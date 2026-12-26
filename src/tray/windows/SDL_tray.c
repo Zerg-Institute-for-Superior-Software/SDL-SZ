@@ -473,8 +473,17 @@ SDL_Tray *SDL_CreateTrayWithProperties(SDL_PropertiesID props)
         SDL_free(tray);
         return NULL;
     }
-    tray->hwnd = CreateWindowEx(0, TEXT("SDL_TRAY"), NULL, WS_OVERLAPPEDWINDOW,
-                                CW_USEDEFAULT, 0, CW_USEDEFAULT, 0, NULL, NULL, NULL, NULL);
+    /* Mark the hidden tray message window as non-activating toolwindow so
+     * Windows 11 shell / Task Manager never surfaces it in the taskbar or
+     * steals focus from borderless fullscreen apps (#25). */
+    tray->hwnd = CreateWindowEx((WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), TEXT("SDL_TRAY"), NULL, WS_POPUP,
+                                0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    if (!tray->hwnd) {
+        SDL_UnregisterTray(tray);
+        SDL_free(tray);
+        WIN_SetError("Failed to create SDL_TRAY window");
+        return NULL;
+    }
 
     WIN_UpdateDarkModeForHWND(tray->hwnd);
 

@@ -135,10 +135,20 @@ static bool is_utf8(const unsigned char *bytes, NSUInteger length)
 
 - (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding
 {
-    if (encoding != NSUTF8StringEncoding) {
-        FakeFoundation_Raise("NotFaked", "only UTF-8 is supported");
+    if (encoding == NSUTF8StringEncoding) {
+        return strlen([self UTF8String]);
     }
-    return strlen([self UTF8String]);
+    if (encoding == NSUTF32StringEncoding) {
+        const unsigned char *c = (const unsigned char *)[self UTF8String];
+        NSUInteger codepoints = 0;
+        for (; *c; ++c) {
+            if ((*c & 0xc0) != 0x80) {
+                ++codepoints;
+            }
+        }
+        return codepoints * 4;
+    }
+    FakeFoundation_Raise("NotFaked", "only UTF-8 and UTF-32 are supported");
 }
 
 + (instancetype)stringWithUTF8String:(const char *)string

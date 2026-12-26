@@ -839,7 +839,10 @@ bool WIN_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properties
         if (window->parent) {
             parent = window->parent->internal->hwnd;
         } else if (window->flags & SDL_WINDOW_UTILITY) {
-            parent = CreateWindow(SDL_Appname, TEXT(""), STYLE_BASIC, 0, 0, 32, 32, NULL, NULL, SDL_Instance, NULL);
+            /* Keep the hidden skip-taskbar owner window non-activating and tool-styled
+             * so Windows 11 DWM / Task Manager never flashes it in the taskbar (#25). */
+            parent = CreateWindowEx((WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), SDL_Appname, TEXT(""),
+                                    (WS_POPUP | WS_DISABLED), 0, 0, 0, 0, NULL, NULL, SDL_Instance, NULL);
         }
 
         style |= GetWindowStyle(window);

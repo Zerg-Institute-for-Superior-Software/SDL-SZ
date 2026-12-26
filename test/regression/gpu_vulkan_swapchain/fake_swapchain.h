@@ -51,6 +51,7 @@ static struct
     bool device_lost;        /* the queue doesn't work anymore */
     bool lost_after_submit;  /* the device gets lost by the next submission that succeeds */
     uint32_t max_extent_clamp; /* if non-zero, clamps capabilities maxImageExtent & currentExtent */
+    Uint64 refresh_duration_ns; /* returned by vkGetRefreshCycleDurationGOOGLE */
     void (*after_view_is_destroyed)(void);
     void (*present_hook)(void);
 
@@ -63,9 +64,12 @@ static struct
     int num_new_surfaces;
     int num_acquire_calls;
     int num_present_waits;
+    int num_present_wait2s;
+    int num_refresh_queries;
     int num_wait_fences;
     Uint64 last_present_id;
     Uint64 last_waited_present_id;
+    VkSwapchainCreateFlagsKHR last_swapchain_flags;
     VkExtent2D last_swapchain_extent;
     Uint64 last_wait_timeout;
     Uint64 last_acquire_timeout;
@@ -247,6 +251,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateSwapchainKHR(VkDevice device,
         FakeCreate(VK_OBJECT_TYPE_IMAGE)->owner = object;
     }
     *swapchain = (VkSwapchainKHR)(uintptr_t)object;
+    fake_queue.last_swapchain_flags = info->flags;
     fake_queue.last_swapchain_extent = info->imageExtent;
     ++fake_queue.num_new_swapchains;
     return VK_SUCCESS;
@@ -375,6 +380,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkQueuePresentKHR(VkQueue queue, cons
                         }
                     }
                 }
+            } else if (ext->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR) {
+                const VkPresentId2KHR *pid2 = (const VkPresentId2KHR *)ext;
+                if (pid2->swapchainCount > 0 && pid2->pPresentIds) {
+                    fake_queue.last_present_id = pid2->pPresentIds[0];
+                    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+                        for (i = 0; i < info->swapchainCount && i < pid2->swapchainCount; ++i) {
+                            const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(info->pSwapchains[i]));
+                            if (object && object->memory && pid2->pPresentIds[i] > 0) {
+                                ((FakeSwapchain *)object->memory)->max_succeeded_present_id = pid2->pPresentIds[i];
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -400,6 +418,40 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForPresentKHR(VkDevice device, 
     }
     ++fake_queue.num_present_waits;
     fake_queue.last_waited_present_id = presentId;
+    SDL_UnlockSpinlock(&fake_queue.lock);
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForPresent2KHR(VkDevice device, VkSwapchainKHR swapchain, const VkPresentWait2InfoKHR *info)
+{
+    const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
+    (void)device;
+    if (!object || !info) {
+        return VK_ERROR_UNKNOWN;
+    }
+    if (fake_queue.device_lost) {
+        return VK_ERROR_DEVICE_LOST;
+    }
+    SDL_LockSpinlock(&fake_queue.lock);
+    if (object->memory && (info->presentId == 0 || info->presentId > ((const FakeSwapchain *)object->memory)->max_succeeded_present_id)) {
+        FakeError("vkWaitForPresent2KHR called for an un-presented presentId");
+    }
+    ++fake_queue.num_present_wait2s;
+    fake_queue.last_waited_present_id = info->presentId;
+    SDL_UnlockSpinlock(&fake_queue.lock);
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetRefreshCycleDurationGOOGLE(VkDevice device, VkSwapchainKHR swapchain, VkRefreshCycleDurationGOOGLE *props)
+{
+    const FakeObject *object = FakeFind(VK_OBJECT_TYPE_SWAPCHAIN_KHR, FAKE_HANDLE(swapchain));
+    (void)device;
+    if (!object || !props) {
+        return VK_ERROR_UNKNOWN;
+    }
+    SDL_LockSpinlock(&fake_queue.lock);
+    ++fake_queue.num_refresh_queries;
+    props->refreshDuration = fake_queue.refresh_duration_ns;
     SDL_UnlockSpinlock(&fake_queue.lock);
     return VK_SUCCESS;
 }
@@ -625,11 +677,13 @@ static const struct
     { "vkGetPhysicalDeviceSurfaceFormatsKHR", (PFN_vkVoidFunction)fake_vkGetPhysicalDeviceSurfaceFormatsKHR },
     { "vkGetPhysicalDeviceSurfacePresentModesKHR", (PFN_vkVoidFunction)fake_vkGetPhysicalDeviceSurfacePresentModesKHR },
     { "vkGetPhysicalDeviceSurfaceSupportKHR", (PFN_vkVoidFunction)fake_vkGetPhysicalDeviceSurfaceSupportKHR },
+    { "vkGetRefreshCycleDurationGOOGLE", (PFN_vkVoidFunction)fake_vkGetRefreshCycleDurationGOOGLE },
     { "vkGetSwapchainImagesKHR", (PFN_vkVoidFunction)fake_vkGetSwapchainImagesKHR },
     { "vkQueuePresentKHR", (PFN_vkVoidFunction)fake_vkQueuePresentKHR },
     { "vkQueueSubmit", (PFN_vkVoidFunction)fake_swapchain_vkQueueSubmit },
     { "vkResetFences", (PFN_vkVoidFunction)fake_swapchain_vkResetFences },
     { "vkWaitForFences", (PFN_vkVoidFunction)fake_vkWaitForFences },
+    { "vkWaitForPresent2KHR", (PFN_vkVoidFunction)fake_vkWaitForPresent2KHR },
     { "vkWaitForPresentKHR", (PFN_vkVoidFunction)fake_vkWaitForPresentKHR }
 };
 

@@ -522,6 +522,8 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
     LOAD_FUNC_EGLEXT(PFNEGLDUPNATIVEFENCEFDANDROIDPROC, eglDupNativeFenceFDANDROID);
     LOAD_FUNC_EGLEXT(PFNEGLWAITSYNCKHRPROC, eglWaitSyncKHR);
     LOAD_FUNC_EGLEXT(PFNEGLCLIENTWAITSYNCKHRPROC, eglClientWaitSyncKHR);
+    LOAD_FUNC_EGLEXT(PFNEGLCREATEIMAGEKHRPROC, eglCreateImageKHR);
+    LOAD_FUNC_EGLEXT(PFNEGLDESTROYIMAGEKHRPROC, eglDestroyImageKHR);
     // Atomic functions end
 
     if (path) {
@@ -1452,6 +1454,145 @@ void SDL_EGL_DestroySurface(SDL_VideoDevice *_this, EGLSurface egl_surface)
 
     if (egl_surface != EGL_NO_SURFACE) {
         _this->egl_data->eglDestroySurface(_this->egl_data->egl_display, egl_surface);
+    }
+}
+
+EGLImageKHR SDL_EGL_CreateDMABufImage(SDL_VideoDevice *_this, const SDL_EGL_DMABufImportInfo *info)
+{
+    static const struct
+    {
+        EGLint fd;
+        EGLint offset;
+        EGLint pitch;
+        EGLint mod_lo;
+        EGLint mod_hi;
+    } plane_attrs[4] = {
+        { EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT,
+          EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT },
+        { EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT,
+          EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT },
+        { EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT,
+          EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT },
+        { EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT,
+          EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT }
+    };
+    EGLint attribs[64];
+    int n = 0;
+    int i;
+    EGLImageKHR image;
+
+    if (!_this || !_this->egl_data || _this->egl_data->egl_display == EGL_NO_DISPLAY) {
+        SDL_SetError("EGL display is not initialized");
+        return EGL_NO_IMAGE_KHR;
+    }
+    if (!_this->egl_data->eglCreateImageKHR || !_this->egl_data->eglDestroyImageKHR) {
+        SDL_SetError("EGL_KHR_image_base is not available");
+        return EGL_NO_IMAGE_KHR;
+    }
+    if (!SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_EXT_image_dma_buf_import")) {
+        SDL_SetError("EGL_EXT_image_dma_buf_import is not supported");
+        return EGL_NO_IMAGE_KHR;
+    }
+    if (!info || info->width <= 0 || info->height <= 0 || info->drm_fourcc == 0) {
+        SDL_SetError("Invalid DMA-BUF dimensions or DRM fourcc");
+        return EGL_NO_IMAGE_KHR;
+    }
+    if (info->num_planes < 1 || info->num_planes > 4) {
+        SDL_SetError("DMA-BUF plane count must be between 1 and 4");
+        return EGL_NO_IMAGE_KHR;
+    }
+    if ((info->has_modifier || info->num_planes > 3) &&
+        !SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_EXT_image_dma_buf_import_modifiers")) {
+        SDL_SetError("EGL_EXT_image_dma_buf_import_modifiers is not supported");
+        return EGL_NO_IMAGE_KHR;
+    }
+
+    attribs[n++] = EGL_WIDTH;
+    attribs[n++] = (EGLint)info->width;
+    attribs[n++] = EGL_HEIGHT;
+    attribs[n++] = (EGLint)info->height;
+    attribs[n++] = EGL_LINUX_DRM_FOURCC_EXT;
+    attribs[n++] = (EGLint)info->drm_fourcc;
+
+    for (i = 0; i < info->num_planes; ++i) {
+        if (info->planes[i].fd < 0) {
+            SDL_SetError("Invalid DMA-BUF file descriptor for plane %d", i);
+            return EGL_NO_IMAGE_KHR;
+        }
+        if (info->planes[i].offset < 0 || info->planes[i].offset > SDL_MAX_SINT32) {
+            SDL_SetError("Invalid DMA-BUF offset for plane %d", i);
+            return EGL_NO_IMAGE_KHR;
+        }
+        if (info->planes[i].pitch <= 0 || info->planes[i].pitch > SDL_MAX_SINT32) {
+            SDL_SetError("Invalid DMA-BUF pitch for plane %d", i);
+            return EGL_NO_IMAGE_KHR;
+        }
+        attribs[n++] = plane_attrs[i].fd;
+        attribs[n++] = (EGLint)info->planes[i].fd;
+        attribs[n++] = plane_attrs[i].offset;
+        attribs[n++] = (EGLint)info->planes[i].offset;
+        attribs[n++] = plane_attrs[i].pitch;
+        attribs[n++] = (EGLint)info->planes[i].pitch;
+        if (info->has_modifier) {
+            attribs[n++] = plane_attrs[i].mod_lo;
+            attribs[n++] = (EGLint)(info->modifier & 0xFFFFFFFFu);
+            attribs[n++] = plane_attrs[i].mod_hi;
+            attribs[n++] = (EGLint)((info->modifier >> 32) & 0xFFFFFFFFu);
+        }
+    }
+
+    if (SDL_COLORSPACETYPE(info->colorspace) == SDL_COLOR_TYPE_YCBCR) {
+        EGLint color_space = 0;
+        switch (SDL_COLORSPACEMATRIX(info->colorspace)) {
+        case SDL_MATRIX_COEFFICIENTS_BT601:
+        case SDL_MATRIX_COEFFICIENTS_BT470BG:
+            color_space = EGL_ITU_REC601_EXT;
+            break;
+        case SDL_MATRIX_COEFFICIENTS_BT709:
+            color_space = EGL_ITU_REC709_EXT;
+            break;
+        case SDL_MATRIX_COEFFICIENTS_BT2020_NCL:
+        case SDL_MATRIX_COEFFICIENTS_BT2020_CL:
+            color_space = EGL_ITU_REC2020_EXT;
+            break;
+        default:
+            break;
+        }
+        if (color_space != 0) {
+            attribs[n++] = EGL_YUV_COLOR_SPACE_HINT_EXT;
+            attribs[n++] = color_space;
+        }
+        if (SDL_COLORSPACERANGE(info->colorspace) == SDL_COLOR_RANGE_FULL) {
+            attribs[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
+            attribs[n++] = EGL_YUV_FULL_RANGE_EXT;
+        } else if (SDL_COLORSPACERANGE(info->colorspace) == SDL_COLOR_RANGE_LIMITED) {
+            attribs[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
+            attribs[n++] = EGL_YUV_NARROW_RANGE_EXT;
+        }
+    }
+
+    attribs[n++] = EGL_NONE;
+    SDL_assert(n <= (int)SDL_arraysize(attribs));
+
+    image = _this->egl_data->eglCreateImageKHR(
+        _this->egl_data->egl_display,
+        EGL_NO_CONTEXT,
+        EGL_LINUX_DMA_BUF_EXT,
+        NULL,
+        attribs);
+    if (image == EGL_NO_IMAGE_KHR) {
+        SDL_EGL_SetError("Failed to import DMA-BUF as EGLImage", "eglCreateImageKHR");
+    }
+    return image;
+}
+
+void SDL_EGL_DestroyImage(SDL_VideoDevice *_this, EGLImageKHR image)
+{
+    if (!_this || !_this->egl_data || _this->egl_data->egl_display == EGL_NO_DISPLAY) {
+        return;
+    }
+    if (image != EGL_NO_IMAGE_KHR && _this->egl_data->eglDestroyImageKHR) {
+        _this->egl_data->eglDestroyImageKHR(_this->egl_data->egl_display, image);
     }
 }
 

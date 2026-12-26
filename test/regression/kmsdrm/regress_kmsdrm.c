@@ -1545,6 +1545,97 @@ static void vulkan_and_other_windows(void)
     CHECK_INT(fakekms.num_errors, 0);
 }
 
+/* Atomic KMSDRM hardware fullscreen plane scaling: aspect-ratio-preserving pillarbox &
+ * letterbox scaling for non-native sizes and SDL_HINT_KMSDRM_ATOMIC_SCALING (#117). */
+static void atomic_hardware_fullscreen_scaling(void)
+{
+    static const SwapMethod atomic_methods[] = { SWAP_DOUBLE_BUFFERED, SWAP_FENCED };
+    size_t m;
+
+    for (m = 0; m < SDL_arraysize(atomic_methods); ++m) {
+        SDL_Window *window;
+        SDL_GLContext context;
+        int w = 0, h = 0;
+
+        /* 1) Non-native 320x240 automatically scales on the 640x480 connector mode */
+        Init(atomic_methods[m]);
+        window = SDL_CreateWindow("scale_auto", 320, 240, SDL_WINDOW_OPENGL);
+        REQUIRE(window != NULL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+        SDL_GetWindowSize(window, &w, &h);
+        CHECK_INT(w, 320);
+        CHECK_INT(h, 240);
+        CHECK_INT(fakekms.screens[0].w, 640);
+        CHECK_INT(fakekms.screens[0].h, 480);
+        CHECK_INT(fakekms.screens[0].src_w, 320);
+        CHECK_INT(fakekms.screens[0].src_h, 240);
+        CHECK_INT(fakekms.screens[0].picture_x, 0);
+        CHECK_INT(fakekms.screens[0].picture_y, 0);
+        CHECK_INT(fakekms.screens[0].picture_w, 640);
+        CHECK_INT(fakekms.screens[0].picture_h, 480);
+        /* Second swap exercises steady-state buffer release */
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].picture_w, 640);
+        CHECK_INT(fakekms.screens[0].picture_h, 480);
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        CHECK_INT(fakekms.num_blobs, 0);
+        CheckCardIsUnused();
+        Quit();
+
+        /* 2) SDL_HINT_KMSDRM_ATOMIC_SCALING=1 keeps native 1920x1080 CRTC mode and
+         * scales 4:3 pillarbox (640x480 -> 1440x1080 @ x=240), 21:9 letterbox
+         * (1680x720 -> 1920x823 @ y=128), and full desktop fullscreen cleanly. */
+        SDL_SetHint(SDL_HINT_KMSDRM_ATOMIC_SCALING, "1");
+        Init(atomic_methods[m]);
+        window = SDL_CreateWindow("scale_hint", 640, 480, SDL_WINDOW_OPENGL);
+        REQUIRE(window != NULL);
+        context = CreateContext(window);
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, FAKEKMS_CONSOLE_W);
+        CHECK_INT(fakekms.screens[0].h, FAKEKMS_CONSOLE_H);
+        CHECK_INT(fakekms.screens[0].src_w, 640);
+        CHECK_INT(fakekms.screens[0].src_h, 480);
+        CHECK_INT(fakekms.screens[0].picture_x, 240);
+        CHECK_INT(fakekms.screens[0].picture_y, 0);
+        CHECK_INT(fakekms.screens[0].picture_w, 1440);
+        CHECK_INT(fakekms.screens[0].picture_h, 1080);
+
+        /* Resize to ultrawide 1680x720 -> letterboxed on 1920x1080 without changing CRTC mode */
+        CHECK(SDL_SetWindowSize(window, 1680, 720));
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, FAKEKMS_CONSOLE_W);
+        CHECK_INT(fakekms.screens[0].h, FAKEKMS_CONSOLE_H);
+        CHECK_INT(fakekms.screens[0].src_w, 1680);
+        CHECK_INT(fakekms.screens[0].src_h, 720);
+        CHECK_INT(fakekms.screens[0].picture_x, 0);
+        CHECK_INT(fakekms.screens[0].picture_y, 128);
+        CHECK_INT(fakekms.screens[0].picture_w, 1920);
+        CHECK_INT(fakekms.screens[0].picture_h, 823);
+
+        /* Fullscreen desktop switches to unscaled native 1920x1080 */
+        CHECK(SDL_SetWindowFullscreen(window, true));
+        CHECK(ShowFrame(window, 0));
+        CHECK_INT(fakekms.screens[0].w, FAKEKMS_CONSOLE_W);
+        CHECK_INT(fakekms.screens[0].h, FAKEKMS_CONSOLE_H);
+        CHECK_INT(fakekms.screens[0].src_w, FAKEKMS_CONSOLE_W);
+        CHECK_INT(fakekms.screens[0].src_h, FAKEKMS_CONSOLE_H);
+        CHECK_INT(fakekms.screens[0].picture_x, 0);
+        CHECK_INT(fakekms.screens[0].picture_y, 0);
+        CHECK_INT(fakekms.screens[0].picture_w, FAKEKMS_CONSOLE_W);
+        CHECK_INT(fakekms.screens[0].picture_h, FAKEKMS_CONSOLE_H);
+
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        CHECK_INT(fakekms.num_blobs, 0);
+        CheckCardIsUnused();
+        Quit();
+        SDL_ResetHint(SDL_HINT_KMSDRM_ATOMIC_SCALING);
+    }
+    CHECK_INT(fakekms.num_errors, 0);
+}
+
 int main(int argc, char *argv[])
 {
     static const RegressionCase cases[] = {
@@ -1578,6 +1669,7 @@ int main(int argc, char *argv[])
         { "vulkan_surface_without_memory", vulkan_surface_without_memory },
         { "vulkan_and_other_windows", vulkan_and_other_windows },
         { "missing_properties", missing_properties },
+        { "atomic_hardware_fullscreen_scaling", atomic_hardware_fullscreen_scaling },
         { NULL, NULL }
     };
     return RunRegressionCases(argc, argv, cases);

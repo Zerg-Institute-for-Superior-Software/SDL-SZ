@@ -15,7 +15,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Metric | Count |
 |---|---:|
 | Total upstream items audited | 1,337 |
-| **Resolved by SDL-SZ Engineering Commits** | **111** |
+| **Resolved by SDL-SZ Engineering Commits** | **122** |
 | Confirmed already resolved in SDL-SZ baseline (`main` + `audit/bugfixes`) | **92** |
 | — Skipped during initial triage | 8 |
 | — Standalone issues closed as already fixed on codebase audit | 27 |
@@ -23,27 +23,27 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 | Duplicates, superseded PRs, and invalid/retracted PRs pruned | **25** |
 | — Closed standalone duplicates & obsolete/flawed PRs | 13 |
 | — Consolidated/deduplicated epic items | 12 |
-| **Active Open Standalone GitHub Issues** (all native SDL-SZ M5 workstreams shipped) | **11** |
+| **Active Open Standalone GitHub Issues** (all standalone issues & M1–M5 milestones shipped) | **0** |
 | **Active Subsystem Backlog Epics** (0 open PRs remaining) | **15** (165 open items) |
-| **Total Active Tracked Items** | **176** |
+| **Total Active Tracked Items** | **165** |
 
 ### Active Priority Breakdown
 
 | Priority | Standalone Issues | Backlog Epic Items | Total Active |
 |---|---:|---:|---:|
 | `critical` | 0 | 0 | **0** |
-| `high` | 8 | 0 | **8** |
-| `medium` | 2 | 142 | **144** |
-| `low` | 1 | 23 | **24** |
+| `high` | 0 | 0 | **0** |
+| `medium` | 0 | 142 | **142** |
+| `low` | 0 | 23 | **23** |
 
 ### Execution Milestones
 
 | Milestone | Open Issues | Focus |
 |---|---:|---|
 | [M1: Security, Safety & Quick-Win Bugfixes](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/1) | 0 | Verified critical/high security, UB, escaping, memory safety, and small self-contained bugfixes ready to ship first. |
-| [M2: Performance, Latency & Diagnostics](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/2) | 1 | Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates. |
-| [M3: Platform Reliability](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/3) | 8 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes. |
-| [M4: Modern APIs & Features](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/4) | 2 | New cross-platform capabilities, external graphics interop, and ecosystem features. |
+| [M2: Performance, Latency & Diagnostics](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/2) | 0 | Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates. |
+| [M3: Platform Reliability](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/3) | 0 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes. |
+| [M4: Modern APIs & Features](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/4) | 0 | New cross-platform capabilities, external graphics interop, and ecosystem features. |
 | [M5: SDL-SZ Moonshots & Next-Gen Architecture](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/5) | 0 | Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation. |
 
 ### Upstream Milestones Snapshot (`libsdl-org/SDL` at Fork Time)
@@ -58,7 +58,7 @@ We audited **1,337 upstream `libsdl-org/SDL` items** (all open PRs, open issues,
 
 ---
 
-## Shipped in SDL-SZ Engineering Waves (111 Resolved)
+## Shipped in SDL-SZ Engineering Waves (122 Resolved)
 
 Issues resolved directly on SDL-SZ `main` with regression tests and verification receipts:
 
@@ -175,6 +175,17 @@ Issues resolved directly on SDL-SZ `main` with regression tests and verification
 | [#96](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/96) | [#16903](https://github.com/libsdl-org/SDL/pull/16903) + [#15013](https://github.com/libsdl-org/SDL/issues/15013) | `fbb7877e84` | Add hardened Android `ALooper` + runtime-loaded `AChoreographer` (`postFrameCallback64`/`postFrameCallback`, API < 24 fallback, generation-token anti-UAF, spinlock wakeup hook, clamped numeric rate) main callback pacing (`src/main/android/SDL_sysmain_callbacks.{c,h}`); `16/16` `regression/android/(callbacks|core|lifecycle)/*` and `check_android_jni.py` pass under Clang 18 ASan+LSan+UBSan `-Werror`. |
 | [#84](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/84) | [#15581](https://github.com/libsdl-org/SDL/pull/15581) | `01bd7ae61c` | Add hardened ASYNCIFY-free Emscripten WebHID HIDAPI backend (`src/hidapi/emscripten/hid.c`, bounded 64-report FIFO queue, `wasm32`/`wasm64`-safe heap ops, single-gesture WebHID handoff), no-threads rumble support in `SDL_hidapi_rumble.c`, and Santroller NULL guard; `hid_rumble`, `hid_rumble_nothreads`, `emscripten/hidapi/*`, and live Node.js v24 `webhid_wasm64` + `webhid_lifecycle_and_bounds` pass. |
 | [#85](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/85) | [#10254](https://github.com/libsdl-org/SDL/pull/10254) + [#4156](https://github.com/libsdl-org/SDL/issues/4156) | `bdf58f3fb5` | Add modern SDL3 `bool SDL_GenerateTextureMipmap()` and `SDL_PROP_TEXTURE_CREATE_MIPMAPS_BOOLEAN` across OpenGL, OpenGL ES 2 (with NPOT guard), Direct3D 11 (`GenerateMips`), `SDL_render_gpu`, and Metal with DynAPI exports and regenerated `bindings/`; live D3D11 (`win_render_d3d/d3d11_generate_texture_mipmap`), live Mesa OpenGL/GLES2 (`render_gl/generate_texture_mipmap`), and `render_gpu/generate_texture_mipmap` pass on MSVC `/W3 /WX` and Clang 18 ASan+LSan+UBSan. |
+| [#60](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/60) | [#10432](https://github.com/libsdl-org/SDL/issues/10432) | `3081810793` | Guard CoreAudio `DeviceAliveNotification`, ignore disconnected zombie devices on rapid replug, check playback/recording independently in `RefreshPhysicalDevices()`, re-sync default devices on list changes, stop/dispose recording queues immediately without flush, and retry transient `-66681` (`kAudioQueueErr_CannotStart`) in `PrepareAudioQueue()`; `5/5` `regression/apple/coreaudio/*` pass under Clang 18 ASan+UBSan+LSan. |
+| [#2](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/2) | [#16105](https://github.com/libsdl-org/SDL/issues/16105) | `ab0714c4e9` | Snapshot/validate `SDL_Window` pointers across reentrant `Cocoa_HandleMouseEvent` / `Cocoa_SyncWindow` calls during `SDL_SetWindowSize` on macOS; `regression/cocoa/mouse_focus/*` passes under Clang 18 ASan+UBSan+LSan. |
+| [#29](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/29) | [#15438](https://github.com/libsdl-org/SDL/issues/15438) | `ab0714c4e9` | Fix iOS hardware keyboard text-input corruption on arrow/cursor movement (using `isEqualToString:` in `handleCommand:` and keeping dummy UITextField selection/buffer invariant); `regression/cocoa/uikit_keyboard/*` passes under Clang 18 ASan+UBSan+LSan. |
+| [#40](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/40) | [#13920](https://github.com/libsdl-org/SDL/issues/13920) | `ab0714c4e9` | Harden macOS startup window focus activation in `Cocoa_ShowWindow` / `Cocoa_PumpEvents` so newly launched apps reliably gain input focus; `regression/cocoa/mouse_focus/*` passes under Clang 18 ASan+UBSan+LSan. |
+| [#42](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/42) | [#13279](https://github.com/libsdl-org/SDL/issues/13279) | `ab0714c4e9` | Fix iOS 18 black screen with `SDL_MAIN_USE_CALLBACKS` outside the debugger by ensuring `UIWindow` visibility/key-window presentation across scene connection and `postFinishLaunch`; `regression/cocoa/uikit_scene/*` passes under Clang 18 ASan+UBSan+LSan. |
+| [#25](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/25) | [#16141](https://github.com/libsdl-org/SDL/issues/16141) | `2ca8982727` | Create internal Win32 hidden/helper HWNDs (`SDL_tray`, WGL dummy probe, utility skip-taskbar owner, `SDL_HelperWindow`) with `WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE` + `WS_POPUP` to eliminate Windows 11 periodic focus-loss/flicker, and marshal `DeviceHotplugThread` keyboard/mouse snapshots onto the main thread in `WIN_PumpEvents()`; `45/45` `win_events`/`win_opengl`/`win_window`/`wintray` tests pass under MSVC `/W3 /WX`. |
+| [#109](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/109) | [#15251](https://github.com/libsdl-org/SDL/pull/15251) | `e08672f9a1` | Track bounded UTF-16 committed IME text in `SDL3TranslatorResponder` for macOS CJK reconversion (`attributedSubstringForProposedRange:actualRange:`, overflow-safe `replacementRange`, modifier-clean synthetic backspaces, `inputContext` dispatch); `2/2` `regression/cocoa/keyboard/*` (`ime_cjk_reconversion`) pass under Clang 18 ASan+UBSan+LSan. |
+| [#32](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/32) | [#15069](https://github.com/libsdl-org/SDL/issues/15069) | `69112bf074` | Prefer `VK_KHR_present_id2` + `VK_KHR_present_wait2` (`vkWaitForPresent2KHR`) in Vulkan `SDL_GPU`, and add `VK_GOOGLE_display_timing` / display-mode refresh-rate monotonic anti-burst VSync fallback pacing (`SDL_GPU_VULKAN_VSYNC_PACE_FALLBACK`) to eliminate Linux WSI FIFO overflow stutters; `34/34` `regression/gpu_vulkan_swapchain/*` pass on MSVC `/W3 /WX` and Clang 18 ASan+UBSan+LSan. |
+| [#150](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/150) | [#4909](https://github.com/libsdl-org/SDL/pull/4909) | `7881ee92c7` | Add zero-copy OpenGLES2 DMA-BUF texture import (`SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_*`, `SDL_EGL_CreateDMABufImage()`, dynamic `glEGLImageTargetTexture2DOES`, DRM modifiers, YUV colorspace/range hints, clean `EGLImageKHR` teardown); `30/30` `regression/render_gl/*` (`gles2_dmabuf_texture_import`) pass under Clang 18 ASan+UBSan+LSan. |
+| [#117](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/117) | [#4467](https://github.com/libsdl-org/SDL/pull/4467) | `b4f6c31fc2` | Fix 16.16 fixed-point shifts in `drm_atomic_set_plane_props()` and implement aspect-ratio-preserving centered atomic KMSDRM hardware fullscreen plane scaling (pillarbox & letterbox, atomic first-frame modeset, `SDL_HINT_KMSDRM_ATOMIC_SCALING`); `31/31` `regression/kmsdrm/*` (`atomic_hardware_fullscreen_scaling`) pass under Clang 18 ASan+UBSan+LSan. |
+| [#33](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/33) | [#14925](https://github.com/libsdl-org/SDL/issues/14925) | `5aa1c65cbb` | Bind `SDL_MainThreadID` explicitly to `mSDLThread` in `nativeInitMainThread()` and marshal Android `SDLActivity`/`SDLInputConnection`/`SDLControllerManager` JNI callbacks via a thread-safe FIFO command queue drained on the SDL main C thread in `Android_PumpEvents()`, `Android_VideoInit()`, and `Android_WaitActiveAndLockActivity()`; `28/28` Android regression tests (Clang 18 ASan+UBSan+LSan + JDK 21) and `check_android_jni.py` pass. |
 
 ---
 
@@ -257,41 +268,27 @@ Verified critical/high security, UB, escaping, memory safety, and small self-con
 
 ---
 
-## M2: Performance, Latency & Diagnostics (1)
+## M2: Performance, Latency & Diagnostics (0)
 
 Hot-path efficiency, GPU/renderer throughput, frame-pacing latency, SDL_NODISCARD diagnostics, and CI sanitizer gates.
 
-| SDL-SZ Issue | Upstream | Priority | Status | Pillars | Subsystem | Title |
-|---|---|---|---|---|---|---|
-| [#32](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/32) | [#15069](https://github.com/libsdl-org/SDL/issues/15069) | `high` | — | `efficiency`, `robustness` | `gpu` | Eliminate periodic frame-pacing stutters in Linux Vulkan SDL_GPU |
+*All issues in this milestone have been resolved!*
 
 ---
 
-## M3: Platform Reliability (8)
+## M3: Platform Reliability (0)
 
 High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes.
 
-| SDL-SZ Issue | Upstream | Priority | Status | Pillars | Subsystem | Title |
-|---|---|---|---|---|---|---|
-| [#2](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/2) | [#16105](https://github.com/libsdl-org/SDL/issues/16105) | `high` | — | `robustness` | `platform-apple` | Fix segfault in Cocoa_HandleMouseEvent during SDL_SetWindowSize on macOS |
-| [#25](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/25) | [#16141](https://github.com/libsdl-org/SDL/issues/16141) | `high` | — | `robustness` | `platform-win32` | Fix Windows 11 periodic screen flicker and focus loss regression since SDL 3.4.2 |
-| [#29](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/29) | [#15438](https://github.com/libsdl-org/SDL/issues/15438) | `high` | — | `robustness` | `platform-apple` | Fix iOS hardware keyboard text input corruption on cursor movement |
-| [#33](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/33) | [#14925](https://github.com/libsdl-org/SDL/issues/14925) | `high` | — | `robustness` | `platform-android` | Marshal Android SDLActivity native callbacks and events to main SDL C thread |
-| [#40](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/40) | [#13920](https://github.com/libsdl-org/SDL/issues/13920) | `high` | — | `robustness` | `platform-apple` | Fix macOS windows intermittently failing to gain input focus at startup |
-| [#42](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/42) | [#13279](https://github.com/libsdl-org/SDL/issues/13279) | `high` | — | `robustness` | `platform-apple` | Fix black screen on iOS 18 with SDL_MAIN_USE_CALLBACKS outside the debugger |
-| [#60](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/60) | [#10432](https://github.com/libsdl-org/SDL/issues/10432) | `high` | — | `robustness` | `audio` | Fix macOS CoreAudio -66681 error when reopening replugged recording devices |
-| [#109](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/109) | [#15251](https://github.com/libsdl-org/SDL/pull/15251) | `low` | `upstream-sdl2` | `feature`, `robustness` | `input` | Track uncommitted IME composition text for CJK reconversion |
+*All issues in this milestone have been resolved!*
 
 ---
 
-## M4: Modern APIs & Features (2)
+## M4: Modern APIs & Features (0)
 
 New cross-platform capabilities, external graphics interop, and ecosystem features.
 
-| SDL-SZ Issue | Upstream | Priority | Status | Pillars | Subsystem | Title |
-|---|---|---|---|---|---|---|
-| [#117](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/117) | [#4467](https://github.com/libsdl-org/SDL/pull/4467) | `medium` | `needs-design`, `upstream-sdl2` | `efficiency`, `feature` | `platform-linux` | Revive atomic KMSDRM backend for hardware fullscreen scaling |
-| [#150](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/150) | [#4909](https://github.com/libsdl-org/SDL/pull/4909) | `medium` | `needs-design` | `efficiency`, `feature` | `render` | OpenGLES2: Support zero-copy DMA-BUF texture import |
+*All issues in this milestone have been resolved!*
 
 ---
 
@@ -299,7 +296,7 @@ New cross-platform capabilities, external graphics interop, and ecosystem featur
 
 Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation.
 
-*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-111-resolved) above.*
+*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-122-resolved) above.*
 
 ---
 

@@ -104,7 +104,7 @@ bool SDL_HelperWindowCreate(void)
     }
 
     // Create the window.
-    SDL_HelperWindow = CreateWindowEx(0, SDL_HelperWindowClassName,
+    SDL_HelperWindow = CreateWindowEx(WS_EX_NOACTIVATE, SDL_HelperWindowClassName,
                                       SDL_HelperWindowName,
                                       WS_OVERLAPPED, CW_USEDEFAULT,
                                       CW_USEDEFAULT, CW_USEDEFAULT,

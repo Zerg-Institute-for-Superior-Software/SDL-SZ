@@ -76,17 +76,35 @@ static BOOL WINAPI FakeSetPixelFormat(HDC hdc, int format, const PIXELFORMATDESC
     return (format == 1);
 }
 
+static int dummy_probe_windows_seen;
+static DWORD last_dummy_probe_exstyle;
+static DWORD last_dummy_probe_style;
+
+static HWND WINAPI TrackedCreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName,
+                                          DWORD dwStyle, int X, int Y, int nWidth, int nHeight,
+                                          HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
+{
+    ++dummy_probe_windows_seen;
+    last_dummy_probe_exstyle = dwExStyle;
+    last_dummy_probe_style = dwStyle;
+    return CreateWindowExW(dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+                           hWndParent, hMenu, hInstance, lpParam);
+}
+
 #undef SDL_LoadObject
 #undef SDL_UnloadObject
 #undef SDL_LoadFunction
+#undef CreateWindowEx
 #define SDL_LoadObject      FakeLoadObject
 #define SDL_UnloadObject    FakeUnloadObject
 #define SDL_LoadFunction    FakeLoadFunction
+#define CreateWindowEx      TrackedCreateWindowExW
 #define GetProcAddress      FakeGetProcAddress
 #define DescribePixelFormat FakeDescribePixelFormat
 #define ChoosePixelFormat   FakeChoosePixelFormat
 #define SetPixelFormat      FakeSetPixelFormat
 #include "video/windows/SDL_windowsopengl.c"
+#undef CreateWindowEx
 
 #endif /* SDL_VIDEO_OPENGL_WGL */
 
@@ -492,6 +510,30 @@ static void srgb_pixel_format_attributes(void)
     fake_wgl_extensions = NULL;
 }
 
+/* Temporary WGL probe HWNDs must use WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE (#25). */
+static void dummy_probe_window_exstyle(void)
+{
+    SDL_Window *window;
+
+    dummy_probe_windows_seen = 0;
+    last_dummy_probe_exstyle = 0;
+    last_dummy_probe_style = 0;
+    fake_wgl_extensions = "WGL_ARB_pixel_format";
+
+    InitVideo();
+    window = SDL_CreateWindow("win_opengl_probe", 160, 120, SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
+    REQUIRE(window != NULL);
+    CHECK(dummy_probe_windows_seen >= 2);
+    CHECK((last_dummy_probe_exstyle & WS_EX_TOOLWINDOW) != 0);
+    CHECK((last_dummy_probe_exstyle & WS_EX_NOACTIVATE) != 0);
+    CHECK((last_dummy_probe_style & WS_DISABLED) != 0);
+    CHECK((last_dummy_probe_style & WS_VISIBLE) == 0);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    fake_wgl_extensions = NULL;
+}
+
 #else
 
 static void load_without_context(void)
@@ -509,12 +551,18 @@ static void srgb_pixel_format_attributes(void)
     SKIP("SDL was built without WGL");
 }
 
+static void dummy_probe_window_exstyle(void)
+{
+    SKIP("SDL was built without WGL");
+}
+
 #endif /* SDL_VIDEO_OPENGL_WGL */
 
 static const RegressionCase cases[] = {
     { "load_without_context", load_without_context },
     { "failed_context_keeps_current", failed_context_keeps_current },
     { "srgb_pixel_format_attributes", srgb_pixel_format_attributes },
+    { "dummy_probe_window_exstyle", dummy_probe_window_exstyle },
     { NULL, NULL }
 };
 

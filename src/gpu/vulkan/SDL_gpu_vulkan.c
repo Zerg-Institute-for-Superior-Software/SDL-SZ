@@ -66,6 +66,9 @@ typedef struct VulkanExtensions
     // Optional presentation pacing extensions
     Uint8 KHR_present_id;
     Uint8 KHR_present_wait;
+    Uint8 KHR_present_id2;
+    Uint8 KHR_present_wait2;
+    Uint8 GOOGLE_display_timing;
 } VulkanExtensions;
 
 // Defines
@@ -737,6 +740,9 @@ typedef struct WindowData
     Uint64 waitedPresentId;
     Uint64 asyncCompletedPresentId;
     Uint64 presentSubmitSeq;
+    Uint64 fallbackPresentCount;
+    Uint64 refreshDurationNS;
+    Uint64 nextPacedPresentNS;
     SDL_AtomicInt asyncNeedsRecreate;
     SDL_AtomicInt asyncNeedsSurfaceRecreate;
 } WindowData;
@@ -1258,6 +1264,10 @@ struct VulkanRenderer
     PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCountFn;
     bool supportsPresentWait;
     PFN_vkWaitForPresentKHR vkWaitForPresentKHR;
+    bool supportsPresentWait2;
+    PFN_vkWaitForPresent2KHR vkWaitForPresent2KHR;
+    PFN_vkGetRefreshCycleDurationGOOGLE vkGetRefreshCycleDurationGOOGLE;
+    bool vsyncPaceFallback;
 
     VulkanMemoryAllocator *memoryAllocator;
     VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -5091,6 +5101,9 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
     windowData->presentId = 0;
     windowData->waitedPresentId = 0;
     windowData->asyncCompletedPresentId = 0;
+    windowData->fallbackPresentCount = 0;
+    windowData->refreshDurationNS = 0;
+    windowData->nextPacedPresentNS = 0;
 
     if (windowData->surface == VK_NULL_HANDLE) {
         // The surface was lost. The next acquire tries to create it again, and then the swapchain.
@@ -5221,6 +5234,11 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
     swapchainCreateInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     swapchainCreateInfo.pNext = NULL;
     swapchainCreateInfo.flags = 0;
+    if (renderer->supportsPresentWait2) {
+        swapchainCreateInfo.flags |=
+            VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR |
+            VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
+    }
     swapchainCreateInfo.surface = windowData->surface;
     swapchainCreateInfo.minImageCount = requestedImageCount;
     swapchainCreateInfo.imageFormat = windowData->format;
@@ -5266,6 +5284,31 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
             windowData->needsSurfaceRecreate = true;
         }
         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateSwapchainKHR, false);
+    }
+
+    if (!renderer->supportsPresentWait2 && !renderer->supportsPresentWait) {
+        Uint64 refreshNS = 0;
+        if (renderer->vkGetRefreshCycleDurationGOOGLE != NULL) {
+            VkRefreshCycleDurationGOOGLE timingProps;
+            SDL_zero(timingProps);
+            if (renderer->vkGetRefreshCycleDurationGOOGLE(
+                    renderer->logicalDevice,
+                    windowData->swapchain,
+                    &timingProps) == VK_SUCCESS &&
+                timingProps.refreshDuration > 0) {
+                refreshNS = timingProps.refreshDuration;
+            }
+        }
+        if (refreshNS == 0 && windowData->window != NULL) {
+            SDL_DisplayID displayID = SDL_GetDisplayForWindow(windowData->window);
+            const SDL_DisplayMode *displayMode = displayID ? SDL_GetCurrentDisplayMode(displayID) : NULL;
+            if (displayMode && displayMode->refresh_rate > 1.0f) {
+                refreshNS = (Uint64)((double)SDL_NS_PER_SECOND / (double)displayMode->refresh_rate + 0.5);
+            }
+        }
+        if (refreshNS >= SDL_MS_TO_NS(1) && refreshNS <= SDL_MS_TO_NS(100)) {
+            windowData->refreshDurationNS = refreshNS;
+        }
     }
 
     vulkanResult = renderer->vkGetSwapchainImagesKHR(
@@ -5550,6 +5593,7 @@ static int SDLCALL VULKAN_INTERNAL_AsyncPresentThread(void *data)
                 VulkanAsyncPresentEntry *entry = &job->presents[j];
                 VkPresentInfoKHR presentInfo;
                 VkPresentIdKHR presentIdInfo;
+                VkPresentId2KHR presentId2Info;
 
                 presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
                 presentInfo.pNext = NULL;
@@ -5560,7 +5604,13 @@ static int SDLCALL VULKAN_INTERNAL_AsyncPresentThread(void *data)
                 presentInfo.pImageIndices = &entry->swapchainImageIndex;
                 presentInfo.pResults = NULL;
 
-                if (renderer->supportsPresentWait && entry->presentId > 0) {
+                if (renderer->supportsPresentWait2 && entry->presentId > 0) {
+                    presentId2Info.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+                    presentId2Info.pNext = NULL;
+                    presentId2Info.swapchainCount = 1;
+                    presentId2Info.pPresentIds = &entry->presentId;
+                    presentInfo.pNext = &presentId2Info;
+                } else if (renderer->supportsPresentWait && entry->presentId > 0) {
                     presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
                     presentIdInfo.pNext = NULL;
                     presentIdInfo.swapchainCount = 1;
@@ -12458,15 +12508,49 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
         windowData->needsSwapchainRecreate = true;
     }
 
-    if (!renderer->supportsPresentWait ||
-        windowData->swapchain == VK_NULL_HANDLE ||
+    if (windowData->swapchain == VK_NULL_HANDLE ||
         windowData->presentMode != SDL_GPU_PRESENTMODE_VSYNC ||
         windowData->needsSwapchainRecreate) {
         return VULKAN_WAIT_SUCCESS;
     }
 
     const Uint32 maxLatency = renderer->lowLatency ? 1u : renderer->allowedFramesInFlight;
-    if (maxLatency == 0 || windowData->presentId < maxLatency) {
+    if (maxLatency == 0) {
+        return VULKAN_WAIT_SUCCESS;
+    }
+
+    if (!renderer->supportsPresentWait2 && !renderer->supportsPresentWait) {
+        if (!renderer->vsyncPaceFallback ||
+            windowData->refreshDurationNS == 0 ||
+            windowData->fallbackPresentCount < maxLatency) {
+            return VULKAN_WAIT_SUCCESS;
+        }
+        const Uint64 period = windowData->refreshDurationNS;
+        const Uint64 now = SDL_GetTicksNS();
+        if (windowData->nextPacedPresentNS == 0) {
+            windowData->nextPacedPresentNS = now + period;
+            return VULKAN_WAIT_SUCCESS;
+        }
+        if (now < windowData->nextPacedPresentNS) {
+            const Uint64 remainingNS = windowData->nextPacedPresentNS - now;
+            if (timeoutMS == 0) {
+                return VULKAN_WAIT_TIMEOUT;
+            }
+            if (timeoutMS > 0 && remainingNS > SDL_MS_TO_NS((Uint64)timeoutMS)) {
+                SDL_DelayPrecise(SDL_MS_TO_NS((Uint64)timeoutMS));
+                return VULKAN_WAIT_TIMEOUT;
+            }
+            SDL_DelayPrecise(remainingNS);
+            windowData->nextPacedPresentNS += period;
+        } else if (now - windowData->nextPacedPresentNS > period) {
+            windowData->nextPacedPresentNS = now + period;
+        } else {
+            windowData->nextPacedPresentNS += period;
+        }
+        return VULKAN_WAIT_SUCCESS;
+    }
+
+    if (windowData->presentId < maxLatency) {
         return VULKAN_WAIT_SUCCESS;
     }
 
@@ -12527,11 +12611,24 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
         const Uint64 now = SDL_GetTicksNS();
         waitTimeoutNS = (now >= deadlineNS) ? 0 : (deadlineNS - now);
     }
-    const VkResult result = renderer->vkWaitForPresentKHR(
-        renderer->logicalDevice,
-        windowData->swapchain,
-        targetPresentId,
-        waitTimeoutNS);
+    VkResult result;
+    if (renderer->supportsPresentWait2) {
+        VkPresentWait2InfoKHR wait2Info;
+        SDL_zero(wait2Info);
+        wait2Info.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR;
+        wait2Info.presentId = targetPresentId;
+        wait2Info.timeout = waitTimeoutNS;
+        result = renderer->vkWaitForPresent2KHR(
+            renderer->logicalDevice,
+            windowData->swapchain,
+            &wait2Info);
+    } else {
+        result = renderer->vkWaitForPresentKHR(
+            renderer->logicalDevice,
+            windowData->swapchain,
+            targetPresentId,
+            waitTimeoutNS);
+    }
 
     if (result == VK_SUCCESS) {
         windowData->waitedPresentId = targetPresentId;
@@ -13818,10 +13915,11 @@ static bool VULKAN_INTERNAL_Submit(
             entry->swapchain = presentData->windowData->swapchain;
             entry->waitSemaphore = presentData->windowData->renderFinishedSemaphore[presentData->swapchainImageIndex];
             entry->swapchainImageIndex = presentData->swapchainImageIndex;
-            if (renderer->supportsPresentWait) {
+            if (renderer->supportsPresentWait2 || renderer->supportsPresentWait) {
                 presentData->windowData->presentId += 1;
                 entry->presentId = presentData->windowData->presentId;
             }
+            presentData->windowData->fallbackPresentCount += 1;
             presentData->windowData->presentSubmitSeq = submitSeq;
             presentData->windowData->inFlightFences[presentData->windowData->frameCounter] = (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
             (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
@@ -13865,6 +13963,7 @@ static bool VULKAN_INTERNAL_Submit(
         // Present, if applicable
         for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
             VkPresentIdKHR presentIdInfo;
+            VkPresentId2KHR presentId2Info;
             Uint64 nextPresentId = 0;
 
             presentData = &vulkanCommandBuffer->presentDatas[j];
@@ -13879,7 +13978,14 @@ static bool VULKAN_INTERNAL_Submit(
             presentInfo.pImageIndices = &presentData->swapchainImageIndex;
             presentInfo.pResults = NULL;
 
-            if (renderer->supportsPresentWait) {
+            if (renderer->supportsPresentWait2) {
+                nextPresentId = presentData->windowData->presentId + 1;
+                presentId2Info.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+                presentId2Info.pNext = NULL;
+                presentId2Info.swapchainCount = 1;
+                presentId2Info.pPresentIds = &nextPresentId;
+                presentInfo.pNext = &presentId2Info;
+            } else if (renderer->supportsPresentWait) {
                 nextPresentId = presentData->windowData->presentId + 1;
                 presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
                 presentIdInfo.pNext = NULL;
@@ -13893,8 +13999,11 @@ static bool VULKAN_INTERNAL_Submit(
                 &presentInfo);
 
             if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR || presentResult == VK_ERROR_OUT_OF_DATE_KHR) {
-                if (renderer->supportsPresentWait && presentResult != VK_ERROR_OUT_OF_DATE_KHR) {
+                if ((renderer->supportsPresentWait2 || renderer->supportsPresentWait) && presentResult != VK_ERROR_OUT_OF_DATE_KHR) {
                     presentData->windowData->presentId = nextPresentId;
+                }
+                if (presentResult != VK_ERROR_OUT_OF_DATE_KHR) {
+                    presentData->windowData->fallbackPresentCount += 1;
                 }
                 // If presenting, the swapchain is using the in-flight fence
                 presentData->windowData->inFlightFences[presentData->windowData->frameCounter] = (SDL_GPUFence *)vulkanCommandBuffer->inFlightFence;
@@ -14358,6 +14467,9 @@ static inline Uint8 CheckDeviceExtensions(
         else CHECK(EXT_texture_compression_astc_hdr)
         else CHECK(KHR_present_id)
         else CHECK(KHR_present_wait)
+        else CHECK(KHR_present_id2)
+        else CHECK(KHR_present_wait2)
+        else CHECK(GOOGLE_display_timing)
 #undef CHECK
     }
 
@@ -14374,7 +14486,10 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
         supports->MSFT_layered_driver +
         supports->EXT_texture_compression_astc_hdr +
         supports->KHR_present_id +
-        supports->KHR_present_wait);
+        supports->KHR_present_wait +
+        supports->KHR_present_id2 +
+        supports->KHR_present_wait2 +
+        supports->GOOGLE_display_timing);
 }
 
 static inline void CreateDeviceExtensionArray(
@@ -14393,6 +14508,9 @@ static inline void CreateDeviceExtensionArray(
     CHECK(EXT_texture_compression_astc_hdr)
     CHECK(KHR_present_id)
     CHECK(KHR_present_wait)
+    CHECK(KHR_present_id2)
+    CHECK(KHR_present_wait2)
+    CHECK(GOOGLE_display_timing)
 #undef CHECK
 }
 
@@ -15701,15 +15819,34 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
     deviceCreateInfo.enabledLayerCount = 0;
     deviceCreateInfo.ppEnabledLayerNames = NULL;
 
-    // Verify VK_KHR_present_id / VK_KHR_present_wait feature bits before requesting the extensions
+    // Verify VK_KHR_present_id2 / VK_KHR_present_wait2 (preferred) or v1 feature bits before requesting extensions
     bool enablePresentWait = false;
-    if (renderer->supports.KHR_present_id && renderer->supports.KHR_present_wait) {
+    bool enablePresentWait2 = false;
+    bool enableDisplayTiming = (renderer->supports.GOOGLE_display_timing != 0);
+    {
         PFN_vkGetPhysicalDeviceFeatures2KHR getFeatures2Fn =
             (PFN_vkGetPhysicalDeviceFeatures2KHR)vkGetInstanceProcAddr(renderer->instance, "vkGetPhysicalDeviceFeatures2KHR");
         if (!getFeatures2Fn) {
             getFeatures2Fn = renderer->vkGetPhysicalDeviceFeatures2;
         }
-        if (getFeatures2Fn) {
+        if (getFeatures2Fn && renderer->supports.KHR_present_id2 && renderer->supports.KHR_present_wait2) {
+            VkPhysicalDevicePresentWait2FeaturesKHR wait2Features;
+            VkPhysicalDevicePresentId2FeaturesKHR id2Features;
+            VkPhysicalDeviceFeatures2KHR features2;
+            SDL_zero(wait2Features);
+            SDL_zero(id2Features);
+            SDL_zero(features2);
+            wait2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+            id2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+            id2Features.pNext = &wait2Features;
+            features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR;
+            features2.pNext = &id2Features;
+            getFeatures2Fn(renderer->physicalDevice, &features2);
+            if (id2Features.presentId2 == VK_TRUE && wait2Features.presentWait2 == VK_TRUE) {
+                enablePresentWait2 = true;
+            }
+        }
+        if (!enablePresentWait2 && getFeatures2Fn && renderer->supports.KHR_present_id && renderer->supports.KHR_present_wait) {
             VkPhysicalDevicePresentWaitFeaturesKHR waitFeatures;
             VkPhysicalDevicePresentIdFeaturesKHR idFeatures;
             VkPhysicalDeviceFeatures2KHR features2;
@@ -15727,6 +15864,10 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
             }
         }
     }
+    if (!enablePresentWait2) {
+        renderer->supports.KHR_present_id2 = 0;
+        renderer->supports.KHR_present_wait2 = 0;
+    }
     if (!enablePresentWait) {
         renderer->supports.KHR_present_id = 0;
         renderer->supports.KHR_present_wait = 0;
@@ -15739,6 +15880,13 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
                 renderer->supports.KHR_present_id = 0;
             } else if (SDL_strcmp(features->additionalDeviceExtensionNames[i], VK_KHR_PRESENT_WAIT_EXTENSION_NAME) == 0) {
                 renderer->supports.KHR_present_wait = 0;
+            } else if (SDL_strcmp(features->additionalDeviceExtensionNames[i], VK_KHR_PRESENT_ID_2_EXTENSION_NAME) == 0) {
+                renderer->supports.KHR_present_id2 = 0;
+            } else if (SDL_strcmp(features->additionalDeviceExtensionNames[i], VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME) == 0) {
+                renderer->supports.KHR_present_wait2 = 0;
+            } else if (SDL_strcmp(features->additionalDeviceExtensionNames[i], VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME) == 0) {
+                renderer->supports.GOOGLE_display_timing = 0;
+                enableDisplayTiming = true;
             }
         }
     }
@@ -15822,7 +15970,19 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
 
     VkPhysicalDevicePresentIdFeaturesKHR enabledPresentIdFeatures;
     VkPhysicalDevicePresentWaitFeaturesKHR enabledPresentWaitFeatures;
-    if (enablePresentWait) {
+    VkPhysicalDevicePresentId2FeaturesKHR enabledPresentId2Features;
+    VkPhysicalDevicePresentWait2FeaturesKHR enabledPresentWait2Features;
+    if (enablePresentWait2) {
+        SDL_zero(enabledPresentId2Features);
+        SDL_zero(enabledPresentWait2Features);
+        enabledPresentId2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+        enabledPresentId2Features.presentId2 = VK_TRUE;
+        enabledPresentId2Features.pNext = (void *)deviceCreateInfo.pNext;
+        enabledPresentWait2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+        enabledPresentWait2Features.presentWait2 = VK_TRUE;
+        enabledPresentWait2Features.pNext = &enabledPresentId2Features;
+        deviceCreateInfo.pNext = &enabledPresentWait2Features;
+    } else if (enablePresentWait) {
         SDL_zero(enabledPresentIdFeatures);
         SDL_zero(enabledPresentWaitFeatures);
         enabledPresentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
@@ -15902,10 +16062,18 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
         renderer->supportsDrawIndirectCount = (renderer->vkCmdDrawIndirectCountFn != NULL && renderer->vkCmdDrawIndexedIndirectCountFn != NULL);
     }
 
+    if (enablePresentWait2 && renderer->vkGetDeviceProcAddr) {
+        renderer->vkWaitForPresent2KHR = (PFN_vkWaitForPresent2KHR)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkWaitForPresent2KHR");
+        renderer->supportsPresentWait2 = (renderer->vkWaitForPresent2KHR != NULL);
+    }
     if (enablePresentWait && renderer->vkGetDeviceProcAddr) {
         renderer->vkWaitForPresentKHR = (PFN_vkWaitForPresentKHR)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkWaitForPresentKHR");
         renderer->supportsPresentWait = (renderer->vkWaitForPresentKHR != NULL);
     }
+    if (enableDisplayTiming && renderer->vkGetDeviceProcAddr) {
+        renderer->vkGetRefreshCycleDurationGOOGLE = (PFN_vkGetRefreshCycleDurationGOOGLE)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, "vkGetRefreshCycleDurationGOOGLE");
+    }
+    renderer->vsyncPaceFallback = SDL_GetHintBoolean("SDL_GPU_VULKAN_VSYNC_PACE_FALLBACK", true);
 
     renderer->vkGetDeviceQueue(
         renderer->logicalDevice,
