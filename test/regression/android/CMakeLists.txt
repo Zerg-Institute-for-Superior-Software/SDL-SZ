@@ -34,6 +34,7 @@ add_android_regression_test(lifecycle
     SOURCES regress_android_lifecycle.c
     CASES
         messagebox_null_context_and_exception
+        create_window_waits_for_recreated_surface
 )
 
 if(SDL_HAPTIC)

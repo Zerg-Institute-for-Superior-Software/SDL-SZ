@@ -263,6 +263,11 @@ bool Android_WaitActiveAndLockActivity(void)
     return true;
 }
 
+bool Android_IsDestroyed(void)
+{
+    return Android_Destroyed;
+}
+
 void Android_QuitEvents(void)
 {
     Android_EventsInitialized = false;
@@ -285,6 +290,11 @@ bool Android_WaitActiveAndLockActivity(void)
 {
     Android_LockActivityMutex();
     return true;
+}
+
+bool Android_IsDestroyed(void)
+{
+    return false;
 }
 
 void Android_QuitEvents(void)

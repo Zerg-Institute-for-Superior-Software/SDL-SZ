@@ -465,8 +465,93 @@ static void test_messagebox_null_context_and_exception(void)
     SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
 }
 
+static int SDLCALL surface_ready_worker(void *userdata)
+{
+    (void)userdata;
+    SDL_Delay(40);
+    Android_SetScreenResolution(1280, 720, 1280, 720, 2.0f, 60.0f);
+    SDL_SetAtomicInt(&fake_surface_available, 1);
+    SDL_JAVA_INTERFACE(onNativeSurfaceCreated)(&fake_env, fake_activity);
+    SDL_JAVA_INTERFACE(onNativeSurfaceChanged)(&fake_env, fake_activity);
+    return 0;
+}
+
+static int SDLCALL destroy_during_window_wait_worker(void *userdata)
+{
+    (void)userdata;
+    SDL_Delay(30);
+    SDL_JAVA_INTERFACE(nativeSendQuit)(&fake_env, fake_activity);
+    return 0;
+}
+
+/* Android_CreateWindow() must wait for a replacement SDLSurface arriving during Activity
+ * recreation (SDL_ANDROID_ALLOW_RECREATE_ACTIVITY=1), and abort promptly on activity destroy (#27). */
+static void test_create_window_waits_for_recreated_surface(void)
+{
+    SDL_Window *window;
+    SDL_Thread *worker;
+    Uint64 start_ms, elapsed_ms;
+
+    /* Case 1: Surface arrives asynchronously 40ms after Android_CreateWindow() begins */
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    init_fake_android();
+    Android_InitEvents();
+    Android_Window = NULL;
+    Android_SurfaceWidth = 640;
+    Android_SurfaceHeight = 480;
+    SDL_SetAtomicInt(&fake_surface_available, 0);
+
+    window = SDL_CreateWindow("android", 640, 480, 0);
+    REQUIRE(window != NULL);
+
+    worker = SDL_CreateThread(surface_ready_worker, "SurfaceReady", NULL);
+    REQUIRE(worker != NULL);
+    CHECK(Android_CreateWindow(SDL_GetVideoDevice(), window, 0));
+    SDL_WaitThread(worker, NULL);
+
+    CHECK(Android_Window == window);
+    CHECK_INT(window->w, 1280);
+    CHECK_INT(window->h, 720);
+    CHECK_INT(fake_native_window.refcount, 1);
+    CHECK(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL) == &fake_native_window);
+
+    Android_DestroyWindow(SDL_GetVideoDevice(), window);
+    CHECK(Android_Window == NULL);
+    CHECK_INT(fake_native_window.refcount, 0);
+    SDL_DestroyWindow(window);
+    Android_QuitEvents();
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+    SDL_Quit();
+
+    /* Case 2: Activity destroyed while waiting for surface must abort promptly instead of timing out */
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    init_fake_android();
+    Android_InitEvents();
+    Android_Window = NULL;
+    SDL_SetAtomicInt(&fake_surface_available, 0);
+
+    window = SDL_CreateWindow("android", 640, 480, 0);
+    REQUIRE(window != NULL);
+
+    worker = SDL_CreateThread(destroy_during_window_wait_worker, "DestroyWait", NULL);
+    REQUIRE(worker != NULL);
+    start_ms = SDL_GetTicks();
+    CHECK(!Android_CreateWindow(SDL_GetVideoDevice(), window, 0));
+    elapsed_ms = SDL_GetTicks() - start_ms;
+    SDL_WaitThread(worker, NULL);
+
+    CHECK(elapsed_ms < 1000);
+    CHECK(Android_Window == NULL);
+    CHECK(Android_IsDestroyed());
+    SDL_DestroyWindow(window);
+    Android_QuitEvents();
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_null_context_and_exception", test_messagebox_null_context_and_exception },
+    { "create_window_waits_for_recreated_surface", test_create_window_waits_for_recreated_surface },
     { NULL, NULL }
 };
 

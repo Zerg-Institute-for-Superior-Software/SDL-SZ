@@ -482,6 +482,18 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 boolean allow_recreate = SDLActivity.nativeAllowRecreateActivity();
                 if (allow_recreate) {
                     Log.v(TAG, "activity re-created // run_count: " + run_count);
+                    // Stop any previous SDLThread from the prior Activity instance before
+                    // SDL.initialize() resets mSDLThread = null, preventing two concurrent
+                    // native main threads from racing on surface/window creation.
+                    Thread prevThread = SDLActivity.mSDLThread;
+                    if (prevThread != null && prevThread.isAlive()) {
+                        SDLActivity.nativeSendQuit();
+                        try {
+                            prevThread.join(1000);
+                        } catch (InterruptedException e) {
+                            Log.v(TAG, "Problem stopping previous SDLThread during recreate: " + e);
+                        }
+                    }
                 } else {
                     Log.v(TAG, "activity finished // run_count: " + run_count);
                     System.exit(0);

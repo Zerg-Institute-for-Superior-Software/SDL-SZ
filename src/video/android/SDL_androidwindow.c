@@ -71,6 +71,37 @@ bool Android_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
 
     data->native_window = Android_JNI_GetNativeWindow();
     if (!data->native_window) {
+        /* During Activity recreation (SDL_ANDROID_ALLOW_RECREATE_ACTIVITY=1),
+         * the replacement SDLSurface may not be created yet when Android_CreateWindow()
+         * runs. Release the activity mutex and wait briefly for surface creation while
+         * continuing to pump lifecycle events so surface arrival or activity destruction
+         * unblocks immediately. */
+        const Uint64 deadlineNS = SDL_GetTicksNS() + SDL_MS_TO_NS(2000);
+        while (!data->native_window && !Android_IsDestroyed()) {
+            const Uint64 now = SDL_GetTicksNS();
+            if (now >= deadlineNS) {
+                break;
+            }
+            const Sint64 waitNS = (Sint64)SDL_min(deadlineNS - now, (Uint64)SDL_MS_TO_NS(50));
+            Android_UnlockActivityMutex();
+            Android_PumpEvents(waitNS);
+            if (!Android_WaitActiveAndLockActivity()) {
+                SDL_free(data);
+                return false;
+            }
+            if (Android_Window) {
+                SDL_free(data);
+                result = SDL_SetError("Android only supports one window");
+                goto endfunction;
+            }
+            data->native_window = Android_JNI_GetNativeWindow();
+        }
+        if (data->native_window) {
+            window->w = Android_SurfaceWidth;
+            window->h = Android_SurfaceHeight;
+        }
+    }
+    if (!data->native_window) {
         SDL_free(data);
         result = SDL_SetError("Could not fetch native window");
         goto endfunction;

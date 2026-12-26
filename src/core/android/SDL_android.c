@@ -1364,6 +1364,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeSurfaceCreated)(JNIEnv *env, j
     }
 
     SDL_UnlockMutex(Android_ActivityMutex);
+    Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 }
 
 // Called from surfaceChanged()
@@ -1391,6 +1392,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeSurfaceChanged)(JNIEnv *env, j
     }
 
     SDL_UnlockMutex(Android_ActivityMutex);
+    Android_SendLifecycleEvent(SDL_ANDROID_LIFECYCLE_WAKE);
 }
 
 // Called from surfaceDestroyed()
