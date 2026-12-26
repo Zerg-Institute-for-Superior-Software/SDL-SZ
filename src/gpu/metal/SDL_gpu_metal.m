@@ -1624,6 +1624,12 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
         default:
             break;
         }
+        if (plane > 0) {
+            size_t planeCount = CVPixelBufferGetPlaneCount(pixelbuffer);
+            if (planeCount == 0 || (size_t)plane >= planeCount) {
+                SET_STRING_ERROR_AND_RETURN("CVPixelBuffer plane index out of range", NULL);
+            }
+        }
     } else {
         surface = (IOSurfaceRef)SDL_GetPointerProperty(
             createinfo->props,
@@ -1638,6 +1644,15 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
                 SET_STRING_ERROR_AND_RETURN("IOSurface plane index must be non-negative", NULL);
             }
             plane = (NSUInteger)requestedPlane;
+        }
+    }
+
+    if (surface != NULL) {
+        if (createinfo->type != SDL_GPU_TEXTURETYPE_2D ||
+            createinfo->sample_count != SDL_GPU_SAMPLECOUNT_1 ||
+            createinfo->num_levels != 1 ||
+            createinfo->layer_count_or_depth != 1) {
+            SET_STRING_ERROR_AND_RETURN("IOSurface-backed Metal textures must be non-MSAA 2D textures with 1 mip level and 1 layer", NULL);
         }
     }
 
@@ -1691,8 +1706,7 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
         texture = [renderer->device newTextureWithDescriptor:textureDescriptor];
     }
     if (texture == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to create MTLTexture!");
-        return NULL;
+        SET_STRING_ERROR_AND_RETURN("Failed to create MTLTexture!", NULL);
     }
 
     metalTexture = (MetalTexture *)SDL_calloc(1, sizeof(MetalTexture));
@@ -1733,7 +1747,7 @@ static SDL_GPUTexture *METAL_CreateTexture(
             SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING, NULL));
 
         if (texture == NULL) {
-            SET_STRING_ERROR_AND_RETURN("Failed to create texture", NULL);
+            return NULL;
         }
 
         container = SDL_calloc(1, sizeof(MetalTextureContainer));

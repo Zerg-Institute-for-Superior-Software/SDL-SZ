@@ -958,6 +958,7 @@ struct D3D12Renderer
     SDL_SharedObject *d3d11_dll;
     ID3D11On12Device *d3d11on12Device;
     ID3D11DeviceContext2 *d3d11DeviceContext2;
+    SDL_Mutex *d3d11on12Lock;
 #endif
 #ifdef USE_PIX_RUNTIME
     SDL_SharedObject *winpixeventruntime_dll;
@@ -1539,6 +1540,9 @@ static void D3D12_INTERNAL_DestroySharedKeyedMutex(
     D3D12Renderer *renderer,
     IDXGIKeyedMutex *keyed_mutex)
 {
+    if (renderer != NULL && renderer->d3d11on12Lock != NULL) {
+        SDL_LockMutex(renderer->d3d11on12Lock);
+    }
     if (renderer != NULL && renderer->d3d11on12Device != NULL && renderer->d3d11DeviceContext2 != NULL) {
         ID3D11Resource *resource = NULL;
         HRESULT res = IDXGIKeyedMutex_QueryInterface(keyed_mutex, D3D_GUID(D3D_IID_ID3D11Resource), (void **)&resource);
@@ -1552,6 +1556,9 @@ static void D3D12_INTERNAL_DestroySharedKeyedMutex(
         }
     }
     IDXGIKeyedMutex_Release(keyed_mutex);
+    if (renderer != NULL && renderer->d3d11on12Lock != NULL) {
+        SDL_UnlockMutex(renderer->d3d11on12Lock);
+    }
 }
 #endif
 
@@ -1947,6 +1954,9 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
     SDL_DestroyMutex(renderer->windowLock);
     SDL_DestroyMutex(renderer->fenceLock);
     SDL_DestroyMutex(renderer->disposeLock);
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    SDL_DestroyMutex(renderer->d3d11on12Lock);
+#endif
 #ifdef HAVE_GPU_OPENXR
     if (renderer->xr) {
         // The app doesn't get the instance if the device couldn't be created
@@ -3405,16 +3415,78 @@ static void D3D12_INTERNAL_ComputeGraphicsPSOKey(
         D3D12_INTERNAL_HashBytes(&h1, &h2, &el->InstanceDataStepRate, sizeof(el->InstanceDataStepRate));
     }
 
-    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->BlendState, sizeof(desc->BlendState));
+    /* Hash each scalar field explicitly (never raw structs that may contain padding bytes). */
+    {
+        Uint32 blendHeader[2];
+        blendHeader[0] = desc->BlendState.AlphaToCoverageEnable ? 1u : 0u;
+        blendHeader[1] = desc->BlendState.IndependentBlendEnable ? 1u : 0u;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, blendHeader, sizeof(blendHeader));
+        for (UINT i = 0; i < 8; i += 1) {
+            const D3D12_RENDER_TARGET_BLEND_DESC *rt = &desc->BlendState.RenderTarget[i];
+            Uint32 rtFields[10];
+            rtFields[0] = rt->BlendEnable ? 1u : 0u;
+            rtFields[1] = rt->LogicOpEnable ? 1u : 0u;
+            rtFields[2] = (Uint32)rt->SrcBlend;
+            rtFields[3] = (Uint32)rt->DestBlend;
+            rtFields[4] = (Uint32)rt->BlendOp;
+            rtFields[5] = (Uint32)rt->SrcBlendAlpha;
+            rtFields[6] = (Uint32)rt->DestBlendAlpha;
+            rtFields[7] = (Uint32)rt->BlendOpAlpha;
+            rtFields[8] = (Uint32)rt->LogicOp;
+            rtFields[9] = (Uint32)rt->RenderTargetWriteMask;
+            D3D12_INTERNAL_HashBytes(&h1, &h2, rtFields, sizeof(rtFields));
+        }
+    }
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->SampleMask, sizeof(desc->SampleMask));
-    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->RasterizerState, sizeof(desc->RasterizerState));
-    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->DepthStencilState, sizeof(desc->DepthStencilState));
+    {
+        Uint32 rastFields[12];
+        Uint32 depthBiasClampBits = 0;
+        Uint32 slopeBiasBits = 0;
+        SDL_memcpy(&depthBiasClampBits, &desc->RasterizerState.DepthBiasClamp, sizeof(depthBiasClampBits));
+        SDL_memcpy(&slopeBiasBits, &desc->RasterizerState.SlopeScaledDepthBias, sizeof(slopeBiasBits));
+        rastFields[0] = (Uint32)desc->RasterizerState.FillMode;
+        rastFields[1] = (Uint32)desc->RasterizerState.CullMode;
+        rastFields[2] = desc->RasterizerState.FrontCounterClockwise ? 1u : 0u;
+        rastFields[3] = (Uint32)desc->RasterizerState.DepthBias;
+        rastFields[4] = depthBiasClampBits;
+        rastFields[5] = slopeBiasBits;
+        rastFields[6] = desc->RasterizerState.DepthClipEnable ? 1u : 0u;
+        rastFields[7] = desc->RasterizerState.MultisampleEnable ? 1u : 0u;
+        rastFields[8] = desc->RasterizerState.AntialiasedLineEnable ? 1u : 0u;
+        rastFields[9] = (Uint32)desc->RasterizerState.ForcedSampleCount;
+        rastFields[10] = (Uint32)desc->RasterizerState.ConservativeRaster;
+        rastFields[11] = 0u;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, rastFields, sizeof(rastFields));
+    }
+    {
+        Uint32 dsFields[14];
+        dsFields[0] = desc->DepthStencilState.DepthEnable ? 1u : 0u;
+        dsFields[1] = (Uint32)desc->DepthStencilState.DepthWriteMask;
+        dsFields[2] = (Uint32)desc->DepthStencilState.DepthFunc;
+        dsFields[3] = desc->DepthStencilState.StencilEnable ? 1u : 0u;
+        dsFields[4] = (Uint32)desc->DepthStencilState.StencilReadMask;
+        dsFields[5] = (Uint32)desc->DepthStencilState.StencilWriteMask;
+        dsFields[6] = (Uint32)desc->DepthStencilState.FrontFace.StencilFailOp;
+        dsFields[7] = (Uint32)desc->DepthStencilState.FrontFace.StencilDepthFailOp;
+        dsFields[8] = (Uint32)desc->DepthStencilState.FrontFace.StencilPassOp;
+        dsFields[9] = (Uint32)desc->DepthStencilState.FrontFace.StencilFunc;
+        dsFields[10] = (Uint32)desc->DepthStencilState.BackFace.StencilFailOp;
+        dsFields[11] = (Uint32)desc->DepthStencilState.BackFace.StencilDepthFailOp;
+        dsFields[12] = (Uint32)desc->DepthStencilState.BackFace.StencilPassOp;
+        dsFields[13] = (Uint32)desc->DepthStencilState.BackFace.StencilFunc;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, dsFields, sizeof(dsFields));
+    }
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->IBStripCutValue, sizeof(desc->IBStripCutValue));
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->PrimitiveTopologyType, sizeof(desc->PrimitiveTopologyType));
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->NumRenderTargets, sizeof(desc->NumRenderTargets));
     D3D12_INTERNAL_HashBytes(&h1, &h2, desc->RTVFormats, sizeof(desc->RTVFormats));
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->DSVFormat, sizeof(desc->DSVFormat));
-    D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->SampleDesc, sizeof(desc->SampleDesc));
+    {
+        Uint32 sampleFields[2];
+        sampleFields[0] = (Uint32)desc->SampleDesc.Count;
+        sampleFields[1] = (Uint32)desc->SampleDesc.Quality;
+        D3D12_INTERNAL_HashBytes(&h1, &h2, sampleFields, sizeof(sampleFields));
+    }
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->NodeMask, sizeof(desc->NodeMask));
     D3D12_INTERNAL_HashBytes(&h1, &h2, &desc->Flags, sizeof(desc->Flags));
 
@@ -3569,7 +3641,8 @@ static void D3D12_INTERNAL_ConvertBlendState(
             0xF;
 
         D3D12_RENDER_TARGET_BLEND_DESC rtBlendDesc;
-        rtBlendDesc.BlendEnable = sdlBlendState.enable_blend;
+        SDL_zero(rtBlendDesc);
+        rtBlendDesc.BlendEnable = sdlBlendState.enable_blend ? TRUE : FALSE;
         rtBlendDesc.LogicOpEnable = FALSE;
         rtBlendDesc.SrcBlend = SDLToD3D12_BlendFactor[sdlBlendState.src_color_blendfactor];
         rtBlendDesc.DestBlend = SDLToD3D12_BlendFactor[sdlBlendState.dst_color_blendfactor];
@@ -3827,17 +3900,18 @@ static void D3D12_INTERNAL_BuildPipelineCacheFingerprint(
         LARGE_INTEGER umdVersion;
         SDL_zero(adapterDesc);
         SDL_zero(umdVersion);
+        /* Use reboot-persistent adapter + driver + arch identity (never ephemeral per-boot AdapterLuid). */
         if (SUCCEEDED(IDXGIAdapter1_GetDesc1(renderer->adapter, &adapterDesc))) {
-            SDL_GPU_WriteU32LE(outFingerprint + 0, (Uint32)adapterDesc.AdapterLuid.LowPart);
-            SDL_GPU_WriteU32LE(outFingerprint + 4, (Uint32)adapterDesc.AdapterLuid.HighPart);
-            SDL_GPU_WriteU32LE(outFingerprint + 8, (Uint32)adapterDesc.VendorId);
-            SDL_GPU_WriteU32LE(outFingerprint + 12, (Uint32)adapterDesc.DeviceId);
-            SDL_GPU_WriteU32LE(outFingerprint + 16, (Uint32)adapterDesc.SubSysId);
-            SDL_GPU_WriteU32LE(outFingerprint + 20, (Uint32)adapterDesc.Revision);
+            SDL_GPU_WriteU32LE(outFingerprint + 0, (Uint32)adapterDesc.VendorId);
+            SDL_GPU_WriteU32LE(outFingerprint + 4, (Uint32)adapterDesc.DeviceId);
+            SDL_GPU_WriteU32LE(outFingerprint + 8, (Uint32)adapterDesc.SubSysId);
+            SDL_GPU_WriteU32LE(outFingerprint + 12, (Uint32)adapterDesc.Revision);
+            SDL_GPU_WriteU32LE(outFingerprint + 24, (Uint32)adapterDesc.Flags);
         }
         if (SUCCEEDED(IDXGIAdapter1_CheckInterfaceSupport(renderer->adapter, D3D_GUID(D3D_IID_IDXGIDevice), &umdVersion))) {
-            SDL_GPU_WriteU64LE(outFingerprint + 24, (Uint64)umdVersion.QuadPart);
+            SDL_GPU_WriteU64LE(outFingerprint + 16, (Uint64)umdVersion.QuadPart);
         }
+        SDL_GPU_WriteU32LE(outFingerprint + 28, (Uint32)sizeof(void *));
     }
 #else
     LUID luid;
@@ -4063,18 +4137,16 @@ static SDL_GPUShader *D3D12_CreateShader(
 }
 
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
-static bool D3D12_INTERNAL_EnsureD3D11on12(D3D12Renderer *renderer)
+/* Caller MUST hold renderer->d3d11on12Lock */
+static bool D3D12_INTERNAL_EnsureD3D11on12Locked(D3D12Renderer *renderer)
 {
-    SDL_LockMutex(renderer->disposeLock);
     if (renderer->d3d11on12Device != NULL) {
-        SDL_UnlockMutex(renderer->disposeLock);
         return true;
     }
 
     if (renderer->d3d11_dll == NULL) {
         renderer->d3d11_dll = SDL_LoadObject("d3d11.dll");
         if (renderer->d3d11_dll == NULL) {
-            SDL_UnlockMutex(renderer->disposeLock);
             return false;
         }
     }
@@ -4082,7 +4154,6 @@ static bool D3D12_INTERNAL_EnsureD3D11on12(D3D12Renderer *renderer)
     PFN_D3D11ON12_CREATE_DEVICE D3D11On12CreateDeviceFunc =
         (PFN_D3D11ON12_CREATE_DEVICE)SDL_LoadFunction(renderer->d3d11_dll, "D3D11On12CreateDevice");
     if (D3D11On12CreateDeviceFunc == NULL) {
-        SDL_UnlockMutex(renderer->disposeLock);
         return false;
     }
 
@@ -4103,8 +4174,6 @@ static bool D3D12_INTERNAL_EnsureD3D11on12(D3D12Renderer *renderer)
         &d3d11DeviceContext,
         &d3dFeatureLevel);
     if (FAILED(res)) {
-        SDL_UnlockMutex(renderer->disposeLock);
-        D3D12_INTERNAL_SetError(renderer, "Couldn't create D3D11on12 device", res);
         return false;
     }
 
@@ -4112,8 +4181,6 @@ static bool D3D12_INTERNAL_EnsureD3D11on12(D3D12Renderer *renderer)
     ID3D11Device_Release(d3d11Device);
     if (FAILED(res)) {
         ID3D11DeviceContext_Release(d3d11DeviceContext);
-        SDL_UnlockMutex(renderer->disposeLock);
-        D3D12_INTERNAL_SetError(renderer, "Couldn't query ID3D11On12Device interface", res);
         return false;
     }
 
@@ -4122,12 +4189,9 @@ static bool D3D12_INTERNAL_EnsureD3D11on12(D3D12Renderer *renderer)
     if (FAILED(res)) {
         ID3D11On12Device_Release(renderer->d3d11on12Device);
         renderer->d3d11on12Device = NULL;
-        SDL_UnlockMutex(renderer->disposeLock);
-        D3D12_INTERNAL_SetError(renderer, "Couldn't query ID3D11DeviceContext2 interface", res);
         return false;
     }
 
-    SDL_UnlockMutex(renderer->disposeLock);
     return true;
 }
 
@@ -4140,7 +4204,13 @@ static IDXGIKeyedMutex *D3D12_INTERNAL_TryCreateSharedKeyedMutex(
     D3D11_RESOURCE_FLAGS resourceFlags;
     HRESULT res;
 
-    if (!D3D12_INTERNAL_EnsureD3D11on12(renderer)) {
+    if (renderer->d3d11on12Lock == NULL) {
+        return NULL;
+    }
+
+    SDL_LockMutex(renderer->d3d11on12Lock);
+    if (!D3D12_INTERNAL_EnsureD3D11on12Locked(renderer)) {
+        SDL_UnlockMutex(renderer->d3d11on12Lock);
         return NULL;
     }
 
@@ -4156,6 +4226,7 @@ static IDXGIKeyedMutex *D3D12_INTERNAL_TryCreateSharedKeyedMutex(
         D3D_GUID(D3D_IID_ID3D11Texture2D),
         (void **)&d3d11Texture);
     if (FAILED(res) || d3d11Texture == NULL) {
+        SDL_UnlockMutex(renderer->d3d11on12Lock);
         return NULL;
     }
 
@@ -4165,10 +4236,12 @@ static IDXGIKeyedMutex *D3D12_INTERNAL_TryCreateSharedKeyedMutex(
         ID3D11On12Device_ReleaseWrappedResources(renderer->d3d11on12Device, &res11, 1);
         ID3D11Texture2D_Release(d3d11Texture);
         ID3D11DeviceContext2_Flush(renderer->d3d11DeviceContext2);
+        SDL_UnlockMutex(renderer->d3d11on12Lock);
         return NULL;
     }
 
     ID3D11Texture2D_Release(d3d11Texture);
+    SDL_UnlockMutex(renderer->d3d11on12Lock);
     return keyed_mutex;
 }
 #endif
@@ -4228,6 +4301,25 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
         texture->resource = handle;
         texture->isShared = true;
 
+        ID3D12Resource_GetDesc(handle, &sharedDesc);
+        {
+            const bool is3D = (createinfo->type == SDL_GPU_TEXTURETYPE_3D);
+            const D3D12_RESOURCE_DIMENSION expectedDim = is3D ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            if (sharedDesc.Dimension != expectedDim ||
+                createinfo->num_levels == 0 ||
+                createinfo->num_levels > sharedDesc.MipLevels ||
+                createinfo->layer_count_or_depth == 0 ||
+                createinfo->layer_count_or_depth > sharedDesc.DepthOrArraySize ||
+                SDLToD3D12_SampleCount[createinfo->sample_count] != sharedDesc.SampleDesc.Count ||
+                ((createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) && !(sharedDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) ||
+                ((createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) && !(sharedDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) ||
+                (needsUAV && !(sharedDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))) {
+                D3D12_INTERNAL_DestroyTexture(texture);
+                SDL_SetError("DXGI shared texture descriptor is incompatible with SDL_GPUTextureCreateInfo");
+                return NULL;
+            }
+        }
+
         // Optional D3D11 keyed-mutex sync: succeeds for D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
         // handles, and cleanly returns NULL for non-keyed-mutex D3D12/D3D11 NT shared handles.
         texture->keyed_mutex = D3D12_INTERNAL_TryCreateSharedKeyedMutex(renderer, handle);
@@ -4242,7 +4334,6 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             IDXGIKeyedMutex_ReleaseSync(texture->keyed_mutex, 0);
         }
 
-        ID3D12Resource_GetDesc(handle, &sharedDesc);
         switch (sharedDesc.Format) {
         case DXGI_FORMAT_NV12:
             if (createinfo->format == SDL_GPU_TEXTUREFORMAT_R8G8_UNORM) {
@@ -4388,7 +4479,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             srvDesc.Texture2DArray.FirstArraySlice = 0;
             srvDesc.Texture2DArray.ArraySize = layerCount;
             srvDesc.Texture2DArray.ResourceMinLODClamp = 0;
-            srvDesc.Texture2DArray.PlaneSlice = 0;
+            srvDesc.Texture2DArray.PlaneSlice = planeSlice;
         } else if (createinfo->type == SDL_GPU_TEXTURETYPE_3D) {
             srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
             srvDesc.Texture3D.MipLevels = createinfo->num_levels;
@@ -4447,7 +4538,12 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             texture->subresources[subresourceIndex].layer = layerIndex;
             texture->subresources[subresourceIndex].level = levelIndex;
             texture->subresources[subresourceIndex].depth = levelDepth;
-            texture->subresources[subresourceIndex].index = subresourceIndex;
+            texture->subresources[subresourceIndex].index = D3D12_INTERNAL_CalcSubresourceWithPlane(
+                levelIndex,
+                layerIndex,
+                planeSlice,
+                createinfo->num_levels,
+                layerCount);
 
             texture->subresources[subresourceIndex].rtvHandles = NULL;
             texture->subresources[subresourceIndex].uavHandle.heap = NULL;
@@ -4479,7 +4575,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                         rtvDesc.Texture2DArray.MipSlice = levelIndex;
                         rtvDesc.Texture2DArray.FirstArraySlice = layerIndex;
                         rtvDesc.Texture2DArray.ArraySize = 1;
-                        rtvDesc.Texture2DArray.PlaneSlice = 0;
+                        rtvDesc.Texture2DArray.PlaneSlice = planeSlice;
                     } else if (createinfo->type == SDL_GPU_TEXTURETYPE_3D) {
                         rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
                         rtvDesc.Texture3D.MipSlice = levelIndex;
@@ -4490,7 +4586,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                     } else {
                         rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
                         rtvDesc.Texture2D.MipSlice = levelIndex;
-                        rtvDesc.Texture2D.PlaneSlice = 0;
+                        rtvDesc.Texture2D.PlaneSlice = planeSlice;
                     }
 
                     ID3D12Device_CreateRenderTargetView(
@@ -4554,7 +4650,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                     uavDesc.Texture2DArray.MipSlice = levelIndex;
                     uavDesc.Texture2DArray.FirstArraySlice = layerIndex;
                     uavDesc.Texture2DArray.ArraySize = 1;
-                    uavDesc.Texture2DArray.PlaneSlice = 0;
+                    uavDesc.Texture2DArray.PlaneSlice = planeSlice;
                 } else if (createinfo->type == SDL_GPU_TEXTURETYPE_3D) {
                     uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
                     uavDesc.Texture3D.MipSlice = levelIndex;
@@ -4563,7 +4659,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
                 } else {
                     uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
                     uavDesc.Texture2D.MipSlice = levelIndex;
-                    uavDesc.Texture2D.PlaneSlice = 0;
+                    uavDesc.Texture2D.PlaneSlice = planeSlice;
                 }
 
                 ID3D12Device_CreateUnorderedAccessView(
@@ -12705,7 +12801,7 @@ static SDL_GPUNativeIOResult D3D12_NativeGPUIOLoadTexture(
         SDL_DSTORAGE_REQUEST_SOURCE_FILE,
         SDL_DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION);
     req.Destination.Texture.Resource = tex->resource;
-    req.Destination.Texture.SubresourceIndex = subIdx;
+    req.Destination.Texture.SubresourceIndex = sub->index;
     req.Destination.Texture.Region.left = info->dst_region.x;
     req.Destination.Texture.Region.top = info->dst_region.y;
     req.Destination.Texture.Region.front = info->dst_region.z;
@@ -13391,6 +13487,13 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
     renderer->windowLock = SDL_CreateMutex();
     renderer->fenceLock = SDL_CreateMutex();
     renderer->disposeLock = SDL_CreateMutex();
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    renderer->d3d11on12Lock = SDL_CreateMutex();
+    if (!renderer->d3d11on12Lock) {
+        D3D12_INTERNAL_DestroyRenderer(renderer);
+        return NULL;
+    }
+#endif
 
     renderer->debug_mode = debugMode;
     renderer->allowedFramesInFlight = 2;

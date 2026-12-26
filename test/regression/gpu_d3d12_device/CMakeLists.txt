@@ -27,5 +27,7 @@ add_sdl_regression_test(gpu_d3d12_device
         structured_buffer_stride
         wait_for_fences_timeout
         pipeline_cache_roundtrip
+        pipeline_cache_determinism_and_concurrency
         shared_dxgi_textures
+        shared_dxgi_nv12_plane_slice
 )

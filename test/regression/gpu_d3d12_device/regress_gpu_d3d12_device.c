@@ -2582,6 +2582,522 @@ static void shared_dxgi_textures(void)
     DestroyDevice(device);
 }
 
+static volatile Uint8 g_stack_sink = 0;
+
+static void dirty_stack_with_byte(Uint8 fill)
+{
+    volatile Uint8 scratch[4096];
+    for (size_t i = 0; i < sizeof(scratch); ++i) {
+        scratch[i] = fill;
+    }
+    g_stack_sink = scratch[fill];
+}
+
+typedef struct ConcurrentCacheThreadArgs
+{
+    SDL_GPUDevice *device;
+    SDL_GPUPipelineCache *cache;
+    SDL_GPUShader *v_shader;
+    SDL_GPUShader *f_shader;
+    const Uint8 *cs_code;
+    size_t cs_size;
+    int worker_id;
+    bool ok;
+} ConcurrentCacheThreadArgs;
+
+static int SDLCALL concurrent_pipeline_cache_worker(void *userdata)
+{
+    ConcurrentCacheThreadArgs *args = (ConcurrentCacheThreadArgs *)userdata;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo gfx_info;
+    SDL_GPUComputePipelineCreateInfo cmp_info;
+
+    args->ok = false;
+    if (props == 0 ||
+        !SDL_SetPointerProperty(props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER, args->cache) ||
+        !SDL_SetPointerProperty(props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_PIPELINE_CACHE_POINTER, args->cache)) {
+        if (props != 0) {
+            SDL_DestroyProperties(props);
+        }
+        return 1;
+    }
+
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    target.blend_state.enable_blend = (args->worker_id & 1) != 0;
+    target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+    target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+    target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_zero(gfx_info);
+    gfx_info.vertex_shader = args->v_shader;
+    gfx_info.fragment_shader = args->f_shader;
+    gfx_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    gfx_info.target_info.color_target_descriptions = &target;
+    gfx_info.target_info.num_color_targets = 1;
+    gfx_info.props = props;
+
+    SDL_zero(cmp_info);
+    cmp_info.code = args->cs_code;
+    cmp_info.code_size = args->cs_size;
+    cmp_info.entrypoint = "main";
+    cmp_info.format = SDL_GPU_SHADERFORMAT_DXBC;
+    cmp_info.num_readwrite_storage_buffers = 1;
+    cmp_info.threadcount_x = cmp_info.threadcount_y = cmp_info.threadcount_z = 1;
+    cmp_info.props = props;
+
+    for (int iter = 0; iter < 6; ++iter) {
+        SDL_GPUGraphicsPipeline *gp;
+        SDL_GPUComputePipeline *cp;
+        void *snap;
+        size_t snap_size = 0;
+
+        dirty_stack_with_byte((Uint8)(0x30 + args->worker_id * 17 + iter));
+        gp = SDL_CreateGPUGraphicsPipeline(args->device, &gfx_info);
+        if (!gp) {
+            SDL_DestroyProperties(props);
+            return 1;
+        }
+        cp = SDL_CreateGPUComputePipeline(args->device, &cmp_info);
+        if (!cp) {
+            SDL_ReleaseGPUGraphicsPipeline(args->device, gp);
+            SDL_DestroyProperties(props);
+            return 1;
+        }
+        snap = SDL_GetGPUPipelineCacheData(args->device, args->cache, &snap_size);
+        if (!snap || snap_size <= SDL_GPU_PIPELINECACHE_HEADER_SIZE) {
+            SDL_free(snap);
+            SDL_ReleaseGPUComputePipeline(args->device, cp);
+            SDL_ReleaseGPUGraphicsPipeline(args->device, gp);
+            SDL_DestroyProperties(props);
+            return 1;
+        }
+        SDL_free(snap);
+        SDL_ReleaseGPUComputePipeline(args->device, cp);
+        SDL_ReleaseGPUGraphicsPipeline(args->device, gp);
+    }
+
+    SDL_DestroyProperties(props);
+    args->ok = true;
+    return 0;
+}
+
+static void pipeline_cache_determinism_and_concurrency(void)
+{
+    static const char vertex_source[] =
+        "float4 main(uint id : SV_VertexID) : SV_Position {\n"
+        "    float2 pos[3] = { float2(-1, -1), float2(-1, 3), float2(3, -1) };\n"
+        "    return float4(pos[id], 0, 1);\n"
+        "}\n";
+    static const char fragment_source[] =
+        "float4 main() : SV_Target0 {\n"
+        "    return float4(0.5, 0.25, 0.75, 1.0);\n"
+        "}\n";
+    static const char compute_source[] =
+        "RWByteAddressBuffer dst : register(u0, space1);\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void main(uint3 id : SV_DispatchThreadID) {\n"
+        "    dst.Store(0, 0x12345678u);\n"
+        "}\n";
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_GPUPipelineCache *cache1;
+    SDL_GPUPipelineCache *cache2;
+    SDL_GPUPipelineCacheCreateInfo cache_info;
+    SDL_PropertiesID props;
+    ShaderResources empty_res;
+    SDL_GPUShader *v_shader;
+    SDL_GPUShader *f_shader;
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo gfx_info;
+    SDL_GPUGraphicsPipeline *gfx_pipe1;
+    ID3DBlob *cs_blob;
+    void *blob = NULL;
+    size_t blob_size = 0;
+
+    SDL_zero(empty_res);
+    cache1 = SDL_CreateGPUPipelineCache(device, NULL);
+    REQUIRE(cache1 != NULL);
+
+    /* 1. Verify persistent fingerprint uses stable hardware/driver IDs, NOT ephemeral per-boot AdapterLuid */
+    if (renderer->adapter != NULL) {
+        DXGI_ADAPTER_DESC1 ad;
+        Uint8 *fp = ((D3D12PipelineCache *)cache1)->fingerprint;
+        SDL_zero(ad);
+        REQUIRE(SUCCEEDED(IDXGIAdapter1_GetDesc1(renderer->adapter, &ad)));
+        CHECK_INT((int)SDL_GPU_ReadU32LE(fp + 0), (int)ad.VendorId);
+        CHECK_INT((int)SDL_GPU_ReadU32LE(fp + 4), (int)ad.DeviceId);
+        CHECK_INT((int)SDL_GPU_ReadU32LE(fp + 8), (int)ad.SubSysId);
+        CHECK_INT((int)SDL_GPU_ReadU32LE(fp + 12), (int)ad.Revision);
+    }
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER, cache1));
+
+    v_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, vertex_source, empty_res);
+    f_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment_source, empty_res);
+
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_zero(gfx_info);
+    gfx_info.vertex_shader = v_shader;
+    gfx_info.fragment_shader = f_shader;
+    gfx_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    gfx_info.target_info.color_target_descriptions = &target;
+    gfx_info.target_info.num_color_targets = 1;
+    gfx_info.props = props;
+
+    /* 2. Dirty stack with 0xAA, create graphics pipeline, serialize, reload, dirty stack with 0x55,
+     *    and assert DIRECT ID3D12PipelineLibrary_LoadGraphicsPipeline cache HIT (catches uninitialized
+     *    padding bytes in D3D12_RENDER_TARGET_BLEND_DESC hashing). */
+    dirty_stack_with_byte(0xAA);
+    gfx_pipe1 = SDL_CreateGPUGraphicsPipeline(device, &gfx_info);
+    REQUIRE(gfx_pipe1 != NULL);
+
+    blob = SDL_GetGPUPipelineCacheData(device, cache1, &blob_size);
+    REQUIRE(blob != NULL);
+    CHECK(blob_size > SDL_GPU_PIPELINECACHE_HEADER_SIZE);
+
+    SDL_zero(cache_info);
+    cache_info.initial_data = blob;
+    cache_info.initial_data_size = blob_size;
+    cache2 = SDL_CreateGPUPipelineCache(device, &cache_info);
+    REQUIRE(cache2 != NULL);
+    REQUIRE(((D3D12PipelineCache *)cache2)->library != NULL);
+    SDL_free(blob);
+
+    {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc;
+        D3D12Shader *vs = (D3D12Shader *)v_shader;
+        D3D12Shader *fs = (D3D12Shader *)f_shader;
+        wchar_t key1[36];
+        ID3D12PipelineState *loadedPso = NULL;
+        HRESULT hr;
+
+        dirty_stack_with_byte(0x55);
+        SDL_zero(psoDesc);
+        psoDesc.VS.pShaderBytecode = vs->bytecode;
+        psoDesc.VS.BytecodeLength = vs->bytecodeSize;
+        psoDesc.PS.pShaderBytecode = fs->bytecode;
+        psoDesc.PS.BytecodeLength = fs->bytecodeSize;
+        psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        D3D12_INTERNAL_ConvertRasterizerState(gfx_info.rasterizer_state, &psoDesc.RasterizerState);
+        dirty_stack_with_byte(0x55);
+        D3D12_INTERNAL_ConvertBlendState(&gfx_info, &psoDesc.BlendState);
+        D3D12_INTERNAL_ConvertDepthStencilState(gfx_info.depth_stencil_state, &psoDesc.DepthStencilState);
+        psoDesc.SampleMask = 0xFFFFFFFF;
+        psoDesc.SampleDesc.Count = 1;
+        psoDesc.NumRenderTargets = 1;
+        psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        psoDesc.pRootSignature = ((D3D12GraphicsPipeline *)gfx_pipe1)->rootSignature->handle;
+
+        D3D12_INTERNAL_ComputeGraphicsPSOKey(vs, fs, &psoDesc, key1);
+        hr = ID3D12PipelineLibrary_LoadGraphicsPipeline(
+            ((D3D12PipelineCache *)cache2)->library,
+            key1,
+            &psoDesc,
+            D3D_GUID(D3D_IID_ID3D12PipelineState),
+            (void **)&loadedPso);
+        CHECK(SUCCEEDED(hr) && loadedPso != NULL);
+        if (loadedPso) {
+            ID3D12PipelineState_Release(loadedPso);
+        }
+    }
+
+    /* 3. Concurrent multi-threaded graphics + compute PSO creation & serialization on same cache */
+    cs_blob = CompileShader(compute_source, "cs_5_1");
+    {
+        SDL_Thread *threads[4];
+        ConcurrentCacheThreadArgs args[4];
+        for (int i = 0; i < 4; ++i) {
+            args[i].device = device;
+            args[i].cache = cache2;
+            args[i].v_shader = v_shader;
+            args[i].f_shader = f_shader;
+            args[i].cs_code = (const Uint8 *)ID3D10Blob_GetBufferPointer(cs_blob);
+            args[i].cs_size = ID3D10Blob_GetBufferSize(cs_blob);
+            args[i].worker_id = i;
+            args[i].ok = false;
+            threads[i] = SDL_CreateThread(concurrent_pipeline_cache_worker, "d3d12_pcache", &args[i]);
+            REQUIRE(threads[i] != NULL);
+        }
+        for (int i = 0; i < 4; ++i) {
+            int status = -1;
+            SDL_WaitThread(threads[i], &status);
+            CHECK_INT(status, 0);
+            CHECK(args[i].ok);
+        }
+    }
+
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+    ID3D10Blob_Release(cs_blob);
+    SDL_ReleaseGPUGraphicsPipeline(device, gfx_pipe1);
+    SDL_ReleaseGPUShader(device, v_shader);
+    SDL_ReleaseGPUShader(device, f_shader);
+    SDL_DestroyProperties(props);
+    SDL_ReleaseGPUPipelineCache(device, cache2);
+    SDL_ReleaseGPUPipelineCache(device, cache1);
+    DestroyDevice(device);
+}
+
+static void shared_dxgi_nv12_plane_slice(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    D3D12_HEAP_PROPERTIES heap_props;
+    D3D12_RESOURCE_DESC res_desc;
+    ID3D12Resource *nv12_res = NULL;
+    HANDLE nt_handle = NULL;
+    HRESULT hr;
+    SDL_GPUTextureCreateInfo y_info;
+    SDL_GPUTextureCreateInfo uv_info;
+    SDL_GPUTexture *y_tex = NULL;
+    SDL_GPUTexture *uv_tex = NULL;
+
+    REQUIRE(props != 0);
+    SDL_zero(heap_props);
+    heap_props.Type = D3D12_HEAP_TYPE_DEFAULT;
+    SDL_zero(res_desc);
+    res_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    res_desc.Width = 4;
+    res_desc.Height = 4;
+    res_desc.DepthOrArraySize = 1;
+    res_desc.MipLevels = 1;
+    res_desc.Format = DXGI_FORMAT_NV12;
+    res_desc.SampleDesc.Count = 1;
+    res_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    res_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+
+    hr = ID3D12Device_CreateCommittedResource(
+        renderer->device,
+        &heap_props,
+        D3D12_HEAP_FLAG_SHARED,
+        &res_desc,
+        D3D12_RESOURCE_STATE_COMMON,
+        NULL,
+        D3D_GUID(D3D_IID_ID3D12Resource),
+        (void **)&nv12_res);
+    REQUIRE(SUCCEEDED(hr) && nv12_res != NULL);
+
+    hr = ID3D12Device_CreateSharedHandle(
+        renderer->device,
+        (ID3D12DeviceChild *)nv12_res,
+        NULL,
+        GENERIC_ALL,
+        NULL,
+        &nt_handle);
+    REQUIRE(SUCCEEDED(hr) && nt_handle != NULL);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER, nt_handle));
+
+    /* Incompatible mip count, 3D dimension, or missing RTV flag must be rejected cleanly */
+    {
+        SDL_GPUTextureCreateInfo bad_info;
+        SDL_GPUTexture *bad_tex;
+        SDL_zero(bad_info);
+        bad_info.type = SDL_GPU_TEXTURETYPE_2D;
+        bad_info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+        bad_info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        bad_info.width = 4;
+        bad_info.height = 4;
+        bad_info.layer_count_or_depth = 1;
+        bad_info.num_levels = 3;
+        bad_info.props = props;
+        bad_tex = SDL_CreateGPUTexture(device, &bad_info);
+        CHECK(bad_tex == NULL);
+        if (bad_tex) {
+            SDL_ReleaseGPUTexture(device, bad_tex);
+        }
+
+        bad_info.type = SDL_GPU_TEXTURETYPE_3D;
+        bad_info.num_levels = 1;
+        bad_tex = SDL_CreateGPUTexture(device, &bad_info);
+        CHECK(bad_tex == NULL);
+        if (bad_tex) {
+            SDL_ReleaseGPUTexture(device, bad_tex);
+        }
+
+        bad_info.type = SDL_GPU_TEXTURETYPE_2D;
+        bad_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        bad_tex = SDL_CreateGPUTexture(device, &bad_info);
+        CHECK(bad_tex == NULL);
+        if (bad_tex) {
+            SDL_ReleaseGPUTexture(device, bad_tex);
+        }
+    }
+
+    SDL_zero(y_info);
+    y_info.type = SDL_GPU_TEXTURETYPE_2D;
+    y_info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+    y_info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    y_info.width = 4;
+    y_info.height = 4;
+    y_info.layer_count_or_depth = 1;
+    y_info.num_levels = 1;
+    y_info.props = props;
+
+    SDL_zero(uv_info);
+    uv_info.type = SDL_GPU_TEXTURETYPE_2D;
+    uv_info.format = SDL_GPU_TEXTUREFORMAT_R8G8_UNORM;
+    uv_info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    uv_info.width = 2;
+    uv_info.height = 2;
+    uv_info.layer_count_or_depth = 1;
+    uv_info.num_levels = 1;
+    uv_info.props = props;
+
+    y_tex = SDL_CreateGPUTexture(device, &y_info);
+    REQUIRE(y_tex != NULL);
+    uv_tex = SDL_CreateGPUTexture(device, &uv_info);
+    REQUIRE(uv_tex != NULL);
+
+    /* Plane 0 subresource index must be 0; Plane 1 (UV) subresource index must be 1 */
+    CHECK_INT((int)((D3D12TextureContainer *)y_tex)->activeTexture->subresources[0].index, 0);
+    CHECK_INT((int)((D3D12TextureContainer *)uv_tex)->activeTexture->subresources[0].index, 1);
+
+    /* Upload distinct patterns to Plane 0 (Y = 0x11) and Plane 1 (UV = 0x22, 0x33) and sample both planes in a shader */
+    {
+        static const char nv12_vs[] =
+            "float4 main(uint id : SV_VertexID) : SV_Position {\n"
+            "    float2 pos[3] = { float2(-1, -1), float2(-1, 3), float2(3, -1) };\n"
+            "    return float4(pos[id], 0, 1);\n"
+            "}\n";
+        static const char nv12_fs[] =
+            "Texture2D<float> yTex : register(t0, space2);\n"
+            "Texture2D<float2> uvTex : register(t1, space2);\n"
+            "SamplerState samp0 : register(s0, space2);\n"
+            "SamplerState samp1 : register(s1, space2);\n"
+            "float4 main() : SV_Target0 {\n"
+            "    float y = yTex.Sample(samp0, float2(0.5, 0.5));\n"
+            "    float2 uv = uvTex.Sample(samp1, float2(0.5, 0.5));\n"
+            "    return float4(y, uv.x, uv.y, 1.0);\n"
+            "}\n";
+        SDL_GPUTransferBufferCreateInfo up_info;
+        SDL_GPUTransferBuffer *up_buf;
+        Uint8 *mapped;
+        SDL_GPUCommandBuffer *cmd;
+        SDL_GPUCopyPass *cpass;
+        SDL_GPUTextureTransferInfo tinfo;
+        SDL_GPUTextureRegion region;
+        ShaderResources vs_res, fs_res;
+        SDL_GPUShader *vs, *fs;
+        SDL_GPUColorTargetDescription ct_desc;
+        SDL_GPUGraphicsPipelineCreateInfo pipe_info;
+        SDL_GPUGraphicsPipeline *pipe;
+        SDL_GPUSamplerCreateInfo samp_info;
+        SDL_GPUSampler *samp;
+        SDL_GPUTexture *out_tex;
+        SDL_GPUColorTargetInfo ct_info;
+        SDL_GPUTextureSamplerBinding bindings[2];
+        SDL_GPURenderPass *rpass;
+        Uint32 px;
+
+        SDL_zero(up_info);
+        up_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        up_info.size = 64;
+        up_buf = SDL_CreateGPUTransferBuffer(device, &up_info);
+        REQUIRE(up_buf != NULL);
+
+        mapped = (Uint8 *)SDL_MapGPUTransferBuffer(device, up_buf, false);
+        REQUIRE(mapped != NULL);
+        SDL_memset(mapped, 0x11, 16);
+        for (int i = 0; i < 4; ++i) {
+            mapped[32 + i * 2 + 0] = 0x22;
+            mapped[32 + i * 2 + 1] = 0x33;
+        }
+        SDL_UnmapGPUTransferBuffer(device, up_buf);
+
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmd != NULL);
+        cpass = SDL_BeginGPUCopyPass(cmd);
+
+        SDL_zero(tinfo);
+        tinfo.transfer_buffer = up_buf;
+        tinfo.offset = 0;
+        SDL_zero(region);
+        region.texture = y_tex;
+        region.w = 4;
+        region.h = 4;
+        region.d = 1;
+        SDL_UploadToGPUTexture(cpass, &tinfo, &region, false);
+
+        tinfo.offset = 32;
+        region.texture = uv_tex;
+        region.w = 2;
+        region.h = 2;
+        region.d = 1;
+        SDL_UploadToGPUTexture(cpass, &tinfo, &region, false);
+
+        SDL_EndGPUCopyPass(cpass);
+        REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+
+        SDL_zero(vs_res);
+        SDL_zero(fs_res);
+        fs_res.samplers = 2;
+        vs = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX, nv12_vs, vs_res);
+        fs = CreateShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, nv12_fs, fs_res);
+
+        SDL_zero(ct_desc);
+        ct_desc.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        SDL_zero(pipe_info);
+        pipe_info.vertex_shader = vs;
+        pipe_info.fragment_shader = fs;
+        pipe_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pipe_info.target_info.color_target_descriptions = &ct_desc;
+        pipe_info.target_info.num_color_targets = 1;
+        pipe = SDL_CreateGPUGraphicsPipeline(device, &pipe_info);
+        REQUIRE(pipe != NULL);
+
+        SDL_zero(samp_info);
+        samp = SDL_CreateGPUSampler(device, &samp_info);
+        REQUIRE(samp != NULL);
+        out_tex = CreateTexture(device, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, 4, 1, 1);
+
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmd != NULL);
+        SDL_zero(ct_info);
+        ct_info.texture = out_tex;
+        ct_info.load_op = SDL_GPU_LOADOP_CLEAR;
+        ct_info.store_op = SDL_GPU_STOREOP_STORE;
+        rpass = SDL_BeginGPURenderPass(cmd, &ct_info, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(rpass, pipe);
+        bindings[0].texture = y_tex;
+        bindings[0].sampler = samp;
+        bindings[1].texture = uv_tex;
+        bindings[1].sampler = samp;
+        SDL_BindGPUFragmentSamplers(rpass, 0, bindings, 2);
+        SDL_DrawGPUPrimitives(rpass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(rpass);
+        REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+
+        px = ReadTexture(device, out_tex, 0, 0);
+        CHECK_INT((int)(px & 0xFFu), 0x11);
+        CHECK_INT((int)((px >> 8) & 0xFFu), 0x22);
+        CHECK_INT((int)((px >> 16) & 0xFFu), 0x33);
+        CHECK_INT((int)((px >> 24) & 0xFFu), 0xFF);
+
+        SDL_ReleaseGPUTexture(device, out_tex);
+        SDL_ReleaseGPUSampler(device, samp);
+        SDL_ReleaseGPUGraphicsPipeline(device, pipe);
+        SDL_ReleaseGPUShader(device, vs);
+        SDL_ReleaseGPUShader(device, fs);
+        SDL_ReleaseGPUTransferBuffer(device, up_buf);
+    }
+
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+    SDL_ReleaseGPUTexture(device, uv_tex);
+    SDL_ReleaseGPUTexture(device, y_tex);
+    CloseHandle(nt_handle);
+    ID3D12Resource_Release(nv12_res);
+    SDL_DestroyProperties(props);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -2605,7 +3121,9 @@ static const RegressionCase cases[] = {
     { "structured_buffer_stride", structured_buffer_stride },
     { "wait_for_fences_timeout", wait_for_fences_timeout },
     { "pipeline_cache_roundtrip", pipeline_cache_roundtrip },
+    { "pipeline_cache_determinism_and_concurrency", pipeline_cache_determinism_and_concurrency },
     { "shared_dxgi_textures", shared_dxgi_textures },
+    { "shared_dxgi_nv12_plane_slice", shared_dxgi_nv12_plane_slice },
     { NULL, NULL }
 };
 
