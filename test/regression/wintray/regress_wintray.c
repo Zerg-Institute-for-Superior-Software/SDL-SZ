@@ -524,6 +524,24 @@ static void create_with_full_object_table(void)
     destroy_tray(create_tray());
 }
 
+/* The hidden SDL_TRAY HWND must be WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE and non-visible
+ * so Windows 11 taskbar / Task Manager never surfaces it or steals focus (#25). */
+static void tray_window_exstyle_noactivate_toolwindow(void)
+{
+    SDL_Tray *tray = create_tray();
+    LONG exstyle, style;
+
+    REQUIRE(tray->hwnd != NULL);
+    exstyle = GetWindowLong(tray->hwnd, GWL_EXSTYLE);
+    style = GetWindowLong(tray->hwnd, GWL_STYLE);
+    CHECK((exstyle & WS_EX_TOOLWINDOW) != 0);
+    CHECK((exstyle & WS_EX_NOACTIVATE) != 0);
+    CHECK((style & WS_VISIBLE) == 0);
+    CHECK((style & WS_CAPTION) == 0);
+
+    destroy_tray(tray);
+}
+
 static const RegressionCase cases[] = {
     { "entry_enabled", entry_enabled },
     { "submenu_position", submenu_position },
@@ -535,6 +553,7 @@ static const RegressionCase cases[] = {
     { "insert_into_full_menu", insert_into_full_menu },
     { "tooltip_out_of_memory", tooltip_out_of_memory },
     { "create_with_full_object_table", create_with_full_object_table },
+    { "tray_window_exstyle_noactivate_toolwindow", tray_window_exstyle_noactivate_toolwindow },
     { NULL, NULL }
 };
 

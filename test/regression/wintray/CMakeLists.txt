@@ -12,5 +12,6 @@ if(WIN32)
             insert_into_full_menu
             tooltip_out_of_memory
             create_with_full_object_table
+            tray_window_exstyle_noactivate_toolwindow
     )
 endif()

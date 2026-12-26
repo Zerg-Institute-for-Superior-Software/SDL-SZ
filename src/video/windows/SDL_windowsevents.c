@@ -1085,19 +1085,135 @@ static char *GetDeviceName(HANDLE hDevice, const char *instance, Uint16 vendor, 
     return name;
 }
 
+typedef struct WIN_HotplugDeviceEntry
+{
+    Uint32 id;
+    char *name;
+} WIN_HotplugDeviceEntry;
+
+typedef struct WIN_HotplugSnapshot
+{
+    WIN_HotplugDeviceEntry *keyboards;
+    int num_keyboards;
+    WIN_HotplugDeviceEntry *mice;
+    int num_mice;
+    bool valid;
+} WIN_HotplugSnapshot;
+
+static SDL_Mutex *s_HotplugMutex;
+static SDL_AtomicInt s_HotplugPending;
+static WIN_HotplugSnapshot s_PendingHotplugSnapshot;
+static SDL_KeyboardID *s_HotplugKnownKeyboards;
+static int s_HotplugKnownKeyboardCount;
+static SDL_MouseID *s_HotplugKnownMice;
+static int s_HotplugKnownMouseCount;
+
+static void FreeHotplugSnapshot(WIN_HotplugSnapshot *snapshot)
+{
+    if (!snapshot) {
+        return;
+    }
+    for (int i = 0; i < snapshot->num_keyboards; ++i) {
+        SDL_free(snapshot->keyboards[i].name);
+    }
+    SDL_free(snapshot->keyboards);
+    for (int i = 0; i < snapshot->num_mice; ++i) {
+        SDL_free(snapshot->mice[i].name);
+    }
+    SDL_free(snapshot->mice);
+    SDL_zerop(snapshot);
+}
+
+static bool AddHotplugEntry(Uint32 id, char *name, WIN_HotplugDeviceEntry **entries, int *count)
+{
+    WIN_HotplugDeviceEntry *grown = (WIN_HotplugDeviceEntry *)SDL_realloc(*entries, (size_t)(*count + 1) * sizeof(*grown));
+    if (!grown) {
+        SDL_free(name);
+        return false;
+    }
+    grown[*count].id = id;
+    grown[*count].name = name;
+    *entries = grown;
+    ++(*count);
+    return true;
+}
+
+static bool SnapshotHasID(Uint32 id, const WIN_HotplugDeviceEntry *entries, int count)
+{
+    for (int i = 0; i < count; ++i) {
+        if (entries[i].id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void WIN_FlushKeyboardAndMouseHotplug(void)
+{
+    WIN_HotplugSnapshot snapshot;
+    SDL_KeyboardID *old_keyboards = NULL;
+    int old_keyboard_count = 0;
+    SDL_MouseID *old_mice = NULL;
+    int old_mouse_count = 0;
+
+    if (!SDL_CompareAndSwapAtomicInt(&s_HotplugPending, 1, 0)) {
+        return;
+    }
+    if (!s_HotplugMutex) {
+        return;
+    }
+
+    SDL_LockMutex(s_HotplugMutex);
+    snapshot = s_PendingHotplugSnapshot;
+    SDL_zero(s_PendingHotplugSnapshot);
+    SDL_UnlockMutex(s_HotplugMutex);
+
+    if (!snapshot.valid) {
+        FreeHotplugSnapshot(&snapshot);
+        return;
+    }
+
+    old_keyboards = SDL_GetKeyboards(&old_keyboard_count);
+    old_mice = SDL_GetMice(&old_mouse_count);
+
+    for (int i = 0; i < snapshot.num_keyboards; ++i) {
+        if (!HasDeviceID(snapshot.keyboards[i].id, old_keyboards, old_keyboard_count)) {
+            SDL_AddKeyboard(snapshot.keyboards[i].id, snapshot.keyboards[i].name);
+        }
+    }
+    for (int i = 0; i < snapshot.num_mice; ++i) {
+        if (!HasDeviceID(snapshot.mice[i].id, old_mice, old_mouse_count)) {
+            SDL_AddMouse(snapshot.mice[i].id, snapshot.mice[i].name);
+        }
+    }
+    for (int i = old_keyboard_count; i--;) {
+        if (!SnapshotHasID(old_keyboards[i], snapshot.keyboards, snapshot.num_keyboards)) {
+            SDL_RemoveKeyboard(old_keyboards[i]);
+        }
+    }
+    for (int i = old_mouse_count; i--;) {
+        if (!SnapshotHasID(old_mice[i], snapshot.mice, snapshot.num_mice)) {
+            SDL_RemoveMouse(old_mice[i]);
+        }
+    }
+
+    SDL_free(old_keyboards);
+    SDL_free(old_mice);
+    FreeHotplugSnapshot(&snapshot);
+}
+
 static void WIN_CheckKeyboardAndMouseHotplug(bool hid_loaded)
 {
     SDL_VideoDevice *_this = SDL_GetVideoDevice();
     PRAWINPUTDEVICELIST raw_devices = NULL;
     UINT raw_device_count = 0;
-    int old_keyboard_count = 0;
-    SDL_KeyboardID *old_keyboards = NULL;
-    int new_keyboard_count = 0;
-    SDL_KeyboardID *new_keyboards = NULL;
-    int old_mouse_count = 0;
-    SDL_MouseID *old_mice = NULL;
-    int new_mouse_count = 0;
-    SDL_MouseID *new_mice = NULL;
+    WIN_HotplugSnapshot snapshot;
+    SDL_KeyboardID *new_known_keyboards = NULL;
+    int new_known_keyboard_count = 0;
+    SDL_MouseID *new_known_mice = NULL;
+    int new_known_mouse_count = 0;
+
+    SDL_zero(snapshot);
 
     if (!_this ||
         SDL_strcmp(_this->name, "windows") != 0 ||
@@ -1121,9 +1237,6 @@ static void WIN_CheckKeyboardAndMouseHotplug(bool hid_loaded)
         raw_devices = NULL;
         return; // oh well.
     }
-
-    old_keyboards = SDL_GetKeyboards(&old_keyboard_count);
-    old_mice = SDL_GetMice(&old_mouse_count);
 
     for (UINT i = 0; i < raw_device_count; i++) {
         RID_DEVICE_INFO rdi;
@@ -1168,23 +1281,23 @@ static void WIN_CheckKeyboardAndMouseHotplug(bool hid_loaded)
         case RIM_TYPEKEYBOARD:
             if (SDL_IsKeyboard((Uint16)vendor, (Uint16)product, rdi.keyboard.dwNumberOfKeysTotal)) {
                 SDL_KeyboardID keyboardID = (Uint32)(uintptr_t)raw_devices[i].hDevice;
-                AddDeviceID(keyboardID, &new_keyboards, &new_keyboard_count);
-                if (!HasDeviceID(keyboardID, old_keyboards, old_keyboard_count)) {
+                name = NULL;
+                if (!HasDeviceID(keyboardID, s_HotplugKnownKeyboards, s_HotplugKnownKeyboardCount)) {
                     name = GetDeviceName(raw_devices[i].hDevice, instance, (Uint16)vendor, (Uint16)product, "Keyboard", hid_loaded);
-                    SDL_AddKeyboard(keyboardID, name);
-                    SDL_free(name);
                 }
+                AddDeviceID(keyboardID, &new_known_keyboards, &new_known_keyboard_count);
+                AddHotplugEntry(keyboardID, name, &snapshot.keyboards, &snapshot.num_keyboards);
             }
             break;
         case RIM_TYPEMOUSE:
             if (SDL_IsMouse((Uint16)vendor, (Uint16)product)) {
                 SDL_MouseID mouseID = (Uint32)(uintptr_t)raw_devices[i].hDevice;
-                AddDeviceID(mouseID, &new_mice, &new_mouse_count);
-                if (!HasDeviceID(mouseID, old_mice, old_mouse_count)) {
+                name = NULL;
+                if (!HasDeviceID(mouseID, s_HotplugKnownMice, s_HotplugKnownMouseCount)) {
                     name = GetDeviceName(raw_devices[i].hDevice, instance, (Uint16)vendor, (Uint16)product, "Mouse", hid_loaded);
-                    SDL_AddMouse(mouseID, name);
-                    SDL_free(name);
                 }
+                AddDeviceID(mouseID, &new_known_mice, &new_known_mouse_count);
+                AddHotplugEntry(mouseID, name, &snapshot.mice, &snapshot.num_mice);
             }
             break;
         default:
@@ -1192,22 +1305,23 @@ static void WIN_CheckKeyboardAndMouseHotplug(bool hid_loaded)
         }
     }
 
-    for (int i = old_keyboard_count; i--;) {
-        if (!HasDeviceID(old_keyboards[i], new_keyboards, new_keyboard_count)) {
-            SDL_RemoveKeyboard(old_keyboards[i]);
-        }
-    }
+    SDL_free(s_HotplugKnownKeyboards);
+    s_HotplugKnownKeyboards = new_known_keyboards;
+    s_HotplugKnownKeyboardCount = new_known_keyboard_count;
+    SDL_free(s_HotplugKnownMice);
+    s_HotplugKnownMice = new_known_mice;
+    s_HotplugKnownMouseCount = new_known_mouse_count;
 
-    for (int i = old_mouse_count; i--;) {
-        if (!HasDeviceID(old_mice[i], new_mice, new_mouse_count)) {
-            SDL_RemoveMouse(old_mice[i]);
-        }
+    snapshot.valid = true;
+    if (s_HotplugMutex) {
+        SDL_LockMutex(s_HotplugMutex);
+        FreeHotplugSnapshot(&s_PendingHotplugSnapshot);
+        s_PendingHotplugSnapshot = snapshot;
+        SDL_SetAtomicInt(&s_HotplugPending, 1);
+        SDL_UnlockMutex(s_HotplugMutex);
+    } else {
+        FreeHotplugSnapshot(&snapshot);
     }
-
-    SDL_free(old_keyboards);
-    SDL_free(new_keyboards);
-    SDL_free(old_mice);
-    SDL_free(new_mice);
 
     SDL_free(raw_devices);
 }
@@ -1279,10 +1393,19 @@ static void HotplugDeviceInterfaceChanged(void *userdata)
 
 void WIN_InitKeyboardAndMouseHotplug(void)
 {
-    s_HotplugEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (!s_HotplugEvent) {
+    s_HotplugMutex = SDL_CreateMutex();
+    if (!s_HotplugMutex) {
         return;
     }
+
+    s_HotplugEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!s_HotplugEvent) {
+        SDL_DestroyMutex(s_HotplugMutex);
+        s_HotplugMutex = NULL;
+        return;
+    }
+
+    SDL_SetAtomicInt(&s_HotplugPending, 0);
 
     // Register for notifications before starting the thread
     s_KeyboardNotification = WIN_RegisterDeviceInterfaceNotification(&SDL_GUID_DEVINTERFACE_KEYBOARD, HotplugDeviceInterfaceChanged, NULL);
@@ -1313,6 +1436,20 @@ void WIN_QuitKeyboardAndMouseHotplug(void)
         CloseHandle(s_HotplugEvent);
         s_HotplugEvent = NULL;
     }
+    if (s_HotplugMutex) {
+        SDL_LockMutex(s_HotplugMutex);
+        FreeHotplugSnapshot(&s_PendingHotplugSnapshot);
+        SDL_SetAtomicInt(&s_HotplugPending, 0);
+        SDL_UnlockMutex(s_HotplugMutex);
+        SDL_DestroyMutex(s_HotplugMutex);
+        s_HotplugMutex = NULL;
+    }
+    SDL_free(s_HotplugKnownKeyboards);
+    s_HotplugKnownKeyboards = NULL;
+    s_HotplugKnownKeyboardCount = 0;
+    SDL_free(s_HotplugKnownMice);
+    s_HotplugKnownMice = NULL;
+    s_HotplugKnownMouseCount = 0;
 }
 #endif // !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
 
@@ -3321,6 +3458,7 @@ void WIN_PumpEvents(SDL_VideoDevice *_this)
         }
     }
 
+    WIN_FlushKeyboardAndMouseHotplug();
     WIN_UpdateIMECandidates(_this);
 
 #endif // !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)

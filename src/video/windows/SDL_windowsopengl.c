@@ -457,8 +457,8 @@ void WIN_GL_InitExtensions(SDL_VideoDevice *_this)
     }
 
     hwnd =
-        CreateWindow(SDL_Appname, SDL_Appname, (WS_POPUP | WS_DISABLED), 0, 0,
-                     10, 10, NULL, NULL, SDL_Instance, NULL);
+        CreateWindowEx((WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), SDL_Appname, SDL_Appname,
+                       (WS_POPUP | WS_DISABLED), 0, 0, 10, 10, NULL, NULL, SDL_Instance, NULL);
     if (!hwnd) {
         return;
     }
@@ -579,8 +579,11 @@ static int WIN_GL_ChoosePixelFormatARB(SDL_VideoDevice *_this, int *iAttribs, fl
     unsigned int matching;
 
     hwnd =
-        CreateWindow(SDL_Appname, SDL_Appname, (WS_POPUP | WS_DISABLED), 0, 0,
-                     10, 10, NULL, NULL, SDL_Instance, NULL);
+        CreateWindowEx((WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), SDL_Appname, SDL_Appname,
+                       (WS_POPUP | WS_DISABLED), 0, 0, 10, 10, NULL, NULL, SDL_Instance, NULL);
+    if (!hwnd) {
+        return 0;
+    }
     WIN_PumpEventsForHWND(_this, hwnd);
 
     hdc = GetDC(hwnd);

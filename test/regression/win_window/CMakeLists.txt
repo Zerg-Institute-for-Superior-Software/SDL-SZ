@@ -21,6 +21,7 @@ if(WIN32)
             win32_corner_preference
             preferred_system_theme
             opengl_borderless_avoids_ws_popup
+            utility_owner_exstyle_noactivate_toolwindow
     )
     if(NOT MSVC)
         # SDL_egl_c.h repeats typedefs of the EGL headers
