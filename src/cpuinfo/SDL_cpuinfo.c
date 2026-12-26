@@ -127,6 +127,7 @@
 #define CPU_HAS_RISCV_RVV  (1u << 20)
 #define CPU_HAS_FMA3       (1u << 21)
 #define CPU_HAS_PCLMULQDQ  (1u << 22)
+#define CPU_HAS_VPCLMULQDQ (1u << 23)
 
 #define CPU_CFG2      0x2
 #define CPU_CFG2_LSX  (1 << 6)
@@ -296,6 +297,8 @@ static void CPU_calcCPUIDFeatures(void)
 
                 // Check to make sure we can call xgetbv
                 if (c & 0x08000000) {
+                    // Initialize to 0 so unsupported compiler fallbacks never read stale CPUID leaf 1 EAX
+                    a = 0;
                     // Call xgetbv to see if YMM (etc) register state is saved
 #if (defined(__GNUC__) || defined(__llvm__)) && (defined(__i386__) || defined(__x86_64__)) && !defined(__arm64ec__)
                     __asm__(".byte 0x0f, 0x01, 0xd0"
@@ -634,7 +637,7 @@ static int CPU_readCPUCFG(void)
 #define CPU_haveSSE2()      (CPU_CPUIDFeatures[3] & 0x04000000)
 #define CPU_haveSSE3()      (CPU_CPUIDFeatures[2] & 0x00000001)
 #define CPU_havePCLMULQDQ() (CPU_CPUIDFeatures[2] & 0x00000002)
-#define CPU_haveFMA3()      (CPU_OSSavesYMM && (CPU_CPUIDFeatures[2] & 0x00001000))
+#define CPU_haveFMA3()      (CPU_OSSavesYMM && (CPU_CPUIDFeatures[2] & 0x10000000) && (CPU_CPUIDFeatures[2] & 0x00001000))
 #define CPU_haveSSE41()     (CPU_CPUIDFeatures[2] & 0x00080000)
 #define CPU_haveSSE42()     (CPU_CPUIDFeatures[2] & 0x00100000)
 #define CPU_haveAVX()       (CPU_OSSavesYMM && (CPU_CPUIDFeatures[2] & 0x10000000))
@@ -664,9 +667,29 @@ static int CPU_haveAVX2(void)
     }
     return 0;
 }
+
+static int CPU_haveVPCLMULQDQ(void)
+{
+    if (CPU_OSSavesYMM && (CPU_CPUIDMaxFunction >= 7)) {
+        int a, b, c, d;
+        (void)a;
+        (void)b;
+        (void)c;
+        (void)d; // compiler warnings...
+        cpuid(7, a, b, c, d);
+        // Require both AVX2 (EBX bit 5) and VPCLMULQDQ (ECX bit 10) for 256-bit YMM carry-less multiply
+        return ((b & 0x00000020) && (c & 0x00000400)) ? 1 : 0;
+    }
+    return 0;
+}
 #endif
 
 #ifdef __e2k__
+static inline int
+CPU_haveVPCLMULQDQ(void)
+{
+    return 0;
+}
 inline int
 CPU_haveAVX512F(void)
 {
@@ -773,54 +796,67 @@ static int CPU_haveAVX10(void)
 }
 #endif
 
-static int SDL_NumLogicalCPUCores = 0;
+static SDL_AtomicInt SDL_NumLogicalCPUCores = { 0 };
 
 int SDL_GetNumLogicalCPUCores(void)
 {
-    if (!SDL_NumLogicalCPUCores) {
+    int count = SDL_GetAtomicInt(&SDL_NumLogicalCPUCores);
+    if (count <= 0) {
 #if defined(HAVE_SYSCONF) && defined(_SC_NPROCESSORS_ONLN)
-        if (SDL_NumLogicalCPUCores <= 0) {
-            SDL_NumLogicalCPUCores = (int)sysconf(_SC_NPROCESSORS_ONLN);
+        if (count <= 0) {
+            const long res = sysconf(_SC_NPROCESSORS_ONLN);
+            if (res > 0) {
+                count = (res > (long)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)res;
+            }
         }
 #endif
 #ifdef HAVE_SYSCTLBYNAME
-        if (SDL_NumLogicalCPUCores <= 0) {
-            size_t size = sizeof(SDL_NumLogicalCPUCores);
-            sysctlbyname("hw.ncpu", &SDL_NumLogicalCPUCores, &size, NULL, 0);
+        if (count <= 0) {
+            int ncpu = 0;
+            size_t size = sizeof(ncpu);
+            if (sysctlbyname("hw.ncpu", &ncpu, &size, NULL, 0) == 0 && ncpu > 0) {
+                count = ncpu;
+            }
         }
 #endif
 #if defined(SDL_PLATFORM_WINDOWS)
-        if (SDL_NumLogicalCPUCores <= 0) {
+        if (count <= 0) {
             typedef DWORD (WINAPI *pfnGetActiveProcessorCount)(WORD GroupNumber);
             HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll"));
             if (kernel32) {
                 pfnGetActiveProcessorCount pGetActiveProcessorCount = (pfnGetActiveProcessorCount)GetProcAddress(kernel32, "GetActiveProcessorCount");
                 if (pGetActiveProcessorCount) {
-                    SDL_NumLogicalCPUCores = (int)pGetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+                    const DWORD active = pGetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+                    if (active > 0) {
+                        count = (active > (DWORD)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)active;
+                    }
                 }
             }
         }
-        if (SDL_NumLogicalCPUCores <= 0) {
+        if (count <= 0) {
             SYSTEM_INFO info;
             GetSystemInfo(&info);
-            SDL_NumLogicalCPUCores = info.dwNumberOfProcessors;
+            if (info.dwNumberOfProcessors > 0) {
+                count = (info.dwNumberOfProcessors > (DWORD)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)info.dwNumberOfProcessors;
+            }
         }
 #endif
 #ifdef SDL_PLATFORM_3DS
-        if (SDL_NumLogicalCPUCores <= 0) {
+        if (count <= 0) {
             bool isNew3DS = false;
             APT_CheckNew3DS(&isNew3DS);
             // 1 core is always dedicated to the OS
             // Meaning that the New3DS has 3 available core, and the Old3DS only one.
-            SDL_NumLogicalCPUCores = isNew3DS ? 4 : 2;
+            count = isNew3DS ? 4 : 2;
         }
 #endif
         // There has to be at least 1, right? :)
-        if (SDL_NumLogicalCPUCores <= 0) {
-            SDL_NumLogicalCPUCores = 1;
+        if (count <= 0) {
+            count = 1;
         }
+        SDL_SetAtomicInt(&SDL_NumLogicalCPUCores, count);
     }
-    return SDL_NumLogicalCPUCores;
+    return count;
 }
 
 #ifdef __e2k__
@@ -1017,51 +1053,75 @@ static const char *SDL_GetCPUName(void)
 #endif
 #endif
 
+static SDL_AtomicInt SDL_CPUCacheLineSize = { 0 };
+
 int SDL_GetCPUCacheLineSize(void)
 {
+    int cacheline_size = SDL_GetAtomicInt(&SDL_CPUCacheLineSize);
+    if (cacheline_size > 0) {
+        return cacheline_size;
+    }
+
     const char *cpuType = SDL_GetCPUType();
-    int cacheline_size = SDL_CACHELINE_SIZE; // initial guess
+    cacheline_size = SDL_CACHELINE_SIZE; // initial guess
     int a, b, c, d;
     (void)a;
     (void)b;
     (void)c;
     (void)d;
     if (SDL_strcmp(cpuType, "GenuineIntel") == 0 || SDL_strcmp(cpuType, "CentaurHauls") == 0 || SDL_strcmp(cpuType, "  Shanghai  ") == 0) {
-        cpuid(0x00000001, a, b, c, d);
-        cacheline_size = ((b >> 8) & 0xff) * 8;
+        if (CPU_CPUIDMaxFunction >= 1) {
+            cpuid(0x00000001, a, b, c, d);
+            cacheline_size = ((b >> 8) & 0xff) * 8;
+        }
     } else if (SDL_strcmp(cpuType, "AuthenticAMD") == 0 || SDL_strcmp(cpuType, "HygonGenuine") == 0) {
-        cpuid(0x80000005, a, b, c, d);
-        cacheline_size = c & 0xff;
+        if (CPU_CPUIDMaxFunction > 0) {
+            cpuid(0x80000000, a, b, c, d);
+            if ((Uint32)a >= 0x80000005u) {
+                cpuid(0x80000005, a, b, c, d);
+                cacheline_size = c & 0xff;
+            }
+        }
     } else {
+        int detected = 0;
 #if defined(HAVE_SYSCONF) && defined(_SC_LEVEL1_DCACHE_LINESIZE)
-        if ((cacheline_size = (int)sysconf(_SC_LEVEL1_DCACHE_LINESIZE)) > 0) {
-            return cacheline_size;
-        } else {
-            cacheline_size = SDL_CACHELINE_SIZE;
+        {
+            const long res = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+            if (res > 0 && res <= (long)SDL_MAX_SINT32) {
+                detected = (int)res;
+            }
         }
 #endif
 #if defined(SDL_PLATFORM_LINUX)
-        {
+        if (detected <= 0) {
             FILE *f = fopen("/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size", "r");
             if (f) {
-                int size;
-                if (fscanf(f, "%d", &size) == 1) {
-                    cacheline_size = size;
+                int size = 0;
+                if (fscanf(f, "%d", &size) == 1 && size > 0) {
+                    detected = size;
                 }
                 fclose(f);
             }
         }
 #elif defined(__FREEBSD__) && defined(CACHE_LINE_SIZE)
-        cacheline_size = CACHE_LINE_SIZE;
+        if (detected <= 0) {
+            detected = CACHE_LINE_SIZE;
+        }
 #endif
+        if (detected > 0) {
+            cacheline_size = detected;
+        }
     }
+    if (cacheline_size <= 0) {
+        cacheline_size = SDL_CACHELINE_SIZE;
+    }
+    SDL_SetAtomicInt(&SDL_CPUCacheLineSize, cacheline_size);
     return cacheline_size;
 }
 
 #define SDL_CPUFEATURES_RESET_VALUE 0xFFFFFFFF
 
 static SDL_AtomicU32 SDL_CPUFeatures = { SDL_CPUFEATURES_RESET_VALUE };
-static SDL_AtomicU32 SDL_SIMDAlignment = { 0xFFFFFFFF };
 
 static bool ref_string_equals(const char *ref, const char *test, const char *end_test) {
     size_t len_test = end_test - test;
@@ -1096,7 +1156,7 @@ static Uint32 SDLCALL SDL_CPUFeatureMaskFromHint(void)
             if (ref_string_equals("all", spot, end)) {
                 spot_mask = SDL_CPUFEATURES_RESET_VALUE;
             } else if (ref_string_equals("altivec", spot, end)) {
-                spot_mask= CPU_HAS_ALTIVEC;
+                spot_mask = CPU_HAS_ALTIVEC;
             } else if (ref_string_equals("mmx", spot, end)) {
                 spot_mask = CPU_HAS_MMX;
             } else if (ref_string_equals("sse", spot, end)) {
@@ -1109,10 +1169,16 @@ static Uint32 SDLCALL SDL_CPUFeatureMaskFromHint(void)
                 spot_mask = CPU_HAS_SSE41 | CPU_HAS_PCLMULQDQ;
             } else if (ref_string_equals("sse42", spot, end)) {
                 spot_mask = CPU_HAS_SSE42;
+            } else if (ref_string_equals("pclmul", spot, end) || ref_string_equals("pclmulqdq", spot, end)) {
+                spot_mask = CPU_HAS_PCLMULQDQ | CPU_HAS_VPCLMULQDQ;
+            } else if (ref_string_equals("vpclmulqdq", spot, end)) {
+                spot_mask = CPU_HAS_VPCLMULQDQ;
             } else if (ref_string_equals("avx", spot, end)) {
                 spot_mask = CPU_HAS_AVX;
             } else if (ref_string_equals("avx2", spot, end)) {
-                spot_mask = CPU_HAS_AVX2 | CPU_HAS_FMA3;
+                spot_mask = CPU_HAS_AVX2 | CPU_HAS_FMA3 | CPU_HAS_VPCLMULQDQ;
+            } else if (ref_string_equals("fma", spot, end) || ref_string_equals("fma3", spot, end)) {
+                spot_mask = CPU_HAS_FMA3;
             } else if (ref_string_equals("avx512f", spot, end)) {
                 spot_mask = CPU_HAS_AVX512F;
             } else if (ref_string_equals("avx512bw", spot, end)) {
@@ -1151,112 +1217,111 @@ static Uint32 SDLCALL SDL_CPUFeatureMaskFromHint(void)
     return result_mask;
 }
 
+static Uint32 CPU_AlignmentFromFeatures(Uint32 features)
+{
+    Uint32 alignment = sizeof(void *); // a good safe base value
+
+    if (features & CPU_HAS_MMX) {
+        alignment = SDL_max(alignment, 8u);
+    }
+    if (features & (CPU_HAS_ALTIVEC | CPU_HAS_SSE | CPU_HAS_SSE2 | CPU_HAS_SSE3 |
+                    CPU_HAS_SSE41 | CPU_HAS_PCLMULQDQ | CPU_HAS_SSE42 |
+                    CPU_HAS_ARM_SIMD | CPU_HAS_NEON | CPU_HAS_LSX | CPU_HAS_SVE2)) {
+        alignment = SDL_max(alignment, 16u);
+    }
+    if (features & (CPU_HAS_AVX | CPU_HAS_AVX2 | CPU_HAS_FMA3 | CPU_HAS_VPCLMULQDQ |
+                    CPU_HAS_LASX | CPU_HAS_RISCV_RVV)) {
+        alignment = SDL_max(alignment, 32u);
+    }
+    if (features & (CPU_HAS_AVX512F | CPU_HAS_AVX512BW | CPU_HAS_AVX512VL |
+                    CPU_HAS_AVX512VBMI | CPU_HAS_AVX10 | CPU_HAS_ARM_SME)) {
+        alignment = SDL_max(alignment, 64u);
+    }
+    return alignment;
+}
+
 static Uint32 SDL_GetCPUFeatures(void)
 {
     Uint32 features = SDL_GetAtomicU32(&SDL_CPUFeatures);
 
     if (features == SDL_CPUFEATURES_RESET_VALUE) {
-        Uint32 alignment = sizeof(void *); // a good safe base value
-
         CPU_calcCPUIDFeatures();
         features = 0;
         if (CPU_haveAltiVec()) {
             features |= CPU_HAS_ALTIVEC;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveMMX()) {
             features |= CPU_HAS_MMX;
-            alignment = SDL_max(alignment, 8);
         }
         if (CPU_haveSSE()) {
             features |= CPU_HAS_SSE;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveSSE2()) {
             features |= CPU_HAS_SSE2;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveSSE3()) {
             features |= CPU_HAS_SSE3;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveSSE41()) {
             features |= CPU_HAS_SSE41;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_havePCLMULQDQ()) {
             features |= CPU_HAS_PCLMULQDQ;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveSSE42()) {
             features |= CPU_HAS_SSE42;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveAVX()) {
             features |= CPU_HAS_AVX;
-            alignment = SDL_max(alignment, 32);
         }
         if (CPU_haveAVX2()) {
             features |= CPU_HAS_AVX2;
-            alignment = SDL_max(alignment, 32);
         }
         if (CPU_haveFMA3()) {
             features |= CPU_HAS_FMA3;
-            alignment = SDL_max(alignment, 32);
+        }
+        if (CPU_haveVPCLMULQDQ()) {
+            features |= CPU_HAS_VPCLMULQDQ;
         }
         if (CPU_haveAVX512F()) {
             features |= CPU_HAS_AVX512F;
-            alignment = SDL_max(alignment, 64);
         }
         if (CPU_haveAVX512BW()) {
             features |= CPU_HAS_AVX512BW;
-            alignment = SDL_max(alignment, 64);
         }
         if (CPU_haveAVX512VL()) {
             features |= CPU_HAS_AVX512VL;
-            alignment = SDL_max(alignment, 64);
         }
         if (CPU_haveAVX512VBMI()) {
             features |= CPU_HAS_AVX512VBMI;
-            alignment = SDL_max(alignment, 64);
         }
         if (CPU_haveAVX10()) {
             features |= CPU_HAS_AVX10;
-            alignment = SDL_max(alignment, 64);
         }
         if (CPU_haveARMSIMD()) {
             features |= CPU_HAS_ARM_SIMD;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveNEON()) {
             features |= CPU_HAS_NEON;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveLSX()) {
             features |= CPU_HAS_LSX;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveLASX()) {
             features |= CPU_HAS_LASX;
-            alignment = SDL_max(alignment, 32);
         }
         if (CPU_haveSVE2()) {
             features |= CPU_HAS_SVE2;
-            alignment = SDL_max(alignment, 16);
         }
         if (CPU_haveARMSME()) {
             features |= CPU_HAS_ARM_SME;
-            alignment = SDL_max(alignment, 64);
         }
         if (CPU_haveRISCVRVV()) {
             features |= CPU_HAS_RISCV_RVV;
-            alignment = SDL_max(alignment, 32);
         }
         features &= SDL_CPUFeatureMaskFromHint();
 
-        // Other threads may be here at the same time, so only store the final values.
-        // SDL_GetSIMDAlignment() relies on the features being stored last.
-        SDL_SetAtomicU32(&SDL_SIMDAlignment, alignment);
+        // Other threads may be here at the same time, so publish the final masked bitmask atomically.
         SDL_SetAtomicU32(&SDL_CPUFeatures, features);
     }
     return features;
@@ -1264,6 +1329,7 @@ static Uint32 SDL_GetCPUFeatures(void)
 
 void SDL_QuitCPUInfo(void) {
     SDL_SetAtomicU32(&SDL_CPUFeatures, SDL_CPUFEATURES_RESET_VALUE);
+    SDL_SetAtomicInt(&SDL_CPUCacheLineSize, 0);
     SDL_QuitSIMDDispatch();
 }
 
@@ -1384,18 +1450,35 @@ bool SDL_HasPCLMULQDQ(void)
     return CPU_FEATURE_AVAILABLE(CPU_HAS_PCLMULQDQ);
 }
 
-static int SDL_SystemRAM = 0;
+bool SDL_HasVPCLMULQDQ(void)
+{
+    return CPU_FEATURE_AVAILABLE(CPU_HAS_VPCLMULQDQ);
+}
+
+static SDL_AtomicInt SDL_SystemRAM = { -1 };
 
 int SDL_GetSystemRAM(void)
 {
-    if (!SDL_SystemRAM) {
+    int ram = SDL_GetAtomicInt(&SDL_SystemRAM);
+    if (ram < 0) {
+        Uint64 ram_mb = 0;
 #if defined(HAVE_SYSCONF) && defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
-        if (SDL_SystemRAM <= 0) {
-            SDL_SystemRAM = (int)((Sint64)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE) / (1024 * 1024));
+        if (ram_mb == 0) {
+            const long pages = sysconf(_SC_PHYS_PAGES);
+            const long page_size = sysconf(_SC_PAGESIZE);
+            if (pages > 0 && page_size > 0) {
+                const Uint64 upages = (Uint64)pages;
+                const Uint64 upsize = (Uint64)page_size;
+                if (upages <= (SDL_MAX_UINT64 / upsize)) {
+                    ram_mb = (upages * upsize) / (1024u * 1024u);
+                } else {
+                    ram_mb = (upages / (1024u * 1024u)) * upsize;
+                }
+            }
         }
 #endif
 #ifdef HAVE_SYSCTLBYNAME
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
 #ifdef HW_PHYSMEM64
             // (64-bit): NetBSD since 2003, OpenBSD
             int mib[2] = { CTL_HW, HW_PHYSMEM64 };
@@ -1413,128 +1496,135 @@ int SDL_GetSystemRAM(void)
             size_t len = sizeof(memsize);
 
             if (sysctl(mib, 2, &memsize, &len, NULL, 0) == 0) {
-                SDL_SystemRAM = (int)(memsize / (1024 * 1024));
+                ram_mb = memsize / (1024u * 1024u);
             }
         }
 #endif
 #if defined(SDL_PLATFORM_WINDOWS)
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
             MEMORYSTATUSEX stat;
             stat.dwLength = sizeof(stat);
             if (GlobalMemoryStatusEx(&stat)) {
-                SDL_SystemRAM = (int)(stat.ullTotalPhys / (1024 * 1024));
+                ram_mb = stat.ullTotalPhys / (1024u * 1024u);
             }
         }
 #endif
 #ifdef SDL_PLATFORM_RISCOS
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
             _kernel_swi_regs regs;
             regs.r[0] = 0x108;
             if (_kernel_swi(OS_Memory, &regs, &regs) == NULL) {
-                SDL_SystemRAM = (int)(regs.r[1] * regs.r[2] / (1024 * 1024));
+                ram_mb = ((Uint64)(Uint32)regs.r[1] * (Uint64)(Uint32)regs.r[2]) / (1024u * 1024u);
             }
         }
 #endif
 #ifdef SDL_PLATFORM_3DS
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
             // The New3DS has 255MiB, the Old3DS 127MiB
-            SDL_SystemRAM = (int)(osGetMemRegionSize(MEMREGION_ALL) / (1024 * 1024));
+            ram_mb = (Uint64)osGetMemRegionSize(MEMREGION_ALL) / (1024u * 1024u);
         }
 #endif
 #ifdef SDL_PLATFORM_VITA
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
             /* Vita has 512MiB on SoC, that's split into 256MiB(+109MiB in extended memory mode) for app
                +26MiB of physically continuous memory, +112MiB of CDRAM(VRAM) + system reserved memory. */
-            SDL_SystemRAM = 512;
+            ram_mb = 512u;
         }
 #endif
 #ifdef SDL_PLATFORM_PS2
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
             // PlayStation 2 has 32MiB however there are some special models with 64 and 128
-            SDL_SystemRAM = (int)(GetMemorySize() / (1024 * 1024));
+            ram_mb = (Uint64)GetMemorySize() / (1024u * 1024u);
         }
 #endif
 #ifdef SDL_PLATFORM_HAIKU
-        if (SDL_SystemRAM <= 0) {
+        if (ram_mb == 0) {
             system_info info;
             if (get_system_info(&info) == B_OK) {
                 /* To have an accurate amount, we also take in account the inaccessible pages (aka ignored)
                   which is a bit handier compared to the legacy system's api (i.e. used_pages).*/
-                SDL_SystemRAM = (int)SDL_round((info.max_pages + (info.ignored_pages > 0 ? info.ignored_pages : 0)) * B_PAGE_SIZE / 1048576.0);
+                const double mb = SDL_round((info.max_pages + (info.ignored_pages > 0 ? info.ignored_pages : 0)) * B_PAGE_SIZE / 1048576.0);
+                if (mb > 0.0) {
+                    ram_mb = (Uint64)mb;
+                }
             }
         }
 #endif
+        ram = (ram_mb > (Uint64)SDL_MAX_SINT32) ? SDL_MAX_SINT32 : (int)ram_mb;
+        SDL_SetAtomicInt(&SDL_SystemRAM, ram);
     }
-    return SDL_SystemRAM;
+    return ram;
 }
 
 
-static int SDL_SystemPageSize = -1;
+static SDL_AtomicInt SDL_SystemPageSize = { -1 };
 
 int SDL_GetSystemPageSize(void)
 {
-    if (SDL_SystemPageSize == -1) {
+    int pagesize = SDL_GetAtomicInt(&SDL_SystemPageSize);
+    if (pagesize < 0) {
 #ifdef SDL_PLATFORM_SYSTEM_PAGE_SIZE_PRIVATE  // consoles will define this in a platform-specific internal header.
-        SDL_SystemPageSize = SDL_PLATFORM_SYSTEM_PAGE_SIZE_PRIVATE;
+        pagesize = SDL_PLATFORM_SYSTEM_PAGE_SIZE_PRIVATE;
 #endif
 #ifdef SDL_PLATFORM_3DS
-        SDL_SystemPageSize = 4096;  // It's an ARM11 CPU; I assume this is 4K.
+        pagesize = 4096;  // It's an ARM11 CPU; I assume this is 4K.
 #endif
 #ifdef SDL_PLATFORM_VITA
-        SDL_SystemPageSize = 4096;  // It's an ARMv7 CPU; I assume this is 4K.
+        pagesize = 4096;  // It's an ARMv7 CPU; I assume this is 4K.
 #endif
 #ifdef SDL_PLATFORM_PS2
-        SDL_SystemPageSize = 4096;  // It's a MIPS R5900 CPU; I assume this is 4K.
+        pagesize = 4096;  // It's a MIPS R5900 CPU; I assume this is 4K.
 #endif
 #if defined(HAVE_SYSCONF) && (defined(_SC_PAGESIZE) || defined(_SC_PAGE_SIZE))
-        if (SDL_SystemPageSize <= 0) {
+        if (pagesize <= 0) {
             #if defined(_SC_PAGE_SIZE)
-            SDL_SystemPageSize = (int)sysconf(_SC_PAGE_SIZE);
+            const long res = sysconf(_SC_PAGE_SIZE);
             #else
-            SDL_SystemPageSize = (int)sysconf(_SC_PAGESIZE);
+            const long res = sysconf(_SC_PAGESIZE);
             #endif
+            if (res > 0 && res <= (long)SDL_MAX_SINT32) {
+                pagesize = (int)res;
+            }
         }
 #endif
 #if defined(HAVE_SYSCTLBYNAME) && defined(HW_PAGESIZE)
-        if (SDL_SystemPageSize <= 0) {
+        if (pagesize <= 0) {
             // NetBSD, OpenBSD, FreeBSD, Darwin...everything agrees to use HW_PAGESIZE.
             int mib[2] = { CTL_HW, HW_PAGESIZE };
-            int pagesize = 0;
-            size_t len = sizeof(pagesize);
+            int ps = 0;
+            size_t len = sizeof(ps);
 
-            if (sysctl(mib, 2, &pagesize, &len, NULL, 0) == 0) {
-                SDL_SystemPageSize = pagesize;
+            if (sysctl(mib, 2, &ps, &len, NULL, 0) == 0 && ps > 0) {
+                pagesize = ps;
             }
         }
 #endif
 #ifdef USE_GETPAGESIZE
-        if (SDL_SystemPageSize <= 0) {
-            SDL_SystemPageSize = getpagesize();
+        if (pagesize <= 0) {
+            pagesize = getpagesize();
         }
 #endif
 #if defined(SDL_PLATFORM_WINDOWS)
-        if (SDL_SystemPageSize <= 0) {
+        if (pagesize <= 0) {
             SYSTEM_INFO sysinfo;
             GetSystemInfo(&sysinfo);
-            SDL_SystemPageSize = (int) sysinfo.dwPageSize;
+            if (sysinfo.dwPageSize > 0 && sysinfo.dwPageSize <= (DWORD)SDL_MAX_SINT32) {
+                pagesize = (int)sysinfo.dwPageSize;
+            }
         }
 #endif
-        if (SDL_SystemPageSize < 0) {  // in case we got a weird result somewhere, or no better information, force it to 0.
-            SDL_SystemPageSize = 0;  // unknown page size, sorry.
+        if (pagesize < 0) {  // in case we got a weird result somewhere, or no better information, force it to 0.
+            pagesize = 0;  // unknown page size, sorry.
         }
+        SDL_SetAtomicInt(&SDL_SystemPageSize, pagesize);
     }
-    return SDL_SystemPageSize;
+    return pagesize;
 }
 
 
 size_t SDL_GetSIMDAlignment(void)
 {
-    Uint32 alignment = SDL_GetAtomicU32(&SDL_SIMDAlignment);
-
-    if (alignment == 0xFFFFFFFF) {
-        SDL_GetCPUFeatures(); // make sure this has been calculated
-        alignment = SDL_GetAtomicU32(&SDL_SIMDAlignment);
-    }
+    const Uint32 alignment = CPU_AlignmentFromFeatures(SDL_GetCPUFeatures());
     SDL_assert(alignment != 0);
-    return alignment;
+    return (size_t)alignment;
 }

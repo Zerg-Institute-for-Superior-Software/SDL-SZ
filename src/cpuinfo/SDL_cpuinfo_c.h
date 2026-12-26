@@ -25,5 +25,6 @@
 extern void SDL_QuitCPUInfo(void);
 extern bool SDL_HasFMA3(void);
 extern bool SDL_HasPCLMULQDQ(void);
+extern bool SDL_HasVPCLMULQDQ(void);
 
 #endif // SDL_cpuinfo_c_h_

@@ -113,6 +113,11 @@ bool SDL_GetSubsystemMemoryStats(SDL_MemorySubsystem subsystem, SDL_SubsystemMem
     return true;
 }
 
+static SDL_INLINE Uint64 Sandbox_SaturatingAddU64(Uint64 a, Uint64 b)
+{
+    return (a > SDL_MAX_UINT64 - b) ? SDL_MAX_UINT64 : (a + b);
+}
+
 bool SDL_TryReserveSubsystemMemory(SDL_MemorySubsystem subsystem, Uint64 bytes)
 {
     if (!Sandbox_IsValidSubsystem(subsystem)) {
@@ -125,15 +130,15 @@ bool SDL_TryReserveSubsystemMemory(SDL_MemorySubsystem subsystem, Uint64 bytes)
     SDL_LockSpinlock(&g_budget_lock);
     SubsystemBudgetState *st = &g_budgets[subsystem];
     if (st->current_bytes > SDL_MAX_UINT64 - bytes) {
-        st->rejected_count++;
-        st->rejected_bytes += bytes;
+        st->rejected_count = Sandbox_SaturatingAddU64(st->rejected_count, 1u);
+        st->rejected_bytes = Sandbox_SaturatingAddU64(st->rejected_bytes, bytes);
         SDL_UnlockSpinlock(&g_budget_lock);
         return SDL_OutOfMemory();
     }
     Uint64 next_usage = st->current_bytes + bytes;
     if (st->budget_bytes > 0 && next_usage > st->budget_bytes) {
-        st->rejected_count++;
-        st->rejected_bytes += bytes;
+        st->rejected_count = Sandbox_SaturatingAddU64(st->rejected_count, 1u);
+        st->rejected_bytes = Sandbox_SaturatingAddU64(st->rejected_bytes, bytes);
         SDL_UnlockSpinlock(&g_budget_lock);
         return SDL_OutOfMemory();
     }
@@ -167,8 +172,8 @@ bool SDL_CheckSubsystemMemoryBudget(SDL_MemorySubsystem subsystem, Uint64 bytes)
     SubsystemBudgetState *st = &g_budgets[subsystem];
     if (st->budget_bytes > 0 &&
         (bytes > st->budget_bytes || st->current_bytes > st->budget_bytes - bytes)) {
-        st->rejected_count++;
-        st->rejected_bytes += bytes;
+        st->rejected_count = Sandbox_SaturatingAddU64(st->rejected_count, 1u);
+        st->rejected_bytes = Sandbox_SaturatingAddU64(st->rejected_bytes, bytes);
         SDL_UnlockSpinlock(&g_budget_lock);
         return SDL_OutOfMemory();
     }

@@ -674,14 +674,21 @@ def render_svg(report: dict[str, Any], theme: str) -> str:
             f'font-size="10.5">{html.escape(sub_disp)}</text>'
         )
 
-    # Axis ticks & vertical gridlines (log2 scale)
-    ticks: list[tuple[float, str]] = []
+    # Axis ticks & vertical gridlines (log2 scale).
+    # Keep subtle gridlines at every power of two, but thin tick labels when the
+    # log2 span is wide (>= 7, e.g. 256x..1024x peaks) so adjacent labels never overlap.
+    exp_step = 2 if max_exp >= 7 else 1
+    ticks: list[tuple[float, str, bool]] = []
     if min_exp <= -1:
-        ticks.append((0.5, "0.5×"))
+        ticks.append((0.5, "0.5×", True))
     for exp in range(0, max_exp + 1):
         val = float(2**exp)
-        lbl = "1× (Upstream)" if exp == 0 else f"{int(val)}×"
-        ticks.append((val, lbl))
+        show_lbl = (exp == 0) or (exp == max_exp) or (exp % exp_step == 0 and (max_exp - exp) >= exp_step)
+        if exp == 0:
+            lbl = "1× (Upstream)" if exp_step == 1 else "1×"
+        else:
+            lbl = f"{int(val)}×"
+        ticks.append((val, lbl, show_lbl))
 
     out.append(
         f'  <text x="{label_x}" y="{header_h + 16}" fill="{p["muted"]}" font-family="{font_sans}" '
@@ -696,7 +703,7 @@ def render_svg(report: dict[str, Any], theme: str) -> str:
         f'font-family="{font_sans}" font-size="11" font-weight="600">SDL-SZ vs UPSTREAM (p50)</text>'
     )
 
-    for val, lbl in ticks:
+    for val, lbl, show_lbl in ticks:
         tx = x_for(val)
         is_base = abs(val - 1.0) < 1e-6
         stroke = p["baseline"] if is_base else p["grid"]
@@ -706,14 +713,15 @@ def render_svg(report: dict[str, Any], theme: str) -> str:
             f'  <line x1="{tx:.1f}" y1="{plot_top - 4}" x2="{tx:.1f}" y2="{plot_bottom - 4}" '
             f'stroke="{stroke}" stroke-width="{sw}"{dash}/>'
         )
-        anchor = "middle"
-        if val == ticks[-1][0]:
-            anchor = "end"
-        out.append(
-            f'  <text x="{tx:.1f}" y="{header_h + 16}" text-anchor="{anchor}" '
-            f'fill="{p["text"] if is_base else p["muted"]}" font-family="{font_mono}" '
-            f'font-size="10.5" font-weight="{"600" if is_base else "400"}">{html.escape(lbl)}</text>'
-        )
+        if show_lbl:
+            anchor = "middle"
+            if val == ticks[-1][0]:
+                anchor = "end"
+            out.append(
+                f'  <text x="{tx:.1f}" y="{header_h + 16}" text-anchor="{anchor}" '
+                f'fill="{p["text"] if is_base else p["muted"]}" font-family="{font_mono}" '
+                f'font-size="10.5" font-weight="{"600" if is_base else "400"}">{html.escape(lbl)}</text>'
+            )
 
     out.append(
         f'  <line x1="{pad_x}" y1="{plot_top - 4}" x2="{width - pad_x}" y2="{plot_top - 4}" '
@@ -802,8 +810,8 @@ def render_svg(report: dict[str, Any], theme: str) -> str:
         f'stroke="{p["divider"]}" stroke-width="1"/>'
     )
     left_foot = (
-        f"Log₂ speedup scale (> 1× = SDL-SZ faster; median p50 across {meta['rounds']} ABBA-interleaved rounds) · "
-        f"Generated {meta['generated_utc'][:10]}"
+        f"Log₂ scale (1× = upstream, >1× = SDL-SZ faster; median p50, {meta['rounds']} ABBA rounds) · "
+        f"{meta['generated_utc'][:10]}"
     )
     right_foot = "Reproduce: python test/bench/compare_upstream.py"
     out.append(

@@ -95,12 +95,15 @@ static void SDL_TARGETING("sse2") Blit888to888SurfaceAlphaSSE2(SDL_BlitInfo *inf
         }
 
         for (; i < width; ++i) {
-            Uint32 src32 = *(Uint32 *)src | src_alpha;
-            Uint32 dst32 = *(Uint32 *)dst;
+            Uint32 src32, dst32;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
+            src32 |= src_alpha;
 
             FACTOR_BLEND_8888(src32, dst32, alpha);
 
-            *(Uint32 *)dst = dst32 | fill;
+            dst32 |= fill;
+            SDL_memcpy(dst, &dst32, 4);
 
             src += 4;
             dst += 4;
@@ -1051,13 +1054,14 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
         }
 
         for (; i < width; ++i) {
-            Uint32 src32 = *(Uint32 *)src;
-            Uint32 dst32 = *(Uint32 *)dst;
+            Uint32 src32, dst32;
+            SDL_memcpy(&src32, src, 4);
+            SDL_memcpy(&dst32, dst, 4);
             ALPHA_BLEND_SWIZZLE_8888(src32, dst32, srcfmt, dstfmt);
             if (fill_alpha) {
                 dst32 |= dstAmask;
             }
-            *(Uint32 *)dst = dst32;
+            SDL_memcpy(dst, &dst32, 4);
             src += 4;
             dst += 4;
         }
@@ -1071,32 +1075,51 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
 
 #ifdef SDL_AVX2_INTRINSICS
 
-/* 2x-unrolled AVX2 vpmaddubsw alpha blend (16 pixels/iter):
- * Computes exact ((s * sA + d * (255 - sA) + 1) * 257) >> 16 using 2 vpmaddubsw +
- * 2 vpmulhuw per 8 pixels (half the multiply uops of separate lane mullo) and
- * interleaves two independent 8-pixel chains to hide multiply latency. */
+/* 5-shuffle 2x-unrolled AVX2 vpmaddubsw alpha blend (16 pixels/iter):
+ * Shuffles src alpha directly into a_lo and a_hi (saving 1 Port-5 shuffle and breaking
+ * the sA->unpack dependency chain vs 6-shuffle unpack), preloads (s1, d1) before storing
+ * d0 to prevent non-restrict aliasing stalls while keeping live YMMs <= 14 (zero spills). */
+#define BLIT_ALPHA_AVX2_BLEND8(S_VEC, D_VEC, DO_SWIZZLE, DO_FILL_ALPHA)                     \
+    do {                                                                                    \
+        __m256i _s = (S_VEC);                                                               \
+        __m256i _d = (D_VEC);                                                               \
+        const __m256i _a_lo = _mm256_xor_si256(_mm256_shuffle_epi8(_s, a_lo_mask), c_ff00); \
+        const __m256i _a_hi = _mm256_xor_si256(_mm256_shuffle_epi8(_s, a_hi_mask), c_ff00); \
+        if (DO_SWIZZLE) {                                                                   \
+            _s = _mm256_shuffle_epi8(_s, convert_mask);                                     \
+        }                                                                                   \
+        _s = _mm256_or_si256(_s, alpha_fill_mask);                                          \
+        _s = _mm256_sub_epi8(_s, c_128);                                                    \
+        _d = _mm256_sub_epi8(_d, c_128);                                                    \
+        __m256i _d_lo = _mm256_maddubs_epi16(_a_lo, _mm256_unpacklo_epi8(_s, _d));          \
+        __m256i _d_hi = _mm256_maddubs_epi16(_a_hi, _mm256_unpackhi_epi8(_s, _d));          \
+        _d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(_d_lo, c_bias), c_257);                 \
+        _d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(_d_hi, c_bias), c_257);                 \
+        _d = _mm256_packus_epi16(_d_lo, _d_hi);                                             \
+        if (DO_FILL_ALPHA) {                                                                \
+            _d = _mm256_or_si256(_d, alpha_fill_mask);                                      \
+        }                                                                                   \
+        (D_VEC) = _d;                                                                       \
+    } while (0)
+
 #define BLIT_ALPHA_AVX2_STEP(SRC_PTR, DST_PTR, DO_SWIZZLE, DO_FILL_ALPHA)                   \
     do {                                                                                    \
-        __m256i s256 = _mm256_loadu_si256((const __m256i *)(SRC_PTR));                      \
-        __m256i d256 = _mm256_loadu_si256((const __m256i *)(DST_PTR));                      \
-        const __m256i sA = _mm256_shuffle_epi8(s256, alpha_splat_mask);                     \
-        if (DO_SWIZZLE) {                                                                   \
-            s256 = _mm256_shuffle_epi8(s256, convert_mask);                                 \
-        }                                                                                   \
-        s256 = _mm256_or_si256(s256, alpha_fill_mask);                                      \
-        const __m256i a_lo = _mm256_xor_si256(_mm256_unpacklo_epi8(sA, sA), c_ff00);        \
-        const __m256i a_hi = _mm256_xor_si256(_mm256_unpackhi_epi8(sA, sA), c_ff00);        \
-        s256 = _mm256_sub_epi8(s256, c_128);                                                \
-        d256 = _mm256_sub_epi8(d256, c_128);                                                \
-        __m256i d_lo = _mm256_maddubs_epi16(a_lo, _mm256_unpacklo_epi8(s256, d256));        \
-        __m256i d_hi = _mm256_maddubs_epi16(a_hi, _mm256_unpackhi_epi8(s256, d256));        \
-        d_lo = _mm256_mulhi_epu16(_mm256_add_epi16(d_lo, c_bias), c_257);                   \
-        d_hi = _mm256_mulhi_epu16(_mm256_add_epi16(d_hi, c_bias), c_257);                   \
-        d256 = _mm256_packus_epi16(d_lo, d_hi);                                             \
-        if (DO_FILL_ALPHA) {                                                                \
-            d256 = _mm256_or_si256(d256, alpha_fill_mask);                                  \
-        }                                                                                   \
-        _mm256_storeu_si256((__m256i *)(DST_PTR), d256);                                    \
+        const __m256i _s0 = _mm256_loadu_si256((const SDL_m256i_u *)(SRC_PTR));             \
+        __m256i _d0 = _mm256_loadu_si256((const SDL_m256i_u *)(DST_PTR));                   \
+        BLIT_ALPHA_AVX2_BLEND8(_s0, _d0, DO_SWIZZLE, DO_FILL_ALPHA);                        \
+        _mm256_storeu_si256((SDL_m256i_u *)(DST_PTR), _d0);                                 \
+    } while (0)
+
+#define BLIT_ALPHA_AVX2_STEP2(SRC_PTR, DST_PTR, DO_SWIZZLE, DO_FILL_ALPHA)                  \
+    do {                                                                                    \
+        const __m256i _s0 = _mm256_loadu_si256((const SDL_m256i_u *)((SRC_PTR) + 0));       \
+        __m256i _d0 = _mm256_loadu_si256((const SDL_m256i_u *)((DST_PTR) + 0));             \
+        const __m256i _s1 = _mm256_loadu_si256((const SDL_m256i_u *)((SRC_PTR) + 32));      \
+        __m256i _d1 = _mm256_loadu_si256((const SDL_m256i_u *)((DST_PTR) + 32));            \
+        BLIT_ALPHA_AVX2_BLEND8(_s0, _d0, DO_SWIZZLE, DO_FILL_ALPHA);                        \
+        _mm256_storeu_si256((SDL_m256i_u *)((DST_PTR) + 0), _d0);                           \
+        BLIT_ALPHA_AVX2_BLEND8(_s1, _d1, DO_SWIZZLE, DO_FILL_ALPHA);                        \
+        _mm256_storeu_si256((SDL_m256i_u *)((DST_PTR) + 32), _d1);                          \
     } while (0)
 
 #define BLIT_ALPHA_AVX2_CORE(DO_SWIZZLE, DO_FILL_ALPHA)                                       \
@@ -1109,8 +1132,25 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
             ((srcfmt->Gshift >> 3) << dstfmt->Gshift) |                                       \
             ((srcfmt->Bshift >> 3) << dstfmt->Bshift)),                                       \
         mask_offsets);                                                                        \
-    const __m256i alpha_splat_mask = _mm256_add_epi8(                                         \
-        _mm256_set1_epi8((char)(srcfmt->Ashift >> 3)), mask_offsets);                         \
+    const char a_byte = (char)(srcfmt->Ashift >> 3);                                          \
+    const __m256i a_lo_mask = _mm256_set_epi8(                                                \
+        (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte),       \
+        (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte),       \
+        (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte),       \
+        (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte),       \
+        (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte),       \
+        (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte), (char)(4 + a_byte),       \
+        (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte),       \
+        (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte), (char)(0 + a_byte));      \
+    const __m256i a_hi_mask = _mm256_set_epi8(                                                \
+        (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte),   \
+        (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte),   \
+        (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte),       \
+        (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte),       \
+        (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte),   \
+        (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte), (char)(12 + a_byte),   \
+        (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte),       \
+        (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte), (char)(8 + a_byte));      \
     const __m256i alpha_fill_mask = _mm256_set1_epi32((int)dstAmask);                         \
     const __m256i c_ff00 = _mm256_set1_epi16((short)0xff00);                                  \
     const __m256i c_128 = _mm256_set1_epi8((char)128);                                        \
@@ -1119,11 +1159,19 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
     (void)convert_mask;                                                                       \
     while (height--) {                                                                        \
         int i = 0;                                                                            \
-        for (; i + 16 <= width; i += 16) {                                                    \
-            BLIT_ALPHA_AVX2_STEP(src + 0, dst + 0, DO_SWIZZLE, DO_FILL_ALPHA);                \
-            BLIT_ALPHA_AVX2_STEP(src + 32, dst + 32, DO_SWIZZLE, DO_FILL_ALPHA);              \
-            src += 64;                                                                        \
-            dst += 64;                                                                        \
+        if (((uintptr_t)dst - (uintptr_t)src + (uintptr_t)63u) >= (uintptr_t)127u) {          \
+            for (; i + 16 <= width; i += 16) {                                                \
+                BLIT_ALPHA_AVX2_STEP2(src, dst, DO_SWIZZLE, DO_FILL_ALPHA);                   \
+                src += 64;                                                                    \
+                dst += 64;                                                                    \
+            }                                                                                 \
+        } else {                                                                              \
+            for (; i + 16 <= width; i += 16) {                                                \
+                BLIT_ALPHA_AVX2_STEP(src + 0, dst + 0, DO_SWIZZLE, DO_FILL_ALPHA);            \
+                BLIT_ALPHA_AVX2_STEP(src + 32, dst + 32, DO_SWIZZLE, DO_FILL_ALPHA);          \
+                src += 64;                                                                    \
+                dst += 64;                                                                    \
+            }                                                                                 \
         }                                                                                     \
         for (; i + 8 <= width; i += 8) {                                                      \
             BLIT_ALPHA_AVX2_STEP(src, dst, DO_SWIZZLE, DO_FILL_ALPHA);                        \
@@ -1131,13 +1179,14 @@ static void SDL_TARGETING("sse4.1") Blit8888to8888PixelAlphaSwizzleSSE41(SDL_Bli
             dst += 32;                                                                        \
         }                                                                                     \
         for (; i < width; ++i) {                                                              \
-            Uint32 src32 = *(Uint32 *)src;                                                    \
-            Uint32 dst32 = *(Uint32 *)dst;                                                    \
+            Uint32 src32, dst32;                                                              \
+            SDL_memcpy(&src32, src, 4);                                                       \
+            SDL_memcpy(&dst32, dst, 4);                                                       \
             ALPHA_BLEND_SWIZZLE_8888(src32, dst32, srcfmt, dstfmt);                           \
             if (DO_FILL_ALPHA) {                                                              \
                 dst32 |= dstAmask;                                                            \
             }                                                                                 \
-            *(Uint32 *)dst = dst32;                                                           \
+            SDL_memcpy(dst, &dst32, 4);                                                       \
             src += 4;                                                                         \
             dst += 4;                                                                         \
         }                                                                                     \
@@ -1198,8 +1247,10 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaSwizzleAVX2(SDL_BlitIn
 
     if (width < 8) {
 #ifdef SDL_SSE4_1_INTRINSICS
-        Blit8888to8888PixelAlphaSwizzleSSE41(info);
-        return;
+        if (SDL_HasSSE41()) {
+            Blit8888to8888PixelAlphaSwizzleSSE41(info);
+            return;
+        }
 #endif
     }
 
@@ -1220,6 +1271,9 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelAlphaSwizzleAVX2(SDL_BlitIn
     }
 }
 
+#undef BLIT_ALPHA_AVX2_BLEND8
+#undef BLIT_ALPHA_AVX2_STEP2
+#undef BLIT_ALPHA_AVX2_STEP
 #undef BLIT_ALPHA_AVX2_CORE
 
 #endif

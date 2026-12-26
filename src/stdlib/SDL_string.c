@@ -791,25 +791,42 @@ static size_t SDL_ScanFloat(const char *text, int count, double *valuep)
 
 int SDL_memcmp(const void *s1, const void *s2, size_t len)
 {
-#ifdef SDL_PLATFORM_VITA
-    /*
-      Using memcmp on NULL is UB per POSIX / C99 7.21.1/2.
-      But, both linux and bsd allow that, with an exception:
-      zero length strings are always identical, so NULLs are never dereferenced.
-      sceClibMemcmp on PSVita doesn't allow that, so we check ourselves.
-    */
+    /* Guard zero-length comparisons unconditionally (avoids UB/UBSan nonnull faults on NULL pointers). */
     if (len == 0) {
         return 0;
     }
+#ifdef SDL_PLATFORM_VITA
     return sceClibMemcmp(s1, s2, len);
 #elif defined(HAVE_MEMCMP)
     return memcmp(s1, s2, len);
 #else
     const Uint8 *s1p = (const Uint8 *)s1;
     const Uint8 *s2p = (const Uint8 *)s2;
+    if ((((uintptr_t)s1p ^ (uintptr_t)s2p) & (sizeof(size_t) - 1u)) == 0 && len >= sizeof(size_t) * 2u) {
+        while (((uintptr_t)s1p & (sizeof(size_t) - 1u)) != 0) {
+            if (*s1p != *s2p) {
+                return (int)*s1p - (int)*s2p;
+            }
+            ++s1p;
+            ++s2p;
+            --len;
+        }
+        const size_t *w1 = (const size_t *)(const void *)s1p;
+        const size_t *w2 = (const size_t *)(const void *)s2p;
+        while (len >= sizeof(size_t)) {
+            if (*w1 != *w2) {
+                break;
+            }
+            ++w1;
+            ++w2;
+            len -= sizeof(size_t);
+        }
+        s1p = (const Uint8 *)w1;
+        s2p = (const Uint8 *)w2;
+    }
     while (len--) {
         if (*s1p != *s2p) {
-            return *s1p - *s2p;
+            return (int)*s1p - (int)*s2p;
         }
         ++s1p;
         ++s2p;

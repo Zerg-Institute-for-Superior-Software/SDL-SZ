@@ -1661,6 +1661,299 @@ static void stretch_linear_and_qsort_differential(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Case 9: Extended Memory & SIMD Kernels (VPCLMULQDQ, S8 CRC16, NT Stream,  */
+/*         S16/F32 FMA Mixer, 24-bit Fill, 2x AVX2 Nearest, Partial Masks)   */
+/* ------------------------------------------------------------------------- */
+
+static Uint16 ref_crc16_bitbybit(Uint16 crc, const Uint8 *data, size_t len)
+{
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (Uint16)data[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (Uint16)((crc & 1u) ? ((crc >> 1) ^ 0xA001u) : (crc >> 1));
+        }
+    }
+    return crc;
+}
+
+static void memory_simd_extended_guard_pages(void)
+{
+    SimdTier tiers[12];
+    const size_t num_tiers = discover_simd_tiers(tiers, SDL_arraysize(tiers));
+    REQUIRE(num_tiers > 0);
+
+    /* 1. CRC32 across scalar, PCLMULQDQ (-vpclmulqdq), and VPCLMULQDQ (host default) */
+    {
+        static const size_t crc_lens[] = {
+            0, 1, 7, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129,
+            143, 144, 159, 160, 255, 256, 257, 383, 384, 385, 513, 1025, 4099
+        };
+        static const char *crc_masks[] = { "-all", "-all,+sse2,+sse41", "-vpclmulqdq", "" };
+
+        for (size_t li = 0; li < SDL_arraysize(crc_lens); ++li) {
+            const size_t len = crc_lens[li];
+            const size_t align = (li * 13u) % 64u;
+            const GuardEdge edge = (li & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT;
+            GuardBuf gb;
+            guard_buf_alloc(&gb, len, edge, align, 0xA5);
+            fill_pattern(gb.ptr, len, (Uint64)(li * 251 + 19));
+
+            const Uint32 exp0 = ref_crc32_bitbybit(0u, gb.ptr, len);
+            const Uint32 exp_seed = ref_crc32_bitbybit(0xCAFEBABEu, gb.ptr, len);
+            const Uint16 exp16 = ref_crc16_bitbybit(0u, gb.ptr, len);
+            const Uint16 exp16_seed = ref_crc16_bitbybit(0x5A3Cu, gb.ptr, len);
+
+            CHECK_INT(SDL_crc16(0u, gb.ptr, len), exp16);
+            CHECK_INT(SDL_crc16(0x5A3Cu, gb.ptr, len), exp16_seed);
+
+            for (size_t mi = 0; mi < SDL_arraysize(crc_masks); ++mi) {
+                set_simd_mask(crc_masks[mi]);
+                CHECK_INT(SDL_crc32(0u, gb.ptr, len), exp0);
+                CHECK_INT(SDL_crc32(0xCAFEBABEu, gb.ptr, len), exp_seed);
+            }
+            CHECK(guard_buf_check_poison(&gb));
+            guard_buf_free(&gb);
+        }
+        set_simd_mask("");
+    }
+
+    /* 2. Unaligned SDL_memset2 / SDL_memset4 across SIMD tiers + >= 4 MiB NT streaming memset4 */
+    {
+        static const size_t counts[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65, 131 };
+        const Uint16 pat2 = 0xD1E2u;
+        const Uint32 pat4 = 0x89ABCDEFu;
+        for (size_t ci = 0; ci < SDL_arraysize(counts); ++ci) {
+            const size_t n = counts[ci];
+            const size_t align = (ci * 5u + 1u) % 64u;
+            const GuardEdge edge = (ci & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT;
+            GuardBuf gb2, gb4;
+            guard_buf_alloc(&gb2, n * 2u, edge, align, 0xA5);
+            guard_buf_alloc(&gb4, n * 4u, edge, align, 0x5A);
+
+            for (size_t ti = 0; ti < num_tiers; ++ti) {
+                set_simd_mask(tiers[ti].mask);
+                SDL_memset2(gb2.ptr, pat2, n);
+                SDL_memset4(gb4.ptr, pat4, n);
+                CHECK(guard_buf_check_poison(&gb2));
+                CHECK(guard_buf_check_poison(&gb4));
+                for (size_t k = 0; k < n; ++k) {
+                    Uint16 v2 = 0;
+                    Uint32 v4 = 0;
+                    SDL_memcpy(&v2, gb2.ptr + k * 2u, 2u);
+                    SDL_memcpy(&v4, gb4.ptr + k * 4u, 4u);
+                    CHECK_INT(v2, pat2);
+                    CHECK_INT(v4, pat4);
+                }
+            }
+            guard_buf_free(&gb2);
+            guard_buf_free(&gb4);
+        }
+
+        /* Large >= 16 MiB buffer exercises NT streaming path in simd_memset4_avx2/sse2 */
+        const size_t big_dwords = (4u * 1024u * 1024u) + 19u;
+        const size_t big_bytes = big_dwords * 4u;
+        GuardBuf big_gb;
+        guard_buf_alloc(&big_gb, big_bytes, GUARD_EDGE_RIGHT, 0u, 0x5A);
+        set_simd_mask("");
+        SDL_memset4(big_gb.ptr, 0x55AA33CCu, big_dwords);
+        CHECK(guard_buf_check_poison(&big_gb));
+        for (size_t k = 0; k < big_dwords; k += 4093u) {
+            Uint32 v = 0;
+            SDL_memcpy(&v, big_gb.ptr + k * 4u, 4u);
+            CHECK_INT(v, 0x55AA33CCu);
+        }
+        {
+            Uint32 v_last = 0;
+            SDL_memcpy(&v_last, big_gb.ptr + (big_dwords - 1u) * 4u, 4u);
+            CHECK_INT(v_last, 0x55AA33CCu);
+        }
+        guard_buf_free(&big_gb);
+    }
+
+    /* 3. Streaming copy >= 1 MiB at misaligned offsets on RIGHT/LEFT guard pages across tiers */
+    {
+        const size_t slen = (1024u * 1024u) + 73u;
+        static const size_t dst_aligns[] = { 0u, 1u, 17u, 32u, 63u };
+        GuardBuf ref_src;
+        guard_buf_alloc(&ref_src, slen, GUARD_EDGE_RIGHT, 0u, 0xA5);
+        fill_pattern(ref_src.ptr, slen, 0x9988776655ULL);
+
+        for (size_t ai = 0; ai < SDL_arraysize(dst_aligns); ++ai) {
+            const GuardEdge edge = (ai & 1u) ? GUARD_EDGE_LEFT : GUARD_EDGE_RIGHT;
+            GuardBuf sb, db;
+            guard_buf_alloc(&sb, slen, edge, (dst_aligns[ai] + 11u) % 64u, 0xA5);
+            guard_buf_alloc(&db, slen, edge, dst_aligns[ai], 0x5A);
+            SDL_memcpy(sb.ptr, ref_src.ptr, slen);
+
+            for (size_t ti = 0; ti < num_tiers; ++ti) {
+                set_simd_mask(tiers[ti].mask);
+                SDL_memset(db.ptr, 0, slen);
+                SDL_SIMDDispatch_StreamCopy(db.ptr, sb.ptr, slen);
+                CHECK(guard_buf_check_poison(&sb));
+                CHECK(guard_buf_check_poison(&db));
+                CHECK(SDL_memcmp(db.ptr, ref_src.ptr, slen) == 0);
+            }
+            guard_buf_free(&sb);
+            guard_buf_free(&db);
+        }
+        guard_buf_free(&ref_src);
+        set_simd_mask("");
+    }
+
+    /* 4. SDL_MixAudio S16 (unit, scaled, negative, overdrive) & F32 (FMA vs AVX vs scalar) */
+    {
+        static const size_t mix_counts[] = { 1, 3, 7, 8, 15, 16, 17, 31, 32, 33, 65, 131 };
+        static const float s16_vols[] = { 1.0f, 0.5f, -0.5f, 0.25f, 2.0f, 0.0f };
+        static const float f32_vols[] = { 1.0f, 0.5f, -0.75f, 1.5f };
+
+        for (size_t ci = 0; ci < SDL_arraysize(mix_counts); ++ci) {
+            const size_t n = mix_counts[ci];
+            const size_t s16_bytes = n * sizeof(Sint16);
+            const size_t f32_bytes = n * sizeof(float);
+            const size_t align = (ci * 7u + 1u) % 32u;
+
+            /* S16 bit-exact differential across tiers */
+            GuardBuf s16_src, s16_init, s16_ref, s16_got;
+            guard_buf_alloc(&s16_src, s16_bytes, GUARD_EDGE_RIGHT, align, 0xA5);
+            guard_buf_alloc(&s16_init, s16_bytes, GUARD_EDGE_RIGHT, align, 0x5A);
+            guard_buf_alloc(&s16_ref, s16_bytes, GUARD_EDGE_RIGHT, 0u, 0x3C);
+            guard_buf_alloc(&s16_got, s16_bytes, GUARD_EDGE_LEFT, align, 0xC3);
+            fill_pattern(s16_src.ptr, s16_bytes, (Uint64)(ci * 41 + 3));
+            fill_pattern(s16_init.ptr, s16_bytes, (Uint64)(ci * 83 + 9));
+
+            for (size_t vi = 0; vi < SDL_arraysize(s16_vols); ++vi) {
+                set_simd_mask("-all");
+                SDL_memcpy(s16_ref.ptr, s16_init.ptr, s16_bytes);
+                REQUIRE(SDL_MixAudio(s16_ref.ptr, s16_src.ptr, SDL_AUDIO_S16, (Uint32)s16_bytes, s16_vols[vi]));
+
+                for (size_t ti = 0; ti < num_tiers; ++ti) {
+                    set_simd_mask(tiers[ti].mask);
+                    SDL_memcpy(s16_got.ptr, s16_init.ptr, s16_bytes);
+                    REQUIRE(SDL_MixAudio(s16_got.ptr, s16_src.ptr, SDL_AUDIO_S16, (Uint32)s16_bytes, s16_vols[vi]));
+                    CHECK(guard_buf_check_poison(&s16_src));
+                    CHECK(guard_buf_check_poison(&s16_got));
+                    CHECK(SDL_memcmp(s16_got.ptr, s16_ref.ptr, s16_bytes) == 0);
+                }
+            }
+            guard_buf_free(&s16_src);
+            guard_buf_free(&s16_init);
+            guard_buf_free(&s16_ref);
+            guard_buf_free(&s16_got);
+
+            /* F32 tight-tolerance differential across scalar, -fma3, and full host FMA */
+            GuardBuf f32_src, f32_init, f32_ref, f32_got;
+            guard_buf_alloc(&f32_src, f32_bytes, GUARD_EDGE_RIGHT, align, 0xA5);
+            guard_buf_alloc(&f32_init, f32_bytes, GUARD_EDGE_RIGHT, align, 0x5A);
+            guard_buf_alloc(&f32_ref, f32_bytes, GUARD_EDGE_RIGHT, 0u, 0x3C);
+            guard_buf_alloc(&f32_got, f32_bytes, GUARD_EDGE_LEFT, align, 0xC3);
+            for (size_t k = 0; k < n; ++k) {
+                const float sv = ((float)((int)(k * 37u % 200u) - 100)) * 0.015f;
+                const float dv = ((float)((int)(k * 53u % 200u) - 100)) * 0.012f;
+                SDL_memcpy(f32_src.ptr + k * 4u, &sv, 4u);
+                SDL_memcpy(f32_init.ptr + k * 4u, &dv, 4u);
+            }
+            for (size_t vi = 0; vi < SDL_arraysize(f32_vols); ++vi) {
+                set_simd_mask("-all");
+                SDL_memcpy(f32_ref.ptr, f32_init.ptr, f32_bytes);
+                REQUIRE(SDL_MixAudio(f32_ref.ptr, f32_src.ptr, SDL_AUDIO_F32, (Uint32)f32_bytes, f32_vols[vi]));
+
+                static const char *f32_masks[] = { "-fma3", "" };
+                for (size_t mi = 0; mi < SDL_arraysize(f32_masks); ++mi) {
+                    set_simd_mask(f32_masks[mi]);
+                    SDL_memcpy(f32_got.ptr, f32_init.ptr, f32_bytes);
+                    REQUIRE(SDL_MixAudio(f32_got.ptr, f32_src.ptr, SDL_AUDIO_F32, (Uint32)f32_bytes, f32_vols[vi]));
+                    CHECK(guard_buf_check_poison(&f32_src));
+                    CHECK(guard_buf_check_poison(&f32_got));
+                    for (size_t k = 0; k < n; ++k) {
+                        float rf = 0.0f, gf = 0.0f;
+                        SDL_memcpy(&rf, f32_ref.ptr + k * 4u, 4u);
+                        SDL_memcpy(&gf, f32_got.ptr + k * 4u, 4u);
+                        CHECK(SDL_fabsf(gf - rf) <= 1e-6f);
+                    }
+                }
+            }
+            guard_buf_free(&f32_src);
+            guard_buf_free(&f32_init);
+            guard_buf_free(&f32_ref);
+            guard_buf_free(&f32_got);
+        }
+        set_simd_mask("");
+    }
+
+    /* 5. 24-bit RGB fillrect, unaligned 2/4-bpp surface fill, 2x AVX2 nearest scale, & partial ISA mask */
+    {
+        static const int widths[] = { 1, 3, 4, 7, 8, 15, 16, 17, 31, 33, 65 };
+        for (size_t wi = 0; wi < SDL_arraysize(widths); ++wi) {
+            const int w = widths[wi];
+            const int h = 5;
+            const int pitch24 = w * 3 + ((wi & 1u) ? 5 : 0);
+            GuardBuf gb24;
+            guard_buf_alloc(&gb24, (size_t)pitch24 * (size_t)h, GUARD_EDGE_RIGHT, 0u, 0x5A);
+            SDL_Surface *s24 = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGB24, gb24.ptr, pitch24);
+            REQUIRE(s24 != NULL);
+            const Uint32 col = (wi & 2u) ? 0x00777777u : 0x00123456u;
+            REQUIRE(SDL_FillSurfaceRect(s24, NULL, col));
+            CHECK(guard_buf_check_poison(&gb24));
+            for (int y = 0; y < h; ++y) {
+                const Uint8 *row = gb24.ptr + (size_t)y * (size_t)pitch24;
+                for (int x = 0; x < w; ++x) {
+                    CHECK_INT(row[x * 3 + 0], (Uint8)(col & 0xFFu));
+                    CHECK_INT(row[x * 3 + 1], (Uint8)((col >> 8) & 0xFFu));
+                    CHECK_INT(row[x * 3 + 2], (Uint8)((col >> 16) & 0xFFu));
+                }
+            }
+            SDL_DestroySurface(s24);
+            guard_buf_free(&gb24);
+
+            /* 2x nearest scale differential (scalar vs host AVX2/SSE2) */
+            const int dw = w * 2;
+            const int dh = h * 2;
+            GuardBuf ns, nd_ref, nd_got;
+            guard_buf_alloc(&ns, (size_t)w * (size_t)h * 4u, GUARD_EDGE_RIGHT, 0u, 0xA5);
+            guard_buf_alloc(&nd_ref, (size_t)dw * (size_t)dh * 4u, GUARD_EDGE_RIGHT, 0u, 0x5A);
+            guard_buf_alloc(&nd_got, (size_t)dw * (size_t)dh * 4u, GUARD_EDGE_LEFT, (wi % 16u) * 4u, 0x5A);
+            fill_pattern(ns.ptr, (size_t)w * (size_t)h * 4u, (Uint64)(wi * 101 + 5));
+
+            set_simd_mask("-all");
+            SDL_Surface *ss = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, ns.ptr, w * 4);
+            SDL_Surface *dr = SDL_CreateSurfaceFrom(dw, dh, SDL_PIXELFORMAT_ARGB8888, nd_ref.ptr, dw * 4);
+            SDL_Surface *dg = SDL_CreateSurfaceFrom(dw, dh, SDL_PIXELFORMAT_ARGB8888, nd_got.ptr, dw * 4);
+            REQUIRE(ss && dr && dg);
+            REQUIRE(SDL_SetSurfaceBlendMode(ss, SDL_BLENDMODE_NONE));
+            REQUIRE(SDL_BlitSurfaceScaled(ss, NULL, dr, NULL, SDL_SCALEMODE_NEAREST));
+
+            set_simd_mask("");
+            REQUIRE(SDL_BlitSurfaceScaled(ss, NULL, dg, NULL, SDL_SCALEMODE_NEAREST));
+            CHECK(guard_buf_check_poison(&ns));
+            CHECK(guard_buf_check_poison(&nd_got));
+            CHECK(SDL_memcmp(nd_got.ptr, nd_ref.ptr, (size_t)dw * (size_t)dh * 4u) == 0);
+
+            SDL_DestroySurface(ss);
+            SDL_DestroySurface(dr);
+            SDL_DestroySurface(dg);
+            guard_buf_free(&ns);
+            guard_buf_free(&nd_ref);
+            guard_buf_free(&nd_got);
+        }
+
+        /* Partial ISA mask (-sse41,+avx2) must never fault on small-width (< 8) swizzle or alpha blits */
+        set_simd_mask("-sse41,+avx2");
+        SDL_Surface *s_small = SDL_CreateSurface(5, 4, SDL_PIXELFORMAT_ARGB8888);
+        SDL_Surface *d_small = SDL_CreateSurface(5, 4, SDL_PIXELFORMAT_BGRA8888);
+        REQUIRE(s_small && d_small);
+        SDL_memset(s_small->pixels, 0x80, (size_t)s_small->pitch * 4u);
+        SDL_memset(d_small->pixels, 0x40, (size_t)d_small->pitch * 4u);
+        REQUIRE(SDL_SetSurfaceBlendMode(s_small, SDL_BLENDMODE_NONE));
+        REQUIRE(SDL_BlitSurface(s_small, NULL, d_small, NULL));
+        REQUIRE(SDL_SetSurfaceBlendMode(s_small, SDL_BLENDMODE_BLEND));
+        REQUIRE(SDL_BlitSurface(s_small, NULL, d_small, NULL));
+        SDL_DestroySurface(s_small);
+        SDL_DestroySurface(d_small);
+        set_simd_mask("");
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* Entry Point                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -1673,6 +1966,7 @@ static const RegressionCase cases[] = {
     { "checksum_and_hash_guard_pages", checksum_and_hash_guard_pages },
     { "simd_dispatch_kernels_guard_pages", simd_dispatch_kernels_guard_pages },
     { "stretch_linear_and_qsort_differential", stretch_linear_and_qsort_differential },
+    { "memory_simd_extended_guard_pages", memory_simd_extended_guard_pages },
     { NULL, NULL }
 };
 

@@ -23,6 +23,7 @@
 // This provides the default mixing callback for the SDL audio routines
 
 #include "SDL_sysaudio.h"
+#include "../cpuinfo/SDL_cpuinfo_c.h"
 
 /* This table is used to add two sound values together and pin
  * the value to avoid overflow.  (used with permission from ARDI)
@@ -117,6 +118,50 @@ static SDL_INLINE void StoreUnalignedU32(Uint8 *p, Uint32 v)
 }
 
 #ifdef SDL_AVX_INTRINSICS
+static void SDL_TARGETING("avx,fma") SDL_MixAudio_F32_AVX_FMA(Uint8 *dst, const Uint8 *src, Uint32 num_samples, float fvolume)
+{
+    Uint32 i = 0;
+
+    if (num_samples >= 8) {
+        const __m256 max_audioval = _mm256_set1_ps(1.0f);
+        const __m256 min_audioval = _mm256_set1_ps(-1.0f);
+        const __m256 volume = _mm256_set1_ps(fvolume);
+        for (; i + 32 <= num_samples; i += 32) {
+            const float *s = (const float *)(src + i * 4u);
+            float *d = (float *)(dst + i * 4u);
+            __m256 v0 = _mm256_fmadd_ps(_mm256_loadu_ps(s + 0), volume, _mm256_loadu_ps(d + 0));
+            __m256 v1 = _mm256_fmadd_ps(_mm256_loadu_ps(s + 8), volume, _mm256_loadu_ps(d + 8));
+            __m256 v2 = _mm256_fmadd_ps(_mm256_loadu_ps(s + 16), volume, _mm256_loadu_ps(d + 16));
+            __m256 v3 = _mm256_fmadd_ps(_mm256_loadu_ps(s + 24), volume, _mm256_loadu_ps(d + 24));
+            v0 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v0));
+            v1 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v1));
+            v2 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v2));
+            v3 = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, v3));
+            _mm256_storeu_ps(d + 0, v0);
+            _mm256_storeu_ps(d + 8, v1);
+            _mm256_storeu_ps(d + 16, v2);
+            _mm256_storeu_ps(d + 24, v3);
+        }
+        for (; i + 8 <= num_samples; i += 8) {
+            __m256 sample = _mm256_fmadd_ps(_mm256_loadu_ps((const float *)(src + i * 4u)), volume,
+                                            _mm256_loadu_ps((const float *)(dst + i * 4u)));
+            sample = _mm256_max_ps(min_audioval, _mm256_min_ps(max_audioval, sample));
+            _mm256_storeu_ps((float *)(dst + i * 4u), sample);
+        }
+        _mm256_zeroupper();
+    }
+
+    for (; i < num_samples; ++i) {
+        float sample = LoadUnalignedF32(src + i * 4u) * fvolume + LoadUnalignedF32(dst + i * 4u);
+        if (sample > 1.0f) {
+            sample = 1.0f;
+        } else if (sample < -1.0f) {
+            sample = -1.0f;
+        }
+        StoreUnalignedF32(dst + i * 4u, sample);
+    }
+}
+
 static void SDL_TARGETING("avx") SDL_MixAudio_F32_AVX(Uint8 *dst, const Uint8 *src, Uint32 num_samples, float fvolume)
 {
     Uint32 i = 0;
@@ -230,6 +275,74 @@ static void SDL_TARGETING("sse") SDL_MixAudio_F32_SSE(Uint8 *dst, const Uint8 *s
 }
 #endif
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") SDL_MixAudio_S16_AVX2(Uint8 *dst, const Uint8 *src, Uint32 num_samples, int volume)
+{
+    Uint32 i = 0;
+
+    if (volume == MIX_MAXVOLUME) {
+        if (num_samples >= 16) {
+            for (; i + 32 <= num_samples; i += 32) {
+                const __m256i s0 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 2u));
+                const __m256i s1 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 2u + 32u));
+                const __m256i d0 = _mm256_loadu_si256((const __m256i *)(const void *)(dst + i * 2u));
+                const __m256i d1 = _mm256_loadu_si256((const __m256i *)(const void *)(dst + i * 2u + 32u));
+                _mm256_storeu_si256((__m256i *)(void *)(dst + i * 2u), _mm256_adds_epi16(s0, d0));
+                _mm256_storeu_si256((__m256i *)(void *)(dst + i * 2u + 32u), _mm256_adds_epi16(s1, d1));
+            }
+            for (; i + 16 <= num_samples; i += 16) {
+                const __m256i s = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 2u));
+                const __m256i d = _mm256_loadu_si256((const __m256i *)(const void *)(dst + i * 2u));
+                _mm256_storeu_si256((__m256i *)(void *)(dst + i * 2u), _mm256_adds_epi16(s, d));
+            }
+            _mm256_zeroupper();
+        }
+        for (; i < num_samples; ++i) {
+            int sum = (int)LoadUnalignedS16(src + i * 2u) + (int)LoadUnalignedS16(dst + i * 2u);
+            if (sum > SDL_MAX_SINT16) {
+                sum = SDL_MAX_SINT16;
+            } else if (sum < SDL_MIN_SINT16) {
+                sum = SDL_MIN_SINT16;
+            }
+            StoreUnalignedS16(dst + i * 2u, (Sint16)sum);
+        }
+        return;
+    }
+
+    if (num_samples >= 16) {
+        /* Exact bit-for-bit match to ((Sint64)src * volume) / 128 + dst with saturation.
+         * Adding ((prod >> 31) & 127) before arithmetic >> 7 implements C truncation toward zero. */
+        const __m256i vvol = _mm256_set1_epi32(volume);
+        const __m256i c127 = _mm256_set1_epi32(127);
+        for (; i + 16 <= num_samples; i += 16) {
+            const __m128i s0 = _mm_loadu_si128((const __m128i *)(const void *)(src + i * 2u));
+            const __m128i s1 = _mm_loadu_si128((const __m128i *)(const void *)(src + i * 2u + 16u));
+            const __m128i d0 = _mm_loadu_si128((const __m128i *)(const void *)(dst + i * 2u));
+            const __m128i d1 = _mm_loadu_si128((const __m128i *)(const void *)(dst + i * 2u + 16u));
+            const __m256i p0 = _mm256_mullo_epi32(_mm256_cvtepi16_epi32(s0), vvol);
+            const __m256i p1 = _mm256_mullo_epi32(_mm256_cvtepi16_epi32(s1), vvol);
+            const __m256i sc0 = _mm256_srai_epi32(_mm256_add_epi32(p0, _mm256_and_si256(_mm256_srai_epi32(p0, 31), c127)), 7);
+            const __m256i sc1 = _mm256_srai_epi32(_mm256_add_epi32(p1, _mm256_and_si256(_mm256_srai_epi32(p1, 31), c127)), 7);
+            const __m256i sum0 = _mm256_add_epi32(sc0, _mm256_cvtepi16_epi32(d0));
+            const __m256i sum1 = _mm256_add_epi32(sc1, _mm256_cvtepi16_epi32(d1));
+            const __m256i out = _mm256_permute4x64_epi64(_mm256_packs_epi32(sum0, sum1), 0xD8);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i * 2u), out);
+        }
+        _mm256_zeroupper();
+    }
+    for (; i < num_samples; ++i) {
+        const Sint64 src1 = ((Sint64)LoadUnalignedS16(src + i * 2u) * (Sint64)volume) / MIX_MAXVOLUME;
+        Sint64 dst_sample = src1 + (Sint64)LoadUnalignedS16(dst + i * 2u);
+        if (dst_sample > SDL_MAX_SINT16) {
+            dst_sample = SDL_MAX_SINT16;
+        } else if (dst_sample < SDL_MIN_SINT16) {
+            dst_sample = SDL_MIN_SINT16;
+        }
+        StoreUnalignedS16(dst + i * 2u, (Sint16)dst_sample);
+    }
+}
+#endif
+
 #ifdef SDL_SSE2_INTRINSICS
 static void SDL_TARGETING("sse2") SDL_MixAudio_S16_Unit_SSE2(Uint8 *dst, const Uint8 *src, Uint32 num_samples)
 {
@@ -334,7 +447,11 @@ bool SDL_MixAudio(Uint8 *dst, const Uint8 *src, SDL_AudioFormat format, Uint32 l
     if (format == SDL_AUDIO_F32) {
 #ifdef SDL_AVX_INTRINSICS
         if (SDL_HasAVX() && len >= 32u) {
-            SDL_MixAudio_F32_AVX(dst, src, len / sizeof(float), fvolume);
+            if (fvolume != 1.0f && SDL_HasFMA3()) {
+                SDL_MixAudio_F32_AVX_FMA(dst, src, len / sizeof(float), fvolume);
+            } else {
+                SDL_MixAudio_F32_AVX(dst, src, len / sizeof(float), fvolume);
+            }
             return true;
         }
 #endif
@@ -352,12 +469,20 @@ bool SDL_MixAudio(Uint8 *dst, const Uint8 *src, SDL_AudioFormat format, Uint32 l
 #endif
     }
 
-#ifdef SDL_SSE2_INTRINSICS
-    if (format == SDL_AUDIO_S16 && volume == MIX_MAXVOLUME && SDL_HasSSE2()) {
-        SDL_MixAudio_S16_Unit_SSE2(dst, src, len / sizeof(Sint16));
-        return true;
-    }
+    if (format == SDL_AUDIO_S16) {
+#ifdef SDL_AVX2_INTRINSICS
+        if (SDL_HasAVX2() && len >= 32u && volume >= -32768 && volume <= 32768) {
+            SDL_MixAudio_S16_AVX2(dst, src, len / sizeof(Sint16), (int)volume);
+            return true;
+        }
 #endif
+#ifdef SDL_SSE2_INTRINSICS
+        if (volume == MIX_MAXVOLUME && SDL_HasSSE2()) {
+            SDL_MixAudio_S16_Unit_SSE2(dst, src, len / sizeof(Sint16));
+            return true;
+        }
+#endif
+    }
 
     switch (format) {
 

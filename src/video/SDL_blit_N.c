@@ -2614,22 +2614,6 @@ static void BlitNtoNKeyCopyAlpha(SDL_BlitInfo *info)
               dstAmask;                                                 \
     } while (0)
 
-#if (defined(__GNUC__) && (__GNUC__ >= 7)) || (defined(__clang__) && (__clang_major__ >= 8))
-#ifdef SDL_SSE4_1_INTRINSICS
-typedef __m128i_u SDL_m128i_u;
-#endif
-#ifdef SDL_AVX2_INTRINSICS
-typedef __m256i_u SDL_m256i_u;
-#endif
-#else
-#ifdef SDL_SSE4_1_INTRINSICS
-typedef __m128i SDL_m128i_u;
-#endif
-#ifdef SDL_AVX2_INTRINSICS
-typedef __m256i SDL_m256i_u;
-#endif
-#endif
-
 #ifdef SDL_SSE4_1_INTRINSICS
 
 static void SDL_TARGETING("sse4.1") Blit8888to8888PixelSwizzleSSE41(SDL_BlitInfo *info)
@@ -2770,8 +2754,10 @@ static void SDL_TARGETING("avx2") Blit8888to8888PixelSwizzleAVX2(SDL_BlitInfo *i
 
     if (width < 8) {
 #ifdef SDL_SSE4_1_INTRINSICS
-        Blit8888to8888PixelSwizzleSSE41(info);
-        return;
+        if (SDL_HasSSE41()) {
+            Blit8888to8888PixelSwizzleSSE41(info);
+            return;
+        }
 #endif
     }
 

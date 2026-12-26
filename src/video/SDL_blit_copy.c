@@ -43,20 +43,33 @@ void SDL_BlitCopy(SDL_BlitInfo *info)
     srcskip = info->src_pitch;
     dstskip = info->dst_pitch;
 
-    // Properly handle overlapping blits without signed 32-bit overflow.
+    // Properly handle overlapping blits (including negative/bottom-up pitches) without signed 32-bit overflow.
     {
-        const uintptr_t src_addr = (uintptr_t)src;
-        const uintptr_t dst_addr = (uintptr_t)dst;
-        const size_t src_span = (srcskip >= 0) ? ((size_t)(h - 1) * (size_t)srcskip + w) : w;
-        const size_t dst_span = (dstskip >= 0) ? ((size_t)(h - 1) * (size_t)dstskip + w) : w;
-        if (src_addr < dst_addr) {
-            overlap = ((dst_addr - src_addr) < src_span);
-        } else {
-            overlap = ((src_addr - dst_addr) < dst_span);
+        uintptr_t src_min = (uintptr_t)src;
+        uintptr_t src_end = src_min + w;
+        if (h > 1) {
+            if (srcskip >= 0) {
+                src_end += (size_t)(h - 1) * (size_t)srcskip;
+            } else {
+                const size_t down = (size_t)(h - 1) * (size_t)(-(ptrdiff_t)srcskip);
+                src_min = (src_min >= down) ? (src_min - down) : 0u;
+            }
         }
+        uintptr_t dst_min = (uintptr_t)dst;
+        uintptr_t dst_end = dst_min + w;
+        if (h > 1) {
+            if (dstskip >= 0) {
+                dst_end += (size_t)(h - 1) * (size_t)dstskip;
+            } else {
+                const size_t down = (size_t)(h - 1) * (size_t)(-(ptrdiff_t)dstskip);
+                dst_min = (dst_min >= down) ? (dst_min - down) : 0u;
+            }
+        }
+        overlap = (src_min < dst_end) && (dst_min < src_end);
     }
     if (overlap) {
-        if (dst < src) {
+        const bool copy_backward = (srcskip >= 0) ? (dst >= src) : (dst < src);
+        if (!copy_backward) {
             while (h--) {
                 SDL_memmove(dst, src, w);
                 src += srcskip;
@@ -74,10 +87,10 @@ void SDL_BlitCopy(SDL_BlitInfo *info)
         return;
     }
 
-    // Coalesce contiguous full-width blits into a single bulk copy (NT streaming for >= 4 MiB).
+    // Coalesce contiguous full-width blits into a single bulk copy (NT streaming for >= 16 MiB).
     if (srcskip >= 0 && dstskip >= 0 && (size_t)srcskip == w && (size_t)dstskip == w) {
         const size_t total_bytes = w * (size_t)h;
-        if (total_bytes >= (4u * 1024u * 1024u)) {
+        if (total_bytes >= (16u * 1024u * 1024u)) {
             SDL_SIMDDispatch_StreamCopy(dst, src, total_bytes);
         } else {
             SDL_memcpy(dst, src, total_bytes);

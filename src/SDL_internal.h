@@ -245,6 +245,23 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_intrin.h>
 
+/* Unaligned x86 SIMD pointer types for strict-alignment/UBSan-clean unaligned loads & stores */
+#if (defined(__GNUC__) && (__GNUC__ >= 7)) || (defined(__clang__) && (__clang_major__ >= 8))
+#ifdef SDL_SSE2_INTRINSICS
+typedef __m128i_u SDL_m128i_u;
+#endif
+#ifdef SDL_AVX2_INTRINSICS
+typedef __m256i_u SDL_m256i_u;
+#endif
+#else
+#ifdef SDL_SSE2_INTRINSICS
+typedef __m128i SDL_m128i_u;
+#endif
+#ifdef SDL_AVX2_INTRINSICS
+typedef __m256i SDL_m256i_u;
+#endif
+#endif
+
 #define SDL_MAIN_NOIMPL // don't drag in header-only implementation of SDL_main
 #include <SDL3/SDL_main.h>
 

@@ -30,7 +30,10 @@
 #endif
 void *SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void *src, size_t len)
 {
-    if (len >= (4u * 1024u * 1024u)) {
+    if (len == 0 || dst == src) {
+        return dst;
+    }
+    if (len >= (16u * 1024u * 1024u)) {
         SDL_SIMDDispatch_StreamCopy(dst, src, len);
         return dst;
     }
@@ -46,41 +49,37 @@ void *SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void 
     return dst;
 #else
     /* GCC 4.9.0 with -O3 will generate movaps instructions with the loop
-       using Uint32* pointers, so we need to make sure the pointers are
-       aligned before we loop using them.
+       using aligned word pointers, so we align both pointers before looping.
      */
-    if (((uintptr_t)src & 0x3) || ((uintptr_t)dst & 0x3)) {
-        // Do an unaligned byte copy
-        Uint8 *srcp1 = (Uint8 *)src;
-        Uint8 *dstp1 = (Uint8 *)dst;
+    const Uint8 *srcp1 = (const Uint8 *)src;
+    Uint8 *dstp1 = (Uint8 *)dst;
 
-        while (len--) {
+    if ((((uintptr_t)srcp1 ^ (uintptr_t)dstp1) & (sizeof(size_t) - 1u)) == 0 && len >= sizeof(size_t) * 2u) {
+        while (((uintptr_t)dstp1 & (sizeof(size_t) - 1u)) != 0) {
             *dstp1++ = *srcp1++;
+            --len;
         }
-    } else {
-        size_t left = (len % 4);
-        Uint32 *srcp4, *dstp4;
-        Uint8 *srcp1, *dstp1;
-
-        srcp4 = (Uint32 *)src;
-        dstp4 = (Uint32 *)dst;
-        len /= 4;
-        while (len--) {
-            *dstp4++ = *srcp4++;
+        const size_t *srcw = (const size_t *)(const void *)srcp1;
+        size_t *dstw = (size_t *)(void *)dstp1;
+        size_t words = len / sizeof(size_t);
+        len &= (sizeof(size_t) - 1u);
+        while (words >= 4u) {
+            dstw[0] = srcw[0];
+            dstw[1] = srcw[1];
+            dstw[2] = srcw[2];
+            dstw[3] = srcw[3];
+            srcw += 4u;
+            dstw += 4u;
+            words -= 4u;
         }
-
-        srcp1 = (Uint8 *)srcp4;
-        dstp1 = (Uint8 *)dstp4;
-        switch (left) {
-        case 3:
-            *dstp1++ = *srcp1++;
-            SDL_FALLTHROUGH;
-        case 2:
-            *dstp1++ = *srcp1++;
-            SDL_FALLTHROUGH;
-        case 1:
-            *dstp1++ = *srcp1++;
+        while (words--) {
+            *dstw++ = *srcw++;
         }
+        srcp1 = (const Uint8 *)srcw;
+        dstp1 = (Uint8 *)dstw;
+    }
+    while (len--) {
+        *dstp1++ = *srcp1++;
     }
     return dst;
 #endif // HAVE_MEMCPY

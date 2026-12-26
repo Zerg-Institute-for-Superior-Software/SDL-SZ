@@ -86,35 +86,37 @@ void *SDL_memset2(void *dst, Uint16 val, size_t words)
         return dst;
     }
 
-    if (((uintptr_t)dst & 1) != 0) {
-        Uint8 *p = (Uint8 *)dst;
+    if (((uintptr_t)dst & 1u) != 0) {
+        Uint8 *b = (Uint8 *)dst;
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
         const Uint8 b0 = (Uint8)(val >> 8);
-        const Uint8 b1 = (Uint8)(val & 0xFF);
+        const Uint8 b1 = (Uint8)(val & 0xFFu);
 #else
-        const Uint8 b0 = (Uint8)(val & 0xFF);
+        const Uint8 b0 = (Uint8)(val & 0xFFu);
         const Uint8 b1 = (Uint8)(val >> 8);
 #endif
-        for (size_t i = 0; i < words; ++i) {
-            p[0] = b0;
-            p[1] = b1;
-            p += 2;
+        b[0] = b0;
+        if (words > 1u) {
+            /* Advancing by 1 byte produces a 2-byte aligned buffer filled with byte-swapped val. */
+            const Uint16 val_rot = (Uint16)((val >> 8) | (val << 8));
+            SDL_memset2(b + 1, val_rot, words - 1u);
         }
+        b[(words * 2u) - 1u] = b1;
         return dst;
     }
 
     Uint16 *p = SDL_static_cast(Uint16 *, dst);
-    if (((uintptr_t)p & 2) != 0) {
+    if (((uintptr_t)p & 2u) != 0) {
         *p++ = val;
         --words;
     }
-    if (words >= 2) {
+    if (words >= 2u) {
         const Uint32 val4 = ((Uint32)val << 16) | (Uint32)val;
         const size_t dwords = words >> 1;
         SDL_memset4(p, val4, dwords);
         p += dwords << 1;
     }
-    if (words & 1) {
+    if (words & 1u) {
         *p = val;
     }
 
@@ -128,25 +130,30 @@ void *SDL_memset4(void *dst, Uint32 val, size_t dwords)
         return dst;
     }
 
-    if (((uintptr_t)dst & 3) != 0) {
-        Uint8 *p = (Uint8 *)dst;
+    const size_t misalign = (size_t)((uintptr_t)dst & 3u);
+    if (misalign != 0) {
+        Uint8 *b = (Uint8 *)dst;
+        if (dwords == 1u) {
+            SDL_memcpy(b, &val, 4u);
+            return dst;
+        }
+        /* Write the leading (4 - misalign) bytes to reach 4-byte alignment, then SIMD-fill
+         * the aligned interior with a byte-rotated pattern, then write the trailing misalign bytes. */
+        const size_t lead = 4u - misalign;
+        Uint8 pat[4];
+        SDL_memcpy(pat, &val, 4u);
+        for (size_t i = 0; i < lead; ++i) {
+            b[i] = pat[i];
+        }
 #if SDL_BYTEORDER == SDL_BIG_ENDIAN
-        const Uint8 b0 = (Uint8)((val >> 24) & 0xFF);
-        const Uint8 b1 = (Uint8)((val >> 16) & 0xFF);
-        const Uint8 b2 = (Uint8)((val >> 8) & 0xFF);
-        const Uint8 b3 = (Uint8)(val & 0xFF);
+        const Uint32 val_rot = (val << (lead * 8u)) | (val >> (32u - lead * 8u));
 #else
-        const Uint8 b0 = (Uint8)(val & 0xFF);
-        const Uint8 b1 = (Uint8)((val >> 8) & 0xFF);
-        const Uint8 b2 = (Uint8)((val >> 16) & 0xFF);
-        const Uint8 b3 = (Uint8)((val >> 24) & 0xFF);
+        const Uint32 val_rot = (val >> (lead * 8u)) | (val << (32u - lead * 8u));
 #endif
-        for (size_t i = 0; i < dwords; ++i) {
-            p[0] = b0;
-            p[1] = b1;
-            p[2] = b2;
-            p[3] = b3;
-            p += 4;
+        SDL_memset4(b + lead, val_rot, dwords - 1u);
+        Uint8 *tail = b + lead + (dwords - 1u) * 4u;
+        for (size_t i = 0; i < misalign; ++i) {
+            tail[i] = pat[lead + i];
         }
         return dst;
     }

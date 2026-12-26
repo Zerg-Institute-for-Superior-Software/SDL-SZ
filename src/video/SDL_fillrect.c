@@ -113,25 +113,60 @@ static void SDL_FillSurfaceRect2(Uint8 *pixels, int pitch, Uint32 color, int w, 
 static void SDL_FillSurfaceRect3(Uint8 *pixels, int pitch, Uint32 color, int w, int h)
 {
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
-    Uint8 b1 = (Uint8)(color & 0xFF);
-    Uint8 b2 = (Uint8)((color >> 8) & 0xFF);
-    Uint8 b3 = (Uint8)((color >> 16) & 0xFF);
+    const Uint8 b1 = (Uint8)(color & 0xFF);
+    const Uint8 b2 = (Uint8)((color >> 8) & 0xFF);
+    const Uint8 b3 = (Uint8)((color >> 16) & 0xFF);
 #elif SDL_BYTEORDER == SDL_BIG_ENDIAN
-    Uint8 b1 = (Uint8)((color >> 16) & 0xFF);
-    Uint8 b2 = (Uint8)((color >> 8) & 0xFF);
-    Uint8 b3 = (Uint8)(color & 0xFF);
+    const Uint8 b1 = (Uint8)((color >> 16) & 0xFF);
+    const Uint8 b2 = (Uint8)((color >> 8) & 0xFF);
+    const Uint8 b3 = (Uint8)(color & 0xFF);
 #endif
-    int n;
-    Uint8 *p = NULL;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
 
-    while (h--) {
-        n = w;
-        p = pixels;
+    size_t row_pixels = (size_t)w;
+    int rows = h;
+    if (pitch > 0 && row_pixels * 3u == (size_t)pitch) {
+        row_pixels *= (size_t)rows;
+        rows = 1;
+    }
 
+    if (b1 == b2 && b2 == b3) {
+        const size_t row_bytes = row_pixels * 3u;
+        while (rows--) {
+            SDL_memset(pixels, b1, row_bytes);
+            pixels += pitch;
+        }
+        return;
+    }
+
+    /* Pre-tile 16 pixels (48 bytes = 3x16-byte SIMD vectors) so bulk copies compile to vector moves */
+    Uint8 pat48[48];
+    for (int k = 0; k < 48; k += 3) {
+        pat48[k + 0] = b1;
+        pat48[k + 1] = b2;
+        pat48[k + 2] = b3;
+    }
+
+    while (rows--) {
+        size_t n = row_pixels;
+        Uint8 *p = pixels;
+        while (n >= 16u) {
+            SDL_memcpy(p, pat48, 48u);
+            p += 48u;
+            n -= 16u;
+        }
+        while (n >= 4u) {
+            SDL_memcpy(p, pat48, 12u);
+            p += 12u;
+            n -= 4u;
+        }
         while (n--) {
-            *p++ = b1;
-            *p++ = b2;
-            *p++ = b3;
+            p[0] = b1;
+            p[1] = b2;
+            p[2] = b3;
+            p += 3u;
         }
         pixels += pitch;
     }
@@ -147,31 +182,6 @@ static void SDL_FillSurfaceRect4(Uint8 *pixels, int pitch, Uint32 color, int w, 
         SDL_memset4(pixels, color, (size_t)w);
         pixels += pitch;
     }
-}
-
-// The other functions need pixels that are aligned to their size
-static bool SDL_FillSurfaceRectsUnaligned(SDL_Surface *dst, const SDL_Rect *rects, int count, Uint32 color)
-{
-    const int bpp = SDL_BYTESPERPIXEL(dst->format);
-
-    for (int i = 0; i < count; ++i) {
-        SDL_Rect rect;
-
-        if (!SDL_ClipRect(&rects[i], &dst->clip_rect, &rect)) {
-            continue;
-        }
-
-        const size_t length = (size_t)rect.w * bpp;
-        Uint8 *row = (Uint8 *)dst->pixels + (size_t)rect.y * dst->pitch + rect.x * bpp;
-
-        for (size_t n = 0; n < length; n += bpp) {
-            SDL_memcpy(row + n, &color, bpp);
-        }
-        for (int y = 1; y < rect.h; ++y) {
-            SDL_memcpy(row + (size_t)y * dst->pitch, row, length);
-        }
-    }
-    return true;
 }
 
 /*
@@ -269,27 +279,20 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         case 2:
         {
             color |= (color << 16);
-            if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 1) != 0) {
-                return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
-            }
             fill_function = SDL_FillSurfaceRect2;
             break;
         }
 
         case 3:
-            // 24-bit RGB is a slow path, at least for now.
-            {
-                fill_function = SDL_FillSurfaceRect3;
-                break;
-            }
+        {
+            fill_function = SDL_FillSurfaceRect3;
+            break;
+        }
 
         case 4:
         {
-            if ((((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) != 0) {
-                return SDL_FillSurfaceRectsUnaligned(dst, rects, count, color);
-            }
 #ifdef SDL_LSX_INTRINSICS
-            if (SDL_HasLSX()) {
+            if (SDL_HasLSX() && (((uintptr_t)dst->pixels | (uintptr_t)dst->pitch) & 3) == 0) {
                 fill_function = SDL_FillSurfaceRect4LSX;
                 break;
             }
@@ -311,8 +314,8 @@ bool SDL_FillSurfaceRects(SDL_Surface *dst, const SDL_Rect *rects, int count, Ui
         }
         rect = &clipped;
 
-        pixels = (Uint8 *)dst->pixels + (size_t)rect->y * dst->pitch +
-                 rect->x * SDL_BYTESPERPIXEL(dst->format);
+        pixels = (Uint8 *)dst->pixels + (ptrdiff_t)rect->y * (ptrdiff_t)dst->pitch +
+                 (size_t)rect->x * (size_t)SDL_BYTESPERPIXEL(dst->format);
 
         fill_function(pixels, dst->pitch, color, rect->w, rect->h);
     }

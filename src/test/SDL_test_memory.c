@@ -113,15 +113,6 @@ static bool SDL_GetTrackedAllocation(void *mem, size_t *entry_size)
     return false;
 }
 
-static size_t SDL_GetTrackedAllocationSize(void *mem)
-{
-    size_t size = 0;
-    if (!SDL_GetTrackedAllocation(mem, &size)) {
-        size = SIZE_MAX;
-    }
-    return size;
-}
-
 static bool SDL_IsAllocationTracked(void *mem)
 {
     return SDL_GetTrackedAllocation(mem, NULL);
@@ -130,6 +121,7 @@ static bool SDL_IsAllocationTracked(void *mem)
 static void SDL_TrackAllocation(void *mem, size_t size)
 {
     SDL_tracked_allocation *entry;
+    SDL_tracked_allocation *existing;
     int index = get_allocation_bucket(mem);
 
     if (SDL_IsAllocationTracked(mem)) {
@@ -139,11 +131,10 @@ static void SDL_TrackAllocation(void *mem, size_t size)
     if (!entry) {
         return;
     }
-    LOCK_ALLOCATOR();
     entry->mem = mem;
     entry->size = size;
 
-    /* Generate the stack trace for the allocation */
+    /* Generate the stack trace for the allocation outside the allocator lock */
     SDL_zeroa(entry->stack);
 #ifdef HAVE_LIBUNWIND_H
     {
@@ -194,6 +185,14 @@ static void SDL_TrackAllocation(void *mem, size_t size)
     }
 #endif /* HAVE_LIBUNWIND_H */
 
+    LOCK_ALLOCATOR();
+    for (existing = s_tracked_allocations[index]; existing; existing = existing->next) {
+        if (existing->mem == mem) {
+            UNLOCK_ALLOCATOR();
+            SDL_free_orig(entry);
+            return;
+        }
+    }
     entry->next = s_tracked_allocations[index];
     s_tracked_allocations[index] = entry;
     UNLOCK_ALLOCATOR();
@@ -267,10 +266,15 @@ static void * SDLCALL SDLTest_TrackedMalloc(size_t size)
 static void * SDLCALL SDLTest_TrackedCalloc(size_t nmemb, size_t size)
 {
     void *mem;
+    size_t total;
+
+    if (!SDL_size_mul_check_overflow(nmemb, size, &total)) {
+        return NULL;
+    }
 
     mem = SDL_calloc_orig(nmemb, size);
     if (mem) {
-        SDL_TrackAllocation(mem, nmemb * size);
+        SDL_TrackAllocation(mem, total);
     }
     return mem;
 }
@@ -281,12 +285,16 @@ static void * SDLCALL SDLTest_TrackedRealloc(void *ptr, size_t size)
     size_t old_size = 0;
     SDL_tracked_allocation *old_entry = NULL;
     if (ptr) {
-         old_size = SDL_GetTrackedAllocationSize(ptr);
-         if (s_previous_allocations == 0) {
-             SDL_assert(old_size != SIZE_MAX);
-         }
-         /* Another thread can get this address as soon as the block is moved */
-         old_entry = SDL_DetachAllocation(ptr);
+        /* Detach atomically in one lock acquisition; another thread can get this address once moved */
+        old_entry = SDL_DetachAllocation(ptr);
+        if (old_entry) {
+            old_size = old_entry->size;
+        } else {
+            old_size = SIZE_MAX;
+            if (s_previous_allocations == 0) {
+                SDL_assert(old_entry != NULL);
+            }
+        }
     }
     mem = SDL_realloc_orig(ptr, size);
     if (mem) {
@@ -390,9 +398,13 @@ void SDLTest_RandFillAllocations(void)
 void SDLTest_LogAllocations(void)
 {
     char *message = NULL;
-    size_t message_size = 0;
+    size_t message_len = 0;
+    size_t message_cap = 256;
     char line[256], *tmp;
     SDL_tracked_allocation *entry;
+    SDL_tracked_allocation *snapshot = NULL;
+    size_t snapshot_count = 0;
+    int unknown_frees = 0;
     int index, count, stack_index;
     Uint64 total_allocated;
 
@@ -400,93 +412,143 @@ void SDLTest_LogAllocations(void)
         return;
     }
 
-    message = SDL_realloc_orig(NULL, 1);
+    /* Snapshot tracked entries under the allocator lock so formatting/symbolication cannot race or deadlock */
+    LOCK_ALLOCATOR();
+    unknown_frees = s_unknown_frees;
+    for (index = 0; index < SDL_arraysize(s_tracked_allocations); ++index) {
+        for (entry = s_tracked_allocations[index]; entry; entry = entry->next) {
+            ++snapshot_count;
+        }
+    }
+    if (snapshot_count > 0) {
+        size_t alloc_bytes;
+        if (SDL_size_mul_check_overflow(snapshot_count, sizeof(*snapshot), &alloc_bytes)) {
+            snapshot = (SDL_tracked_allocation *)SDL_malloc_orig(alloc_bytes);
+        }
+        if (snapshot) {
+            size_t pos = 0;
+            for (index = 0; index < SDL_arraysize(s_tracked_allocations); ++index) {
+                for (entry = s_tracked_allocations[index]; entry; entry = entry->next) {
+                    snapshot[pos] = *entry;
+                    snapshot[pos].next = NULL;
+                    ++pos;
+                }
+            }
+        } else {
+            snapshot_count = 0;
+        }
+    }
+    UNLOCK_ALLOCATOR();
+
+    message = (char *)SDL_realloc_orig(NULL, message_cap);
     if (!message) {
+        if (snapshot) {
+            SDL_free_orig(snapshot);
+        }
         return;
     }
-    *message = 0;
+    message[0] = '\0';
 
-#define ADD_LINE()                                         \
-    message_size += (SDL_strlen(line) + 1);                \
-    tmp = (char *)SDL_realloc_orig(message, message_size); \
-    if (!tmp) {                                            \
-        SDL_free_orig(message);                            \
-        return;                                            \
-    }                                                      \
-    message = tmp;                                         \
-    SDL_strlcat(message, line, message_size)
+#define ADD_LINE()                                                                 \
+    do {                                                                           \
+        const size_t line_len = SDL_strlen(line);                                  \
+        if (message_len + line_len + 1u > message_cap) {                           \
+            size_t new_cap = message_cap;                                          \
+            while (new_cap < message_len + line_len + 1u) {                        \
+                if (new_cap > (SDL_SIZE_MAX / 2u)) {                               \
+                    new_cap = message_len + line_len + 1u;                         \
+                    break;                                                         \
+                }                                                                  \
+                new_cap *= 2u;                                                     \
+            }                                                                      \
+            tmp = (char *)SDL_realloc_orig(message, new_cap);                      \
+            if (!tmp) {                                                            \
+                SDL_free_orig(message);                                            \
+                if (snapshot) {                                                    \
+                    SDL_free_orig(snapshot);                                       \
+                }                                                                  \
+                return;                                                            \
+            }                                                                      \
+            message = tmp;                                                         \
+            message_cap = new_cap;                                                 \
+        }                                                                          \
+        SDL_memcpy(message + message_len, line, line_len + 1u);                    \
+        message_len += line_len;                                                   \
+    } while (0)
 
     SDL_strlcpy(line, "Memory allocations:\n", sizeof(line));
     ADD_LINE();
 
     count = 0;
     total_allocated = 0;
-    for (index = 0; index < SDL_arraysize(s_tracked_allocations); ++index) {
-        for (entry = s_tracked_allocations[index]; entry; entry = entry->next) {
-            (void)SDL_snprintf(line, sizeof(line), "Allocation %d: %d bytes\n", count, (int)entry->size);
-            ADD_LINE();
-            /* Start at stack index 1 to skip our tracking functions */
-            for (stack_index = 1; stack_index < SDL_arraysize(entry->stack); ++stack_index) {
-                char stack_entry_description[256] = "???";
+    for (size_t s = 0; s < snapshot_count; ++s) {
+        entry = &snapshot[s];
+        (void)SDL_snprintf(line, sizeof(line), "Allocation %d: %" SDL_PRIu64 " bytes\n", count, (Uint64)entry->size);
+        ADD_LINE();
+        /* Start at stack index 1 to skip our tracking functions */
+        for (stack_index = 1; stack_index < SDL_arraysize(entry->stack); ++stack_index) {
+            char stack_entry_description[256] = "???";
 
-                if (!entry->stack[stack_index]) {
-                    break;
-                }
-#ifdef HAVE_LIBUNWIND_H
-                {
-#ifdef SDLTEST_UNWIND_NO_PROC_NAME_BY_IP
-                    if (s_unwind_symbol_names) {
-                        (void)SDL_snprintf(stack_entry_description, sizeof(stack_entry_description), "%s", entry->stack_names[stack_index]);
-                    }
-#else
-                    char name[256] = "???";
-                    unw_word_t offset = 0;
-                    unw_get_proc_name_by_ip(unw_local_addr_space, entry->stack[stack_index], name, sizeof(name), &offset, NULL);
-                    (void)SDL_snprintf(stack_entry_description, sizeof(stack_entry_description), "%s+0x%llx", name, (long long unsigned int)offset);
-#endif
-                }
-#elif defined(SDL_PLATFORM_WIN32)
-                {
-                    DWORD64 dwDisplacement = 0;
-                    char symbol_buffer[sizeof(SYMBOL_INFO) + MAX_SYM_NAME * sizeof(TCHAR)];
-                    PSYMBOL_INFO pSymbol = (PSYMBOL_INFO)symbol_buffer;
-                    DWORD lineColumn = 0;
-                    pSymbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-                    pSymbol->MaxNameLen = MAX_SYM_NAME;
-                    SDL_strlcpy(pSymbol->Name, "???", MAX_SYM_NAME);
-                    IMAGEHLP_LINE64 dbg_line;
-                    dbg_line.SizeOfStruct = sizeof(dbg_line);
-                    dbg_line.FileName = "";
-                    dbg_line.LineNumber = 0;
-
-                    if (dyn_dbghelp.module) {
-                        if (!dyn_dbghelp.pSymFromAddr(GetCurrentProcess(), entry->stack[stack_index], &dwDisplacement, pSymbol)) {
-                            SDL_strlcpy(pSymbol->Name, "???", MAX_SYM_NAME);
-                            dwDisplacement = 0;
-                        }
-                        dyn_dbghelp.pSymGetLineFromAddr64(GetCurrentProcess(), (DWORD64)entry->stack[stack_index], &lineColumn, &dbg_line);
-                    }
-                    SDL_snprintf(stack_entry_description, sizeof(stack_entry_description), "%s+0x%" SDL_PRIx64 " %s:%u", pSymbol->Name, (Uint64)dwDisplacement, dbg_line.FileName, (Uint32)dbg_line.LineNumber);
-                }
-#endif
-                (void)SDL_snprintf(line, sizeof(line), "\t0x%" SDL_PRIx64 ": %s\n", entry->stack[stack_index], stack_entry_description);
-
-                ADD_LINE();
+            if (!entry->stack[stack_index]) {
+                break;
             }
-            total_allocated += entry->size;
-            ++count;
+#ifdef HAVE_LIBUNWIND_H
+            {
+#ifdef SDLTEST_UNWIND_NO_PROC_NAME_BY_IP
+                if (s_unwind_symbol_names) {
+                    (void)SDL_snprintf(stack_entry_description, sizeof(stack_entry_description), "%s", entry->stack_names[stack_index]);
+                }
+#else
+                char name[256] = "???";
+                unw_word_t offset = 0;
+                unw_get_proc_name_by_ip(unw_local_addr_space, entry->stack[stack_index], name, sizeof(name), &offset, NULL);
+                (void)SDL_snprintf(stack_entry_description, sizeof(stack_entry_description), "%s+0x%llx", name, (long long unsigned int)offset);
+#endif
+            }
+#elif defined(SDL_PLATFORM_WIN32)
+            {
+                DWORD64 dwDisplacement = 0;
+                char symbol_buffer[sizeof(SYMBOL_INFO) + MAX_SYM_NAME * sizeof(TCHAR)];
+                PSYMBOL_INFO pSymbol = (PSYMBOL_INFO)symbol_buffer;
+                DWORD lineColumn = 0;
+                pSymbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+                pSymbol->MaxNameLen = MAX_SYM_NAME;
+                SDL_strlcpy(pSymbol->Name, "???", MAX_SYM_NAME);
+                IMAGEHLP_LINE64 dbg_line;
+                dbg_line.SizeOfStruct = sizeof(dbg_line);
+                dbg_line.FileName = "";
+                dbg_line.LineNumber = 0;
+
+                if (dyn_dbghelp.module) {
+                    if (!dyn_dbghelp.pSymFromAddr(GetCurrentProcess(), entry->stack[stack_index], &dwDisplacement, pSymbol)) {
+                        SDL_strlcpy(pSymbol->Name, "???", MAX_SYM_NAME);
+                        dwDisplacement = 0;
+                    }
+                    dyn_dbghelp.pSymGetLineFromAddr64(GetCurrentProcess(), (DWORD64)entry->stack[stack_index], &lineColumn, &dbg_line);
+                }
+                SDL_snprintf(stack_entry_description, sizeof(stack_entry_description), "%s+0x%" SDL_PRIx64 " %s:%u", pSymbol->Name, (Uint64)dwDisplacement, dbg_line.FileName, (Uint32)dbg_line.LineNumber);
+            }
+#endif
+            (void)SDL_snprintf(line, sizeof(line), "\t0x%" SDL_PRIx64 ": %s\n", entry->stack[stack_index], stack_entry_description);
+
+            ADD_LINE();
         }
+        total_allocated += entry->size;
+        ++count;
     }
     (void)SDL_snprintf(line, sizeof(line), "Total: %.2f Kb in %d allocations", total_allocated / 1024.0, count);
     ADD_LINE();
-    if (s_unknown_frees != 0) {
-        (void)SDL_snprintf(line, sizeof(line), ", %d unknown frees", s_unknown_frees);
+    if (unknown_frees != 0) {
+        (void)SDL_snprintf(line, sizeof(line), ", %d unknown frees", unknown_frees);
         ADD_LINE();
     }
     (void)SDL_snprintf(line, sizeof(line), "\n");
     ADD_LINE();
 #undef ADD_LINE
 
+    if (snapshot) {
+        SDL_free_orig(snapshot);
+    }
     SDL_Log("%s", message);
     SDL_free_orig(message);
 }

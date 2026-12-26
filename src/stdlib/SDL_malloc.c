@@ -6381,19 +6381,26 @@ static void SDLCALL real_free(IN void *pPtr)
 
 static void *SDLCALL real_malloc(IN size_t dwBytes)
 {
-    DWORD dwTotalBytes = (DWORD)dwBytes + sizeof(SAFE_HEAP_POINTER);
-    DWORD dwPages = (dwTotalBytes / GetPageSize()) + 1;
-    DWORD dwAlignedBytesCount = (dwPages + 1) * GetPageSize();
-    PBYTE pPtr = (PBYTE)_aligned_malloc(dwAlignedBytesCount, GetPageSize());
+    const DWORD page_size = GetPageSize();
+    size_t total_bytes;
+    if (!SDL_size_add_check_overflow(dwBytes, sizeof(SAFE_HEAP_POINTER), &total_bytes) ||
+        page_size == 0 ||
+        total_bytes > ((size_t)MAXDWORD - 2u * (size_t)page_size)) {
+        return NULL;
+    }
+    DWORD dwTotalBytes = (DWORD)total_bytes;
+    DWORD dwPages = (dwTotalBytes / page_size) + 1;
+    DWORD dwAlignedBytesCount = (dwPages + 1) * page_size;
+    PBYTE pPtr = (PBYTE)_aligned_malloc(dwAlignedBytesCount, page_size);
     if (!pPtr) {
         return NULL;
     }
 
     ZeroMemory(pPtr, dwAlignedBytesCount);
-    PBYTE pLastPageStart = pPtr + dwPages * GetPageSize();
+    PBYTE pLastPageStart = pPtr + (size_t)dwPages * (size_t)page_size;
     ULONG ulOldProtect;
     PBYTE pBlock = (PBYTE)(pLastPageStart - dwBytes);
-    if (!VirtualProtect(pLastPageStart, GetPageSize(), PAGE_READWRITE | PAGE_GUARD, &ulOldProtect)) {
+    if (!VirtualProtect(pLastPageStart, page_size, PAGE_READWRITE | PAGE_GUARD, &ulOldProtect)) {
         _aligned_free(pPtr);
         return NULL;
     }
@@ -6405,9 +6412,13 @@ static void *SDLCALL real_malloc(IN size_t dwBytes)
 
 static void *SDLCALL real_calloc(IN size_t dwElements, IN size_t dwElementSize)
 {
-    PVOID pPtr = real_malloc(dwElements * dwElementSize);
+    size_t total;
+    if (!SDL_size_mul_check_overflow(dwElements, dwElementSize, &total)) {
+        return NULL;
+    }
+    PVOID pPtr = real_malloc(total);
     if (pPtr) {
-        ZeroMemory(pPtr, dwElements * dwElementSize);
+        ZeroMemory(pPtr, total);
     }
     return pPtr;
 }
@@ -6416,6 +6427,14 @@ static void *SDLCALL real_realloc(IN void *pPtr, IN size_t dwBytes)
 {
     if (!pPtr) {
         return real_malloc(dwBytes);
+    }
+
+    const DWORD page_size = GetPageSize();
+    size_t total_bytes;
+    if (!SDL_size_add_check_overflow(dwBytes, sizeof(SAFE_HEAP_POINTER), &total_bytes) ||
+        page_size == 0 ||
+        total_bytes > ((size_t)MAXDWORD - 2u * (size_t)page_size)) {
+        return NULL;
     }
 
     PBYTE pVirtualAddr = (PBYTE)pPtr;
@@ -6427,16 +6446,16 @@ static void *SDLCALL real_realloc(IN void *pPtr, IN size_t dwBytes)
     }
 
     // Start working on the addresses
-    DWORD dwTotalBytes = (DWORD)dwBytes + sizeof(SAFE_HEAP_POINTER);
-    DWORD dwNewPages = (dwTotalBytes / GetPageSize()) + 1;
-    DWORD dwAlignedBytesCount = (dwNewPages + 1) * GetPageSize();
+    DWORD dwTotalBytes = (DWORD)total_bytes;
+    DWORD dwNewPages = (dwTotalBytes / page_size) + 1;
+    DWORD dwAlignedBytesCount = (dwNewPages + 1) * page_size;
     PBYTE pBlock = 0;
     PBYTE pLastPageStart = 0;
-    if ((dwAlignedBytesCount <= oldPtr.ulSize) && (dwAlignedBytesCount + GetPageSize() >= oldPtr.ulSize)) {
+    if ((dwAlignedBytesCount <= oldPtr.ulSize) && ((size_t)dwAlignedBytesCount + (size_t)page_size >= (size_t)oldPtr.ulSize)) {
         // No need to reallocate memory, the allocated pages R enough
-        pLastPageStart = pSafePtr->pAddr + dwNewPages * GetPageSize();
+        pLastPageStart = pSafePtr->pAddr + (size_t)dwNewPages * (size_t)page_size;
         pBlock = (pLastPageStart - dwBytes);
-        MoveMemory(pBlock, pPtr, min(ulPrevSize, dwBytes));
+        MoveMemory(pBlock, pPtr, min((size_t)ulPrevSize, dwBytes));
         pSafePtr = (SAFE_HEAP_POINTER *)(pBlock - sizeof(SAFE_HEAP_POINTER));
         *pSafePtr = oldPtr;
         return pBlock;
@@ -6444,7 +6463,10 @@ static void *SDLCALL real_realloc(IN void *pPtr, IN size_t dwBytes)
 
     // Buffer was enlarged or reduced by more than PAGE_SIZE
     PBYTE pNew = (PBYTE)real_malloc(dwBytes);
-    CopyMemory(pNew, pPtr, min(ulPrevSize, dwBytes));
+    if (!pNew) {
+        return NULL;
+    }
+    CopyMemory(pNew, pPtr, min((size_t)ulPrevSize, dwBytes));
     real_free(pPtr);
     return pNew;
 }
@@ -6582,16 +6604,22 @@ void *SDL_malloc(size_t size)
 void *SDL_calloc(size_t nmemb, size_t size)
 {
     void *mem;
+    size_t total;
 
     if (!nmemb || !size) {
         nmemb = 1;
         size = 1;
     }
 
+    if (!SDL_size_mul_check_overflow(nmemb, size, &total)) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
+
     mem = s_mem.calloc_func(nmemb, size);
     if (mem) {
         INCREMENT_ALLOCATION_COUNT();
-        SDL_XRAY_ON_ALLOC(nmemb * size);
+        SDL_XRAY_ON_ALLOC(total);
     } else {
         SDL_OutOfMemory();
     }

@@ -30,7 +30,8 @@
    There is code that relies on this in the joystick code
 */
 
-static Uint16 crc16_table[256];
+/* Slicing-by-8 CRC16 table (4 KiB, fits in L1d) breaks the 1-byte serial dependency chain */
+static Uint16 crc16_tables[8][256];
 static SDL_AtomicInt crc16_table_ready;
 
 static Uint16 crc16_for_byte(Uint8 r)
@@ -50,7 +51,13 @@ static void init_crc16_table(void)
     }
     if (SDL_CompareAndSwapAtomicInt(&crc16_table_ready, 0, 1)) {
         for (int i = 0; i < 256; ++i) {
-            crc16_table[i] = crc16_for_byte((Uint8)i);
+            crc16_tables[0][i] = crc16_for_byte((Uint8)i);
+        }
+        for (int t = 1; t < 8; ++t) {
+            for (int i = 0; i < 256; ++i) {
+                const Uint16 prev = crc16_tables[t - 1][i];
+                crc16_tables[t][i] = (Uint16)((prev >> 8) ^ crc16_tables[0][prev & 0xFFu]);
+            }
         }
         SDL_SetAtomicInt(&crc16_table_ready, 2);
     } else {
@@ -68,14 +75,20 @@ Uint16 SDL_crc16(Uint16 crc, const void *data, size_t len)
     }
     init_crc16_table();
     size_t i = 0;
-    for (; i + 4 <= len; i += 4) {
-        crc = crc16_table[(Uint8)(crc ^ bytes[i])] ^ (crc >> 8);
-        crc = crc16_table[(Uint8)(crc ^ bytes[i + 1])] ^ (crc >> 8);
-        crc = crc16_table[(Uint8)(crc ^ bytes[i + 2])] ^ (crc >> 8);
-        crc = crc16_table[(Uint8)(crc ^ bytes[i + 3])] ^ (crc >> 8);
+    for (; i + 8u <= len; i += 8u) {
+        const Uint8 b0 = (Uint8)((crc & 0xFFu) ^ bytes[i + 0]);
+        const Uint8 b1 = (Uint8)((crc >> 8) ^ bytes[i + 1]);
+        crc = (Uint16)(crc16_tables[7][b0] ^
+                       crc16_tables[6][b1] ^
+                       crc16_tables[5][bytes[i + 2]] ^
+                       crc16_tables[4][bytes[i + 3]] ^
+                       crc16_tables[3][bytes[i + 4]] ^
+                       crc16_tables[2][bytes[i + 5]] ^
+                       crc16_tables[1][bytes[i + 6]] ^
+                       crc16_tables[0][bytes[i + 7]]);
     }
     for (; i < len; ++i) {
-        crc = crc16_table[(Uint8)(crc ^ bytes[i])] ^ (crc >> 8);
+        crc = (Uint16)(crc16_tables[0][(Uint8)(crc ^ bytes[i])] ^ (crc >> 8));
     }
     return crc;
 }

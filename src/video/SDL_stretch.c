@@ -1165,21 +1165,57 @@ done:
     return result;
 }
 
+#ifdef SDL_AVX2_INTRINSICS
+static void SDL_TARGETING("avx2") scale_row_nearest_4_2x_avx2(Uint32 *dst, const Uint32 *src, int src_w)
+{
+    int x = 0;
+    if (src_w >= 8) {
+        for (; x + 16 <= src_w; x += 16) {
+            const __m256i s0 = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + x));
+            const __m256i s1 = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + x + 8));
+            const __m256i u0_lo = _mm256_unpacklo_epi32(s0, s0);
+            const __m256i u0_hi = _mm256_unpackhi_epi32(s0, s0);
+            const __m256i u1_lo = _mm256_unpacklo_epi32(s1, s1);
+            const __m256i u1_hi = _mm256_unpackhi_epi32(s1, s1);
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 0), _mm256_permute2x128_si256(u0_lo, u0_hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 8), _mm256_permute2x128_si256(u0_lo, u0_hi, 0x31));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 16), _mm256_permute2x128_si256(u1_lo, u1_hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 24), _mm256_permute2x128_si256(u1_lo, u1_hi, 0x31));
+        }
+        for (; x + 8 <= src_w; x += 8) {
+            const __m256i s = _mm256_loadu_si256((const SDL_m256i_u *)(const void *)(src + x));
+            const __m256i u_lo = _mm256_unpacklo_epi32(s, s);
+            const __m256i u_hi = _mm256_unpackhi_epi32(s, s);
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 0), _mm256_permute2x128_si256(u_lo, u_hi, 0x20));
+            _mm256_storeu_si256((SDL_m256i_u *)(void *)(dst + x * 2 + 8), _mm256_permute2x128_si256(u_lo, u_hi, 0x31));
+        }
+        _mm256_zeroupper();
+    }
+    for (; x < src_w; ++x) {
+        Uint32 p;
+        SDL_memcpy(&p, (const Uint8 *)src + (size_t)x * 4u, 4);
+        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u, &p, 4);
+        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u + 4u, &p, 4);
+    }
+}
+#endif
+
 #ifdef SDL_SSE2_INTRINSICS
 static void SDL_TARGETING("sse2") scale_row_nearest_4_2x_sse2(Uint32 *dst, const Uint32 *src, int src_w)
 {
     int x = 0;
     for (; x + 4 <= src_w; x += 4) {
-        const __m128i s = _mm_loadu_si128((const __m128i *)(const void *)(src + x));
+        const __m128i s = _mm_loadu_si128((const SDL_m128i_u *)(const void *)(src + x));
         const __m128i lo = _mm_unpacklo_epi32(s, s);
         const __m128i hi = _mm_unpackhi_epi32(s, s);
-        _mm_storeu_si128((__m128i *)(void *)(dst + x * 2), lo);
-        _mm_storeu_si128((__m128i *)(void *)(dst + x * 2 + 4), hi);
+        _mm_storeu_si128((SDL_m128i_u *)(void *)(dst + x * 2), lo);
+        _mm_storeu_si128((SDL_m128i_u *)(void *)(dst + x * 2 + 4), hi);
     }
     for (; x < src_w; ++x) {
-        const Uint32 p = src[x];
-        dst[x * 2] = p;
-        dst[x * 2 + 1] = p;
+        Uint32 p;
+        SDL_memcpy(&p, (const Uint8 *)src + (size_t)x * 4u, 4);
+        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u, &p, 4);
+        SDL_memcpy((Uint8 *)dst + (size_t)x * 8u + 4u, &p, 4);
     }
 }
 #endif
@@ -1274,13 +1310,26 @@ static bool scale_mat_nearest_4(const Uint32 *src_ptr, int src_w, int src_h, int
     SDL_SCALE_NEAREST__START
     const bool is_exact_2x = (dst_w == src_w * 2) && (incx == 0x8000u);
     const bool use_u32_fp = (src_w <= 65535 && dst_w <= 65535 && incx <= 0xFFFFFFFFULL);
+#ifdef SDL_AVX2_INTRINSICS
+    const bool use_avx2_2x = is_exact_2x && SDL_HasAVX2();
+#endif
 #ifdef SDL_SSE2_INTRINSICS
     const bool use_sse2_2x = is_exact_2x && SDL_HasSSE2();
 #endif
 
     for (i = 0; i < dst_h; i++) {
         SDL_SCALE_NEAREST__ROW_BEGIN
+        if (dst_w == src_w) {
+            SDL_memcpy(dst, src_h0, row_bytes);
+            dst = (Uint32 *)((Uint8 *)dst + dst_pitch);
+            continue;
+        }
         if (is_exact_2x) {
+#ifdef SDL_AVX2_INTRINSICS
+            if (use_avx2_2x) {
+                scale_row_nearest_4_2x_avx2(dst, src_h0, src_w);
+            } else
+#endif
 #ifdef SDL_SSE2_INTRINSICS
             if (use_sse2_2x) {
                 scale_row_nearest_4_2x_sse2(dst, src_h0, src_w);
@@ -1357,8 +1406,8 @@ bool SDL_StretchSurfaceUncheckedNearest(SDL_Surface *s, const SDL_Rect *srcrect,
     int dst_pitch = d->pitch;
     int bpp = SDL_BYTESPERPIXEL(d->format);
 
-    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + srcrect->x * bpp + (size_t)srcrect->y * src_pitch);
-    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + dstrect->x * bpp + (size_t)dstrect->y * dst_pitch);
+    Uint32 *src = (Uint32 *)((Uint8 *)s->pixels + (size_t)srcrect->x * (size_t)bpp + (ptrdiff_t)srcrect->y * (ptrdiff_t)src_pitch);
+    Uint32 *dst = (Uint32 *)((Uint8 *)d->pixels + (size_t)dstrect->x * (size_t)bpp + (ptrdiff_t)dstrect->y * (ptrdiff_t)dst_pitch);
 
     if (bpp == 4) {
         return scale_mat_nearest_4(src, src_w, src_h, src_pitch, dst, dst_w, dst_h, dst_pitch);

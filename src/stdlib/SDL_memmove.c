@@ -29,22 +29,57 @@
 #endif
 void *SDL_memmove(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void *src, size_t len)
 {
+    if (len == 0 || dst == src) {
+        return dst;
+    }
 #if defined(__GNUC__) && (defined(HAVE_LIBC) && HAVE_LIBC)
     // Presumably this is well tuned for speed.
     return __builtin_memmove(dst, src, len);
 #elif defined(HAVE_MEMMOVE)
     return memmove(dst, src, len);
 #else
-    char *srcp = (char *)src;
-    char *dstp = (char *)dst;
+    const Uint8 *srcp = (const Uint8 *)src;
+    Uint8 *dstp = (Uint8 *)dst;
+    const uintptr_t dst_addr = (uintptr_t)dstp;
+    const uintptr_t src_addr = (uintptr_t)srcp;
 
-    if (src < dst) {
-        srcp += len - 1;
-        dstp += len - 1;
+    if (dst_addr > src_addr && (dst_addr - src_addr) < len) {
+        srcp += len;
+        dstp += len;
+        if ((((uintptr_t)dstp ^ (uintptr_t)srcp) & (sizeof(size_t) - 1u)) == 0 && len >= sizeof(size_t) * 2u) {
+            while (((uintptr_t)dstp & (sizeof(size_t) - 1u)) != 0) {
+                *--dstp = *--srcp;
+                --len;
+            }
+            const size_t *sw = (const size_t *)(const void *)srcp;
+            size_t *dw = (size_t *)(void *)dstp;
+            size_t words = len / sizeof(size_t);
+            len &= (sizeof(size_t) - 1u);
+            while (words--) {
+                *--dw = *--sw;
+            }
+            srcp = (const Uint8 *)sw;
+            dstp = (Uint8 *)dw;
+        }
         while (len--) {
-            *dstp-- = *srcp--;
+            *--dstp = *--srcp;
         }
     } else {
+        if ((((uintptr_t)dstp ^ (uintptr_t)srcp) & (sizeof(size_t) - 1u)) == 0 && len >= sizeof(size_t) * 2u) {
+            while (((uintptr_t)dstp & (sizeof(size_t) - 1u)) != 0) {
+                *dstp++ = *srcp++;
+                --len;
+            }
+            const size_t *sw = (const size_t *)(const void *)srcp;
+            size_t *dw = (size_t *)(void *)dstp;
+            size_t words = len / sizeof(size_t);
+            len &= (sizeof(size_t) - 1u);
+            while (words--) {
+                *dw++ = *sw++;
+            }
+            srcp = (const Uint8 *)sw;
+            dstp = (Uint8 *)dw;
+        }
         while (len--) {
             *dstp++ = *srcp++;
         }

@@ -6330,7 +6330,8 @@ char *strdup(const char *str);
  */
 SDL_FORCE_INLINE bool SDL_size_mul_check_overflow(size_t a, size_t b, size_t *ret)
 {
-    if (a != 0 && b > SDL_SIZE_MAX / a) {
+    const size_t half_max = ((size_t)1 << (sizeof(size_t) * 4));
+    if (((a | b) >= half_max) && a != 0 && b > SDL_SIZE_MAX / a) {
         return false;
     }
     *ret = a * b;

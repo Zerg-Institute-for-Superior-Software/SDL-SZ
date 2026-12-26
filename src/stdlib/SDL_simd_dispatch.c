@@ -27,6 +27,14 @@
 #include <wmmintrin.h>
 #endif
 
+#if defined(SDL_AVX2_INTRINSICS) && defined(SDL_SSE4_1_INTRINSICS) && \
+    (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && \
+    ((defined(_MSC_VER) && !defined(__clang__) && (_MSC_VER >= 1920)) || \
+     (defined(__clang__) && (__clang_major__ >= 7) && (defined(SDL_HAS_TARGET_ATTRIBS) || defined(__VPCLMULQDQ__))) || \
+     (defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 8) && (defined(SDL_HAS_TARGET_ATTRIBS) || defined(__VPCLMULQDQ__))))
+#define SDL_SIMD_DISPATCH_HAS_VPCLMULQDQ 1
+#endif
+
 #if defined(SDL_SVE2_INTRINSICS) && (defined(__ARM_FEATURE_SVE) || defined(SDL_HAS_TARGET_ATTRIBS))
 #ifndef __ARM_FEATURE_SVE
 #include <arm_sve.h>
@@ -37,6 +45,19 @@
 /* ========================================================================= */
 /* Pure Scalar Reference Kernels (Universal Bit-Exact Baseline)              */
 /* ========================================================================= */
+
+static SDL_INLINE Uint32 simd_rotate_u32_for_offset(Uint32 val, size_t byte_off)
+{
+    const size_t shift = (byte_off & 3u) * 8u;
+    if (shift == 0u) {
+        return val;
+    }
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    return (val << shift) | (val >> (32u - shift));
+#else
+    return (val >> shift) | (val << (32u - shift));
+#endif
+}
 
 static void simd_memset4_scalar(Uint32 *dst, Uint32 val, size_t dwords)
 {
@@ -238,23 +259,116 @@ static void SDL_TARGETING("sse2") simd_memset4_sse2(Uint32 *dst, Uint32 val, siz
     Uint8 *b = (Uint8 *)dst;
     if (dwords >= 4u) {
         const __m128i v = _mm_set1_epi32((int)val);
-        while (dwords >= 16u) {
+        const size_t total_bytes = dwords * 4u;
+        Uint8 *const b_end = b + total_bytes;
+        if (dwords >= (4u * 1024u * 1024u)) {
             _mm_storeu_si128((__m128i *)(void *)(b + 0), v);
             _mm_storeu_si128((__m128i *)(void *)(b + 16), v);
             _mm_storeu_si128((__m128i *)(void *)(b + 32), v);
             _mm_storeu_si128((__m128i *)(void *)(b + 48), v);
-            b += 64u;
-            dwords -= 16u;
+            Uint8 *p = (Uint8 *)(((uintptr_t)b + 64u) & ~(uintptr_t)63u);
+            const __m128i va = _mm_set1_epi32((int)simd_rotate_u32_for_offset(val, (size_t)(p - b)));
+            size_t rem = (size_t)(b_end - p);
+            while (rem >= 128u) {
+                _mm_stream_si128((__m128i *)(void *)(p + 0), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 16), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 32), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 48), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 64), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 80), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 96), va);
+                _mm_stream_si128((__m128i *)(void *)(p + 112), va);
+                p += 128u;
+                rem -= 128u;
+            }
+            while (rem >= 16u) {
+                _mm_stream_si128((__m128i *)(void *)p, va);
+                p += 16u;
+                rem -= 16u;
+            }
+            _mm_sfence();
+            if (rem > 0) {
+                _mm_storeu_si128((__m128i *)(void *)(b_end - 16u), v);
+            }
+            return;
         }
-        while (dwords >= 4u) {
-            _mm_storeu_si128((__m128i *)(void *)b, v);
-            b += 16u;
-            dwords -= 4u;
+        _mm_storeu_si128((__m128i *)(void *)b, v);
+        Uint8 *p = (Uint8 *)(((uintptr_t)b + 16u) & ~(uintptr_t)15u);
+        const __m128i va = _mm_set1_epi32((int)simd_rotate_u32_for_offset(val, (size_t)(p - b)));
+        size_t rem = (size_t)(b_end - p);
+        while (rem >= 128u) {
+            _mm_store_si128((__m128i *)(void *)(p + 0), va);
+            _mm_store_si128((__m128i *)(void *)(p + 16), va);
+            _mm_store_si128((__m128i *)(void *)(p + 32), va);
+            _mm_store_si128((__m128i *)(void *)(p + 48), va);
+            _mm_store_si128((__m128i *)(void *)(p + 64), va);
+            _mm_store_si128((__m128i *)(void *)(p + 80), va);
+            _mm_store_si128((__m128i *)(void *)(p + 96), va);
+            _mm_store_si128((__m128i *)(void *)(p + 112), va);
+            p += 128u;
+            rem -= 128u;
         }
+        while (rem >= 16u) {
+            _mm_store_si128((__m128i *)(void *)p, va);
+            p += 16u;
+            rem -= 16u;
+        }
+        if (rem > 0) {
+            _mm_storeu_si128((__m128i *)(void *)(b_end - 16u), v);
+        }
+        return;
     }
     while (dwords--) {
         SDL_memcpy(b, &val, 4u);
         b += 4u;
+    }
+}
+
+static void SDL_TARGETING("sse2") simd_stream_copy_sse2(void *dst, const void *src, size_t len)
+{
+    if (len < (1024u * 1024u) || dst == src) {
+        simd_stream_copy_scalar(dst, src, len);
+        return;
+    }
+    Uint8 *d = (Uint8 *)dst;
+    const Uint8 *s = (const Uint8 *)src;
+    const size_t head = (64u - ((uintptr_t)d & 63u)) & 63u;
+    if (head > 0) {
+        simd_stream_copy_scalar(d, s, head);
+        d += head;
+        s += head;
+        len -= head;
+    }
+    while (len >= 128u) {
+        const __m128i v0 = _mm_loadu_si128((const __m128i *)(const void *)(s + 0));
+        const __m128i v1 = _mm_loadu_si128((const __m128i *)(const void *)(s + 16));
+        const __m128i v2 = _mm_loadu_si128((const __m128i *)(const void *)(s + 32));
+        const __m128i v3 = _mm_loadu_si128((const __m128i *)(const void *)(s + 48));
+        const __m128i v4 = _mm_loadu_si128((const __m128i *)(const void *)(s + 64));
+        const __m128i v5 = _mm_loadu_si128((const __m128i *)(const void *)(s + 80));
+        const __m128i v6 = _mm_loadu_si128((const __m128i *)(const void *)(s + 96));
+        const __m128i v7 = _mm_loadu_si128((const __m128i *)(const void *)(s + 112));
+        _mm_stream_si128((__m128i *)(void *)(d + 0), v0);
+        _mm_stream_si128((__m128i *)(void *)(d + 16), v1);
+        _mm_stream_si128((__m128i *)(void *)(d + 32), v2);
+        _mm_stream_si128((__m128i *)(void *)(d + 48), v3);
+        _mm_stream_si128((__m128i *)(void *)(d + 64), v4);
+        _mm_stream_si128((__m128i *)(void *)(d + 80), v5);
+        _mm_stream_si128((__m128i *)(void *)(d + 96), v6);
+        _mm_stream_si128((__m128i *)(void *)(d + 112), v7);
+        s += 128u;
+        d += 128u;
+        len -= 128u;
+    }
+    while (len >= 16u) {
+        _mm_stream_si128((__m128i *)(void *)d, _mm_loadu_si128((const __m128i *)(const void *)s));
+        s += 16u;
+        d += 16u;
+        len -= 16u;
+    }
+    _mm_sfence();
+    if (len > 0) {
+        simd_stream_copy_scalar(d, s, len);
     }
 }
 
@@ -378,6 +492,12 @@ static void SDL_TARGETING("ssse3,sse4.1") simd_swizzle_rgba32_sse41(Uint8 *dst, 
         (char)(12 + m0), (char)(12 + m1), (char)(12 + m2), (char)(12 + m3));
 
     size_t i = 0;
+    for (; i + 8u <= num_pixels; i += 8u) {
+        const __m128i v0 = _mm_loadu_si128((const __m128i *)(const void *)(src + i * 4u));
+        const __m128i v1 = _mm_loadu_si128((const __m128i *)(const void *)(src + i * 4u + 16u));
+        _mm_storeu_si128((__m128i *)(void *)(dst + i * 4u), _mm_shuffle_epi8(v0, shuf));
+        _mm_storeu_si128((__m128i *)(void *)(dst + i * 4u + 16u), _mm_shuffle_epi8(v1, shuf));
+    }
     for (; i + 4u <= num_pixels; i += 4u) {
         const __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(src + i * 4u));
         _mm_storeu_si128((__m128i *)(void *)(dst + i * 4u), _mm_shuffle_epi8(v, shuf));
@@ -392,6 +512,16 @@ static void SDL_TARGETING("sse4.1") simd_colorkey_copy32_sse41(Uint32 *dst, cons
     const __m128i vmask = _mm_set1_epi32((int)mask);
     const __m128i vkey = _mm_set1_epi32((int)(colorkey & mask));
     size_t i = 0;
+    for (; i + 8u <= num_pixels; i += 8u) {
+        const __m128i s0 = _mm_loadu_si128((const __m128i *)(const void *)(src + i));
+        const __m128i s1 = _mm_loadu_si128((const __m128i *)(const void *)(src + i + 4u));
+        const __m128i d0 = _mm_loadu_si128((const __m128i *)(const void *)(dst + i));
+        const __m128i d1 = _mm_loadu_si128((const __m128i *)(const void *)(dst + i + 4u));
+        const __m128i eq0 = _mm_cmpeq_epi32(_mm_and_si128(s0, vmask), vkey);
+        const __m128i eq1 = _mm_cmpeq_epi32(_mm_and_si128(s1, vmask), vkey);
+        _mm_storeu_si128((__m128i *)(void *)(dst + i), _mm_blendv_epi8(s0, d0, eq0));
+        _mm_storeu_si128((__m128i *)(void *)(dst + i + 4u), _mm_blendv_epi8(s1, d1, eq1));
+    }
     for (; i + 4u <= num_pixels; i += 4u) {
         const __m128i s = _mm_loadu_si128((const __m128i *)(const void *)(src + i));
         const __m128i d = _mm_loadu_si128((const __m128i *)(const void *)(dst + i));
@@ -484,20 +614,71 @@ static void SDL_TARGETING("avx2") simd_memset4_avx2(Uint32 *dst, Uint32 val, siz
     Uint8 *b = (Uint8 *)dst;
     if (dwords >= 8u) {
         const __m256i v = _mm256_set1_epi32((int)val);
-        while (dwords >= 32u) {
+        const size_t total_bytes = dwords * 4u;
+        Uint8 *const b_end = b + total_bytes;
+        if (dwords >= (4u * 1024u * 1024u)) {
+            /* Non-temporal streaming stores for >= 4 MiB buffers bypass RFO cache traffic */
             _mm256_storeu_si256((__m256i *)(void *)(b + 0), v);
             _mm256_storeu_si256((__m256i *)(void *)(b + 32), v);
-            _mm256_storeu_si256((__m256i *)(void *)(b + 64), v);
-            _mm256_storeu_si256((__m256i *)(void *)(b + 96), v);
-            b += 128u;
-            dwords -= 32u;
+            Uint8 *p = (Uint8 *)(((uintptr_t)b + 64u) & ~(uintptr_t)63u);
+            const __m256i va = _mm256_set1_epi32((int)simd_rotate_u32_for_offset(val, (size_t)(p - b)));
+            size_t rem = (size_t)(b_end - p);
+            while (rem >= 256u) {
+                _mm256_stream_si256((__m256i *)(void *)(p + 0), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 32), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 64), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 96), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 128), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 160), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 192), va);
+                _mm256_stream_si256((__m256i *)(void *)(p + 224), va);
+                p += 256u;
+                rem -= 256u;
+            }
+            while (rem >= 32u) {
+                _mm256_stream_si256((__m256i *)(void *)p, va);
+                p += 32u;
+                rem -= 32u;
+            }
+            _mm_sfence();
+            if (rem > 0) {
+                _mm256_storeu_si256((__m256i *)(void *)(b_end - 32u), v);
+            }
+            _mm256_zeroupper();
+            return;
         }
-        while (dwords >= 8u) {
-            _mm256_storeu_si256((__m256i *)(void *)b, v);
-            b += 32u;
-            dwords -= 8u;
+        _mm256_storeu_si256((__m256i *)(void *)b, v);
+        Uint8 *p = (Uint8 *)(((uintptr_t)b + 32u) & ~(uintptr_t)31u);
+        const __m256i va = _mm256_set1_epi32((int)simd_rotate_u32_for_offset(val, (size_t)(p - b)));
+        size_t rem = (size_t)(b_end - p);
+        while (rem >= 256u) {
+            _mm256_store_si256((__m256i *)(void *)(p + 0), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 32), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 64), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 96), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 128), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 160), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 192), va);
+            _mm256_store_si256((__m256i *)(void *)(p + 224), va);
+            p += 256u;
+            rem -= 256u;
+        }
+        while (rem >= 32u) {
+            _mm256_store_si256((__m256i *)(void *)p, va);
+            p += 32u;
+            rem -= 32u;
+        }
+        if (rem > 0) {
+            _mm256_storeu_si256((__m256i *)(void *)(b_end - 32u), v);
         }
         _mm256_zeroupper();
+        return;
+    }
+    if (dwords >= 4u) {
+        const __m128i v128 = _mm_set1_epi32((int)val);
+        _mm_storeu_si128((__m128i *)(void *)b, v128);
+        _mm_storeu_si128((__m128i *)(void *)(b + dwords * 4u - 16u), v128);
+        return;
     }
     while (dwords--) {
         SDL_memcpy(b, &val, 4u);
@@ -505,8 +686,8 @@ static void SDL_TARGETING("avx2") simd_memset4_avx2(Uint32 *dst, Uint32 val, siz
     }
 }
 
-/* 4x-unrolled non-temporal AVX2 streaming copy for large (>= 1 MiB) non-overlapping buffers.
- * Eliminates Read-For-Ownership (RFO) cache-line traffic when dst exceeds L2 cache capacity. */
+/* Non-temporal AVX2 streaming copy for large non-overlapping buffers (>= 1 MiB direct, >= 16 MiB via SDL_memcpy).
+ * Aligns dst to a 64-byte cache line so write-combining buffers fill cleanly without partial-line splits. */
 static void SDL_TARGETING("avx2") simd_stream_copy_avx2(void *dst, const void *src, size_t len)
 {
     if (len < (1024u * 1024u) || dst == src) {
@@ -515,7 +696,7 @@ static void SDL_TARGETING("avx2") simd_stream_copy_avx2(void *dst, const void *s
     }
     Uint8 *d = (Uint8 *)dst;
     const Uint8 *s = (const Uint8 *)src;
-    const size_t head = (32u - ((uintptr_t)d & 31u)) & 31u;
+    const size_t head = (64u - ((uintptr_t)d & 63u)) & 63u;
     if (head > 0) {
         simd_stream_copy_scalar(d, s, head);
         d += head;
@@ -564,6 +745,16 @@ static void SDL_TARGETING("avx2") simd_swizzle_rgba32_avx2(Uint8 *dst, const Uin
             (char)(12 + m0), (char)(12 + m1), (char)(12 + m2), (char)(12 + m3));
         const __m256i shuf = _mm256_broadcastsi128_si256(shuf128);
 
+        for (; i + 32u <= num_pixels; i += 32u) {
+            const __m256i v0 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 4u + 0));
+            const __m256i v1 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 4u + 32u));
+            const __m256i v2 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 4u + 64u));
+            const __m256i v3 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 4u + 96u));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u + 0), _mm256_shuffle_epi8(v0, shuf));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u + 32u), _mm256_shuffle_epi8(v1, shuf));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u + 64u), _mm256_shuffle_epi8(v2, shuf));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u + 96u), _mm256_shuffle_epi8(v3, shuf));
+        }
         for (; i + 8u <= num_pixels; i += 8u) {
             const __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(src + i * 4u));
             _mm256_storeu_si256((__m256i *)(void *)(dst + i * 4u), _mm256_shuffle_epi8(v, shuf));
@@ -581,6 +772,16 @@ static void SDL_TARGETING("avx2") simd_colorkey_copy32_avx2(Uint32 *dst, const U
     if (num_pixels >= 8u) {
         const __m256i vmask = _mm256_set1_epi32((int)mask);
         const __m256i vkey = _mm256_set1_epi32((int)(colorkey & mask));
+        for (; i + 16u <= num_pixels; i += 16u) {
+            const __m256i s0 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i));
+            const __m256i s1 = _mm256_loadu_si256((const __m256i *)(const void *)(src + i + 8u));
+            const __m256i d0 = _mm256_loadu_si256((const __m256i *)(const void *)(dst + i));
+            const __m256i d1 = _mm256_loadu_si256((const __m256i *)(const void *)(dst + i + 8u));
+            const __m256i eq0 = _mm256_cmpeq_epi32(_mm256_and_si256(s0, vmask), vkey);
+            const __m256i eq1 = _mm256_cmpeq_epi32(_mm256_and_si256(s1, vmask), vkey);
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i), _mm256_blendv_epi8(s0, d0, eq0));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i + 8u), _mm256_blendv_epi8(s1, d1, eq1));
+        }
         for (; i + 8u <= num_pixels; i += 8u) {
             const __m256i s = _mm256_loadu_si256((const __m256i *)(const void *)(src + i));
             const __m256i d = _mm256_loadu_si256((const __m256i *)(const void *)(dst + i));
@@ -593,6 +794,125 @@ static void SDL_TARGETING("avx2") simd_colorkey_copy32_avx2(Uint32 *dst, const U
         simd_colorkey_copy32_scalar(dst + i, src + i, num_pixels - i, colorkey, mask);
     }
 }
+
+#ifdef SDL_SIMD_DISPATCH_HAS_VPCLMULQDQ
+/* 4x256-bit (128B/iter, 2x unrolled = 256B/loop) IEEE 802.3 CRC32 using VPCLMULQDQ + Barrett reduction. */
+static Uint32 SDL_TARGETING("avx2,vpclmulqdq") simd_crc32_vpclmul(Uint32 crc, const Uint8 *data, size_t len)
+{
+    if (len < 128u) {
+        return simd_crc32_pclmul(crc, data, len);
+    }
+
+    const __m256i rk_1024 = _mm256_broadcastsi128_si256(
+        _mm_set_epi64x((long long)0x14a7fe880ULL, (long long)0x1e88ef372ULL));
+    const __m256i rk_512 = _mm256_broadcastsi128_si256(
+        _mm_set_epi64x((long long)0x1c6e41596ULL, (long long)0x154442bd4ULL));
+    const __m256i rk_256 = _mm256_broadcastsi128_si256(
+        _mm_set_epi64x((long long)0x15a546366ULL, (long long)0x0f1da05aaULL));
+
+    __m256i x0 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(const void *)(data + 0)),
+                                  _mm256_castsi128_si256(_mm_cvtsi32_si128((int)(~crc))));
+    __m256i x1 = _mm256_loadu_si256((const __m256i *)(const void *)(data + 32));
+    __m256i x2 = _mm256_loadu_si256((const __m256i *)(const void *)(data + 64));
+    __m256i x3 = _mm256_loadu_si256((const __m256i *)(const void *)(data + 96));
+    data += 128u;
+    len -= 128u;
+
+    while (len >= 256u) {
+        x0 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x0, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x0, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 0)));
+        x1 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x1, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x1, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 32)));
+        x2 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x2, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x2, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 64)));
+        x3 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x3, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x3, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 96)));
+
+        x0 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x0, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x0, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 128)));
+        x1 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x1, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x1, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 160)));
+        x2 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x2, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x2, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 192)));
+        x3 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x3, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x3, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 224)));
+        data += 256u;
+        len -= 256u;
+    }
+
+    while (len >= 128u) {
+        x0 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x0, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x0, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 0)));
+        x1 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x1, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x1, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 32)));
+        x2 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x2, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x2, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 64)));
+        x3 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x3, rk_1024, 0x00),
+                                               _mm256_clmulepi64_epi128(x3, rk_1024, 0x11)),
+                              _mm256_loadu_si256((const __m256i *)(const void *)(data + 96)));
+        data += 128u;
+        len -= 128u;
+    }
+
+    /* Fold 4x256 (1024 bits) -> 2x256 (512 bits) -> 1x256 (256 bits) */
+    x2 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x0, rk_512, 0x00),
+                                           _mm256_clmulepi64_epi128(x0, rk_512, 0x11)), x2);
+    x3 = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x1, rk_512, 0x00),
+                                           _mm256_clmulepi64_epi128(x1, rk_512, 0x11)), x3);
+    __m256i acc = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(x2, rk_256, 0x00),
+                                                    _mm256_clmulepi64_epi128(x2, rk_256, 0x11)), x3);
+
+    while (len >= 32u) {
+        const __m256i y = _mm256_loadu_si256((const __m256i *)(const void *)data);
+        acc = _mm256_xor_si256(_mm256_xor_si256(_mm256_clmulepi64_epi128(acc, rk_256, 0x00),
+                                                _mm256_clmulepi64_epi128(acc, rk_256, 0x11)), y);
+        data += 32u;
+        len -= 32u;
+    }
+
+    const __m128i acc_lo = _mm256_castsi256_si128(acc);
+    const __m128i acc_hi = _mm256_extracti128_si256(acc, 1);
+    _mm256_zeroupper();
+
+    const __m128i k3k4 = _mm_set_epi64x((long long)0x0ccaa009eULL, (long long)0x1751997d0ULL);
+    const __m128i k5k6 = _mm_set_epi64x((long long)0x163cd6124ULL, (long long)0x0ccaa009eULL);
+    const __m128i mu_p = _mm_set_epi64x((long long)0x1db710641ULL, (long long)0x1f7011641ULL);
+    const __m128i mask32 = _mm_set_epi32(0, 0, 0, -1);
+
+    /* Fold 256 -> 128 -> 64 -> Barrett 32-bit reduction */
+    __m128i x128 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(acc_lo, k3k4, 0x00),
+                                               _mm_clmulepi64_si128(acc_lo, k3k4, 0x11)), acc_hi);
+    if (len >= 16u) {
+        const __m128i y = _mm_loadu_si128((const __m128i *)(const void *)data);
+        x128 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x128, k3k4, 0x00),
+                                           _mm_clmulepi64_si128(x128, k3k4, 0x11)), y);
+        data += 16u;
+        len -= 16u;
+    }
+
+    const __m128i t = _mm_xor_si128(_mm_clmulepi64_si128(x128, k5k6, 0x00), _mm_srli_si128(x128, 8));
+    const __m128i r = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(t, mask32), k5k6, 0x10), _mm_srli_si128(t, 4));
+    const __m128i q = _mm_clmulepi64_si128(_mm_and_si128(r, mask32), mu_p, 0x00);
+    const __m128i p = _mm_clmulepi64_si128(_mm_and_si128(q, mask32), mu_p, 0x10);
+    const Uint32 cur = ~(Uint32)_mm_extract_epi32(_mm_xor_si128(r, p), 1);
+
+    if (len > 0) {
+        return simd_crc32_slice8(cur, data, len);
+    }
+    return cur;
+}
+#endif /* SDL_SIMD_DISPATCH_HAS_VPCLMULQDQ */
 
 static void SDL_TARGETING("avx2") simd_yuv420_to_rgba32_avx2(Uint8 *dst_rgba, const Uint8 *y_row, const Uint8 *u_row, const Uint8 *v_row, size_t width)
 {
@@ -693,19 +1013,55 @@ static void SDL_TARGETING("avx512f") simd_memset4_avx512f(Uint32 *dst, Uint32 va
     Uint8 *b = (Uint8 *)dst;
     if (dwords >= 16u) {
         const __m512i v = _mm512_set1_epi32((int)val);
-        while (dwords >= 64u) {
-            _mm512_storeu_si512((void *)(b + 0), v);
-            _mm512_storeu_si512((void *)(b + 64), v);
-            _mm512_storeu_si512((void *)(b + 128), v);
-            _mm512_storeu_si512((void *)(b + 192), v);
-            b += 256u;
-            dwords -= 64u;
-        }
-        while (dwords >= 16u) {
+        const size_t total_bytes = dwords * 4u;
+        Uint8 *const b_end = b + total_bytes;
+        if (dwords >= (4u * 1024u * 1024u)) {
             _mm512_storeu_si512((void *)b, v);
-            b += 64u;
-            dwords -= 16u;
+            Uint8 *p = (Uint8 *)(((uintptr_t)b + 64u) & ~(uintptr_t)63u);
+            const __m512i va = _mm512_set1_epi32((int)simd_rotate_u32_for_offset(val, (size_t)(p - b)));
+            size_t rem = (size_t)(b_end - p);
+            while (rem >= 256u) {
+                _mm512_stream_si512((__m512i *)(void *)(p + 0), va);
+                _mm512_stream_si512((__m512i *)(void *)(p + 64), va);
+                _mm512_stream_si512((__m512i *)(void *)(p + 128), va);
+                _mm512_stream_si512((__m512i *)(void *)(p + 192), va);
+                p += 256u;
+                rem -= 256u;
+            }
+            while (rem >= 64u) {
+                _mm512_stream_si512((__m512i *)(void *)p, va);
+                p += 64u;
+                rem -= 64u;
+            }
+            _mm_sfence();
+            if (rem > 0) {
+                _mm512_storeu_si512((void *)(b_end - 64u), v);
+            }
+            _mm256_zeroupper();
+            return;
         }
+        _mm512_storeu_si512((void *)b, v);
+        Uint8 *p = (Uint8 *)(((uintptr_t)b + 64u) & ~(uintptr_t)63u);
+        const __m512i va = _mm512_set1_epi32((int)simd_rotate_u32_for_offset(val, (size_t)(p - b)));
+        size_t rem = (size_t)(b_end - p);
+        while (rem >= 256u) {
+            _mm512_store_si512((void *)(p + 0), va);
+            _mm512_store_si512((void *)(p + 64), va);
+            _mm512_store_si512((void *)(p + 128), va);
+            _mm512_store_si512((void *)(p + 192), va);
+            p += 256u;
+            rem -= 256u;
+        }
+        while (rem >= 64u) {
+            _mm512_store_si512((void *)p, va);
+            p += 64u;
+            rem -= 64u;
+        }
+        if (rem > 0) {
+            _mm512_storeu_si512((void *)(b_end - 64u), v);
+        }
+        _mm256_zeroupper();
+        return;
     }
     while (dwords--) {
         SDL_memcpy(b, &val, 4u);
@@ -713,15 +1069,59 @@ static void SDL_TARGETING("avx512f") simd_memset4_avx512f(Uint32 *dst, Uint32 va
     }
 }
 
+static void SDL_TARGETING("avx512f") simd_stream_copy_avx512f(void *dst, const void *src, size_t len)
+{
+    if (len < (1024u * 1024u) || dst == src) {
+        simd_stream_copy_scalar(dst, src, len);
+        return;
+    }
+    Uint8 *d = (Uint8 *)dst;
+    const Uint8 *s = (const Uint8 *)src;
+    const size_t head = (64u - ((uintptr_t)d & 63u)) & 63u;
+    if (head > 0) {
+        simd_stream_copy_scalar(d, s, head);
+        d += head;
+        s += head;
+        len -= head;
+    }
+    while (len >= 256u) {
+        const __m512i v0 = _mm512_loadu_si512((const void *)(s + 0));
+        const __m512i v1 = _mm512_loadu_si512((const void *)(s + 64));
+        const __m512i v2 = _mm512_loadu_si512((const void *)(s + 128));
+        const __m512i v3 = _mm512_loadu_si512((const void *)(s + 192));
+        _mm512_stream_si512((__m512i *)(void *)(d + 0), v0);
+        _mm512_stream_si512((__m512i *)(void *)(d + 64), v1);
+        _mm512_stream_si512((__m512i *)(void *)(d + 128), v2);
+        _mm512_stream_si512((__m512i *)(void *)(d + 192), v3);
+        s += 256u;
+        d += 256u;
+        len -= 256u;
+    }
+    while (len >= 64u) {
+        _mm512_stream_si512((__m512i *)(void *)d, _mm512_loadu_si512((const void *)s));
+        s += 64u;
+        d += 64u;
+        len -= 64u;
+    }
+    _mm_sfence();
+    _mm256_zeroupper();
+    if (len > 0) {
+        simd_stream_copy_scalar(d, s, len);
+    }
+}
+
 static void SDL_TARGETING("avx512f") simd_colorkey_copy32_avx512f(Uint32 *dst, const Uint32 *src, size_t num_pixels, Uint32 colorkey, Uint32 mask)
 {
-    const __m512i vmask = _mm512_set1_epi32((int)mask);
-    const __m512i vkey = _mm512_set1_epi32((int)(colorkey & mask));
     size_t i = 0;
-    for (; i + 16u <= num_pixels; i += 16u) {
-        const __m512i s = _mm512_loadu_si512((const void *)(src + i));
-        const __mmask16 keep = _mm512_cmpneq_epi32_mask(_mm512_and_si512(s, vmask), vkey);
-        _mm512_mask_storeu_epi32((void *)(dst + i), keep, s);
+    if (num_pixels >= 16u) {
+        const __m512i vmask = _mm512_set1_epi32((int)mask);
+        const __m512i vkey = _mm512_set1_epi32((int)(colorkey & mask));
+        for (; i + 16u <= num_pixels; i += 16u) {
+            const __m512i s = _mm512_loadu_si512((const void *)(src + i));
+            const __mmask16 keep = _mm512_cmpneq_epi32_mask(_mm512_and_si512(s, vmask), vkey);
+            _mm512_mask_storeu_epi32((void *)(dst + i), keep, s);
+        }
+        _mm256_zeroupper();
     }
     if (i < num_pixels) {
         simd_colorkey_copy32_scalar(dst + i, src + i, num_pixels - i, colorkey, mask);
@@ -730,18 +1130,21 @@ static void SDL_TARGETING("avx512f") simd_colorkey_copy32_avx512f(Uint32 *dst, c
 
 static void SDL_TARGETING("avx512f") simd_audio_f32_to_s16_avx512f(Sint16 *dst, const float *src, size_t num_samples)
 {
-    const __m512 vmin = _mm512_set1_ps(-1.0f);
-    const __m512 vmax = _mm512_set1_ps(1.0f);
-    const __m512 vscale = _mm512_set1_ps(32767.0f);
     size_t i = 0;
+    if (num_samples >= 16u) {
+        const __m512 vmin = _mm512_set1_ps(-1.0f);
+        const __m512 vmax = _mm512_set1_ps(1.0f);
+        const __m512 vscale = _mm512_set1_ps(32767.0f);
 
-    for (; i + 16u <= num_samples; i += 16u) {
-        __m512 f = _mm512_loadu_ps(src + i);
-        const __mmask16 ord = _mm512_cmp_ps_mask(f, f, _CMP_ORD_Q);
-        f = _mm512_maskz_mov_ps(ord, f);
-        f = _mm512_min_ps(_mm512_max_ps(f, vmin), vmax);
-        const __m512i iv = _mm512_cvttps_epi32(_mm512_mul_ps(f, vscale));
-        _mm256_storeu_si256((__m256i *)(void *)(dst + i), _mm512_cvtepi32_epi16(iv));
+        for (; i + 16u <= num_samples; i += 16u) {
+            __m512 f = _mm512_loadu_ps(src + i);
+            const __mmask16 ord = _mm512_cmp_ps_mask(f, f, _CMP_ORD_Q);
+            f = _mm512_maskz_mov_ps(ord, f);
+            f = _mm512_min_ps(_mm512_max_ps(f, vmin), vmax);
+            const __m512i iv = _mm512_cvttps_epi32(_mm512_mul_ps(f, vscale));
+            _mm256_storeu_si256((__m256i *)(void *)(dst + i), _mm512_cvtepi32_epi16(iv));
+        }
+        _mm256_zeroupper();
     }
     if (i < num_samples) {
         simd_audio_f32_to_s16_scalar(dst + i, src + i, num_samples - i);
@@ -750,84 +1153,96 @@ static void SDL_TARGETING("avx512f") simd_audio_f32_to_s16_avx512f(Sint16 *dst, 
 
 static void SDL_TARGETING("avx512f,avx512bw,avx512vl") simd_swizzle_rgba32_avx512bw(Uint8 *dst, const Uint8 *src, size_t num_pixels, const Uint8 map[4])
 {
-    const Uint8 m0 = (Uint8)(map[0] & 3u);
-    const Uint8 m1 = (Uint8)(map[1] & 3u);
-    const Uint8 m2 = (Uint8)(map[2] & 3u);
-    const Uint8 m3 = (Uint8)(map[3] & 3u);
-    const __m128i shuf128 = _mm_setr_epi8(
-        (char)(0 + m0), (char)(0 + m1), (char)(0 + m2), (char)(0 + m3),
-        (char)(4 + m0), (char)(4 + m1), (char)(4 + m2), (char)(4 + m3),
-        (char)(8 + m0), (char)(8 + m1), (char)(8 + m2), (char)(8 + m3),
-        (char)(12 + m0), (char)(12 + m1), (char)(12 + m2), (char)(12 + m3));
-    const __m512i shuf = _mm512_broadcast_i32x4(shuf128);
-
     size_t i = 0;
-    for (; i + 16u <= num_pixels; i += 16u) {
-        const __m512i v = _mm512_loadu_si512((const void *)(src + i * 4u));
-        _mm512_storeu_si512((void *)(dst + i * 4u), _mm512_shuffle_epi8(v, shuf));
+    if (num_pixels >= 16u) {
+        const Uint8 m0 = (Uint8)(map[0] & 3u);
+        const Uint8 m1 = (Uint8)(map[1] & 3u);
+        const Uint8 m2 = (Uint8)(map[2] & 3u);
+        const Uint8 m3 = (Uint8)(map[3] & 3u);
+        const __m128i shuf128 = _mm_setr_epi8(
+            (char)(0 + m0), (char)(0 + m1), (char)(0 + m2), (char)(0 + m3),
+            (char)(4 + m0), (char)(4 + m1), (char)(4 + m2), (char)(4 + m3),
+            (char)(8 + m0), (char)(8 + m1), (char)(8 + m2), (char)(8 + m3),
+            (char)(12 + m0), (char)(12 + m1), (char)(12 + m2), (char)(12 + m3));
+        const __m512i shuf = _mm512_broadcast_i32x4(shuf128);
+
+        for (; i + 32u <= num_pixels; i += 32u) {
+            const __m512i v0 = _mm512_loadu_si512((const void *)(src + i * 4u));
+            const __m512i v1 = _mm512_loadu_si512((const void *)(src + i * 4u + 64u));
+            _mm512_storeu_si512((void *)(dst + i * 4u), _mm512_shuffle_epi8(v0, shuf));
+            _mm512_storeu_si512((void *)(dst + i * 4u + 64u), _mm512_shuffle_epi8(v1, shuf));
+        }
+        for (; i + 16u <= num_pixels; i += 16u) {
+            const __m512i v = _mm512_loadu_si512((const void *)(src + i * 4u));
+            _mm512_storeu_si512((void *)(dst + i * 4u), _mm512_shuffle_epi8(v, shuf));
+        }
+        _mm256_zeroupper();
     }
     if (i < num_pixels) {
         simd_swizzle_rgba32_scalar(dst + i * 4u, src + i * 4u, num_pixels - i, map);
     }
 }
 
-static void SDL_TARGETING("avx512f,avx512bw,avx512vl") simd_yuv420_to_rgba32_avx512bw(Uint8 *dst_rgba, const Uint8 *y_row, const Uint8 *u_row, const Uint8 *v_row, size_t width)
+static void SDL_TARGETING("avx512f,avx512bw,avx512vl,avx2") simd_yuv420_to_rgba32_avx512bw(Uint8 *dst_rgba, const Uint8 *y_row, const Uint8 *u_row, const Uint8 *v_row, size_t width)
 {
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
-    const __m512i zero = _mm512_setzero_si512();
-    const __m512i c255 = _mm512_set1_epi32(255);
-    const __m256i c16 = _mm256_set1_epi16(16);
-    const __m256i c128 = _mm256_set1_epi16(128);
-    const __m512i bias = _mm512_set1_epi32(128);
-    const __m512i k_ce = _mm512_set1_epi32((int)(((Uint32)409u << 16) | 298u));
-    const __m512i k_cd_g = _mm512_set1_epi32((int)(((Uint32)(Uint16)(Sint16)(-100) << 16) | 298u));
-    const __m512i k_e_g = _mm512_set1_epi32((int)((128u << 16) | (Uint16)(Sint16)(-208)));
-    const __m512i k_cd_b = _mm512_set1_epi32((int)(((Uint32)516u << 16) | 298u));
-    const __m256i ones16 = _mm256_set1_epi16(1);
-    const __m512i alpha = _mm512_set1_epi32((int)0xFF000000u);
-
     size_t x = 0;
-    for (; x + 16u <= width; x += 16u) {
-        const __m128i y16 = _mm_loadu_si128((const __m128i *)(const void *)(y_row + x));
-        Uint64 u8 = 0, v8 = 0;
-        SDL_memcpy(&u8, u_row + (x >> 1), 8u);
-        SDL_memcpy(&v8, v_row + (x >> 1), 8u);
-        const __m128i u8v = _mm_loadl_epi64((const __m128i *)(const void *)&u8);
-        const __m128i v8v = _mm_loadl_epi64((const __m128i *)(const void *)&v8);
+    if (width >= 16u) {
+        const __m512i zero = _mm512_setzero_si512();
+        const __m512i c255 = _mm512_set1_epi32(255);
+        const __m256i c16 = _mm256_set1_epi16(16);
+        const __m256i c128 = _mm256_set1_epi16(128);
+        const __m512i bias = _mm512_set1_epi32(128);
+        const __m512i k_ce = _mm512_set1_epi32((int)(((Uint32)409u << 16) | 298u));
+        const __m512i k_cd_g = _mm512_set1_epi32((int)(((Uint32)(Uint16)(Sint16)(-100) << 16) | 298u));
+        const __m512i k_e_g = _mm512_set1_epi32((int)((128u << 16) | (Uint16)(Sint16)(-208)));
+        const __m512i k_cd_b = _mm512_set1_epi32((int)(((Uint32)516u << 16) | 298u));
+        const __m256i ones16 = _mm256_set1_epi16(1);
+        const __m512i alpha = _mm512_set1_epi32((int)0xFF000000u);
 
-        const __m256i c = _mm256_sub_epi16(_mm256_cvtepu8_epi16(y16), c16);
-        const __m256i d = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(u8v, u8v)), c128);
-        const __m256i e = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(v8v, v8v)), c128);
+        for (; x + 16u <= width; x += 16u) {
+            const __m128i y16 = _mm_loadu_si128((const __m128i *)(const void *)(y_row + x));
+            Uint64 u8 = 0, v8 = 0;
+            SDL_memcpy(&u8, u_row + (x >> 1), 8u);
+            SDL_memcpy(&v8, v_row + (x >> 1), 8u);
+            const __m128i u8v = _mm_loadl_epi64((const __m128i *)(const void *)&u8);
+            const __m128i v8v = _mm_loadl_epi64((const __m128i *)(const void *)&v8);
 
-        const __m128i c_lo = _mm256_castsi256_si128(c);
-        const __m128i c_hi = _mm256_extracti128_si256(c, 1);
-        const __m128i d_lo = _mm256_castsi256_si128(d);
-        const __m128i d_hi = _mm256_extracti128_si256(d, 1);
-        const __m128i e_lo = _mm256_castsi256_si128(e);
-        const __m128i e_hi = _mm256_extracti128_si256(e, 1);
-        const __m128i o128 = _mm256_castsi256_si128(ones16);
+            const __m256i c = _mm256_sub_epi16(_mm256_cvtepu8_epi16(y16), c16);
+            const __m256i d = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(u8v, u8v)), c128);
+            const __m256i e = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(v8v, v8v)), c128);
 
-        const __m256i ce_lo = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_lo, e_lo)), _mm_unpackhi_epi16(c_lo, e_lo), 1);
-        const __m256i ce_hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_hi, e_hi)), _mm_unpackhi_epi16(c_hi, e_hi), 1);
-        const __m256i cd_lo = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_lo, d_lo)), _mm_unpackhi_epi16(c_lo, d_lo), 1);
-        const __m256i cd_hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_hi, d_hi)), _mm_unpackhi_epi16(c_hi, d_hi), 1);
-        const __m256i e1_lo = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(e_lo, o128)), _mm_unpackhi_epi16(e_lo, o128), 1);
-        const __m256i e1_hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(e_hi, o128)), _mm_unpackhi_epi16(e_hi, o128), 1);
-        const __m512i ce = _mm512_inserti64x4(_mm512_castsi256_si512(ce_lo), ce_hi, 1);
-        const __m512i cd = _mm512_inserti64x4(_mm512_castsi256_si512(cd_lo), cd_hi, 1);
-        const __m512i e1 = _mm512_inserti64x4(_mm512_castsi256_si512(e1_lo), e1_hi, 1);
+            const __m128i c_lo = _mm256_castsi256_si128(c);
+            const __m128i c_hi = _mm256_extracti128_si256(c, 1);
+            const __m128i d_lo = _mm256_castsi256_si128(d);
+            const __m128i d_hi = _mm256_extracti128_si256(d, 1);
+            const __m128i e_lo = _mm256_castsi256_si128(e);
+            const __m128i e_hi = _mm256_extracti128_si256(e, 1);
+            const __m128i o128 = _mm256_castsi256_si128(ones16);
 
-        __m512i r = _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(ce, k_ce), bias), 8);
-        __m512i g = _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(cd, k_cd_g), _mm512_madd_epi16(e1, k_e_g)), 8);
-        __m512i b = _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(cd, k_cd_b), bias), 8);
+            const __m256i ce_lo = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_lo, e_lo)), _mm_unpackhi_epi16(c_lo, e_lo), 1);
+            const __m256i ce_hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_hi, e_hi)), _mm_unpackhi_epi16(c_hi, e_hi), 1);
+            const __m256i cd_lo = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_lo, d_lo)), _mm_unpackhi_epi16(c_lo, d_lo), 1);
+            const __m256i cd_hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(c_hi, d_hi)), _mm_unpackhi_epi16(c_hi, d_hi), 1);
+            const __m256i e1_lo = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(e_lo, o128)), _mm_unpackhi_epi16(e_lo, o128), 1);
+            const __m256i e1_hi = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_unpacklo_epi16(e_hi, o128)), _mm_unpackhi_epi16(e_hi, o128), 1);
+            const __m512i ce = _mm512_inserti64x4(_mm512_castsi256_si512(ce_lo), ce_hi, 1);
+            const __m512i cd = _mm512_inserti64x4(_mm512_castsi256_si512(cd_lo), cd_hi, 1);
+            const __m512i e1 = _mm512_inserti64x4(_mm512_castsi256_si512(e1_lo), e1_hi, 1);
 
-        r = _mm512_min_epi32(_mm512_max_epi32(r, zero), c255);
-        g = _mm512_min_epi32(_mm512_max_epi32(g, zero), c255);
-        b = _mm512_min_epi32(_mm512_max_epi32(b, zero), c255);
+            __m512i r = _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(ce, k_ce), bias), 8);
+            __m512i g = _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(cd, k_cd_g), _mm512_madd_epi16(e1, k_e_g)), 8);
+            __m512i b = _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(cd, k_cd_b), bias), 8);
 
-        const __m512i rgba = _mm512_or_si512(_mm512_or_si512(r, _mm512_slli_epi32(g, 8)),
-                                             _mm512_or_si512(_mm512_slli_epi32(b, 16), alpha));
-        _mm512_storeu_si512((void *)(dst_rgba + x * 4u), rgba);
+            r = _mm512_min_epi32(_mm512_max_epi32(r, zero), c255);
+            g = _mm512_min_epi32(_mm512_max_epi32(g, zero), c255);
+            b = _mm512_min_epi32(_mm512_max_epi32(b, zero), c255);
+
+            const __m512i rgba = _mm512_or_si512(_mm512_or_si512(r, _mm512_slli_epi32(g, 8)),
+                                                 _mm512_or_si512(_mm512_slli_epi32(b, 16), alpha));
+            _mm512_storeu_si512((void *)(dst_rgba + x * 4u), rgba);
+        }
+        _mm256_zeroupper();
     }
     if (x < width) {
         simd_yuv420_to_rgba32_scalar(dst_rgba + x * 4u, y_row + x, u_row + (x >> 1), v_row + (x >> 1), width - x);
@@ -1112,7 +1527,9 @@ static void simd_audio_f32_to_s16_rvv(Sint16 *dst, const float *src, size_t num_
 /* Runtime Function-Pointer Dispatch Table Selection                         */
 /* ========================================================================= */
 
-static SDL_SIMDDispatchTable g_simd_dispatch_slots[4];
+#define SDL_SIMD_DISPATCH_SLOTS 16u
+
+static SDL_SIMDDispatchTable g_simd_dispatch_slots[SDL_SIMD_DISPATCH_SLOTS];
 static Uint32 g_simd_dispatch_slot_idx = 0;
 static void *g_simd_dispatch_ptr = NULL;
 static SDL_SpinLock g_simd_dispatch_lock = 0;
@@ -1136,11 +1553,12 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_sse2;
         tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_sse2;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_sse2;
+        tbl->fn_stream_copy = simd_stream_copy_sse2;
     }
 #endif
 
 #if defined(SDL_SSE4_1_INTRINSICS) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
-    if (SDL_HasSSE41()) {
+    if (SDL_HasSSE2() && SDL_HasSSE41()) {
         tbl->backend_name = "SSE4.1";
         tbl->fn_swizzle_rgba32 = simd_swizzle_rgba32_sse41;
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_sse41;
@@ -1159,6 +1577,11 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_avx2;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_avx2;
         tbl->fn_stream_copy = simd_stream_copy_avx2;
+#ifdef SDL_SIMD_DISPATCH_HAS_VPCLMULQDQ
+        if (SDL_HasVPCLMULQDQ() && SDL_HasSSE41() && SDL_HasPCLMULQDQ()) {
+            tbl->fn_crc32 = simd_crc32_vpclmul;
+        }
+#endif
     }
 #endif
 
@@ -1168,9 +1591,12 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_memset4 = simd_memset4_avx512f;
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_avx512f;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_avx512f;
+        tbl->fn_stream_copy = simd_stream_copy_avx512f;
         if (SDL_HasAVX512BW() && SDL_HasAVX512VL()) {
             tbl->fn_swizzle_rgba32 = simd_swizzle_rgba32_avx512bw;
-            tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_avx512bw;
+            if (SDL_HasAVX2()) {
+                tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_avx512bw;
+            }
         }
     }
 #endif
@@ -1211,14 +1637,14 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
 
 const SDL_SIMDDispatchTable *SDL_GetSIMDDispatchTable(void)
 {
-    const SDL_SIMDDispatchTable *tbl = (const SDL_SIMDDispatchTable *)SDL_GetAtomicPointer(&g_simd_dispatch_ptr);
+    const SDL_SIMDDispatchTable *tbl = (const SDL_SIMDDispatchTable *)SDL_AtomicLoadPtrAcquire(&g_simd_dispatch_ptr);
     if (tbl != NULL) {
         return tbl;
     }
     SDL_LockSpinlock(&g_simd_dispatch_lock);
-    tbl = (const SDL_SIMDDispatchTable *)SDL_GetAtomicPointer(&g_simd_dispatch_ptr);
+    tbl = (const SDL_SIMDDispatchTable *)SDL_AtomicLoadPtrAcquire(&g_simd_dispatch_ptr);
     if (tbl == NULL) {
-        SDL_SIMDDispatchTable *slot = &g_simd_dispatch_slots[g_simd_dispatch_slot_idx & 3u];
+        SDL_SIMDDispatchTable *slot = &g_simd_dispatch_slots[g_simd_dispatch_slot_idx & (SDL_SIMD_DISPATCH_SLOTS - 1u)];
         g_simd_dispatch_slot_idx++;
         simd_select_dispatch_table(slot);
         SDL_SetAtomicPointer(&g_simd_dispatch_ptr, slot);

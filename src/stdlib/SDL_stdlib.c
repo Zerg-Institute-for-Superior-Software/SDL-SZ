@@ -530,31 +530,48 @@ static void *SDL_aligned_alloc_internal(size_t alignment, size_t size, bool clea
 {
     size_t padding;
     Uint8 *result = NULL;
-    size_t requested_size = size;
+    const size_t requested_size = size;
 
     if (alignment < sizeof(void *)) {
         alignment = sizeof(void *);
     }
-    padding = (alignment - (size % alignment)) % alignment;
 
-    if (SDL_size_add_check_overflow(size, alignment, &size) &&
-        SDL_size_add_check_overflow(size, sizeof(void *), &size) &&
-        SDL_size_add_check_overflow(size, padding, &size)) {
-        void *original = clear_memory ? SDL_calloc(1, size) : SDL_malloc(size);
-        if (original) {
-            // Make sure we have enough space to store the original pointer
-            result = (Uint8 *)original + sizeof(original);
+    const bool is_pow2 = (alignment & (alignment - 1u)) == 0;
+    if (is_pow2) {
+        padding = ((size_t)0 - size) & (alignment - 1u);
+    } else {
+        const size_t rem = size % alignment;
+        padding = rem ? (alignment - rem) : 0u;
+    }
 
-            // Align the pointer we're going to return
-            result += (alignment - (((size_t)result) % alignment)) % alignment;
+    if (!SDL_size_add_check_overflow(size, alignment, &size) ||
+        !SDL_size_add_check_overflow(size, sizeof(void *), &size) ||
+        !SDL_size_add_check_overflow(size, padding, &size)) {
+        SDL_OutOfMemory();
+        return NULL;
+    }
 
-            // Store the original pointer right before the returned value
-            SDL_memcpy(result - sizeof(original), &original, sizeof(original));
+    void *original = clear_memory ? SDL_calloc(1, size) : SDL_malloc(size);
+    if (original) {
+        // Make sure we have enough space to store the original pointer
+        result = (Uint8 *)original + sizeof(original);
 
-            // Initialize the padding to zero (already zeroed when clear_memory is set)
-            if (!clear_memory && padding > 0) {
-                SDL_memset(result + requested_size, 0, padding);
+        // Align the pointer we're going to return
+        if (is_pow2) {
+            result += ((uintptr_t)0 - (uintptr_t)result) & (alignment - 1u);
+        } else {
+            const size_t rem = (size_t)((uintptr_t)result % alignment);
+            if (rem > 0) {
+                result += alignment - rem;
             }
+        }
+
+        // Store the original pointer right before the returned value
+        SDL_memcpy(result - sizeof(original), &original, sizeof(original));
+
+        // Initialize the padding to zero (already zeroed when clear_memory is set)
+        if (!clear_memory && padding > 0) {
+            SDL_memset(result + requested_size, 0, padding);
         }
     }
     return result;
