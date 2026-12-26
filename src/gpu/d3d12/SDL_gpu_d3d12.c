@@ -26,6 +26,10 @@
 #include "../../events/SDL_windowevents_c.h"
 #include "../../core/windows/SDL_windows.h"
 #include "../../video/directx/SDL_d3d12.h"
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+#include <d3d11_2.h>
+#include <d3d11on12.h>
+#endif
 
 #ifdef HAVE_GPU_OPENXR
 #define XR_USE_GRAPHICS_API_D3D12 1
@@ -183,6 +187,13 @@ static const GUID D3D_IID_DXGI_DEBUG_ALL = { 0xe48ae283, 0xda80, 0x490b, { 0x87,
 static const IID D3D_IID_ID3D12Device = { 0x189819f1, 0x1db6, 0x4b57, { 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7 } };
 static const IID D3D_IID_ID3D12Device1 = { 0x77acce80, 0x638e, 0x4e65, { 0x88, 0x95, 0xc1, 0xf2, 0x33, 0x86, 0x86, 0x3e } };
 static const IID D3D_IID_ID3D12PipelineLibrary = { 0xc64226a8, 0x9201, 0x46af, { 0xb4, 0xcc, 0x53, 0xfb, 0x9f, 0xf7, 0x41, 0x4f } };
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+static const IID D3D_IID_ID3D11On12Device = { 0x85611e73, 0x70a9, 0x490e, { 0x96, 0x14, 0xa9, 0xe3, 0x02, 0x77, 0x79, 0x04 } };
+static const IID D3D_IID_ID3D11DeviceContext2 = { 0x420d5b32, 0xb90c, 0x4da4, { 0xbe, 0xf0, 0x35, 0x9f, 0x6a, 0x24, 0xa8, 0x3a } };
+static const IID D3D_IID_ID3D11Resource = { 0xdc8e63f3, 0xd12b, 0x4952, { 0xb4, 0x7b, 0x5e, 0x45, 0x02, 0x6a, 0x86, 0x2d } };
+static const IID D3D_IID_ID3D11Texture2D = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
+static const IID D3D_IID_IDXGIKeyedMutex = { 0x9d8e1289, 0xd7b3, 0x465f, { 0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d } };
+#endif
 static const IID D3D_IID_ID3D12CommandQueue = { 0x0ec870a6, 0x5d7e, 0x4c22, { 0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed } };
 static const IID D3D_IID_ID3D12DescriptorHeap = { 0x8efb471d, 0x616c, 0x4f49, { 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51 } };
 static const IID D3D_IID_ID3D12Resource = { 0x696442be, 0xa72e, 0x4059, { 0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad } };
@@ -870,6 +881,12 @@ struct D3D12Texture
     ID3D12Resource *resource;
     D3D12StagingDescriptor srvHandle;
 
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    D3D12Renderer *renderer;
+    IDXGIKeyedMutex *keyed_mutex;
+#endif
+    bool isShared;
+
     SDL_AtomicInt referenceCount;
     D3D12Texture *nextToDestroy;
 
@@ -938,6 +955,9 @@ struct D3D12Renderer
     IDXGIAdapter1 *adapter;
     SDL_SharedObject *dxgi_dll;
     SDL_SharedObject *dxgidebug_dll;
+    SDL_SharedObject *d3d11_dll;
+    ID3D11On12Device *d3d11on12Device;
+    ID3D11DeviceContext2 *d3d11DeviceContext2;
 #endif
 #ifdef USE_PIX_RUNTIME
     SDL_SharedObject *winpixeventruntime_dll;
@@ -1514,6 +1534,27 @@ static void D3D12_INTERNAL_ReleaseBufferContainer(
     SDL_UnlockMutex(renderer->disposeLock);
 }
 
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+static void D3D12_INTERNAL_DestroySharedKeyedMutex(
+    D3D12Renderer *renderer,
+    IDXGIKeyedMutex *keyed_mutex)
+{
+    if (renderer != NULL && renderer->d3d11on12Device != NULL && renderer->d3d11DeviceContext2 != NULL) {
+        ID3D11Resource *resource = NULL;
+        HRESULT res = IDXGIKeyedMutex_QueryInterface(keyed_mutex, D3D_GUID(D3D_IID_ID3D11Resource), (void **)&resource);
+        if (SUCCEEDED(res) && resource != NULL) {
+            ID3D11On12Device_ReleaseWrappedResources(renderer->d3d11on12Device, &resource, 1);
+            ID3D11Resource_Release(resource);
+
+            // 11on12 defers releasing wrapped resources until work is flushed on the immediate context.
+            ID3D11DeviceContext2_TiledResourceBarrier(renderer->d3d11DeviceContext2, NULL, NULL);
+            ID3D11DeviceContext2_Flush(renderer->d3d11DeviceContext2);
+        }
+    }
+    IDXGIKeyedMutex_Release(keyed_mutex);
+}
+#endif
+
 static void D3D12_INTERNAL_DestroyTexture(
     D3D12Texture *texture)
 {
@@ -1540,6 +1581,13 @@ static void D3D12_INTERNAL_DestroyTexture(
 
     D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
         &texture->srvHandle);
+
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    if (texture->keyed_mutex) {
+        D3D12_INTERNAL_DestroySharedKeyedMutex(texture->renderer, texture->keyed_mutex);
+        texture->keyed_mutex = NULL;
+    }
+#endif
 
     // XR swapchain images are owned by the OpenXR runtime
     if (texture->resource && !texture->externallyManaged) {
@@ -1825,6 +1873,15 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
     }
     renderer->customIndirectSigCount = 0;
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    // Release D3D11on12 AFTER pending texture destroys have finished releasing wrapped resources
+    if (renderer->d3d11DeviceContext2) {
+        ID3D11DeviceContext2_Release(renderer->d3d11DeviceContext2);
+        renderer->d3d11DeviceContext2 = NULL;
+    }
+    if (renderer->d3d11on12Device) {
+        ID3D11On12Device_Release(renderer->d3d11on12Device);
+        renderer->d3d11on12Device = NULL;
+    }
     if (renderer->commandQueue) {
         ID3D12CommandQueue_Release(renderer->commandQueue);
         renderer->commandQueue = NULL;
@@ -1859,6 +1916,10 @@ static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
         renderer->d3d12_dll = NULL;
     }
 #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    if (renderer->d3d11_dll) {
+        SDL_UnloadObject(renderer->d3d11_dll);
+        renderer->d3d11_dll = NULL;
+    }
     if (renderer->dxgi_dll) {
         SDL_UnloadObject(renderer->dxgi_dll);
         renderer->dxgi_dll = NULL;
@@ -2053,6 +2114,15 @@ static D3D12_RESOURCE_STATES D3D12_INTERNAL_DefaultTextureResourceState(
     }
 }
 
+static D3D12_RESOURCE_STATES D3D12_INTERNAL_TextureDefaultState(
+    const D3D12Texture *texture)
+{
+    if (texture->isShared) {
+        return D3D12_RESOURCE_STATE_COMMON;
+    }
+    return D3D12_INTERNAL_DefaultTextureResourceState(texture->usage);
+}
+
 static void D3D12_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
     D3D12CommandBuffer *commandBuffer,
     D3D12_RESOURCE_STATES destinationUsageMode,
@@ -2060,7 +2130,7 @@ static void D3D12_INTERNAL_TextureSubresourceTransitionFromDefaultUsage(
 {
     D3D12_INTERNAL_TextureSubresourceBarrier(
         commandBuffer,
-        D3D12_INTERNAL_DefaultTextureResourceState(textureSubresource->parent->usage),
+        D3D12_INTERNAL_TextureDefaultState(textureSubresource->parent),
         destinationUsageMode,
         textureSubresource);
 }
@@ -2086,7 +2156,7 @@ static void D3D12_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
     D3D12_INTERNAL_TextureSubresourceBarrier(
         commandBuffer,
         sourceUsageMode,
-        D3D12_INTERNAL_DefaultTextureResourceState(textureSubresource->parent->usage),
+        D3D12_INTERNAL_TextureDefaultState(textureSubresource->parent),
         textureSubresource);
 }
 
@@ -3992,6 +4062,117 @@ static SDL_GPUShader *D3D12_CreateShader(
     return (SDL_GPUShader *)shader;
 }
 
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+static bool D3D12_INTERNAL_EnsureD3D11on12(D3D12Renderer *renderer)
+{
+    SDL_LockMutex(renderer->disposeLock);
+    if (renderer->d3d11on12Device != NULL) {
+        SDL_UnlockMutex(renderer->disposeLock);
+        return true;
+    }
+
+    if (renderer->d3d11_dll == NULL) {
+        renderer->d3d11_dll = SDL_LoadObject("d3d11.dll");
+        if (renderer->d3d11_dll == NULL) {
+            SDL_UnlockMutex(renderer->disposeLock);
+            return false;
+        }
+    }
+
+    PFN_D3D11ON12_CREATE_DEVICE D3D11On12CreateDeviceFunc =
+        (PFN_D3D11ON12_CREATE_DEVICE)SDL_LoadFunction(renderer->d3d11_dll, "D3D11On12CreateDevice");
+    if (D3D11On12CreateDeviceFunc == NULL) {
+        SDL_UnlockMutex(renderer->disposeLock);
+        return false;
+    }
+
+    IUnknown *iUnknownDevice = (IUnknown *)renderer->device;
+    IUnknown *iUnknownQueue = (IUnknown *)renderer->commandQueue;
+    ID3D11Device *d3d11Device = NULL;
+    ID3D11DeviceContext *d3d11DeviceContext = NULL;
+    D3D_FEATURE_LEVEL d3dFeatureLevel;
+    HRESULT res = D3D11On12CreateDeviceFunc(
+        iUnknownDevice,
+        0,
+        NULL,
+        0,
+        &iUnknownQueue,
+        1,
+        1,
+        &d3d11Device,
+        &d3d11DeviceContext,
+        &d3dFeatureLevel);
+    if (FAILED(res)) {
+        SDL_UnlockMutex(renderer->disposeLock);
+        D3D12_INTERNAL_SetError(renderer, "Couldn't create D3D11on12 device", res);
+        return false;
+    }
+
+    res = ID3D11Device_QueryInterface(d3d11Device, D3D_GUID(D3D_IID_ID3D11On12Device), (void **)&renderer->d3d11on12Device);
+    ID3D11Device_Release(d3d11Device);
+    if (FAILED(res)) {
+        ID3D11DeviceContext_Release(d3d11DeviceContext);
+        SDL_UnlockMutex(renderer->disposeLock);
+        D3D12_INTERNAL_SetError(renderer, "Couldn't query ID3D11On12Device interface", res);
+        return false;
+    }
+
+    res = ID3D11DeviceContext_QueryInterface(d3d11DeviceContext, D3D_GUID(D3D_IID_ID3D11DeviceContext2), (void **)&renderer->d3d11DeviceContext2);
+    ID3D11DeviceContext_Release(d3d11DeviceContext);
+    if (FAILED(res)) {
+        ID3D11On12Device_Release(renderer->d3d11on12Device);
+        renderer->d3d11on12Device = NULL;
+        SDL_UnlockMutex(renderer->disposeLock);
+        D3D12_INTERNAL_SetError(renderer, "Couldn't query ID3D11DeviceContext2 interface", res);
+        return false;
+    }
+
+    SDL_UnlockMutex(renderer->disposeLock);
+    return true;
+}
+
+static IDXGIKeyedMutex *D3D12_INTERNAL_TryCreateSharedKeyedMutex(
+    D3D12Renderer *renderer,
+    ID3D12Resource *handle)
+{
+    ID3D11Texture2D *d3d11Texture = NULL;
+    IDXGIKeyedMutex *keyed_mutex = NULL;
+    D3D11_RESOURCE_FLAGS resourceFlags;
+    HRESULT res;
+
+    if (!D3D12_INTERNAL_EnsureD3D11on12(renderer)) {
+        return NULL;
+    }
+
+    SDL_zero(resourceFlags);
+    resourceFlags.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+    res = ID3D11On12Device_CreateWrappedResource(
+        renderer->d3d11on12Device,
+        (IUnknown *)handle,
+        &resourceFlags,
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COMMON,
+        D3D_GUID(D3D_IID_ID3D11Texture2D),
+        (void **)&d3d11Texture);
+    if (FAILED(res) || d3d11Texture == NULL) {
+        return NULL;
+    }
+
+    res = ID3D11Texture2D_QueryInterface(d3d11Texture, D3D_GUID(D3D_IID_IDXGIKeyedMutex), (void **)&keyed_mutex);
+    if (FAILED(res) || keyed_mutex == NULL) {
+        ID3D11Resource *res11 = (ID3D11Resource *)d3d11Texture;
+        ID3D11On12Device_ReleaseWrappedResources(renderer->d3d11on12Device, &res11, 1);
+        ID3D11Texture2D_Release(d3d11Texture);
+        ID3D11DeviceContext2_Flush(renderer->d3d11DeviceContext2);
+        return NULL;
+    }
+
+    ID3D11Texture2D_Release(d3d11Texture);
+    return keyed_mutex;
+}
+#endif
+
 static D3D12Texture *D3D12_INTERNAL_CreateTexture(
     D3D12Renderer *renderer,
     const SDL_GPUTextureCreateInfo *createinfo,
@@ -3999,15 +4180,8 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
     const char *debugName)
 {
     D3D12Texture *texture;
-    ID3D12Resource *handle;
-    D3D12_HEAP_PROPERTIES heapProperties;
-    D3D12_HEAP_FLAGS heapFlags = (D3D12_HEAP_FLAGS)0;
-    D3D12_RESOURCE_DESC desc;
-    D3D12_RESOURCE_FLAGS resourceFlags = (D3D12_RESOURCE_FLAGS)0;
-    D3D12_RESOURCE_STATES initialState = (D3D12_RESOURCE_STATES)0;
-    D3D12_CLEAR_VALUE clearValue;
-    DXGI_FORMAT format;
-    bool useClearValue = false;
+    ID3D12Resource *handle = NULL;
+    Uint32 planeSlice = 0;
     bool needsSRV =
         (createinfo->usage & SDL_GPU_TEXTUREUSAGE_SAMPLER) ||
         (createinfo->usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ) ||
@@ -4023,94 +4197,162 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
     if (!texture) {
         return NULL;
     }
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    texture->renderer = renderer;
+#endif
 
     Uint32 layerCount = createinfo->type == SDL_GPU_TEXTURETYPE_3D ? 1 : createinfo->layer_count_or_depth;
     Uint32 depth = createinfo->type == SDL_GPU_TEXTURETYPE_3D ? createinfo->layer_count_or_depth : 1;
     bool isMultisample = createinfo->sample_count > SDL_GPU_SAMPLECOUNT_1;
 
-    format = SDLToD3D12_TextureFormat[createinfo->format];
+#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+    HANDLE dxgi_handle = (HANDLE)SDL_GetPointerProperty(
+        createinfo->props,
+        SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER,
+        NULL);
+    if (dxgi_handle != NULL) {
+        D3D12_RESOURCE_DESC sharedDesc;
 
-    if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
-        resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        useClearValue = true;
-        clearValue.Format = format;
-        clearValue.Color[0] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_R_FLOAT, 0);
-        clearValue.Color[1] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_G_FLOAT, 0);
-        clearValue.Color[2] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_B_FLOAT, 0);
-        clearValue.Color[3] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_A_FLOAT, 0);
+        res = ID3D12Device_OpenSharedHandle(
+            renderer->device,
+            dxgi_handle,
+            D3D_GUID(D3D_IID_ID3D12Resource),
+            (void **)&handle);
+        if (FAILED(res) || handle == NULL) {
+            D3D12_INTERNAL_SetError(renderer, "Couldn't open DXGI shared handle", res);
+            D3D12_INTERNAL_DestroyTexture(texture);
+            return NULL;
+        }
+
+        // Assign immediately so any subsequent error path releases the COM resource cleanly.
+        texture->resource = handle;
+        texture->isShared = true;
+
+        // Optional D3D11 keyed-mutex sync: succeeds for D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
+        // handles, and cleanly returns NULL for non-keyed-mutex D3D12/D3D11 NT shared handles.
+        texture->keyed_mutex = D3D12_INTERNAL_TryCreateSharedKeyedMutex(renderer, handle);
+        if (texture->keyed_mutex != NULL) {
+            const DWORD KEYED_MUTEX_TIMEOUT = 100;
+            res = IDXGIKeyedMutex_AcquireSync(texture->keyed_mutex, 0, KEYED_MUTEX_TIMEOUT);
+            if (res != S_OK) {
+                D3D12_INTERNAL_SetError(renderer, "Couldn't acquire DXGI shared keyed mutex", res);
+                D3D12_INTERNAL_DestroyTexture(texture);
+                return NULL;
+            }
+            IDXGIKeyedMutex_ReleaseSync(texture->keyed_mutex, 0);
+        }
+
+        ID3D12Resource_GetDesc(handle, &sharedDesc);
+        switch (sharedDesc.Format) {
+        case DXGI_FORMAT_NV12:
+            if (createinfo->format == SDL_GPU_TEXTUREFORMAT_R8G8_UNORM) {
+                planeSlice = 1;
+            }
+            break;
+        case DXGI_FORMAT_P010:
+            if (createinfo->format == SDL_GPU_TEXTUREFORMAT_R16G16_UNORM) {
+                planeSlice = 1;
+            }
+            break;
+        default:
+            break;
+        }
+    } else
+#endif
+    {
+        D3D12_HEAP_PROPERTIES heapProperties;
+        D3D12_HEAP_FLAGS heapFlags = (D3D12_HEAP_FLAGS)0;
+        D3D12_RESOURCE_DESC desc;
+        D3D12_RESOURCE_FLAGS resourceFlags = (D3D12_RESOURCE_FLAGS)0;
+        D3D12_RESOURCE_STATES initialState = (D3D12_RESOURCE_STATES)0;
+        D3D12_CLEAR_VALUE clearValue;
+        DXGI_FORMAT format;
+        bool useClearValue = false;
+
+        format = SDLToD3D12_TextureFormat[createinfo->format];
+
+        if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
+            resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            useClearValue = true;
+            clearValue.Format = format;
+            clearValue.Color[0] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_R_FLOAT, 0);
+            clearValue.Color[1] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_G_FLOAT, 0);
+            clearValue.Color[2] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_B_FLOAT, 0);
+            clearValue.Color[3] = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_A_FLOAT, 0);
+        }
+
+        if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
+            resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+            useClearValue = true;
+            clearValue.Format = SDLToD3D12_DepthFormat[createinfo->format];
+            clearValue.DepthStencil.Depth = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_DEPTH_FLOAT, 0);
+            clearValue.DepthStencil.Stencil = (UINT8)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_STENCIL_NUMBER, 0);
+            format = needsSRV ? SDLToD3D12_TypelessFormat[createinfo->format] : SDLToD3D12_DepthFormat[createinfo->format];
+        }
+
+        if (needsUAV) {
+            resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        }
+
+        heapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heapProperties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+        heapProperties.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+        heapProperties.CreationNodeMask = 0; // We don't do multi-adapter operation
+        heapProperties.VisibleNodeMask = 0;  // We don't do multi-adapter operation
+
+        heapFlags = isSwapchainTexture ? D3D12_HEAP_FLAG_ALLOW_DISPLAY : D3D12_HEAP_FLAG_NONE;
+
+        if (createinfo->layer_count_or_depth > SDL_MAX_UINT16 || createinfo->num_levels > SDL_MAX_UINT16) {
+            D3D12_INTERNAL_DestroyTexture(texture);
+            SDL_SetError("Texture dimensions exceed D3D12 limits!");
+            return NULL;
+        }
+
+        if (createinfo->type != SDL_GPU_TEXTURETYPE_3D) {
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Alignment = isSwapchainTexture ? 0 : isMultisample ? D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+            desc.Width = createinfo->width;
+            desc.Height = createinfo->height;
+            desc.DepthOrArraySize = (UINT16)createinfo->layer_count_or_depth;
+            desc.MipLevels = (UINT16)createinfo->num_levels;
+            desc.Format = format;
+            desc.SampleDesc.Count = SDLToD3D12_SampleCount[createinfo->sample_count];
+            desc.SampleDesc.Quality = isMultisample ? D3D12_STANDARD_MULTISAMPLE_PATTERN : 0;
+            desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN; // Apparently this is the most efficient choice
+            desc.Flags = resourceFlags;
+        } else {
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+            desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+            desc.Width = createinfo->width;
+            desc.Height = createinfo->height;
+            desc.DepthOrArraySize = (UINT16)createinfo->layer_count_or_depth;
+            desc.MipLevels = (UINT16)createinfo->num_levels;
+            desc.Format = format;
+            desc.SampleDesc.Count = 1;
+            desc.SampleDesc.Quality = 0;
+            desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+            desc.Flags = resourceFlags;
+        }
+
+        initialState = isSwapchainTexture ? D3D12_RESOURCE_STATE_PRESENT : D3D12_INTERNAL_DefaultTextureResourceState(createinfo->usage);
+
+        res = ID3D12Device_CreateCommittedResource(
+            renderer->device,
+            &heapProperties,
+            heapFlags,
+            &desc,
+            initialState,
+            useClearValue ? &clearValue : NULL,
+            D3D_GUID(D3D_IID_ID3D12Resource),
+            (void **)&handle);
+        if (FAILED(res)) {
+            D3D12_INTERNAL_SetError(renderer, "Failed to create texture!", res);
+            D3D12_INTERNAL_DestroyTexture(texture);
+            return NULL;
+        }
+
+        texture->resource = handle;
     }
-
-    if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
-        resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        useClearValue = true;
-        clearValue.Format = SDLToD3D12_DepthFormat[createinfo->format];
-        clearValue.DepthStencil.Depth = SDL_GetFloatProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_DEPTH_FLOAT, 0);
-        clearValue.DepthStencil.Stencil = (UINT8)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_STENCIL_NUMBER, 0);
-        format = needsSRV ? SDLToD3D12_TypelessFormat[createinfo->format] : SDLToD3D12_DepthFormat[createinfo->format];
-    }
-
-    if (needsUAV) {
-        resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    }
-
-    heapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
-    heapProperties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    heapProperties.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    heapProperties.CreationNodeMask = 0; // We don't do multi-adapter operation
-    heapProperties.VisibleNodeMask = 0;  // We don't do multi-adapter operation
-
-    heapFlags = isSwapchainTexture ? D3D12_HEAP_FLAG_ALLOW_DISPLAY : D3D12_HEAP_FLAG_NONE;
-
-    if (createinfo->layer_count_or_depth > SDL_MAX_UINT16 || createinfo->num_levels > SDL_MAX_UINT16) {
-        D3D12_INTERNAL_DestroyTexture(texture);
-        SDL_SetError("Texture dimensions exceed D3D12 limits!");
-        return NULL;
-    }
-
-    if (createinfo->type != SDL_GPU_TEXTURETYPE_3D) {
-        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        desc.Alignment = isSwapchainTexture ? 0 : isMultisample ? D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-        desc.Width = createinfo->width;
-        desc.Height = createinfo->height;
-        desc.DepthOrArraySize = (UINT16)createinfo->layer_count_or_depth;
-        desc.MipLevels = (UINT16)createinfo->num_levels;
-        desc.Format = format;
-        desc.SampleDesc.Count = SDLToD3D12_SampleCount[createinfo->sample_count];
-        desc.SampleDesc.Quality = isMultisample ? D3D12_STANDARD_MULTISAMPLE_PATTERN : 0;
-        desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN; // Apparently this is the most efficient choice
-        desc.Flags = resourceFlags;
-    } else {
-        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-        desc.Width = createinfo->width;
-        desc.Height = createinfo->height;
-        desc.DepthOrArraySize = (UINT16)createinfo->layer_count_or_depth;
-        desc.MipLevels = (UINT16)createinfo->num_levels;
-        desc.Format = format;
-        desc.SampleDesc.Count = 1;
-        desc.SampleDesc.Quality = 0;
-        desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        desc.Flags = resourceFlags;
-    }
-
-    initialState = isSwapchainTexture ? D3D12_RESOURCE_STATE_PRESENT : D3D12_INTERNAL_DefaultTextureResourceState(createinfo->usage);
-
-    res = ID3D12Device_CreateCommittedResource(
-        renderer->device,
-        &heapProperties,
-        heapFlags,
-        &desc,
-        initialState,
-        useClearValue ? &clearValue : NULL,
-        D3D_GUID(D3D_IID_ID3D12Resource),
-        (void **)&handle);
-    if (FAILED(res)) {
-        D3D12_INTERNAL_SetError(renderer, "Failed to create texture!", res);
-        D3D12_INTERNAL_DestroyTexture(texture);
-        return NULL;
-    }
-
-    texture->resource = handle;
 
     // Create the SRV if applicable
     if (needsSRV) {
@@ -4159,7 +4401,7 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
             srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             srvDesc.Texture2D.MipLevels = createinfo->num_levels;
             srvDesc.Texture2D.MostDetailedMip = 0;
-            srvDesc.Texture2D.PlaneSlice = 0;
+            srvDesc.Texture2D.PlaneSlice = planeSlice;
             srvDesc.Texture2D.ResourceMinLODClamp = 0; // default behavior
         }
 
@@ -4374,7 +4616,8 @@ static SDL_GPUTexture *D3D12_CreateTexture(
         container->debugName = SDL_strdup(SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING, NULL));
     }
 
-    container->canBeCycled = true;
+    container->canBeCycled =
+        (SDL_GetPointerProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER, NULL) == NULL);
 
     D3D12Texture *texture = D3D12_INTERNAL_CreateTexture(
         (D3D12Renderer *)driverData,

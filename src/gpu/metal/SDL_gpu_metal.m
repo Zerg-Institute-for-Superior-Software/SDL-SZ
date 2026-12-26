@@ -25,6 +25,7 @@
 
 #include <Metal/Metal.h>
 #include <QuartzCore/CoreAnimation.h>
+#include <CoreVideo/CoreVideo.h>
 
 #include "../../video/SDL_sysvideo.h" // For SDL_IsWindowLiveResizing()
 
@@ -1593,6 +1594,52 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
     MTLTextureDescriptor *textureDescriptor = [MTLTextureDescriptor new];
     id<MTLTexture> texture;
     MetalTexture *metalTexture;
+    IOSurfaceRef surface = NULL;
+    NSUInteger plane = 0;
+    CVPixelBufferRef pixelbuffer = (CVPixelBufferRef)SDL_GetPointerProperty(
+        createinfo->props,
+        SDL_PROP_GPU_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER,
+        NULL);
+
+    if (pixelbuffer != NULL) {
+        surface = CVPixelBufferGetIOSurface(pixelbuffer);
+        if (surface == NULL) {
+            SET_STRING_ERROR_AND_RETURN("CVPixelBufferGetIOSurface() failed", NULL);
+        }
+
+        OSType cvFormat = CVPixelBufferGetPixelFormatType(pixelbuffer);
+        switch (cvFormat) {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            if (createinfo->format == SDL_GPU_TEXTUREFORMAT_R8G8_UNORM) {
+                plane = 1;
+            }
+            break;
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+            if (createinfo->format == SDL_GPU_TEXTUREFORMAT_R16G16_UNORM) {
+                plane = 1;
+            }
+            break;
+        default:
+            break;
+        }
+    } else {
+        surface = (IOSurfaceRef)SDL_GetPointerProperty(
+            createinfo->props,
+            SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER,
+            NULL);
+        if (surface != NULL) {
+            Sint64 requestedPlane = SDL_GetNumberProperty(
+                createinfo->props,
+                SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER,
+                0);
+            if (requestedPlane < 0) {
+                SET_STRING_ERROR_AND_RETURN("IOSurface plane index must be non-negative", NULL);
+            }
+            plane = (NSUInteger)requestedPlane;
+        }
+    }
 
     textureDescriptor.textureType = SDLToMetal_TextureType(createinfo->type, createinfo->sample_count > SDL_GPU_SAMPLECOUNT_1);
     textureDescriptor.pixelFormat = SDLToMetal_TextureFormat(createinfo->format);
@@ -1617,7 +1664,9 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
         (createinfo->type == SDL_GPU_TEXTURETYPE_2D_ARRAY || createinfo->type == SDL_GPU_TEXTURETYPE_CUBE_ARRAY)
             ? createinfo->layer_count_or_depth
             : 1;
-    textureDescriptor.storageMode = MTLStorageModePrivate;
+    if (surface == NULL) {
+        textureDescriptor.storageMode = MTLStorageModePrivate;
+    }
 
     textureDescriptor.usage = 0;
     if (createinfo->usage & (SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
@@ -1636,7 +1685,11 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
         textureDescriptor.usage |= MTLTextureUsageShaderWrite;
     }
 
-    texture = [renderer->device newTextureWithDescriptor:textureDescriptor];
+    if (surface != NULL) {
+        texture = [renderer->device newTextureWithDescriptor:textureDescriptor iosurface:surface plane:plane];
+    } else {
+        texture = [renderer->device newTextureWithDescriptor:textureDescriptor];
+    }
     if (texture == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to create MTLTexture!");
         return NULL;
@@ -1684,7 +1737,11 @@ static SDL_GPUTexture *METAL_CreateTexture(
         }
 
         container = SDL_calloc(1, sizeof(MetalTextureContainer));
-        container->canBeCycled = 1;
+        container->canBeCycled =
+            (SDL_GetPointerProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER, NULL) == NULL &&
+             SDL_GetPointerProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER, NULL) == NULL)
+                ? 1
+                : 0;
 
         // Copy properties so we don't lose information when the client destroys them
         container->header.info = *createinfo;

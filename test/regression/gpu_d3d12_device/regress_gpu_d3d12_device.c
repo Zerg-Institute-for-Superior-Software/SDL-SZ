@@ -2388,6 +2388,200 @@ static void pipeline_cache_roundtrip(void)
     DestroyDevice(device);
 }
 
+static void shared_dxgi_textures(void)
+{
+    static const IID kIID_IDXGIResource = { 0x035f3ab4, 0x482e, 0x4e50, { 0xb4, 0x1f, 0x8a, 0x7f, 0x8b, 0xd8, 0x96, 0x0b } };
+    SDL_GPUDevice *device = CreateDevice();
+    D3D12Renderer *renderer = (D3D12Renderer *)device->driverData;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_GPUTextureCreateInfo tex_info;
+    SDL_GPUTexture *gpu_tex = NULL;
+
+    REQUIRE(props != 0);
+    SDL_zero(tex_info);
+    tex_info.type = SDL_GPU_TEXTURETYPE_2D;
+    tex_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    tex_info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    tex_info.width = 4;
+    tex_info.height = 4;
+    tex_info.layer_count_or_depth = 1;
+    tex_info.num_levels = 1;
+    tex_info.props = props;
+
+    /* 1. Invalid shared handle must fail cleanly without leaking or device removal */
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER, (void *)(uintptr_t)0x12345678));
+    CHECK(SDL_CreateGPUTexture(device, &tex_info) == NULL);
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+
+    /* 2. Non-keyed-mutex D3D12 NT shared handle (CEF / D3D12 interop path) */
+    {
+        D3D12_HEAP_PROPERTIES heap_props;
+        D3D12_RESOURCE_DESC res_desc;
+        ID3D12Resource *shared_res = NULL;
+        HANDLE nt_handle = NULL;
+        HRESULT hr;
+        Uint32 pixels[16];
+        SDL_GPUTransferBufferCreateInfo tb_info;
+        SDL_GPUTransferBuffer *tb;
+        void *mapped;
+        SDL_GPUCommandBuffer *cmd;
+        SDL_GPUCopyPass *cpass;
+        SDL_GPUTextureTransferInfo src;
+        SDL_GPUTextureRegion dst;
+
+        SDL_zero(heap_props);
+        heap_props.Type = D3D12_HEAP_TYPE_DEFAULT;
+        SDL_zero(res_desc);
+        res_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        res_desc.Width = 4;
+        res_desc.Height = 4;
+        res_desc.DepthOrArraySize = 1;
+        res_desc.MipLevels = 1;
+        res_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        res_desc.SampleDesc.Count = 1;
+        res_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        res_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+
+        hr = ID3D12Device_CreateCommittedResource(
+            renderer->device,
+            &heap_props,
+            D3D12_HEAP_FLAG_SHARED,
+            &res_desc,
+            D3D12_RESOURCE_STATE_COMMON,
+            NULL,
+            D3D_GUID(D3D_IID_ID3D12Resource),
+            (void **)&shared_res);
+        REQUIRE(SUCCEEDED(hr) && shared_res != NULL);
+
+        hr = ID3D12Device_CreateSharedHandle(
+            renderer->device,
+            (ID3D12DeviceChild *)shared_res,
+            NULL,
+            GENERIC_ALL,
+            NULL,
+            &nt_handle);
+        REQUIRE(SUCCEEDED(hr) && nt_handle != NULL);
+
+        REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER, nt_handle));
+        gpu_tex = SDL_CreateGPUTexture(device, &tex_info);
+        REQUIRE(gpu_tex != NULL);
+        CHECK(!((D3D12TextureContainer *)gpu_tex)->canBeCycled);
+        CHECK(((D3D12TextureContainer *)gpu_tex)->activeTexture->isShared);
+
+        /* Upload and read back pixels through the imported NT shared texture */
+        for (int i = 0; i < 16; ++i) {
+            pixels[i] = 0xFF336699u;
+        }
+        SDL_zero(tb_info);
+        tb_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        tb_info.size = sizeof(pixels);
+        tb = SDL_CreateGPUTransferBuffer(device, &tb_info);
+        REQUIRE(tb != NULL);
+        mapped = SDL_MapGPUTransferBuffer(device, tb, false);
+        REQUIRE(mapped != NULL);
+        SDL_memcpy(mapped, pixels, sizeof(pixels));
+        SDL_UnmapGPUTransferBuffer(device, tb);
+
+        cmd = SDL_AcquireGPUCommandBuffer(device);
+        REQUIRE(cmd != NULL);
+        cpass = SDL_BeginGPUCopyPass(cmd);
+        SDL_zero(src);
+        src.transfer_buffer = tb;
+        SDL_zero(dst);
+        dst.texture = gpu_tex;
+        dst.w = 4;
+        dst.h = 4;
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cpass, &src, &dst, false);
+        SDL_EndGPUCopyPass(cpass);
+        REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+
+        CHECK_INT((int)ReadTexture(device, gpu_tex, 0, 0), (int)0xFF336699u);
+
+        SDL_ReleaseGPUTransferBuffer(device, tb);
+        SDL_ReleaseGPUTexture(device, gpu_tex);
+        gpu_tex = NULL;
+        CloseHandle(nt_handle);
+        ID3D12Resource_Release(shared_res);
+    }
+
+    /* 3. D3D11 D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX texture -> SDL_GPU D3D12 import & teardown */
+    {
+        SDL_SharedObject *d3d11_lib = SDL_LoadObject("d3d11.dll");
+        if (d3d11_lib != NULL) {
+            PFN_D3D11_CREATE_DEVICE pCreateD3D11 = (PFN_D3D11_CREATE_DEVICE)SDL_LoadFunction(d3d11_lib, "D3D11CreateDevice");
+            if (pCreateD3D11 != NULL) {
+                ID3D11Device *d3d11_dev = NULL;
+                ID3D11DeviceContext *d3d11_ctx = NULL;
+                D3D_FEATURE_LEVEL fl;
+                HRESULT hr = pCreateD3D11(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &d3d11_dev, &fl, &d3d11_ctx);
+                if (SUCCEEDED(hr) && d3d11_dev != NULL) {
+                    D3D11_TEXTURE2D_DESC d11_desc;
+                    D3D11_SUBRESOURCE_DATA init_data;
+                    Uint32 init_pixels[16];
+                    ID3D11Texture2D *d11_tex = NULL;
+                    IDXGIResource *dxgi_res = NULL;
+                    IDXGIKeyedMutex *km = NULL;
+                    HANDLE shared_handle = NULL;
+
+                    for (int i = 0; i < 16; ++i) {
+                        init_pixels[i] = 0xFF4488CCu;
+                    }
+                    SDL_zero(d11_desc);
+                    d11_desc.Width = 4;
+                    d11_desc.Height = 4;
+                    d11_desc.MipLevels = 1;
+                    d11_desc.ArraySize = 1;
+                    d11_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                    d11_desc.SampleDesc.Count = 1;
+                    d11_desc.Usage = D3D11_USAGE_DEFAULT;
+                    d11_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    d11_desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+                    SDL_zero(init_data);
+                    init_data.pSysMem = init_pixels;
+                    init_data.SysMemPitch = 4 * sizeof(Uint32);
+
+                    hr = ID3D11Device_CreateTexture2D(d3d11_dev, &d11_desc, &init_data, &d11_tex);
+                    REQUIRE(SUCCEEDED(hr) && d11_tex != NULL);
+
+                    hr = ID3D11Texture2D_QueryInterface(d11_tex, &kIID_IDXGIResource, (void **)&dxgi_res);
+                    REQUIRE(SUCCEEDED(hr) && dxgi_res != NULL);
+                    hr = IDXGIResource_GetSharedHandle(dxgi_res, &shared_handle);
+                    REQUIRE(SUCCEEDED(hr) && shared_handle != NULL);
+
+                    hr = ID3D11Texture2D_QueryInterface(d11_tex, D3D_GUID(D3D_IID_IDXGIKeyedMutex), (void **)&km);
+                    REQUIRE(SUCCEEDED(hr) && km != NULL);
+                    REQUIRE(IDXGIKeyedMutex_AcquireSync(km, 0, INFINITE) == S_OK);
+                    ID3D11DeviceContext_Flush(d3d11_ctx);
+                    REQUIRE(IDXGIKeyedMutex_ReleaseSync(km, 0) == S_OK);
+                    IDXGIKeyedMutex_Release(km);
+
+                    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER, shared_handle));
+                    gpu_tex = SDL_CreateGPUTexture(device, &tex_info);
+                    REQUIRE(gpu_tex != NULL);
+                    CHECK(((D3D12TextureContainer *)gpu_tex)->activeTexture->keyed_mutex != NULL);
+                    CHECK_INT((int)ReadTexture(device, gpu_tex, 0, 0), (int)0xFF4488CCu);
+
+                    /* Release gpu_tex right before DestroyDevice so pending destroy runs during renderer teardown (UAF regression test) */
+                    SDL_ReleaseGPUTexture(device, gpu_tex);
+                    gpu_tex = NULL;
+
+                    IDXGIResource_Release(dxgi_res);
+                    ID3D11Texture2D_Release(d11_tex);
+                    ID3D11DeviceContext_Release(d3d11_ctx);
+                    ID3D11Device_Release(d3d11_dev);
+                }
+            }
+            SDL_UnloadObject(d3d11_lib);
+        }
+    }
+
+    CHECK(SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device)));
+    SDL_DestroyProperties(props);
+    DestroyDevice(device);
+}
+
 static const RegressionCase cases[] = {
     { "pipeline_with_all_bindings", pipeline_with_all_bindings },
     { "fence_released_early", fence_released_early },
@@ -2411,6 +2605,7 @@ static const RegressionCase cases[] = {
     { "structured_buffer_stride", structured_buffer_stride },
     { "wait_for_fences_timeout", wait_for_fences_timeout },
     { "pipeline_cache_roundtrip", pipeline_cache_roundtrip },
+    { "shared_dxgi_textures", shared_dxgi_textures },
     { NULL, NULL }
 };
 

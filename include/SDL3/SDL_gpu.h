@@ -3882,6 +3882,20 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader2(
  * - `SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_STENCIL_NUMBER`: (Direct3D 12
  *   only) if the texture usage is SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
  *   clear the texture to a stencil of this Uint8 value. Defaults to zero.
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER`: (Direct3D 12
+ *   only) a DXGI / D3D12 shared `HANDLE` to wrap an existing external texture
+ *   (supports both `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` handles and
+ *   non-keyed-mutex D3D12/D3D11 NT shared handles). Shared textures are not
+ *   cycled.
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER`: (Metal only) an
+ *   `IOSurfaceRef` to wrap as a Metal texture. Shared textures are not cycled.
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER`: (Metal only)
+ *   the plane index to wrap when `SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER`
+ *   references a planar `IOSurfaceRef`. Defaults to 0.
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER`: (Metal only) a
+ *   `CVPixelBufferRef` whose underlying `IOSurfaceRef` is wrapped as a Metal
+ *   texture (automatically selecting the Y/UV plane for NV12 and P010 formats).
+ *   Shared textures are not cycled.
  * - `SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING`: a name that can be displayed
  *   in debugging tools.
  *
@@ -3915,9 +3929,13 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUTexture * SDLCALL SDL_CreateGPUTexture(
 #define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_G_FLOAT         "SDL.gpu.texture.create.d3d12.clear.g"
 #define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_B_FLOAT         "SDL.gpu.texture.create.d3d12.clear.b"
 #define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_A_FLOAT         "SDL.gpu.texture.create.d3d12.clear.a"
-#define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_DEPTH_FLOAT     "SDL.gpu.texture.create.d3d12.clear.depth"
-#define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_STENCIL_NUMBER  "SDL.gpu.texture.create.d3d12.clear.stencil"
-#define SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING                 "SDL.gpu.texture.create.name"
+#define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_DEPTH_FLOAT        "SDL.gpu.texture.create.d3d12.clear.depth"
+#define SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_STENCIL_NUMBER     "SDL.gpu.texture.create.d3d12.clear.stencil"
+#define SDL_PROP_GPU_TEXTURE_CREATE_DXGI_SHARED_HANDLE_POINTER     "SDL.gpu.texture.create.dxgi_handle"
+#define SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER        "SDL.gpu.texture.create.metal.iosurface"
+#define SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER   "SDL.gpu.texture.create.metal.iosurface.plane"
+#define SDL_PROP_GPU_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER      "SDL.gpu.texture.create.metal.pixelbuffer"
+#define SDL_PROP_GPU_TEXTURE_CREATE_NAME_STRING                    "SDL.gpu.texture.create.name"
 
 /**
  * Creates a buffer object to be used in graphics or compute workflows.
