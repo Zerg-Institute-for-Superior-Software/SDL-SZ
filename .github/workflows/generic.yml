@@ -151,7 +151,7 @@ jobs:
         if: ${{ matrix.platform.apt-packages != '' }}
         run: |
           ${{ matrix.platform.sudo }} apt-get update
-          ${{ matrix.platform.sudo }} apt-get install -y ${{ matrix.platform.apt-packages }}
+          ${{ matrix.platform.sudo }} apt-get install -y --no-install-recommends ${{ matrix.platform.apt-packages }}
       - name: 'Install brew packages'
         if: ${{ matrix.platform.brew-packages != '' }}
         run: |
@@ -160,8 +160,7 @@ jobs:
           unset GITHUB_OUTPUT
           unset GITHUB_PATH
 
-          brew update --auto-update
-          brew install --quiet ${{ matrix.platform.brew-packages }}
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet ${{ matrix.platform.brew-packages }}
       - name: 'Setup Python'
         uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
         if: ${{ matrix.platform.setup-python }}
@@ -239,7 +238,6 @@ jobs:
             -DSDL_CLANG_TIDY=${{ matrix.platform.clang-tidy }} \
             -DSDL_INSTALL_DOCS=ON \
             -DSDL_INSTALL_CPACK=ON \
-            -DSDL_INSTALL_DOCS=ON \
             ${{ matrix.platform.cmake-arguments }} \
             -DSDL_SHARED=${{ matrix.platform.shared }} \
             -DSDL_STATIC=${{ matrix.platform.static  }} \
@@ -253,7 +251,7 @@ jobs:
 #        shell: ${{ matrix.platform.shell }}
         run: |
           ${{ matrix.platform.source-cmd }}
-          cmake --build build --config ${{ matrix.platform.cmake-build-type }} --verbose -- ${{ matrix.platform.cmake-build-arguments }}
+          cmake --build build --config ${{ matrix.platform.cmake-build-type }} -- ${{ matrix.platform.cmake-build-arguments }}
       - name: 'Verify SDL_REVISION'
         if: ${{ !matrix.platform.no-cmake }}
         run: |
@@ -271,7 +269,7 @@ jobs:
           ${{ matrix.platform.pretest-cmd }}
           set -eu
           export SDL_TESTS_QUICK=1
-          ctest --test-dir build/ ${{ matrix.platform.ctest-args || '-VV -j2' }}
+          ctest --test-dir build/ ${{ matrix.platform.ctest-args || '--output-on-failure -j4' }}
       - name: "Build test apk's (CMake)"
         id: apks
         if: ${{ always() && steps.build.outcome == 'success' && matrix.platform.android-apks != '' }}
@@ -281,7 +279,6 @@ jobs:
           cmake --build build --config ${{ matrix.platform.cmake-build-type }} \
             --target \
               ${{ matrix.platform.android-apks }} \
-            --verbose \
             -- ${{ matrix.platform.cmake-build-arguments }}
       - name: 'Install (CMake)'
         id: install
@@ -329,7 +326,7 @@ jobs:
             ${{ matrix.platform.cmake-arguments }} \
             -DCMAKE_BUILD_TYPE=${{ matrix.platform.cmake-build-type }} \
             -DCMAKE_PREFIX_PATH="${{ steps.install.outputs.prefix }}"
-          cmake --build cmake_test_build --verbose --config ${{ matrix.platform.cmake-build-type }} -- ${{ matrix.platform.cmake-build-arguments }}
+          cmake --build cmake_test_build --config ${{ matrix.platform.cmake-build-type }} -- ${{ matrix.platform.cmake-build-arguments }}
       - name: 'Extract CC/CXX/CFLAGS/CXXFLAGS from CMake toolchain'
         if: ${{ steps.install.outcome == 'success' && matrix.platform.cc-from-cmake }}
 #        shell: ${{ matrix.platform.shell }}
@@ -372,8 +369,14 @@ jobs:
               -DCMAKE_INSTALL_PREFIX=prefix \
               -DCMAKE_INSTALL_LIBDIR=lib \
               -DCMAKE_BUILD_TYPE=${{ matrix.platform.cmake-build-type }}
-            cmake --build build/ --config ${{ matrix.platform.cmake-build-type }} --verbose
-            cmake --build build/ --config ${{ matrix.platform.cmake-build-type }} --target package
+            if [ "${{ matrix.platform.cpactions-os }}" = "freebsd" ]; then
+              cmake --build build/ --config ${{ matrix.platform.cmake-build-type }} --target SDL3-shared SDL3-static testautomation
+              cpack --config build/CPackConfig.cmake -C ${{ matrix.platform.cmake-build-type }}
+              SDL_TESTS_QUICK=1 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ctest --test-dir build/ -R '^(testautomation|testautomation-no-simd)$' --output-on-failure -j2
+            else
+              cmake --build build/ --config ${{ matrix.platform.cmake-build-type }}
+              cmake --build build/ --config ${{ matrix.platform.cmake-build-type }} --target package
+            fi
 
             cmake --build build/ --config ${{ matrix.platform.cmake-build-type }} --target clean
             rm -rf build/dist/_CPack_Packages

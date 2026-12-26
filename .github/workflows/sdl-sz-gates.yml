@@ -23,13 +23,10 @@ permissions:
 jobs:
   hygiene:
     name: 'Source & CI Hygiene'
-    timeout-minutes: 30
+    timeout-minutes: 15
     runs-on: 'ubuntu-latest'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
-        with:
-          python-version: '3.x'
       - name: 'Verify SHA-pinned GitHub Actions'
         run: python3 build-scripts/pin-github-actions.py --check
       - name: 'Verify SDL stdlib usage'
@@ -53,15 +50,19 @@ jobs:
           - name: 'Linux GCC'
             os: 'ubuntu-latest'
             platform: 'linux'
+            cache_key: 'gates-regress-linux-gcc'
           - name: 'Windows MSVC x64'
             os: 'windows-latest'
             platform: 'windows'
+            cache_key: ''
           - name: 'macOS AppleClang'
             os: 'macos-latest'
             platform: 'macos'
+            cache_key: 'gates-regress-macos'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: 'Set up Python'
+        if: matrix.target.platform != 'linux'
         uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
         with:
           python-version: '3.x'
@@ -69,7 +70,8 @@ jobs:
         if: matrix.target.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
+            ccache \
             ninja-build \
             pkg-config \
             libasound2-dev \
@@ -113,11 +115,31 @@ jobs:
         if: matrix.target.platform == 'macos'
         run: |
           unset GITHUB_ACTIONS GITHUB_OUTPUT GITHUB_PATH
-          brew install --quiet ninja
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet ninja ccache
+      - name: 'Restore ccache'
+        if: matrix.target.cache_key != ''
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ matrix.target.cache_key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ matrix.target.cache_key }}-
+      - name: 'Configure ccache'
+        if: matrix.target.cache_key != ''
+        run: |
+          echo "CCACHE_DIR=${{ runner.temp }}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          ccache -z || true
       - name: 'Configure (CMake)'
         run: |
+          CCACHE_OPT="-DSDL_CCACHE=OFF"
+          if [ -n "${{ matrix.target.cache_key }}" ]; then
+            CCACHE_OPT="-DSDL_CCACHE=ON"
+          fi
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "$CCACHE_OPT" \
             -DSDL_STATIC=ON \
             -DSDL_SHARED=ON \
             -DSDL_TESTS=ON \
@@ -130,48 +152,33 @@ jobs:
       - name: 'Build SDL3, testautomation, regression tests, fuzzers, and benchmarks'
         run: |
           cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests sdl-fuzzers sdl-benchmarks --parallel
+      - name: 'Save ccache'
+        if: ${{ matrix.target.cache_key != '' && !cancelled() }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ matrix.target.cache_key }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: 'Run testautomation, regression, fuzz smoke, and benchmark gates'
         env:
           SDL_TESTS_QUICK: '1'
+          SDL_TRACKMEM_SYMBOL_NAMES: '0'
         run: |
           ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/|fuzz/|bench/)' --output-on-failure -j 4
 
-  sanitizers:
-    name: 'Sanitizers (${{ matrix.target.name }})'
-    # Stagger after regression-matrix so macOS jobs do not saturate the macOS runner
-    # concurrency pool alongside Build (All) and hit GitHub's 15-minute queue timeout.
-    needs: [regression-matrix]
-    if: ${{ !cancelled() }}
+  sanitizers-linux:
+    name: 'Sanitizers (Linux Clang ASan+UBSan)'
     timeout-minutes: 120
-    runs-on: ${{ matrix.target.os }}
+    runs-on: 'ubuntu-latest'
     defaults:
       run:
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - name: 'Linux Clang ASan+UBSan'
-            os: 'ubuntu-latest'
-            platform: 'linux'
-            cc: 'clang'
-            cxx: 'clang++'
-          - name: 'macOS AppleClang ASan+UBSan'
-            os: 'macos-latest'
-            platform: 'macos'
-            cc: 'clang'
-            cxx: 'clang++'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: 'Set up Python'
-        uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
-        with:
-          python-version: '3.x'
       - name: 'Install Linux Clang and build dependencies'
-        if: matrix.target.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
+            ccache \
             clang \
             ninja-build \
             pkg-config \
@@ -203,18 +210,27 @@ jobs:
             libfribidi-dev \
             libibus-1.0-dev \
             fcitx-libs-dev
-      - name: 'Install macOS build dependencies'
-        if: matrix.target.platform == 'macos'
+      - name: 'Restore ccache'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-san-linux-clang-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gates-san-linux-clang-
+      - name: 'Configure ccache'
         run: |
-          unset GITHUB_ACTIONS GITHUB_OUTPUT GITHUB_PATH
-          brew install --quiet ninja
+          echo "CCACHE_DIR=${{ runner.temp }}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          ccache -z || true
       - name: 'Configure (CMake + ASan + UBSan)'
         env:
-          CC: ${{ matrix.target.cc }}
-          CXX: ${{ matrix.target.cxx }}
+          CC: 'clang'
+          CXX: 'clang++'
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSDL_CCACHE=ON \
             -DSDL_STATIC=ON \
             -DSDL_SHARED=ON \
             -DSDL_TESTS=ON \
@@ -228,6 +244,81 @@ jobs:
       - name: 'Build SDL3, testautomation, regression tests, fuzzers, and benchmarks'
         run: |
           cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests sdl-fuzzers sdl-benchmarks --parallel
+      - name: 'Save ccache'
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-san-linux-clang-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 'Run testautomation, regression, fuzz smoke, and benchmark gates under ASan+UBSan'
+        env:
+          SDL_TESTS_QUICK: '1'
+          ASAN_OPTIONS: 'halt_on_error=1:detect_leaks=0'
+          UBSAN_OPTIONS: 'print_stacktrace=1:halt_on_error=1'
+        run: |
+          ctest --test-dir build -R '^(testautomation|testautomation-no-simd|regression/|fuzz/|bench/)' --output-on-failure -j 4
+
+  sanitizers-macos:
+    name: 'Sanitizers (macOS AppleClang ASan+UBSan)'
+    # Stagger after regression-matrix so macOS jobs do not saturate the macOS runner
+    # concurrency pool alongside Build (All) and hit GitHub's 15-minute queue timeout.
+    needs: [regression-matrix]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 120
+    runs-on: 'macos-latest'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: 'Set up Python'
+        uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d # main
+        with:
+          python-version: '3.x'
+      - name: 'Install macOS build dependencies'
+        run: |
+          unset GITHUB_ACTIONS GITHUB_OUTPUT GITHUB_PATH
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet ninja ccache
+      - name: 'Restore ccache'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-san-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gates-san-macos-
+      - name: 'Configure ccache'
+        run: |
+          echo "CCACHE_DIR=${{ runner.temp }}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          ccache -z || true
+      - name: 'Configure (CMake + ASan + UBSan)'
+        env:
+          CC: 'clang'
+          CXX: 'clang++'
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSDL_CCACHE=ON \
+            -DSDL_STATIC=ON \
+            -DSDL_SHARED=ON \
+            -DSDL_TESTS=ON \
+            -DSDL_TEST_LIBRARY=ON \
+            -DSDL_FUZZERS=ON \
+            -DSDL_BENCHMARKS=ON \
+            -DSDL_WERROR=ON \
+            -DSDL_ASAN=ON \
+            -DSDL_UBSAN=ON \
+            -DSDLTEST_TIMEOUT_MULTIPLIER=3
+      - name: 'Build SDL3, testautomation, regression tests, fuzzers, and benchmarks'
+        run: |
+          cmake --build build --target SDL3-shared SDL3-static testautomation regression-tests sdl-fuzzers sdl-benchmarks --parallel
+      - name: 'Save ccache'
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-san-macos-${{ github.run_id }}-${{ github.run_attempt }}
       - name: 'Run testautomation, regression, fuzz smoke, and benchmark gates under ASan+UBSan'
         env:
           SDL_TESTS_QUICK: '1'
@@ -255,11 +346,26 @@ jobs:
             platform: 'windows'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: 'Install Linux Clang and Ninja'
+      - name: 'Install Linux Clang, Ninja, and ccache'
         if: matrix.target.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang ninja-build
+          sudo apt-get install -y --no-install-recommends clang ninja-build ccache
+      - name: 'Restore ccache (Linux)'
+        if: matrix.target.platform == 'linux'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-bindings-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gates-bindings-linux-
+      - name: 'Configure ccache (Linux)'
+        if: matrix.target.platform == 'linux'
+        run: |
+          echo "CCACHE_DIR=${{ runner.temp }}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          ccache -z || true
       - name: 'Set up MSVC x64'
         if: matrix.target.platform == 'windows'
         uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4
@@ -273,6 +379,7 @@ jobs:
           if [ "${{ matrix.target.platform }}" = "linux" ]; then
             CC=clang CXX=clang++ cmake -S . -B build-automation -G Ninja \
               -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DSDL_CCACHE=ON \
               -DSDL_UNIX_CONSOLE_BUILD=ON \
               -DSDL_STATIC=ON \
               -DSDL_SHARED=OFF \
@@ -299,6 +406,12 @@ jobs:
       - name: 'Build Automation Bridge & C++23 Bindings regression targets'
         run: |
           cmake --build build-automation --target regress_automation regress_cpp23_bindings --parallel
+      - name: 'Save ccache (Linux)'
+        if: ${{ matrix.target.platform == 'linux' && !cancelled() }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-bindings-linux-${{ github.run_id }}-${{ github.run_attempt }}
       - name: 'Run Automation Bridge & C++23 Bindings smoke tests (no skips allowed)'
         env:
           ASAN_OPTIONS: 'halt_on_error=1:detect_leaks=0'
@@ -417,14 +530,28 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: 'Install ARM64 cross-compiler and QEMU user-mode emulator'
+      - name: 'Install ARM64 cross-compiler, QEMU user-mode emulator, and ccache'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
+            ccache \
             gcc-aarch64-linux-gnu \
             g++-aarch64-linux-gnu \
             qemu-user \
             ninja-build
+      - name: 'Restore ccache'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-arm64-qemu-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gates-arm64-qemu-
+      - name: 'Configure ccache'
+        run: |
+          echo "CCACHE_DIR=${{ runner.temp }}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          ccache -z || true
       - name: 'Configure ARM64 cross-build with QEMU SVE2/SME emulator'
         run: |
           mkdir -p build-arm64-meta
@@ -443,6 +570,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$PWD/build-arm64-meta/arm64-toolchain.cmake" \
             -DCMAKE_CROSSCOMPILING_EMULATOR="qemu-aarch64;-cpu;max;-L;/usr/aarch64-linux-gnu" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSDL_CCACHE=ON \
             -DSDL_UNIX_CONSOLE_BUILD=ON \
             -DSDL_STATIC=ON \
             -DSDL_SHARED=OFF \
@@ -456,6 +584,12 @@ jobs:
       - name: 'Build ARM64 regress_simd and regress_audiodsp'
         run: |
           cmake --build build-arm64 --target regress_simd regress_audiodsp --parallel
+      - name: 'Save ccache'
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: gates-arm64-qemu-${{ github.run_id }}-${{ github.run_attempt }}
       - name: 'Verify SVE2/SME runtime detection and run regress_simd + regress_audiodsp under qemu-aarch64 -cpu max'
         run: |
           set -euo pipefail
