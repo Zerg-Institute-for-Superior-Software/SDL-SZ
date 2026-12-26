@@ -138,8 +138,19 @@ static void image_description_info_handle_icc_file(void *data,
 {
     Wayland_ColorInfoState *state = (Wayland_ColorInfoState *)data;
 
-    state->icc_fd = icc;
-    state->icc_size = icc_size;
+    if (state->icc_fd >= 0) {
+        close(state->icc_fd);
+        state->icc_fd = -1;
+        state->icc_size = 0;
+    }
+
+    // Not used on outputs; close immediately if unused or empty to avoid leaking fds.
+    if (state->object_type == WAYLAND_COLOR_OBJECT_TYPE_WINDOW && icc_size > 0) {
+        state->icc_fd = icc;
+        state->icc_size = icc_size;
+    } else if (icc >= 0) {
+        close(icc);
+    }
 }
 
 static void image_description_info_handle_primaries(void *data,

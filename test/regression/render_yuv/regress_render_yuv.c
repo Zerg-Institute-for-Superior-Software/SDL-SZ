@@ -41,7 +41,10 @@ static void OpenRenderer(const char *name)
     const char *video_driver = "offscreen";
 
     /* Without this, OpenGL is unloaded with the last window, and a leak checker can't tell its memory from ours */
-    SDL_LoadObject("libEGL.so.1");
+    {
+        SDL_SharedObject *egl = SDL_LoadObject("libEGL.so.1");
+        (void)egl;
+    }
 #endif
 
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, video_driver, SDL_HINT_OVERRIDE);

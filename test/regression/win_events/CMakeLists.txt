@@ -10,6 +10,7 @@ if(WIN32)
             pointer_pen_and_mouse_handling
             keyboard_focus_resync_nonzero_windowid
             borderless_resize_modal_with_text_input
+            captured_rbuttonup_outside_client_no_context_menu
     )
     target_include_directories(regress_win_events SYSTEM PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
 

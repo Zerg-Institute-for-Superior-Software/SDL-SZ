@@ -62,8 +62,7 @@ jobs:
             libxss-dev \
             libxtst-dev \
             libfribidi-dev \
-            libibus-1.0-dev \
-            fcitx-libs-dev
+            libibus-1.0-dev
       - name: 'Restore ccache'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
