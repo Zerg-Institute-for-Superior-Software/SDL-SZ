@@ -30,6 +30,12 @@ add_android_regression_test(core
         open_file_descriptor
 )
 
+add_android_regression_test(lifecycle
+    SOURCES regress_android_lifecycle.c
+    CASES
+        messagebox_null_context_and_exception
+)
+
 if(SDL_HAPTIC)
     add_android_regression_test(haptic
         SOURCES regress_android_haptic.c

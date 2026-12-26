@@ -157,9 +157,11 @@ typedef struct SDL_MessageBoxData
  * formal toolkit like GTK+ or Qt.
  *
  * Note that if SDL_Init() would fail because there isn't any available video
- * target, this function is likely to fail for the same reasons. If this is a
- * concern, check the return value from this function and fall back to writing
- * to stderr if you can.
+ * target, this function is likely to fail for the same reasons. On some
+ * platforms (such as Android), this function may also fail if the
+ * application's UI activity or windowing context is no longer available (for
+ * example, during SDL_AppQuit()). If this is a concern, check the return
+ * value from this function and fall back to writing to stderr if you can.
  *
  * \param messageboxdata the SDL_MessageBoxData structure with title, text and
  *                       other options.
@@ -201,9 +203,11 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ShowMessageBox(const SDL_MessageBoxData *me
  * formal toolkit like GTK+ or Qt.
  *
  * Note that if SDL_Init() would fail because there isn't any available video
- * target, this function is likely to fail for the same reasons. If this is a
- * concern, check the return value from this function and fall back to writing
- * to stderr if you can.
+ * target, this function is likely to fail for the same reasons. On some
+ * platforms (such as Android), this function may also fail if the
+ * application's UI activity or windowing context is no longer available (for
+ * example, during SDL_AppQuit()). If this is a concern, check the return
+ * value from this function and fall back to writing to stderr if you can.
  *
  * \param flags an SDL_MessageBoxFlags value.
  * \param title UTF-8 title text.

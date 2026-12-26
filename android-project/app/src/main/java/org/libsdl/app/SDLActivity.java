@@ -763,6 +763,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected void onDestroy() {
         Log.v(TAG, "onDestroy()");
 
+        notifyMessageBoxDone();
+
         if (mHIDDeviceManager != null) {
             HIDDeviceManager.release(mHIDDeviceManager);
             mHIDDeviceManager = null;
@@ -1794,6 +1796,24 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     /** Result of current messagebox. Also used for blocking the calling thread. */
     protected final int[] messageboxSelection = new int[1];
+    private boolean messageboxDone = false;
+
+    private void notifyMessageBoxDone() {
+        synchronized (messageboxSelection) {
+            messageboxDone = true;
+            messageboxSelection.notifyAll();
+        }
+    }
+
+    private boolean isActivityUnavailableForDialog() {
+        if (isFinishing()) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= 17 /* Android 4.2 (JELLY_BEAN_MR1) */ && isDestroyed()) {
+            return true;
+        }
+        return false;
+    }
 
     /**
      * This method is called by SDL using JNI.
@@ -1818,7 +1838,12 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // sanity checks
 
-        if ((buttonFlags.length != buttonIds.length) && (buttonIds.length != buttonTexts.length)) {
+        if (isActivityUnavailableForDialog()) {
+            return -1;
+        }
+
+        if (buttonFlags == null || buttonIds == null || buttonTexts == null ||
+            buttonFlags.length != buttonIds.length || buttonIds.length != buttonTexts.length) {
             return -1; // implementation broken
         }
 
@@ -1833,23 +1858,39 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         args.putStringArray("buttonTexts", buttonTexts);
         args.putIntArray("colors", colors);
 
+        synchronized (messageboxSelection) {
+            messageboxDone = false;
+        }
+
         // trigger Dialog creation on UI thread
 
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                messageboxCreateAndShow(args);
-            }
-        });
+        try {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        messageboxCreateAndShow(args);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Failed to show message box: " + e);
+                        notifyMessageBoxDone();
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to post message box to UI thread: " + e);
+            return -1;
+        }
 
         // block the calling thread
 
         synchronized (messageboxSelection) {
-            try {
-                messageboxSelection.wait();
-            } catch (InterruptedException ex) {
-                ex.printStackTrace();
-                return -1;
+            while (!messageboxDone) {
+                try {
+                    messageboxSelection.wait();
+                } catch (InterruptedException ex) {
+                    ex.printStackTrace();
+                    return -1;
+                }
             }
         }
 
@@ -1859,6 +1900,11 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     }
 
     protected void messageboxCreateAndShow(Bundle args) {
+
+        if (isActivityUnavailableForDialog()) {
+            notifyMessageBoxDone();
+            return;
+        }
 
         // TODO set values from "flags" to messagebox dialog
 
@@ -1870,7 +1916,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         int buttonBorderColor;
         int buttonBackgroundColor;
         int buttonSelectedColor;
-        if (colors != null) {
+        if (colors != null && colors.length >= 5) {
             int i = -1;
             backgroundColor = colors[++i];
             textColor = colors[++i];
@@ -1893,9 +1939,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface unused) {
-                synchronized (messageboxSelection) {
-                    messageboxSelection.notify();
-                }
+                notifyMessageBoxDone();
             }
         });
 
@@ -1913,6 +1957,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         int[] buttonFlags = args.getIntArray("buttonFlags");
         int[] buttonIds = args.getIntArray("buttonIds");
         String[] buttonTexts = args.getStringArray("buttonTexts");
+        if (buttonFlags == null || buttonIds == null || buttonTexts == null) {
+            notifyMessageBoxDone();
+            return;
+        }
 
         final SparseArray<Button> mapping = new SparseArray<Button>();
 
@@ -1988,7 +2036,12 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         });
 
-        dialog.show();
+        try {
+            dialog.show();
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to display AlertDialog: " + e);
+            notifyMessageBoxDone();
+        }
     }
 
     private final Runnable rehideSystemUi = new Runnable() {

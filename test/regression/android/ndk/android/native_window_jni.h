@@ -14,6 +14,11 @@
 #ifndef fake_android_native_window_jni_h_
 #define fake_android_native_window_jni_h_
 
+#include <jni.h>
+
 typedef struct ANativeWindow ANativeWindow;
+
+extern ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface);
+extern void ANativeWindow_release(ANativeWindow *window);
 
 #endif /* fake_android_native_window_jni_h_ */

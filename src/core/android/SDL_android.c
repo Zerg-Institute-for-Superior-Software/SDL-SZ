@@ -3130,34 +3130,86 @@ bool Android_JNI_SetRelativeMouseEnabled(bool enabled)
 bool Android_JNI_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonID)
 {
     JNIEnv *env;
-    jclass clazz;
-    jmethodID mid;
-    jobject context;
-    jstring title;
-    jstring message;
-    jintArray button_flags;
-    jintArray button_ids;
-    jobjectArray button_texts;
-    jintArray colors;
-    jobject text;
+    jclass str_class = NULL;
+    jclass clazz = NULL;
+    jmethodID mid = NULL;
+    jobject context = NULL;
+    jstring title = NULL;
+    jstring message = NULL;
+    jintArray button_flags = NULL;
+    jintArray button_ids = NULL;
+    jobjectArray button_texts = NULL;
+    jintArray colors = NULL;
     jint temp;
+    jint result = -1;
+    bool success = false;
     int i;
 
+    if (!messageboxdata) {
+        return SDL_InvalidParamError("messageboxdata");
+    }
+
     env = Android_JNI_GetEnv();
+    if (!env || !mActivityClass || !midGetContext) {
+        return SDL_SetError("Android JNI environment is unavailable");
+    }
+
+    // context = SDLActivity.getContext();
+    context = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetContext);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        context = NULL;
+    }
+    if (!context) {
+        return SDL_SetError("Android Activity context is unavailable");
+    }
+
+    clazz = (*env)->GetObjectClass(env, context);
+    if ((*env)->ExceptionCheck(env) || !clazz) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        SDL_SetError("Failed to query Android Activity class");
+        goto cleanup;
+    }
+
+    mid = (*env)->GetMethodID(env, clazz,
+                              "messageboxShowMessageBox", "(ILjava/lang/String;Ljava/lang/String;[I[I[Ljava/lang/String;[I)I");
+    if ((*env)->ExceptionCheck(env) || !mid) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        SDL_SetError("Android Activity does not implement messageboxShowMessageBox");
+        goto cleanup;
+    }
 
     // convert parameters
-
-    clazz = (*env)->FindClass(env, "java/lang/String");
+    str_class = (*env)->FindClass(env, "java/lang/String");
+    if ((*env)->ExceptionCheck(env) || !str_class) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        SDL_SetError("Failed to find java/lang/String");
+        goto cleanup;
+    }
 
     title = Android_JNI_NewStringUTF8(env, messageboxdata->title);
     message = Android_JNI_NewStringUTF8(env, messageboxdata->message);
 
     button_flags = (*env)->NewIntArray(env, messageboxdata->numbuttons);
     button_ids = (*env)->NewIntArray(env, messageboxdata->numbuttons);
-    button_texts = (*env)->NewObjectArray(env, messageboxdata->numbuttons,
-                                          clazz, NULL);
+    button_texts = (*env)->NewObjectArray(env, messageboxdata->numbuttons, str_class, NULL);
+    if ((*env)->ExceptionCheck(env) || !button_flags || !button_ids || !button_texts) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        SDL_SetError("Failed to allocate JNI arrays for message box");
+        goto cleanup;
+    }
+
     for (i = 0; i < messageboxdata->numbuttons; ++i) {
         const SDL_MessageBoxButtonData *sdlButton;
+        jobject text;
 
         if (messageboxdata->flags & SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT) {
             sdlButton = &messageboxdata->buttons[messageboxdata->numbuttons - 1 - i];
@@ -3171,11 +3223,25 @@ bool Android_JNI_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *b
         (*env)->SetIntArrayRegion(env, button_ids, i, 1, &temp);
         text = Android_JNI_NewStringUTF8(env, sdlButton->text);
         (*env)->SetObjectArrayElement(env, button_texts, i, text);
-        (*env)->DeleteLocalRef(env, text);
+        if (text) {
+            (*env)->DeleteLocalRef(env, text);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            SDL_SetError("Failed to populate JNI button arrays for message box");
+            goto cleanup;
+        }
     }
 
     if (messageboxdata->colorScheme) {
         colors = (*env)->NewIntArray(env, SDL_MESSAGEBOX_COLOR_COUNT);
+        if ((*env)->ExceptionCheck(env) || !colors) {
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+            }
+            SDL_SetError("Failed to allocate JNI color array for message box");
+            goto cleanup;
+        }
         for (i = 0; i < SDL_MESSAGEBOX_COLOR_COUNT; ++i) {
             temp = (0xFFU << 24) |
                    (messageboxdata->colorScheme->colors[i].r << 16) |
@@ -3183,41 +3249,71 @@ bool Android_JNI_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *b
                    (messageboxdata->colorScheme->colors[i].b << 0);
             (*env)->SetIntArrayRegion(env, colors, i, 1, &temp);
         }
-    } else {
-        colors = NULL;
     }
 
-    (*env)->DeleteLocalRef(env, clazz);
+    result = (*env)->CallIntMethod(env, context, mid,
+                                   (jint)messageboxdata->flags,
+                                   title,
+                                   message,
+                                   button_flags,
+                                   button_ids,
+                                   button_texts,
+                                   colors);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        SDL_SetError("Java exception while showing Android message box");
+        goto cleanup;
+    }
 
-    // context = SDLActivity.getContext();
-    context = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetContext);
+    if (result == -1) {
+        bool has_minus_one_button = false;
+        for (i = 0; i < messageboxdata->numbuttons; ++i) {
+            if (messageboxdata->buttons[i].buttonID == -1) {
+                has_minus_one_button = true;
+                break;
+            }
+        }
+        if (!has_minus_one_button) {
+            SDL_SetError("Android Activity could not display message box");
+            goto cleanup;
+        }
+    }
 
-    clazz = (*env)->GetObjectClass(env, context);
+    if (buttonID) {
+        *buttonID = (int)result;
+    }
+    success = true;
 
-    mid = (*env)->GetMethodID(env, clazz,
-                              "messageboxShowMessageBox", "(ILjava/lang/String;Ljava/lang/String;[I[I[Ljava/lang/String;[I)I");
-    *buttonID = (*env)->CallIntMethod(env, context, mid,
-                                      (jint)messageboxdata->flags,
-                                      title,
-                                      message,
-                                      button_flags,
-                                      button_ids,
-                                      button_texts,
-                                      colors);
+cleanup:
+    if (str_class) {
+        (*env)->DeleteLocalRef(env, str_class);
+    }
+    if (context) {
+        (*env)->DeleteLocalRef(env, context);
+    }
+    if (clazz) {
+        (*env)->DeleteLocalRef(env, clazz);
+    }
+    if (title) {
+        (*env)->DeleteLocalRef(env, title);
+    }
+    if (message) {
+        (*env)->DeleteLocalRef(env, message);
+    }
+    if (button_flags) {
+        (*env)->DeleteLocalRef(env, button_flags);
+    }
+    if (button_ids) {
+        (*env)->DeleteLocalRef(env, button_ids);
+    }
+    if (button_texts) {
+        (*env)->DeleteLocalRef(env, button_texts);
+    }
+    if (colors) {
+        (*env)->DeleteLocalRef(env, colors);
+    }
 
-    (*env)->DeleteLocalRef(env, context);
-    (*env)->DeleteLocalRef(env, clazz);
-
-    // delete parameters
-
-    (*env)->DeleteLocalRef(env, title);
-    (*env)->DeleteLocalRef(env, message);
-    (*env)->DeleteLocalRef(env, button_flags);
-    (*env)->DeleteLocalRef(env, button_ids);
-    (*env)->DeleteLocalRef(env, button_texts);
-    (*env)->DeleteLocalRef(env, colors);
-
-    return true;
+    return success;
 }
 #endif // !SDL_VIDEO_DISABLED
 

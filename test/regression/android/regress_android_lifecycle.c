@@ -1,0 +1,476 @@
+/*
+  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely.
+*/
+
+/* Host-compiled regression tests for Android JNI messagebox, activity recreation,
+ * and onDestroy lifecycle behavior (#26, #27, #39). */
+
+#include "SDL_internal.h"
+
+#undef SDL_PLATFORM_LINUX
+#define SDL_PLATFORM_ANDROID 1
+#define SDL_VIDEO_DRIVER_ANDROID 1
+#undef SDL_VIDEO_OPENGL_EGL
+#define SDL_AUDIO_DISABLED 1
+#define SDL_DIALOG_DISABLED 1
+#define SDL_HAPTIC_DISABLED 1
+#define SDL_HIDAPI_DISABLED 1
+#define SDL_JOYSTICK_DISABLED 1
+#define SDL_POWER_DISABLED 1
+
+/* Avoid symbol clashes with SDL3-static's non-Android stubs */
+#undef SDL_GetAndroidActivity
+#undef SDL_GetAndroidCachePath
+#undef SDL_GetAndroidExternalStoragePath
+#undef SDL_GetAndroidExternalStorageState
+#undef SDL_GetAndroidInternalStoragePath
+#undef SDL_GetAndroidJNIEnv
+#undef SDL_GetAndroidSDKVersion
+#undef SDL_IsChromebook
+#undef SDL_IsDeXMode
+#undef SDL_IsGooglePlayOnPC
+#undef SDL_RequestAndroidPermission
+#undef SDL_SendAndroidBackButton
+#undef SDL_SendAndroidMessage
+#undef SDL_ShowAndroidToast
+#define SDL_GetAndroidActivity             Lifecycle_GetAndroidActivity
+#define SDL_GetAndroidCachePath            Lifecycle_GetAndroidCachePath
+#define SDL_GetAndroidExternalStoragePath  Lifecycle_GetAndroidExternalStoragePath
+#define SDL_GetAndroidExternalStorageState Lifecycle_GetAndroidExternalStorageState
+#define SDL_GetAndroidInternalStoragePath  Lifecycle_GetAndroidInternalStoragePath
+#define SDL_GetAndroidJNIEnv               Lifecycle_GetAndroidJNIEnv
+#define SDL_GetAndroidSDKVersion           Lifecycle_GetAndroidSDKVersion
+#define SDL_IsChromebook                   Lifecycle_IsChromebook
+#define SDL_IsDeXMode                      Lifecycle_IsDeXMode
+#define SDL_IsGooglePlayOnPC               Lifecycle_IsGooglePlayOnPC
+#define SDL_RequestAndroidPermission       Lifecycle_RequestAndroidPermission
+#define SDL_SendAndroidBackButton          Lifecycle_SendAndroidBackButton
+#define SDL_SendAndroidMessage             Lifecycle_SendAndroidMessage
+#define SDL_ShowAndroidToast               Lifecycle_ShowAndroidToast
+
+#define SDL_ANDROID_EXTERNAL_STORAGE_READ  0x01
+#define SDL_ANDROID_EXTERNAL_STORAGE_WRITE 0x02
+typedef void (SDLCALL *SDL_RequestAndroidPermissionCallback)(void *userdata, const char *permission, bool granted);
+
+#include "../../../src/core/android/SDL_android.c"
+#include "../../../src/video/android/SDL_androidevents.c"
+#include "../../../src/video/android/SDL_androidwindow.c"
+
+#include "../regression.h"
+
+/* Globals normally defined in SDL_androidvideo.c */
+int Android_SurfaceWidth = 640;
+int Android_SurfaceHeight = 480;
+float Android_ScreenDensity = 1.0f;
+int Android_SafeInsetLeft = 0;
+int Android_SafeInsetRight = 0;
+int Android_SafeInsetTop = 0;
+int Android_SafeInsetBottom = 0;
+
+/* Audio pause/resume call counters for #39 */
+static int opensles_pause_calls;
+static int opensles_resume_calls;
+static int aaudio_pause_calls;
+static int aaudio_resume_calls;
+
+void OPENSLES_PauseDevices(void) { ++opensles_pause_calls; }
+void OPENSLES_ResumeDevices(void) { ++opensles_resume_calls; }
+void AAUDIO_PauseDevices(void) { ++aaudio_pause_calls; }
+void AAUDIO_ResumeDevices(void) { ++aaudio_resume_calls; }
+
+/* Minimal Android video stubs */
+void Android_SetScreenResolution(int sw, int sh, int dw, int dh, float density, float rate)
+{
+    (void)dw; (void)dh; (void)rate;
+    Android_SurfaceWidth = sw;
+    Android_SurfaceHeight = sh;
+    Android_ScreenDensity = density;
+}
+void Android_SetScreenHDRHeadroom(float headroom) { (void)headroom; }
+void Android_SetFormat(int wanted, int got) { (void)wanted; (void)got; }
+void Android_SetOrientation(SDL_DisplayOrientation orientation) { (void)orientation; }
+void Android_SendResize(SDL_Window *window) { (void)window; }
+void Android_SetWindowSafeAreaInsets(int l, int r, int t, int b)
+{
+    Android_SafeInsetLeft = l;
+    Android_SafeInsetRight = r;
+    Android_SafeInsetTop = t;
+    Android_SafeInsetBottom = b;
+}
+void Android_SetDarkMode(bool enabled) { (void)enabled; }
+void Android_OnKeyDown(int keycode) { (void)keycode; }
+void Android_OnKeyUp(int keycode) { (void)keycode; }
+void Android_RestoreScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window) { (void)_this; (void)window; }
+SDL_TouchID Android_ConvertJavaTouchID(int touch_device_id) { return (SDL_TouchID)touch_device_id; }
+void Android_OnTouch(SDL_Window *window, int touch_device_id_in, int pointer_finger_id_in, int action, float x, float y, float p)
+{
+    (void)window; (void)touch_device_id_in; (void)pointer_finger_id_in; (void)action; (void)x; (void)y; (void)p;
+}
+void Android_OnMouse(SDL_Window *window, int state, int action, float x, float y, bool relative)
+{
+    (void)window; (void)state; (void)action; (void)x; (void)y; (void)relative;
+}
+void Android_OnPen(SDL_Window *window, int pen_id_in, int device_type, int button, int action, float x, float y, float p)
+{
+    (void)window; (void)pen_id_in; (void)device_type; (void)button; (void)action; (void)x; (void)y; (void)p;
+}
+
+/* Fake NDK / Asset / System property stubs */
+struct ANativeWindow
+{
+    int refcount;
+};
+
+static struct ANativeWindow fake_native_window;
+
+ANativeWindow *ANativeWindow_fromSurface(JNIEnv *env, jobject surface)
+{
+    (void)env;
+    if (!surface) {
+        return NULL;
+    }
+    ++fake_native_window.refcount;
+    return &fake_native_window;
+}
+
+void ANativeWindow_release(ANativeWindow *window)
+{
+    if (window) {
+        --window->refcount;
+    }
+}
+
+AAssetManager *AAssetManager_fromJava(JNIEnv *env, jobject assetManager) { (void)env; (void)assetManager; return NULL; }
+AAsset *AAssetManager_open(AAssetManager *mgr, const char *filename, int mode) { (void)mgr; (void)filename; (void)mode; return NULL; }
+void AAsset_close(AAsset *asset) { (void)asset; }
+int64_t AAsset_getLength64(AAsset *asset) { (void)asset; return -1; }
+int64_t AAsset_seek64(AAsset *asset, int64_t offset, int whence) { (void)asset; (void)offset; (void)whence; return -1; }
+int AAsset_read(AAsset *asset, void *buf, size_t count) { (void)asset; (void)buf; (void)count; return -1; }
+int __system_property_get(const char *name, char *value) { (void)name; (void)value; return 0; }
+
+/* Fake JNI runtime */
+struct _jmethodID
+{
+    char name[64];
+};
+
+static struct _jmethodID jni_methods[96];
+static struct JNINativeInterface jni_funcs;
+static struct JNIInvokeInterface jvm_funcs;
+static JNIEnv fake_env = &jni_funcs;
+static JavaVM fake_vm = &jvm_funcs;
+
+static char fake_activity[] = "SDLActivity";
+static char fake_surface[] = "Surface";
+static char fake_string_class[] = "java/lang/String";
+static char fake_exception[] = "android.view.WindowManager$BadTokenException";
+static char fake_int_array[] = "int[]";
+static char fake_obj_array[] = "Object[]";
+
+static jthrowable fake_pending_exception;
+static bool fake_null_context;
+static bool fake_throw_on_get_context;
+static bool fake_missing_messagebox_method;
+static bool fake_throw_on_messagebox;
+static jint fake_messagebox_return;
+static SDL_AtomicInt fake_surface_available;
+static int fake_live_local_refs;
+
+static jint FakeAttachCurrentThread(JavaVM *vm, JNIEnv **env, void *args) { (void)vm; (void)args; *env = &fake_env; return JNI_OK; }
+static jint FakeDetachCurrentThread(JavaVM *vm) { (void)vm; return JNI_OK; }
+static jint FakeGetEnv(JavaVM *vm, void **env, jint version) { (void)vm; (void)version; *env = &fake_env; return JNI_OK; }
+
+static jclass FakeFindClass(JNIEnv *env, const char *name)
+{
+    (void)env;
+    CHECK(fake_pending_exception == NULL);
+    ++fake_live_local_refs;
+    if (SDL_strcmp(name, "java/lang/String") == 0) {
+        return fake_string_class;
+    }
+    return fake_activity;
+}
+
+static jthrowable FakeExceptionOccurred(JNIEnv *env) { (void)env; return fake_pending_exception; }
+static void FakeExceptionClear(JNIEnv *env) { (void)env; fake_pending_exception = NULL; }
+static jboolean FakeExceptionCheck(JNIEnv *env) { (void)env; return fake_pending_exception != NULL; }
+static jint FakePushLocalFrame(JNIEnv *env, jint capacity) { (void)env; (void)capacity; return 0; }
+static jobject FakePopLocalFrame(JNIEnv *env, jobject result) { (void)env; return result; }
+static jobject FakeNewGlobalRef(JNIEnv *env, jobject object) { (void)env; CHECK(fake_pending_exception == NULL); return object; }
+static void FakeDeleteGlobalRef(JNIEnv *env, jobject object) { (void)env; (void)object; }
+static void FakeDeleteLocalRef(JNIEnv *env, jobject object)
+{
+    (void)env;
+    if (object) {
+        --fake_live_local_refs;
+    }
+}
+
+static jclass FakeGetObjectClass(JNIEnv *env, jobject object)
+{
+    (void)env;
+    CHECK(fake_pending_exception == NULL);
+    REQUIRE(object != NULL);
+    ++fake_live_local_refs;
+    return object;
+}
+
+static jmethodID FakeGetMethodID(JNIEnv *env, jclass cls, const char *name, const char *sig)
+{
+    int i;
+    (void)env; (void)cls; (void)sig;
+    CHECK(fake_pending_exception == NULL);
+    if (fake_missing_messagebox_method && SDL_strcmp(name, "messageboxShowMessageBox") == 0) {
+        return NULL;
+    }
+    for (i = 0; i < (int)SDL_arraysize(jni_methods); ++i) {
+        if (!jni_methods[i].name[0] || SDL_strcmp(jni_methods[i].name, name) == 0) {
+            SDL_strlcpy(jni_methods[i].name, name, sizeof(jni_methods[i].name));
+            return &jni_methods[i];
+        }
+    }
+    return NULL;
+}
+
+static jobject FakeCallStaticObjectMethod(JNIEnv *env, jclass cls, jmethodID method, ...)
+{
+    (void)env; (void)cls;
+    CHECK(fake_pending_exception == NULL);
+    if (SDL_strcmp(method->name, "getContext") == 0) {
+        if (fake_throw_on_get_context) {
+            fake_pending_exception = fake_exception;
+            return NULL;
+        }
+        if (fake_null_context) {
+            return NULL;
+        }
+        ++fake_live_local_refs;
+        return fake_activity;
+    }
+    if (SDL_strcmp(method->name, "getNativeSurface") == 0) {
+        if (SDL_GetAtomicInt(&fake_surface_available) != 0) {
+            ++fake_live_local_refs;
+            return fake_surface;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+static jboolean FakeCallStaticBooleanMethod(JNIEnv *env, jclass cls, jmethodID method, ...)
+{
+    (void)env; (void)cls; (void)method;
+    CHECK(fake_pending_exception == NULL);
+    return JNI_TRUE;
+}
+
+static jint FakeCallStaticIntMethod(JNIEnv *env, jclass cls, jmethodID method, ...)
+{
+    (void)env; (void)cls; (void)method;
+    CHECK(fake_pending_exception == NULL);
+    return 0;
+}
+
+static void FakeCallStaticVoidMethod(JNIEnv *env, jclass cls, jmethodID method, ...)
+{
+    (void)env; (void)cls; (void)method;
+    CHECK(fake_pending_exception == NULL);
+}
+
+static jint FakeCallIntMethod(JNIEnv *env, jobject obj, jmethodID method, ...)
+{
+    (void)env;
+    CHECK(fake_pending_exception == NULL);
+    REQUIRE(obj != NULL);
+    if (SDL_strcmp(method->name, "messageboxShowMessageBox") == 0) {
+        if (fake_throw_on_messagebox) {
+            fake_pending_exception = fake_exception;
+            return -1;
+        }
+        return fake_messagebox_return;
+    }
+    return 0;
+}
+
+static jstring FakeNewStringUTF(JNIEnv *env, const char *chars)
+{
+    (void)env;
+    CHECK(fake_pending_exception == NULL);
+    if (!chars) {
+        return NULL;
+    }
+    ++fake_live_local_refs;
+    return (jstring)chars;
+}
+
+static jsize FakeGetStringUTFLength(JNIEnv *env, jstring s) { (void)env; return s ? (jsize)SDL_strlen((const char *)s) : 0; }
+static const char *FakeGetStringUTFChars(JNIEnv *env, jstring s, jboolean *is_copy) { (void)env; (void)is_copy; return (const char *)s; }
+static void FakeReleaseStringUTFChars(JNIEnv *env, jstring s, const char *c) { (void)env; (void)s; (void)c; }
+
+static jintArray FakeNewIntArray(JNIEnv *env, jsize length)
+{
+    (void)env; (void)length;
+    CHECK(fake_pending_exception == NULL);
+    ++fake_live_local_refs;
+    return fake_int_array;
+}
+
+static void FakeSetIntArrayRegion(JNIEnv *env, jintArray array, jsize start, jsize len, const jint *vals)
+{
+    (void)env; (void)array; (void)start; (void)len; (void)vals;
+    CHECK(fake_pending_exception == NULL);
+}
+
+static jobjectArray FakeNewObjectArray(JNIEnv *env, jsize length, jclass cls, jobject initial)
+{
+    (void)env; (void)length; (void)cls; (void)initial;
+    CHECK(fake_pending_exception == NULL);
+    ++fake_live_local_refs;
+    return fake_obj_array;
+}
+
+static void FakeSetObjectArrayElement(JNIEnv *env, jobjectArray array, jsize index, jobject val)
+{
+    (void)env; (void)array; (void)index; (void)val;
+    CHECK(fake_pending_exception == NULL);
+}
+
+static jint FakeRegisterNatives(JNIEnv *env, jclass cls, const JNINativeMethod *methods, jint count)
+{
+    (void)env; (void)cls; (void)methods; (void)count;
+    return JNI_OK;
+}
+
+static void init_fake_android(void)
+{
+    SDL_zero(jni_funcs);
+    SDL_zero(jvm_funcs);
+    SDL_zeroa(jni_methods);
+    SDL_zero(fake_native_window);
+    fake_pending_exception = NULL;
+    fake_null_context = false;
+    fake_throw_on_get_context = false;
+    fake_missing_messagebox_method = false;
+    fake_throw_on_messagebox = false;
+    fake_messagebox_return = 0;
+    SDL_SetAtomicInt(&fake_surface_available, 0);
+    fake_live_local_refs = 0;
+    opensles_pause_calls = 0;
+    opensles_resume_calls = 0;
+    aaudio_pause_calls = 0;
+    aaudio_resume_calls = 0;
+
+    jvm_funcs.AttachCurrentThread = FakeAttachCurrentThread;
+    jvm_funcs.DetachCurrentThread = FakeDetachCurrentThread;
+    jvm_funcs.GetEnv = FakeGetEnv;
+
+    jni_funcs.FindClass = FakeFindClass;
+    jni_funcs.ExceptionOccurred = FakeExceptionOccurred;
+    jni_funcs.ExceptionClear = FakeExceptionClear;
+    jni_funcs.ExceptionCheck = FakeExceptionCheck;
+    jni_funcs.PushLocalFrame = FakePushLocalFrame;
+    jni_funcs.PopLocalFrame = FakePopLocalFrame;
+    jni_funcs.NewGlobalRef = FakeNewGlobalRef;
+    jni_funcs.DeleteGlobalRef = FakeDeleteGlobalRef;
+    jni_funcs.DeleteLocalRef = FakeDeleteLocalRef;
+    jni_funcs.GetObjectClass = FakeGetObjectClass;
+    jni_funcs.GetMethodID = FakeGetMethodID;
+    jni_funcs.GetStaticMethodID = FakeGetMethodID;
+    jni_funcs.CallStaticObjectMethod = FakeCallStaticObjectMethod;
+    jni_funcs.CallStaticBooleanMethod = FakeCallStaticBooleanMethod;
+    jni_funcs.CallStaticIntMethod = FakeCallStaticIntMethod;
+    jni_funcs.CallStaticVoidMethod = FakeCallStaticVoidMethod;
+    jni_funcs.CallIntMethod = FakeCallIntMethod;
+    jni_funcs.NewStringUTF = FakeNewStringUTF;
+    jni_funcs.GetStringUTFLength = FakeGetStringUTFLength;
+    jni_funcs.GetStringUTFChars = FakeGetStringUTFChars;
+    jni_funcs.ReleaseStringUTFChars = FakeReleaseStringUTFChars;
+    jni_funcs.NewIntArray = FakeNewIntArray;
+    jni_funcs.SetIntArrayRegion = FakeSetIntArrayRegion;
+    jni_funcs.NewObjectArray = FakeNewObjectArray;
+    jni_funcs.SetObjectArrayElement = FakeSetObjectArrayElement;
+    jni_funcs.RegisterNatives = FakeRegisterNatives;
+
+    mJavaVM = &fake_vm;
+    SDL_JAVA_INTERFACE(nativeSetupJNI)(&fake_env, fake_activity);
+    fake_live_local_refs = 0;
+}
+
+/* Android_JNI_ShowMessageBox must fail cleanly without crashing or leaking JNI refs when
+ * Activity context is NULL (e.g., during SDL_AppQuit), missing the method, throwing BadTokenException,
+ * or returning -1 (#26). */
+static void test_messagebox_null_context_and_exception(void)
+{
+    static const SDL_MessageBoxButtonData buttons[] = {
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 42, "OK" }
+    };
+    SDL_MessageBoxData data;
+    int button_id = -99;
+
+    init_fake_android();
+    SDL_zero(data);
+    data.flags = SDL_MESSAGEBOX_ERROR;
+    data.title = "Fatal Error";
+    data.message = "Something went wrong during quit";
+    data.numbuttons = 1;
+    data.buttons = buttons;
+
+    /* 1. NULL Activity context (typical during SDL_AppQuit after Activity teardown) */
+    fake_null_context = true;
+    CHECK(!Android_JNI_ShowMessageBox(&data, &button_id));
+    CHECK(fake_pending_exception == NULL);
+    CHECK_INT(fake_live_local_refs, 0);
+    fake_null_context = false;
+
+    /* 2. Exception thrown by getContext() */
+    fake_throw_on_get_context = true;
+    CHECK(!Android_JNI_ShowMessageBox(&data, &button_id));
+    CHECK(fake_pending_exception == NULL);
+    CHECK_INT(fake_live_local_refs, 0);
+    fake_throw_on_get_context = false;
+
+    /* 3. Non-SDLActivity context missing messageboxShowMessageBox */
+    fake_missing_messagebox_method = true;
+    CHECK(!Android_JNI_ShowMessageBox(&data, &button_id));
+    CHECK(fake_pending_exception == NULL);
+    CHECK_INT(fake_live_local_refs, 0);
+    fake_missing_messagebox_method = false;
+
+    /* 4. Java throws WindowManager.BadTokenException during messageboxShowMessageBox */
+    fake_throw_on_messagebox = true;
+    CHECK(!Android_JNI_ShowMessageBox(&data, &button_id));
+    CHECK(fake_pending_exception == NULL);
+    CHECK_INT(fake_live_local_refs, 0);
+    fake_throw_on_messagebox = false;
+
+    /* 5. Java returns -1 (activity isFinishing/isDestroyed) when no button uses ID -1 */
+    fake_messagebox_return = -1;
+    CHECK(!Android_JNI_ShowMessageBox(&data, &button_id));
+    CHECK_INT(fake_live_local_refs, 0);
+
+    /* 6. Normal success path returns true, sets button_id, and leaks zero local refs */
+    fake_messagebox_return = 42;
+    CHECK(Android_JNI_ShowMessageBox(&data, &button_id));
+    CHECK_INT(button_id, 42);
+    CHECK_INT(fake_live_local_refs, 0);
+
+    SDL_JAVA_INTERFACE(nativeQuit)(&fake_env, fake_activity);
+}
+
+static const RegressionCase cases[] = {
+    { "messagebox_null_context_and_exception", test_messagebox_null_context_and_exception },
+    { NULL, NULL }
+};
+
+int main(int argc, char *argv[])
+{
+    return RunRegressionCases(argc, argv, cases);
+}
