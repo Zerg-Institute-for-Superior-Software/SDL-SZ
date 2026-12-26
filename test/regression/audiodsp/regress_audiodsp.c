@@ -529,12 +529,411 @@ static void test_hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases(void)
     CHECK(!SDL_isnan(hf.high_envelope));
 }
 
+static void test_hrtf_rear_itd_basis_inplace_simd_parity_and_surround_haptics(void)
+{
+    REQUIRE(SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMEPAD));
+
+    /* 1. Rear-hemisphere Woodworth ITD symmetry & +-180 deg seam continuity */
+    float tone[513];
+    for (Uint32 i = 0; i < 513; ++i) {
+        tone[i] = 0.65f * SDL_sinf(2.0f * 3.14159265f * 1000.0f * (float)i / 48000.0f);
+    }
+
+    SDL_AudioHRTFParams p;
+    SDL_zero(p);
+    p.listener_forward.z = -1.0f;
+    p.listener_up.y = 1.0f;
+    p.attenuation = SDL_AUDIO_ATTENUATION_NONE;
+    p.ref_distance = 1.0f;
+    p.max_distance = 50.0f;
+    p.rolloff_factor = 1.0f;
+    p.gain = 1.0f;
+
+    /* Dead behind (0, 0, +3): L and R must be symmetric */
+    {
+        SDL_AudioDSPNode *n = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+        REQUIRE(n != NULL);
+        p.source_pos.x = 0.0f;
+        p.source_pos.y = 0.0f;
+        p.source_pos.z = 3.0f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n, &p));
+        float out[512 * 2];
+        CHECK(SDL_ProcessAudioDSPNode(n, tone, 1, out, 512));
+        const float rms_l = ComputeChannelRMS(out, 512, 2, 0);
+        const float rms_r = ComputeChannelRMS(out, 512, 2, 1);
+        CHECK(rms_l > 0.1f);
+        CHECK(SDL_fabsf(rms_l - rms_r) < 1e-4f);
+
+        /* Crossing the +-180 deg rear seam (+0.02 -> -0.02) must stay continuous (no ITD click) */
+        p.source_pos.x = 0.02f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n, &p));
+        float seg_a[256 * 2];
+        CHECK(SDL_ProcessAudioDSPNode(n, tone, 1, seg_a, 256));
+
+        p.source_pos.x = -0.02f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n, &p));
+        float seg_b[256 * 2];
+        CHECK(SDL_ProcessAudioDSPNode(n, tone + 256, 1, seg_b, 256));
+
+        const float jump_l = SDL_fabsf(seg_b[0] - seg_a[255 * 2 + 0]);
+        const float jump_r = SDL_fabsf(seg_b[1] - seg_a[255 * 2 + 1]);
+        CHECK(jump_l < 0.25f);
+        CHECK(jump_r < 0.25f);
+        SDL_DestroyAudioDSPNode(n);
+    }
+
+    /* Dead-right (90 deg) must produce stronger lateral L-R ITD separation than near-rear-right */
+    {
+        SDL_AudioDSPNode *n_side = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+        SDL_AudioDSPNode *n_rear = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+        REQUIRE(n_side && n_rear);
+
+        p.source_pos.x = 3.0f;
+        p.source_pos.z = 0.0f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n_side, &p));
+        p.source_pos.x = 0.5f;
+        p.source_pos.z = 3.0f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n_rear, &p));
+
+        float out_side[512 * 2];
+        float out_rear[512 * 2];
+        CHECK(SDL_ProcessAudioDSPNode(n_side, tone, 1, out_side, 512));
+        CHECK(SDL_ProcessAudioDSPNode(n_rear, tone, 1, out_rear, 512));
+
+        double diff_side = 0.0, diff_rear = 0.0;
+        for (int i = 128; i < 512; ++i) {
+            const double ds = (double)out_side[i * 2] - (double)out_side[i * 2 + 1];
+            const double dr = (double)out_rear[i * 2] - (double)out_rear[i * 2 + 1];
+            diff_side += ds * ds;
+            diff_rear += dr * dr;
+        }
+        CHECK(diff_side > diff_rear * 2.0);
+        SDL_DestroyAudioDSPNode(n_side);
+        SDL_DestroyAudioDSPNode(n_rear);
+    }
+
+    /* 2. Listener orthonormal basis & collinear forward/up fallback */
+    {
+        SDL_AudioDSPNode *n = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+        REQUIRE(n != NULL);
+        SDL_AudioHRTFParams bp = p;
+        bp.source_pos.x = 3.0f;
+        bp.source_pos.y = 0.0f;
+        bp.source_pos.z = -1.0f;
+        /* Non-orthogonal pitched forward + vertical up */
+        bp.listener_forward.x = 0.0f;
+        bp.listener_forward.y = 0.70710678f;
+        bp.listener_forward.z = -0.70710678f;
+        bp.listener_up.x = 0.0f;
+        bp.listener_up.y = 1.0f;
+        bp.listener_up.z = 0.0f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n, &bp));
+        float out[256 * 2];
+        CHECK(SDL_ProcessAudioDSPNode(n, tone, 1, out, 256));
+        for (int i = 0; i < 256 * 2; ++i) {
+            CHECK(!SDL_isnan(out[i]) && !SDL_isinf(out[i]));
+        }
+        CHECK(ComputeChannelRMS(out, 256, 2, 1) > ComputeChannelRMS(out, 256, 2, 0) * 1.1f);
+
+        /* Collinear forward and up: (0, 1, 0) and (1, 0, 0) must not degenerate to zero/NaN */
+        bp.listener_forward.x = 0.0f;
+        bp.listener_forward.y = 1.0f;
+        bp.listener_forward.z = 0.0f;
+        bp.listener_up.x = 0.0f;
+        bp.listener_up.y = 1.0f;
+        bp.listener_up.z = 0.0f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n, &bp));
+        CHECK(SDL_ProcessAudioDSPNode(n, tone, 1, out, 256));
+        for (int i = 0; i < 256 * 2; ++i) {
+            CHECK(!SDL_isnan(out[i]) && !SDL_isinf(out[i]));
+        }
+        CHECK(ComputeChannelRMS(out, 256, 2, 0) + ComputeChannelRMS(out, 256, 2, 1) > 0.1f);
+
+        bp.listener_forward.x = 1.0f;
+        bp.listener_forward.y = 0.0f;
+        bp.listener_forward.z = 0.0f;
+        bp.listener_up.x = 1.0f;
+        bp.listener_up.y = 0.0f;
+        bp.listener_up.z = 0.0f;
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n, &bp));
+        CHECK(SDL_ProcessAudioDSPNode(n, tone, 1, out, 256));
+        for (int i = 0; i < 256 * 2; ++i) {
+            CHECK(!SDL_isnan(out[i]) && !SDL_isinf(out[i]));
+        }
+        CHECK(ComputeChannelRMS(out, 256, 2, 0) + ComputeChannelRMS(out, 256, 2, 1) > 0.1f);
+        SDL_DestroyAudioDSPNode(n);
+    }
+
+    /* 3. In-place channel-expanding safety (input == output, 512 frames > 256 scratch chunk) */
+    {
+        p.source_pos.x = 2.5f;
+        p.source_pos.y = 0.3f;
+        p.source_pos.z = -1.5f;
+
+        /* Single HRTF node in-place */
+        SDL_AudioDSPNode *n_in = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+        SDL_AudioDSPNode *n_ref = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+        REQUIRE(n_in && n_ref);
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n_in, &p));
+        CHECK(SDL_SetAudioDSPNodeHRTFParams(n_ref, &p));
+
+        float inplace_buf[512 * 2];
+        float ref_out[512 * 2];
+        SDL_memcpy(inplace_buf, tone, 512 * sizeof(float));
+        CHECK(SDL_ProcessAudioDSPNode(n_in, inplace_buf, 1, inplace_buf, 512));
+        CHECK(SDL_ProcessAudioDSPNode(n_ref, tone, 1, ref_out, 512));
+        float max_diff = 0.0f;
+        for (int i = 0; i < 512 * 2; ++i) {
+            const float d = SDL_fabsf(inplace_buf[i] - ref_out[i]);
+            if (d > max_diff) max_diff = d;
+        }
+        CHECK(max_diff < 1e-6f);
+        SDL_DestroyAudioDSPNode(n_in);
+        SDL_DestroyAudioDSPNode(n_ref);
+
+        /* Graph with 0 nodes, 1 HRTF node, and 2 nodes (HRTF + Biquad) in-place */
+        for (int mode = 0; mode < 3; ++mode) {
+            SDL_AudioGraph *g_in = SDL_CreateAudioGraph(48000, 2);
+            SDL_AudioGraph *g_ref = SDL_CreateAudioGraph(48000, 2);
+            SDL_AudioDSPNode *h_in = NULL, *h_ref = NULL, *b_in = NULL, *b_ref = NULL;
+            REQUIRE(g_in && g_ref);
+            if (mode >= 1) {
+                h_in = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+                h_ref = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_HRTF_3D, 48000, 2);
+                REQUIRE(h_in && h_ref);
+                CHECK(SDL_SetAudioDSPNodeHRTFParams(h_in, &p));
+                CHECK(SDL_SetAudioDSPNodeHRTFParams(h_ref, &p));
+                CHECK(SDL_AddAudioGraphNode(g_in, h_in));
+                CHECK(SDL_AddAudioGraphNode(g_ref, h_ref));
+            }
+            if (mode >= 2) {
+                SDL_AudioBiquadParams bqp = { SDL_AUDIO_BIQUAD_LOWPASS, 1500.0f, 0.707f, 0.0f };
+                b_in = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_BIQUAD, 48000, 2);
+                b_ref = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_BIQUAD, 48000, 2);
+                REQUIRE(b_in && b_ref);
+                CHECK(SDL_SetAudioDSPNodeBiquadParams(b_in, &bqp));
+                CHECK(SDL_SetAudioDSPNodeBiquadParams(b_ref, &bqp));
+                CHECK(SDL_AddAudioGraphNode(g_in, b_in));
+                CHECK(SDL_AddAudioGraphNode(g_ref, b_ref));
+            }
+
+            SDL_memcpy(inplace_buf, tone, 512 * sizeof(float));
+            CHECK(SDL_ProcessAudioGraph(g_in, inplace_buf, 1, inplace_buf, 512));
+            CHECK(SDL_ProcessAudioGraph(g_ref, tone, 1, ref_out, 512));
+            max_diff = 0.0f;
+            for (int i = 0; i < 512 * 2; ++i) {
+                const float d = SDL_fabsf(inplace_buf[i] - ref_out[i]);
+                if (d > max_diff) max_diff = d;
+            }
+            CHECK(max_diff < 1e-6f);
+
+            SDL_DestroyAudioGraph(g_in);
+            SDL_DestroyAudioGraph(g_ref);
+            SDL_DestroyAudioDSPNode(b_in);
+            SDL_DestroyAudioDSPNode(b_ref);
+            SDL_DestroyAudioDSPNode(h_in);
+            SDL_DestroyAudioDSPNode(h_ref);
+        }
+    }
+
+    /* 4. SIMD vs Scalar differential parity across Biquad (1/2/6/8ch), FDN Reverb (1/2/6/8ch), and Graph RMS */
+    {
+        static const int ch_list[] = { 1, 2, 6, 8 };
+        static const Uint32 frame_list[] = { 1, 17, 129, 257 };
+        const Uint32 nan_bits = 0x7FC00000u;
+        const Uint32 inf_bits = 0x7F800000u;
+        float nan_val = 0.0f, inf_val = 0.0f;
+        SDL_memcpy(&nan_val, &nan_bits, sizeof(float));
+        SDL_memcpy(&inf_val, &inf_bits, sizeof(float));
+
+        float src_8ch[512 * 8];
+        float out_simd[512 * 8];
+        float out_scalar[512 * 8];
+        for (int i = 0; i < 512 * 8; ++i) {
+            if (i % 53 == 0) src_8ch[i] = nan_val;
+            else if (i % 53 == 1) src_8ch[i] = inf_val;
+            else if (i % 53 == 2) src_8ch[i] = -inf_val;
+            else if (i % 53 == 3) src_8ch[i] = 1e-38f;
+            else src_8ch[i] = 0.5f * SDL_sinf((float)i * 0.07f + (float)(i & 7));
+        }
+
+        SDL_AudioBiquadParams bqp = { SDL_AUDIO_BIQUAD_PEAKING, 1200.0f, 1.2f, 4.5f };
+        for (size_t ci = 0; ci < SDL_arraysize(ch_list); ++ci) {
+            const int ch = ch_list[ci];
+            for (size_t fi = 0; fi < SDL_arraysize(frame_list); ++fi) {
+                const Uint32 nf = frame_list[fi];
+                SDL_AudioDSPNode *bs = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_BIQUAD, 48000, ch);
+                SDL_AudioDSPNode *bc = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_BIQUAD, 48000, ch);
+                REQUIRE(bs && bc);
+                CHECK(SDL_SetAudioDSPNodeBiquadParams(bs, &bqp));
+                CHECK(SDL_SetAudioDSPNodeBiquadParams(bc, &bqp));
+
+                SDL_AudioDSP_SetForceScalar(false);
+                CHECK(SDL_ProcessAudioDSPNode(bs, src_8ch, ch, out_simd, nf));
+                SDL_AudioDSP_SetForceScalar(true);
+                CHECK(SDL_ProcessAudioDSPNode(bc, src_8ch, ch, out_scalar, nf));
+                SDL_AudioDSP_SetForceScalar(false);
+
+                float max_diff = 0.0f;
+                for (Uint32 i = 0; i < nf * (Uint32)ch; ++i) {
+                    CHECK(!SDL_isnan(out_simd[i]) && !SDL_isinf(out_simd[i]));
+                    const float d = SDL_fabsf(out_simd[i] - out_scalar[i]);
+                    if (d > max_diff) max_diff = d;
+                }
+                CHECK(max_diff < 1e-5f);
+                SDL_DestroyAudioDSPNode(bs);
+                SDL_DestroyAudioDSPNode(bc);
+            }
+
+            SDL_AudioReverbParams rp = { 0.78f, 0.35f, 0.45f, 0.85f };
+            SDL_AudioDSPNode *rs = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_FDN_REVERB, 48000, ch);
+            SDL_AudioDSPNode *rc = SDL_CreateAudioDSPNode(SDL_AUDIO_DSP_FDN_REVERB, 48000, ch);
+            REQUIRE(rs && rc);
+            CHECK(SDL_SetAudioDSPNodeReverbParams(rs, &rp));
+            CHECK(SDL_SetAudioDSPNodeReverbParams(rc, &rp));
+
+            SDL_AudioDSP_SetForceScalar(false);
+            CHECK(SDL_ProcessAudioDSPNode(rs, src_8ch, ch, out_simd, 512));
+            SDL_AudioDSP_SetForceScalar(true);
+            CHECK(SDL_ProcessAudioDSPNode(rc, src_8ch, ch, out_scalar, 512));
+            SDL_AudioDSP_SetForceScalar(false);
+
+            float max_diff = 0.0f;
+            for (Uint32 i = 0; i < 512u * (Uint32)ch; ++i) {
+                CHECK(!SDL_isnan(out_simd[i]) && !SDL_isinf(out_simd[i]));
+                const float d = SDL_fabsf(out_simd[i] - out_scalar[i]);
+                if (d > max_diff) max_diff = d;
+            }
+            CHECK(max_diff < 1e-5f);
+            SDL_DestroyAudioDSPNode(rs);
+            SDL_DestroyAudioDSPNode(rc);
+        }
+
+        /* Graph RMS SIMD vs Scalar parity on odd 513-frame stereo buffer */
+        SDL_AudioGraph *gs = SDL_CreateAudioGraph(48000, 2);
+        SDL_AudioGraph *gc = SDL_CreateAudioGraph(48000, 2);
+        REQUIRE(gs && gc);
+        SDL_AudioDSP_SetForceScalar(false);
+        CHECK(SDL_ProcessAudioGraph(gs, src_8ch, 2, out_simd, 513));
+        const float rms_simd = SDL_GetAudioGraphRMS(gs);
+        SDL_AudioDSP_SetForceScalar(true);
+        CHECK(SDL_ProcessAudioGraph(gc, src_8ch, 2, out_scalar, 513));
+        const float rms_scalar = SDL_GetAudioGraphRMS(gc);
+        SDL_AudioDSP_SetForceScalar(false);
+        CHECK(!SDL_isnan(rms_simd) && !SDL_isinf(rms_simd) && rms_simd > 0.0f);
+        CHECK(SDL_fabsf(rms_simd - rms_scalar) < 1e-5f);
+        SDL_DestroyAudioGraph(gs);
+        SDL_DestroyAudioGraph(gc);
+    }
+
+    /* 5. Surround 5.1/7.1 Audio-to-Haptics LFE & surround folding */
+    {
+        SDL_AudioHapticsConfig cfg;
+        SDL_zero(cfg);
+        cfg.target = SDL_AUDIO_HAPTICS_TARGET_SWITCH2_HD;
+        cfg.intensity = 1.5f;
+
+        /* 5.1 with bass impulse solely on LFE (ch 3) */
+        float pcm_51[480 * 6];
+        SDL_zero(pcm_51);
+        for (int i = 0; i < 480; ++i) {
+            pcm_51[i * 6 + 3] = 0.9f * SDL_sinf(2.0f * 3.14159265f * 65.0f * (float)i / 48000.0f);
+        }
+        SDL_AudioHapticsFrame f51;
+        CHECK(SDL_EncodeAudioToHapticsFrame(pcm_51, 480, 6, 48000, &cfg, &f51));
+        CHECK(f51.low_envelope > 0.25f);
+        CHECK(f51.rumble_low > 10000);
+
+        /* 7.1 with bass solely on Side-Right (ch 7) -> right_envelope > left_envelope */
+        float pcm_71[480 * 8];
+        SDL_zero(pcm_71);
+        for (int i = 0; i < 480; ++i) {
+            pcm_71[i * 8 + 7] = 0.9f * SDL_sinf(2.0f * 3.14159265f * 65.0f * (float)i / 48000.0f);
+        }
+        SDL_AudioHapticsFrame f71;
+        CHECK(SDL_EncodeAudioToHapticsFrame(pcm_71, 480, 8, 48000, &cfg, &f71));
+        CHECK(f71.low_envelope > 0.10f);
+        CHECK(f71.right_envelope > 0.20f);
+        CHECK(f71.right_envelope > f71.left_envelope * 3.0f);
+    }
+
+    /* 6. Big-endian S16BE / F32BE haptics binding & update_interval_ms overflow clamp */
+    {
+        SDL_VirtualJoystickDesc vdesc;
+        SDL_INIT_INTERFACE(&vdesc);
+        vdesc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        vdesc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        vdesc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        vdesc.name = "SDL-SZ BE Haptics Pad";
+        SDL_JoystickID jid = SDL_AttachVirtualJoystick(&vdesc);
+        REQUIRE(jid != 0);
+        SDL_Gamepad *gp = SDL_OpenGamepad(jid);
+        REQUIRE(gp != NULL);
+
+        SDL_AudioHapticsConfig cfg;
+        SDL_zero(cfg);
+        cfg.target = SDL_AUDIO_HAPTICS_TARGET_SWITCH2_HD;
+        cfg.intensity = 1.5f;
+        cfg.update_interval_ms = 0xFFFFFFFFu; /* huge value must clamp cleanly */
+
+        /* S16BE */
+        SDL_AudioSpec s16be_spec = { SDL_AUDIO_S16BE, 2, 48000 };
+        SDL_AudioStream *s16be_stream = SDL_CreateAudioStream(&s16be_spec, &s16be_spec);
+        REQUIRE(s16be_stream != NULL);
+        SDL_AudioHapticsBinding *b16 = SDL_BindAudioStreamToGamepad(s16be_stream, gp, &cfg);
+        REQUIRE(b16 != NULL);
+
+        Sint16 bass_s16be[480 * 2];
+        for (int i = 0; i < 480; ++i) {
+            const float v = 0.9f * SDL_sinf(2.0f * 3.14159265f * 65.0f * (float)i / 48000.0f);
+            const Sint16 sl = (Sint16)(v * 32767.0f);
+            const Sint16 sr = (Sint16)(v * 0.1f * 32767.0f);
+            bass_s16be[i * 2 + 0] = (Sint16)SDL_Swap16BE((Uint16)sl);
+            bass_s16be[i * 2 + 1] = (Sint16)SDL_Swap16BE((Uint16)sr);
+        }
+        CHECK(SDL_PutAudioStreamData(s16be_stream, bass_s16be, (int)sizeof(bass_s16be)));
+        SDL_AudioHapticsFrame f16be;
+        CHECK(SDL_UpdateAudioHapticsBinding(b16, &f16be));
+        CHECK(f16be.low_envelope > 0.3f);
+        CHECK(f16be.left_envelope > f16be.right_envelope * 3.0f);
+        SDL_UnbindAudioStreamHaptics(b16);
+        SDL_DestroyAudioStream(s16be_stream);
+
+        /* F32BE */
+        SDL_AudioSpec f32be_spec = { SDL_AUDIO_F32BE, 2, 48000 };
+        SDL_AudioStream *f32be_stream = SDL_CreateAudioStream(&f32be_spec, &f32be_spec);
+        REQUIRE(f32be_stream != NULL);
+        SDL_AudioHapticsBinding *b32 = SDL_BindAudioStreamToGamepad(f32be_stream, gp, &cfg);
+        REQUIRE(b32 != NULL);
+
+        float bass_f32be[480 * 2];
+        for (int i = 0; i < 480; ++i) {
+            const float v = 0.9f * SDL_sinf(2.0f * 3.14159265f * 65.0f * (float)i / 48000.0f);
+            bass_f32be[i * 2 + 0] = SDL_SwapFloatBE(v);
+            bass_f32be[i * 2 + 1] = SDL_SwapFloatBE(v * 0.1f);
+        }
+        CHECK(SDL_PutAudioStreamData(f32be_stream, bass_f32be, (int)sizeof(bass_f32be)));
+        SDL_AudioHapticsFrame f32be;
+        CHECK(SDL_UpdateAudioHapticsBinding(b32, &f32be));
+        CHECK(f32be.low_envelope > 0.3f);
+        CHECK(f32be.left_envelope > f32be.right_envelope * 3.0f);
+        SDL_UnbindAudioStreamHaptics(b32);
+        SDL_DestroyAudioStream(f32be_stream);
+
+        SDL_CloseGamepad(gp);
+        SDL_DetachVirtualJoystick(jid);
+    }
+
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "hrtf_3d_spatial_itd_attenuation_and_simd_vs_scalar", test_hrtf_3d_spatial_itd_attenuation_and_simd_vs_scalar },
     { "biquad_reverb_limiter_nan_inf_denormal_hardening", test_biquad_reverb_limiter_nan_inf_denormal_hardening },
     { "rt_audio_graph_zero_alloc_and_concurrent_param_sweep", test_rt_audio_graph_zero_alloc_and_concurrent_param_sweep },
     { "audio_to_haptics_switch2_dualsense_and_virtual_gamepad", test_audio_to_haptics_switch2_dualsense_and_virtual_gamepad },
     { "hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases", test_hrtf_doppler_itd_surround_reverb_and_haptics_edge_cases },
+    { "hrtf_rear_itd_basis_inplace_simd_parity_and_surround_haptics", test_hrtf_rear_itd_basis_inplace_simd_parity_and_surround_haptics },
     { NULL, NULL }
 };
 

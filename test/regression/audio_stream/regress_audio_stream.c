@@ -280,11 +280,205 @@ static void audioqueue_atomic_oom_and_null_read(void)
     SDL_DestroyAudioStream(stream);
 }
 
+static void simd_channel_cvt_planar_interleave_resampler_and_hardening(void)
+{
+    static const int counts[] = { 1, 3, 7, 8, 15, 16, 17, 31, 32, 33, 65, 129, 257, 513 };
+
+    /* 1. SIMD Stereo Planar Interleaving (8-bit, 16-bit, 32-bit) across odd & large frame counts */
+    {
+        Uint8 l8[520], r8[520], out8[520 * 2];
+        Sint16 l16[520], r16[520], out16[520 * 2];
+        float l32[520], r32[520], out32[520 * 2];
+        for (int i = 0; i < 520; ++i) {
+            l8[i] = (Uint8)((i * 7 + 13) & 0xFF);
+            r8[i] = (Uint8)((i * 11 + 101) & 0xFF);
+            l16[i] = (Sint16)(i * 53 - 12000);
+            r16[i] = (Sint16)(15000 - i * 41);
+            l32[i] = (float)i * 0.001f - 0.25f;
+            r32[i] = 0.5f - (float)i * 0.0007f;
+        }
+
+        const SDL_AudioSpec sp8 = { SDL_AUDIO_U8, 2, 48000 };
+        const SDL_AudioSpec sp16 = { SDL_AUDIO_S16, 2, 48000 };
+        const SDL_AudioSpec sp32 = { SDL_AUDIO_F32, 2, 48000 };
+        SDL_AudioStream *st8 = SDL_CreateAudioStream(&sp8, &sp8);
+        SDL_AudioStream *st16 = SDL_CreateAudioStream(&sp16, &sp16);
+        SDL_AudioStream *st32 = SDL_CreateAudioStream(&sp32, &sp32);
+        REQUIRE(st8 && st16 && st32);
+
+        for (size_t ci = 0; ci < SDL_arraysize(counts); ++ci) {
+            const int n = counts[ci];
+            const void *p8[2] = { l8 + 1, r8 + 3 };
+            CHECK(SDL_PutAudioStreamPlanarData(st8, p8, 2, n));
+            CHECK_INT(SDL_GetAudioStreamData(st8, out8, n * 2), n * 2);
+            for (int i = 0; i < n; ++i) {
+                CHECK_INT(out8[i * 2 + 0], l8[i + 1]);
+                CHECK_INT(out8[i * 2 + 1], r8[i + 3]);
+            }
+
+            const void *p16[2] = { l16 + 1, r16 + 2 };
+            CHECK(SDL_PutAudioStreamPlanarData(st16, p16, 2, n));
+            CHECK_INT(SDL_GetAudioStreamData(st16, out16, n * 4), n * 4);
+            for (int i = 0; i < n; ++i) {
+                CHECK_INT(out16[i * 2 + 0], l16[i + 1]);
+                CHECK_INT(out16[i * 2 + 1], r16[i + 2]);
+            }
+
+            const void *p32[2] = { l32 + 1, r32 + 3 };
+            CHECK(SDL_PutAudioStreamPlanarData(st32, p32, 2, n));
+            CHECK_INT(SDL_GetAudioStreamData(st32, out32, n * 8), n * 8);
+            for (int i = 0; i < n; ++i) {
+                CHECK(out32[i * 2 + 0] == l32[i + 1]);
+                CHECK(out32[i * 2 + 1] == r32[i + 3]);
+            }
+        }
+        SDL_DestroyAudioStream(st8);
+        SDL_DestroyAudioStream(st16);
+        SDL_DestroyAudioStream(st32);
+    }
+
+    /* 2. SIMD Channel Conversions (Stereo->Mono, Mono->Stereo in-place/out-of-place, 7.1->Stereo) & Gain */
+    {
+        float in_buf[513 * 8];
+        float simd_out[513 * 8];
+        float ref_out[513 * 8];
+        float inplace_buf[513 * 2];
+        for (int i = 0; i < 513 * 8; ++i) {
+            in_buf[i] = 0.75f * SDL_sinf((float)i * 0.13f) - 0.1f;
+        }
+
+        for (size_t ci = 0; ci < SDL_arraysize(counts); ++ci) {
+            const int n = counts[ci];
+
+            /* Stereo -> Mono */
+            SDL_ConvertStereoToMono(ref_out, in_buf, n);
+            ConvertAudio(n, in_buf, SDL_AUDIO_F32, 2, NULL, simd_out, SDL_AUDIO_F32, 1, NULL, NULL, 1.0f);
+            for (int i = 0; i < n; ++i) {
+                CHECK(SDL_fabsf(simd_out[i] - ref_out[i]) < 1e-6f);
+            }
+
+            /* Mono -> Stereo (out-of-place and in-place) */
+            SDL_ConvertMonoToStereo(ref_out, in_buf, n);
+            ConvertAudio(n, in_buf, SDL_AUDIO_F32, 1, NULL, simd_out, SDL_AUDIO_F32, 2, NULL, NULL, 1.0f);
+            SDL_memcpy(inplace_buf, in_buf, (size_t)n * sizeof(float));
+            ConvertAudio(n, inplace_buf, SDL_AUDIO_F32, 1, NULL, inplace_buf, SDL_AUDIO_F32, 2, NULL, NULL, 1.0f);
+            for (int i = 0; i < n * 2; ++i) {
+                CHECK(simd_out[i] == ref_out[i]);
+                CHECK(inplace_buf[i] == ref_out[i]);
+            }
+
+            /* 7.1 -> Stereo */
+            SDL_Convert71ToStereo(ref_out, in_buf, n);
+            ConvertAudio(n, in_buf, SDL_AUDIO_F32, 8, NULL, simd_out, SDL_AUDIO_F32, 2, NULL, NULL, 1.0f);
+            for (int i = 0; i < n * 2; ++i) {
+                CHECK(SDL_fabsf(simd_out[i] - ref_out[i]) < 1e-5f);
+            }
+
+            /* Gain adjustment across odd counts (AVX512/AVX/SSE/NEON paths) */
+            const float gain = 0.375f;
+            ConvertAudio(n, in_buf, SDL_AUDIO_F32, 2, NULL, simd_out, SDL_AUDIO_F32, 2, NULL, NULL, gain);
+            for (int i = 0; i < n * 2; ++i) {
+                CHECK(SDL_fabsf(simd_out[i] - (in_buf[i] * gain)) < 1e-6f);
+            }
+        }
+    }
+
+    /* 3. Polyphase Resampler (1ch, 2ch, 4ch, 8ch) upsample 44.1->48k and downsample 48->44.1k */
+    {
+        static const int ch_list[] = { 1, 2, 4, 8 };
+        static const int rate_pairs[][2] = { { 44100, 48000 }, { 48000, 44100 } };
+        float *in_pcm = (float *)SDL_malloc(2048u * 8u * sizeof(float));
+        float *out_pcm = (float *)SDL_malloc(4096u * 8u * sizeof(float));
+        REQUIRE(in_pcm && out_pcm);
+
+        for (size_t ci = 0; ci < SDL_arraysize(ch_list); ++ci) {
+            const int ch = ch_list[ci];
+            for (size_t ri = 0; ri < SDL_arraysize(rate_pairs); ++ri) {
+                const int src_hz = rate_pairs[ri][0];
+                const int dst_hz = rate_pairs[ri][1];
+                for (int i = 0; i < 2048; ++i) {
+                    for (int c = 0; c < ch; ++c) {
+                        const float phase = (float)c * 0.4f;
+                        in_pcm[i * ch + c] = 0.6f * SDL_sinf(2.0f * 3.14159265f * 440.0f * (float)i / (float)src_hz + phase);
+                    }
+                }
+                const SDL_AudioSpec src_spec = { SDL_AUDIO_F32, ch, src_hz };
+                const SDL_AudioSpec dst_spec = { SDL_AUDIO_F32, ch, dst_hz };
+                SDL_AudioStream *st = SDL_CreateAudioStream(&src_spec, &dst_spec);
+                REQUIRE(st != NULL);
+                CHECK(SDL_PutAudioStreamData(st, in_pcm, 2048 * ch * (int)sizeof(float)));
+                CHECK(SDL_FlushAudioStream(st));
+                const int got_bytes = SDL_GetAudioStreamData(st, out_pcm, 4096 * ch * (int)sizeof(float));
+                const int got_frames = got_bytes / (ch * (int)sizeof(float));
+                const int expected_frames = (int)(((Sint64)2048 * dst_hz) / src_hz);
+                CHECK(got_frames >= expected_frames - 4 && got_frames <= expected_frames + 4);
+
+                for (int c = 0; c < ch; ++c) {
+                    double sum_sq = 0.0;
+                    for (int i = 64; i < got_frames - 64; ++i) {
+                        const float v = out_pcm[i * ch + c];
+                        CHECK(!SDL_isnan(v) && !SDL_isinf(v));
+                        sum_sq += (double)v * (double)v;
+                    }
+                    const double rms = SDL_sqrt(sum_sq / (double)(got_frames - 128));
+                    /* Expected RMS of 0.6 * sin is 0.6 / sqrt(2) ~= 0.424 */
+                    CHECK(rms > 0.35 && rms < 0.50);
+                }
+                SDL_DestroyAudioStream(st);
+            }
+        }
+        SDL_free(in_pcm);
+        SDL_free(out_pcm);
+    }
+
+    /* 4. WAV Loader overflow hardening: huge RIFF/chunk sizes must fail cleanly */
+    {
+        static const Uint8 hostile_wav[] = {
+            'R', 'I', 'F', 'F', 0xFF, 0xFF, 0xFF, 0xFF,
+            'W', 'A', 'V', 'E',
+            'f', 'm', 't', ' ', 0x10, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x01, 0x00, 0x80, 0xBB, 0x00, 0x00,
+            0x00, 0x77, 0x01, 0x00, 0x02, 0x00, 0x10, 0x00,
+            'd', 'a', 't', 'a', 0xFF, 0xFF, 0xFF, 0xFF,
+            0x00, 0x00, 0x00, 0x00
+        };
+        SDL_IOStream *io = SDL_IOFromConstMem(hostile_wav, sizeof(hostile_wav));
+        REQUIRE(io != NULL);
+        SDL_AudioSpec spec;
+        Uint8 *buf = NULL;
+        Uint32 len = 0;
+        const bool ok = SDL_LoadWAV_IO(io, true, &spec, &buf, &len);
+        if (ok) {
+            /* If strictness allows truncated data chunk, len must never exceed remaining bytes (4) */
+            CHECK(len <= 4u);
+            SDL_free(buf);
+        }
+    }
+
+    /* 5. Dummy audio driver hint hardening: Inf timescale / huge sample_frames must not hang or overflow */
+    {
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        SDL_SetHint(SDL_HINT_AUDIO_DUMMY_TIMESCALE, "inf");
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "2147483647");
+        if (SDL_Init(SDL_INIT_AUDIO)) {
+            const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 48000 };
+            SDL_AudioDeviceID dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+            if (dev != 0) {
+                SDL_CloseAudioDevice(dev);
+            }
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        }
+        SDL_SetHint(SDL_HINT_AUDIO_DUMMY_TIMESCALE, NULL);
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, NULL);
+    }
+}
+
 static const RegressionCase cases[] = {
     { "close_device_while_destroying", close_device_while_destroying },
     { "mixer_and_f32_cvt_saturation_and_alignment", mixer_and_f32_cvt_saturation_and_alignment },
     { "resampler_extreme_rates_and_unaligned_chmap", resampler_extreme_rates_and_unaligned_chmap },
     { "audioqueue_atomic_oom_and_null_read", audioqueue_atomic_oom_and_null_read },
+    { "simd_channel_cvt_planar_interleave_resampler_and_hardening", simd_channel_cvt_planar_interleave_resampler_and_hardening },
     { NULL, NULL }
 };
 
