@@ -7,3 +7,9 @@ add_sdl_regression_test(hid_rumble
     CASES
         first_use_on_two_threads
 )
+
+add_sdl_regression_test(hid_rumble/nothreads
+    SOURCES regress_hid_rumble_nothreads.c
+    CASES
+        synchronous_rumble_without_threads
+)

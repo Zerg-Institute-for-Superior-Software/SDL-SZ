@@ -49,6 +49,7 @@ typedef struct SDL_HIDAPI_RumbleContext
     SDL_HIDAPI_RumbleRequest *requests_tail;
 } SDL_HIDAPI_RumbleContext;
 
+#ifndef SDL_THREADS_DISABLED
 #ifndef SDL_THREAD_SAFETY_ANALYSIS
 static
 #endif
@@ -159,9 +160,11 @@ static bool SDL_HIDAPI_StartRumbleThread(SDL_HIDAPI_RumbleContext *ctx)
     }
     return true;
 }
+#endif // !SDL_THREADS_DISABLED
 
 bool SDL_HIDAPI_LockRumble(void)
 {
+#ifndef SDL_THREADS_DISABLED
     SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
 
     // Not all callers have locked the joysticks, so another thread may be starting the rumble thread right now
@@ -174,11 +177,13 @@ bool SDL_HIDAPI_LockRumble(void)
     }
 
     SDL_LockMutex(SDL_HIDAPI_rumble_lock);
+#endif
     return true;
 }
 
 bool SDL_HIDAPI_GetPendingRumbleLocked(SDL_HIDAPI_Device *device, Uint8 **data, int **size, int *maximum_size)
 {
+#ifndef SDL_THREADS_DISABLED
     SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
     SDL_HIDAPI_RumbleRequest *request, *found;
 
@@ -194,6 +199,12 @@ bool SDL_HIDAPI_GetPendingRumbleLocked(SDL_HIDAPI_Device *device, Uint8 **data, 
         *maximum_size = sizeof(found->data);
         return true;
     }
+#else
+    (void)device;
+    (void)data;
+    (void)size;
+    (void)maximum_size;
+#endif
     return false;
 }
 
@@ -204,14 +215,16 @@ int SDL_HIDAPI_SendRumbleAndUnlock(SDL_HIDAPI_Device *device, const Uint8 *data,
 
 int SDL_HIDAPI_SendRumbleWithCallbackAndUnlock(SDL_HIDAPI_Device *device, const Uint8 *data, int size, SDL_HIDAPI_RumbleSentCallback callback, void *userdata)
 {
-    SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
     SDL_HIDAPI_RumbleRequest *request;
 
-    if (size > sizeof(request->data)) {
+    if (size <= 0 || (size_t)size > sizeof(request->data)) {
         SDL_HIDAPI_UnlockRumble();
-        SDL_SetError("Couldn't send rumble, size %d is greater than %d", size, (int)sizeof(request->data));
+        SDL_SetError("Couldn't send rumble, size %d is invalid (max %d)", size, (int)sizeof(request->data));
         return -1;
     }
+
+#ifndef SDL_THREADS_DISABLED
+    SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
 
     request = (SDL_HIDAPI_RumbleRequest *)SDL_calloc(1, sizeof(*request));
     if (!request) {
@@ -237,13 +250,29 @@ int SDL_HIDAPI_SendRumbleWithCallbackAndUnlock(SDL_HIDAPI_Device *device, const 
     SDL_HIDAPI_UnlockRumble();
 
     SDL_SignalSemaphore(ctx->request_sem);
+#else
+    (void)request;
+    SDL_HIDAPI_UnlockRumble();
+
+    if (device && device->dev) {
+#ifdef DEBUG_RUMBLE
+        HIDAPI_DumpPacket("Rumble packet: size = %d", data, size);
+#endif
+        SDL_hid_write(device->dev, data, size);
+    }
+    if (callback) {
+        callback(userdata);
+    }
+#endif
 
     return size;
 }
 
 void SDL_HIDAPI_UnlockRumble(void)
 {
+#ifndef SDL_THREADS_DISABLED
     SDL_UnlockMutex(SDL_HIDAPI_rumble_lock);
+#endif
 }
 
 int SDL_HIDAPI_SendRumble(SDL_HIDAPI_Device *device, const Uint8 *data, int size)
@@ -274,12 +303,14 @@ int SDL_HIDAPI_SendRumble(SDL_HIDAPI_Device *device, const Uint8 *data, int size
 
 void SDL_HIDAPI_QuitRumble(void)
 {
+#ifndef SDL_THREADS_DISABLED
     SDL_HIDAPI_RumbleContext *ctx = &rumble_context;
 
     if (SDL_ShouldQuit(&ctx->init)) {
         SDL_HIDAPI_StopRumbleThread(ctx);
         SDL_SetInitialized(&ctx->init, false);
     }
+#endif
 }
 
 #endif // SDL_JOYSTICK_HIDAPI

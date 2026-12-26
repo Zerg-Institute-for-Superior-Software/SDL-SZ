@@ -29,6 +29,9 @@
 #include "../SDL_sysjoystick.h"
 #include "../SDL_joystick_c.h"
 #include "../usb_ids.h"
+#ifdef SDL_JOYSTICK_HIDAPI
+#include "../hidapi/SDL_hidapijoystick_c.h"
+#endif
 
 
 // A linked list of available joysticks
@@ -153,7 +156,68 @@ static int SDL_GetEmscriptenOSID()
     });
 }
 
-EM_JS_DEPS(sdljoystick, "$stringToUTF8");
+EM_JS_DEPS(sdljoystick, "$stringToUTF8,$dynCall");
+
+static EM_BOOL Emscripten_JoyStickDisconnected(int eventType, const EmscriptenGamepadEvent *gamepadEvent, void *userData);
+
+#ifdef SDL_JOYSTICK_HIDAPI
+static void SDL_WebHID_DisconnectEmscriptenGamepad(int device_index)
+{
+    EmscriptenGamepadEvent gamepadState;
+    if (emscripten_get_gamepad_status(device_index, &gamepadState) == EMSCRIPTEN_RESULT_SUCCESS) {
+        Emscripten_JoyStickDisconnected(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &gamepadState, NULL);
+    }
+}
+
+static void SDL_RequestWebHIDDevice(Uint16 vendor, Uint16 product, int device_index)
+{
+    Uint16 product2 = 0;
+    if (vendor == USB_VENDOR_NINTENDO && product == USB_PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) {
+        product = USB_PRODUCT_NINTENDO_SWITCH_JOYCON_LEFT;
+        product2 = USB_PRODUCT_NINTENDO_SWITCH_JOYCON_RIGHT;
+    }
+
+    MAIN_THREAD_EM_ASM({
+        if (typeof navigator === 'undefined' || !('hid' in navigator) || !navigator['hid'] ||
+            typeof navigator['hid']['requestDevice'] !== 'function') {
+            return;
+        }
+        const filters = ([({ 'vendorId': $0, 'productId': $1 })]);
+        if ($4) {
+            filters.push(({ 'vendorId': $0, 'productId': $4 }));
+        }
+        let requested = false;
+        const doRequest = function() {
+            if (requested) {
+                return;
+            }
+            requested = true;
+            if (typeof window !== 'undefined' && typeof window['removeEventListener'] === 'function') {
+                window['removeEventListener']('pointerdown', doRequest);
+                window['removeEventListener']('keydown', doRequest);
+            }
+            Promise.resolve(navigator['hid']['requestDevice']({ 'filters': filters })).then(function(devices) {
+                if (!Array.isArray(devices) || devices.length === 0) {
+                    return;
+                }
+                const wh = Module['SDL3'] && Module['SDL3']['webhid'];
+                if (wh && typeof wh['registerDevice'] === 'function') {
+                    for (let i = 0; i < devices.length; ++i) {
+                        wh['registerDevice'](devices[i]);
+                    }
+                }
+                dynCall('vi', $2, [$3]);
+            }).catch(function() {});
+        };
+        if (navigator['userActivation'] && navigator['userActivation']['isActive']) {
+            doRequest();
+        } else if (typeof window !== 'undefined' && typeof window['addEventListener'] === 'function') {
+            window['addEventListener']('pointerdown', doRequest, { 'once': true });
+            window['addEventListener']('keydown', doRequest, { 'once': true });
+        }
+    }, (int)vendor, (int)product, SDL_WebHID_DisconnectEmscriptenGamepad, device_index, (int)product2);
+}
+#endif // SDL_JOYSTICK_HIDAPI
 
 static void SDL_GetEmscriptenNormalizedName(int device_index, char *out, int length)
 {
@@ -260,6 +324,12 @@ static EM_BOOL Emscripten_JoyStickConnected(int eventType, const EmscriptenGamep
     vendor = SDL_GetEmscriptenJoystickVendor(gamepadEvent->index);
     product = SDL_GetEmscriptenJoystickProduct(gamepadEvent->index);
     is_xinput = SDL_IsEmscriptenJoystickXInput(gamepadEvent->index);
+
+#ifdef SDL_JOYSTICK_HIDAPI
+    if (vendor && product && HIDAPI_IsDeviceSupported(vendor, product, 0, "")) {
+        SDL_RequestWebHIDDevice(vendor, product, gamepadEvent->index);
+    }
+#endif
     
     os_id = SDL_GetEmscriptenOSID();
     subtype = os_id;

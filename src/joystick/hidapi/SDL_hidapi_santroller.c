@@ -259,8 +259,8 @@ static bool HIDAPI_DriverSantroller_IsSupportedDevice(SDL_HIDAPI_Device *device,
     // Santroller devices can expose a config-only interface if none of their profiles match, so we only consider devices that present themselves as gamepads
     return vendor_id == USB_VENDOR_PID_CODES &&
         (product_id == USB_PRODUCT_SANTROLLER_SANTROLLER || product_id == USB_PRODUCT_SANTROLLER_SANTROLLER_V2) &&
-        device->usage_page == USB_USAGEPAGE_GENERIC_DESKTOP &&
-        device->usage == USB_USAGE_GENERIC_GAMEPAD;
+        (!device || (device->usage_page == USB_USAGEPAGE_GENERIC_DESKTOP &&
+        device->usage == USB_USAGE_GENERIC_GAMEPAD));
 }
 
 static bool HIDAPI_DriverSantroller_InitDevice(SDL_HIDAPI_Device *device)

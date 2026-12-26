@@ -1151,6 +1151,368 @@ async function clipboardAsyncRaces() {
     check('clearInterval called once', page.clearedIntervals.length, 1);
 }
 
+//
+// WebHID HIDAPI
+//
+
+class FakeWebHIDDevice {
+    constructor(opts) {
+        this.vendorId = opts.vendorId;
+        this.productId = opts.productId;
+        this.productName = opts.productName;
+        this.collections = opts.collections;
+        this.opened = !!opts.opened;
+        this.listeners = new Map();
+        this.sentReports = [];
+        this.sentFeatureReports = [];
+        this.featureResponses = opts.featureResponses || {};
+        this.closeCount = 0;
+        this.openCount = 0;
+    }
+
+    addEventListener(type, fn) {
+        if (!this.listeners.has(type)) {
+            this.listeners.set(type, new Set());
+        }
+        this.listeners.get(type).add(fn);
+    }
+
+    removeEventListener(type, fn) {
+        if (this.listeners.has(type)) {
+            this.listeners.get(type).delete(fn);
+        }
+    }
+
+    listenerCount(type) {
+        return this.listeners.has(type) ? this.listeners.get(type).size : 0;
+    }
+
+    emitInputReport(reportId, bytes) {
+        const arr = new Uint8Array(bytes);
+        const view = new DataView(arr.buffer);
+        const set = this.listeners.get('inputreport');
+        if (set) {
+            for (const fn of [...set]) {
+                fn({ device: this, reportId, data: view });
+            }
+        }
+    }
+
+    async open() {
+        this.openCount++;
+        this.opened = true;
+    }
+
+    async close() {
+        this.closeCount++;
+        this.opened = false;
+    }
+
+    async sendReport(reportId, data) {
+        this.sentReports.push({ reportId, data: Array.from(data) });
+    }
+
+    async sendFeatureReport(reportId, data) {
+        this.sentFeatureReports.push({ reportId, data: Array.from(data) });
+    }
+
+    async receiveFeatureReport(reportId) {
+        const bytes = this.featureResponses[reportId] || [reportId, 0x11, 0x22, 0x33, 0x44];
+        const arr = new Uint8Array(bytes);
+        return new DataView(arr.buffer);
+    }
+}
+
+class WebHIDPage extends Page {
+    constructor(platform, initialDevices, withHid = true) {
+        const hidListeners = new Map();
+        const hidDevices = initialDevices ? [...initialDevices] : [];
+        const nav = withHid ? {
+            hid: {
+                getDevices: async () => [...hidDevices],
+                addEventListener(type, fn) {
+                    if (!hidListeners.has(type)) {
+                        hidListeners.set(type, new Set());
+                    }
+                    hidListeners.get(type).add(fn);
+                },
+                removeEventListener(type, fn) {
+                    if (hidListeners.has(type)) {
+                        hidListeners.get(type).delete(fn);
+                    }
+                },
+            },
+        } : {};
+        super(platform, { navigator: nav });
+        this.hidListeners = hidListeners;
+        this.hidDevices = hidDevices;
+        this.globals.HEAPU8 = new Proxy(this.heap.bytes, {
+            get: (bytes, prop) => {
+                if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+                    return bytes[Number(prop) - this.heap.base];
+                }
+                return bytes[prop];
+            },
+            set: (bytes, prop, val) => {
+                bytes[Number(prop) - this.heap.base] = val;
+                return true;
+            },
+        });
+        this.globals.stringToUTF32 = (str, outPtr, maxBytes) => {
+            const view = new DataView(this.heap.memory, outPtr - this.heap.base, maxBytes);
+            let offset = 0;
+            for (const ch of str) {
+                if (offset + 8 > maxBytes) {
+                    break;
+                }
+                view.setUint32(offset, ch.codePointAt(0), true);
+                offset += 4;
+            }
+            if (offset + 4 <= maxBytes) {
+                view.setUint32(offset, 0, true);
+            }
+        };
+    }
+
+    readUTF32(ptr, maxChars) {
+        const view = new DataView(this.heap.memory, ptr - this.heap.base, maxChars * 4);
+        let out = '';
+        for (let i = 0; i < maxChars; ++i) {
+            const cp = view.getUint32(i * 4, true);
+            if (cp === 0) {
+                break;
+            }
+            out += String.fromCodePoint(cp);
+        }
+        return out;
+    }
+
+    emitHidEvent(type, device) {
+        const set = this.hidListeners.get(type);
+        if (set) {
+            for (const fn of [...set]) {
+                fn({ device });
+            }
+        }
+    }
+
+    hidInit() {
+        return this.runBlock(this.blocks('hid_init')[0], {});
+    }
+
+    hidExit() {
+        return this.runBlock(this.blocks('hid_exit')[0], {});
+    }
+
+    hidEnumerateCount() {
+        return this.runBlock(this.blocks('hid_enumerate')[0], {});
+    }
+
+    hidEnumerateIdAt(idx) {
+        return this.runBlock(this.blocks('hid_enumerate')[1], { idx });
+    }
+
+    createDeviceInfo(deviceId) {
+        const blocks = this.blocks('create_device_info_for_device');
+        const exists = this.runBlock(blocks[0], { device_id: deviceId });
+        if (!exists) {
+            return null;
+        }
+        const vendorId = this.runBlock(blocks[1], { device_id: deviceId });
+        const productId = this.runBlock(blocks[2], { device_id: deviceId });
+        const strPtr = this.heap.malloc(512);
+        this.runBlock(blocks[3], {
+            device_id: deviceId,
+            product_string: strPtr,
+            '(int)sizeof(product_string)': 512,
+        });
+        const productName = this.readUTF32(strPtr, 128);
+        this.heap.free(strPtr);
+        const usagePage = this.runBlock(blocks[4], { device_id: deviceId });
+        const usage = this.runBlock(blocks[5], { device_id: deviceId });
+        const inputReports = this.runBlock(blocks[6], { device_id: deviceId });
+        return { vendorId, productId, productName, usagePage, usage, inputReports };
+    }
+
+    openPath(deviceId) {
+        return this.runBlock(this.blocks('hid_open_path')[0], { device_id: deviceId });
+    }
+
+    writeReport(deviceId, reportId, payloadBytes) {
+        const ptr = this.heap.malloc(Math.max(1, payloadBytes.length));
+        payloadBytes.forEach((b, i) => { this.heap.bytes[ptr - this.heap.base + i] = b; });
+        const res = this.runBlock(this.blocks('hid_write')[0], {
+            'dev->device_id': deviceId,
+            '(int)data[0]': reportId,
+            'data + 1': ptr,
+            'length - 1': this.pointer(payloadBytes.length),
+        });
+        this.heap.free(ptr);
+        return res;
+    }
+
+    readReport(deviceId, maxLen) {
+        const guardLen = maxLen + 4;
+        const ptr = this.heap.malloc(guardLen);
+        this.heap.bytes.fill(0xCC, ptr - this.heap.base, ptr - this.heap.base + guardLen);
+        const res = this.runBlock(this.blocks('hid_read_timeout')[0], {
+            'dev->device_id': deviceId,
+            data: ptr,
+            length: this.pointer(maxLen),
+        });
+        const out = res > 0 ? Array.from(this.heap.bytes.slice(ptr - this.heap.base, ptr - this.heap.base + res)) : [];
+        // Sentinel bytes beyond maxLen must stay untouched
+        for (let i = maxLen; i < guardLen; ++i) {
+            check(`read guard byte ${i}`, this.heap.bytes[ptr - this.heap.base + i], 0xCC);
+        }
+        this.heap.free(ptr);
+        return { res, out };
+    }
+
+    sendFeature(deviceId, reportId, payloadBytes) {
+        const ptr = this.heap.malloc(Math.max(1, payloadBytes.length));
+        payloadBytes.forEach((b, i) => { this.heap.bytes[ptr - this.heap.base + i] = b; });
+        const res = this.runBlock(this.blocks('hid_send_feature_report')[0], {
+            'dev->device_id': deviceId,
+            '(int)data[0]': reportId,
+            'data + 1': ptr,
+            'length - 1': this.pointer(payloadBytes.length),
+        });
+        this.heap.free(ptr);
+        return res;
+    }
+
+    getFeature(deviceId, reportId, maxLen) {
+        const guardLen = maxLen + 4;
+        const ptr = this.heap.malloc(guardLen);
+        this.heap.bytes.fill(0xDD, ptr - this.heap.base, ptr - this.heap.base + guardLen);
+        const res = this.runBlock(this.blocks('hid_get_feature_report')[0], {
+            'dev->device_id': deviceId,
+            report_id: reportId,
+            data: ptr,
+            length: this.pointer(maxLen),
+        });
+        const out = res > 0 ? Array.from(this.heap.bytes.slice(ptr - this.heap.base, ptr - this.heap.base + res)) : [];
+        for (let i = maxLen; i < guardLen; ++i) {
+            check(`feature guard byte ${i}`, this.heap.bytes[ptr - this.heap.base + i], 0xDD);
+        }
+        this.heap.free(ptr);
+        return { res, out };
+    }
+
+    closePath(deviceId) {
+        this.runBlock(this.blocks('hid_close')[0], { 'dev->device_id': deviceId });
+    }
+}
+
+async function webhidWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        const pad = new FakeWebHIDDevice({
+            vendorId: 0x054C,
+            productId: 0x0CE6,
+            productName: 'DualSense Test',
+            collections: [{ usagePage: 0x01, usage: 0x05, inputReports: [1, 2, 3] }],
+            featureResponses: { 0x05: [0x05, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE] },
+        });
+        const emptyColPad = new FakeWebHIDDevice({
+            vendorId: 0x057E,
+            productId: 0x2009,
+            productName: 'EmptyCollections',
+            collections: [],
+        });
+
+        const page = new WebHIDPage(platform, [pad, emptyColPad]);
+        check(`${platform}: hidInit supported`, page.hidInit(), 1);
+        await runPromises();
+
+        check(`${platform}: enumerate count`, page.hidEnumerateCount(), 2);
+        const id1 = page.hidEnumerateIdAt(0);
+        const id2 = page.hidEnumerateIdAt(1);
+        const info1 = page.createDeviceInfo(id1);
+        check(`${platform}: info1 vendor`, info1.vendorId, 0x054C);
+        check(`${platform}: info1 product`, info1.productId, 0x0CE6);
+        check(`${platform}: info1 name`, info1.productName, 'DualSense Test');
+        check(`${platform}: info1 usage`, [info1.usagePage, info1.usage], [0x01, 0x05]);
+
+        const info2 = page.createDeviceInfo(id2);
+        check(`${platform}: empty collections safe`, [info2.usagePage, info2.usage, info2.inputReports], [0, 0, 0]);
+
+        check(`${platform}: openPath`, page.openPath(id1), 1);
+        await runPromises();
+        check(`${platform}: device opened`, pad.opened, true);
+        check(`${platform}: inputreport listener attached`, pad.listenerCount('inputreport'), 1);
+
+        // Emit input report and read back (full and truncated)
+        pad.emitInputReport(0x01, [0x10, 0x20, 0x30]);
+        pad.emitInputReport(0x02, [0x40, 0x50, 0x60, 0x70]);
+        check(`${platform}: read full`, page.readReport(id1, 8), { res: 4, out: [0x01, 0x10, 0x20, 0x30] });
+        check(`${platform}: read clamped`, page.readReport(id1, 3), { res: 3, out: [0x02, 0x40, 0x50] });
+        check(`${platform}: read empty`, page.readReport(id1, 8), { res: 0, out: [] });
+
+        // Write output + feature reports
+        check(`${platform}: writeReport`, page.writeReport(id1, 0x02, [0x99, 0x88]), 3);
+        check(`${platform}: sentReports`, pad.sentReports, [{ reportId: 0x02, data: [0x99, 0x88] }]);
+        check(`${platform}: sendFeature`, page.sendFeature(id1, 0x09, [0x77]), 2);
+        check(`${platform}: sentFeatureReports`, pad.sentFeatureReports, [{ reportId: 0x09, data: [0x77] }]);
+
+        // Async receiveFeatureReport + strictly clamped read (6 bytes response into 4-byte buffer!)
+        check(`${platform}: getFeature first call starts async`, page.getFeature(id1, 0x05, 4), { res: -1, out: [] });
+        await runPromises();
+        check(`${platform}: getFeature second call clamped`, page.getFeature(id1, 0x05, 4), { res: 4, out: [0x05, 0xAA, 0xBB, 0xCC] });
+
+        // Close removes listener so subsequent inputreport events do not queue or throw
+        page.closePath(id1);
+        await runPromises();
+        check(`${platform}: listener removed on close`, pad.listenerCount('inputreport'), 0);
+        check(`${platform}: device closed`, pad.opened, false);
+        pad.emitInputReport(0x03, [0xFF]);
+        check(`${platform}: read after close returns -1`, page.readReport(id1, 8).res, -1);
+
+        page.hidExit();
+        check(`${platform}: connect listener removed on exit`, page.hidListeners.get('connect').size, 0);
+        check(`${platform}: disconnect listener removed on exit`, page.hidListeners.get('disconnect').size, 0);
+    }
+}
+
+async function webhidLifecycleAndBounds() {
+    // Browser without WebHID returns 0 cleanly
+    const noHid = new WebHIDPage('wasm32', [], false);
+    check('no WebHID returns 0', noHid.hidInit(), 0);
+
+    // Hotplug connect/disconnect + bounded 64-report FIFO queue eviction
+    const pad = new FakeWebHIDDevice({
+        vendorId: 0x045E,
+        productId: 0x02EA,
+        productName: 'HotplugPad',
+        collections: [{ usagePage: 0x01, usage: 0x05, inputReports: [1, 2, 3, 4, 5] }],
+    });
+    const page = new WebHIDPage('wasm32', []);
+    check('hidInit ok', page.hidInit(), 1);
+    await runPromises();
+    check('initially empty', page.hidEnumerateCount(), 0);
+
+    page.emitHidEvent('connect', pad);
+    check('after connect count=1', page.hidEnumerateCount(), 1);
+    const id = page.hidEnumerateIdAt(0);
+    check('open hotplug device', page.openPath(id), 1);
+    await runPromises();
+
+    // Push 80 reports; queue cap is 64 so oldest 16 (0..15) must be evicted!
+    for (let i = 0; i < 80; ++i) {
+        pad.emitInputReport(0x01, [i]);
+    }
+    const first = page.readReport(id, 4);
+    check('queue evicted oldest 16', first, { res: 2, out: [0x01, 16] });
+
+    // Disconnect removes listener and invalidates handle
+    page.emitHidEvent('disconnect', pad);
+    check('listener cleaned up on disconnect', pad.listenerCount('inputreport'), 0);
+    check('after disconnect count=0', page.hidEnumerateCount(), 0);
+    check('read after disconnect returns -1', page.readReport(id, 4).res, -1);
+
+    page.hidExit();
+}
+
 const CASES = {
     clipboard_async_races: clipboardAsyncRaces,
     clipboard_wasm64: clipboardWasm64,
@@ -1166,6 +1528,8 @@ const CASES = {
     dummy_audio_wasm64: dummyAudioWasm64,
     microphone_allowed_after_close: microphoneAllowedAfterClose,
     start_wasm64: startWasm64,
+    webhid_lifecycle_and_bounds: webhidLifecycleAndBounds,
+    webhid_wasm64: webhidWasm64,
 };
 
 async function runCase(name) {

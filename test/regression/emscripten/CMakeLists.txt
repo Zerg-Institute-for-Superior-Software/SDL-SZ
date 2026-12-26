@@ -48,9 +48,17 @@ add_sdl_regression_script(emscripten/javascript
         dummy_audio_wasm64
         microphone_allowed_after_close
         start_wasm64
+        webhid_lifecycle_and_bounds
+        webhid_wasm64
 )
 # There is nothing to compile, but it can be built by name like the other tests
 add_custom_target(regress_emscripten_javascript)
+
+add_emscripten_regression_test(hidapi
+    CASES
+        init_and_enumerate_filter
+        open_null_serial_and_invalid_paths
+)
 
 add_emscripten_regression_test(power
     CASES

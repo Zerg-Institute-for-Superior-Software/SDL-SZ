@@ -32,6 +32,7 @@ SOURCES = {
     "src/audio/dummy/SDL_dummyaudio.c": [],
     "src/audio/emscripten/SDL_emscriptenaudio.c": ["-DSDL_AUDIO_DRIVER_EMSCRIPTEN=1"],
     "src/dialog/emscripten/SDL_emscriptendialog.c": [],
+    "src/hidapi/emscripten/hid.c": [],
     "src/main/emscripten/SDL_sysmain_runapp.c": ['-DSDL_EMSCRIPTEN_PERSISTENT_PATH_STRING="/saves"'],
     "src/video/emscripten/SDL_emscriptenevents.c": ["-DSDL_VIDEO_DRIVER_EMSCRIPTEN=1"],
     "src/video/emscripten/SDL_emscriptenmouse.c": ["-DSDL_VIDEO_DRIVER_EMSCRIPTEN=1"],
