@@ -197,7 +197,7 @@ static SDL_INLINE int get_texel(Sint64 pos, Sint64 area)
 
 /* Exact analytical per-scanline horizontal span [x_start, x_end] clipping for
  * the 3 linear edge functions (w0 + bias_w0 + x * d2d1_y >= 0, etc.). */
-static SDL_FORCE_INLINE bool compute_triangle_span(
+SDL_FORCE_INLINE bool compute_triangle_span(
     Sint64 w0, Sint64 dw0, Sint64 w1, Sint64 dw1, Sint64 w2, Sint64 dw2,
     int max_w, int *out_start, int *out_end)
 {
@@ -251,12 +251,12 @@ static SDL_FORCE_INLINE bool compute_triangle_span(
     return true;
 }
 
-static SDL_FORCE_INLINE Uint32 tri_div255_u32(Uint32 v)
+SDL_FORCE_INLINE Uint32 tri_div255_u32(Uint32 v)
 {
     return (v + 1u + ((v + 1u) >> 8)) >> 8;
 }
 
-static SDL_FORCE_INLINE Uint32 tri_div255_wide(Uint32 v)
+SDL_FORCE_INLINE Uint32 tri_div255_wide(Uint32 v)
 {
     return (Uint32)(((Uint64)v * 0x80808081ULL) >> 39);
 }

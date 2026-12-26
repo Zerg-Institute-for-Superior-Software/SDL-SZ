@@ -2148,7 +2148,7 @@ static const char sdl_digits200[200] = {
     '9','0','9','1','9','2','9','3','9','4','9','5','9','6','9','7','9','8','9','9'
 };
 
-static SDL_FORCE_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
+SDL_FORCE_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
 {
     char *p = end;
     while (val >= 100000000ULL) {
@@ -2178,7 +2178,7 @@ static SDL_FORCE_INLINE size_t sdl_u64_to_dec_rev(Uint64 val, char *end)
     return (size_t)(end - p);
 }
 
-static SDL_FORCE_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out_len, const char *src, size_t n)
+SDL_FORCE_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out_len, const char *src, size_t n)
 {
     const size_t pos = *out_len;
     if (pos < limit) {
@@ -2191,7 +2191,7 @@ static SDL_FORCE_INLINE void sdl_fast_emit(char *text, size_t limit, size_t *out
     *out_len = pos + n;
 }
 
-static SDL_FORCE_INLINE void sdl_fast_emit_rep(char *text, size_t limit, size_t *out_len, char ch, size_t n)
+SDL_FORCE_INLINE void sdl_fast_emit_rep(char *text, size_t limit, size_t *out_len, char ch, size_t n)
 {
     const size_t pos = *out_len;
     if (pos < limit) {

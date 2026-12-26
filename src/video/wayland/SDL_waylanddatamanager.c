@@ -1061,7 +1061,7 @@ static void data_device_handle_leave(void *data, struct wl_data_device *wl_data_
     Wayland_DataDevice *data_device = data;
 
     if (data_device->drag_offer) {
-        SDL_WaylandDataOffer *drag_offer = data_device->drag_offer;
+        Wayland_DataOffer *drag_offer = data_device->drag_offer;
         const uint32_t offer_id = WAYLAND_wl_proxy_get_id((struct wl_proxy *)drag_offer->offer);
         const uint32_t drag_serial = data_device->drag_serial;
         data_device->drag_offer = NULL;

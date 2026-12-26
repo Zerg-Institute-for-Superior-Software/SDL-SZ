@@ -57,7 +57,7 @@ static void *SDL_properties_fast[SDL_PROPERTIES_FAST_SLOTS];
 static SDL_AtomicU32 SDL_last_properties_id;
 static SDL_AtomicU32 SDL_global_properties;
 
-static SDL_FORCE_INLINE SDL_Properties *SDL_LookupProperties(SDL_PropertiesID props)
+SDL_FORCE_INLINE SDL_Properties *SDL_LookupProperties(SDL_PropertiesID props)
 {
     if (props < SDL_PROPERTIES_FAST_SLOTS) {
         return (SDL_Properties *)SDL_AtomicLoadPtrAcquire(&SDL_properties_fast[props]);
@@ -680,7 +680,7 @@ bool SDL_HasProperty(SDL_PropertiesID props, const char *name)
     return (SDL_GetPropertyType(props, name) != SDL_PROPERTY_TYPE_INVALID);
 }
 
-static SDL_FORCE_INLINE bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL_Properties **properties)
+SDL_FORCE_INLINE bool SDL_SetupPropertyQuery(SDL_PropertiesID props, const char *name, SDL_Properties **properties)
 {
     if (!props || !SDL_properties) {
         return false;
@@ -699,7 +699,7 @@ static SDL_FORCE_INLINE bool SDL_SetupPropertyQuery(SDL_PropertiesID props, cons
     return true;
 }
 
-static SDL_FORCE_INLINE void SDL_CleanupPropertyQuery(SDL_Properties *properties)
+SDL_FORCE_INLINE void SDL_CleanupPropertyQuery(SDL_Properties *properties)
 {
     SDL_UnlockMutex(properties->lock);
 }
