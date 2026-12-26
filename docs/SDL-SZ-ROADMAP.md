@@ -15,7 +15,7 @@ We audited **1,342+ upstream `libsdl-org/SDL` items** (all open PRs, open issues
 | Metric | Count |
 |---|---:|
 | Total upstream items audited (incl. post-fork delta through `a110e7f881`) | 1,342 |
-| **Resolved by SDL-SZ Engineering Commits** | **122** |
+| **Resolved by SDL-SZ Engineering Commits** | **133** |
 | Confirmed already resolved in SDL-SZ baseline, upstream sync (`bd504276d2`), & backlog epics | **121** |
 | — Skipped during initial triage | 8 |
 | — Standalone issues closed as already fixed on codebase audit | 27 |
@@ -23,17 +23,17 @@ We audited **1,342+ upstream `libsdl-org/SDL` items** (all open PRs, open issues
 | Duplicates, superseded PRs, and invalid/retracted items pruned | **30** |
 | — Closed standalone duplicates & obsolete/flawed PRs | 13 |
 | — Consolidated/retired epic items (excl. 14 promoted to M6 standalone) | 17 |
-| **Active Open Standalone GitHub Issues** ([M6](#m6-backlog-execution-platform-hardening--upstream-sync-14); M1–M5 closed) | **14** |
+| **Active Open Standalone GitHub Issues** ([M6](#m6-backlog-execution-platform-hardening--upstream-sync-3); M1–M5 closed) | **3** |
 | **Active Subsystem Backlog Epics** (0 open PRs remaining; Epics `#158`, `#161`, `#164`, `#165`, `#166` closed) | **11** (122 open items) |
-| **Total Active Tracked Items** | **136** |
+| **Total Active Tracked Items** | **125** |
 
 ### Active Priority Breakdown
 
 | Priority | Standalone Issues (M6) | Backlog Epic Items | Total Active |
 |---|---:|---:|---:|
 | `critical` | 0 | 0 | **0** |
-| `high` | 7 | 0 | **7** |
-| `medium` | 7 | 100 | **107** |
+| `high` | 3 | 0 | **3** |
+| `medium` | 0 | 100 | **100** |
 | `low` | 0 | 22 | **22** |
 
 ### Execution Milestones
@@ -45,7 +45,7 @@ We audited **1,342+ upstream `libsdl-org/SDL` items** (all open PRs, open issues
 | [M3: Platform Reliability](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/3) | Closed | 0 | High-impact Win32, Linux, Apple, Android, Web, and Audio backend stability fixes (36 shipped). |
 | [M4: Modern APIs & Features](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/4) | Closed | 0 | New cross-platform capabilities, external graphics interop, and ecosystem features (25 shipped). |
 | [M5: SDL-SZ Moonshots & Next-Gen Architecture](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/5) | Closed | 0 | Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation (10 shipped). |
-| [M6: Backlog Execution, Platform Hardening & Upstream Sync](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/6) | **Open** | **14** | Next-wave high-impact robustness, efficiency, and modern API work promoted from Subsystem Backlog Epics alongside ongoing upstream SDL3 delta hardening. |
+| [M6: Backlog Execution, Platform Hardening & Upstream Sync](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/milestone/6) | **Open** | **3** | Next-wave high-impact robustness, efficiency, and modern API work promoted from Subsystem Backlog Epics alongside ongoing upstream SDL3 delta hardening (11 shipped, 3 open). |
 
 ### Upstream Milestones Snapshot (`libsdl-org/SDL` at Fork Time)
 
@@ -59,7 +59,7 @@ We audited **1,342+ upstream `libsdl-org/SDL` items** (all open PRs, open issues
 
 ---
 
-## Shipped in SDL-SZ Engineering Waves (122 Resolved)
+## Shipped in SDL-SZ Engineering Waves (133 Resolved)
 
 Issues resolved directly on SDL-SZ `main` with regression tests and verification receipts:
 
@@ -187,6 +187,17 @@ Issues resolved directly on SDL-SZ `main` with regression tests and verification
 | [#150](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/150) | [#4909](https://github.com/libsdl-org/SDL/pull/4909) | `7881ee92c7` | Add zero-copy OpenGLES2 DMA-BUF texture import (`SDL_PROP_TEXTURE_CREATE_OPENGLES2_DMABUF_*`, `SDL_EGL_CreateDMABufImage()`, dynamic `glEGLImageTargetTexture2DOES`, DRM modifiers, YUV colorspace/range hints, clean `EGLImageKHR` teardown); `30/30` `regression/render_gl/*` (`gles2_dmabuf_texture_import`) pass under Clang 18 ASan+UBSan+LSan. |
 | [#117](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/117) | [#4467](https://github.com/libsdl-org/SDL/pull/4467) | `b4f6c31fc2` | Fix 16.16 fixed-point shifts in `drm_atomic_set_plane_props()` and implement aspect-ratio-preserving centered atomic KMSDRM hardware fullscreen plane scaling (pillarbox & letterbox, atomic first-frame modeset, `SDL_HINT_KMSDRM_ATOMIC_SCALING`); `31/31` `regression/kmsdrm/*` (`atomic_hardware_fullscreen_scaling`) pass under Clang 18 ASan+UBSan+LSan. |
 | [#33](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/33) | [#14925](https://github.com/libsdl-org/SDL/issues/14925) | `5aa1c65cbb` | Bind `SDL_MainThreadID` explicitly to `mSDLThread` in `nativeInitMainThread()` and marshal Android `SDLActivity`/`SDLInputConnection`/`SDLControllerManager` JNI callbacks via a thread-safe FIFO command queue drained on the SDL main C thread in `Android_PumpEvents()`, `Android_VideoInit()`, and `Android_WaitActiveAndLockActivity()`; `28/28` Android regression tests (Clang 18 ASan+UBSan+LSan + JDK 21) and `check_android_jni.py` pass. |
+| [#297](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/297) | [#12920](https://github.com/libsdl-org/SDL/issues/12920) | `8b5b2ad8f0` | Track per-keyboard pressed-scancode bitsets in `SDL_keyboard.c` (4 inline slots + overflow) so simultaneous multi-keyboard presses/releases emit every `KEY_UP` with accurate `event.key.which` and keep global keystate held until all keyboards release; `event_loop/multi_keyboard_simultaneous_release` passes across all 13 local CI configs. |
+| [#298](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/298) | [#14361](https://github.com/libsdl-org/SDL/issues/14361) | `8b5b2ad8f0` | Classify `INPUT_PROP_POINTER` (`!INPUT_PROP_DIRECT`) evdev touchpads as `SDL_UDEV_DEVICE_TOUCHPAD` and route them in `SDL_evdev.c` as relative mouse + 2-finger smooth scroll instead of absolute touchscreens; `evdev/touchpad_relative_and_scroll` passes on Linux GCC & Clang ASan+UBSan. |
+| [#299](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/299) | [#11363](https://github.com/libsdl-org/SDL/issues/11363) | `8b5b2ad8f0` | Save and restore WebGPU fragment uniform slot 0 across `WEBGPU_Blit()` (including across uniform-buffer rollover boundaries); `gpu_webgpu/blit_preserves_fragment_uniform_slot0` passes across all platforms. |
+| [#300](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/300) | [#12311](https://github.com/libsdl-org/SDL/issues/12311) | `8b5b2ad8f0` | Allow `fragment_shader == NULL` in `SDL_CreateGPUGraphicsPipeline` when `num_color_targets == 0` across `SDL_gpu` frontend, shader hot-reload, D3D12, Vulkan, Metal, and WebGPU; `gpu_frontend/optional_fragment_shader`, `gpu_webgpu/depth_only_without_fragment_shader`, and `gpu_hotreload/depth_only_pipeline_hotreload_without_fragment_shader` pass across all platforms. |
+| [#301](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/301) | [#12539](https://github.com/libsdl-org/SDL/issues/12539) | `8b5b2ad8f0` | Apply `MAILBOX >= 3` preference before clamping to `[minImageCount, maxImageCount]` in `VULKAN_INTERNAL_CalculateSwapchainImageCount()`, preventing `VUID-VkSwapchainCreateInfoKHR-minImageCount-01272` when `maxImageCount == 2`; `gpu_vulkan_swapchain/mailbox_respects_max_image_count` passes across all platforms. |
+| [#302](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/302) | [#15490](https://github.com/libsdl-org/SDL/issues/15490) | `8b5b2ad8f0` | Detect all-zero-alpha color cursors in Win32 `WriteIconSurface()` and emit pure transparent 1bpp cursors (`AND=0xFF, XOR=0x00`) while preserving explicit monochrome XOR inversion; `win_mouse/transparent_color_cursor` passes on MSVC x64/x86, `clang-cl`, and MinGW64. |
+| [#303](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/303) | [#14153](https://github.com/libsdl-org/SDL/issues/14153) | `8b5b2ad8f0` | Re-apply hidden/relative cursor visibility state in `WIN_UpdateFocus()` upon regaining keyboard focus without waiting for mouse motion; verified across MSVC x64/x86, `clang-cl`, MinGW64, and MSBuild `SDL.sln` x64/Win32. |
+| [#304](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/304) | [#15684](https://github.com/libsdl-org/SDL/issues/15684) | `8b5b2ad8f0` | Guard `eglBindAPI()` against `apitype == 0` in `SDL_EGL_MakeCurrent()`; `wayland_window/*` asserts `fake_egl_bad_bind_api_calls == 0` on Linux GCC, Clang ASan+UBSan, and FreeBSD. |
+| [#305](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/305) | [#15380](https://github.com/libsdl-org/SDL/issues/15380) | `8b5b2ad8f0` | Retry `wl_display_flush()` in a timeout-aware loop on `EAGAIN` in `Wayland_WaitEventTimeout()` and flush after cursor updates in `Wayland_ShowCursor()`; verified across Linux GCC, Clang ASan+UBSan, and FreeBSD 15.1. |
+| [#306](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/306) | [#13297](https://github.com/libsdl-org/SDL/issues/13297) | `8b5b2ad8f0` | Prefer `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` over `clock_gettime()` on Apple platforms in `src/timer/unix/SDL_systimer.c`. |
+| [#309](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/309) | [#16233](https://github.com/libsdl-org/SDL/issues/16233) | `8b5b2ad8f0` | Emit immediate `PROXIMITY_OUT` on `ACTION_CANCEL` and deferred `PROXIMITY_OUT` on `ACTION_UP`/`ACTION_POINTER_UP` in `SDL_androidpen.c`; new `test/regression/android/regress_android_pen.c` passes on Linux GCC, Clang ASan+UBSan, and FreeBSD. |
 
 ---
 
@@ -251,19 +262,12 @@ Strictly scoped to verified or active command-escaping, undefined behavior, untr
 
 ---
 
-## Verified Quick-Win Queue (8)
+## Verified Quick-Win Queue (1)
 
 Self-contained, well-scoped M6 fixes and diagnostics ready to land with minimal design risk.
 
 | SDL-SZ Issue | Upstream | Priority | Subsystem | Title |
 |---|---|---|---|---|
-| [#298](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/298) | [#14361](https://github.com/libsdl-org/SDL/issues/14361) | `medium` | `input / platform-linux` | input/linux: Fix KMSDRM evdev treating laptop touchpads as touchscreens |
-| [#299](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/299) | [#11363](https://github.com/libsdl-org/SDL/issues/11363) | `high` | `gpu` | gpu: Prevent SDL_BlitGPUTexture from clobbering fragment uniform slot 0 |
-| [#302](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/302) | [#15490](https://github.com/libsdl-org/SDL/issues/15490) | `medium` | `platform-win32` | video/win32: Fix SDL_CreateColorCursor rendering all-zero alpha surfaces as opaque |
-| [#303](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/303) | [#14153](https://github.com/libsdl-org/SDL/issues/14153) | `medium` | `platform-win32` | video/win32: Restore hidden cursor state after Windows-key focus loss without mouse movement |
-| [#304](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/304) | [#15684](https://github.com/libsdl-org/SDL/issues/15684) | `medium` | `video` | video/egl: Avoid calling eglBindAPI(0) during window creation on ANGLE/EGL |
-| [#306](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/306) | [#13297](https://github.com/libsdl-org/SDL/issues/13297) | `medium` | `platform-apple` | timer/apple: Use clock_gettime_nsec_np(CLOCK_UPTIME_RAW) for Apple performance counter |
-| [#309](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/309) | [#16233](https://github.com/libsdl-org/SDL/issues/16233) | `medium` | `platform-android` | input/android: Fix missing pen proximity-out events when pen lifts while down |
 | [#310](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/310) | [#16655](https://github.com/libsdl-org/SDL/issues/16655) | `high` | `events` | events: Unify KEY_UP and MOUSE_BUTTON_UP emission on window destruction across platforms |
 
 ---
@@ -305,29 +309,18 @@ New cross-platform capabilities, external graphics interop, and ecosystem featur
 
 Flagship SDL-SZ-native breakthroughs upstream won't ship: GPU-driven rendering, NVMe-to-VRAM streaming, deterministic record/replay, Reflex-class pacing, X-Ray telemetry, spatial DSP, continuous fuzzing/SIMD verification, sandboxed storage, and AI-agent automation.
 
-*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-122-resolved) above.*
+*All 10 flagship M5 issues (`#286`–`#295`) have been resolved on `main`! See [Shipped in SDL-SZ Engineering Waves](#shipped-in-sdl-sz-engineering-waves-133-resolved) above.*
 
 ---
 
-## M6: Backlog Execution, Platform Hardening & Upstream Sync (14)
+## M6: Backlog Execution, Platform Hardening & Upstream Sync (3)
 
-Next-wave high-impact robustness, efficiency, and modern API issues promoted from Subsystem Backlog Epics alongside ongoing upstream SDL3 delta hardening.
+Next-wave high-impact robustness, efficiency, and modern API issues promoted from Subsystem Backlog Epics alongside ongoing upstream SDL3 delta hardening (11 shipped in `8b5b2ad8f0`; 3 remaining open).
 
 | SDL-SZ Issue | Upstream | Source Epic | Priority | Pillars | Subsystem | Title |
 |---|---|---|---|---|---|---|
-| [#297](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/297) | [#12920](https://github.com/libsdl-org/SDL/issues/12920) | `#151` | `medium` | robustness | `input / platform-win32` | input/win32: Preserve per-device KEY_UP events for simultaneous releases in Windows raw input |
-| [#298](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/298) | [#14361](https://github.com/libsdl-org/SDL/issues/14361) | `#151` | `medium` | robustness | `input / platform-linux` | input/linux: Fix KMSDRM evdev treating laptop touchpads as touchscreens |
-| [#299](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/299) | [#11363](https://github.com/libsdl-org/SDL/issues/11363) | `#152` | `high` | robustness | `gpu` | gpu: Prevent SDL_BlitGPUTexture from clobbering fragment uniform slot 0 |
-| [#300](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/300) | [#12311](https://github.com/libsdl-org/SDL/issues/12311) | `#152` | `high` | efficiency, feature | `gpu` | gpu: Make fragment shader optional in SDL_gpu graphics pipelines |
-| [#301](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/301) | [#12539](https://github.com/libsdl-org/SDL/issues/12539) | `#152` | `high` | efficiency, robustness | `gpu` | gpu/vulkan: Respect minImageCount/maxImageCount for MAILBOX and avoid redundant swapchain rebuilds |
-| [#302](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/302) | [#15490](https://github.com/libsdl-org/SDL/issues/15490) | `#153` | `medium` | robustness | `platform-win32` | video/win32: Fix SDL_CreateColorCursor rendering all-zero alpha surfaces as opaque |
-| [#303](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/303) | [#14153](https://github.com/libsdl-org/SDL/issues/14153) | `#153` | `medium` | robustness | `platform-win32` | video/win32: Restore hidden cursor state after Windows-key focus loss without mouse movement |
-| [#304](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/304) | [#15684](https://github.com/libsdl-org/SDL/issues/15684) | `#154` | `medium` | robustness | `video` | video/egl: Avoid calling eglBindAPI(0) during window creation on ANGLE/EGL |
-| [#305](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/305) | [#15380](https://github.com/libsdl-org/SDL/issues/15380) | `#155` | `high` | robustness | `platform-linux` | video/wayland: Prevent SDL_WaitEventTimeout from blocking indefinitely on cursor updates |
-| [#306](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/306) | [#13297](https://github.com/libsdl-org/SDL/issues/13297) | `#156` | `medium` | efficiency, robustness | `platform-apple` | timer/apple: Use clock_gettime_nsec_np(CLOCK_UPTIME_RAW) for Apple performance counter |
 | [#307](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/307) | [#15964](https://github.com/libsdl-org/SDL/issues/15964) | `#157` | `high` | robustness | `render / gpu` | render/gpu: Fix inconsistent SRGB_LINEAR draw colors between X11 and Wayland |
 | [#308](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/308) | [#16964](https://github.com/libsdl-org/SDL/issues/16964) | `#159` | `high` | efficiency, robustness | `audio` | audio/pipewire: Replace per-device pw_thread_loop with shared loop in PipeWire backend |
-| [#309](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/309) | [#16233](https://github.com/libsdl-org/SDL/issues/16233) | `#162` | `medium` | robustness | `platform-android` | input/android: Fix missing pen proximity-out events when pen lifts while down |
 | [#310](https://github.com/Zerg-Institute-for-Superior-Software/SDL-SZ/issues/310) | [#16655](https://github.com/libsdl-org/SDL/issues/16655) | `#163` | `high` | robustness | `events` | events: Unify KEY_UP and MOUSE_BUTTON_UP emission on window destruction across platforms |
 
 ---
