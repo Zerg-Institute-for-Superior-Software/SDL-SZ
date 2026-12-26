@@ -369,7 +369,14 @@ static void keyboard_focus_resync_nonzero_windowid(void)
 
     REQUIRE(win_id != 0);
 
-    /* Simulate lost SDL keyboard focus while Windows still dispatches WM_KEYDOWN to this HWND. */
+    /* A hidden window without OS focus must not steal focus on synthetic WM_KEYDOWN (e.g., raw input embedded windows). */
+    SDL_SetKeyboardFocus(NULL);
+    SendMessage(hwnd, WM_KEYDOWN, 'A', lparam_a);
+    CHECK(SDL_GetKeyboardFocus() == NULL);
+    SendMessage(hwnd, WM_KEYUP, 'A', lparam_a | (LPARAM)0xC0000000);
+
+    /* Simulate a visible window whose SDL keyboard focus was lost while Windows still dispatches WM_KEYDOWN to its HWND. */
+    window->flags &= ~SDL_WINDOW_HIDDEN;
     SDL_SetKeyboardFocus(NULL);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 
@@ -396,6 +403,7 @@ static void keyboard_focus_resync_nonzero_windowid(void)
     CHECK(SDL_GetKeyboardFocus() == NULL);
     SendMessage(hwnd, WM_KEYUP, 'A', lparam_a | (LPARAM)0xC0000000);
     window->flags &= ~SDL_WINDOW_NOT_FOCUSABLE;
+    window->flags |= SDL_WINDOW_HIDDEN;
 
     SDL_DestroyWindow(window);
     SDL_Quit();

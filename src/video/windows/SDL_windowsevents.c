@@ -459,7 +459,7 @@ static void WIN_EnsureKeyboardFocusForInput(SDL_WindowData *data, bool require_o
         return;
     }
     const bool os_has_focus = WIN_WindowHasFocus(data->hwnd);
-    if (require_os_focus && !os_has_focus) {
+    if ((require_os_focus || (data->window->flags & SDL_WINDOW_HIDDEN)) && !os_has_focus) {
         return;
     }
     if (os_has_focus) {
