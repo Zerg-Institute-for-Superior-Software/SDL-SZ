@@ -255,6 +255,138 @@ static bool WildcardMatch(const char *pattern, const char *str, bool *matched_to
     return (pch == '\0');  // survived the whole pattern? That's a match!
 }
 
+static char NormalizeGlobChar(char ch)
+{
+#ifdef SDL_PLATFORM_WINDOWS
+    return (ch == '\\') ? '/' : ch;
+#else
+    return ch;
+#endif
+}
+
+// Recursive glob matcher supporting `**` (cross-directory wildcard), `*` (single segment), and `?` (single UTF-8 codepoint).
+// Sets `*matched_to_dir = true` whenever descending into `str/` could match `pattern`.
+static bool RecursiveWildcardMatchImpl(const char *p, const char *s, bool *matched_to_dir, int depth)
+{
+    if (depth > 256) {
+        return false;
+    }
+
+    while (true) {
+        // Collapse consecutive "**/" segments to prevent exponential backtracking.
+        while (p[0] == '*' && p[1] == '*' && p[2] == '/' && p[3] == '*' && p[4] == '*' && p[5] == '/') {
+            p += 3;
+        }
+
+        if (p[0] == '*' && p[1] == '*') {
+            // Skip any extra '*' beyond "**".
+            const char *after = p + 2;
+            while (*after == '*') {
+                ++after;
+            }
+
+            if (*after == '\0') {
+                // Trailing "**" matches everything at or beneath this path.
+                *matched_to_dir = true;
+                return true;
+            }
+
+            if (*after == '/') {
+                // "**/" matches zero or more complete directory segments.
+                const char *rest = after + 1;
+                if (RecursiveWildcardMatchImpl(rest, s, matched_to_dir, depth + 1)) {
+                    return true;
+                }
+                if (*s == '\0') {
+                    // Directory `s` itself: descending into `s/` allows "**/" to match deeper entries.
+                    *matched_to_dir = true;
+                    return false;
+                }
+                // Advance past the current path segment (up to and including next '/').
+                const char *seg = s;
+                while (*seg && NormalizeGlobChar(*seg) != '/') {
+                    ++seg;
+                }
+                if (*seg == '\0') {
+                    // `s` is a single segment; descending into `s/` may still match `**/rest`.
+                    *matched_to_dir = true;
+                    return false;
+                }
+                // Consume the segment and its trailing '/', then retry "**/" on the remainder.
+                s = seg + 1;
+                continue;
+            }
+
+            // General "**<suffix>" (e.g., "**.txt"): matches any sequence including '/'.
+            if (RecursiveWildcardMatchImpl(after, s, matched_to_dir, depth + 1)) {
+                return true;
+            }
+            if (*s == '\0') {
+                *matched_to_dir = true;
+                return false;
+            }
+            ++s;
+            continue;
+        }
+
+        if (*p == '*') {
+            while (p[1] == '*') {
+                ++p;
+            }
+            ++p;
+            // Single '*' matches zero or more non-'/' characters.
+            const char *cur = s;
+            while (true) {
+                if (RecursiveWildcardMatchImpl(p, cur, matched_to_dir, depth + 1)) {
+                    return true;
+                }
+                if (*cur == '\0' || NormalizeGlobChar(*cur) == '/') {
+                    break;
+                }
+                ++cur;
+            }
+            return false;
+        }
+
+        if (*s == '\0') {
+            if (*p == '/') {
+                *matched_to_dir = true;
+            }
+            return (*p == '\0');
+        }
+
+        const char sch = NormalizeGlobChar(*s);
+        if (*p == '?') {
+            if (sch == '/') {
+                return false;
+            }
+            ++p;
+            do {
+                ++s;
+            } while ((*s & 0xC0) == 0x80);
+            continue;
+        }
+
+        if (*p == sch) {
+            ++p;
+            ++s;
+            continue;
+        }
+
+        return false;
+    }
+}
+
+static bool RecursiveWildcardMatch(const char *pattern, const char *str, bool *matched_to_dir)
+{
+    SDL_assert(pattern != NULL);
+    SDL_assert(str != NULL);
+    SDL_assert(matched_to_dir != NULL);
+
+    *matched_to_dir = false;
+    return RecursiveWildcardMatchImpl(pattern, str, matched_to_dir, 0);
+}
+
 
 // Note that this will currently encode illegal codepoints: UTF-16 surrogates, 0xFFFE, and 0xFFFF.
 // and a codepoint > 0x10FFFF will fail the same as if there wasn't enough memory.
@@ -356,6 +488,7 @@ typedef struct GlobDirCallbackData
     const GlobParentDirectory *parents;
     size_t basedirlen;
     SDL_IOStream *string_stream;
+    bool is_recursive;
 } GlobDirCallbackData;
 
 static bool EnumerateGlobDirectory(GlobDirCallbackData *data, const char *path);
@@ -423,8 +556,9 @@ static bool EnumerateGlobDirectory(GlobDirCallbackData *data, const char *path)
 {
     GlobParentDirectory current;
 
-    // a pattern can't match anything deeper than the number of its path separators, so it never goes in circles forever.
-    if (data->pattern || !data->getdirectoryid || !data->getdirectoryid(path, &current.device, &current.inode, data->fsuserdata)) {
+    // A non-recursive pattern can't match deeper than its path separator count,
+    // but NULL or recursive `**` patterns must track visited directories to prevent symlink loops.
+    if ((data->pattern && !data->is_recursive) || !data->getdirectoryid || !data->getdirectoryid(path, &current.device, &current.inode, data->fsuserdata)) {
         return data->enumerator(path, GlobDirectoryCallback, data, data->fsuserdata);
     }
 
@@ -503,11 +637,9 @@ char **SDL_InternalGlobDirectory(const char *path, const char *pattern, SDL_Glob
 
     if (!pattern) {
         data.matcher = EverythingMatch;  // no pattern? Everything matches.
-
-    // !!! FIXME
-    //} else if (flags & SDL_GLOB_GITIGNORE) {
-    //    data.matcher = GitIgnoreMatch;
-
+    } else if (SDL_strstr(pattern, "**") != NULL) {
+        data.matcher = RecursiveWildcardMatch;
+        data.is_recursive = true;
     } else {
         data.matcher = WildcardMatch;
     }

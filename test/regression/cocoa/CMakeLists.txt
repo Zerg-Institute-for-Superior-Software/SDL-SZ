@@ -209,6 +209,11 @@ if(SDL_DUMMYVIDEO)
         CASES
             scene_delegate_window_and_activation
     )
+
+    add_cocoa_regression_test(uikit_dialog
+        CASES
+            uikit_document_picker_open_save_folder_and_cancel
+    )
 endif()
 
 if(SDL_VULKAN)

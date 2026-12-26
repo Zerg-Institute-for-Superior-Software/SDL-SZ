@@ -585,11 +585,11 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetPathInfoWithProperties(const char *path,
  * Enumerate a directory tree, filtered by pattern, and return a list.
  *
  * Files are filtered out if they don't match the string in `pattern`, which
- * may contain wildcard characters `*` (match everything) and `?` (match one
- * character). If pattern is NULL, no filtering is done and all results are
- * returned. Subdirectories are permitted, and are specified with a path
- * separator of `/`. Wildcard characters `*` and `?` never match a path
- * separator.
+ * may contain wildcard characters `*` (match within a single path segment),
+ * `**` (match recursively across zero or more directory segments), and `?`
+ * (match one character). If pattern is NULL, no filtering is done and all
+ * results are returned. Subdirectories are permitted, and are specified with
+ * a path separator of `/`. Single `*` and `?` never match a path separator.
  *
  * `flags` may be set to SDL_GLOB_CASEINSENSITIVE to make the pattern matching
  * case-insensitive.

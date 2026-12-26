@@ -418,6 +418,69 @@ extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_IOFromDynamicMem(void);
 #define SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER    "SDL.iostream.dynamic.memory"
 #define SDL_PROP_IOSTREAM_DYNAMIC_CHUNKSIZE_NUMBER  "SDL.iostream.dynamic.chunksize"
 
+/**
+ * Create a new SDL_IOStream backed by the process's standard input stream.
+ *
+ * The returned stream wraps the underlying OS standard input handle or file
+ * descriptor directly without CRT `FILE *` dependencies. Closing the stream
+ * with SDL_CloseIO() frees the SDL_IOStream wrapper without closing the
+ * process's standard input handle.
+ *
+ * \returns a pointer to a new SDL_IOStream structure or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_IOFromStdOut
+ * \sa SDL_IOFromStdErr
+ * \sa SDL_CloseIO
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_IOFromStdIn(void);
+
+/**
+ * Create a new SDL_IOStream backed by the process's standard output stream.
+ *
+ * The returned stream wraps the underlying OS standard output handle or file
+ * descriptor directly without CRT `FILE *` dependencies. Closing the stream
+ * with SDL_CloseIO() flushes buffered writes and frees the SDL_IOStream
+ * wrapper without closing the process's standard output handle.
+ *
+ * \returns a pointer to a new SDL_IOStream structure or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_IOFromStdIn
+ * \sa SDL_IOFromStdErr
+ * \sa SDL_CloseIO
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_IOFromStdOut(void);
+
+/**
+ * Create a new SDL_IOStream backed by the process's standard error stream.
+ *
+ * The returned stream wraps the underlying OS standard error handle or file
+ * descriptor directly without CRT `FILE *` dependencies. Closing the stream
+ * with SDL_CloseIO() flushes buffered writes and frees the SDL_IOStream
+ * wrapper without closing the process's standard error handle.
+ *
+ * \returns a pointer to a new SDL_IOStream structure or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_IOFromStdIn
+ * \sa SDL_IOFromStdOut
+ * \sa SDL_CloseIO
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_IOFromStdErr(void);
+
 /* @} *//* IOFrom functions */
 
 

@@ -96,6 +96,350 @@ Sint64 SDL_GetAsyncIOSize(SDL_AsyncIO *asyncio)
 
 static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue);
 
+static void PushAuxCompletedTask(SDL_AsyncIOQueue *queue, SDL_AsyncIOTask *task)
+{
+    SDL_LockSpinlock(&queue->aux_completed_lock);
+    task->aux_next = NULL;
+    if (queue->aux_completed_tail) {
+        queue->aux_completed_tail->aux_next = task;
+        queue->aux_completed_tail = task;
+    } else {
+        queue->aux_completed_head = task;
+        queue->aux_completed_tail = task;
+    }
+    SDL_UnlockSpinlock(&queue->aux_completed_lock);
+    queue->iface.signal(queue->userdata);
+}
+
+static SDL_AsyncIOTask *PopAuxCompletedTask(SDL_AsyncIOQueue *queue)
+{
+    SDL_AsyncIOTask *task = NULL;
+    SDL_LockSpinlock(&queue->aux_completed_lock);
+    if (queue->aux_completed_head) {
+        task = queue->aux_completed_head;
+        queue->aux_completed_head = task->aux_next;
+        if (!queue->aux_completed_head) {
+            queue->aux_completed_tail = NULL;
+        }
+        task->aux_next = NULL;
+    }
+    SDL_UnlockSpinlock(&queue->aux_completed_lock);
+    return task;
+}
+
+typedef struct AuxIOStreamAsyncData
+{
+    SDL_Mutex *lock;
+    SDL_IOStream *io;
+} AuxIOStreamAsyncData;
+
+static void ExecuteAuxAsyncIOTask(SDL_AsyncIOTask *task)
+{
+    if (task->type == SDL_ASYNCIO_TASK_OPEN) {
+        const bool ok = SDL_SYS_AsyncIOFromFile(task->open_path, task->open_mode, task->asyncio);
+        SDL_free(task->open_path);
+        task->open_path = NULL;
+        task->result = ok ? SDL_ASYNCIO_COMPLETE : SDL_ASYNCIO_FAILURE;
+        PushAuxCompletedTask(task->queue, task);
+        return;
+    }
+
+    AuxIOStreamAsyncData *data = (AuxIOStreamAsyncData *)task->asyncio->userdata;
+    SDL_LockMutex(data->lock);
+    SDL_IOStream *io = data->io;
+    if (!io) {
+        task->result = SDL_ASYNCIO_FAILURE;
+    } else if (task->type == SDL_ASYNCIO_TASK_CLOSE) {
+        bool okay = true;
+        if (task->flush) {
+            okay = SDL_FlushIO(io);
+        }
+        okay = SDL_CloseIO(io) && okay;
+        data->io = NULL;
+        task->result = okay ? SDL_ASYNCIO_COMPLETE : SDL_ASYNCIO_FAILURE;
+    } else if (task->offset > (Uint64)SDL_MAX_SINT64 || task->requested_size > (Uint64)SDL_SIZE_MAX ||
+               SDL_SeekIO(io, (Sint64)task->offset, SDL_IO_SEEK_SET) < 0) {
+        task->result = SDL_ASYNCIO_FAILURE;
+    } else {
+        const size_t size = (size_t)task->requested_size;
+        const bool writing = (task->type == SDL_ASYNCIO_TASK_WRITE);
+        task->result_size = (Uint64)(writing ? SDL_WriteIO(io, task->buffer, size) : SDL_ReadIO(io, task->buffer, size));
+        if (task->result_size == task->requested_size) {
+            task->result = SDL_ASYNCIO_COMPLETE;
+        } else if (writing) {
+            task->result = SDL_ASYNCIO_FAILURE;
+        } else {
+            const SDL_IOStatus status = SDL_GetIOStatus(io);
+            task->result = (status == SDL_IO_STATUS_EOF) ? SDL_ASYNCIO_COMPLETE : SDL_ASYNCIO_FAILURE;
+        }
+    }
+    SDL_UnlockMutex(data->lock);
+
+    PushAuxCompletedTask(task->queue, task);
+}
+
+#if !(defined(SDL_PLATFORM_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__))
+static SDL_InitState aux_worker_init;
+static SDL_Mutex *aux_worker_lock = NULL;
+static SDL_Condition *aux_worker_cond = NULL;
+static SDL_Thread *aux_worker_thread = NULL;
+static bool aux_worker_stop = false;
+static SDL_AsyncIOTask *aux_pending_head = NULL;
+static SDL_AsyncIOTask *aux_pending_tail = NULL;
+
+static int SDLCALL AuxAsyncIOWorkerFunc(void *userdata)
+{
+    (void)userdata;
+    SDL_LockMutex(aux_worker_lock);
+    while (true) {
+        while (!aux_pending_head && !aux_worker_stop) {
+            SDL_WaitCondition(aux_worker_cond, aux_worker_lock);
+        }
+        if (!aux_pending_head && aux_worker_stop) {
+            break;
+        }
+        SDL_AsyncIOTask *task = aux_pending_head;
+        aux_pending_head = task->aux_next;
+        if (!aux_pending_head) {
+            aux_pending_tail = NULL;
+        }
+        task->aux_next = NULL;
+        SDL_UnlockMutex(aux_worker_lock);
+
+        ExecuteAuxAsyncIOTask(task);
+
+        SDL_LockMutex(aux_worker_lock);
+    }
+    SDL_UnlockMutex(aux_worker_lock);
+    return 0;
+}
+
+static bool EnsureAuxAsyncIOWorker(void)
+{
+    if (SDL_ShouldInit(&aux_worker_init)) {
+        aux_worker_stop = false;
+        aux_pending_head = NULL;
+        aux_pending_tail = NULL;
+        aux_worker_lock = SDL_CreateMutex();
+        aux_worker_cond = aux_worker_lock ? SDL_CreateCondition() : NULL;
+        aux_worker_thread = aux_worker_cond ? SDL_CreateThread(AuxAsyncIOWorkerFunc, "SDLasyncioAux", NULL) : NULL;
+        if (!aux_worker_thread) {
+            if (aux_worker_cond) {
+                SDL_DestroyCondition(aux_worker_cond);
+                aux_worker_cond = NULL;
+            }
+            if (aux_worker_lock) {
+                SDL_DestroyMutex(aux_worker_lock);
+                aux_worker_lock = NULL;
+            }
+            SDL_SetInitialized(&aux_worker_init, false);
+            return false;
+        }
+        SDL_SetInitialized(&aux_worker_init, true);
+    }
+    return true;
+}
+
+static bool QueueAuxAsyncIOTask(SDL_AsyncIOTask *task)
+{
+    if (!EnsureAuxAsyncIOWorker()) {
+        return false;
+    }
+    SDL_LockMutex(aux_worker_lock);
+    if (aux_worker_stop) {
+        SDL_UnlockMutex(aux_worker_lock);
+        return SDL_SetError("AsyncIO worker is shutting down");
+    }
+    task->aux_next = NULL;
+    if (aux_pending_tail) {
+        aux_pending_tail->aux_next = task;
+        aux_pending_tail = task;
+    } else {
+        aux_pending_head = task;
+        aux_pending_tail = task;
+    }
+    SDL_SignalCondition(aux_worker_cond);
+    SDL_UnlockMutex(aux_worker_lock);
+    return true;
+}
+
+static void ShutdownAuxAsyncIOWorker(void)
+{
+    if (SDL_ShouldQuit(&aux_worker_init)) {
+        SDL_LockMutex(aux_worker_lock);
+        aux_worker_stop = true;
+        SDL_BroadcastCondition(aux_worker_cond);
+        SDL_UnlockMutex(aux_worker_lock);
+
+        SDL_WaitThread(aux_worker_thread, NULL);
+        aux_worker_thread = NULL;
+        SDL_DestroyCondition(aux_worker_cond);
+        aux_worker_cond = NULL;
+        SDL_DestroyMutex(aux_worker_lock);
+        aux_worker_lock = NULL;
+        aux_worker_stop = false;
+        SDL_SetInitialized(&aux_worker_init, false);
+    }
+}
+#else
+static bool QueueAuxAsyncIOTask(SDL_AsyncIOTask *task)
+{
+    ExecuteAuxAsyncIOTask(task);
+    return true;
+}
+static void ShutdownAuxAsyncIOWorker(void)
+{
+}
+#endif
+
+static Sint64 aux_iostream_asyncio_size(void *userdata)
+{
+    AuxIOStreamAsyncData *data = (AuxIOStreamAsyncData *)userdata;
+    SDL_LockMutex(data->lock);
+    const Sint64 sz = data->io ? SDL_GetIOSize(data->io) : -1;
+    SDL_UnlockMutex(data->lock);
+    return sz;
+}
+
+static bool aux_iostream_asyncio_io(void *userdata, SDL_AsyncIOTask *task)
+{
+    (void)userdata;
+    return QueueAuxAsyncIOTask(task);
+}
+
+static void aux_iostream_asyncio_destroy(void *userdata)
+{
+    AuxIOStreamAsyncData *data = (AuxIOStreamAsyncData *)userdata;
+    if (data) {
+        if (data->io) {
+            SDL_CloseIO(data->io);
+        }
+        SDL_DestroyMutex(data->lock);
+        SDL_free(data);
+    }
+}
+
+SDL_AsyncIO *SDL_AsyncIOFromIOStream_Internal(SDL_IOStream *io, bool readonly)
+{
+    if (!io) {
+        return NULL;
+    }
+    SDL_AsyncIO *asyncio = (SDL_AsyncIO *)SDL_calloc(1, sizeof(*asyncio));
+    if (!asyncio) {
+        return NULL;
+    }
+    asyncio->readonly = readonly;
+    asyncio->lock = SDL_CreateMutex();
+    if (!asyncio->lock) {
+        SDL_free(asyncio);
+        return NULL;
+    }
+
+    AuxIOStreamAsyncData *data = (AuxIOStreamAsyncData *)SDL_calloc(1, sizeof(*data));
+    if (!data) {
+        SDL_DestroyMutex(asyncio->lock);
+        SDL_free(asyncio);
+        return NULL;
+    }
+    data->lock = SDL_CreateMutex();
+    if (!data->lock) {
+        SDL_free(data);
+        SDL_DestroyMutex(asyncio->lock);
+        SDL_free(asyncio);
+        return NULL;
+    }
+    data->io = io;
+
+    static const SDL_AsyncIOInterface aux_iface = {
+        aux_iostream_asyncio_size,
+        aux_iostream_asyncio_io,
+        aux_iostream_asyncio_io,
+        aux_iostream_asyncio_io,
+        aux_iostream_asyncio_destroy
+    };
+    SDL_copyp(&asyncio->iface, &aux_iface);
+    asyncio->userdata = data;
+    return asyncio;
+}
+
+bool SDL_AsyncIOFromFileAsync(const char *file, const char *mode, SDL_AsyncIOQueue *queue, void *userdata)
+{
+    CHECK_PARAM(!file) {
+        return SDL_InvalidParamError("file");
+    }
+    CHECK_PARAM(!mode) {
+        return SDL_InvalidParamError("mode");
+    }
+    CHECK_PARAM(!queue) {
+        return SDL_InvalidParamError("queue");
+    }
+
+    bool readonly = false;
+    const char *binary_mode = AsyncFileModeValid(mode, &readonly);
+    if (!binary_mode) {
+        return SDL_SetError("Unsupported file mode");
+    }
+
+    SDL_AsyncIO *asyncio = (SDL_AsyncIO *)SDL_calloc(1, sizeof(*asyncio));
+    if (!asyncio) {
+        return false;
+    }
+    asyncio->readonly = readonly;
+    asyncio->lock = SDL_CreateMutex();
+    if (!asyncio->lock) {
+        SDL_free(asyncio);
+        return false;
+    }
+
+    SDL_AsyncIOTask *task = (SDL_AsyncIOTask *)SDL_calloc(1, sizeof(*task));
+    if (!task) {
+        SDL_DestroyMutex(asyncio->lock);
+        SDL_free(asyncio);
+        return false;
+    }
+
+    task->open_path = SDL_strdup(file);
+    if (!task->open_path) {
+        SDL_free(task);
+        SDL_DestroyMutex(asyncio->lock);
+        SDL_free(asyncio);
+        return false;
+    }
+
+    task->asyncio = asyncio;
+    task->type = SDL_ASYNCIO_TASK_OPEN;
+    task->open_mode = binary_mode;
+    task->app_userdata = userdata;
+    task->queue = queue;
+    if (SDL_FlightRecorder_AsyncIOHookActive()) {
+        task->flight_seq_id = SDL_FlightRecorder_NextAsyncIOSeqID();
+    }
+
+    SDL_LockMutex(asyncio->lock);
+    LINKED_LIST_PREPEND(task, asyncio->tasks, asyncio);
+    SDL_AddAtomicInt(&queue->tasks_inflight, 1);
+    SDL_UnlockMutex(asyncio->lock);
+
+    bool queued = SDL_SYS_AsyncIOOpenFile_TryNative(task);
+    if (!queued) {
+        queued = QueueAuxAsyncIOTask(task);
+    }
+
+    if (!queued) {
+        SDL_AddAtomicInt(&queue->tasks_inflight, -1);
+        SDL_LockMutex(asyncio->lock);
+        LINKED_LIST_UNLINK(task, asyncio);
+        SDL_UnlockMutex(asyncio->lock);
+        SDL_free(task->open_path);
+        SDL_free(task);
+        SDL_DestroyMutex(asyncio->lock);
+        SDL_free(asyncio);
+        return false;
+    }
+
+    return true;
+}
+
 static bool RequestAsyncIO(bool reading, SDL_AsyncIO *asyncio, void *ptr, Uint64 offset, Uint64 size, SDL_AsyncIOQueue *queue, void *userdata)
 {
     CHECK_PARAM(!asyncio) {
@@ -272,9 +616,17 @@ static bool GetAsyncIOTaskOutcome(SDL_AsyncIOTask *task, SDL_AsyncIOOutcome *out
     }
     SDL_UnlockMutex(lock);
 
-    // was this the result of a closing task? Finally destroy the asyncio.
+    // was this the result of a closing task or failed open task? Finally destroy the asyncio.
     bool retval = true;
-    if (closing && (task == closing)) {
+    if (task->open_path) {
+        SDL_free(task->open_path);
+        task->open_path = NULL;
+    }
+    if (task->type == SDL_ASYNCIO_TASK_OPEN && task->result != SDL_ASYNCIO_COMPLETE) {
+        outcome->asyncio = NULL;
+        SDL_DestroyMutex(asyncio->lock);
+        SDL_free(asyncio);
+    } else if (closing && (task == closing)) {
         if (asyncio->oneshot) {
             retval = false;  // don't send the close task results on to the app, just the read task for these.
         }
@@ -345,14 +697,25 @@ static void DrainAsyncIOQueue(SDL_AsyncIOQueue *queue)
     }
 
     while (SDL_GetAtomicInt(&queue->tasks_inflight) > 0) {
-        SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, -1);
+        SDL_AsyncIOTask *task = PopAuxCompletedTask(queue);
+        if (!task) {
+            task = queue->iface.wait_results(queue->userdata, -1);
+        }
+        if (!task) {
+            task = PopAuxCompletedTask(queue);
+        }
         if (task) {
             if (task->asyncio->oneshot) {
                 SDL_free(task->buffer);  // throw away the buffer from SDL_LoadFileAsync that will never be consumed/freed by app.
                 task->buffer = NULL;
             }
             SDL_AsyncIOOutcome outcome;
-            GetAsyncIOTaskOutcome(task, &outcome);  // this frees the task, and does other upkeep.
+            if (GetAsyncIOTaskOutcome(task, &outcome) &&
+                outcome.type == SDL_ASYNCIO_TASK_OPEN &&
+                outcome.result == SDL_ASYNCIO_COMPLETE &&
+                outcome.asyncio) {
+                SDL_CloseAsyncIO(outcome.asyncio, false, queue, NULL);
+            }
         }
     }
 }
@@ -410,7 +773,7 @@ bool SDL_GetAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome)
     }
 
     SDL_AsyncIOTask *task;
-    while ((task = queue->iface.get_results(queue->userdata)) != NULL) {
+    while ((task = PopAuxCompletedTask(queue)) != NULL || (task = queue->iface.get_results(queue->userdata)) != NULL) {
         const Uint64 seq_id = task->flight_seq_id;
         if (GetAsyncIOTaskOutcome(task, outcome)) {
             if (SDL_FlightRecorder_IsRecordingAsyncIO()) {
@@ -495,7 +858,13 @@ bool SDL_WaitAsyncIOResult(SDL_AsyncIOQueue *queue, SDL_AsyncIOOutcome *outcome,
                 }
             }
         }
-        SDL_AsyncIOTask *task = queue->iface.wait_results(queue->userdata, rem_ms);
+        SDL_AsyncIOTask *task = PopAuxCompletedTask(queue);
+        if (!task) {
+            task = queue->iface.wait_results(queue->userdata, rem_ms);
+        }
+        if (!task) {
+            task = PopAuxCompletedTask(queue);
+        }
         if (!task) {
             return false;
         }
@@ -530,20 +899,13 @@ void SDL_DestroyAsyncIOQueue(SDL_AsyncIOQueue *queue)
 
 void SDL_QuitAsyncIO(void)
 {
+    ShutdownAuxAsyncIOWorker();
     SDL_SYS_QuitAsyncIO();
 }
 
-bool SDL_LoadFileAsync(const char *file, SDL_AsyncIOQueue *queue, void *userdata)
+bool SDL_LoadAsyncIOOneshot_Internal(SDL_AsyncIO *asyncio, SDL_AsyncIOQueue *queue, void *userdata)
 {
-    CHECK_PARAM(!file) {
-        return SDL_InvalidParamError("file");
-    }
-    CHECK_PARAM(!queue) {
-        return SDL_InvalidParamError("queue");
-    }
-
     bool retval = false;
-    SDL_AsyncIO *asyncio = SDL_AsyncIOFromFile(file, "r");
     if (asyncio) {
         asyncio->oneshot = true;
 
@@ -566,7 +928,19 @@ bool SDL_LoadFileAsync(const char *file, SDL_AsyncIOQueue *queue, void *userdata
 
         SDL_CloseAsyncIO(asyncio, false, queue, userdata);  // if this fails, we'll have a resource leak, but this would already be a dramatic system failure.
     }
-
     return retval;
+}
+
+bool SDL_LoadFileAsync(const char *file, SDL_AsyncIOQueue *queue, void *userdata)
+{
+    CHECK_PARAM(!file) {
+        return SDL_InvalidParamError("file");
+    }
+    CHECK_PARAM(!queue) {
+        return SDL_InvalidParamError("queue");
+    }
+
+    SDL_AsyncIO *asyncio = SDL_AsyncIOFromFile(file, "r");
+    return SDL_LoadAsyncIOOneshot_Internal(asyncio, queue, userdata);
 }
 

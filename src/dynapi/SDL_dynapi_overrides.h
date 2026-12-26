@@ -1580,3 +1580,10 @@
 #define SDL_InitFramePacer SDL_InitFramePacer_REAL
 #define SDL_ResetFramePacer SDL_ResetFramePacer_REAL
 #define SDL_AdvanceFramePacer SDL_AdvanceFramePacer_REAL
+#define SDL_IOFromStdIn SDL_IOFromStdIn_REAL
+#define SDL_IOFromStdOut SDL_IOFromStdOut_REAL
+#define SDL_IOFromStdErr SDL_IOFromStdErr_REAL
+#define SDL_AsyncIOFromFileAsync SDL_AsyncIOFromFileAsync_REAL
+#define SDL_OpenStorageIO SDL_OpenStorageIO_REAL
+#define SDL_OpenStorageAsyncIO SDL_OpenStorageAsyncIO_REAL
+#define SDL_ReadStorageFileAsync SDL_ReadStorageFileAsync_REAL

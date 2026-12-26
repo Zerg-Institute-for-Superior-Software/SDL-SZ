@@ -458,6 +458,12 @@ void SDL_SYS_QuitAsyncIO_Generic(void)
 
 
 #if SDL_ASYNCIO_ONLY_HAVE_GENERIC
+bool SDL_SYS_AsyncIOOpenFile_TryNative(SDL_AsyncIOTask *task)
+{
+    (void)task;
+    return false;
+}
+
 bool SDL_SYS_AsyncIOFromFile(const char *file, const char *mode, SDL_AsyncIO *asyncio)
 {
     return SDL_SYS_AsyncIOFromFile_Generic(file, mode, asyncio);

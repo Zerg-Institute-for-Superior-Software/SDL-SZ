@@ -23,6 +23,7 @@
 #if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
 #include "../core/windows/SDL_windows.h"
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -676,8 +677,21 @@ static bool SDLCALL fd_flush(void *userdata, SDL_IOStatus *status)
         result = SDL_fdatasync(iodata->fd);
     } while (result < 0 && errno == EINTR);
 
-    // We get EINVAL when flushing a pipe, just make that a no-op
-    if (result < 0 && errno != EINVAL) {
+    // Pipes, TTYs, sockets, and special files cannot be synced; treat those as a no-op.
+    if (result < 0 && errno != EINVAL
+#ifdef EROFS
+        && errno != EROFS
+#endif
+#ifdef ENOTTY
+        && errno != ENOTTY
+#endif
+#ifdef ENOTSUP
+        && errno != ENOTSUP
+#endif
+#ifdef EOPNOTSUPP
+        && errno != EOPNOTSUPP
+#endif
+    ) {
         return SDL_SetError("Error flushing datastream: %s", strerror(errno));
     }
     return true;
@@ -1244,6 +1258,69 @@ SDL_IOStream *SDL_IOFromFile(const char *file, const char *mode)
 #endif // SDL_PLATFORM_ANDROID
 
     return iostr;
+}
+
+static SDL_IOStream *SDL_IOFromStdHandleInternal(int which)
+{
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
+    DWORD std_id;
+    const char *mode;
+    switch (which) {
+    case 0:
+        std_id = STD_INPUT_HANDLE;
+        mode = "rb";
+        break;
+    case 1:
+        std_id = STD_OUTPUT_HANDLE;
+        mode = "wb";
+        break;
+    case 2:
+    default:
+        std_id = STD_ERROR_HANDLE;
+        mode = "wb";
+        break;
+    }
+    HANDLE handle = GetStdHandle(std_id);
+    if (!handle || handle == INVALID_HANDLE_VALUE) {
+        SDL_SetError("Standard stream handle is not available");
+        return NULL;
+    }
+    return SDL_IOFromHandle(handle, mode, false);
+#else
+    int fd;
+    switch (which) {
+    case 0:
+        fd = STDIN_FILENO;
+        break;
+    case 1:
+        fd = STDOUT_FILENO;
+        break;
+    case 2:
+    default:
+        fd = STDERR_FILENO;
+        break;
+    }
+    if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
+        SDL_SetError("Standard stream file descriptor is not valid");
+        return NULL;
+    }
+    return SDL_IOFromFD(fd, false);
+#endif
+}
+
+SDL_IOStream *SDL_IOFromStdIn(void)
+{
+    return SDL_IOFromStdHandleInternal(0);
+}
+
+SDL_IOStream *SDL_IOFromStdOut(void)
+{
+    return SDL_IOFromStdHandleInternal(1);
+}
+
+SDL_IOStream *SDL_IOFromStdErr(void)
+{
+    return SDL_IOFromStdHandleInternal(2);
 }
 
 SDL_IOStream *SDL_IOFromMem(void *mem, size_t size)

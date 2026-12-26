@@ -26,5 +26,11 @@
 // Shutdown any still-existing Async I/O. Note that there is no Init function, as it inits on-demand!
 extern void SDL_QuitAsyncIO(void);
 
+// Wrap an existing SDL_IOStream in an SDL_AsyncIO handle backed by the AsyncIO worker pool.
+extern SDL_AsyncIO *SDL_AsyncIOFromIOStream_Internal(SDL_IOStream *io, bool readonly);
+
+// Load an entire open SDL_AsyncIO handle into a null-terminated buffer and auto-close it.
+extern bool SDL_LoadAsyncIOOneshot_Internal(SDL_AsyncIO *asyncio, SDL_AsyncIOQueue *queue, void *userdata);
+
 #endif // SDL_asyncio_c_h_
 

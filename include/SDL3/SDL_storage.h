@@ -258,8 +258,10 @@
 #define SDL_storage_h_
 
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_asyncio.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_properties.h>
 
 #include <SDL3/SDL_begin_code.h>
@@ -391,6 +393,15 @@ extern SDL_DECLSPEC SDL_Storage * SDLCALL SDL_OpenTitleStorage(const char *overr
  * \sa SDL_WriteStorageFile
  */
 extern SDL_DECLSPEC SDL_Storage * SDLCALL SDL_OpenUserStorage(const char *org, const char *app, SDL_PropertiesID props);
+
+/**
+ * Optional property passed to SDL_OpenTitleStorage() or SDL_OpenUserStorage()
+ * to scope the opened storage container to a relative subdirectory of the
+ * default or overridden storage root (using `/` separators, without `..`).
+ *
+ * \since This macro is available since SDL 3.6.0.
+ */
+#define SDL_PROP_STORAGE_SUBPATH_STRING "SDL.storage.subpath"
 
 /**
  * Opens up a container for local filesystem storage.
@@ -690,6 +701,79 @@ extern SDL_DECLSPEC Uint64 SDLCALL SDL_GetStorageSpaceRemaining(SDL_Storage *sto
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC char ** SDLCALL SDL_GlobStorageDirectory(SDL_Storage *storage, const char *path, const char *pattern, SDL_GlobFlags flags, int *count);
+
+/**
+ * Open a streaming SDL_IOStream for a file inside a storage container.
+ *
+ * For filesystem-backed storage containers, this opens a direct streaming
+ * file handle without loading the entire file into memory. For custom
+ * storage backends, this provides a compatible read or buffered write stream
+ * committed on flush/close.
+ *
+ * \param storage a storage container.
+ * \param path the relative path of the file inside the storage container.
+ * \param mode an ASCII mode string ("r", "rb", "w", "wb", "r+", "r+b",
+ *             "w+", "w+b", "a", "ab", "a+", or "a+b").
+ * \returns a new SDL_IOStream on success or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread, assuming
+ *               the `storage` object is thread-safe.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CloseIO
+ * \sa SDL_OpenStorageAsyncIO
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_IOStream * SDLCALL SDL_OpenStorageIO(SDL_Storage *storage, const char *path, const char *mode);
+
+/**
+ * Open an asynchronous SDL_AsyncIO handle for a file inside a storage container.
+ *
+ * For filesystem-backed storage containers, this delegates to native
+ * asynchronous I/O (`io_uring` / `IoRing` / threadpool). For custom storage
+ * backends, operations run asynchronously on the SDL_AsyncIO worker pool.
+ * Close the returned SDL_AsyncIO before closing `storage`.
+ *
+ * \param storage a storage container.
+ * \param path the relative path of the file inside the storage container.
+ * \param mode an ASCII mode string ("r", "w", "r+", or "w+").
+ * \returns a new SDL_AsyncIO handle on success or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread, assuming
+ *               the `storage` object is thread-safe.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_ReadStorageFileAsync
+ * \sa SDL_CloseAsyncIO
+ */
+SDL_NODISCARD extern SDL_DECLSPEC SDL_AsyncIO * SDLCALL SDL_OpenStorageAsyncIO(SDL_Storage *storage, const char *path, const char *mode);
+
+/**
+ * Asynchronously load an entire file from a storage container into memory.
+ *
+ * Delivers an `SDL_ASYNCIO_TASK_READ` outcome to `queue` whose `buffer`
+ * contains the null-terminated file contents allocated with SDL_malloc()
+ * (caller must free with SDL_free()).
+ *
+ * \param storage a storage container.
+ * \param path the relative path of the file inside the storage container.
+ * \param queue the SDL_AsyncIOQueue to receive the completion outcome.
+ * \param userdata an app-defined pointer delivered in `outcome.userdata`.
+ * \returns true if the async load was queued or false on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread, assuming
+ *               the `storage` object is thread-safe.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_OpenStorageAsyncIO
+ * \sa SDL_LoadFileAsync
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_ReadStorageFileAsync(SDL_Storage *storage, const char *path, SDL_AsyncIOQueue *queue, void *userdata);
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

@@ -113,6 +113,56 @@ bool GENERIC_GetStorageDirectoryID(const SDL_StorageInterface *iface, void *user
     return result;
 }
 
+char *GENERIC_GetStorageFullPath(const SDL_StorageInterface *iface, void *userdata, const char *path)
+{
+    if (!iface || iface->enumerate != GENERIC_EnumerateStorageDirectory) {
+        return NULL;
+    }
+    return GENERIC_INTERNAL_CreateFullPath((const char *)userdata, path);
+}
+
+static bool GENERIC_IsAbsolutePath(const char *path)
+{
+    if (!path || !*path) {
+        return false;
+    }
+#ifdef SDL_PLATFORM_WINDOWS
+    const char ch = (char)SDL_toupper((unsigned char)path[0]);
+    return (ch == '/') || (ch == '\\') ||
+           (((ch >= 'A') && (ch <= 'Z')) && (path[1] == ':') && ((path[2] == '\\') || (path[2] == '/')));
+#else
+    return (path[0] == '/');
+#endif
+}
+
+static bool GENERIC_AppendRelativeSubpath(char **basepath_inout, const char *subpath, bool create_dir)
+{
+    if (!subpath || !*subpath) {
+        return true;
+    }
+    if (!SDL_ValidateStorageSubpath(subpath, SDL_PROP_STORAGE_SUBPATH_STRING)) {
+        return false;
+    }
+    while (*subpath == '/') {
+        ++subpath;
+    }
+    if (!*subpath) {
+        return true;
+    }
+    const size_t slen = SDL_strlen(subpath);
+    const bool need_sep = (subpath[slen - 1] != '/');
+    char *joined = NULL;
+    if (SDL_asprintf(&joined, "%s%s%s", *basepath_inout ? *basepath_inout : "", subpath, need_sep ? "/" : "") < 0) {
+        return false;
+    }
+    SDL_free(*basepath_inout);
+    *basepath_inout = joined;
+    if (create_dir && !SDL_CreateDirectory(*basepath_inout)) {
+        return false;
+    }
+    return true;
+}
+
 static bool GENERIC_GetStoragePathInfo(void *userdata, const char *path, SDL_PathInfo *info)
 {
     bool result = false;
@@ -262,14 +312,28 @@ static SDL_Storage *GENERIC_Title_Create(const char *override, SDL_PropertiesID 
 {
     SDL_Storage *result = NULL;
     char *basepath = NULL;
+    const char *subpath = props ? SDL_GetStringProperty(props, SDL_PROP_STORAGE_SUBPATH_STRING, NULL) : NULL;
 
     if (override != NULL) {
         const size_t slen = SDL_strlen(override);
         if (slen > 0) {
-            // make sure override has a path separator at the end. If you're not on Windows and used '\\', that's on you.
-            const bool need_sep = ((override[slen - 1] != '/') && (override[slen - 1] != '\\'));
-            if (SDL_asprintf(&basepath, "%s%s", override, need_sep ? "/" : "") == -1) {
-                return NULL;
+            if (!GENERIC_IsAbsolutePath(override)) {
+                // Relative non-empty override resolves against the default title base path.
+                const char *base = SDL_GetBasePath();
+                if (!base) {
+                    return NULL;
+                }
+                basepath = SDL_strdup(base);
+                if (!basepath || !GENERIC_AppendRelativeSubpath(&basepath, override, false)) {
+                    SDL_free(basepath);
+                    return NULL;
+                }
+            } else {
+                // make sure override has a path separator at the end. If you're not on Windows and used '\\', that's on you.
+                const bool need_sep = ((override[slen - 1] != '/') && (override[slen - 1] != '\\'));
+                if (SDL_asprintf(&basepath, "%s%s", override, need_sep ? "/" : "") == -1) {
+                    return NULL;
+                }
             }
         } else {
             // override == "" -> empty base (not "/")
@@ -278,6 +342,11 @@ static SDL_Storage *GENERIC_Title_Create(const char *override, SDL_PropertiesID 
     } else {
         const char *base = SDL_GetBasePath();
         basepath = base ? SDL_strdup(base) : NULL;
+    }
+
+    if (basepath != NULL && subpath && !GENERIC_AppendRelativeSubpath(&basepath, subpath, false)) {
+        SDL_free(basepath);
+        return NULL;
     }
 
     if (basepath != NULL) {
@@ -316,6 +385,12 @@ static SDL_Storage *GENERIC_User_Create(const char *org, const char *app, SDL_Pr
     SDL_Storage *result;
     char *prefpath = SDL_GetPrefPath(org, app);
     if (prefpath == NULL) {
+        return NULL;
+    }
+
+    const char *subpath = props ? SDL_GetStringProperty(props, SDL_PROP_STORAGE_SUBPATH_STRING, NULL) : NULL;
+    if (subpath && !GENERIC_AppendRelativeSubpath(&prefpath, subpath, true)) {
+        SDL_free(prefpath);
         return NULL;
     }
 

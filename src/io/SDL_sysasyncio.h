@@ -81,8 +81,11 @@ struct SDL_AsyncIOTask
     Uint64 requested_size;
     Uint64 result_size;
     void *app_userdata;
+    char *open_path;
+    const char *open_mode;
     Uint64 flight_seq_id;
     struct SDL_AsyncIOTask *flight_next;
+    struct SDL_AsyncIOTask *aux_next;
     LINKED_LIST_DECLARE_FIELDS(struct SDL_AsyncIOTask, asyncio);
     LINKED_LIST_DECLARE_FIELDS(struct SDL_AsyncIOTask, queue);      // the generic backend uses this, so I've added it here to avoid the extra allocation.
     LINKED_LIST_DECLARE_FIELDS(struct SDL_AsyncIOTask, threadpool); // the generic backend uses this, so I've added it here to avoid the extra allocation.
@@ -107,6 +110,9 @@ struct SDL_AsyncIOQueue
     SDL_AsyncIOTask *flight_stashed_head;
     SDL_AsyncIOTask *flight_stashed_tail;
     SDL_SpinLock flight_stash_lock;
+    SDL_AsyncIOTask *aux_completed_head;
+    SDL_AsyncIOTask *aux_completed_tail;
+    SDL_SpinLock aux_completed_lock;
 };
 
 // this interface is kept per-object, even though generally it's going to decide
@@ -132,6 +138,9 @@ struct SDL_AsyncIO
     bool oneshot;  // true if this is a SDL_LoadFileAsync open.
     bool readonly;  // true if this file is opened read-only.
 };
+
+// Optional native async open hook (e.g., Linux io_uring IORING_OP_OPENAT). Returns false to use worker fallback.
+extern bool SDL_SYS_AsyncIOOpenFile_TryNative(SDL_AsyncIOTask *task);
 
 // This is implemented for various platforms; param validation is done before calling this. Open file, fill in iface and userdata.
 extern bool SDL_SYS_AsyncIOFromFile(const char *file, const char *mode, SDL_AsyncIO *asyncio);

@@ -1553,3 +1553,10 @@ _SDL_GetPhysicalAudioDevice
 _SDL_InitFramePacer
 _SDL_ResetFramePacer
 _SDL_AdvanceFramePacer
+_SDL_IOFromStdIn
+_SDL_IOFromStdOut
+_SDL_IOFromStdErr
+_SDL_AsyncIOFromFileAsync
+_SDL_OpenStorageIO
+_SDL_OpenStorageAsyncIO
+_SDL_ReadStorageFileAsync
