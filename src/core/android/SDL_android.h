@@ -56,6 +56,8 @@ typedef enum
 void Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event);
 bool Android_WaitLifecycleEvent(SDL_AndroidLifecycleEvent *event, Sint64 timeoutNS);
 void Android_SetMainCallbackWakeup(void (*callback)(void));
+bool Android_DrainCommands(void);
+void Android_ClearCommands(void);
 
 void Android_LockActivityMutex(void);
 void Android_UnlockActivityMutex(void);

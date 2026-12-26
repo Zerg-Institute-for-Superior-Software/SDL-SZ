@@ -315,6 +315,11 @@ void SDL_SetMainReady(void)
     }
 }
 
+void SDL_SetMainThreadID(SDL_ThreadID id)
+{
+    SDL_MainThreadID = id;
+}
+
 bool SDL_IsMainThread(void)
 {
     if (SDL_VideoThreadID) {

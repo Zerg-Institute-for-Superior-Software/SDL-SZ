@@ -311,6 +311,9 @@ extern const char *SDL_GetExeNameUTF8(void);
 // Do any initialization that needs to happen before threads are started
 extern void SDL_InitMainThread(void);
 
+// Explicitly set or clear the main thread ID (used by platforms such as Android whose SDL main runs on a dedicated thread)
+extern void SDL_SetMainThreadID(SDL_ThreadID id);
+
 // Return true if this thread has initialized video
 extern bool SDL_IsVideoThread(void);
 
