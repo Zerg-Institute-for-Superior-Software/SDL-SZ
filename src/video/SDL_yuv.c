@@ -1328,11 +1328,11 @@ static bool SDL_ConvertPixels_XBGR2101010_to_P010(int width, int height, const v
 
     const Uint8 *curr_row, *next_row;
 
-    Uint16 *plane_y;
-    Uint16 *plane_u;
-    Uint16 *plane_v;
+    Uint16 *plane_y = NULL;
+    Uint16 *plane_u = NULL;
+    Uint16 *plane_v = NULL;
     Uint16 *plane_interleaved_uv;
-    Uint32 y_stride, uv_stride, y_skip, uv_skip;
+    Uint32 y_stride = 0, uv_stride = 0, y_skip, uv_skip;
 
     if (!GetYUVPlanes(width, height, dst_format, dst, dst_pitch,
                       (const Uint8 **)&plane_y, (const Uint8 **)&plane_u, (const Uint8 **)&plane_v,

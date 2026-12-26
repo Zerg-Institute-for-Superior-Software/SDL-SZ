@@ -79,7 +79,7 @@ typedef SDL_Surface *(SDLCALL *SDL_AutomationCaptureCallback)(void *userdata);
  */
 typedef struct SDL_AutomationBridgeConfig
 {
-    const char *endpoint;       /**< Optional local IPC path (`\\.\pipe\<name>` on Windows or `AF_UNIX` path on POSIX). NULL auto-generates a unique local endpoint. */
+    const char *endpoint;       /**< Optional local IPC path (Windows named pipe path or POSIX AF_UNIX socket path). NULL auto-generates a unique local endpoint. */
     const char *auth_token;     /**< Per-session secret token required on every request. Required unless `auto_generate_token` is true. */
     bool auto_generate_token;   /**< If true and `auth_token` is NULL/empty, generates a 128-bit random hex token retrievable via `SDL_GetAutomationToken()`. */
     Uint32 max_frame_bytes;     /**< Maximum raw/encoded capture payload size in bytes (0 defaults to 32 MiB). */

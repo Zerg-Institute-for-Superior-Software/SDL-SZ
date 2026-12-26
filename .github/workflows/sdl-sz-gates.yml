@@ -317,9 +317,9 @@ jobs:
         run: |
           set -euo pipefail
           cat > build-automation/mod_consumer.cpp <<'EOF'
-          import sdl.sz;
           #include <array>
           #include <span>
+          import sdl.sz;
           int main() {
               static_assert(sdl::sz::kTotalApiCount >= 1000u);
               static_assert(sdl::sz::kNativeApiCount >= 100u);
