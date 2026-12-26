@@ -621,6 +621,11 @@ static void X11_DispatchFocusIn(SDL_VideoDevice *_this, SDL_WindowData *data)
     if (data->flashing_window) {
         X11_FlashWindow(_this, data->window, SDL_FLASH_CANCEL);
     }
+#ifdef SDL_VIDEO_DRIVER_X11_XFIXES
+    if (data->pointer_barrier_active) {
+        X11_ConfineCursorWithFlags(_this, data->window, &data->barrier_rect, X11_BARRIER_HANDLED_BY_EVENT);
+    }
+#endif
 }
 
 static void X11_DispatchFocusOut(SDL_VideoDevice *_this, SDL_WindowData *data)
@@ -1484,6 +1489,20 @@ void X11_EmitConfigureNotifyEvents(SDL_WindowData *data, XConfigureEvent *xevent
                 }
             }
         }
+
+#ifdef SDL_VIDEO_DRIVER_X11_XFIXES
+        // The pointer barriers are in screen coordinates, so they need to move with the window
+        if (data->pointer_barrier_active && (data->window->flags & SDL_WINDOW_INPUT_FOCUS)) {
+            const bool moved = (xevent->x != data->last_xconfigure.x || xevent->y != data->last_xconfigure.y);
+            const bool resized = (xevent->width != data->last_xconfigure.width || xevent->height != data->last_xconfigure.height);
+            if (moved || resized) {
+                SDL_VideoDevice *videodev = SDL_GetVideoDevice();
+                if (videodev) {
+                    X11_ConfineCursorWithFlags(videodev, data->window, &data->barrier_rect, X11_BARRIER_HANDLED_BY_EVENT);
+                }
+            }
+        }
+#endif // SDL_VIDEO_DRIVER_X11_XFIXES
     }
 
     SDL_copyp(&data->last_xconfigure, xevent);
@@ -1719,16 +1738,6 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
         mouse->last_x = xevent->xcrossing.x;
         mouse->last_y = xevent->xcrossing.y;
 
-#ifdef SDL_VIDEO_DRIVER_X11_XFIXES
-        {
-            // Only create the barriers if we have input focus
-            SDL_WindowData *windowdata = data->window->internal;
-            if ((data->pointer_barrier_active == true) && windowdata->window->flags & SDL_WINDOW_INPUT_FOCUS) {
-                X11_ConfineCursorWithFlags(_this, windowdata->window, &windowdata->barrier_rect, X11_BARRIER_HANDLED_BY_EVENT);
-            }
-        }
-#endif
-
         if (!mouse->relative_mode) {
             SDL_SendMouseMotion(0, data->window, SDL_GLOBAL_MOUSE_ID, false, (float)xevent->xcrossing.x, (float)xevent->xcrossing.y);
         }
@@ -1891,7 +1900,7 @@ static void X11_DispatchEvent(SDL_VideoDevice *_this, XEvent *xevent)
 
 #ifdef SDL_VIDEO_DRIVER_X11_XFIXES
         // Enable confinement if it was activated.
-        if (data->pointer_barrier_active == true) {
+        if (data->pointer_barrier_active == true && (data->window->flags & SDL_WINDOW_INPUT_FOCUS)) {
             X11_ConfineCursorWithFlags(_this, data->window, &data->barrier_rect, X11_BARRIER_HANDLED_BY_EVENT);
         }
 #endif // SDL_VIDEO_DRIVER_X11_XFIXES

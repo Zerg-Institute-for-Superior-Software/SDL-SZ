@@ -113,6 +113,7 @@ struct SDL_AsyncIOQueue
     SDL_AsyncIOTask *aux_completed_head;
     SDL_AsyncIOTask *aux_completed_tail;
     SDL_SpinLock aux_completed_lock;
+    SDL_AtomicInt aux_signaling;
 };
 
 // this interface is kept per-object, even though generally it's going to decide

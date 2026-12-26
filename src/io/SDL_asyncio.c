@@ -98,6 +98,9 @@ static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue);
 
 static void PushAuxCompletedTask(SDL_AsyncIOQueue *queue, SDL_AsyncIOTask *task)
 {
+    // Track in-flight signal() calls before exposing the task so UnrefAsyncIOQueue()
+    // cannot destroy and free `queue` while we are still calling queue->iface.signal().
+    SDL_AddAtomicInt(&queue->aux_signaling, 1);
     SDL_LockSpinlock(&queue->aux_completed_lock);
     task->aux_next = NULL;
     if (queue->aux_completed_tail) {
@@ -109,6 +112,7 @@ static void PushAuxCompletedTask(SDL_AsyncIOQueue *queue, SDL_AsyncIOTask *task)
     }
     SDL_UnlockSpinlock(&queue->aux_completed_lock);
     queue->iface.signal(queue->userdata);
+    SDL_AddAtomicInt(&queue->aux_signaling, -1);
 }
 
 static SDL_AsyncIOTask *PopAuxCompletedTask(SDL_AsyncIOQueue *queue)
@@ -724,6 +728,9 @@ static void UnrefAsyncIOQueue(SDL_AsyncIOQueue *queue)
 {
     if (SDL_AtomicDecRef(&queue->refcount)) {
         DrainAsyncIOQueue(queue);
+        while (SDL_GetAtomicInt(&queue->aux_signaling) > 0) {
+            SDL_DelayNS(100000);
+        }
         queue->iface.destroy(queue->userdata);
         SDL_free(queue);
     }
