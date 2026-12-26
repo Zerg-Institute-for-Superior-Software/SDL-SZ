@@ -87,3 +87,12 @@ add_sdl_regression_test(dbus/realtime
     CASES
         priority_of_first_thread
 )
+
+add_sdl_regression_test(dbus/location
+    SOURCES regress_dbus_location.c testbus.c
+    LIBRARIES PkgConfig::PkgDBus
+    DEFINITIONS TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    CASES
+        location_portal_lifecycle
+        location_session_closed_and_error_cleanup
+)

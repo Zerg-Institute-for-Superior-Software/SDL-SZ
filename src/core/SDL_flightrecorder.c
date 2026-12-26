@@ -647,6 +647,8 @@ static size_t FR_GetEventStructSize(Uint32 type)
         return sizeof(SDL_AudioDeviceEvent);
     case SDL_EVENT_SENSOR_UPDATE:
         return sizeof(SDL_SensorEvent);
+    case SDL_EVENT_LOCATION:
+        return sizeof(SDL_LocationEvent);
     case SDL_EVENT_PEN_PROXIMITY_IN:
     case SDL_EVENT_PEN_PROXIMITY_OUT:
         return sizeof(SDL_PenProximityEvent);

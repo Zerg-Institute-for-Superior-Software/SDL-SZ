@@ -197,6 +197,9 @@ SDL_EventCategory SDL_GetEventCategory(Uint32 type)
 
     case SDL_EVENT_NOTIFICATION_ACTION_INVOKED:
         return SDL_EVENTCATEGORY_NOTIFICATION;
+
+    case SDL_EVENT_LOCATION:
+        return SDL_EVENTCATEGORY_LOCATION;
     }
 }
 

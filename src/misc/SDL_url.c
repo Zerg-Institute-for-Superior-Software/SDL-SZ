@@ -21,6 +21,9 @@
 #include "SDL_internal.h"
 
 #include "SDL_sysurl.h"
+#ifdef HAVE_DBUS_DBUS_H
+#include "../core/linux/SDL_dbus.h"
+#endif
 
 bool SDL_OpenURL(const char *url)
 {
@@ -71,5 +74,24 @@ char *SDL_EncodeURL(const char *str, const char *no_encode_chars)
     }
 
     return retval;
+}
+
+bool SDL_StartLocation(void)
+{
+#ifdef SDL_USE_LIBDBUS
+    SDL_DBus_Init();
+    return SDL_DBus_StartLocation();
+#else
+    return SDL_Unsupported();
+#endif
+}
+
+void SDL_StopLocation(void)
+{
+#ifdef SDL_USE_LIBDBUS
+    SDL_DBus_StopLocation();
+#else
+    SDL_Unsupported();
+#endif
 }
 

@@ -115,6 +115,38 @@ extern SDL_DECLSPEC bool SDLCALL SDL_OpenURL(const char *url);
  */
 extern SDL_DECLSPEC char * SDLCALL SDL_EncodeURL(const char *str, const char *no_encode_chars);
 
+/**
+ * Start receiving system location updates through SDL_EVENT_LOCATION events.
+ *
+ * On supported platforms (such as Linux desktops with the XDG Location
+ * portal), this starts a location session and emits SDL_EVENT_LOCATION events
+ * as updates arrive. Call SDL_StopLocation() when updates are no longer
+ * needed.
+ *
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_StopLocation
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_StartLocation(void);
+
+/**
+ * Stop receiving system location updates.
+ *
+ * If location updates were not started, this function is a no-op.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_StartLocation
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_StopLocation(void);
+
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus
 }

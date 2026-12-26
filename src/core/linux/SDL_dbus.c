@@ -221,11 +221,15 @@ error:
     SDL_DBus_Quit();
 }
 
+static void SDL_DBus_LocationCleanup(bool close_remote);
+
 void SDL_DBus_Quit(void)
 {
     if (!SDL_ShouldQuit(&dbus_init)) {
         return;
     }
+
+    SDL_DBus_LocationCleanup(false);
 
     if (dbus.system_conn) {
         dbus.connection_close(dbus.system_conn);
@@ -764,6 +768,269 @@ bool SDL_DBus_ScreensaverInhibit(bool inhibit)
     }
 
     return ret;
+}
+
+#define LOCATION_PORTAL_NODE "org.freedesktop.portal.Desktop"
+#define LOCATION_PORTAL_PATH "/org/freedesktop/portal/desktop"
+#define LOCATION_PORTAL_IF   "org.freedesktop.portal.Location"
+#define SESSION_PORTAL_IF    "org.freedesktop.portal.Session"
+
+static char *location_session_path = NULL;
+static char *location_updated_match_rule = NULL;
+static char *location_closed_match_rule = NULL;
+static bool location_filter_installed = false;
+static Uint64 location_token_counter = 0;
+
+static void fill_location_event(SDL_Event *e, const char *key, double val)
+{
+    if (!key) {
+        return;
+    }
+    if (SDL_strcmp(key, "Latitude") == 0) {
+        e->location.latitude = val;
+    } else if (SDL_strcmp(key, "Longitude") == 0) {
+        e->location.longitude = val;
+    } else if (SDL_strcmp(key, "Altitude") == 0) {
+        e->location.altitude = val;
+    }
+}
+
+static DBusHandlerResult DBus_LocationMessageFilter(DBusConnection *conn, DBusMessage *msg, void *data)
+{
+    (void)conn;
+    (void)data;
+
+    if (!location_session_path || !msg) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+
+    if (dbus.message_is_signal(msg, SESSION_PORTAL_IF, "Closed") &&
+        dbus.message_has_path(msg, location_session_path)) {
+        SDL_DBus_LocationCleanup(false);
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    if (dbus.message_is_signal(msg, LOCATION_PORTAL_IF, "LocationUpdated")) {
+        DBusMessageIter signal_iter, array_iter;
+        const char *session_handle = NULL;
+        SDL_Event evt;
+
+        if (!dbus.message_iter_init(msg, &signal_iter)) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+        if (dbus.message_iter_get_arg_type(&signal_iter) != DBUS_TYPE_OBJECT_PATH) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+        dbus.message_iter_get_basic(&signal_iter, &session_handle);
+        if (!session_handle || SDL_strcmp(session_handle, location_session_path) != 0) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+
+        if (!dbus.message_iter_next(&signal_iter) ||
+            dbus.message_iter_get_arg_type(&signal_iter) != DBUS_TYPE_ARRAY) {
+            return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+        }
+
+        SDL_zero(evt);
+        dbus.message_iter_recurse(&signal_iter, &array_iter);
+        while (dbus.message_iter_get_arg_type(&array_iter) == DBUS_TYPE_DICT_ENTRY) {
+            DBusMessageIter entry;
+            const char *key = NULL;
+
+            dbus.message_iter_recurse(&array_iter, &entry);
+            if (dbus.message_iter_get_arg_type(&entry) == DBUS_TYPE_STRING) {
+                dbus.message_iter_get_basic(&entry, &key);
+                if (dbus.message_iter_next(&entry) &&
+                    dbus.message_iter_get_arg_type(&entry) == DBUS_TYPE_VARIANT) {
+                    DBusMessageIter value;
+                    dbus.message_iter_recurse(&entry, &value);
+                    if (dbus.message_iter_get_arg_type(&value) == DBUS_TYPE_DOUBLE) {
+                        double val = 0.0;
+                        dbus.message_iter_get_basic(&value, &val);
+                        fill_location_event(&evt, key, val);
+                    }
+                }
+            }
+
+            if (!dbus.message_iter_next(&array_iter)) {
+                break;
+            }
+        }
+
+        evt.type = SDL_EVENT_LOCATION;
+        evt.location.timestamp = SDL_GetTicksNS();
+        SDL_PushEvent(&evt);
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+static void SDL_DBus_LocationCleanup(bool close_remote)
+{
+    if (close_remote && dbus.session_conn && location_session_path) {
+        SDL_DBus_CallVoidMethod(LOCATION_PORTAL_NODE, location_session_path, SESSION_PORTAL_IF, "Close", DBUS_TYPE_INVALID);
+    }
+
+    if (dbus.session_conn) {
+        if (location_filter_installed && dbus.connection_remove_filter) {
+            dbus.connection_remove_filter(dbus.session_conn, DBus_LocationMessageFilter, NULL);
+        }
+        if (location_updated_match_rule && dbus.bus_remove_match) {
+            dbus.bus_remove_match(dbus.session_conn, location_updated_match_rule, NULL);
+        }
+        if (location_closed_match_rule && dbus.bus_remove_match) {
+            dbus.bus_remove_match(dbus.session_conn, location_closed_match_rule, NULL);
+        }
+        if (location_filter_installed || location_updated_match_rule || location_closed_match_rule) {
+            dbus.connection_flush(dbus.session_conn);
+        }
+    }
+
+    location_filter_installed = false;
+    SDL_free(location_updated_match_rule);
+    location_updated_match_rule = NULL;
+    SDL_free(location_closed_match_rule);
+    location_closed_match_rule = NULL;
+    SDL_free(location_session_path);
+    location_session_path = NULL;
+}
+
+bool SDL_DBus_StartLocation(void)
+{
+    DBusMessage *msg = NULL;
+    DBusMessage *reply = NULL;
+    const char *session_obj_path = NULL;
+    const char *request_obj_path = NULL;
+    char token[64];
+    Uint64 seq;
+
+    if (!dbus.session_conn) {
+        return SDL_SetError("D-Bus session bus is not available");
+    }
+
+    if (location_session_path != NULL) {
+        return true; // Already started
+    }
+
+    seq = ++location_token_counter;
+
+    // Step 1: Call Location.CreateSession(a{sv}) -> o
+    {
+        DBusMessageIter iterInit;
+        const char *keys[1];
+        const char *values[1];
+
+        SDL_snprintf(token, sizeof(token), "sdl_loc_sess_%" SDL_PRIu64, seq);
+        msg = dbus.message_new_method_call(LOCATION_PORTAL_NODE, LOCATION_PORTAL_PATH, LOCATION_PORTAL_IF, "CreateSession");
+        if (!msg) {
+            SDL_OutOfMemory();
+            goto failure;
+        }
+
+        dbus.message_iter_init_append(msg, &iterInit);
+        keys[0] = "session_handle_token";
+        values[0] = token;
+        if (!SDL_DBus_AppendDictWithKeysAndValues(&iterInit, keys, values, 1)) {
+            SDL_SetError("Failed to construct Location.CreateSession arguments");
+            goto failure;
+        }
+
+        if (!SDL_DBus_CallWithBasicReply(dbus.session_conn, &reply, msg, DBUS_TYPE_OBJECT_PATH, &session_obj_path) ||
+            !session_obj_path || !session_obj_path[0]) {
+            SDL_SetError("Location portal CreateSession failed");
+            goto failure;
+        }
+
+        location_session_path = SDL_strdup(session_obj_path);
+        SDL_DBus_FreeReply(&reply);
+        dbus.message_unref(msg);
+        msg = NULL;
+
+        if (!location_session_path) {
+            goto failure;
+        }
+    }
+
+    // Step 2: Subscribe to LocationUpdated and Session.Closed before calling Start()
+    if (SDL_asprintf(&location_updated_match_rule,
+                     "type='signal',interface='%s',member='LocationUpdated'",
+                     LOCATION_PORTAL_IF) < 0 ||
+        SDL_asprintf(&location_closed_match_rule,
+                     "type='signal',interface='%s',member='Closed',path='%s'",
+                     SESSION_PORTAL_IF, location_session_path) < 0) {
+        goto failure;
+    }
+
+    if (dbus.bus_add_match) {
+        dbus.bus_add_match(dbus.session_conn, location_updated_match_rule, NULL);
+        dbus.bus_add_match(dbus.session_conn, location_closed_match_rule, NULL);
+    }
+
+    if (!dbus.connection_add_filter(dbus.session_conn, DBus_LocationMessageFilter, NULL, NULL)) {
+        SDL_SetError("Failed to install D-Bus location filter");
+        goto failure;
+    }
+    location_filter_installed = true;
+    dbus.connection_flush(dbus.session_conn);
+
+    // Step 3: Call Location.Start(o, s, a{sv}) -> o
+    {
+        DBusMessageIter iterInit;
+        const char *window_str = "";
+        const char *keys[1];
+        const char *values[1];
+
+        SDL_snprintf(token, sizeof(token), "sdl_loc_req_%" SDL_PRIu64, seq);
+        msg = dbus.message_new_method_call(LOCATION_PORTAL_NODE, LOCATION_PORTAL_PATH, LOCATION_PORTAL_IF, "Start");
+        if (!msg) {
+            SDL_OutOfMemory();
+            goto failure;
+        }
+
+        if (!dbus.message_append_args(msg,
+                                      DBUS_TYPE_OBJECT_PATH, &location_session_path,
+                                      DBUS_TYPE_STRING, &window_str,
+                                      DBUS_TYPE_INVALID)) {
+            SDL_SetError("Failed to append Location.Start arguments");
+            goto failure;
+        }
+
+        dbus.message_iter_init_append(msg, &iterInit);
+        keys[0] = "handle_token";
+        values[0] = token;
+        if (!SDL_DBus_AppendDictWithKeysAndValues(&iterInit, keys, values, 1)) {
+            SDL_SetError("Failed to append Location.Start options");
+            goto failure;
+        }
+
+        if (!SDL_DBus_CallWithBasicReply(dbus.session_conn, &reply, msg, DBUS_TYPE_OBJECT_PATH, &request_obj_path)) {
+            SDL_SetError("Location portal Start failed");
+            goto failure;
+        }
+
+        SDL_DBus_FreeReply(&reply);
+        dbus.message_unref(msg);
+        msg = NULL;
+    }
+
+    return true;
+
+failure:
+    SDL_DBus_FreeReply(&reply);
+    if (msg) {
+        dbus.message_unref(msg);
+    }
+    SDL_DBus_LocationCleanup(location_session_path != NULL);
+    return false;
+}
+
+void SDL_DBus_StopLocation(void)
+{
+    if (!location_session_path) {
+        return;
+    }
+    SDL_DBus_LocationCleanup(true);
 }
 
 void SDL_DBus_PumpEvents(void)

@@ -1103,6 +1103,11 @@ int SDL_GetEventDescription(const SDL_Event *event, char *buf, int buflen)
                            event->menu.timestamp, event->menu.windowID, (unsigned int)event->menu.user_event_type);
         break;
 
+        SDL_EVENT_CASE(SDL_EVENT_LOCATION)
+        rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " latitude=%g longitude=%g altitude=%g)",
+                           event->location.timestamp, event->location.latitude, event->location.longitude, event->location.altitude);
+        break;
+
         SDL_EVENT_CASE(SDL_EVENT_SENSOR_UPDATE)
         rc = SDL_AddDetail(buf, buflen, name, " (timestamp=%" SDL_PRIu64 " which=%d data[0]=%f data[1]=%f data[2]=%f data[3]=%f data[4]=%f data[5]=%f)",
                            event->sensor.timestamp, (int)event->sensor.which,

@@ -326,6 +326,9 @@ typedef enum SDL_EventType
     SDL_EVENT_MENU_FIRST = SDL_EVENT_MENU_BUTTON_CLICKED,
     SDL_EVENT_MENU_LAST = SDL_EVENT_MENU_CHECKABLE_CLICKED,
 
+    /* Location events */
+    SDL_EVENT_LOCATION = 0x3000, /**< Location update received (since SDL 3.6.0) */
+
     /* Reserved events for private platforms */
     SDL_EVENT_PRIVATE0 = 0x4000,
     SDL_EVENT_PRIVATE1,
@@ -1198,6 +1201,21 @@ typedef struct SDL_MenuEvent
     Uint16 user_event_type; /**< The user-defined event ID assigned to the menu item */
 } SDL_MenuEvent;
 
+/**
+ * Location event structure (event.location.*)
+ *
+ * \since This struct is available since SDL 3.6.0.
+ */
+typedef struct SDL_LocationEvent
+{
+    SDL_EventType type; /**< SDL_EVENT_LOCATION */
+    Uint32 reserved;
+    Uint64 timestamp;   /**< In nanoseconds, populated using SDL_GetTicksNS() */
+    double latitude;    /**< Latitude in degrees */
+    double longitude;   /**< Longitude in degrees */
+    double altitude;    /**< Altitude in meters */
+} SDL_LocationEvent;
+
 
 /**
  * The structure for all events in SDL.
@@ -1263,6 +1281,7 @@ typedef union SDL_Event
     SDL_PathWatchEvent path_watch;          /**< Path watch event data (since SDL 3.6.0) */
     SDL_PreferenceEvent pref;               /**< System preference event data (since SDL 3.6.0) */
     SDL_MenuEvent menu;                     /**< Menu bar event data (since SDL 3.6.0) */
+    SDL_LocationEvent location;             /**< Location event data (since SDL 3.6.0) */
 
     /* This is necessary for ABI compatibility between Visual C++ and GCC.
        Visual C++ will respect the push pack pragma and use 52 bytes (size of

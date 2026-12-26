@@ -67,6 +67,7 @@ typedef enum SDL_EventCategory
     SDL_EVENTCATEGORY_NOTIFICATION,
     SDL_EVENTCATEGORY_PINCH,
     SDL_EVENTCATEGORY_HOLD,
+    SDL_EVENTCATEGORY_LOCATION,
 } SDL_EventCategory;
 
 extern SDL_EventCategory SDL_GetEventCategory(Uint32 type);
