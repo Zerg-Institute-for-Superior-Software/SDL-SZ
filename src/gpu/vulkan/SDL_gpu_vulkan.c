@@ -6517,14 +6517,23 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     }
 
     // Define slices
-    texture->subresources = SDL_calloc(
-        layerCount * createinfo->num_levels,
-        sizeof(VulkanTextureSubresource));
-    if (!texture->subresources) {
-        VULKAN_INTERNAL_DestroyTexture(renderer, texture);
-        return NULL;
+    {
+        size_t subresourceCount = 0;
+        if (!SDL_size_mul_check_overflow((size_t)layerCount, (size_t)createinfo->num_levels, &subresourceCount) ||
+            subresourceCount > SDL_MAX_UINT32) {
+            VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+            SDL_SetError("Texture subresource count overflow!");
+            return NULL;
+        }
+        texture->subresources = SDL_calloc(
+            subresourceCount,
+            sizeof(VulkanTextureSubresource));
+        if (!texture->subresources) {
+            VULKAN_INTERNAL_DestroyTexture(renderer, texture);
+            return NULL;
+        }
+        texture->subresourceCount = (Uint32)subresourceCount;
     }
-    texture->subresourceCount = layerCount * createinfo->num_levels;
 
     for (Uint32 i = 0; i < layerCount; i += 1) {
         for (Uint32 j = 0; j < createinfo->num_levels; j += 1) {
@@ -7042,14 +7051,18 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     VkResult vulkanResult;
     Uint32 i;
 
-    VulkanGraphicsPipeline *graphicsPipeline = (VulkanGraphicsPipeline *)SDL_malloc(sizeof(VulkanGraphicsPipeline));
+    VulkanGraphicsPipeline *graphicsPipeline = (VulkanGraphicsPipeline *)SDL_calloc(1, sizeof(VulkanGraphicsPipeline));
     VkGraphicsPipelineCreateInfo vkPipelineCreateInfo;
 
     VkPipelineShaderStageCreateInfo shaderStageCreateInfos[2];
 
     VkPipelineVertexInputStateCreateInfo vertexInputStateCreateInfo;
-    VkVertexInputBindingDescription *vertexInputBindingDescriptions = SDL_stack_alloc(VkVertexInputBindingDescription, createinfo->vertex_input_state.num_vertex_buffers);
-    VkVertexInputAttributeDescription *vertexInputAttributeDescriptions = SDL_stack_alloc(VkVertexInputAttributeDescription, createinfo->vertex_input_state.num_vertex_attributes);
+    VkVertexInputBindingDescription *vertexInputBindingDescriptions = (createinfo->vertex_input_state.num_vertex_buffers > 0)
+        ? SDL_stack_alloc(VkVertexInputBindingDescription, createinfo->vertex_input_state.num_vertex_buffers)
+        : NULL;
+    VkVertexInputAttributeDescription *vertexInputAttributeDescriptions = (createinfo->vertex_input_state.num_vertex_attributes > 0)
+        ? SDL_stack_alloc(VkVertexInputAttributeDescription, createinfo->vertex_input_state.num_vertex_attributes)
+        : NULL;
 
     VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCreateInfo;
 
@@ -7064,9 +7077,9 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     VkStencilOpState backStencilState;
 
     VkPipelineColorBlendStateCreateInfo colorBlendStateCreateInfo;
-    VkPipelineColorBlendAttachmentState *colorBlendAttachmentStates = SDL_stack_alloc(
-        VkPipelineColorBlendAttachmentState,
-        createinfo->target_info.num_color_targets);
+    VkPipelineColorBlendAttachmentState *colorBlendAttachmentStates = (createinfo->target_info.num_color_targets > 0)
+        ? SDL_stack_alloc(VkPipelineColorBlendAttachmentState, createinfo->target_info.num_color_targets)
+        : NULL;
 
     static const VkDynamicState dynamicStates[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
@@ -7078,7 +7091,11 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
 
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
 
-    if (graphicsPipeline == NULL) {
+    if (graphicsPipeline == NULL ||
+        (createinfo->vertex_input_state.num_vertex_buffers > 0 && vertexInputBindingDescriptions == NULL) ||
+        (createinfo->vertex_input_state.num_vertex_attributes > 0 && vertexInputAttributeDescriptions == NULL) ||
+        (createinfo->target_info.num_color_targets > 0 && colorBlendAttachmentStates == NULL)) {
+        SDL_free(graphicsPipeline);
         SDL_stack_free(vertexInputBindingDescriptions);
         SDL_stack_free(vertexInputAttributeDescriptions);
         SDL_stack_free(colorBlendAttachmentStates);
@@ -7404,7 +7421,7 @@ static bool VULKAN_INTERNAL_IsValidShaderBytecode(
     // FIXME: It is uncertain if drivers are able to load both byte orders. If
     // needed we may need to do an optional swizzle internally so apps can
     // continue to treat shader code as an opaque blob.
-    if (codeSize < 4 || code == NULL) {
+    if (codeSize < 4 || (codeSize % 4) != 0 || code == NULL) {
         return false;
     }
     const Uint32 magic = 0x07230203;
@@ -7431,7 +7448,7 @@ static SDL_GPUComputePipeline *VULKAN_CreateComputePipeline(
         SET_STRING_ERROR_AND_RETURN("The provided shader code is not valid SPIR-V!", NULL);
     }
 
-    vulkanComputePipeline = SDL_malloc(sizeof(VulkanComputePipeline));
+    vulkanComputePipeline = SDL_calloc(1, sizeof(VulkanComputePipeline));
     if (vulkanComputePipeline == NULL) {
         return NULL;
     }
@@ -11842,10 +11859,9 @@ static void VULKAN_ReleaseWindow(
     }
     SDL_UnlockMutex(renderer->windowLock);
 
-    SDL_free(windowData);
-
     SDL_ClearProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA);
     SDL_RemoveWindowEventWatch(SDL_WINDOW_EVENT_WATCH_NORMAL, VULKAN_INTERNAL_OnWindowResize, window);
+    SDL_free(windowData);
 }
 
 static Uint32 VULKAN_INTERNAL_RecreateSwapchain(
@@ -12073,7 +12089,7 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
     }
 
     // Finally, try to acquire!
-    while (true) {
+    for (Uint32 retryCount = 0; ; retryCount += 1) {
         acquireResult = renderer->vkAcquireNextImageKHR(
             renderer->logicalDevice,
             windowData->swapchain,
@@ -12086,11 +12102,20 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
             break;  // we got the next image!
         }
 
+        if (acquireResult == VK_ERROR_DEVICE_LOST) {
+            CHECK_VULKAN_ERROR_AND_RETURN(acquireResult, vkAcquireNextImageKHR, false);
+        }
+
         // Surface lost — flag for surface + swapchain recreation on next call
         if (acquireResult == VK_ERROR_SURFACE_LOST_KHR) {
             windowData->needsSurfaceRecreate = true;
             windowData->needsSwapchainRecreate = true;
             return true;
+        }
+
+        if (retryCount >= 4u) {
+            windowData->needsSwapchainRecreate = true;
+            CHECK_VULKAN_ERROR_AND_RETURN(acquireResult, vkAcquireNextImageKHR, false);
         }
 
         // If acquisition is invalid, let's try to recreate
@@ -12265,9 +12290,13 @@ static bool VULKAN_SetAllowedFramesInFlight(
     Uint32 allowedFramesInFlight)
 {
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    bool result = true;
+
+    SDL_LockMutex(renderer->windowLock);
 
     for (Uint32 i = 0; i < renderer->claimedWindowCount; i += 1) {
         if (renderer->claimedWindows[i]->acquiredTextureCount > 0) {
+            SDL_UnlockMutex(renderer->windowLock);
             SET_STRING_ERROR_AND_RETURN("Cannot set allowed frames in flight before the acquired swapchain texture is submitted!", false);
         }
     }
@@ -12279,14 +12308,17 @@ static bool VULKAN_SetAllowedFramesInFlight(
 
         Uint32 recreateResult = VULKAN_INTERNAL_RecreateSwapchain(renderer, windowData);
         if (!recreateResult) {
-            return false;
+            result = false;
+            break;
         } else if (recreateResult == VULKAN_INTERNAL_TRY_AGAIN) {
             // Edge case, swapchain extent is (0, 0) but this is not an error
             windowData->needsSwapchainRecreate = true;
         }
     }
 
-    return true;
+    SDL_UnlockMutex(renderer->windowLock);
+
+    return result;
 }
 
 // Submission structure
@@ -12299,65 +12331,65 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
     VkFence fence;
     VkResult vulkanResult;
 
-    if (renderer->fencePool.availableFenceCount == 0) {
-        // Create fence
-        fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceCreateInfo.pNext = NULL;
-        fenceCreateInfo.flags = 0;
+    SDL_LockMutex(renderer->fencePool.lock);
+    if (renderer->fencePool.availableFenceCount > 0) {
+        handle = renderer->fencePool.availableFences[renderer->fencePool.availableFenceCount - 1];
 
-        vulkanResult = renderer->vkCreateFence(
+        vulkanResult = renderer->vkResetFences(
             renderer->logicalDevice,
-            &fenceCreateInfo,
-            NULL,
-            &fence);
+            1,
+            &handle->fence);
 
-        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateFence, NULL);
-
-        // Make room for returning it to the pool, because that can't fail
-        VulkanFenceHandle **availableFences;
-        SDL_LockMutex(renderer->fencePool.lock);
-        handle = SDL_malloc(sizeof(VulkanFenceHandle));
-        availableFences = SDL_realloc(
-            renderer->fencePool.availableFences,
-            (renderer->fencePool.availableFenceCapacity + 1) * sizeof(VulkanFenceHandle *));
-        if (availableFences) {
-            renderer->fencePool.availableFences = availableFences;
-            if (handle) {
-                renderer->fencePool.availableFenceCapacity += 1;
-            }
+        if (vulkanResult == VK_SUCCESS) {
+            renderer->fencePool.availableFenceCount -= 1;
         }
+
         SDL_UnlockMutex(renderer->fencePool.lock);
 
-        if (!handle || !availableFences) {
-            SDL_free(handle);
-            renderer->vkDestroyFence(
-                renderer->logicalDevice,
-                fence,
-                NULL);
-            return NULL;
-        }
-        handle->fence = fence;
-        SDL_SetAtomicInt(&handle->referenceCount, 0);
+        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkResetFences, NULL);
+
         return handle;
     }
-
-    SDL_LockMutex(renderer->fencePool.lock);
-
-    handle = renderer->fencePool.availableFences[renderer->fencePool.availableFenceCount - 1];
-
-    vulkanResult = renderer->vkResetFences(
-        renderer->logicalDevice,
-        1,
-        &handle->fence);
-
-    if (vulkanResult == VK_SUCCESS) {
-        renderer->fencePool.availableFenceCount -= 1;
-    }
-
     SDL_UnlockMutex(renderer->fencePool.lock);
 
-    CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkResetFences, NULL);
+    // Create fence
+    fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fenceCreateInfo.pNext = NULL;
+    fenceCreateInfo.flags = 0;
 
+    vulkanResult = renderer->vkCreateFence(
+        renderer->logicalDevice,
+        &fenceCreateInfo,
+        NULL,
+        &fence);
+
+    CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateFence, NULL);
+
+    // Make room for returning it to the pool, because that can't fail
+    VulkanFenceHandle **availableFences;
+    SDL_LockMutex(renderer->fencePool.lock);
+    handle = SDL_malloc(sizeof(VulkanFenceHandle));
+    availableFences = SDL_realloc(
+        renderer->fencePool.availableFences,
+        (renderer->fencePool.availableFenceCapacity + 1) * sizeof(VulkanFenceHandle *));
+    if (availableFences) {
+        renderer->fencePool.availableFences = availableFences;
+        if (handle) {
+            renderer->fencePool.availableFenceCapacity += 1;
+        }
+    }
+    SDL_UnlockMutex(renderer->fencePool.lock);
+
+    if (!handle || !availableFences) {
+        SDL_free(handle);
+        renderer->vkDestroyFence(
+            renderer->logicalDevice,
+            fence,
+            NULL);
+        return NULL;
+    }
+    handle->fence = fence;
+    SDL_SetAtomicInt(&handle->referenceCount, 0);
     return handle;
 }
 
@@ -12479,14 +12511,20 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(
     SDL_LockMutex(renderer->acquireCommandBufferLock);
 
     if (commandBuffer->commandPool->inactiveCommandBufferCount == commandBuffer->commandPool->inactiveCommandBufferCapacity) {
-        commandBuffer->commandPool->inactiveCommandBufferCapacity += 1;
-        commandBuffer->commandPool->inactiveCommandBuffers = SDL_realloc(
+        Uint32 newCapacity = commandBuffer->commandPool->inactiveCommandBufferCapacity + 1;
+        VulkanCommandBuffer **newBuffers = SDL_realloc(
             commandBuffer->commandPool->inactiveCommandBuffers,
-            commandBuffer->commandPool->inactiveCommandBufferCapacity * sizeof(VulkanCommandBuffer *));
+            newCapacity * sizeof(VulkanCommandBuffer *));
+        if (newBuffers) {
+            commandBuffer->commandPool->inactiveCommandBuffers = newBuffers;
+            commandBuffer->commandPool->inactiveCommandBufferCapacity = newCapacity;
+        }
     }
 
-    commandBuffer->commandPool->inactiveCommandBuffers[commandBuffer->commandPool->inactiveCommandBufferCount] = commandBuffer;
-    commandBuffer->commandPool->inactiveCommandBufferCount += 1;
+    if (commandBuffer->commandPool->inactiveCommandBufferCount < commandBuffer->commandPool->inactiveCommandBufferCapacity) {
+        commandBuffer->commandPool->inactiveCommandBuffers[commandBuffer->commandPool->inactiveCommandBufferCount] = commandBuffer;
+        commandBuffer->commandPool->inactiveCommandBufferCount += 1;
+    }
 
     // Release descriptor set cache
 
@@ -12518,6 +12556,10 @@ static bool VULKAN_WaitForFences(
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
     VkFence *vkFences = SDL_stack_alloc(VkFence, numFences);
     VkResult result;
+
+    if (vkFences == NULL) {
+        return false;
+    }
 
     for (Uint32 i = 0; i < numFences; i += 1) {
         vkFences[i] = ((VulkanFenceHandle *)fences[i])->fence;

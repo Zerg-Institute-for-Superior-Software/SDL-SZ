@@ -3706,6 +3706,12 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
 
     heapFlags = isSwapchainTexture ? D3D12_HEAP_FLAG_ALLOW_DISPLAY : D3D12_HEAP_FLAG_NONE;
 
+    if (createinfo->layer_count_or_depth > SDL_MAX_UINT16 || createinfo->num_levels > SDL_MAX_UINT16) {
+        D3D12_INTERNAL_DestroyTexture(texture);
+        SDL_SetError("Texture dimensions exceed D3D12 limits!");
+        return NULL;
+    }
+
     if (createinfo->type != SDL_GPU_TEXTURETYPE_3D) {
         desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         desc.Alignment = isSwapchainTexture ? 0 : isMultisample ? D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
@@ -3816,13 +3822,22 @@ static D3D12Texture *D3D12_INTERNAL_CreateTexture(
     texture->levelCount = createinfo->num_levels;
     texture->layerCount = layerCount;
 
-    texture->subresources = (D3D12TextureSubresource *)SDL_calloc(
-        createinfo->num_levels * layerCount, sizeof(D3D12TextureSubresource));
-    if (!texture->subresources) {
-        D3D12_INTERNAL_DestroyTexture(texture);
-        return NULL;
+    {
+        size_t subresourceCount = 0;
+        if (!SDL_size_mul_check_overflow((size_t)createinfo->num_levels, (size_t)layerCount, &subresourceCount) ||
+            subresourceCount > SDL_MAX_UINT32) {
+            D3D12_INTERNAL_DestroyTexture(texture);
+            SDL_SetError("Texture subresource count overflow!");
+            return NULL;
+        }
+        texture->subresources = (D3D12TextureSubresource *)SDL_calloc(
+            subresourceCount, sizeof(D3D12TextureSubresource));
+        if (!texture->subresources) {
+            D3D12_INTERNAL_DestroyTexture(texture);
+            return NULL;
+        }
+        texture->subresourceCount = (Uint32)subresourceCount;
     }
-    texture->subresourceCount = createinfo->num_levels * layerCount;
     for (Uint32 layerIndex = 0; layerIndex < layerCount; layerIndex += 1) {
         for (Uint32 levelIndex = 0; levelIndex < createinfo->num_levels; levelIndex += 1) {
             Uint32 subresourceIndex = D3D12_INTERNAL_CalcSubresource(
@@ -6350,7 +6365,10 @@ static bool D3D12_SubmitNativeTimelineWait(SDL_GPURenderer *driverData, void *na
     if (!renderer || !renderer->commandQueue || !sem || !sem->fence) {
         return false;
     }
-    return SUCCEEDED(ID3D12CommandQueue_Wait(renderer->commandQueue, sem->fence, value));
+    SDL_LockMutex(renderer->submitLock);
+    const HRESULT res = ID3D12CommandQueue_Wait(renderer->commandQueue, sem->fence, value);
+    SDL_UnlockMutex(renderer->submitLock);
+    return SUCCEEDED(res);
 }
 
 static bool D3D12_SubmitNativeTimelineSignal(SDL_GPURenderer *driverData, void *nativeSemaphore, Uint64 value)
@@ -6360,7 +6378,10 @@ static bool D3D12_SubmitNativeTimelineSignal(SDL_GPURenderer *driverData, void *
     if (!renderer || !renderer->commandQueue || !sem || !sem->fence) {
         return false;
     }
-    return SUCCEEDED(ID3D12CommandQueue_Signal(renderer->commandQueue, sem->fence, value));
+    SDL_LockMutex(renderer->submitLock);
+    const HRESULT res = ID3D12CommandQueue_Signal(renderer->commandQueue, sem->fence, value);
+    SDL_UnlockMutex(renderer->submitLock);
+    return SUCCEEDED(res);
 }
 
 static void D3D12_BeginOcclusionQuery(
@@ -7328,10 +7349,15 @@ static void D3D12_UploadToTexture(
     }
 
     if (needsRealignment || needsPlacementCopy) {
+        const Uint64 tempSize = (Uint64)alignedBytesPerSlice * (Uint64)destination->d;
+        if (tempSize == 0 || tempSize > SDL_MAX_UINT32) {
+            SDL_SetError("Upload staging buffer size overflow!");
+            return;
+        }
         temporaryBuffer = D3D12_INTERNAL_CreateBuffer(
             d3d12CommandBuffer->renderer,
             0,
-            alignedBytesPerSlice * destination->d,
+            (Uint32)tempSize,
             D3D12_BUFFER_TYPE_UPLOAD,
             0,
             NULL);
@@ -8097,10 +8123,18 @@ static void D3D12_DownloadFromTexture(
             return;
         }
 
+        const Uint64 tempSliceBytes = (Uint64)alignedRowPitch * (Uint64)blockRows;
+        const Uint64 tempSize = tempSliceBytes * (Uint64)source->d;
+        if (tempSliceBytes > SDL_MAX_UINT32 || tempSize == 0 || tempSize > SDL_MAX_UINT32) {
+            SDL_free(textureDownload);
+            SDL_SetError("Download staging buffer size overflow!");
+            return;
+        }
+
         textureDownload->temporaryBuffer = D3D12_INTERNAL_CreateBuffer(
             d3d12CommandBuffer->renderer,
             0,
-            alignedRowPitch * blockRows * source->d,
+            (Uint32)tempSize,
             D3D12_BUFFER_TYPE_DOWNLOAD,
             0,
             NULL);
@@ -9150,9 +9184,9 @@ static void D3D12_ReleaseWindow(
     }
     SDL_UnlockMutex(renderer->windowLock);
 
-    SDL_free(windowData);
     SDL_ClearProperty(SDL_GetWindowProperties(window), WINDOW_PROPERTY_DATA);
     SDL_RemoveWindowEventWatch(SDL_WINDOW_EVENT_WATCH_NORMAL, D3D12_INTERNAL_OnWindowResize, window);
+    SDL_free(windowData);
 }
 
 static bool D3D12_SetSwapchainParameters(
@@ -9207,13 +9241,17 @@ static bool D3D12_SetAllowedFramesInFlight(
     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
     bool result = true;
 
+    SDL_LockMutex(renderer->windowLock);
+
     for (Uint32 i = 0; i < renderer->claimedWindowCount; i += 1) {
         if (renderer->claimedWindows[i]->acquiredTextureCount > 0) {
+            SDL_UnlockMutex(renderer->windowLock);
             SET_STRING_ERROR_AND_RETURN("Cannot set allowed frames in flight before the acquired swapchain texture is submitted!", false);
         }
     }
 
     if (!D3D12_Wait(driverData)) {
+        SDL_UnlockMutex(renderer->windowLock);
         return false;
     }
 
@@ -9249,10 +9287,13 @@ static bool D3D12_SetAllowedFramesInFlight(
         allowedFramesInFlight,
         D3D12XBOX_FRAME_INTERVAL_FLAG_NONE);
     if (FAILED(res)) {
+        SDL_UnlockMutex(renderer->windowLock);
         SDL_SetError("Could not set frame interval: %X", res);
         return false;
     }
 #endif
+
+    SDL_UnlockMutex(renderer->windowLock);
 
     return result;
 }
@@ -9782,13 +9823,21 @@ static bool D3D12_INTERNAL_CopyTextureDownload(
         NULL,
         (void **)&destPtr);
 
-    CHECK_D3D12_ERROR_AND_RETURN("Failed to map destination buffer", false);
+    if (FAILED(res)) {
+        ID3D12Resource_Unmap(
+            download->temporaryBuffer->handle,
+            0,
+            NULL);
+        CHECK_D3D12_ERROR_AND_RETURN("Failed to map destination buffer", false);
+    }
 
     for (Uint32 sliceIndex = 0; sliceIndex < download->depth; sliceIndex += 1) {
         for (Uint32 rowIndex = 0; rowIndex < download->rows; rowIndex += 1) {
+            const size_t dstOffset = (size_t)download->bufferOffset + ((size_t)sliceIndex * (size_t)download->bytesPerDepthSlice) + ((size_t)rowIndex * (size_t)download->rowPitch);
+            const size_t srcOffset = (((size_t)sliceIndex * (size_t)download->rows) + (size_t)rowIndex) * (size_t)download->alignedBytesPerRow;
             SDL_memcpy(
-                destPtr + download->bufferOffset + (sliceIndex * download->bytesPerDepthSlice) + (rowIndex * download->rowPitch),
-                sourcePtr + (sliceIndex * download->rows * download->alignedBytesPerRow) + (rowIndex * download->alignedBytesPerRow),
+                destPtr + dstOffset,
+                sourcePtr + srcOffset,
                 download->bytesPerRow);
         }
     }
@@ -9916,14 +9965,20 @@ static bool D3D12_INTERNAL_CleanCommandBuffer(
     SDL_LockMutex(renderer->acquireCommandBufferLock);
 
     if (renderer->availableCommandBufferCount == renderer->availableCommandBufferCapacity) {
-        renderer->availableCommandBufferCapacity += 1;
-        renderer->availableCommandBuffers = (D3D12CommandBuffer **)SDL_realloc(
+        Uint32 newCapacity = renderer->availableCommandBufferCapacity + 1;
+        D3D12CommandBuffer **newBuffers = (D3D12CommandBuffer **)SDL_realloc(
             renderer->availableCommandBuffers,
-            renderer->availableCommandBufferCapacity * sizeof(D3D12CommandBuffer *));
+            newCapacity * sizeof(D3D12CommandBuffer *));
+        if (newBuffers) {
+            renderer->availableCommandBuffers = newBuffers;
+            renderer->availableCommandBufferCapacity = newCapacity;
+        }
     }
 
-    renderer->availableCommandBuffers[renderer->availableCommandBufferCount] = commandBuffer;
-    renderer->availableCommandBufferCount += 1;
+    if (renderer->availableCommandBufferCount < renderer->availableCommandBufferCapacity) {
+        renderer->availableCommandBuffers[renderer->availableCommandBufferCount] = commandBuffer;
+        renderer->availableCommandBufferCount += 1;
+    }
 
     SDL_UnlockMutex(renderer->acquireCommandBufferLock);
 
@@ -10001,6 +10056,39 @@ static bool D3D12_INTERNAL_ReserveSubmittedCommandBuffer(
     return true;
 }
 
+static void D3D12_INTERNAL_UnmapUniformBuffers(
+    D3D12CommandBuffer *d3d12CommandBuffer)
+{
+    for (Uint32 i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
+        if (d3d12CommandBuffer->vertexUniformBuffers[i] != NULL &&
+            d3d12CommandBuffer->vertexUniformBuffers[i]->buffer->mapPointer != NULL) {
+            ID3D12Resource_Unmap(
+                d3d12CommandBuffer->vertexUniformBuffers[i]->buffer->handle,
+                0,
+                NULL);
+            d3d12CommandBuffer->vertexUniformBuffers[i]->buffer->mapPointer = NULL;
+        }
+
+        if (d3d12CommandBuffer->fragmentUniformBuffers[i] != NULL &&
+            d3d12CommandBuffer->fragmentUniformBuffers[i]->buffer->mapPointer != NULL) {
+            ID3D12Resource_Unmap(
+                d3d12CommandBuffer->fragmentUniformBuffers[i]->buffer->handle,
+                0,
+                NULL);
+            d3d12CommandBuffer->fragmentUniformBuffers[i]->buffer->mapPointer = NULL;
+        }
+
+        if (d3d12CommandBuffer->computeUniformBuffers[i] != NULL &&
+            d3d12CommandBuffer->computeUniformBuffers[i]->buffer->mapPointer != NULL) {
+            ID3D12Resource_Unmap(
+                d3d12CommandBuffer->computeUniformBuffers[i]->buffer->handle,
+                0,
+                NULL);
+            d3d12CommandBuffer->computeUniformBuffers[i]->buffer->mapPointer = NULL;
+        }
+    }
+}
+
 static bool D3D12_INTERNAL_Submit(
     SDL_GPUCommandBuffer *commandBuffer,
     SDL_GPUFence **fence)
@@ -10013,25 +10101,7 @@ static bool D3D12_INTERNAL_Submit(
     SDL_LockMutex(renderer->submitLock);
 
     // Unmap uniform buffers
-    for (Uint32 i = 0; i < MAX_UNIFORM_BUFFERS_PER_STAGE; i += 1) {
-        if (d3d12CommandBuffer->vertexUniformBuffers[i] != NULL) {
-            ID3D12Resource_Unmap(
-                d3d12CommandBuffer->vertexUniformBuffers[i]->buffer->handle,
-                0,
-                NULL);
-            d3d12CommandBuffer->vertexUniformBuffers[i]->buffer->mapPointer = NULL;
-        }
-
-        if (d3d12CommandBuffer->fragmentUniformBuffers[i] != NULL) {
-            ID3D12Resource_Unmap(
-                d3d12CommandBuffer->fragmentUniformBuffers[i]->buffer->handle,
-                0,
-                NULL);
-            d3d12CommandBuffer->fragmentUniformBuffers[i]->buffer->mapPointer = NULL;
-        }
-
-        // TODO: compute uniforms
-    }
+    D3D12_INTERNAL_UnmapUniformBuffers(d3d12CommandBuffer);
 
     // Transition present textures to present mode
     for (Uint32 i = 0; i < d3d12CommandBuffer->presentDataCount; i += 1) {
@@ -10226,6 +10296,7 @@ static bool D3D12_Cancel(
 #endif
 
     SDL_LockMutex(renderer->submitLock);
+    D3D12_INTERNAL_UnmapUniformBuffers(d3d12CommandBuffer);
     if (FAILED(res)) {
         result = D3D12_INTERNAL_CleanInvalidCommandBuffer(renderer, d3d12CommandBuffer);
     } else {
@@ -10266,12 +10337,14 @@ static bool D3D12_Wait(
                 fence->event);
             if (FAILED(res)) {
                 SDL_UnlockMutex(renderer->submitLock);
+                D3D12_ReleaseFence(driverData, (SDL_GPUFence *)fence);
                 CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
             }
 
             DWORD waitResult = WaitForSingleObject(fence->event, INFINITE);
             if (waitResult == WAIT_FAILED) {
                 SDL_UnlockMutex(renderer->submitLock);
+                D3D12_ReleaseFence(driverData, (SDL_GPUFence *)fence);
                 SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
             }
         }
@@ -12055,12 +12128,12 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
         factory1,
         D3D_GUID(D3D_IID_IDXGIFactory4),
         (void **)&renderer->factory);
+    IDXGIFactory1_Release(factory1);
     if (FAILED(res)) {
         D3D12_INTERNAL_SetError(renderer, "DXGI1.4 support not found, required for DX12", res);
         D3D12_INTERNAL_DestroyRenderer(renderer);
         return NULL;
     }
-    IDXGIFactory1_Release(factory1);
 
     // Check for explicit tearing support
     res = IDXGIFactory4_QueryInterface(

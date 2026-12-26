@@ -954,10 +954,11 @@ static HRESULT D3D11_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
                 WIN_SetErrorFromHRESULT("IDXGISwapChain3::SetColorSpace1", result);
                 goto done;
             }
-        } else if (colorspace != DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) {
+        } else if (colorspace != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
             // Not the default, we're not going to be able to present in this colorspace
             SDL_SetError("Unsupported output colorspace");
             result = DXGI_ERROR_UNSUPPORTED;
+            goto done;
         }
     }
 

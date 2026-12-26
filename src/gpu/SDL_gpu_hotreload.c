@@ -461,40 +461,44 @@ static bool RunExternalSidecarCompiler(
     bool ok = false;
     if (!oom && argc > 0) {
         SDL_PropertiesID pprops = SDL_CreateProperties();
-        SDL_SetPointerProperty(pprops, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)argv);
-        SDL_SetNumberProperty(pprops, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-        SDL_SetNumberProperty(pprops, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_APP);
-
-        SDL_Process *proc = SDL_CreateProcessWithProperties(pprops);
-        SDL_DestroyProperties(pprops);
-
-        if (proc) {
-            int exitcode = -1;
-            size_t out_len = 0;
-            char *proc_output = (char *)SDL_ReadProcess(proc, &out_len, &exitcode);
-            SDL_DestroyProcess(proc);
-
-            if (exitcode == 0) {
-                size_t bin_size = 0;
-                Uint8 *bin = (Uint8 *)SDL_LoadFile(out_path, &bin_size);
-                if (bin && bin_size > 0) {
-                    *out_bytecode = bin;
-                    *out_size = bin_size;
-                    ok = true;
-                } else {
-                    SDL_free(bin);
-                    CopyStr(err_buf, err_buf_size, "Sidecar compiler exited 0 but produced no bytecode file");
-                }
-            } else {
-                if (proc_output && out_len > 0) {
-                    CopyStr(err_buf, err_buf_size, proc_output);
-                } else {
-                    SDL_snprintf(err_buf, err_buf_size, "Sidecar compiler exited with status %d", exitcode);
-                }
-            }
-            SDL_free(proc_output);
+        if (!pprops) {
+            CopyStr(err_buf, err_buf_size, "Out of memory creating shader compiler process properties");
         } else {
-            SDL_snprintf(err_buf, err_buf_size, "Failed to launch sidecar compiler: %s", SDL_GetError());
+            SDL_SetPointerProperty(pprops, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)argv);
+            SDL_SetNumberProperty(pprops, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+            SDL_SetNumberProperty(pprops, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_APP);
+
+            SDL_Process *proc = SDL_CreateProcessWithProperties(pprops);
+            SDL_DestroyProperties(pprops);
+
+            if (proc) {
+                int exitcode = -1;
+                size_t out_len = 0;
+                char *proc_output = (char *)SDL_ReadProcess(proc, &out_len, &exitcode);
+                SDL_DestroyProcess(proc);
+
+                if (exitcode == 0) {
+                    size_t bin_size = 0;
+                    Uint8 *bin = (Uint8 *)SDL_LoadFile(out_path, &bin_size);
+                    if (bin && bin_size > 0) {
+                        *out_bytecode = bin;
+                        *out_size = bin_size;
+                        ok = true;
+                    } else {
+                        SDL_free(bin);
+                        CopyStr(err_buf, err_buf_size, "Sidecar compiler exited 0 but produced no bytecode file");
+                    }
+                } else {
+                    if (proc_output && out_len > 0) {
+                        CopyStr(err_buf, err_buf_size, proc_output);
+                    } else {
+                        SDL_snprintf(err_buf, err_buf_size, "Sidecar compiler exited with status %d", exitcode);
+                    }
+                }
+                SDL_free(proc_output);
+            } else {
+                SDL_snprintf(err_buf, err_buf_size, "Failed to launch sidecar compiler: %s", SDL_GetError());
+            }
         }
     } else if (!oom && argc == 0) {
         CopyStr(err_buf, err_buf_size, "Empty shader sidecar compile command");
@@ -1425,7 +1429,7 @@ Uint32 SDL_PollGPUShaderHotReload(SDL_GPUDevice *device)
                     SDL_GPUColorTargetDescription *tmp_color = NULL;
                     SDL_GPUVertexBufferDescription *tmp_vb = NULL;
                     SDL_GPUVertexAttribute *tmp_va = NULL;
-                    bool copy_ok = true;
+                    bool copy_ok = (gpci.vertex_shader != NULL && gpci.fragment_shader != NULL);
                     if (gpci.target_info.num_color_targets > 0 && tp->color_descs) {
                         const size_t sz = (size_t)gpci.target_info.num_color_targets * sizeof(SDL_GPUColorTargetDescription);
                         tmp_color = (SDL_GPUColorTargetDescription *)SDL_malloc(sz);
@@ -1552,11 +1556,11 @@ bool SDL_GetGPUShaderHotReloadStats(SDL_GPUDevice *device, SDL_GPUHotReloadStats
         return SDL_InvalidParamError(!device ? "device" : "stats");
     }
     SDL_zerop(stats);
-    if (!device->hot_reload_state) {
+    SDL_GPUHotReloadState *st = GetHotReloadState(device);
+    if (!st) {
         return true;
     }
 
-    SDL_GPUHotReloadState *st = (SDL_GPUHotReloadState *)device->hot_reload_state;
     SDL_LockMutex(st->lock);
     stats->enabled = true;
     for (Uint32 i = 0; i < SDL_HOTRELOAD_MAX_SHADERS; ++i) {

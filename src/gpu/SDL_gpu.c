@@ -1235,7 +1235,7 @@ bool SDL_GPUTextureSupportsFormat(
         (usage & SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_SIMULTANEOUS_READ_WRITE) ||
         (usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE) ||
         (usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE)) {
-        if (!TextureFormatIsStorageWritable[format]) {
+        if ((Uint32)format >= SDL_arraysize(TextureFormatIsStorageWritable) || !TextureFormatIsStorageWritable[format]) {
             return false;
         }
     }
@@ -1459,11 +1459,16 @@ SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(
             CHECK_COMPAREOP_ENUM_INVALID(graphicsPipelineCreateInfo->depth_stencil_state.compare_op, NULL);
         }
         if (graphicsPipelineCreateInfo->depth_stencil_state.enable_stencil_test) {
-            const SDL_GPUStencilOpState *stencil_state = &graphicsPipelineCreateInfo->depth_stencil_state.back_stencil_state;
-            CHECK_COMPAREOP_ENUM_INVALID(stencil_state->compare_op, NULL);
-            CHECK_STENCILOP_ENUM_INVALID(stencil_state->fail_op, NULL);
-            CHECK_STENCILOP_ENUM_INVALID(stencil_state->pass_op, NULL);
-            CHECK_STENCILOP_ENUM_INVALID(stencil_state->depth_fail_op, NULL);
+            const SDL_GPUStencilOpState *back_stencil_state = &graphicsPipelineCreateInfo->depth_stencil_state.back_stencil_state;
+            const SDL_GPUStencilOpState *front_stencil_state = &graphicsPipelineCreateInfo->depth_stencil_state.front_stencil_state;
+            CHECK_COMPAREOP_ENUM_INVALID(back_stencil_state->compare_op, NULL);
+            CHECK_STENCILOP_ENUM_INVALID(back_stencil_state->fail_op, NULL);
+            CHECK_STENCILOP_ENUM_INVALID(back_stencil_state->pass_op, NULL);
+            CHECK_STENCILOP_ENUM_INVALID(back_stencil_state->depth_fail_op, NULL);
+            CHECK_COMPAREOP_ENUM_INVALID(front_stencil_state->compare_op, NULL);
+            CHECK_STENCILOP_ENUM_INVALID(front_stencil_state->fail_op, NULL);
+            CHECK_STENCILOP_ENUM_INVALID(front_stencil_state->pass_op, NULL);
+            CHECK_STENCILOP_ENUM_INVALID(front_stencil_state->depth_fail_op, NULL);
         }
 
         if (device->validate_feature_depth_clamp_disabled &&
@@ -2441,16 +2446,16 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
         }
     }
 
-    COMMAND_BUFFER_DEVICE->BeginRenderPass(
-        command_buffer,
-        render_pass_info);
-
     commandBufferHeader = (CommandBufferCommonHeader *)command_buffer;
 
     if (commandBufferHeader->queue_type != SDL_GPU_QUEUE_GRAPHICS) {
         SDL_SetError("Render passes are only valid on SDL_GPU_QUEUE_GRAPHICS command buffers");
         return NULL;
     }
+
+    COMMAND_BUFFER_DEVICE->BeginRenderPass(
+        command_buffer,
+        render_pass_info);
 
     if (COMMAND_BUFFER_DEVICE->debug_mode) {
         commandBufferHeader->render_pass.in_progress = true;
@@ -2462,8 +2467,10 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
 
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)render_pass_info->color_target_infos[i].texture;
             Uint32 mip_level = render_pass_info->color_target_infos[i].mip_level;
-            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, SDL_max(1u, textureHeader->info.width >> mip_level));
-            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, SDL_max(1u, textureHeader->info.height >> mip_level));
+            Uint32 mip_w = (mip_level < 32u) ? SDL_max(1u, textureHeader->info.width >> mip_level) : 1u;
+            Uint32 mip_h = (mip_level < 32u) ? SDL_max(1u, textureHeader->info.height >> mip_level) : 1u;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, mip_w);
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, mip_h);
         }
         commandBufferHeader->render_pass.num_color_targets = render_pass_info->num_color_targets;
 
@@ -2472,8 +2479,10 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass2(
 
             TextureCommonHeader *textureHeader = (TextureCommonHeader *)render_pass_info->depth_stencil_target_info->texture;
             Uint32 mip_level = render_pass_info->depth_stencil_target_info->mip_level;
-            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, SDL_max(1u, textureHeader->info.width >> mip_level));
-            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, SDL_max(1u, textureHeader->info.height >> mip_level));
+            Uint32 mip_w = (mip_level < 32u) ? SDL_max(1u, textureHeader->info.width >> mip_level) : 1u;
+            Uint32 mip_h = (mip_level < 32u) ? SDL_max(1u, textureHeader->info.height >> mip_level) : 1u;
+            commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, mip_w);
+            commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, mip_h);
         } else {
             commandBufferHeader->render_pass.depth_stencil_target = NULL;
         }
@@ -2626,7 +2635,7 @@ void SDL_BindGPUVertexBuffers(
         SDL_InvalidParamError("bindings");
         return;
     }
-    CHECK_PARAM(first_binding + num_bindings > MAX_VERTEX_BUFFERS) {
+    CHECK_PARAM(first_binding > MAX_VERTEX_BUFFERS || num_bindings > MAX_VERTEX_BUFFERS - first_binding) {
         SDL_SetError("first_binding + num_bindings exceeds MAX_VERTEX_BUFFERS");
         return;
     }
@@ -2702,7 +2711,7 @@ void SDL_BindGPUVertexSamplers(
         SDL_InvalidParamError("texture_sampler_bindings");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_TEXTURE_SAMPLERS_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_TEXTURE_SAMPLERS_PER_STAGE || num_bindings > MAX_TEXTURE_SAMPLERS_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_TEXTURE_SAMPLERS_PER_STAGE");
         return;
     }
@@ -2748,7 +2757,7 @@ void SDL_BindGPUVertexStorageTextures(
         SDL_InvalidParamError("storage_textures");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_STORAGE_TEXTURES_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_STORAGE_TEXTURES_PER_STAGE || num_bindings > MAX_STORAGE_TEXTURES_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_STORAGE_TEXTURES_PER_STAGE");
         return;
     }
@@ -2787,7 +2796,7 @@ void SDL_BindGPUVertexStorageBuffers(
         SDL_InvalidParamError("storage_buffers");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_STORAGE_BUFFERS_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_STORAGE_BUFFERS_PER_STAGE || num_bindings > MAX_STORAGE_BUFFERS_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_STORAGE_BUFFERS_PER_STAGE");
         return;
     }
@@ -2825,7 +2834,7 @@ void SDL_BindGPUFragmentSamplers(
         SDL_InvalidParamError("texture_sampler_bindings");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_TEXTURE_SAMPLERS_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_TEXTURE_SAMPLERS_PER_STAGE || num_bindings > MAX_TEXTURE_SAMPLERS_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_TEXTURE_SAMPLERS_PER_STAGE");
         return;
     }
@@ -2871,7 +2880,7 @@ void SDL_BindGPUFragmentStorageTextures(
         SDL_InvalidParamError("storage_textures");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_STORAGE_TEXTURES_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_STORAGE_TEXTURES_PER_STAGE || num_bindings > MAX_STORAGE_TEXTURES_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_STORAGE_TEXTURES_PER_STAGE");
         return;
     }
@@ -2910,7 +2919,7 @@ void SDL_BindGPUFragmentStorageBuffers(
         SDL_InvalidParamError("storage_buffers");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_STORAGE_BUFFERS_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_STORAGE_BUFFERS_PER_STAGE || num_bindings > MAX_STORAGE_BUFFERS_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_STORAGE_BUFFERS_PER_STAGE");
         return;
     }
@@ -3217,16 +3226,16 @@ SDL_GPUComputePass *SDL_BeginGPUComputePass2(
         }
     }
 
-    COMMAND_BUFFER_DEVICE->BeginComputePass(
-        command_buffer,
-        compute_pass_info);
-
     commandBufferHeader = (CommandBufferCommonHeader *)command_buffer;
 
     if (commandBufferHeader->queue_type == SDL_GPU_QUEUE_TRANSFER) {
         SDL_SetError("Compute passes are not valid on SDL_GPU_QUEUE_TRANSFER command buffers");
         return NULL;
     }
+
+    COMMAND_BUFFER_DEVICE->BeginComputePass(
+        command_buffer,
+        compute_pass_info);
 
     if (COMMAND_BUFFER_DEVICE->debug_mode) {
         commandBufferHeader->compute_pass.in_progress = true;
@@ -3260,7 +3269,7 @@ void SDL_BindGPUComputePipeline(
         CHECK_COMPUTEPASS
     }
 
-    if (COMPUTEPASS_DEVICE->hot_reload_state) {
+    if (SDL_GetAtomicPointer(&COMPUTEPASS_DEVICE->hot_reload_state) != NULL) {
         compute_pipeline = SDL_GPU_HotReload_ResolveComputePipeline(COMPUTEPASS_DEVICE, compute_pipeline);
     }
 
@@ -3287,7 +3296,7 @@ void SDL_BindGPUComputeSamplers(
         SDL_InvalidParamError("texture_sampler_bindings");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_TEXTURE_SAMPLERS_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_TEXTURE_SAMPLERS_PER_STAGE || num_bindings > MAX_TEXTURE_SAMPLERS_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_TEXTURE_SAMPLERS_PER_STAGE");
         return;
     }
@@ -3325,7 +3334,7 @@ void SDL_BindGPUComputeStorageTextures(
         SDL_InvalidParamError("storage_textures");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_STORAGE_TEXTURES_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_STORAGE_TEXTURES_PER_STAGE || num_bindings > MAX_STORAGE_TEXTURES_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_STORAGE_TEXTURES_PER_STAGE");
         return;
     }
@@ -3363,7 +3372,7 @@ void SDL_BindGPUComputeStorageBuffers(
         SDL_InvalidParamError("storage_buffers");
         return;
     }
-    CHECK_PARAM(first_slot + num_bindings > MAX_STORAGE_BUFFERS_PER_STAGE) {
+    CHECK_PARAM(first_slot > MAX_STORAGE_BUFFERS_PER_STAGE || num_bindings > MAX_STORAGE_BUFFERS_PER_STAGE - first_slot) {
         SDL_SetError("first_slot + num_bindings exceeds MAX_STORAGE_BUFFERS_PER_STAGE");
         return;
     }
@@ -4255,6 +4264,7 @@ bool SDL_AcquireGPUSwapchainTexture(
         CHECK_ANY_PASS_IN_PROGRESS("Cannot acquire a swapchain texture during a pass!", false);
     }
 
+    *swapchain_texture = NULL;
     bool result = COMMAND_BUFFER_DEVICE->AcquireSwapchainTexture(
         command_buffer,
         window,
@@ -4262,7 +4272,7 @@ bool SDL_AcquireGPUSwapchainTexture(
         swapchain_texture_width,
         swapchain_texture_height);
 
-    if (*swapchain_texture != NULL){
+    if (result && *swapchain_texture != NULL) {
         commandBufferHeader->swapchain_texture_acquired = true;
     }
 
@@ -4308,6 +4318,7 @@ bool SDL_WaitAndAcquireGPUSwapchainTexture(
         CHECK_ANY_PASS_IN_PROGRESS("Cannot acquire a swapchain texture during a pass!", false);
     }
 
+    *swapchain_texture = NULL;
     bool result = COMMAND_BUFFER_DEVICE->WaitAndAcquireSwapchainTexture(
         command_buffer,
         window,
@@ -4315,7 +4326,7 @@ bool SDL_WaitAndAcquireGPUSwapchainTexture(
         swapchain_texture_width,
         swapchain_texture_height);
 
-    if (*swapchain_texture != NULL){
+    if (result && *swapchain_texture != NULL) {
         commandBufferHeader->swapchain_texture_acquired = true;
     }
 
@@ -4399,10 +4410,10 @@ SDL_GPUFence *SDL_SubmitGPUCommandBufferAndAcquireFence(
         command_buffer);
     SDL_XRAY_TRACE_END_INTERNAL(xray_gpu_tok, "gpu", "SDL_SubmitGPUCommandBufferAndAcquireFence");
 
-    if (device->tier2_state) {
+    if (SDL_GetAtomicPointer(&device->tier2_state) != NULL) {
         SDL_GPU_Tier2_PostSubmitCommandBuffer(device, command_buffer, fence != NULL);
     }
-    if (fence != NULL && device->hot_reload_state) {
+    if (fence != NULL && SDL_GetAtomicPointer(&device->hot_reload_state) != NULL) {
         SDL_GPU_HotReload_OnFrameSubmitted(device);
     }
     return fence;
@@ -4427,7 +4438,7 @@ bool SDL_CancelGPUCommandBuffer(
     }
 
     SDL_GPUDevice *device = COMMAND_BUFFER_DEVICE;
-    if (device->tier2_state) {
+    if (SDL_GetAtomicPointer(&device->tier2_state) != NULL) {
         SDL_GPU_Tier2_OnCancelCommandBuffer(device, command_buffer);
     }
 
@@ -4442,7 +4453,7 @@ bool SDL_WaitForGPUIdle(
 
     const bool ok = device->Wait(
         device->driverData);
-    if (ok && device->hot_reload_state) {
+    if (ok && SDL_GetAtomicPointer(&device->hot_reload_state) != NULL) {
         SDL_GPU_HotReload_OnWaitIdle(device);
     }
     return ok;
@@ -4522,11 +4533,26 @@ Uint32 SDL_CalculateGPUTextureFormatSize(
     Uint32 height,
     Uint32 depth_or_layer_count)
 {
-    Uint32 blockWidth = SDL_max(Texture_GetBlockWidth(format), 1);
-    Uint32 blockHeight = SDL_max(Texture_GetBlockHeight(format), 1);
-    Uint32 blocksPerRow = (width + blockWidth - 1) / blockWidth;
-    Uint32 blocksPerColumn = (height + blockHeight - 1) / blockHeight;
-    return depth_or_layer_count * blocksPerRow * blocksPerColumn * SDL_GPUTextureFormatTexelBlockSize(format);
+    const Uint32 texelBlockSize = SDL_GPUTextureFormatTexelBlockSize(format);
+    if (texelBlockSize == 0 || width == 0 || height == 0 || depth_or_layer_count == 0) {
+        return 0;
+    }
+    const Uint64 blockWidth = (Uint64)SDL_max(Texture_GetBlockWidth(format), 1);
+    const Uint64 blockHeight = (Uint64)SDL_max(Texture_GetBlockHeight(format), 1);
+    const Uint64 blocksPerRow = ((Uint64)width + blockWidth - 1u) / blockWidth;
+    const Uint64 blocksPerColumn = ((Uint64)height + blockHeight - 1u) / blockHeight;
+    if (blocksPerRow > (Uint64)SDL_MAX_UINT32 / blocksPerColumn) {
+        return 0;
+    }
+    const Uint64 sliceBlocks = blocksPerRow * blocksPerColumn;
+    if (sliceBlocks > (Uint64)SDL_MAX_UINT32 / (Uint64)depth_or_layer_count) {
+        return 0;
+    }
+    const Uint64 totalBlocks = sliceBlocks * (Uint64)depth_or_layer_count;
+    if (totalBlocks > (Uint64)SDL_MAX_UINT32 / (Uint64)texelBlockSize) {
+        return 0;
+    }
+    return (Uint32)(totalBlocks * (Uint64)texelBlockSize);
 }
 
 SDL_PixelFormat SDL_GetPixelFormatFromGPUTextureFormat(SDL_GPUTextureFormat format)

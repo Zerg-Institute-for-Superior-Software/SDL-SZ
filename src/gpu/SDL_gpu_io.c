@@ -1475,7 +1475,10 @@ static bool GPUIO_ValidateTextureRegionAndSize(
     }
 
     const SDL_GPUTextureCreateInfo *ti = &((const TextureCommonHeader *)r->texture)->info;
-    if (r->mip_level >= ti->num_levels) {
+    if (ti->sample_count != SDL_GPU_SAMPLECOUNT_1) {
+        return SDL_SetError("GPU I/O texture uploads do not support multisample textures");
+    }
+    if (r->mip_level >= ti->num_levels || r->mip_level >= 32u) {
         return SDL_SetError("Texture mip_level (%u) out of bounds (num_levels=%u)",
                             r->mip_level, ti->num_levels);
     }
@@ -2556,6 +2559,17 @@ static bool GPUIO_SubmitReadyCopyBatch(SDL_GPUIOQueue *queue, Uint64 cur_cancel_
 
     GPUIO_GpuBatch *batch = (GPUIO_GpuBatch *)SDL_calloc(1, sizeof(GPUIO_GpuBatch));
     if (!batch) {
+        pp = &queue->active_head;
+        while (*pp) {
+            GPUIO_Request *req = *pp;
+            if (req->state == GPUIO_REQ_READY_TO_UPLOAD) {
+                *pp = req->next;
+                GPUIO_FinishActiveRequest(queue, req, SDL_GPU_IO_FAILURE,
+                                          "Out of memory allocating GPU I/O batch");
+                continue;
+            }
+            pp = &req->next;
+        }
         return false;
     }
 

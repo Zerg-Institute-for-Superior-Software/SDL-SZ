@@ -350,6 +350,10 @@ static bool GPU_UpdatePalette(SDL_Renderer *renderer, SDL_TexturePalette *palett
         return false;
     }
     SDL_GPUCopyPass *cpass = SDL_BeginGPUCopyPass(cbuf);
+    if (!cpass) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        return false;
+    }
 
     SDL_GPUTextureTransferInfo tex_src;
     SDL_zero(tex_src);
@@ -1646,6 +1650,9 @@ static void Draw(
         SDL_GPUTextureSamplerBinding sampler_bind;
         SDL_zero(sampler_bind);
         sampler_bind.sampler = GetSampler(data, texture->format, cmd->data.draw.texture_scale_mode, cmd->data.draw.texture_address_mode_u, cmd->data.draw.texture_address_mode_v);
+        if (!sampler_bind.sampler) {
+            return;
+        }
         sampler_bind.texture = tdata->texture;
         SDL_BindGPUFragmentSamplers(pass, sampler_slot++, &sampler_bind, 1);
 
@@ -1654,6 +1661,9 @@ static void Draw(
                 GPU_PaletteData *palette = (GPU_PaletteData *)texture->palette->internal;
 
                 sampler_bind.sampler = GetSampler(data, SDL_PIXELFORMAT_UNKNOWN, SDL_SCALEMODE_NEAREST, SDL_TEXTURE_ADDRESS_CLAMP, SDL_TEXTURE_ADDRESS_CLAMP);
+                if (!sampler_bind.sampler) {
+                    return;
+                }
                 sampler_bind.texture = palette->texture;
                 SDL_BindGPUFragmentSamplers(pass, sampler_slot++, &sampler_bind, 1);
             } else if (tdata->yuv) {
@@ -1762,6 +1772,7 @@ static bool InitVertexBuffer(GPU_RenderData *data, Uint32 size)
     data->vertices.transfer_buf = SDL_CreateGPUTransferBuffer(data->device, &tbci);
 
     if (!data->vertices.transfer_buf) {
+        ReleaseVertexBuffer(data);
         return false;
     }
 
