@@ -2071,7 +2071,17 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_XBUTTONDBLCLK:
     {
         WIN_EnsureKeyboardFocusForInput(data, true);
-        /* SDL_Mouse *mouse = SDL_GetMouse(); */
+#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+        // If the mouse is captured and the button is released outside the client area,
+        // don't pass the click to DefWindowProc(), which would open the system menu
+        if (msg == WM_RBUTTONUP && GetCapture() == hwnd) {
+            RECT rect;
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            if (GetClientRect(hwnd, &rect) && !PtInRect(&rect, pt)) {
+                returnCode = 0;
+            }
+        }
+#endif
         if (!data->videodata->raw_mouse_enabled) {
             if (GetMouseMessageSource((ULONG)GetMessageExtraInfo()) == SDL_MOUSE_EVENT_SOURCE_MOUSE &&
                 lParam != data->last_pointer_update) {

@@ -4,7 +4,7 @@
   "summary": {
     "total_functions": 1542,
     "native_sdl_sz_functions": 145,
-    "nodiscard_functions": 72,
+    "nodiscard_functions": 154,
     "total_enums": 124,
     "total_structs": 222,
     "opaque_handles": 51,

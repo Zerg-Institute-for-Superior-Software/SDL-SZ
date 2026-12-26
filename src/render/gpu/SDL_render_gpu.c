@@ -652,29 +652,59 @@ typedef struct GPU_UploadPlane
     int h;
 } GPU_UploadPlane;
 
+// D3D12 requires 256-byte row pitch and 512-byte buffer offset alignment for texture uploads
+// to avoid allocating and copying through an extra temporary staging buffer.
+#define GPU_UPLOAD_PITCH_ALIGNMENT  256u
+#define GPU_UPLOAD_OFFSET_ALIGNMENT 512u
+
+static bool GPU_AlignSize(size_t value, size_t alignment, size_t *out)
+{
+    if (alignment <= 1) {
+        *out = value;
+        return true;
+    }
+    if (!SDL_size_add_check_overflow(value, alignment - 1, out)) {
+        return false;
+    }
+    *out &= ~(alignment - 1);
+    return true;
+}
+
+static bool GPU_GetUploadPitch(size_t w, size_t bpp, size_t *out_pitch)
+{
+    size_t row_size;
+    if (!SDL_size_mul_check_overflow(w, bpp, &row_size)) {
+        return false;
+    }
+    if ((GPU_UPLOAD_PITCH_ALIGNMENT % bpp) == 0) {
+        return GPU_AlignSize(row_size, GPU_UPLOAD_PITCH_ALIGNMENT, out_pitch);
+    }
+    *out_pitch = row_size;
+    return true;
+}
+
 static bool GPU_UploadPlanes(GPU_RenderData *renderdata, SDL_Texture *texture, const GPU_UploadPlane *planes, int num_planes)
 {
     GPU_TextureData *data = (GPU_TextureData *)texture->internal;
     size_t row_sizes[3];
+    size_t upload_pitches[3];
     size_t plane_sizes[3];
     Uint32 offsets[3];
     size_t total_size = 0;
 
     for (int i = 0; i < num_planes; ++i) {
         const size_t bpp = (size_t)planes[i].bpp;
-        const size_t align = (bpp > 1) ? bpp : 1;
+        const size_t align = (bpp > GPU_UPLOAD_OFFSET_ALIGNMENT) ? bpp : GPU_UPLOAD_OFFSET_ALIGNMENT;
 
         if (planes[i].w < 0 || planes[i].h < 0 || bpp == 0) {
             return SDL_SetError("Invalid texture update dimensions");
         }
-        if (align > 1) {
-            if (!SDL_size_add_check_overflow(total_size, align - 1, &total_size)) {
-                return SDL_SetError("update size overflow");
-            }
-            total_size &= ~(align - 1);
+        if (total_size > 0 && !GPU_AlignSize(total_size, align, &total_size)) {
+            return SDL_SetError("update size overflow");
         }
         if (!SDL_size_mul_check_overflow((size_t)planes[i].w, bpp, &row_sizes[i]) ||
-            !SDL_size_mul_check_overflow((size_t)planes[i].h, row_sizes[i], &plane_sizes[i])) {
+            !GPU_GetUploadPitch((size_t)planes[i].w, bpp, &upload_pitches[i]) ||
+            !SDL_size_mul_check_overflow((size_t)planes[i].h, upload_pitches[i], &plane_sizes[i])) {
             return SDL_SetError("update size overflow");
         }
         if (total_size > SDL_MAX_UINT32) {
@@ -734,13 +764,13 @@ static bool GPU_UploadPlanes(GPU_RenderData *renderdata, SDL_Texture *texture, c
 
     for (int i = 0; i < num_planes; ++i) {
         Uint8 *output = mapped + offsets[i];
-        if ((size_t)planes[i].pitch == row_sizes[i]) {
+        if (planes[i].pitch >= 0 && (size_t)planes[i].pitch == row_sizes[i] && upload_pitches[i] == row_sizes[i]) {
             SDL_memcpy(output, planes[i].pixels, plane_sizes[i]);
         } else {
             const Uint8 *input = (const Uint8 *)planes[i].pixels;
             for (int row = 0; row < planes[i].h; ++row) {
                 SDL_memcpy(output, input, row_sizes[i]);
-                output += row_sizes[i];
+                output += upload_pitches[i];
                 input += planes[i].pitch;
             }
         }
@@ -761,7 +791,7 @@ static bool GPU_UploadPlanes(GPU_RenderData *renderdata, SDL_Texture *texture, c
         tex_src.transfer_buffer = tbuf;
         tex_src.offset = offsets[i];
         tex_src.rows_per_layer = (Uint32)planes[i].h;
-        tex_src.pixels_per_row = (Uint32)planes[i].w;
+        tex_src.pixels_per_row = (Uint32)(upload_pitches[i] / (size_t)planes[i].bpp);
 
         SDL_GPUTextureRegion tex_dst;
         SDL_zero(tex_dst);
@@ -960,7 +990,7 @@ static bool GPU_CalculateLockedLayout(const SDL_Texture *texture, const GPU_Text
     size_t y_pitch, y_size, total_size;
     int num_planes = 1;
 
-    if (!SDL_size_mul_check_overflow((size_t)rect->w, bpp, &y_pitch)) {
+    if (!GPU_GetUploadPitch((size_t)rect->w, bpp, &y_pitch)) {
         return SDL_SetError("Texture lock size overflow");
     }
 
@@ -968,10 +998,9 @@ static bool GPU_CalculateLockedLayout(const SDL_Texture *texture, const GPU_Text
         // Align Y pitch to the UV texel block size (2 bytes for NV12/NV21, 4 bytes for P010)
         // so the UV plane offset satisfies Vulkan/GPU bufferOffset alignment requirements.
         const size_t uv_align = (texture->format == SDL_PIXELFORMAT_P010) ? 4 : 2;
-        if (!SDL_size_add_check_overflow(y_pitch, uv_align - 1, &y_pitch)) {
+        if (!GPU_AlignSize(y_pitch, uv_align, &y_pitch)) {
             return SDL_SetError("Texture lock size overflow");
         }
-        y_pitch &= ~(uv_align - 1);
     }
 
     if (y_pitch > SDL_MAX_SINT32 || !SDL_size_mul_check_overflow((size_t)rect->h, y_pitch, &y_size)) {
@@ -1019,7 +1048,7 @@ static bool GPU_CalculateLockedLayout(const SDL_Texture *texture, const GPU_Text
 
             planes[1].texture = data->textureU;
             planes[1].offset = (Uint32)y_size;
-            planes[1].pixels_per_row = (Uint32)rect->w;
+            planes[1].pixels_per_row = (Uint32)(y_pitch / bpp);
             planes[1].rows_per_layer = (Uint32)rect->h;
             planes[1].dst_x = (Uint32)rect->x;
             planes[1].dst_y = (Uint32)rect->y;
@@ -1033,10 +1062,10 @@ static bool GPU_CalculateLockedLayout(const SDL_Texture *texture, const GPU_Text
         } else {
             const size_t uv_w = ((size_t)rect->w + 1) / 2;
             const size_t uv_h = ((size_t)rect->h + 1) / 2;
-            size_t uv_pitch, uv_size, chroma_total;
+            const size_t uv_pitch = (((y_pitch / bpp) + 1) / 2) * bpp;
+            size_t uv_size, chroma_total;
 
-            if (!SDL_size_mul_check_overflow(uv_w, bpp, &uv_pitch) ||
-                !SDL_size_mul_check_overflow(uv_h, uv_pitch, &uv_size) ||
+            if (!SDL_size_mul_check_overflow(uv_h, uv_pitch, &uv_size) ||
                 !SDL_size_mul_check_overflow(uv_size, 2, &chroma_total) ||
                 !SDL_size_add_check_overflow(total_size, chroma_total, &total_size)) {
                 return SDL_SetError("Texture lock size overflow");
@@ -1044,7 +1073,7 @@ static bool GPU_CalculateLockedLayout(const SDL_Texture *texture, const GPU_Text
 
             planes[1].texture = (texture->format == SDL_PIXELFORMAT_YV12) ? data->textureV : data->textureU;
             planes[1].offset = (Uint32)y_size;
-            planes[1].pixels_per_row = (Uint32)uv_w;
+            planes[1].pixels_per_row = (Uint32)(uv_pitch / bpp);
             planes[1].rows_per_layer = (Uint32)uv_h;
             planes[1].dst_x = (Uint32)(rect->x / 2);
             planes[1].dst_y = (Uint32)(rect->y / 2);

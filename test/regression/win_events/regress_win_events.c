@@ -466,6 +466,49 @@ static void borderless_resize_modal_with_text_input(void)
     SDL_Quit();
 }
 
+static WNDPROC g_prev_contextmenu_wndproc = NULL;
+static int g_wm_contextmenu_count = 0;
+
+static LRESULT CALLBACK ContextMenuCaptureWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_CONTEXTMENU) {
+        ++g_wm_contextmenu_count;
+        return 0;
+    }
+    return CallWindowProc(g_prev_contextmenu_wndproc, hwnd, msg, wParam, lParam);
+}
+
+static void captured_rbuttonup_outside_client_no_context_menu(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(0, &window);
+
+    g_wm_contextmenu_count = 0;
+    g_prev_contextmenu_wndproc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)ContextMenuCaptureWndProc);
+    REQUIRE(g_prev_contextmenu_wndproc != NULL);
+
+    /* Right-button release outside the client area while captured must not fall through
+     * to DefWindowProc() and synthesize WM_CONTEXTMENU (system menu). */
+    SetCapture(hwnd);
+    if (GetCapture() == hwnd) {
+        SendMessage(hwnd, WM_RBUTTONUP, 0, MAKELPARAM(10, -10));
+        CHECK_INT(g_wm_contextmenu_count, 0);
+
+        /* Inside the client area still allows normal DefWindowProc() handling. */
+        SendMessage(hwnd, WM_RBUTTONUP, 0, MAKELPARAM(10, 10));
+        CHECK_INT(g_wm_contextmenu_count, 1);
+        ReleaseCapture();
+    } else {
+        /* Headless session without capture: still verify message path does not crash. */
+        SendMessage(hwnd, WM_RBUTTONUP, 0, MAKELPARAM(10, -10));
+    }
+
+    SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_contextmenu_wndproc);
+    g_prev_contextmenu_wndproc = NULL;
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
@@ -475,6 +518,7 @@ static const RegressionCase cases[] = {
     { "pointer_pen_and_mouse_handling", pointer_pen_and_mouse_handling },
     { "keyboard_focus_resync_nonzero_windowid", keyboard_focus_resync_nonzero_windowid },
     { "borderless_resize_modal_with_text_input", borderless_resize_modal_with_text_input },
+    { "captured_rbuttonup_outside_client_no_context_menu", captured_rbuttonup_outside_client_no_context_menu },
     { NULL, NULL }
 };
 

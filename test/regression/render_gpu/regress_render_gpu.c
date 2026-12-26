@@ -586,10 +586,10 @@ static void streaming_texture_zero_copy(void)
     int buffers_after_first = 0;
     int i, y, x;
 
-    /* Full lock must return memory inside a mapped Vulkan transfer buffer */
+    /* Full lock must return memory inside a mapped Vulkan transfer buffer with 256-byte row alignment */
     REQUIRE(SDL_LockTexture(texture, NULL, &pixels, &pitch));
     CHECK(FakeFindMappedMemory(pixels) != NULL);
-    CHECK_INT(pitch, 32 * 4);
+    CHECK_INT(pitch, 256);
     for (y = 0; y < 16; ++y) {
         Uint8 *row = (Uint8 *)pixels + y * pitch;
         for (x = 0; x < 32 * 4; ++x) {
@@ -624,12 +624,12 @@ static void streaming_texture_zero_copy(void)
     }
     CHECK_INT(FakeCountObjects(VK_OBJECT_TYPE_BUFFER), buffers_after_first);
 
-    /* Partial sub-rect lock uploads exact bytes to the requested sub-region */
+    /* Partial sub-rect lock uploads exact bytes to the requested sub-region with 256-byte row alignment */
     {
         const SDL_Rect sub = { 5, 3, 7, 4 };
         REQUIRE(SDL_LockTexture(texture, &sub, &pixels, &pitch));
         CHECK(FakeFindMappedMemory(pixels) != NULL);
-        CHECK_INT(pitch, 7 * 4);
+        CHECK_INT(pitch, 256);
         for (y = 0; y < 4; ++y) {
             Uint8 *row = (Uint8 *)pixels + y * pitch;
             for (x = 0; x < 7 * 4; ++x) {
@@ -652,8 +652,8 @@ static void streaming_texture_zero_copy(void)
 
     /* Map failure during SDL_UpdateTexture must not leak the temporary transfer buffer */
     {
-        static const Uint8 patch[4 * 4 * 4] = { 0 };
-        const SDL_Rect sub = { 0, 0, 4, 4 };
+        static const Uint8 patch[4 * 2 * 4] = { 0 };
+        const SDL_Rect sub = { 0, 0, 4, 2 };
         int before_buffers;
 
         /* Drain pending deferred destroys from the sub-rect transfer buffer first */

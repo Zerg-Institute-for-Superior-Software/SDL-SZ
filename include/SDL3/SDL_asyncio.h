@@ -222,7 +222,7 @@ typedef struct SDL_AsyncIOQueue SDL_AsyncIOQueue;
  * \sa SDL_ReadAsyncIO
  * \sa SDL_WriteAsyncIO
  */
-extern SDL_DECLSPEC SDL_AsyncIO * SDLCALL SDL_AsyncIOFromFile(const char *file, const char *mode);
+SDL_NODISCARD extern SDL_DECLSPEC SDL_AsyncIO * SDLCALL SDL_AsyncIOFromFile(const char *file, const char *mode);
 
 /**
  * Start an asynchronous file open to create a new SDL_AsyncIO object.
