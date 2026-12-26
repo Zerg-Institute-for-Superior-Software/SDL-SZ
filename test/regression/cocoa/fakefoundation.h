@@ -145,6 +145,7 @@ __attribute__((objc_root_class))
 @end
 
 typedef NSUInteger NSStringEncoding;
+typedef unsigned short unichar;
 #define NSUTF8StringEncoding  4
 #define NSUTF32StringEncoding 0x8c000100
 
@@ -159,27 +160,37 @@ typedef NSUInteger NSStringEncoding;
 - (const char *)UTF8String;
 - (const char *)fileSystemRepresentation;
 - (BOOL)isEqualToString:(NSString *)string;
+- (unichar)characterAtIndex:(NSUInteger)index;
+- (NSString *)substringFromIndex:(NSUInteger)from;
+- (NSString *)substringToIndex:(NSUInteger)to;
+- (NSString *)substringWithRange:(NSRange)range;
+- (NSRange)rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)index;
+- (NSString *)stringByPaddingToLength:(NSUInteger)newLength withString:(NSString *)padString startingAtIndex:(NSUInteger)padIndex;
 - (id)copy;
 @end
 
 @interface NSString (NotFaked)
 - (NSString *)stringByDeletingLastPathComponent;
-- (NSString *)substringToIndex:(NSUInteger)index;
 @end
 
 @interface NSConstantString : NSString
 @end
 
 @interface NSAttributedString : NSObject
-@end
-
-@interface NSAttributedString (NotFaked)
+{
+    NSString *str;
+}
+- (instancetype)initWithString:(NSString *)str;
 - (NSString *)string;
 @end
 
 @interface NSMutableString : NSString
 + (instancetype)string;
 - (void)appendFormat:(NSString *)format, ...; /* This only knows %@ */
+- (void)appendString:(NSString *)aString;
+- (void)setString:(NSString *)aString;
+- (void)deleteCharactersInRange:(NSRange)range;
+- (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)aString;
 @end
 
 @interface NSArray<ObjectType> : NSObject
@@ -199,7 +210,7 @@ typedef NSUInteger NSStringEncoding;
 - (void)addObject:(ObjectType)object;
 @end
 
-@interface NSDictionary : NSObject
+@interface NSDictionary<KeyType, ObjectType> : NSObject
 {
     NSArray *keys;
     NSArray *values;
@@ -280,9 +291,11 @@ typedef NSUInteger NSStringEncoding;
 
 @interface NSDate : NSObject
 + (NSDate *)distantFuture;
++ (NSDate *)distantPast;
 @end
 
 extern NSString *const NSDefaultRunLoopMode;
+extern NSString *const NSRunLoopCommonModes;
 
 /* The only events are the calls of a block, which can be set here */
 @interface NSRunLoop : NSObject
@@ -292,6 +305,8 @@ extern NSString *const NSDefaultRunLoopMode;
 @end
 
 @interface NSProcessInfo : NSObject
++ (NSProcessInfo *)processInfo;
+- (NSTimeInterval)systemUptime;
 @end
 
 /* The runtime only works on one thread */
@@ -304,7 +319,6 @@ static inline dispatch_queue_t dispatch_get_main_queue(void) { return NULL; }
 static inline void dispatch_sync(dispatch_queue_t queue, void (^block)(void)) { block(); }
 
 @interface NSProcessInfo (NotFaked)
-+ (NSProcessInfo *)processInfo;
 - (NSString *)processName;
 @end
 

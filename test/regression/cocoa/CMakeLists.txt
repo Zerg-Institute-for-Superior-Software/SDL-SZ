@@ -136,6 +136,25 @@ add_cocoa_regression_test(window
 )
 
 if(SDL_DUMMYVIDEO)
+    extract_functions(cocoamouse_functions.h src/video/cocoa/SDL_cocoamouse.m
+        Cocoa_GetMouseFocus,Cocoa_ClearMouseFocusForWindow,Cocoa_ReconcileButtonState,Cocoa_HandleMouseEvent,Cocoa_HandleMouseWarp
+    )
+    extract_functions(cocoaevents_functions.h src/video/cocoa/SDL_cocoaevents.m
+        Cocoa_ActivateApplication
+    )
+    extract_functions(cocoawindow_sync_functions.h src/video/cocoa/SDL_cocoawindow.m
+        Cocoa_ShowWindow,Cocoa_SyncWindow
+    )
+    add_cocoa_regression_test(mouse_focus
+        SOURCES
+            cocoamouse_functions.h
+            cocoaevents_functions.h
+            cocoawindow_sync_functions.h
+        CASES
+            mouse_event_and_sync_guards
+            show_window_activates_startup_app
+    )
+
     extract_functions(cocoapopup_functions.h src/video/cocoa/SDL_cocoawindow.m
         GetParentToplevelWindow,Cocoa_SetKeyboardFocus,Cocoa_SetWindowFocusable
     )
@@ -178,6 +197,17 @@ if(SDL_DUMMYVIDEO)
             display_defaults
     )
     set_property(SOURCE regress_cocoa_uikit_visionos.m APPEND PROPERTY COMPILE_OPTIONS "-ftrivial-auto-var-init=pattern;-Wno-unused-variable")
+
+    add_cocoa_regression_test(uikit_keyboard
+        CASES
+            hardware_keyboard_mid_string_edit
+            software_keyboard_autocorrect_preserved
+    )
+
+    add_cocoa_regression_test(uikit_scene
+        CASES
+            scene_delegate_window_and_activation
+    )
 endif()
 
 if(SDL_VULKAN)

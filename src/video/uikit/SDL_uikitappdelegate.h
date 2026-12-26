@@ -36,6 +36,8 @@ API_AVAILABLE(ios(13.0))
 
 - (void)hideLaunchScreen;
 
+@property(nonatomic, strong) UIWindow *window;
+
 @end
 
 @interface SDLUIKitDelegate : NSObject <UIApplicationDelegate>

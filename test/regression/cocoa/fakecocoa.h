@@ -157,11 +157,17 @@ typedef enum
     NSEventTypeLeftMouseUp = 2,
     NSEventTypeRightMouseDown = 3,
     NSEventTypeRightMouseUp = 4,
+    NSEventTypeMouseMoved = 5,
+    NSEventTypeLeftMouseDragged = 6,
+    NSEventTypeRightMouseDragged = 7,
+    NSEventTypeMouseEntered = 8,
+    NSEventTypeMouseExited = 9,
     NSEventTypeKeyDown = 10,
     NSEventTypeKeyUp = 11,
     NSEventTypeFlagsChanged = 12,
     NSEventTypeOtherMouseDown = 25,
-    NSEventTypeOtherMouseUp = 26
+    NSEventTypeOtherMouseUp = 26,
+    NSEventTypeOtherMouseDragged = 27
 } NSEventType;
 
 typedef enum
@@ -324,6 +330,21 @@ enum
 - (NSPoint)convertPointToScreen:(NSPoint)point;
 - (NSRect)convertRectToScreen:(NSRect)rect;
 @end
+
+static inline BOOL NSMouseInRect(NSPoint point, NSRect rect, BOOL flipped)
+{
+    (void)flipped;
+    return NSPointInRect(point, rect);
+}
+
+typedef void *CGEventRef;
+extern CGPoint CGEventGetLocation(CGEventRef event);
+
+typedef enum
+{
+    NSWindowAbove = 1,
+    NSWindowBelow = -1
+} NSWindowOrderingMode;
 
 /* Alerts */
 

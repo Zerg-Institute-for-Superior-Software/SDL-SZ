@@ -31,6 +31,9 @@ static SDL_Window *FindSDLWindowForNSWindow(NSWindow *win)
     SDL_VideoDevice *device = SDL_GetVideoDevice();
     if (device && device->windows) {
         for (sdlwindow = device->windows; sdlwindow; sdlwindow = sdlwindow->next) {
+            if (!sdlwindow->internal) {
+                continue;
+            }
             NSWindow *nswindow = ((__bridge SDL_CocoaWindowData *)sdlwindow->internal).nswindow;
             if (win == nswindow) {
                 return sdlwindow;
@@ -267,13 +270,30 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
 - (void)focusSomeWindow:(NSNotification *)aNotification
 {
     SDL_VideoDevice *device;
-    /* HACK: Ignore the first call. The application gets a
-     * applicationDidBecomeActive: a little bit after the first window is
-     * created, and if we don't ignore it, a window that has been created with
-     * SDL_WINDOW_MINIMIZED will ~immediately be restored.
+    /* HACK: On the first activation after launch, do not restore windows that
+     * were explicitly created SDL_WINDOW_MINIMIZED. However, if we already have
+     * a visible, non-minimized focusable window and AppKit didn't promote it to
+     * key window (common for bare CLI binaries on macOS 13-15), make it key so
+     * it doesn't stay half-focused with a gray titlebar.
      */
     if (!seenFirstActivate) {
         seenFirstActivate = YES;
+        if (![NSApp keyWindow]) {
+            device = SDL_GetVideoDevice();
+            if (device && device->windows) {
+                for (SDL_Window *w = device->windows; w; w = w->next) {
+                    if (!w->internal || SDL_WINDOW_IS_POPUP(w) ||
+                        (w->flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_NOT_FOCUSABLE))) {
+                        continue;
+                    }
+                    NSWindow *nswin = ((__bridge SDL_CocoaWindowData *)w->internal).nswindow;
+                    if (nswin && [nswin isVisible] && ![nswin isMiniaturized] && [nswin canBecomeKeyWindow]) {
+                        [nswin makeKeyAndOrderFront:self];
+                        break;
+                    }
+                }
+            }
+        }
         return;
     }
 
@@ -345,25 +365,7 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
      * of here. https://github.com/libsdl-org/SDL/issues/1913
      */
 
-    // Ask to become the active app. On macOS 14 and later activation is
-    // cooperative, so the system may decline if the user switched to another
-    // app after launching us. We no longer briefly activate the Dock to force
-    // the issue, since that pops up a hidden Dock and delays launch.
-    // https://github.com/libsdl-org/SDL/issues/10340
-    if (!SDL_GetHintBoolean(SDL_HINT_MAC_BACKGROUND_APP, false)) {
-#ifdef MAC_OS_VERSION_14_0
-        if (@available(macOS 14.0, *)) {
-            [NSApp activate];
-        } else
-#endif
-        {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            // Deprecated in macOS 14.0; still needed when running on earlier macOS versions.
-            [NSApp activateIgnoringOtherApps:YES];
-#pragma clang diagnostic pop
-        }
-    }
+    Cocoa_ActivateApplication(false);
 
     /* If we call this before NSApp activation, macOS might print a complaint
      * about ApplePersistenceIgnoreState. */
@@ -539,10 +541,34 @@ static void CreateApplicationMenus(void)
     [NSApp setWindowsMenu:windowMenu];
 }
 
+void Cocoa_ActivateApplication(bool ignore_background_hint)
+{
+    if (!NSApp) {
+        return;
+    }
+    if (!ignore_background_hint && SDL_GetHintBoolean(SDL_HINT_MAC_BACKGROUND_APP, false)) {
+        return;
+    }
+
+#ifdef MAC_OS_VERSION_14_0
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else
+#endif
+    {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        // Deprecated in macOS 14.0; still needed when running on earlier macOS versions.
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    }
+}
+
 void Cocoa_RegisterApp(void)
 {
     @autoreleasepool {
         // This can get called more than once! Be careful what you initialize!
+        bool created_app = false;
 
         if (NSApp == nil) {
             // Apply defaults that must be set before NSApp initialization
@@ -550,6 +576,7 @@ void Cocoa_RegisterApp(void)
 
             [SDL3Application sharedApplication];
             SDL_assert(NSApp != nil);
+            created_app = true;
 
             s_bShouldHandleEventsInSDLApplication = true;
 
@@ -569,13 +596,6 @@ void Cocoa_RegisterApp(void)
                     CreateApplicationMenus();
                 }
             }
-            [NSApp finishLaunching];
-            if ([NSApp delegate]) {
-                /* The SDL app delegate calls this in didFinishLaunching if it's
-                 * attached to the NSApp, otherwise we need to call it manually.
-                 */
-                [SDL3Application registerUserDefaults];
-            }
         }
         if (NSApp && !appDelegate) {
             appDelegate = [[SDL3AppDelegate alloc] init];
@@ -593,9 +613,21 @@ void Cocoa_RegisterApp(void)
                       forEventClass:kInternetEventClass
                          andEventID:kAEGetURL];
 
+                /* Attach our delegate BEFORE finishLaunching so that
+                 * applicationDidFinishLaunching: actually fires and activates
+                 * bare non-bundled command-line executables reliably (#40). */
                 [(NSApplication *)NSApp setDelegate:appDelegate];
             } else {
                 appDelegate->seenFirstActivate = YES;
+            }
+        }
+        if (created_app) {
+            [NSApp finishLaunching];
+            if ([NSApp delegate] != appDelegate) {
+                /* The SDL app delegate calls registerUserDefaults in
+                 * applicationDidFinishLaunching: when attached; otherwise
+                 * call it manually here. */
+                [SDL3Application registerUserDefaults];
             }
         }
     }
@@ -621,8 +653,15 @@ Uint64 Cocoa_GetEventTimestamp(NSTimeInterval nsTimestamp)
 
 int Cocoa_PumpEventsUntilDate(SDL_VideoDevice *_this, NSDate *expiration, bool accumulate)
 {
+    if (!_this) {
+        return 0;
+    }
+
     // Run any existing modal sessions.
     for (SDL_Window *w = _this->windows; w; w = w->next) {
+        if (!w->internal) {
+            continue;
+        }
         SDL_CocoaWindowData *data = (__bridge SDL_CocoaWindowData *)w->internal;
         if (data.modal_session) {
             [NSApp runModalSession:data.modal_session];
@@ -675,6 +714,9 @@ void Cocoa_PumpEvents(SDL_VideoDevice *_this)
 
 void Cocoa_SendWakeupEvent(SDL_VideoDevice *_this, SDL_Window *window)
 {
+    if (!window || !window->internal) {
+        return;
+    }
     @autoreleasepool {
         NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
                                             location:NSMakePoint(0, 0)

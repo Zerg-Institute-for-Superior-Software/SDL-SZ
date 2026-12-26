@@ -68,7 +68,7 @@ static void SDLCALL MainCallbackRateHintChanged(void *userdata, const char *name
                 self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake((frame_rate * 2) / 3, frame_rate, frame_rate);
             }
         }
-        [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+        [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
     }
     return self;
 }
@@ -87,6 +87,7 @@ static void SDLCALL MainCallbackRateHintChanged(void *userdata, const char *name
 static void CleanupApp(SDL_AppResult result)
 {
     if (globalDisplayLink != nil) {
+        SDL_RemoveHintCallback(SDL_HINT_MAIN_CALLBACK_RATE, MainCallbackRateHintChanged, (__bridge void *)globalDisplayLink.displayLink);
         [globalDisplayLink.displayLink invalidate];
         globalDisplayLink.displayLink = nil;
         globalDisplayLink = nil;

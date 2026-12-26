@@ -373,6 +373,7 @@ static bool UIKit_IsExternalDisplayScene(UIScene *scene)
 API_AVAILABLE(ios(13.0))
 @implementation SDLUIKitSceneDelegate
 {
+    UIWindowScene *connectedScene;
     UIWindow *launchWindow;
     NSMutableArray<NSURL *> *launchURLs;
 }
@@ -380,6 +381,51 @@ API_AVAILABLE(ios(13.0))
 + (NSString *)getSceneDelegateClassName
 {
     return @"SDLUIKitSceneDelegate";
+}
+
+- (UIWindow *)window
+{
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
+    if (_this) {
+        for (SDL_Window *window = _this->windows; window != NULL; window = window->next) {
+            SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+            if (data != nil && data.uiwindow != nil) {
+                if (!connectedScene || data.uiwindow.windowScene == connectedScene || data.uiwindow.windowScene == nil) {
+                    return data.uiwindow;
+                }
+            }
+        }
+    }
+    return launchWindow;
+}
+
+- (void)setWindow:(UIWindow *)window
+{
+    // Managed by SDL windows / launchWindow
+    (void)window;
+}
+
+- (void)ensureSceneWindowsKeyAndVisible:(UIWindowScene *)windowScene
+{
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
+    if (!_this || !windowScene) {
+        return;
+    }
+    for (SDL_Window *window = _this->windows; window != NULL; window = window->next) {
+        if ((window->flags & SDL_WINDOW_HIDDEN) || !window->internal) {
+            continue;
+        }
+        SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+        if (!data || !data.uiwindow) {
+            continue;
+        }
+        if (data.uiwindow.windowScene == nil) {
+            data.uiwindow.windowScene = windowScene;
+        }
+        if (data.uiwindow.windowScene == windowScene) {
+            [data.uiwindow makeKeyAndVisible];
+        }
+    }
 }
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions
@@ -431,6 +477,7 @@ API_AVAILABLE(ios(13.0))
     }
 
     UIWindowScene *windowScene = (UIWindowScene *)scene;
+    connectedScene = windowScene;
     windowScene.delegate = self;
 
     NSBundle *bundle = [NSBundle mainBundle];
@@ -530,6 +577,11 @@ API_AVAILABLE(ios(13.0))
     if (UIKit_IsExternalDisplayScene(scene)) {
         return;
     }
+    if ([scene isKindOfClass:[UIWindowScene class]]) {
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        connectedScene = windowScene;
+        [self ensureSceneWindowsKeyAndVisible:windowScene];
+    }
     SDL_OnApplicationDidEnterForeground();
 }
 
@@ -601,6 +653,14 @@ API_AVAILABLE(ios(13.0))
     if (launchWindow) {
         launchWindow.hidden = YES;
         launchWindow = nil;
+    }
+
+    /* With SDL_MAIN_USE_CALLBACKS, SDL_CallMainFunction returns immediately after
+     * SDL_AppInit() while the UIWindowScene may still be transitioning from
+     * ForegroundInactive to ForegroundActive outside a debugger on iOS 18.
+     * Ensure any visible SDL window created during init is bound and key (#42). */
+    if (SDL_HasMainCallbacks() && connectedScene) {
+        [self ensureSceneWindowsKeyAndVisible:connectedScene];
     }
 }
 
@@ -679,6 +739,21 @@ API_AVAILABLE(ios(13.0))
     if (launchWindow) {
         launchWindow.hidden = YES;
         launchWindow = nil;
+    }
+
+    if (SDL_HasMainCallbacks()) {
+        SDL_VideoDevice *_this = SDL_GetVideoDevice();
+        if (_this) {
+            for (SDL_Window *window = _this->windows; window != NULL; window = window->next) {
+                if ((window->flags & SDL_WINDOW_HIDDEN) || !window->internal) {
+                    continue;
+                }
+                SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+                if (data && data.uiwindow) {
+                    [data.uiwindow makeKeyAndVisible];
+                }
+            }
+        }
     }
 
     // exit, passing the return status from the user's application

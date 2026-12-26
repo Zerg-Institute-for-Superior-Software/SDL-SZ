@@ -777,6 +777,13 @@ NSWindow *Cocoa_GetMouseFocus(void)
     return Cocoa_MouseFocus;
 }
 
+void Cocoa_ClearMouseFocusForWindow(NSWindow *nswindow)
+{
+    if (nswindow && Cocoa_MouseFocus == nswindow) {
+        Cocoa_MouseFocus = nil;
+    }
+}
+
 static void Cocoa_ReconcileButtonState(NSEvent *event)
 {
     // Send mouse up events for any buttons that are no longer pressed
@@ -811,13 +818,20 @@ void Cocoa_HandleMouseEvent(SDL_VideoDevice *_this, NSEvent *event)
     // is that after an NSEventTypeMouseEntered there would sometimes be
     // NSEventTypeMouseMoved without a window causing us to suppress subsequent
     // mouse move events.
+    if (!event) {
+        return;
+    }
+
     NSEventType event_type = [event type];
+    NSWindow *event_window = [event window];
     if (event_type == NSEventTypeMouseExited) {
-        Cocoa_MouseFocus = NULL;
+        Cocoa_MouseFocus = nil;
     } else {
-        if ([event window] != NULL) {
-            Cocoa_MouseFocus = [event window];
-            Cocoa_ReconcileButtonState(event);
+        if (event_window != nil) {
+            Cocoa_MouseFocus = event_window;
+            if (_this) {
+                Cocoa_ReconcileButtonState(event);
+            }
         }
     }
 
@@ -839,11 +853,14 @@ void Cocoa_HandleMouseEvent(SDL_VideoDevice *_this, NSEvent *event)
     case NSEventTypeRightMouseUp:
     case NSEventTypeOtherMouseDown:
     case NSEventTypeOtherMouseUp:
-        if ([event window]) {
-            NSRect windowRect = [[[event window] contentView] frame];
-            if (!NSMouseInRect([event locationInWindow], windowRect, NO)) {
-                Cocoa_HandleTitleButtonEvent(_this, event);
-                return;
+        if (event_window) {
+            NSView *contentView = [event_window contentView];
+            if (contentView) {
+                NSRect windowRect = [contentView frame];
+                if (!NSMouseInRect([event locationInWindow], windowRect, NO)) {
+                    Cocoa_HandleTitleButtonEvent(_this, event);
+                    return;
+                }
             }
         }
         return;
@@ -854,6 +871,9 @@ void Cocoa_HandleMouseEvent(SDL_VideoDevice *_this, NSEvent *event)
     }
 
     mouse = SDL_GetMouse();
+    if (!mouse) {
+        return;
+    }
     data = (SDL_MouseData *)mouse->internal;
     if (!data) {
         return; // can happen when returning from fullscreen Space on shutdown
@@ -903,8 +923,12 @@ void Cocoa_HandleMouseEvent(SDL_VideoDevice *_this, NSEvent *event)
     }
 
     // Ignore events that aren't inside the client area (i.e. title bar.)
-    if ([event window]) {
-        NSRect windowRect = [[[event window] contentView] frame];
+    if (event_window) {
+        NSView *contentView = [event_window contentView];
+        if (!contentView) {
+            return;
+        }
+        NSRect windowRect = [contentView frame];
         if (!NSMouseInRect([event locationInWindow], windowRect, NO)) {
             return;
         }
@@ -913,7 +937,7 @@ void Cocoa_HandleMouseEvent(SDL_VideoDevice *_this, NSEvent *event)
     deltaX = [event deltaX];
     deltaY = [event deltaY];
 
-    if (seenWarp) {
+    if (seenWarp && _this && _this->internal) {
         SDL_CocoaVideoData *videodata = (__bridge SDL_CocoaVideoData *)_this->internal;
         deltaX += (lastMoveX - data->lastWarpX);
         deltaY += ((videodata.mainDisplayHeight - lastMoveY) - data->lastWarpY);
@@ -971,7 +995,11 @@ void Cocoa_HandleMouseWarp(CGFloat x, CGFloat y)
     /* This makes Cocoa_HandleMouseEvent ignore the delta caused by the warp,
      * since it gets included in the next movement event.
      */
-    SDL_MouseData *data = (SDL_MouseData *)SDL_GetMouse()->internal;
+    SDL_Mouse *mouse = SDL_GetMouse();
+    SDL_MouseData *data = mouse ? (SDL_MouseData *)mouse->internal : NULL;
+    if (!data) {
+        return;
+    }
     data->lastWarpX = x;
     data->lastWarpY = y;
     data->lastWarpTime = [[NSProcessInfo processInfo] systemUptime];

@@ -3267,7 +3267,20 @@ void Cocoa_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
             }
             if (!SDL_WINDOW_IS_POPUP(window)) {
                 if (bActivate) {
+                    const BOOL was_active = [NSApp isActive];
+                    if (!was_active) {
+                        Cocoa_ActivateApplication(false);
+                    }
                     [nswindow makeKeyAndOrderFront:nil];
+                    if (!was_active && !SDL_GetHintBoolean(SDL_HINT_MAC_BACKGROUND_APP, false)) {
+                        /* Drain any queued activation/trackpad events non-blockingly so a slow
+                         * first frame cannot overflow WindowServer's datagram buffer and drop
+                         * the initial activation notification (#40). */
+                        Cocoa_PumpEventsUntilDate(_this, [NSDate distantPast], true);
+                        if (![nswindow isKeyWindow] && [NSApp isActive] && [nswindow canBecomeKeyWindow]) {
+                            [nswindow makeKeyAndOrderFront:nil];
+                        }
+                    }
                 } else {
                     // Order this window below the key window if we're not activating it
                     if ([NSApp keyWindow]) {
@@ -3387,7 +3400,7 @@ void Cocoa_RaiseWindow(SDL_VideoDevice *_this, SDL_Window *window)
             }
             if (!SDL_WINDOW_IS_POPUP(window)) {
                 if (bActivate) {
-                    [NSApp activateIgnoringOtherApps:YES];
+                    Cocoa_ActivateApplication(true);
                     [nswindow makeKeyAndOrderFront:nil];
                 } else {
                     [nswindow orderFront:nil];
@@ -3821,6 +3834,8 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
                 data.animation_controller = nil;
             }
 
+            Cocoa_ClearMouseFocusForWindow(data.nswindow);
+
             if ([data.listener isInFullscreenSpace]) {
                 [NSMenu setMenuBarVisible:YES];
             }
@@ -4052,12 +4067,28 @@ bool Cocoa_SyncWindow(SDL_VideoDevice *_this, SDL_Window *window)
 {
     bool result = false;
 
+    if (!window || !window->internal) {
+        return false;
+    }
+
     @autoreleasepool {
         const Uint64 timeout = SDL_GetTicksNS() + SDL_MS_TO_NS(2500);
-        SDL_CocoaWindowData *data = (__bridge SDL_CocoaWindowData *)window->internal;
+        const SDL_WindowID windowID = window->id;
 
         for (;;) {
             SDL_PumpEvents();
+
+            /* Re-validate that the window survived SDL_PumpEvents() in case a
+             * resize/close delegate callback or event watch destroyed it (#2). */
+            SDL_Window *live_window = SDL_GetWindowFromID(windowID);
+            if (!live_window || live_window != window || !live_window->internal) {
+                return false;
+            }
+
+            SDL_CocoaWindowData *data = (__bridge SDL_CocoaWindowData *)live_window->internal;
+            if (!data || !data.listener) {
+                return false;
+            }
 
             result = ![data.listener hasPendingWindowOperation];
             if (result || SDL_GetTicksNS() >= timeout) {

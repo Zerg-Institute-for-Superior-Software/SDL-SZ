@@ -141,6 +141,11 @@ static void SDLCALL SDL_OrientationsHintChanged(void *userdata, const char *name
     NSString *committedText;
     NSString *obligateForBackspace;
     BOOL isOTPMode;
+    BOOL hasPendingEdit;
+    NSRange pendingEditRange;
+    NSString *pendingEditString;
+    NSUInteger pendingEditPreLength;
+    BOOL pendingEditHardware;
 #endif
 }
 
@@ -464,20 +469,28 @@ static void SDLCALL SDL_OrientationsHintChanged(void *userdata, const char *name
     SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
     NSString *input = keyCommand.input;
 
-    if (input == UIKeyInputUpArrow) {
+    if ([input isEqualToString:UIKeyInputUpArrow]) {
         scancode = SDL_SCANCODE_UP;
-    } else if (input == UIKeyInputDownArrow) {
+    } else if ([input isEqualToString:UIKeyInputDownArrow]) {
         scancode = SDL_SCANCODE_DOWN;
-    } else if (input == UIKeyInputLeftArrow) {
+    } else if ([input isEqualToString:UIKeyInputLeftArrow]) {
         scancode = SDL_SCANCODE_LEFT;
-    } else if (input == UIKeyInputRightArrow) {
+    } else if ([input isEqualToString:UIKeyInputRightArrow]) {
         scancode = SDL_SCANCODE_RIGHT;
-    } else if (input == UIKeyInputEscape) {
+    } else if ([input isEqualToString:UIKeyInputEscape]) {
         scancode = SDL_SCANCODE_ESCAPE;
     }
 
     if (scancode != SDL_SCANCODE_UNKNOWN) {
-        SDL_SendKeyboardKeyAutoRelease(0, scancode);
+        if (!SDL_HasKeyboard()) {
+            SDL_SendKeyboardKeyAutoRelease(0, scancode);
+        }
+        /* Moving the cursor with arrow keys desynchronizes the hidden UITextField
+         * caret from the application's own text cursor; reset the hidden field
+         * when not composing so subsequent typing inserts only the new text (#29). */
+        if (textField.markedTextRange == nil && scancode != SDL_SCANCODE_ESCAPE) {
+            [self resetTextState];
+        }
     }
 }
 
@@ -711,7 +724,48 @@ static void SDLCALL SDL_OrientationsHintChanged(void *userdata, const char *name
 {
     if (textField.markedTextRange == nil) {
         if (isOTPMode && labs((NSInteger)textField.text.length - (NSInteger)committedText.length) != 1) {
+            hasPendingEdit = NO;
+            pendingEditString = nil;
             return;
+        }
+
+        if (hasPendingEdit) {
+            const NSRange editRange = pendingEditRange;
+            NSString *editString = pendingEditString;
+            const NSUInteger preLength = pendingEditPreLength;
+            const BOOL isHardwareEdit = pendingEditHardware;
+            hasPendingEdit = NO;
+            pendingEditString = nil;
+
+            /* Hardware keyboard edits and mid-string edits (after moving the cursor
+             * left with arrow keys) must deliver only the exact inserted text and
+             * never re-emit the trailing suffix or fire spurious/duplicate backspaces (#29). */
+            const BOOL isMidStringEdit = (editRange.location <= preLength) &&
+                                         (editRange.length <= preLength - editRange.location) &&
+                                         ((editRange.location + editRange.length) < preLength);
+            if (isHardwareEdit || isMidStringEdit) {
+                if (editRange.length > 0 && !isHardwareEdit && !SDL_HasKeyboard() && !SDL_HardwareKeyboardKeyPressed()) {
+                    NSUInteger clampedLoc = SDL_min(editRange.location, committedText.length);
+                    NSUInteger clampedLen = SDL_min(editRange.length, committedText.length - clampedLoc);
+                    NSString *deletedSlice = [committedText substringWithRange:NSMakeRange(clampedLoc, clampedLen)];
+                    size_t deleteLength = SDL_utf8strlen([deletedSlice UTF8String]);
+                    while (deleteLength > 0) {
+                        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, true);
+                        SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_BACKSPACE, false);
+                        --deleteLength;
+                    }
+                }
+                if (editString && editString.length > 0) {
+                    if (!isHardwareEdit && !SDL_HardwareKeyboardKeyPressed()) {
+                        for (NSUInteger i = 0; i < editString.length; i++) {
+                            SDL_SendKeyboardUnicodeKey(0, [editString characterAtIndex:i]);
+                        }
+                    }
+                    SDL_SendKeyboardText([editString UTF8String]);
+                }
+                committedText = textField.text;
+                return;
+            }
         }
 
         NSUInteger compareLength = SDL_min(textField.text.length, committedText.length);
@@ -723,7 +777,7 @@ static void SDLCALL SDL_OrientationsHintChanged(void *userdata, const char *name
                 break;
             }
         }
-        if (matchLength < committedText.length && !SDL_HasKeyboard()) {
+        if (matchLength < committedText.length && !SDL_HasKeyboard() && !SDL_HardwareKeyboardKeyPressed()) {
             size_t deleteLength = SDL_utf8strlen([[committedText substringFromIndex:matchLength] UTF8String]);
             while (deleteLength > 0) {
                 // Send distinct down and up events for each backspace action
@@ -795,6 +849,17 @@ static void SDLCALL SDL_OrientationsHintChanged(void *userdata, const char *name
     if (!isOTPMode) {
         if (textField.markedTextRange == nil && [string length] == 0 && textField.text.length < 16) {
             [self resetTextState];
+            range = NSMakeRange(textField.text.length > 0 ? textField.text.length - 1 : 0, textField.text.length > 0 ? 1 : 0);
+        }
+        if (textField.markedTextRange == nil) {
+            hasPendingEdit = YES;
+            pendingEditRange = range;
+            pendingEditString = string ? [string copy] : @"";
+            pendingEditPreLength = textField.text.length;
+            pendingEditHardware = (SDL_HasKeyboard() || SDL_HardwareKeyboardKeyPressed()) ? YES : NO;
+        } else {
+            hasPendingEdit = NO;
+            pendingEditString = nil;
         }
     }
     return YES;
@@ -814,6 +879,8 @@ static void SDLCALL SDL_OrientationsHintChanged(void *userdata, const char *name
 - (void)resetTextState
 {
     if (!isOTPMode) {
+        hasPendingEdit = NO;
+        pendingEditString = nil;
         textField.text = obligateForBackspace;
         committedText = textField.text;
     }

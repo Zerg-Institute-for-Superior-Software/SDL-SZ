@@ -178,9 +178,148 @@ static bool is_utf8(const unsigned char *bytes, NSUInteger length)
     return [object isKindOfClass:[NSString class]] && [self isEqualToString:object];
 }
 
+static size_t utf8_byte_offset_for_utf16_index(const char *s, NSUInteger utf16_idx, unichar *out_unit)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    NSUInteger cur = 0;
+
+    while (*p) {
+        uint32_t cp = 0;
+        size_t adv = 1;
+        if (*p < 0x80) {
+            cp = *p;
+            adv = 1;
+        } else if ((*p & 0xe0) == 0xc0 && p[1]) {
+            cp = ((uint32_t)(*p & 0x1f) << 6) | (p[1] & 0x3f);
+            adv = 2;
+        } else if ((*p & 0xf0) == 0xe0 && p[1] && p[2]) {
+            cp = ((uint32_t)(*p & 0x0f) << 12) | ((uint32_t)(p[1] & 0x3f) << 6) | (p[2] & 0x3f);
+            adv = 3;
+        } else if ((*p & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) {
+            cp = ((uint32_t)(*p & 0x07) << 18) | ((uint32_t)(p[1] & 0x3f) << 12) | ((uint32_t)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
+            adv = 4;
+        } else {
+            cp = *p;
+            adv = 1;
+        }
+
+        if (cp <= 0xFFFF) {
+            if (cur == utf16_idx) {
+                if (out_unit) {
+                    *out_unit = (unichar)cp;
+                }
+                return (size_t)((const char *)p - s);
+            }
+            cur += 1;
+        } else {
+            uint32_t v = cp - 0x10000;
+            if (cur == utf16_idx) {
+                if (out_unit) {
+                    *out_unit = (unichar)(0xD800 + (v >> 10));
+                }
+                return (size_t)((const char *)p - s);
+            }
+            if (cur + 1 == utf16_idx) {
+                if (out_unit) {
+                    *out_unit = (unichar)(0xDC00 + (v & 0x3FF));
+                }
+                return (size_t)((const char *)p - s);
+            }
+            cur += 2;
+        }
+        p += adv;
+    }
+    if (out_unit) {
+        *out_unit = 0;
+    }
+    return (size_t)((const char *)p - s);
+}
+
+- (unichar)characterAtIndex:(NSUInteger)index
+{
+    unichar ch = 0;
+    if (index >= [self length]) {
+        FakeFoundation_Raise("NSRangeException", "characterAtIndex: out of bounds");
+    }
+    utf8_byte_offset_for_utf16_index([self UTF8String], index, &ch);
+    return ch;
+}
+
+- (NSString *)substringFromIndex:(NSUInteger)from
+{
+    const NSUInteger len = [self length];
+    if (from > len) {
+        FakeFoundation_Raise("NSRangeException", "substringFromIndex: out of bounds");
+    }
+    return [self substringWithRange:NSMakeRange(from, len - from)];
+}
+
+- (NSString *)substringToIndex:(NSUInteger)to
+{
+    if (to > [self length]) {
+        FakeFoundation_Raise("NSRangeException", "substringToIndex: out of bounds");
+    }
+    return [self substringWithRange:NSMakeRange(0, to)];
+}
+
+- (NSString *)substringWithRange:(NSRange)range
+{
+    const NSUInteger len = [self length];
+    const char *s = [self UTF8String];
+    size_t start_off, end_off;
+
+    if (range.location > len || range.length > len - range.location) {
+        FakeFoundation_Raise("NSRangeException", "substringWithRange: out of bounds");
+    }
+    start_off = utf8_byte_offset_for_utf16_index(s, range.location, NULL);
+    end_off = utf8_byte_offset_for_utf16_index(s, range.location + range.length, NULL);
+    return [[NSString alloc] initWithBytes:s + start_off length:end_off - start_off encoding:NSUTF8StringEncoding];
+}
+
+- (NSRange)rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)index
+{
+    const NSUInteger len = [self length];
+    unichar ch;
+    if (index >= len) {
+        FakeFoundation_Raise("NSRangeException", "rangeOfComposedCharacterSequenceAtIndex: out of bounds");
+    }
+    ch = [self characterAtIndex:index];
+    if (ch >= 0xDC00 && ch <= 0xDFFF && index > 0) {
+        unichar prev = [self characterAtIndex:index - 1];
+        if (prev >= 0xD800 && prev <= 0xDBFF) {
+            return NSMakeRange(index - 1, 2);
+        }
+    }
+    if (ch >= 0xD800 && ch <= 0xDBFF && index + 1 < len) {
+        unichar next = [self characterAtIndex:index + 1];
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+            return NSMakeRange(index, 2);
+        }
+    }
+    return NSMakeRange(index, 1);
+}
+
+- (NSString *)stringByPaddingToLength:(NSUInteger)newLength withString:(NSString *)padString startingAtIndex:(NSUInteger)padIndex
+{
+    NSMutableString *out = [NSMutableString string];
+    const char *base = [self UTF8String];
+    const char *pad = [padString UTF8String];
+    size_t pad_len = strlen(pad);
+    [out appendString:[NSString stringWithUTF8String:base]];
+    while ([out length] < newLength && pad_len > 0) {
+        char ch[2] = { pad[padIndex % pad_len], '\0' };
+        [out appendString:[NSString stringWithUTF8String:ch]];
+        padIndex++;
+    }
+    if ([out length] > newLength) {
+        return [out substringToIndex:newLength];
+    }
+    return out;
+}
+
 - (id)copy
 {
-    return self;
+    return [NSString stringWithUTF8String:[self UTF8String]];
 }
 
 @end
@@ -209,13 +348,65 @@ static bool is_utf8(const unsigned char *bytes, NSUInteger length)
             }
             add = [va_arg(ap, id) UTF8String];
         }
-        if (asprintf(&joined, "%s%s", text, add) < 0) {
+        if (asprintf(&joined, "%s%s", text ? text : "", add) < 0) {
             abort();
         }
         free(text);
         text = joined;
     }
     va_end(ap);
+}
+
+- (void)appendString:(NSString *)aString
+{
+    const char *add = aString ? [aString UTF8String] : "";
+    char *joined;
+    if (asprintf(&joined, "%s%s", text ? text : "", add) < 0) {
+        abort();
+    }
+    free(text);
+    text = joined;
+}
+
+- (void)setString:(NSString *)aString
+{
+    char *dup = strdup(aString ? [aString UTF8String] : "");
+    if (!dup) {
+        abort();
+    }
+    free(text);
+    text = dup;
+}
+
+- (void)deleteCharactersInRange:(NSRange)range
+{
+    [self replaceCharactersInRange:range withString:@""];
+}
+
+- (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)aString
+{
+    const NSUInteger len = [self length];
+    const char *s = [self UTF8String];
+    const char *rep = aString ? [aString UTF8String] : "";
+    size_t start_off, end_off, tail_len, rep_len;
+    char *buf;
+
+    if (range.location > len || range.length > len - range.location) {
+        FakeFoundation_Raise("NSRangeException", "replaceCharactersInRange: out of bounds");
+    }
+    start_off = utf8_byte_offset_for_utf16_index(s, range.location, NULL);
+    end_off = utf8_byte_offset_for_utf16_index(s, range.location + range.length, NULL);
+    tail_len = strlen(s + end_off);
+    rep_len = strlen(rep);
+    buf = (char *)malloc(start_off + rep_len + tail_len + 1);
+    if (!buf) {
+        abort();
+    }
+    memcpy(buf, s, start_off);
+    memcpy(buf + start_off, rep, rep_len);
+    memcpy(buf + start_off + rep_len, s + end_off, tail_len + 1);
+    free(text);
+    text = buf;
 }
 
 @end
@@ -238,6 +429,18 @@ struct ConstantString
 @end
 
 @implementation NSAttributedString
+
+- (instancetype)initWithString:(NSString *)s
+{
+    self = [super init];
+    str = [s copy];
+    return self;
+}
+
+- (NSString *)string
+{
+    return str ? str : @"";
+}
 
 @end
 
@@ -520,9 +723,15 @@ struct ConstantString
     return [[NSDate alloc] init];
 }
 
++ (NSDate *)distantPast
+{
+    return [[NSDate alloc] init];
+}
+
 @end
 
 NSString *const NSDefaultRunLoopMode = @"kCFRunLoopDefaultMode";
+NSString *const NSRunLoopCommonModes = @"kCFRunLoopCommonModes";
 
 @implementation NSRunLoop
 
@@ -550,6 +759,20 @@ static void (^fake_event)(void);
 @end
 
 @implementation NSProcessInfo
+
++ (NSProcessInfo *)processInfo
+{
+    static NSProcessInfo *info;
+    if (!info) {
+        info = [[NSProcessInfo alloc] init];
+    }
+    return info;
+}
+
+- (NSTimeInterval)systemUptime
+{
+    return 1.0;
+}
 
 @end
 
