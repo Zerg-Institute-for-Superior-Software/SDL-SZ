@@ -4,7 +4,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-pub const SDL_SZ_TOTAL_API_COUNT: usize = 1477;
+pub const SDL_SZ_TOTAL_API_COUNT: usize = 1501;
 pub const SDL_SZ_NATIVE_API_COUNT: usize = 142;
 
 pub const SDL_HINT_SZ_AUTOMATION_ENDPOINT: &[u8] = b"SDL_SZ_AUTOMATION_ENDPOINT\0";
@@ -88,6 +88,8 @@ pub struct SDL_Haptic { _private: [u8; 0] }
 pub struct SDL_IOStream { _private: [u8; 0] }
 #[repr(C)]
 pub struct SDL_Joystick { _private: [u8; 0] }
+#[repr(C)]
+pub struct SDL_MemoryMappedFile { _private: [u8; 0] }
 #[repr(C)]
 pub struct SDL_Mutex { _private: [u8; 0] }
 #[repr(C)]

@@ -2,7 +2,7 @@
 // Licensed under the zlib license (see LICENSE.txt).
 const std = @import("std");
 
-pub const total_api_count: usize = 1477;
+pub const total_api_count: usize = 1501;
 pub const native_api_count: usize = 142;
 
 pub const Error = error{ SdlError, InvalidBufferLength };
@@ -55,6 +55,7 @@ pub const SDL_Gamepad = opaque {};
 pub const SDL_Haptic = opaque {};
 pub const SDL_IOStream = opaque {};
 pub const SDL_Joystick = opaque {};
+pub const SDL_MemoryMappedFile = opaque {};
 pub const SDL_Mutex = opaque {};
 pub const SDL_Process = opaque {};
 pub const SDL_RWLock = opaque {};

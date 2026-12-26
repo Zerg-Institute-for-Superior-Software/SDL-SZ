@@ -2,12 +2,12 @@
   "schema_version": 1,
   "generator": "build-scripts/gen-bindings.py",
   "summary": {
-    "total_functions": 1477,
+    "total_functions": 1501,
     "native_sdl_sz_functions": 142,
-    "nodiscard_functions": 63,
-    "total_enums": 120,
-    "total_structs": 212,
-    "opaque_handles": 49,
+    "nodiscard_functions": 64,
+    "total_enums": 121,
+    "total_structs": 213,
+    "opaque_handles": 50,
     "raii_handle_aliases": 25
   },
   "sdl_sz_hints": {
