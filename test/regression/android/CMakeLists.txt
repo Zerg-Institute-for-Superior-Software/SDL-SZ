@@ -87,6 +87,7 @@ add_sdl_regression_script(android/java
         broadcast_without_device
         usb_report_id
         usb_close_nonblocking_and_single_release
+        usb_close_immediate_reopen
 )
 
 if(SDL_SENSOR_DUMMY)

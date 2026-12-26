@@ -438,11 +438,18 @@ static void FakeFinishSubmission(void)
             fake_queue.submissions[i] = VK_NULL_HANDLE;
         }
     }
+    if (fence != VK_NULL_HANDLE) {
+        FakeObject *fence_object = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
+        if (fence_object) {
+            fence_object->signaled = true;
+        }
+    }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence)
 {
     Uint32 i, j;
+    FakeObject *fence_object;
 
     SDL_LockSpinlock(&fake_queue.lock);
     if (fake_queue.device_lost) {
@@ -465,12 +472,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkQueueSubmit(VkQueue queue
             FakeSignalSemaphore(submits[i].pSignalSemaphores[j], true);
         }
     }
-    FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
+    fence_object = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
     if (fake_queue.busy) {
         if (fake_queue.num_submissions == FAKE_MAX_SUBMISSIONS) {
             abort();
         }
         fake_queue.submissions[fake_queue.num_submissions++] = fence;
+    } else if (fence_object) {
+        fence_object->signaled = true;
     }
     if (fake_queue.lost_after_submit) {
         fake_queue.lost_after_submit = false;
@@ -498,13 +507,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkDeviceWaitIdle(VkDevice d
 static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkGetFenceStatus(VkDevice device, VkFence fence)
 {
     VkResult res;
-    FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
+    FakeObject *fence_object = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fence));
     SDL_LockSpinlock(&fake_queue.lock);
     if (fake_queue.device_lost) {
         SDL_UnlockSpinlock(&fake_queue.lock);
         return VK_ERROR_DEVICE_LOST;
     }
-    res = FakeIsPending(fence) ? VK_NOT_READY : VK_SUCCESS;
+    res = (!FakeIsPending(fence) && fence_object && fence_object->signaled) ? VK_SUCCESS : VK_NOT_READY;
     SDL_UnlockSpinlock(&fake_queue.lock);
     return res;
 }
@@ -522,8 +531,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
         return VK_ERROR_DEVICE_LOST;
     }
     for (i = 0; i < count; ++i) {
-        FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
-        if (!FakeIsPending(fences[i])) {
+        FakeObject *fence_object = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
+        if (!FakeIsPending(fences[i]) && fence_object && fence_object->signaled) {
             ++ready;
         }
     }
@@ -538,6 +547,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkWaitForFences(VkDevice device, uint
     for (i = 0; i < count; ++i) {
         while (FakeIsPending(fences[i])) {
             FakeFinishSubmission();
+        }
+    }
+    if (timeout == UINT64_MAX && count > 0) {
+        Uint32 final_ready = 0;
+        for (i = 0; i < count; ++i) {
+            FakeObject *fence_object = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
+            if (fence_object && fence_object->signaled) {
+                ++final_ready;
+            }
+        }
+        if ((wait_all && final_ready < count) || (!wait_all && final_ready == 0)) {
+            FakeError("vkWaitForFences would hang forever on an unsubmitted/unsignaled fence");
         }
     }
     SDL_UnlockSpinlock(&fake_queue.lock);
@@ -558,9 +579,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_swapchain_vkResetFences(VkDevice devi
     }
     SDL_LockSpinlock(&fake_queue.lock);
     for (i = 0; i < count; ++i) {
-        FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
+        FakeObject *fence_object = FakeFind(VK_OBJECT_TYPE_FENCE, FAKE_HANDLE(fences[i]));
         if (FakeIsPending(fences[i])) {
             FakeError("a fence is reset while a submission uses it");
+        }
+        if (fence_object) {
+            fence_object->signaled = false;
         }
     }
     SDL_UnlockSpinlock(&fake_queue.lock);

@@ -455,6 +455,7 @@ typedef struct VulkanFenceHandle
     VkFence fence;
     SDL_AtomicInt referenceCount;
     Uint64 submitSeq;
+    SDL_AtomicInt submitError;
 } VulkanFenceHandle;
 
 // Memory Allocation
@@ -754,6 +755,7 @@ typedef struct VulkanAsyncSubmitJob
     Uint64 submitSeq;
     VkCommandBuffer commandBuffer;
     VkFence fence;
+    VulkanFenceHandle *fenceHandle;
     VkSemaphore *waitSemaphores;
     VkPipelineStageFlags *waitStages;
     Uint32 waitSemaphoreCount;
@@ -1329,7 +1331,8 @@ struct VulkanRenderer
     Uint64 asyncSubmitEnqueued;
     Uint64 asyncSubmitCompleted;
     Uint64 asyncPresentCompleted;
-    SDL_AtomicInt asyncSubmitError;
+    SDL_AtomicInt asyncSubmitError;          // Permanently latched only for fatal VK_ERROR_DEVICE_LOST
+    SDL_AtomicInt asyncTransientSubmitError; // Consumable non-fatal async vkQueueSubmit error
 
     Uint8 defragInProgress;
 
@@ -1352,6 +1355,7 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(VulkanRenderer *renderer, VulkanC
 static void VULKAN_INTERNAL_ReturnUniformBufferToPool(VulkanRenderer *renderer, VulkanUniformBuffer *uniformBuffer);
 static void VULKAN_ReleaseTexture(SDL_GPURenderer *driverData, SDL_GPUTexture *texture);
 static void VULKAN_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window);
+static void VULKAN_ReleaseFence(SDL_GPURenderer *driverData, SDL_GPUFence *fence);
 typedef enum VulkanWaitResult
 {
     VULKAN_WAIT_SUCCESS = 0,
@@ -5453,9 +5457,22 @@ static bool VULKAN_INTERNAL_EndCommandBuffer(
     return true;
 }
 
-static void VULKAN_INTERNAL_FreeAsyncSubmitJob(VulkanAsyncSubmitJob *job)
+static VkResult VULKAN_INTERNAL_ConsumeAsyncSubmitError(VulkanRenderer *renderer)
+{
+    VkResult fatalErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
+    if (fatalErr != VK_SUCCESS) {
+        return fatalErr;
+    }
+    return (VkResult)SDL_SetAtomicInt(&renderer->asyncTransientSubmitError, 0);
+}
+
+static void VULKAN_INTERNAL_FreeAsyncSubmitJob(VulkanRenderer *renderer, VulkanAsyncSubmitJob *job)
 {
     if (job) {
+        if (job->fenceHandle != NULL) {
+            VULKAN_ReleaseFence((SDL_GPURenderer *)renderer, (SDL_GPUFence *)job->fenceHandle);
+            job->fenceHandle = NULL;
+        }
         SDL_free(job->waitSemaphores);
         SDL_free(job->waitStages);
         SDL_free(job->signalSemaphores);
@@ -5503,10 +5520,22 @@ static int SDLCALL VULKAN_INTERNAL_AsyncPresentThread(void *data)
             job->fence);
 
         if (submitResult != VK_SUCCESS) {
-            SDL_CompareAndSwapAtomicInt(&renderer->asyncSubmitError, 0, (int)submitResult);
+            if (job->fenceHandle != NULL) {
+                SDL_SetAtomicInt(&job->fenceHandle->submitError, (int)submitResult);
+            }
+            if (submitResult == VK_ERROR_DEVICE_LOST) {
+                SDL_CompareAndSwapAtomicInt(&renderer->asyncSubmitError, 0, (int)submitResult);
+            } else {
+                SDL_CompareAndSwapAtomicInt(&renderer->asyncTransientSubmitError, 0, (int)submitResult);
+            }
             if (renderer->debugMode) {
                 SDL_LogError(SDL_LOG_CATEGORY_GPU, "vkQueueSubmit (async) %s", VkErrorMessages(submitResult));
             }
+        }
+
+        if (job->fenceHandle != NULL) {
+            VULKAN_ReleaseFence((SDL_GPURenderer *)renderer, (SDL_GPUFence *)job->fenceHandle);
+            job->fenceHandle = NULL;
         }
 
         const Uint64 completedJobSeq = job->submitSeq;
@@ -5567,6 +5596,7 @@ static int SDLCALL VULKAN_INTERNAL_AsyncPresentThread(void *data)
         } else {
             for (Uint32 j = 0; j < job->presentCount; j += 1) {
                 job->presents[j].presentId = 0;
+                SDL_SetAtomicInt(&job->presents[j].windowData->asyncNeedsRecreate, 1);
             }
         }
 
@@ -5580,7 +5610,7 @@ static int SDLCALL VULKAN_INTERNAL_AsyncPresentThread(void *data)
         SDL_BroadcastCondition(renderer->asyncCond);
         SDL_UnlockMutex(renderer->asyncLock);
 
-        VULKAN_INTERNAL_FreeAsyncSubmitJob(job);
+        VULKAN_INTERNAL_FreeAsyncSubmitJob(renderer, job);
 
         SDL_LockMutex(renderer->asyncLock);
     }
@@ -5603,7 +5633,7 @@ static void VULKAN_INTERNAL_StopAsyncPresentThread(VulkanRenderer *renderer)
     while (renderer->asyncHead != NULL) {
         VulkanAsyncSubmitJob *job = renderer->asyncHead;
         renderer->asyncHead = job->next;
-        VULKAN_INTERNAL_FreeAsyncSubmitJob(job);
+        VULKAN_INTERNAL_FreeAsyncSubmitJob(renderer, job);
     }
     renderer->asyncTail = NULL;
 
@@ -12060,6 +12090,13 @@ static bool VULKAN_QueryFence(
         return false;
     }
 
+    {
+        VkResult submitErr = (VkResult)SDL_GetAtomicInt(&fenceHandle->submitError);
+        if (submitErr != VK_SUCCESS) {
+            SET_ERROR_AND_RETURN("vkQueueSubmit: %s", VkErrorMessages(submitErr), false);
+        }
+    }
+
     result = renderer->vkGetFenceStatus(
         renderer->logicalDevice,
         fenceHandle->fence);
@@ -12450,7 +12487,7 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForPresent(
             return asyncWait;
         }
 
-        VkResult asyncErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
+        VkResult asyncErr = VULKAN_INTERNAL_ConsumeAsyncSubmitError(renderer);
         if (asyncErr != VK_SUCCESS) {
             CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
         }
@@ -12561,6 +12598,13 @@ static bool VULKAN_WaitForSwapchainTimeout(
             1,
             fenceTimeoutMS)) {
             return false;
+        }
+    }
+
+    if (renderer->asyncPresentThread != NULL) {
+        VkResult asyncErr = VULKAN_INTERNAL_ConsumeAsyncSubmitError(renderer);
+        if (asyncErr != VK_SUCCESS) {
+            CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, false);
         }
     }
 
@@ -13097,6 +13141,8 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
 
         CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkResetFences, NULL);
 
+        handle->submitSeq = 0;
+        SDL_SetAtomicInt(&handle->submitError, 0);
         return handle;
     }
     SDL_UnlockMutex(renderer->fencePool.lock);
@@ -13138,7 +13184,9 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
         return NULL;
     }
     handle->fence = fence;
+    handle->submitSeq = 0;
     SDL_SetAtomicInt(&handle->referenceCount, 0);
+    SDL_SetAtomicInt(&handle->submitError, 0);
     return handle;
 }
 
@@ -13324,22 +13372,34 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
 
     bool alreadySignaled = false;
     if (renderer->asyncPresentThread != NULL && maxSubmitSeq > 0) {
-        // For waitAll=false, check fences already submitted to vkQueueSubmit first
-        // so we can return immediately without touching unsubmitted fences (which
-        // would violate Vulkan external synchronization with vkQueueSubmit).
-        if (!waitAll) {
+        // Inspect already-submitted fences first:
+        // - For waitAll=true: fail immediately if any completed fence failed vkQueueSubmit.
+        // - For waitAll=false: return immediately if any completed fence is already signaled
+        //   without touching unsubmitted fences (Vulkan external synchronization safety).
+        {
             const Uint64 completedSeq = VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer);
             for (Uint32 i = 0; i < numFences; i += 1) {
                 VulkanFenceHandle *fh = (VulkanFenceHandle *)fences[i];
                 if (fh->submitSeq <= completedSeq) {
-                    VkResult status = renderer->vkGetFenceStatus(renderer->logicalDevice, fh->fence);
-                    if (status == VK_SUCCESS) {
-                        alreadySignaled = true;
-                        break;
+                    VkResult fenceErr = (VkResult)SDL_GetAtomicInt(&fh->submitError);
+                    if (fenceErr != VK_SUCCESS) {
+                        if (waitAll) {
+                            SDL_CompareAndSwapAtomicInt(&renderer->asyncTransientSubmitError, (int)fenceErr, 0);
+                            SDL_stack_free(vkFences);
+                            CHECK_VULKAN_ERROR_AND_RETURN(fenceErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
+                        }
+                        continue;
                     }
-                    if (status != VK_NOT_READY) {
-                        SDL_stack_free(vkFences);
-                        CHECK_VULKAN_ERROR_AND_RETURN(status, vkGetFenceStatus, VULKAN_WAIT_ERROR);
+                    if (!waitAll) {
+                        VkResult status = renderer->vkGetFenceStatus(renderer->logicalDevice, fh->fence);
+                        if (status == VK_SUCCESS) {
+                            alreadySignaled = true;
+                            break;
+                        }
+                        if (status != VK_NOT_READY) {
+                            SDL_stack_free(vkFences);
+                            CHECK_VULKAN_ERROR_AND_RETURN(status, vkGetFenceStatus, VULKAN_WAIT_ERROR);
+                        }
                     }
                 }
             }
@@ -13352,7 +13412,8 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
                     const Uint64 completedSeq = VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer);
                     for (Uint32 i = 0; i < numFences; i += 1) {
                         VulkanFenceHandle *fh = (VulkanFenceHandle *)fences[i];
-                        if (fh->submitSeq <= completedSeq) {
+                        if (fh->submitSeq <= completedSeq &&
+                            SDL_GetAtomicInt(&fh->submitError) == 0) {
                             VkResult status = renderer->vkGetFenceStatus(renderer->logicalDevice, fh->fence);
                             if (status == VK_SUCCESS) {
                                 alreadySignaled = true;
@@ -13368,11 +13429,42 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
                 }
             }
             if (!alreadySignaled) {
-                VkResult asyncErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
-                if (asyncErr != VK_SUCCESS) {
+                VkResult fatalErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
+                if (fatalErr != VK_SUCCESS) {
                     SDL_stack_free(vkFences);
-                    CHECK_VULKAN_ERROR_AND_RETURN(asyncErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
+                    CHECK_VULKAN_ERROR_AND_RETURN(fatalErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
                 }
+
+                // Check per-fence submit errors so we never hang in vkWaitForFences on an
+                // unsignaled VkFence whose async vkQueueSubmit failed.
+                Uint32 validFenceCount = 0;
+                VkResult firstFenceErr = VK_SUCCESS;
+                for (Uint32 i = 0; i < numFences; i += 1) {
+                    VulkanFenceHandle *fh = (VulkanFenceHandle *)fences[i];
+                    VkResult fenceErr = (VkResult)SDL_GetAtomicInt(&fh->submitError);
+                    if (fenceErr != VK_SUCCESS) {
+                        if (firstFenceErr == VK_SUCCESS) {
+                            firstFenceErr = fenceErr;
+                        }
+                        if (waitAll) {
+                            SDL_CompareAndSwapAtomicInt(&renderer->asyncTransientSubmitError, (int)fenceErr, 0);
+                            SDL_stack_free(vkFences);
+                            CHECK_VULKAN_ERROR_AND_RETURN(fenceErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
+                        }
+                    } else {
+                        vkFences[validFenceCount++] = fh->fence;
+                    }
+                }
+
+                if (!waitAll) {
+                    if (validFenceCount == 0) {
+                        SDL_CompareAndSwapAtomicInt(&renderer->asyncTransientSubmitError, (int)firstFenceErr, 0);
+                        SDL_stack_free(vkFences);
+                        CHECK_VULKAN_ERROR_AND_RETURN(firstFenceErr, vkQueueSubmit, VULKAN_WAIT_ERROR);
+                    }
+                    numFences = validFenceCount;
+                }
+
                 if (timeoutMS > 0) {
                     Uint64 now = SDL_GetTicksNS();
                     timeoutNS = (now >= deadlineNS) ? 0 : (deadlineNS - now);
@@ -13405,12 +13497,20 @@ static VulkanWaitResult VULKAN_INTERNAL_WaitForFencesTimeout(
 
     const Uint64 completedSeq = VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer);
     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
-        if (renderer->submittedCommandBuffers[i]->inFlightFence->submitSeq > completedSeq) {
+        VulkanFenceHandle *cbFence = renderer->submittedCommandBuffers[i]->inFlightFence;
+        if (cbFence->submitSeq > completedSeq) {
+            continue;
+        }
+        if (SDL_GetAtomicInt(&cbFence->submitError) != 0) {
+            VULKAN_INTERNAL_CleanCommandBuffer(
+                renderer,
+                renderer->submittedCommandBuffers[i],
+                false);
             continue;
         }
         result = renderer->vkGetFenceStatus(
             renderer->logicalDevice,
-            renderer->submittedCommandBuffers[i]->inFlightFence->fence);
+            cbFence->fence);
 
         if (result == VK_SUCCESS) {
             VULKAN_INTERNAL_CleanCommandBuffer(
@@ -13612,7 +13712,7 @@ static bool VULKAN_INTERNAL_Submit(
     vulkanCommandBuffer->inFlightFence->submitSeq = 0;
 
     if (renderer->asyncPresentThread != NULL) {
-        VkResult asyncErr = (VkResult)SDL_GetAtomicInt(&renderer->asyncSubmitError);
+        VkResult asyncErr = VULKAN_INTERNAL_ConsumeAsyncSubmitError(renderer);
         if (asyncErr != VK_SUCCESS) {
             VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
             SDL_UnlockMutex(renderer->submitLock);
@@ -13651,7 +13751,7 @@ static bool VULKAN_INTERNAL_Submit(
         }
 
         if (!allocOk) {
-            VULKAN_INTERNAL_FreeAsyncSubmitJob(job);
+            VULKAN_INTERNAL_FreeAsyncSubmitJob(renderer, job);
             VULKAN_INTERNAL_AbandonCommandBuffer(renderer, vulkanCommandBuffer);
             SDL_UnlockMutex(renderer->submitLock);
             return false;
@@ -13663,6 +13763,8 @@ static bool VULKAN_INTERNAL_Submit(
         job->submitSeq = submitSeq;
         job->commandBuffer = vulkanCommandBuffer->commandBuffer;
         job->fence = vulkanCommandBuffer->inFlightFence->fence;
+        job->fenceHandle = vulkanCommandBuffer->inFlightFence;
+        (void)SDL_AtomicIncRef(&vulkanCommandBuffer->inFlightFence->referenceCount);
 
         for (Uint32 j = 0; j < vulkanCommandBuffer->presentDataCount; j += 1) {
             presentData = &vulkanCommandBuffer->presentDatas[j];
@@ -13785,12 +13887,20 @@ static bool VULKAN_INTERNAL_Submit(
     // are claimed and internal cycling submits) so pooled resources and cycled buffers are reused.
     const Uint64 completedSubmitSeq = VULKAN_INTERNAL_GetAsyncSubmitCompleted(renderer);
     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
-        if (renderer->submittedCommandBuffers[i]->inFlightFence->submitSeq > completedSubmitSeq) {
+        VulkanFenceHandle *cbFence = renderer->submittedCommandBuffers[i]->inFlightFence;
+        if (cbFence->submitSeq > completedSubmitSeq) {
+            continue;
+        }
+        if (SDL_GetAtomicInt(&cbFence->submitError) != 0) {
+            VULKAN_INTERNAL_CleanCommandBuffer(
+                renderer,
+                renderer->submittedCommandBuffers[i],
+                false);
             continue;
         }
         vulkanResult = renderer->vkGetFenceStatus(
             renderer->logicalDevice,
-            renderer->submittedCommandBuffers[i]->inFlightFence->fence);
+            cbFence->fence);
 
         if (vulkanResult == VK_SUCCESS) {
             VULKAN_INTERNAL_CleanCommandBuffer(

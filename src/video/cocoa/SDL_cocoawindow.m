@@ -3668,18 +3668,26 @@ void Cocoa_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
             if (!(window->flags & SDL_WINDOW_EXTERNAL)) {
                 // Release the content view to avoid further updateLayer callbacks
                 [data.nswindow setContentView:nil];
+                [data.nswindow orderOut:nil];
                 [data.nswindow close];
 
                 /* AppKit defers the window server side of the close to the next
-                 * main runloop pass; drain pending runloop sources (without
-                 * dispatching NSEvents or unconditionally sleeping 20ms) so the
-                 * window leaves the screen even if the app never pumps events again. */
+                 * main runloop pass; drain pending immediate runloop sources
+                 * (without dispatching NSEvents) so the window leaves the screen
+                 * even if the app never pumps events again. Only fall back to a
+                 * brief bounded wait if no immediate source was handled yet,
+                 * avoiding an unconditional stall on every window close. */
+                bool handledSource = false;
                 for (int i = 0; i < 8; i++) {
-                    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) != kCFRunLoopRunHandledSource) {
+                    if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource) {
+                        handledSource = true;
+                    } else {
                         break;
                     }
                 }
-                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+                if (!handledSource) {
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+                }
             }
 
 #ifdef SDL_VIDEO_OPENGL

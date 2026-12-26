@@ -333,7 +333,9 @@ static int SDLCALL HIDAPI_DiscoveryThread(void *data)
             SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
 
             SDL_RequestJoystickDeviceUpdate(true);
-            SDL_WakeJoystickUpdateThread();
+            if (SDL_JoystickUpdateThreadRunning()) {
+                SDL_WakeJoystickUpdateThread();
+            }
 
             SDL_LockMutex(SDL_HIDAPI_discovery.lock);
             continue;
@@ -365,7 +367,9 @@ static int SDLCALL HIDAPI_DiscoveryThread(void *data)
             SDL_UnlockMutex(SDL_HIDAPI_discovery.lock);
 
             SDL_RequestJoystickDeviceUpdate(true);
-            SDL_WakeJoystickUpdateThread();
+            if (SDL_JoystickUpdateThreadRunning()) {
+                SDL_WakeJoystickUpdateThread();
+            }
 
             SDL_LockMutex(SDL_HIDAPI_discovery.lock);
             continue;

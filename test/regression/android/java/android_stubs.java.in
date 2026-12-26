@@ -367,10 +367,13 @@ public class UsbDeviceConnection {
     public final ArrayList<int[]> controlTransfers = new ArrayList<>();
     public final AtomicInteger releaseCalls = new AtomicInteger();
     public final AtomicInteger closeCalls = new AtomicInteger();
+    public final AtomicInteger bulkCalls = new AtomicInteger();
     public volatile CountDownLatch claimEntered;
     public volatile CountDownLatch claimGate;
     public volatile CountDownLatch releaseEntered;
     public volatile CountDownLatch releaseGate;
+    public volatile CountDownLatch bulkEntered;
+    public volatile CountDownLatch bulkGate;
     public volatile CountDownLatch closeDone;
 
     public boolean claimInterface(UsbInterface intf, boolean force) {
@@ -419,6 +422,32 @@ public class UsbDeviceConnection {
     }
 
     public int bulkTransfer(UsbEndpoint endpoint, byte[] buffer, int length, int timeout) {
+        if (endpoint.getDirection() == UsbConstants.USB_DIR_OUT) {
+            return length;
+        }
+        bulkCalls.incrementAndGet();
+        CountDownLatch entered = bulkEntered;
+        if (entered != null) {
+            entered.countDown();
+        }
+        CountDownLatch gate = bulkGate;
+        if (gate != null) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (gate.getCount() > 0) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    break;
+                }
+                try {
+                    if (gate.await(remaining, TimeUnit.NANOSECONDS)) {
+                        break;
+                    }
+                } catch (InterruptedException e) {
+                    // Simulate native usbdevfs bulkTransfer() ignoring Java Thread.interrupt()
+                }
+            }
+            return -1;
+        }
         try {
             Thread.sleep(10); // No input
         } catch (InterruptedException e) {
@@ -488,6 +517,7 @@ public class UsbInterface {
 
 package android.hardware.usb;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 
 public class UsbManager {
@@ -498,6 +528,7 @@ public class UsbManager {
 
     public final HashMap<String, UsbDevice> devices = new HashMap<>();
     public final UsbDeviceConnection connection = new UsbDeviceConnection();
+    public final ArrayDeque<UsbDeviceConnection> nextConnections = new ArrayDeque<>();
     public boolean permission = true;
 
     public HashMap<String, UsbDevice> getDeviceList() {
@@ -512,6 +543,9 @@ public class UsbManager {
     }
 
     public UsbDeviceConnection openDevice(UsbDevice device) {
+        if (!nextConnections.isEmpty()) {
+            return nextConnections.removeFirst();
+        }
         return connection;
     }
 }

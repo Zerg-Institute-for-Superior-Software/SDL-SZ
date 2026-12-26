@@ -21,6 +21,7 @@ import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Handler;
 
@@ -434,6 +435,134 @@ public class HIDRegression {
         HIDDeviceManager.release(manager);
     }
 
+    /* Rapid close() -> open() while the old InputThread is still blocked in bulkTransfer() or
+     * waitWhileFrozen() must terminate the old InputThread cleanly and release/close only the old
+     * connection without disturbing or unclamping the reopened session (#53). */
+    private static void usbCloseImmediateReopen() {
+        /* Case 1: Old InputThread blocked in bulkTransfer() (ignoring Java interrupt) across close() -> open() */
+        HIDDeviceManager manager = startUSB();
+        UsbDeviceConnection conn1 = new UsbDeviceConnection();
+        UsbDeviceConnection conn2 = new UsbDeviceConnection();
+        java.util.concurrent.CountDownLatch bulkEntered1 = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch bulkGate1 = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch closeDone1 = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch bulkEntered2 = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch closeDone2 = new java.util.concurrent.CountDownLatch(1);
+
+        conn1.bulkEntered = bulkEntered1;
+        conn1.bulkGate = bulkGate1;
+        conn1.closeDone = closeDone1;
+        conn2.bulkEntered = bulkEntered2;
+        conn2.closeDone = closeDone2;
+        usb.nextConnections.addLast(conn1);
+        usb.nextConnections.addLast(conn2);
+
+        check(manager.openDevice(DEVICE), "initial openDevice() works");
+        try {
+            check(bulkEntered1.await(2, java.util.concurrent.TimeUnit.SECONDS), "old InputThread entered bulkTransfer()");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for old InputThread bulkTransfer()");
+        }
+
+        manager.closeDevice(DEVICE);
+        checkEqual(conn1.closeCalls.get(), 0, "old connection waits for old InputThread before closing");
+
+        /* Immediately reopen on the same HIDDeviceUSB instance while old InputThread is still blocked */
+        check(manager.openDevice(DEVICE), "immediate reopenDevice() works");
+        try {
+            check(bulkEntered2.await(2, java.util.concurrent.TimeUnit.SECONDS), "new InputThread entered bulkTransfer()");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for new InputThread bulkTransfer()");
+        }
+        checkEqual(manager.writeReport(DEVICE, makeReport(1, 16), true), 16, "reopened session accepts feature write");
+
+        /* Unblock old bulkTransfer(): old InputThread must see mThreadRunning==false and exit immediately */
+        bulkGate1.countDown();
+        try {
+            check(closeDone1.await(2, java.util.concurrent.TimeUnit.SECONDS), "old SDLHIDUSBClose finished after old InputThread exited");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for old connection close");
+        }
+        checkEqual(conn1.bulkCalls.get(), 1, "old InputThread did not loop back into bulkTransfer() after reopen");
+        checkEqual(conn1.releaseCalls.get(), 1, "old connection interface released exactly once");
+        checkEqual(conn1.closeCalls.get(), 1, "old connection closed exactly once");
+        checkEqual(conn2.releaseCalls.get(), 0, "reopened connection was not released");
+        checkEqual(conn2.closeCalls.get(), 0, "reopened connection was not closed");
+        checkEqual(manager.writeReport(DEVICE, makeReport(1, 16), true), 16, "reopened session remains claimed and usable");
+
+        manager.closeDevice(DEVICE);
+        try {
+            check(closeDone2.await(2, java.util.concurrent.TimeUnit.SECONDS), "reopened connection closed cleanly");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for reopened connection close");
+        }
+        checkEqual(conn2.releaseCalls.get(), 1, "reopened connection released exactly once on final close");
+        checkEqual(conn2.closeCalls.get(), 1, "reopened connection closed exactly once on final close");
+        HIDDeviceManager.release(manager);
+
+        /* Case 2: Old InputThread paused inside waitWhileFrozen().releaseInterface() must not clobber
+         * mClaimed on a newly reopened connection. */
+        manager = startUSB();
+        conn1 = new UsbDeviceConnection();
+        conn2 = new UsbDeviceConnection();
+        java.util.concurrent.CountDownLatch relEntered1 = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch relGate1 = new java.util.concurrent.CountDownLatch(1);
+        closeDone1 = new java.util.concurrent.CountDownLatch(1);
+        closeDone2 = new java.util.concurrent.CountDownLatch(1);
+        conn1.releaseEntered = relEntered1;
+        conn1.releaseGate = relGate1;
+        conn1.closeDone = closeDone1;
+        conn2.closeDone = closeDone2;
+        usb.nextConnections.addLast(conn1);
+        usb.nextConnections.addLast(conn2);
+
+        check(manager.openDevice(DEVICE), "freeze-race initial openDevice() works");
+        manager.setFrozen(true);
+        try {
+            check(relEntered1.await(2, java.util.concurrent.TimeUnit.SECONDS), "old InputThread entered waitWhileFrozen() releaseInterface()");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for waitWhileFrozen() releaseInterface()");
+        }
+        manager.closeDevice(DEVICE);
+        manager.setFrozen(false);
+        check(manager.openDevice(DEVICE), "reopen during old waitWhileFrozen() works");
+
+        /* Let old InputThread's releaseInterface() return: must NOT clobber conn2's mClaimed */
+        relGate1.countDown();
+        try {
+            check(closeDone1.await(2, java.util.concurrent.TimeUnit.SECONDS), "old frozen connection closed cleanly");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for old frozen connection close");
+        }
+        checkEqual(conn1.releaseCalls.get(), 1, "old frozen connection released exactly once (no double release)");
+        checkEqual(conn1.closeCalls.get(), 1, "old frozen connection closed exactly once");
+        checkEqual(conn2.releaseCalls.get(), 0, "reopened connection undisturbed by old waitWhileFrozen()");
+        checkEqual(manager.writeReport(DEVICE, makeReport(1, 16), true), 16, "reopened connection mClaimed not clobbered by old waitWhileFrozen()");
+
+        /* Case 3: Calling open() while already open safely detaches and closes previous connection */
+        UsbDeviceConnection conn3 = new UsbDeviceConnection();
+        java.util.concurrent.CountDownLatch closeDone3 = new java.util.concurrent.CountDownLatch(1);
+        conn3.closeDone = closeDone3;
+        usb.nextConnections.addLast(conn3);
+        check(manager.openDevice(DEVICE), "re-calling openDevice() while open succeeds");
+        try {
+            check(closeDone2.await(2, java.util.concurrent.TimeUnit.SECONDS), "previous open connection closed cleanly on re-open");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for previous connection close on re-open");
+        }
+        checkEqual(conn2.releaseCalls.get(), 1, "previous open connection released once on re-open");
+        checkEqual(conn2.closeCalls.get(), 1, "previous open connection closed once on re-open");
+        checkEqual(manager.writeReport(DEVICE, makeReport(1, 16), true), 16, "replacement connection works after re-open");
+
+        manager.closeDevice(DEVICE);
+        try {
+            check(closeDone3.await(2, java.util.concurrent.TimeUnit.SECONDS), "replacement connection closed cleanly");
+        } catch (InterruptedException e) {
+            check(false, "interrupted waiting for replacement connection close");
+        }
+        HIDDeviceManager.release(manager);
+    }
+
     public static void main(String[] args) {
         switch (args[0]) {
             case "ble_early_disconnect":
@@ -459,6 +588,9 @@ public class HIDRegression {
                 break;
             case "usb_close_nonblocking_and_single_release":
                 usbCloseNonblockingAndSingleRelease();
+                break;
+            case "usb_close_immediate_reopen":
+                usbCloseImmediateReopen();
                 break;
             default:
                 throw new IllegalArgumentException(args[0]);

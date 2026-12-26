@@ -1981,6 +1981,121 @@ static void async_present_wait_out_of_date_and_clamped_extent(void)
     SDL_Quit();
 }
 
+/* A transient async vkQueueSubmit error (VK_ERROR_OUT_OF_DEVICE_MEMORY) must report an error
+ * promptly on SDL_WaitForGPUFencesTimeout without hanging on the unsignaled VkFence, and must
+ * NOT permanently brick the device once the transient error clears, while fatal
+ * VK_ERROR_DEVICE_LOST remains latched (#19). */
+static void async_present_transient_submit_error_recovers(void)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUTexture *tex = NULL;
+    SDL_GPUFence *failed_fence = NULL;
+    SDL_GPUFence *good_fence = NULL;
+    SDL_GPUFence *pair[2];
+    int wait_fences_before;
+
+    FakeSwapchain_Init();
+
+    props = SDL_CreateProperties();
+    REQUIRE(props != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_ASYNC_PRESENT_BOOLEAN, true);
+    device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    REQUIRE(device != NULL);
+    window = CreateClaimedWindow(device);
+
+    /* Case 1: Transient VK_ERROR_OUT_OF_DEVICE_MEMORY on an async submit with fence wait */
+    fake.failing_function = "vkQueueSubmit";
+    fake.failing_after = 0;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    failed_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    REQUIRE(failed_fence != NULL);
+
+    wait_fences_before = fake_queue.num_wait_fences;
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, &failed_fence, 1, 2000));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_OUT_OF_DEVICE_MEMORY") != NULL);
+    /* Must NOT call vkWaitForFences on the failed unsignaled fence */
+    CHECK_INT(fake_queue.num_wait_fences, wait_fences_before);
+
+    /* Waiting a second time (even infinite timeout) on the same failed fence must still fail promptly */
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, &failed_fence, 1, -1));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_OUT_OF_DEVICE_MEMORY") != NULL);
+    CHECK_INT(fake_queue.num_wait_fences, wait_fences_before);
+    CHECK(!SDL_QueryGPUFence(device, failed_fence));
+
+    /* Clear transient error: subsequent submit + fence wait must succeed cleanly */
+    fake.failing_function = NULL;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    good_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    REQUIRE(good_fence != NULL);
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, &good_fence, 1, 2000));
+
+    /* Case 2: wait_all=false with [failed_fence, good_fence] succeeds using good_fence without hanging */
+    pair[0] = failed_fence;
+    pair[1] = good_fence;
+    CHECK(SDL_WaitForGPUFencesTimeout(device, false, pair, 2, 2000));
+
+    SDL_ReleaseGPUFence(device, failed_fence);
+    SDL_ReleaseGPUFence(device, good_fence);
+
+    /* Case 3: Fire-and-forget swapchain submit fails transiently -> next submit consumes and reports
+     * the error once, then the retry swapchain frame recovers cleanly. */
+    fake.failing_function = "vkQueueSubmit";
+    fake.failing_after = 0;
+    cmd = StartFrame(device, window, &tex);
+    ClearTexture(cmd, tex);
+    CHECK(SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    fake.failing_function = NULL;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    SDL_ClearError();
+    CHECK(!SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_OUT_OF_DEVICE_MEMORY") != NULL);
+
+    cmd = StartFrame(device, window, &tex);
+    ClearTexture(cmd, tex);
+    good_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    REQUIRE(good_fence != NULL);
+    CHECK(SDL_WaitForGPUFencesTimeout(device, true, &good_fence, 1, 2000));
+    SDL_ReleaseGPUFence(device, good_fence);
+    CHECK(SDL_WaitForGPUIdle(device));
+
+    /* Case 4: Fatal VK_ERROR_DEVICE_LOST remains permanently latched across subsequent submits */
+    fake_queue.device_lost = true;
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    failed_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    REQUIRE(failed_fence != NULL);
+    SDL_ClearError();
+    CHECK(!SDL_WaitForGPUFencesTimeout(device, true, &failed_fence, 1, 2000));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST") != NULL);
+    SDL_ReleaseGPUFence(device, failed_fence);
+
+    cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != NULL);
+    SDL_ClearError();
+    CHECK(!SDL_SubmitGPUCommandBuffer(cmd));
+    CHECK(SDL_strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST") != NULL);
+
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    SDL_DestroyGPUDevice(device);
+    SDL_DestroyWindow(window);
+    CHECK(fake.objects == NULL);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "recreation_during_cleanup", recreation_during_cleanup },
     { "released_fence_in_use", released_fence_in_use },
@@ -2011,6 +2126,7 @@ static const RegressionCase cases[] = {
     { "low_latency_property_pins_present_wait_and_falls_back", low_latency_property_pins_present_wait_and_falls_back },
     { "async_present_thread_unblocks_submit_and_propagates_out_of_date", async_present_thread_unblocks_submit_and_propagates_out_of_date },
     { "async_present_wait_out_of_date_and_clamped_extent", async_present_wait_out_of_date_and_clamped_extent },
+    { "async_present_transient_submit_error_recovers", async_present_transient_submit_error_recovers },
     { NULL, NULL }
 };
 

@@ -104,27 +104,58 @@ class HIDDeviceUSB implements HIDDevice {
 
     @Override
     public boolean open() {
-        UsbDeviceConnection connection = mManager.getUSBManager().openDevice(mDevice);
+        HIDDeviceManager manager = mManager;
+        if (manager == null) {
+            return false;
+        }
+
+        // Safely detach/close any existing connection before opening a new one.
+        boolean hadActive;
+        synchronized (this) {
+            hadActive = (mConnection != null || mInputThread != null);
+        }
+        if (hadActive) {
+            close();
+        }
+
+        UsbDeviceConnection connection = manager.getUSBManager().openDevice(mDevice);
         if (connection == null) {
             Log.w(TAG, "Unable to open USB device " + getDeviceName());
             return false;
         }
+
+        InputThread prevThread = null;
+        UsbDeviceConnection prevConnection = null;
+        UsbInterface prevIface = null;
+        boolean prevClaimed = false;
         synchronized (this) {
+            if (mConnection != null || mInputThread != null) {
+                mRunning = false;
+                prevThread = mInputThread;
+                mInputThread = null;
+                prevConnection = mConnection;
+                prevClaimed = mClaimed;
+                prevIface = (mDevice != null) ? mDevice.getInterface(mInterfaceIndex) : null;
+            }
             mConnection = connection;
+            mClaimed = false;
             mInputEndpoint = null;
             mOutputEndpoint = null;
+        }
+        if (prevThread != null || prevConnection != null) {
+            closeDetached(prevThread, prevConnection, prevIface, prevClaimed);
         }
 
         // Force claim our interface
         UsbInterface iface = mDevice.getInterface(mInterfaceIndex);
         if (!connection.claimInterface(iface, true)) {
             Log.w(TAG, "Failed to claim interfaces on USB device " + getDeviceName());
-            close();
+            closeIfCurrent(connection);
             return false;
         }
         synchronized (this) {
             if (mConnection != connection) {
-                // close() raced with claimInterface() and detached this connection.
+                // close() or another open() raced with claimInterface() and detached this connection.
                 try {
                     connection.releaseInterface(iface);
                 } catch (Exception e) {
@@ -164,7 +195,7 @@ class HIDDeviceUSB implements HIDDevice {
         // back to the Android system gamepad functionality (and lose our paddles et al).
         if (inputEndpoint == null) {
             Log.w(TAG, "Missing required endpoint on USB device " + getDeviceName());
-            close();
+            closeIfCurrent(connection);
             return false;
         }
 
@@ -298,30 +329,42 @@ class HIDDeviceUSB implements HIDDevice {
         return true;
     }
 
-    @Override
-    public void close() {
+    private void closeIfCurrent(UsbDeviceConnection expectedConnection) {
         final InputThread inputThread;
         final UsbDeviceConnection connection;
         final UsbInterface iface;
         final boolean claimed;
 
         synchronized (this) {
+            if (mConnection != expectedConnection) {
+                return;
+            }
             mRunning = false;
             inputThread = mInputThread;
             mInputThread = null;
             connection = mConnection;
             mConnection = null;
+            mInputEndpoint = null;
+            mOutputEndpoint = null;
             claimed = mClaimed;
             mClaimed = false;
             iface = (mDevice != null) ? mDevice.getInterface(mInterfaceIndex) : null;
         }
 
-        synchronized (mFrozenLock) {
-            mFrozenLock.notifyAll();
+        closeDetached(inputThread, connection, iface, claimed);
+    }
+
+    private void closeDetached(
+        final InputThread inputThread,
+        final UsbDeviceConnection connection,
+        final UsbInterface iface,
+        final boolean claimed) {
+        if (inputThread != null) {
+            inputThread.stopRunning();
         }
 
-        if (inputThread != null) {
-            inputThread.interrupt();
+        synchronized (mFrozenLock) {
+            mFrozenLock.notifyAll();
         }
 
         if (inputThread != null || connection != null) {
@@ -363,6 +406,29 @@ class HIDDeviceUSB implements HIDDevice {
     }
 
     @Override
+    public void close() {
+        final InputThread inputThread;
+        final UsbDeviceConnection connection;
+        final UsbInterface iface;
+        final boolean claimed;
+
+        synchronized (this) {
+            mRunning = false;
+            inputThread = mInputThread;
+            mInputThread = null;
+            connection = mConnection;
+            mConnection = null;
+            mInputEndpoint = null;
+            mOutputEndpoint = null;
+            claimed = mClaimed;
+            mClaimed = false;
+            iface = (mDevice != null) ? mDevice.getInterface(mInterfaceIndex) : null;
+        }
+
+        closeDetached(inputThread, connection, iface, claimed);
+    }
+
+    @Override
     public void shutdown() {
         close();
         mManager = null;
@@ -379,11 +445,17 @@ class HIDDeviceUSB implements HIDDevice {
     protected class InputThread extends Thread {
         private final UsbDeviceConnection mThreadConnection;
         private final UsbEndpoint mThreadInputEndpoint;
+        private volatile boolean mThreadRunning = true;
         private volatile boolean mThreadClaimed = true;
 
         InputThread(UsbDeviceConnection connection, UsbEndpoint inputEndpoint) {
             mThreadConnection = connection;
             mThreadInputEndpoint = inputEndpoint;
+        }
+
+        void stopRunning() {
+            mThreadRunning = false;
+            interrupt();
         }
 
         boolean isInterfaceClaimed() {
@@ -398,14 +470,18 @@ class HIDDeviceUSB implements HIDDevice {
             if (mThreadClaimed) {
                 if (mThreadConnection.releaseInterface(iface)) {
                     mThreadClaimed = false;
-                    mClaimed = false;
+                    synchronized (HIDDeviceUSB.this) {
+                        if (mConnection == mThreadConnection) {
+                            mClaimed = false;
+                        }
+                    }
                 } else {
                     Log.e(TAG, "Tried to release claim on USB device, but failed!");
                 }
             }
 
             synchronized (mFrozenLock) {
-                while (mRunning && mFrozen) {
+                while (mThreadRunning && mFrozen) {
                     try {
                         mFrozenLock.wait();
                     } catch (InterruptedException e) {
@@ -414,10 +490,14 @@ class HIDDeviceUSB implements HIDDevice {
                 }
             }
 
-            if (mRunning && !mThreadClaimed) {
+            if (mThreadRunning && !mThreadClaimed) {
                 if (mThreadConnection.claimInterface(iface, true)) {
                     mThreadClaimed = true;
-                    mClaimed = true;
+                    synchronized (HIDDeviceUSB.this) {
+                        if (mConnection == mThreadConnection) {
+                            mClaimed = true;
+                        }
+                    }
                 } else {
                     Log.e(TAG, "Tried to regain claim on USB device, but failed!");
                 }
@@ -428,7 +508,7 @@ class HIDDeviceUSB implements HIDDevice {
         public void run() {
             int packetSize = mThreadInputEndpoint.getMaxPacketSize();
             byte[] packet = new byte[packetSize];
-            while (mRunning) {
+            while (mThreadRunning) {
                 if (mFrozen) {
                     waitWhileFrozen();
                     continue;
@@ -455,7 +535,7 @@ class HIDDeviceUSB implements HIDDevice {
                         data = Arrays.copyOfRange(packet, 0, r);
                     }
 
-                    if (!mFrozen) {
+                    if (mThreadRunning && !mFrozen) {
                         HIDDeviceManager manager = mManager;
                         if (manager != null) {
                             manager.HIDDeviceInputReport(mDeviceId, data);
