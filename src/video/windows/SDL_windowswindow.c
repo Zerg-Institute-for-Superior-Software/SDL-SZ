@@ -682,6 +682,9 @@ static void CleanupWindowData(SDL_VideoDevice *_this, SDL_Window *window)
 
     if (data) {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
+        if (data->ime_suspended_for_modal) {
+            WIN_SuspendIMEForModalLoop(_this, window, false);
+        }
         if (data->drop_target) {
             WIN_AcceptDragAndDrop(window, false);
         }

@@ -36,5 +36,6 @@ extern bool WIN_ClearComposition(SDL_VideoDevice *_this, SDL_Window *window);
 
 extern bool WIN_HandleIMEMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM *lParam, struct SDL_WindowData *data);
 extern void WIN_UpdateIMECandidates(SDL_VideoDevice *_this);
+extern void WIN_SuspendIMEForModalLoop(SDL_VideoDevice *_this, SDL_Window *window, bool suspend);
 
 #endif // SDL_windowskeyboard_h_

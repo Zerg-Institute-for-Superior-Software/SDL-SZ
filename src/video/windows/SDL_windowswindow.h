@@ -91,6 +91,7 @@ struct SDL_WindowData
     bool in_borderless_realign;
     bool disable_move_size_events;
     bool showing_window;
+    bool ime_suspended_for_modal;
     int in_modal_loop;
     int last_modal_width;
     int last_modal_height;

@@ -409,6 +409,63 @@ static void keyboard_focus_resync_nonzero_windowid(void)
     SDL_Quit();
 }
 
+static SDL_HitTestResult SDLCALL BorderlessResizeHitTest(SDL_Window *win, const SDL_Point *pt, void *data)
+{
+    (void)win;
+    (void)pt;
+    (void)data;
+    return SDL_HITTEST_RESIZE_RIGHT;
+}
+
+static void borderless_resize_modal_with_text_input(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE, &window);
+    SDL_WindowData *data = window->internal;
+    SDL_Event event;
+    int exposed = 0;
+
+    REQUIRE(data != NULL);
+    CHECK(SDL_SetWindowHitTest(window, BorderlessResizeHitTest, NULL));
+    CHECK(SDL_StartTextInput(window));
+    CHECK(SDL_TextInputActive(window));
+    CHECK(!data->ime_suspended_for_modal);
+
+    /* Entering modal move/resize must suspend IME association without losing text_input_active */
+    SendMessage(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+    CHECK_INT(data->in_modal_loop, 1);
+    CHECK(SDL_TextInputActive(window));
+    CHECK(SDL_IsWindowLiveResizing(window));
+    if (data->videodata->ime_initialized) {
+        CHECK(data->ime_suspended_for_modal);
+    }
+
+    /* Live resize timer updates must still fire while modal resize is active */
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SendMessage(hwnd, WM_TIMER, (WPARAM)SDL_IterateMainCallbacks, 0);
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_WINDOW_EXPOSED) {
+            ++exposed;
+        }
+    }
+    CHECK(exposed >= 1);
+
+    /* Exiting modal move/resize must restore IME state cleanly */
+    SendMessage(hwnd, WM_EXITSIZEMOVE, 0, 0);
+    CHECK_INT(data->in_modal_loop, 0);
+    CHECK(!data->ime_suspended_for_modal);
+    CHECK(SDL_TextInputActive(window));
+    CHECK(!SDL_IsWindowLiveResizing(window));
+
+    /* Extra unmatched WM_EXITSIZEMOVE must not underflow in_modal_loop */
+    SendMessage(hwnd, WM_EXITSIZEMOVE, 0, 0);
+    CHECK_INT(data->in_modal_loop, 0);
+
+    CHECK(SDL_StopTextInput(window));
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
     { "maximum_size", maximum_size },
     { "erase_background_gdi_objects", erase_background_gdi_objects },
@@ -417,6 +474,7 @@ static const RegressionCase cases[] = {
     { "borderless_nccalcsize_maximize", borderless_nccalcsize_maximize },
     { "pointer_pen_and_mouse_handling", pointer_pen_and_mouse_handling },
     { "keyboard_focus_resync_nonzero_windowid", keyboard_focus_resync_nonzero_windowid },
+    { "borderless_resize_modal_with_text_input", borderless_resize_modal_with_text_input },
     { NULL, NULL }
 };
 

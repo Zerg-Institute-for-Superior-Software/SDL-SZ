@@ -1955,9 +1955,12 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     {
         data->in_title_click = true;
 
-        // Fix for 500ms hang after user clicks on the title bar, but before moving mouse
+        // Fix for 500ms hang after user clicks on the title bar or a resize border, before moving mouse
         // Reference: https://gamedev.net/forums/topic/672094-keeping-things-moving-during-win32-moveresize-events/5254386/
-        if (SendMessage(hwnd, WM_NCHITTEST, wParam, lParam) == HTCAPTION) {
+        const LRESULT hit = SendMessage(hwnd, WM_NCHITTEST, wParam, lParam);
+        if (hit == HTCAPTION ||
+            hit == HTLEFT || hit == HTRIGHT || hit == HTTOP || hit == HTBOTTOM ||
+            hit == HTTOPLEFT || hit == HTTOPRIGHT || hit == HTBOTTOMLEFT || hit == HTBOTTOMRIGHT) {
             POINT cursorPos;
             GetCursorPos(&cursorPos); // want the most current pos so as to not cause position change
             ScreenToClient(hwnd, &cursorPos);
@@ -2244,6 +2247,7 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             data->initial_size_rect.bottom = data->window->y + data->window->h;
 
             SDL_StartWindowLiveResize(data->window);
+            WIN_SuspendIMEForModalLoop(SDL_GetVideoDevice(), data->window, true);
             SetTimer(hwnd, (UINT_PTR)SDL_IterateMainCallbacks, USER_TIMER_MINIMUM, NULL);
 
             // Reset the keyboard, as we won't get any key up events during the modal loop
@@ -2271,9 +2275,12 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_EXITSIZEMOVE:
     case WM_EXITMENULOOP:
     {
-        --data->in_modal_loop;
+        if (data->in_modal_loop > 0) {
+            --data->in_modal_loop;
+        }
         if (data->in_modal_loop == 0) {
             KillTimer(hwnd, (UINT_PTR)SDL_IterateMainCallbacks);
+            WIN_SuspendIMEForModalLoop(SDL_GetVideoDevice(), data->window, false);
             SDL_StopWindowLiveResize(data->window);
         }
     } break;

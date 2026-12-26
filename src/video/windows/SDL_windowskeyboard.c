@@ -309,11 +309,45 @@ bool WIN_StopTextInput(SDL_VideoDevice *_this, SDL_Window *window)
 #ifndef SDL_DISABLE_WINDOWS_IME
     HWND hwnd = window->internal->hwnd;
     SDL_VideoData *videodata = _this->internal;
+    window->internal->ime_suspended_for_modal = false;
     IME_Init(videodata, window);
     IME_Disable(videodata, hwnd);
 #endif // !SDL_DISABLE_WINDOWS_IME
 
     return true;
+}
+
+void WIN_SuspendIMEForModalLoop(SDL_VideoDevice *_this, SDL_Window *window, bool suspend)
+{
+#ifndef SDL_DISABLE_WINDOWS_IME
+    if (!window || !window->internal) {
+        return;
+    }
+
+    SDL_WindowData *data = window->internal;
+    SDL_VideoData *videodata = _this ? _this->internal : data->videodata;
+    if (!videodata || !videodata->ime_initialized) {
+        data->ime_suspended_for_modal = false;
+        return;
+    }
+
+    if (suspend) {
+        if (window->text_input_active && !data->ime_suspended_for_modal) {
+            data->ime_suspended_for_modal = true;
+            IME_Disable(videodata, data->hwnd);
+        }
+    } else if (data->ime_suspended_for_modal) {
+        data->ime_suspended_for_modal = false;
+        if (window->text_input_active) {
+            IME_Enable(videodata, data->hwnd);
+            IME_SetWindow(videodata, window);
+        }
+    }
+#else
+    (void)_this;
+    (void)window;
+    (void)suspend;
+#endif // !SDL_DISABLE_WINDOWS_IME
 }
 
 bool WIN_UpdateTextInputArea(SDL_VideoDevice *_this, SDL_Window *window)
@@ -1197,7 +1231,7 @@ bool WIN_HandleIMEMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM *lParam, SD
         }
     }
 
-    if (!videodata->ime_initialized || !videodata->ime_available || !data->window->text_input_active) {
+    if (!videodata->ime_initialized || !videodata->ime_available || !data->window->text_input_active || data->ime_suspended_for_modal) {
         return false;
     }
 
