@@ -58,6 +58,7 @@ typedef union { LONGLONG QuadPart; } LARGE_INTEGER;
 #define QueryPerformanceCounter   FakeQueryPerformanceCounter
 #define QueryPerformanceFrequency FakeQueryPerformanceFrequency
 #define Sleep                     FakeSleep
+#define SwitchToThread            FakeSwitchToThread
 #define WaitForSingleObject       FakeWaitForSingleObject
 #define WaitForSingleObjectEx     FakeWaitForSingleObjectEx
 #define CreateEvent               FakeCreateEvent
@@ -90,6 +91,11 @@ static BOOL QueryPerformanceCounter(LARGE_INTEGER *counter)
 static BOOL QueryPerformanceFrequency(LARGE_INTEGER *frequency)
 {
     frequency->QuadPart = 10000000;
+    return TRUE;
+}
+
+static BOOL SwitchToThread(void)
+{
     return TRUE;
 }
 

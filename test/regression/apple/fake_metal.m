@@ -16,6 +16,7 @@
 #include "objc_runtime.h"
 
 #include <QuartzCore/CoreAnimation.h>
+#include <CoreVideo/CoreVideo.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,23 @@ CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef name)
 
 void CGColorSpaceRelease(CGColorSpaceRef space)
 {
+}
+
+IOSurfaceRef CVPixelBufferGetIOSurface(CVPixelBufferRef pixelBuffer)
+{
+    return (IOSurfaceRef)pixelBuffer;
+}
+
+OSType CVPixelBufferGetPixelFormatType(CVPixelBufferRef pixelBuffer)
+{
+    (void)pixelBuffer;
+    return 0;
+}
+
+size_t CVPixelBufferGetPlaneCount(CVPixelBufferRef pixelBuffer)
+{
+    (void)pixelBuffer;
+    return 0;
 }
 
 static void ReportError(const char *message)
@@ -767,6 +785,13 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
         texture.pixelFormat = descriptor.pixelFormat;
     }
     return texture;
+}
+
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(void *)iosurface plane:(NSUInteger)plane
+{
+    (void)iosurface;
+    (void)plane;
+    return [self newTextureWithDescriptor:descriptor];
 }
 
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor

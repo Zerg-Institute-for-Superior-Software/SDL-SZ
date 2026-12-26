@@ -443,7 +443,8 @@ static void adversarial_truncation_and_fuzz_corpus(void)
 
         /* Must never crash, hang, or trigger ASan/UBSan regardless of return value */
         SDL_FlightRecorderStats dummy_stats;
-        (void)SDL_ValidateFlightRecordingIO(SDL_IOFromConstMem(buf, flen), true, &dummy_stats);
+        bool valid_fuzz = SDL_ValidateFlightRecordingIO(SDL_IOFromConstMem(buf, flen), true, &dummy_stats);
+        (void)valid_fuzz;
     }
 
     SDL_free(buf);

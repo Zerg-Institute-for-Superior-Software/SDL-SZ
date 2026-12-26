@@ -180,7 +180,11 @@ typedef enum MTLBlendFactor : NSUInteger
     MTLBlendFactorOneMinusDestinationAlpha,
     MTLBlendFactorSourceAlphaSaturated,
     MTLBlendFactorBlendColor,
-    MTLBlendFactorOneMinusBlendColor
+    MTLBlendFactorOneMinusBlendColor,
+    MTLBlendFactorSource1Color,
+    MTLBlendFactorOneMinusSource1Color,
+    MTLBlendFactorSource1Alpha,
+    MTLBlendFactorOneMinusSource1Alpha
 } MTLBlendFactor;
 
 typedef enum MTLBlendOperation : NSUInteger
@@ -736,6 +740,7 @@ extern MTLCommonCounter MTLCommonCounterTimestamp;
 - (id<MTLCommandQueue>)newCommandQueue;
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options;
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor;
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(void *)iosurface plane:(NSUInteger)plane;
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
 - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor;
 - (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(id)options error:(NSError **)error;
