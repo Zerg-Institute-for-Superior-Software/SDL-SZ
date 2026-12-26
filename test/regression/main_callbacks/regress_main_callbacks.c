@@ -168,8 +168,133 @@ static void iterate_in_modal_loop(void)
     SDL_QuitMainCallbacks(SDL_APP_SUCCESS);
 }
 
+static int ext_sentinel;
+static int ext_init_calls;
+static int ext_iter_calls;
+static int ext_event_calls;
+static int ext_quit_calls;
+static void *ext_quit_state;
+static SDL_AppResult ext_quit_result;
+static SDL_AppResult ext_init_return;
+static int ext_quit_after_iters;
+
+static SDL_AppResult SDLCALL ExtAppInit(void **appstate, int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    ++ext_init_calls;
+    *appstate = &ext_sentinel;
+    return ext_init_return;
+}
+
+static SDL_AppResult SDLCALL ExtAppEvent(void *appstate, SDL_Event *event)
+{
+    CHECK(appstate == &ext_sentinel);
+    if (event->type == SDL_EVENT_USER) {
+        ++ext_event_calls;
+    }
+    return SDL_APP_CONTINUE;
+}
+
+static SDL_AppResult SDLCALL ExtAppIterate(void *appstate)
+{
+    CHECK(appstate == &ext_sentinel);
+    ++ext_iter_calls;
+    if (ext_quit_after_iters > 0 && ext_iter_calls >= ext_quit_after_iters) {
+        return SDL_APP_SUCCESS;
+    }
+    return SDL_APP_CONTINUE;
+}
+
+static void SDLCALL ExtAppQuit(void *appstate, SDL_AppResult result)
+{
+    ++ext_quit_calls;
+    ext_quit_state = appstate;
+    ext_quit_result = result;
+}
+
+static void ResetExtCounters(void)
+{
+    ext_init_calls = 0;
+    ext_iter_calls = 0;
+    ext_event_calls = 0;
+    ext_quit_calls = 0;
+    ext_quit_state = NULL;
+    ext_quit_result = SDL_APP_CONTINUE;
+    ext_init_return = SDL_APP_CONTINUE;
+    ext_quit_after_iters = 0;
+}
+
+static void external_runloop(void)
+{
+    static char name[] = "external_runloop";
+    char *argv[] = { name, NULL };
+    SDL_Event ev;
+
+    /* 1. Opt-in external runloop: SDL_EnterAppMainCallbacks returns immediately after AppInit */
+    ResetExtCounters();
+    ext_quit_after_iters = 3;
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP, "1", SDL_HINT_OVERRIDE));
+
+    CHECK_INT(SDL_EnterAppMainCallbacks(1, argv, ExtAppInit, ExtAppIterate, ExtAppEvent, ExtAppQuit), 0);
+    CHECK_INT(ext_init_calls, 1);
+    CHECK_INT(ext_iter_calls, 0);
+    CHECK_INT(ext_quit_calls, 0);
+    CHECK(SDL_HasMainCallbacks());
+
+    /* External runloop drives events and iterations manually */
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_USER;
+    CHECK(SDL_PushEvent(&ev));
+    CHECK_INT(SDL_IterateMainCallbacks(true), SDL_APP_CONTINUE);
+    CHECK_INT(ext_event_calls, 1);
+    CHECK_INT(ext_iter_calls, 1);
+
+    CHECK_INT(SDL_IterateMainCallbacks(false), SDL_APP_CONTINUE);
+    CHECK_INT(ext_iter_calls, 2);
+
+    CHECK_INT(SDL_IterateMainCallbacks(true), SDL_APP_SUCCESS);
+    CHECK_INT(ext_iter_calls, 3);
+    CHECK_INT(ext_quit_calls, 0);
+
+    /* Host shuts down callbacks via SDL_QuitMainCallbacks; subsequent calls are safe no-ops */
+    SDL_QuitMainCallbacks(SDL_APP_SUCCESS);
+    CHECK_INT(ext_quit_calls, 1);
+    CHECK(ext_quit_state == &ext_sentinel);
+    CHECK_INT(ext_quit_result, SDL_APP_SUCCESS);
+    CHECK(!SDL_HasMainCallbacks());
+    CHECK_INT(SDL_IterateMainCallbacks(false), SDL_APP_SUCCESS);
+    CHECK_INT(ext_iter_calls, 3);
+    SDL_QuitMainCallbacks(SDL_APP_SUCCESS);
+    CHECK_INT(ext_quit_calls, 1);
+
+    /* 2. If AppInit fails even with external runloop enabled, SDL_EnterAppMainCallbacks still runs AppQuit and returns 1 */
+    ResetExtCounters();
+    ext_init_return = SDL_APP_FAILURE;
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP, "1", SDL_HINT_OVERRIDE));
+    CHECK_INT(SDL_EnterAppMainCallbacks(1, argv, ExtAppInit, ExtAppIterate, ExtAppEvent, ExtAppQuit), 1);
+    CHECK_INT(ext_init_calls, 1);
+    CHECK_INT(ext_iter_calls, 0);
+    CHECK_INT(ext_quit_calls, 1);
+    CHECK_INT(ext_quit_result, SDL_APP_FAILURE);
+    CHECK(!SDL_HasMainCallbacks());
+
+    /* 3. Default hint ("0") still executes SDL's internal runloop to completion */
+    ResetExtCounters();
+    ext_quit_after_iters = 2;
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP, "0", SDL_HINT_OVERRIDE));
+    CHECK_INT(SDL_EnterAppMainCallbacks(1, argv, ExtAppInit, ExtAppIterate, ExtAppEvent, ExtAppQuit), 0);
+    CHECK_INT(ext_init_calls, 1);
+    CHECK_INT(ext_iter_calls, 2);
+    CHECK_INT(ext_quit_calls, 1);
+    CHECK_INT(ext_quit_result, SDL_APP_SUCCESS);
+    CHECK(!SDL_HasMainCallbacks());
+}
+
 static const RegressionCase cases[] = {
     { "iterate_in_modal_loop", iterate_in_modal_loop },
+    { "external_runloop", external_runloop },
     { NULL, NULL }
 };
 

@@ -1552,3 +1552,5 @@ SDL_DYNAPI_PROC(bool,SDL_WaitForGPUSwapchainTimeout,(SDL_GPUDevice *a,SDL_Window
 SDL_DYNAPI_PROC(bool,SDL_WaitAndAcquireGPUSwapchainTextureTimeout,(SDL_GPUCommandBuffer *a,SDL_Window *b,SDL_GPUTexture **c,Uint32 *d,Uint32 *e,Sint32 f),(a,b,c,d,e,f),return)
 SDL_DYNAPI_PROC(bool,SDL_WaitForGPUFencesTimeout,(SDL_GPUDevice *a,bool b,SDL_GPUFence *const *c,Uint32 d,Sint32 e),(a,b,c,d,e),return)
 SDL_DYNAPI_PROC(bool,SDL_GL_MakeContextCurrentNoSurface,(SDL_GLContext a),(a),return)
+SDL_DYNAPI_PROC(SDL_AppResult,SDL_IterateMainCallbacks,(bool a),(a),return)
+SDL_DYNAPI_PROC(void,SDL_QuitMainCallbacks,(SDL_AppResult a),(a),)

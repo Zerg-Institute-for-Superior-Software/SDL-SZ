@@ -24,8 +24,6 @@
 
 bool SDL_HasMainCallbacks(void);
 SDL_AppResult SDL_InitMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, SDL_AppIterate_func _appiter, SDL_AppEvent_func _appevent, SDL_AppQuit_func _appquit);
-SDL_AppResult SDL_IterateMainCallbacks(bool pump_events);
-void SDL_QuitMainCallbacks(SDL_AppResult result);
 
 // This lets some platforms do platform-specific magic in response to SDL_EVENT_TERMINATING. Can change current AppResult if necessary, or maybe terminate the process without returning.
 void SDL_MainCallbacksSawEventTerminating(SDL_AtomicInt *apprc);

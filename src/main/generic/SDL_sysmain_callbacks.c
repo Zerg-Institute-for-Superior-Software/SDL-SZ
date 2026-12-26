@@ -80,6 +80,11 @@ int SDL_EnterAppMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, 
 {
     SDL_AppResult rc = SDL_InitMainCallbacks(argc, argv, appinit, appiter, appevent, appquit);
     if (rc == SDL_APP_CONTINUE) {
+        if (SDL_GetHintBoolean(SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP, false)) {
+            // Host runloop takes ownership of driving SDL_IterateMainCallbacks() and SDL_QuitMainCallbacks().
+            return 0;
+        }
+
         SDL_AddHintCallback(SDL_HINT_MAIN_CALLBACK_RATE, MainCallbackRateHintChanged, NULL);
 
         Uint64 next_iteration = callback_rate_increment ? (SDL_GetTicksNS() + callback_rate_increment) : 0;

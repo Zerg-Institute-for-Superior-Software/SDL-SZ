@@ -1517,3 +1517,5 @@ _SDL_WaitForGPUSwapchainTimeout
 _SDL_WaitAndAcquireGPUSwapchainTextureTimeout
 _SDL_WaitForGPUFencesTimeout
 _SDL_GL_MakeContextCurrentNoSurface
+_SDL_IterateMainCallbacks
+_SDL_QuitMainCallbacks

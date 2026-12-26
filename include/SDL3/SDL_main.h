@@ -646,6 +646,50 @@ extern SDL_DECLSPEC int SDLCALL SDL_RunApp(int argc, char *argv[], SDL_main_func
  */
 extern SDL_DECLSPEC int SDLCALL SDL_EnterAppMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, SDL_AppIterate_func appiter, SDL_AppEvent_func appevent, SDL_AppQuit_func appquit);
 
+/**
+ * Drive a single iteration of SDL's main callbacks from an external runloop.
+ *
+ * This dispatches queued events to the application's SDL_AppEvent callback
+ * and invokes SDL_AppIterate once unless a termination result has already
+ * been requested. When SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP is enabled,
+ * the host runloop should call this function repeatedly until it returns a
+ * value other than SDL_APP_CONTINUE, and then pass that result to
+ * SDL_QuitMainCallbacks().
+ *
+ * \param pump_events true to call SDL_PumpEvents() before dispatching events,
+ *                    false if the caller has already pumped events.
+ * \returns SDL_APP_CONTINUE to keep iterating, SDL_APP_SUCCESS to exit
+ *          cleanly, or SDL_APP_FAILURE on error.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_EnterAppMainCallbacks
+ * \sa SDL_QuitMainCallbacks
+ * \sa SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP
+ */
+extern SDL_DECLSPEC SDL_AppResult SDLCALL SDL_IterateMainCallbacks(bool pump_events);
+
+/**
+ * Finalize and shut down SDL main callbacks after an external runloop exits.
+ *
+ * This removes the main callback event watcher, invokes the application's
+ * SDL_AppQuit callback with `result`, clears callback state, and calls
+ * SDL_Quit().
+ *
+ * \param result the final SDL_AppResult returned by SDL_IterateMainCallbacks().
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_EnterAppMainCallbacks
+ * \sa SDL_IterateMainCallbacks
+ * \sa SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_QuitMainCallbacks(SDL_AppResult result);
+
 
 #if defined(SDL_PLATFORM_WINDOWS)
 

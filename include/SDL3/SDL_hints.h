@@ -3015,6 +3015,32 @@ extern "C" {
 #define SDL_HINT_MAIN_CALLBACK_RATE "SDL_MAIN_CALLBACK_RATE"
 
 /**
+ * A variable controlling whether SDL_EnterAppMainCallbacks() delegates the
+ * main iteration loop to an external runloop.
+ *
+ * When enabled, SDL_EnterAppMainCallbacks() initializes the application via
+ * SDL_AppInit() and returns 0 immediately without entering SDL's internal
+ * polling/sleep loop or calling SDL_QuitMainCallbacks(). The host runloop
+ * (such as a Wayland frame callback or native toolkit loop) is then
+ * responsible for driving iterations via SDL_IterateMainCallbacks() until it
+ * returns a value other than SDL_APP_CONTINUE, followed by
+ * SDL_QuitMainCallbacks() to invoke SDL_AppQuit() and shut down SDL.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "0": SDL runs its own internal main callback loop (default).
+ * - "1": SDL_EnterAppMainCallbacks() returns after SDL_AppInit() so an
+ *   external runloop can drive SDL_IterateMainCallbacks() and
+ *   SDL_QuitMainCallbacks().
+ *
+ * This hint should be set before calling SDL_EnterAppMainCallbacks(), or from
+ * inside SDL_AppInit().
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_MAIN_CALLBACK_EXTERNAL_RUNLOOP "SDL_MAIN_CALLBACK_EXTERNAL_RUNLOOP"
+
+/**
  * A variable controlling whether the mouse is captured while mouse buttons
  * are pressed.
  *

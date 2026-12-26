@@ -46,7 +46,7 @@ static bool ShouldDispatchImmediately(SDL_Event *event)
 
 static void SDL_DispatchMainCallbackEvent(SDL_Event *event)
 {
-    if (SDL_GetAtomicInt(&apprc) == SDL_APP_CONTINUE) { // if already quitting, don't send the event to the app.
+    if (SDL_main_event_callback && SDL_GetAtomicInt(&apprc) == SDL_APP_CONTINUE) { // if already quitting, don't send the event to the app.
         SDL_CompareAndSwapAtomicInt(&apprc, SDL_APP_CONTINUE, SDL_main_event_callback(SDL_main_appstate, event));
     }
 }
@@ -115,6 +115,11 @@ SDL_AppResult SDL_InitMainCallbacks(int argc, char *argv[], SDL_AppInit_func app
 
 SDL_AppResult SDL_IterateMainCallbacks(bool pump_events)
 {
+    if (!SDL_main_iteration_callback) {
+        const SDL_AppResult current = (SDL_AppResult)SDL_GetAtomicInt(&apprc);
+        return (current != SDL_APP_CONTINUE) ? current : SDL_APP_FAILURE;
+    }
+
     // Don't let SDL_AppIterate recurse; if the platform decides to Iterate again while the current Iterate
     //  hasn't returned, drop out immediately. This can happen if event loops are reentered, for modal
     //  dialog boxes, window drags, etc, on some platforms.
@@ -147,9 +152,18 @@ SDL_AppResult SDL_IterateMainCallbacks(bool pump_events)
 
 void SDL_QuitMainCallbacks(SDL_AppResult result)
 {
+    SDL_AppQuit_func quit_cb = SDL_main_quit_callback;
+    void *appstate = SDL_main_appstate;
+
     SDL_RemoveEventWatch(SDL_MainCallbackEventWatcher, NULL);
-    SDL_main_quit_callback(SDL_main_appstate, result);
+    SDL_main_iteration_callback = NULL;
+    SDL_main_event_callback = NULL;
+    SDL_main_quit_callback = NULL;
     SDL_main_appstate = NULL;  // just in case.
+
+    if (quit_cb) {
+        quit_cb(appstate, result);
+    }
 
     // for symmetry, you should explicitly Quit what you Init, but we might come through here uninitialized and SDL_Quit() will clear everything anyhow.
     //SDL_QuitSubSystem(SDL_INIT_EVENTS);
