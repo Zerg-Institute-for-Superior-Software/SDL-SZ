@@ -859,7 +859,293 @@ async function startWasm64() {
     }
 }
 
+//
+// Clipboard
+//
+
+class ClipboardPage extends Page {
+    written = [];
+    listeners = new Map();
+    intervals = new Map();
+    nextIntervalId = 1;
+    clearedIntervals = [];
+
+    constructor(platform, { hasNavigatorClipboard = true, onclipboardchange = false, readHandler = null } = {}) {
+        super(platform, {});
+        const page = this;
+        const heapU8Proxy = {
+            slice: (begin, end) => {
+                if (typeof begin !== 'number' || typeof end !== 'number') {
+                    throw new TypeError(`HEAPU8.slice requires number offsets, got ${typeof begin}, ${typeof end}`);
+                }
+                return page.heap.bytes.slice(begin - page.heap.base, end - page.heap.base);
+            },
+            set: (src, offset) => {
+                if (typeof offset !== 'number') {
+                    throw new TypeError(`HEAPU8.set requires number offset, got ${typeof offset}`);
+                }
+                page.heap.bytes.set(src, offset - page.heap.base);
+            },
+        };
+        const clipboardObj = hasNavigatorClipboard ? {
+            read: () => (readHandler ? readHandler() : Promise.resolve([])),
+            write: (items) => {
+                page.written.push(items);
+                return Promise.resolve();
+            },
+            addEventListener: (ev, fn) => page.listeners.set(ev, fn),
+            removeEventListener: (ev, fn) => {
+                if (page.listeners.get(ev) === fn) {
+                    page.listeners.delete(ev);
+                }
+            },
+        } : undefined;
+        if (clipboardObj && onclipboardchange) {
+            clipboardObj.onclipboardchange = null;
+        }
+        class FakeBlob {
+            constructor(parts, opts) {
+                this.parts = parts;
+                this.type = opts ? opts.type : '';
+            }
+            async arrayBuffer() {
+                const u8 = this.parts[0];
+                return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+            }
+        }
+        class FakeClipboardItem {
+            constructor(items) {
+                if (Object.keys(items).length === 0) {
+                    throw new TypeError('ClipboardItem cannot be empty');
+                }
+                this.items = items;
+            }
+        }
+        this.globals.Module.HEAPU8 = heapU8Proxy;
+        Object.assign(this.globals, {
+            HEAPU8: heapU8Proxy,
+            navigator: hasNavigatorClipboard ? { clipboard: clipboardObj } : {},
+            Blob: FakeBlob,
+            ClipboardItem: FakeClipboardItem,
+            setInterval: (fn, ms) => {
+                const id = page.nextIntervalId++;
+                page.intervals.set(id, { fn, ms });
+                return id;
+            },
+            clearInterval: (id) => {
+                page.clearedIntervals.push(id);
+                page.intervals.delete(id);
+            },
+            lengthBytesUTF8: (text) => new TextEncoder().encode(text).length,
+            stringToUTF8: (text, pointer, maxBytes) => {
+                if (typeof pointer !== 'number') {
+                    throw new TypeError(`stringToUTF8 pointer must be number, got ${typeof pointer}`);
+                }
+                const encoded = new TextEncoder().encode(`${text}\0`);
+                const n = Math.min(encoded.length, maxBytes);
+                page.heap.bytes.set(encoded.subarray(0, n), pointer - page.heap.base);
+            },
+        });
+    }
+
+    init() {
+        this.run('Emscripten_InitClipboard', {});
+    }
+
+    quit() {
+        this.run('Emscripten_QuitClipboard', {});
+    }
+
+    has(mime) {
+        const p = this.heap.newString(mime);
+        const [block] = this.blocks('Emscripten_HasClipboardData');
+        const res = this.runBlock(block, { mime_type: p });
+        this.heap.free(p);
+        return res;
+    }
+
+    setData(entries) {
+        const blocks = this.blocks('Emscripten_SetClipboardData');
+        this.runBlock(blocks[0], {});
+        for (const [mime, payload] of entries) {
+            const pMime = this.heap.newString(mime);
+            const encoded = new TextEncoder().encode(payload);
+            const pData = this.heap.malloc(encoded.length);
+            this.heap.bytes.set(encoded, pData - this.heap.base);
+            this.runBlock(blocks[1], {
+                mime_type: pMime,
+                clipboard_data: this.pointer(pData),
+                '(int)clipboard_data_size': encoded.length,
+            });
+            this.heap.free(pData);
+            this.heap.free(pMime);
+        }
+        this.runBlock(blocks[2], { '(int)(staged_count > 0 ? 1 : 0)': entries.length > 0 ? 1 : 0 });
+    }
+
+    getData(mime) {
+        const blocks = this.blocks('Emscripten_GetClipboardData');
+        const pMime = this.heap.newString(mime);
+        const len = this.runBlock(blocks[0], { mime_type: pMime });
+        if (len < 0) {
+            this.heap.free(pMime);
+            return null;
+        }
+        const outPtr = this.heap.malloc(len + 1);
+        const ok = this.runBlock(blocks[1], {
+            mime_type: pMime,
+            retval: this.pointer(outPtr),
+            '(int)buflen': len,
+        });
+        const bytes = ok ? this.heap.bytes.slice(outPtr - this.heap.base, outPtr - this.heap.base + len) : null;
+        this.heap.free(outPtr);
+        this.heap.free(pMime);
+        return bytes ? new TextDecoder().decode(bytes) : null;
+    }
+
+    pumpDirtyMimes() {
+        const blocks = this.blocks('Emscripten_PumpClipboardEvents');
+        const count = this.runBlock(blocks[0], {});
+        if (count <= 0) {
+            if (count === 0) {
+                this.runBlock(blocks[1], {});
+            }
+            return count < 0 ? null : [];
+        }
+        const result = [];
+        for (let i = 0; i < count; ++i) {
+            const byteLen = this.runBlock(blocks[3], { i });
+            const buf = this.heap.malloc(byteLen + 1);
+            this.runBlock(blocks[4], { i, buf: this.pointer(buf), 'byte_len + 1': byteLen + 1 });
+            result.push(this.heap.readString(buf));
+            this.heap.free(buf);
+        }
+        this.runBlock(blocks[5], {});
+        return result;
+    }
+}
+
+async function clipboardWasm64() {
+    for (const platform of ['wasm32', 'wasm64']) {
+        // 1. Non-HTTPS / missing navigator.clipboard must never throw.
+        const insecure = new ClipboardPage(platform, { hasNavigatorClipboard: false });
+        insecure.init();
+        check(`${platform}: insecure has text/plain`, insecure.has('text/plain'), 0);
+        check(`${platform}: insecure prototype pollution toString`, insecure.has('toString'), 0);
+        check(`${platform}: insecure prototype pollution __proto__`, insecure.has('__proto__'), 0);
+        check(`${platform}: insecure prototype pollution constructor`, insecure.has('constructor'), 0);
+        insecure.setData([['text/plain', 'local-only']]);
+        check(`${platform}: insecure roundtrip`, insecure.getData('text/plain'), 'local-only');
+        insecure.setData([]); // Clear must not construct empty ClipboardItem
+        check(`${platform}: insecure cleared`, insecure.has('text/plain'), 0);
+        insecure.quit();
+
+        // 2. Secure context with wasm32 + wasm64 BigInt pointers.
+        const page = new ClipboardPage(platform, { hasNavigatorClipboard: true, onclipboardchange: true });
+        page.init();
+        page.setData([
+            ['text/plain', 'hello wasm64'],
+            ['text/html', '<b>hello</b>'],
+        ]);
+        check(`${platform}: write called once`, page.written.length, 1);
+        check(`${platform}: get text/plain`, page.getData('text/plain'), 'hello wasm64');
+        check(`${platform}: get text/html`, page.getData('text/html'), '<b>hello</b>');
+        check(`${platform}: missing mime`, page.getData('image/png'), null);
+        check(`${platform}: dirty stayed 0 on own set`, page.pumpDirtyMimes(), null);
+        page.quit();
+        check(`${platform}: clipboardchange listener removed`, page.listeners.size, 0);
+    }
+}
+
+async function clipboardAsyncRaces() {
+    let pendingResolvers = [];
+    const defer = () => {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        pendingResolvers.push(resolve);
+        return { promise, resolve };
+    };
+
+    let readCall = 0;
+    const textBlob1 = defer();
+    const htmlBlob1 = defer();
+    const staleBlob = defer();
+
+    const makeItem = (map) => ({
+        types: Object.keys(map),
+        getType: (t) => map[t],
+    });
+
+    const page = new ClipboardPage('wasm64', {
+        hasNavigatorClipboard: true,
+        onclipboardchange: false,
+        readHandler: () => {
+            ++readCall;
+            if (readCall === 1) {
+                return Promise.resolve([makeItem({
+                    'text/plain': textBlob1.promise,
+                    'text/html': htmlBlob1.promise,
+                })]);
+            }
+            if (readCall === 2) {
+                // Identical contents: must NOT set dirty again.
+                return Promise.resolve([makeItem({
+                    'text/plain': Promise.resolve({ arrayBuffer: async () => new TextEncoder().encode('alpha').buffer }),
+                    'text/html': Promise.resolve({ arrayBuffer: async () => new TextEncoder().encode('<i>beta</i>').buffer }),
+                })]);
+            }
+            // Stale slow read that will resolve AFTER SetClipboardData().
+            return Promise.resolve([makeItem({
+                'text/plain': staleBlob.promise,
+            })]);
+        },
+    });
+
+    page.init();
+    // First has() triggers prepare() + read #1 + setInterval fallback.
+    check('initial empty while read #1 pending', page.has('text/plain'), 0);
+    check('polling interval registered', page.intervals.size, 1);
+
+    // Resolve text/html BEFORE text/plain (out of order!) to verify per-MIME closure capture.
+    htmlBlob1.resolve({ arrayBuffer: async () => new TextEncoder().encode('<i>beta</i>').buffer });
+    await runPromises();
+    // Atomic swap: neither should appear until ALL blobs finish.
+    check('atomic swap waits for all MIME blobs', page.has('text/html'), 0);
+
+    textBlob1.resolve({ arrayBuffer: async () => new TextEncoder().encode('alpha').buffer });
+    await runPromises();
+    await runPromises();
+
+    check('out-of-order text/plain intact', page.getData('text/plain'), 'alpha');
+    check('out-of-order text/html intact', page.getData('text/html'), '<i>beta</i>');
+    const mimes = page.pumpDirtyMimes();
+    check('external change fired dirty mimes', mimes.sort(), ['text/html', 'text/plain']);
+
+    // Read #2 returns identical bytes -> must keep contents AND NOT re-fire dirty.
+    page.globals.Module.SDL3.clipboard.refresh();
+    await runPromises();
+    await runPromises();
+    check('identical poll stays clean', page.pumpDirtyMimes(), null);
+    check('contents preserved during poll', page.getData('text/plain'), 'alpha');
+
+    // Start slow Read #3, then overwrite via SetClipboardData() BEFORE Read #3 finishes.
+    page.globals.Module.SDL3.clipboard.refresh();
+    await runPromises();
+    page.setData([['text/plain', 'fresh-from-app']]);
+    staleBlob.resolve({ arrayBuffer: async () => new TextEncoder().encode('STALE-OVERWRITE').buffer });
+    await runPromises();
+    await runPromises();
+    check('stale async read did NOT clobber SetClipboardData', page.getData('text/plain'), 'fresh-from-app');
+    check('stale async read did NOT mark dirty', page.pumpDirtyMimes(), null);
+
+    page.quit();
+    check('polling interval cleared on quit', page.intervals.size, 0);
+    check('clearInterval called once', page.clearedIntervals.length, 1);
+}
+
 const CASES = {
+    clipboard_async_races: clipboardAsyncRaces,
+    clipboard_wasm64: clipboardWasm64,
     close_audio_context: closeAudioContext,
     close_in_callback: closeInCallback,
     close_microphone: closeMicrophone,

@@ -34,6 +34,8 @@ add_sdl_regression_script(emscripten/javascript
         "REGRESSION_INCLUDE_DIRS=$<JOIN:$<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>,:>"
         "REGRESSION_NODEJS=${NODEJS_EXECUTABLE}"
     CASES
+        clipboard_async_races
+        clipboard_wasm64
         close_audio_context
         close_in_callback
         close_microphone
@@ -81,5 +83,6 @@ if(SDL_DUMMYVIDEO)
         CASES
             messagebox_button_id
             resize_while_fullscreen
+            clipboard_c_bridge
     )
 endif()

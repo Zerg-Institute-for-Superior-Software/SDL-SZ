@@ -35,6 +35,7 @@ SOURCES = {
     "src/main/emscripten/SDL_sysmain_runapp.c": ['-DSDL_EMSCRIPTEN_PERSISTENT_PATH_STRING="/saves"'],
     "src/video/emscripten/SDL_emscriptenevents.c": ["-DSDL_VIDEO_DRIVER_EMSCRIPTEN=1"],
     "src/video/emscripten/SDL_emscriptenmouse.c": ["-DSDL_VIDEO_DRIVER_EMSCRIPTEN=1"],
+    "src/video/emscripten/SDL_emscriptenclipboard.c": ["-DSDL_VIDEO_DRIVER_EMSCRIPTEN=1"],
 }
 
 RE_CODE = re.compile(r'fake_em_asm\(("(?:[^"\\]|\\.)*")')

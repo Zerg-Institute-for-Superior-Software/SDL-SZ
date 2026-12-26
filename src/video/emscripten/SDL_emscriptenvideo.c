@@ -32,6 +32,7 @@
 #include "SDL_emscriptenframebuffer.h"
 #include "SDL_emscriptenevents.h"
 #include "SDL_emscriptenmouse.h"
+#include "SDL_emscriptenclipboard.h"
 #include "SDL_emscriptenwgpu.h"
 
 #define EMSCRIPTENVID_DRIVER_NAME "emscripten"
@@ -216,21 +217,23 @@ static bool Emscripten_GetSystemAccentColor(SDL_Color *color)
 
     Uint8 rgba[4] = { 0, 0, 0, 255 };
     const int ok = MAIN_THREAD_EM_ASM_INT({
-        if (typeof document === 'undefined' || !document.head || !window.getComputedStyle) {
+        if (typeof document === "undefined" || !document.head || !window.getComputedStyle) {
             return 0;
         }
-        const el = document.createElement('div');
-        el.style.display = 'none';
-        el.style.color = 'AccentColor';
+        const el = document.createElement("div");
+        el.style.display = "none";
+        el.style.color = "AccentColor";
         document.head.appendChild(el);
-        const cssColor = window.getComputedStyle(el).color || '';
+        const cssColor = window.getComputedStyle(el).color || "";
         el.remove();
 
-        const m = cssColor.match(/^rgba?[(]([^)]+)[)]$/);
-        if (!m) {
+        const openIdx = cssColor.indexOf("(");
+        const closeIdx = cssColor.lastIndexOf(")");
+        if ((cssColor.indexOf("rgb(") !== 0 && cssColor.indexOf("rgba(") !== 0) || openIdx < 0 || closeIdx <= openIdx) {
             return 0;
         }
-        const parts = m[1].replace('/', ' ').replace(/,/g, ' ').trim().split(/ +/);
+        const inner = cssColor.slice(openIdx + 1, closeIdx);
+        const parts = inner.split("/").join(" ").split(",").join(" ").trim().split(" ").filter(Boolean);
         if (parts.length < 3) {
             return 0;
         }
@@ -248,11 +251,12 @@ static bool Emscripten_GetSystemAccentColor(SDL_Color *color)
                 a = clamp255(af <= 1.0 ? (af * 255.0) : af);
             }
         }
-        const outPtr = $0;
-        Module.HEAPU8[outPtr] = clamp255(r);
-        Module.HEAPU8[outPtr + 1] = clamp255(g);
-        Module.HEAPU8[outPtr + 2] = clamp255(b);
-        Module.HEAPU8[outPtr + 3] = a;
+        const outPtr = (typeof $0 === "bigint") ? Number($0) : ($0 >>> 0);
+        const heapU8 = (typeof HEAPU8 !== "undefined") ? HEAPU8 : Module.HEAPU8;
+        heapU8[outPtr] = clamp255(r);
+        heapU8[outPtr + 1] = clamp255(g);
+        heapU8[outPtr + 2] = clamp255(b);
+        heapU8[outPtr + 3] = a;
         return 1;
     }, rgba);
 
@@ -351,6 +355,11 @@ static SDL_VideoDevice *Emscripten_CreateDevice(void)
     device->GetSystemAccentColor = Emscripten_GetSystemAccentColor;
     device->GetSystemTextScale = Emscripten_GetSystemTextScale;
     device->GetSystemCursorScale = Emscripten_GetSystemCursorScale;
+
+    device->GetTextMimeTypes = Emscripten_GetTextMimeTypes;
+    device->SetClipboardData = Emscripten_SetClipboardData;
+    device->GetClipboardData = Emscripten_GetClipboardData;
+    device->HasClipboardData = Emscripten_HasClipboardData;
 
     device->free = Emscripten_DeleteDevice;
 
@@ -563,6 +572,8 @@ bool Emscripten_VideoInit(SDL_VideoDevice *_this)
 
     Emscripten_RegisterGlobalEventHandlers(_this);
 
+    Emscripten_InitClipboard(_this);
+
     // We're done!
     return true;
 }
@@ -578,6 +589,7 @@ static void Emscripten_VideoQuit(SDL_VideoDevice *_this)
     Emscripten_UnregisterGlobalEventHandlers(_this);
     Emscripten_QuitMouse();
     Emscripten_UnlistenSystemTheme();
+    Emscripten_QuitClipboard(_this);
     pumpevents_has_run = false;
     pending_swap_interval = -1;
 }
@@ -624,6 +636,8 @@ static void Emscripten_PumpEvents(SDL_VideoDevice *_this)
         }
 #endif
     }
+
+    Emscripten_PumpClipboardEvents(_this);
 }
 
 EMSCRIPTEN_KEEPALIVE void requestFullscreenThroughSDL(SDL_Window *window)

@@ -17,6 +17,7 @@
 #undef SDL_VIDEO_WEBGPU
 
 #include "video/emscripten/SDL_emscriptenvideo.c"
+#include "video/emscripten/SDL_emscriptenclipboard.c"
 
 #include "../regression.h"
 
@@ -106,6 +107,12 @@ static int pressed_button;
 static int num_alerts;
 static int num_dialogs;
 
+/* Mock JS clipboard bridge state for clipboard_c_bridge test */
+static bool mock_cb_has_data = false;
+static const char *mock_cb_payload = "hello-wasm";
+static int mock_cb_dirty_mimes = -1;
+static int mock_cb_set_calls = 0;
+
 int emscripten_has_asyncify(void)
 {
     return asyncify;
@@ -117,6 +124,7 @@ void emscripten_sleep(unsigned int ms)
 
 int fake_em_asm(const char *code, ...)
 {
+    va_list ap;
     if (SDL_strstr(code, "alert(")) {
         ++num_alerts;
     } else if (SDL_strstr(code, "showModal()")) {
@@ -125,6 +133,37 @@ int fake_em_asm(const char *code, ...)
         return 1;
     } else if (SDL_strstr(code, "dialog.returnValue")) {
         return pressed_button;
+    } else if (SDL_strstr(code, "SDL3.clipboard.dirty")) {
+        int res = mock_cb_dirty_mimes;
+        mock_cb_dirty_mimes = -1;
+        return res;
+    } else if (SDL_strstr(code, "lengthBytesUTF8")) {
+        return (int)SDL_strlen("text/plain");
+    } else if (SDL_strstr(code, "stringToUTF8")) {
+        va_start(ap, code);
+        (void)va_arg(ap, int);
+        char *buf = va_arg(ap, char *);
+        int max_bytes = va_arg(ap, int);
+        va_end(ap);
+        SDL_strlcpy(buf, "text/plain", (size_t)max_bytes);
+        return 0;
+    } else if (SDL_strstr(code, "SDL3.clipboard.prepare()")) {
+        return mock_cb_has_data ? 1 : 0;
+    } else if (SDL_strstr(code, "entry.byteLength > 0x7FFFFFFF")) {
+        return mock_cb_has_data ? (int)SDL_strlen(mock_cb_payload) : -1;
+    } else if (SDL_strstr(code, "heapU8.set(entry")) {
+        va_start(ap, code);
+        (void)va_arg(ap, const char *);
+        void *dst = va_arg(ap, void *);
+        int len = va_arg(ap, int);
+        va_end(ap);
+        if (!mock_cb_has_data || len != (int)SDL_strlen(mock_cb_payload)) {
+            return 0;
+        }
+        SDL_memcpy(dst, mock_cb_payload, (size_t)len);
+        return 1;
+    } else if (SDL_strstr(code, "new ClipboardItem(pending)")) {
+        ++mock_cb_set_calls;
     }
     return 0; /* This also says that the dialog has been closed */
 }
@@ -237,9 +276,66 @@ static void resize_while_fullscreen(void)
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
 }
 
+static const void *SDLCALL clipboard_provider(void *userdata, const char *mime_type, size_t *size)
+{
+    const char *text = (const char *)userdata;
+    (void)mime_type;
+    *size = SDL_strlen(text);
+    return text;
+}
+
+static void clipboard_c_bridge(void)
+{
+    mock_cb_has_data = false;
+    mock_cb_dirty_mimes = -1;
+    mock_cb_set_calls = 0;
+
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "emscripten", SDL_HINT_OVERRIDE);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+
+    /* Empty clipboard returns false/NULL with *size == 0. */
+    CHECK(!SDL_HasClipboardData("text/plain"));
+    size_t out_len = 999;
+    CHECK(SDL_GetClipboardData("text/plain", &out_len) == NULL);
+    CHECK_INT((int)out_len, 0);
+
+    /* Non-empty clipboard MUST populate *length = buflen and null-terminate! */
+    mock_cb_has_data = true;
+    CHECK(SDL_HasClipboardData("text/plain"));
+    char *data = (char *)SDL_GetClipboardData("text/plain", &out_len);
+    REQUIRE(data != NULL);
+    CHECK_INT((int)out_len, (int)SDL_strlen(mock_cb_payload));
+    CHECK(SDL_strcmp(data, mock_cb_payload) == 0);
+    SDL_free(data);
+
+    /* SetClipboardData & ClearClipboardData route cleanly. */
+    const char *mimes[1] = { "text/plain" };
+    CHECK(SDL_SetClipboardData(clipboard_provider, NULL, (void *)"pushed", mimes, 1));
+    CHECK_INT(mock_cb_set_calls, 1);
+    CHECK(SDL_ClearClipboardData());
+
+    /* External clipboard change sets dirty flag -> PumpEvents dispatches SDL_EVENT_CLIPBOARD_UPDATE. */
+    SDL_FlushEvent(SDL_EVENT_CLIPBOARD_UPDATE);
+    mock_cb_dirty_mimes = 1;
+    SDL_PumpEvents();
+    SDL_Event ev;
+    bool got_external_update = false;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_CLIPBOARD_UPDATE && !ev.clipboard.owner && ev.clipboard.num_mime_types == 1) {
+            CHECK(SDL_strcmp(ev.clipboard.mime_types[0], "text/plain") == 0);
+            got_external_update = true;
+        }
+    }
+    CHECK(got_external_update);
+
+    SDL_Quit();
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+}
+
 static const RegressionCase cases[] = {
     { "messagebox_button_id", messagebox_button_id },
     { "resize_while_fullscreen", resize_while_fullscreen },
+    { "clipboard_c_bridge", clipboard_c_bridge },
     { NULL, NULL }
 };
 
