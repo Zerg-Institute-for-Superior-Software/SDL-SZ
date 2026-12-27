@@ -603,7 +603,7 @@ static int SDLCALL video_getSetWindowGrab(void *arg)
     const char *title = "video_getSetWindowGrab Test Window";
     SDL_Window *window;
     bool originalMouseState, originalKeyboardState;
-    bool hasFocusGained = false;
+    Uint64 start;
 
     /* Call against new test window */
     window = createVideoSuiteTestWindow(title);
@@ -611,27 +611,19 @@ static int SDLCALL video_getSetWindowGrab(void *arg)
         return TEST_ABORTED;
     }
 
-    /* Need to raise the window to have and SDL_EVENT_WINDOW_FOCUS_GAINED,
-     * so that the window gets the flags SDL_WINDOW_INPUT_FOCUS,
-     * so that it can be "grabbed" */
+    // The window manager can delay or deny focus. Only this window can take the grab.
     SDL_RaiseWindow(window);
-
-    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
-        int count = 0;
-        SDL_Event evt;
-        SDL_zero(evt);
-        while (!hasFocusGained && count++ < 3) {
-            while (SDL_PollEvent(&evt)) {
-                if (evt.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-                    hasFocusGained = true;
-                }
-            }
+    SDL_SyncWindow(window);
+    start = SDL_GetTicks();
+    while (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+        if (SDL_GetTicks() - start >= 1000) {
+            SDLTest_Log("Window did not receive input focus within one second, skipping grab checks");
+            destroyVideoSuiteTestWindow(window);
+            return TEST_SKIPPED;
         }
-    } else {
-        hasFocusGained = true;
+        SDL_Delay(10);
+        SDL_PumpEvents();
     }
-
-    SDLTest_AssertCheck(hasFocusGained == true, "Expectded window with focus");
 
     /* Get state */
     originalMouseState = SDL_GetWindowMouseGrab(window);
