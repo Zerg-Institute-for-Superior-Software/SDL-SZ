@@ -767,11 +767,22 @@ static void desktop_change_with_emulated_mode(void)
     REQUIRE(IsFullscreen(window));
     CHECK_INT(monitors[0].w, DESKTOP_W);
 
+    /* A desktop resize must not replace the visible emulated mode. */
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->w, 640);
+    SDL_FlushEvent(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED);
+    SDL_FlushEvent(SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED);
     ReportDesktopSize(0, 800, 600);
     CHECK_INT(GetDesktopWidth(0), 800);
-    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->w, 800);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->w, 640);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->h, 480);
+    CHECK(SDL_HasEvent(SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED));
+    CHECK(!SDL_HasEvent(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED));
+
     CHECK(SDL_SetWindowFullscreen(window, false));
     CHECK_INT(GetDesktopWidth(0), 800);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->w, 800);
+    CHECK_INT(SDL_GetCurrentDisplayMode(monitors[0].id)->h, 600);
+    CHECK(SDL_HasEvent(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED));
 
     /* XWayland changes the mode that X11 clients see, so this one is temporary */
     device->name = "x11";
