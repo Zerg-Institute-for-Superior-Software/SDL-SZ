@@ -66,14 +66,14 @@ class JniMethodBinding:
 def collect_jni_bindings_from_c() -> dict[str, set[JniMethodBinding]]:
     bindings = {}
 
-    sdl_android_text = SDL_ANDROID_C.read_text()
+    sdl_android_text = SDL_ANDROID_C.read_text(encoding="utf-8")
     for m in re.finditer(r"""register_methods\((?:[A-Za-z0-9]+),\s*"(?P<class>[a-zA-Z0-9_/]+)",\s*(?P<table>[a-zA-Z0-9_]+),\s*SDL_arraysize\((?P=table)\)\)""", sdl_android_text):
         kls = m["class"]
         table = m["table"]
         methods = set()
         in_struct = False
         for method_source_path in METHOD_SOURCE_PATHS:
-            method_source = method_source_path.read_text()
+            method_source = method_source_path.read_text(encoding="utf-8")
             for line in method_source.splitlines(keepends=False):
                 if re.match(f"(static )?JNINativeMethod {table}" + r"\[([0-9]+)?\] = \{", line):
                     in_struct = True
@@ -106,7 +106,7 @@ def collect_jni_bindings_from_java() -> dict[str, set[JniMethodBinding]]:
     for root, _, files in os.walk(JAVA_ROOT):
         for file in files:
             file_path = pathlib.Path(root) / file
-            java_text = file_path.read_text()
+            java_text = file_path.read_text(encoding="utf-8")
             methods = set()
             for m in re.finditer(r"(?:(?:public|private)\s+)?(?:static\s+)?native\s+(?P<ret>[A-Za-z0-9_]+)\s+(?P<method>[a-zA-Z0-9_]+)\s*\(\s*(?P<args>[^)]*)\);", java_text):
                 name = m["method"]
