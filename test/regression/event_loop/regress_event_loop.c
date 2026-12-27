@@ -1718,6 +1718,14 @@ static void drop_window_events(void)
 }
 
 /* Releasing the same key on two keyboards must deliver both SDL_EVENT_KEY_UP events (libsdl-org/SDL#12920) */
+static bool SDLCALL RemoveKeyboardOnKeyUp(void *userdata, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_KEY_UP && event->key.which == *(SDL_KeyboardID *)userdata) {
+        SDL_RemoveKeyboard(event->key.which);
+    }
+    return true;
+}
+
 static void multi_keyboard_simultaneous_release(void)
 {
     const SDL_KeyboardID kbd1 = 0x0001004fu;
@@ -1787,11 +1795,41 @@ static void multi_keyboard_simultaneous_release(void)
     CHECK(SDL_SendKeyboardKey(10, kbd1, 0x2a, SDL_SCANCODE_LSHIFT, false));
     CHECK((SDL_GetModState() & SDL_KMOD_LSHIFT) == 0);
 
+    /* Losing focus must release the key on each keyboard that pressed it,
+       including devices beyond the inline slots. */
+    {
+        bool released[10] = { false };
+        for (int i = 0; i < 10; ++i) {
+            CHECK(SDL_SendKeyboardKey(11, (SDL_KeyboardID)(100 + i), 0x11, SDL_SCANCODE_W, true));
+        }
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        REQUIRE(SDL_SetKeyboardFocus(NULL));
+        CHECK(!state[SDL_SCANCODE_W]);
+        while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEY_UP, SDL_EVENT_KEY_UP) == 1) {
+            REQUIRE(event.key.which >= 100 && event.key.which < 110);
+            CHECK(!released[event.key.which - 100]);
+            CHECK_INT(event.key.scancode, SDL_SCANCODE_W);
+            released[event.key.which - 100] = true;
+        }
+        for (int i = 0; i < 10; ++i) {
+            CHECK(released[i]);
+        }
+        REQUIRE(SDL_SetKeyboardFocus(window));
+    }
+
     /* Removing a keyboard while it holds a key releases the key cleanly */
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     CHECK(SDL_SendKeyboardKey(11, kbd1, 0x1e, SDL_SCANCODE_A, true));
     CHECK(state[SDL_SCANCODE_A]);
-    SDL_RemoveKeyboard(kbd1);
+    {
+        SDL_KeyboardID removed = kbd1;
+        REQUIRE(SDL_AddEventWatch(RemoveKeyboardOnKeyUp, &removed));
+        SDL_RemoveKeyboard(kbd1);
+        SDL_RemoveEventWatch(RemoveKeyboardOnKeyUp, &removed);
+        REQUIRE(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEYBOARD_REMOVED, SDL_EVENT_KEYBOARD_REMOVED) == 1);
+        CHECK_INT(event.kdevice.which, kbd1);
+        CHECK_INT(SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_KEYBOARD_REMOVED, SDL_EVENT_KEYBOARD_REMOVED), 0);
+    }
     CHECK(!state[SDL_SCANCODE_A]);
     SDL_RemoveKeyboard(kbd2);
 

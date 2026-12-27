@@ -824,6 +824,13 @@ static bool JoystickHandledByMFi(IOHIDDeviceRef ioHIDDeviceObject)
 {
 #ifdef SDL_JOYSTICK_MFI
     extern bool GCController_SupportedHIDDevice(IOHIDDeviceRef device);
+#ifdef SDL_PLATFORM_MACOS
+    // Without a running Cocoa event loop GCController cannot deliver input.
+    const char *driver = SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetCurrentVideoDriver() : NULL;
+    if (!driver || SDL_strcmp(driver, "cocoa") != 0) {
+        return false;
+    }
+#endif
     if (!IsControlledBy360ControllerDriver(ioHIDDeviceObject) &&
         GCController_SupportedHIDDevice(ioHIDDeviceObject)) {
         return true;

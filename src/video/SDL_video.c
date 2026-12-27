@@ -5238,7 +5238,6 @@ void SDL_QuitVideo(void)
 #endif
     SDL_QuitTouch();
     SDL_QuitMouse();
-    SDL_QuitKeyboard();
     SDL_QuitSubSystem(SDL_INIT_EVENTS);
 
     SDL_EnableScreenSaver();
@@ -5278,6 +5277,9 @@ void SDL_QuitVideo(void)
     }
     _this->free(_this);
     _this = NULL;
+
+    // Drivers remove keyboards and can send key events during shutdown.
+    SDL_QuitKeyboard();
 
     // This needs to happen after the video subsystem has removed pen data
     SDL_QuitPen();

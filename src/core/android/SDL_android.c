@@ -358,15 +358,21 @@ static void Android_DispatchCommand(const Android_CommandNode *node)
 #endif
         SDL_UnlockMutex(Android_ActivityMutex);
         break;
+#ifndef SDL_VIDEO_DISABLED
     case ANDROID_CMD_COMMIT_TEXT:
-        if (node->str1) {
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window && node->str1) {
             SDL_SendKeyboardText(node->str1);
         }
+        SDL_UnlockMutex(Android_ActivityMutex);
         break;
     case ANDROID_CMD_UNICHAR:
-        SDL_SendKeyboardUnicodeKey(0, node->data.u32);
+        SDL_LockMutex(Android_ActivityMutex);
+        if (Android_Window) {
+            SDL_SendKeyboardUnicodeKey(0, node->data.u32);
+        }
+        SDL_UnlockMutex(Android_ActivityMutex);
         break;
-#ifndef SDL_VIDEO_DISABLED
     case ANDROID_CMD_DROP_FILE:
         if (node->str1) {
             SDL_SendDropFile(NULL, NULL, node->str1);
@@ -459,7 +465,9 @@ static void Android_DispatchCommand(const Android_CommandNode *node)
         break;
     case ANDROID_CMD_STOP_TEXT_INPUT:
         SDL_LockMutex(Android_ActivityMutex);
-        SDL_StopTextInput(Android_Window);
+        if (Android_Window) {
+            SDL_StopTextInput(Android_Window);
+        }
         SDL_UnlockMutex(Android_ActivityMutex);
         break;
     case ANDROID_CMD_TOUCH:

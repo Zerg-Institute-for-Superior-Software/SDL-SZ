@@ -7,6 +7,7 @@ add_sdl_regression_test(cpuinfo
     SOURCES regress_cpuinfo.c
     DEFINITIONS ${cpuinfo_definitions}
     CASES
+        sve2_detection
         interrupted_detection
         cpuid_preserves_state
         ${cpuinfo_fork_cases}

@@ -15,6 +15,7 @@
 
 #include "SDL_internal.h"
 #include "events/SDL_events_c.h"
+#include "events/SDL_keyboard_c.h"
 #include "events/SDL_mouse_c.h"
 #include "video/SDL_sysvideo.h"
 
@@ -1529,7 +1530,42 @@ static void screen_keyboard_updates_text_input_type(void)
     SDL_Quit();
 }
 
+static void (*original_video_quit)(SDL_VideoDevice *);
+static bool keyboard_removed_by_driver;
+
+static void QuitWithKeyboard(SDL_VideoDevice *device)
+{
+    int count;
+    SDL_KeyboardID *ids = SDL_GetKeyboards(&count);
+    for (int i = 0; ids && i < count; ++i) {
+        if (ids[i] == 12345) {
+            SDL_RemoveKeyboard(ids[i]);
+            keyboard_removed_by_driver = true;
+        }
+    }
+    SDL_free(ids);
+    if (original_video_quit) {
+        original_video_quit(device);
+    }
+}
+
+static void keyboard_shutdown_order(void)
+{
+    SDL_VideoDevice *device;
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    device = SDL_GetVideoDevice();
+    SDL_AddKeyboard(12345, "Test keyboard");
+    original_video_quit = device->VideoQuit;
+    device->VideoQuit = QuitWithKeyboard;
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    CHECK(keyboard_removed_by_driver);
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CHECK(SDL_GetKeyboardNameForID(12345) == NULL);
+    SDL_Quit();
+}
+
 static const RegressionCase cases[] = {
+    { "keyboard_shutdown_order", keyboard_shutdown_order },
     { "desktop_change_after_switching_display", desktop_change_after_switching_display },
     { "move_exclusive_fullscreen_window", move_exclusive_fullscreen_window },
     { "fullscreen_refused_by_driver", fullscreen_refused_by_driver },

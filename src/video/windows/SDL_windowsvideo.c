@@ -719,6 +719,8 @@ void WIN_VideoPreQuit(SDL_VideoDevice *_this)
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
     WIN_QuitKeyboardAndMouseHotplug();  // stop hotplug thread before the rest of the video subsystem cleans up.
 #endif
+    // Stop the raw input thread before SDL frees mouse and keyboard state.
+    WIN_QuitRawInput(_this);
 }
 
 void WIN_VideoQuit(SDL_VideoDevice *_this)

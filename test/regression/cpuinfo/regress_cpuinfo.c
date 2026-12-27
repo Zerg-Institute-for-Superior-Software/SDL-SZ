@@ -261,11 +261,24 @@ static void cpuid_preserves_state(void)
 #endif
 }
 
+static void sve2_detection(void)
+{
+#if defined(SDL_PLATFORM_WINDOWS) && (defined(_M_ARM64) || defined(__aarch64__))
+    CHECK_INT(PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE, 47);
+    CHECK(SDL_HasSVE2() == (IsProcessorFeaturePresent(PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE) != 0));
+#elif defined(__aarch64__) && ((defined(SDL_PLATFORM_LINUX) && defined(HAVE_GETAUXVAL)) || defined(SDL_PLATFORM_ANDROID))
+    CHECK(SDL_HasSVE2() == ((getauxval(AT_HWCAP2) & HWCAP2_SVE2) != 0 && (getauxval(AT_HWCAP) & HWCAP_SVE) != 0));
+#else
+    CHECK(!SDL_HasSVE2());
+#endif
+}
+
 static const RegressionCase cases[] = {
 #ifdef TEST_USES_FORK
     /* Before the others, which already read the registers */
     { "first_detection_in_all_threads", first_detection_in_all_threads },
 #endif
+    { "sve2_detection", sve2_detection },
     { "interrupted_detection", interrupted_detection },
     { "cpuid_preserves_state", cpuid_preserves_state },
     { NULL, NULL }

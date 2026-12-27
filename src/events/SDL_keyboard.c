@@ -285,6 +285,12 @@ void SDL_RemoveKeyboard(SDL_KeyboardID keyboardID)
         return;
     }
 
+    // Unlink first: key-up event watchers can remove keyboards too.
+    if (keyboard_index != SDL_keyboard_count - 1) {
+        SDL_memmove(&SDL_keyboards[keyboard_index], &SDL_keyboards[keyboard_index + 1], (SDL_keyboard_count - keyboard_index - 1) * sizeof(SDL_keyboards[keyboard_index]));
+    }
+    --SDL_keyboard_count;
+
     if (!SDL_keyboard_quitting) {
         SDL_KeyboardDeviceState *ds = SDL_FindKeyboardDeviceState(&SDL_keyboard, keyboardID);
         if (ds && ds->pressed_count > 0) {
@@ -304,11 +310,6 @@ void SDL_RemoveKeyboard(SDL_KeyboardID keyboardID)
             SDL_zerop(ds);
         }
     }
-
-    if (keyboard_index != SDL_keyboard_count - 1) {
-        SDL_memmove(&SDL_keyboards[keyboard_index], &SDL_keyboards[keyboard_index + 1], (SDL_keyboard_count - keyboard_index - 1) * sizeof(SDL_keyboards[keyboard_index]));
-    }
-    --SDL_keyboard_count;
 
     if (!SDL_keyboard_quitting) {
         SDL_Event event;
@@ -379,6 +380,27 @@ void SDL_ResetKeyboard(void)
     SDL_Log("Resetting keyboard");
 #endif
     for (int scancode = SDL_SCANCODE_UNKNOWN; scancode < SDL_SCANCODE_COUNT; ++scancode) {
+        if (!keyboard->keystate[scancode]) {
+            continue;
+        }
+
+        // Send a release for each device that pressed this key. A watcher can
+        // change the device array, so fetch each slot again after dispatch.
+        const int overflow_count = keyboard->num_overflow_devices;
+        for (int i = 0; i < SDL_KEYBOARD_INLINE_DEVICES; ++i) {
+            const SDL_KeyboardDeviceState *ds = &keyboard->inline_devices[i];
+            if (ds->pressed_count && SDL_KeyboardDeviceHasKey(ds, (SDL_Scancode)scancode)) {
+                SDL_SendKeyboardKey(0, ds->id, 0, (SDL_Scancode)scancode, false);
+            }
+        }
+        for (int i = 0; i < overflow_count && i < keyboard->num_overflow_devices; ++i) {
+            const SDL_KeyboardDeviceState *ds = &keyboard->overflow_devices[i];
+            if (ds->pressed_count && SDL_KeyboardDeviceHasKey(ds, (SDL_Scancode)scancode)) {
+                SDL_SendKeyboardKey(0, ds->id, 0, (SDL_Scancode)scancode, false);
+            }
+        }
+
+        // Key state can still be set if device tracking ran out of memory.
         if (keyboard->keystate[scancode]) {
             SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, (SDL_Scancode)scancode, false);
         }
