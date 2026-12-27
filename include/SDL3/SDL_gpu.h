@@ -5539,6 +5539,15 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WindowSupportsGPUPresentMode(
  * parameters, you must call SDL_SetGPUSwapchainParameters after claiming the
  * window.
  *
+ * On Windows with D3D12, SDL_GetWindowProperties() exposes
+ * `SDL_PROP_GPU_WINDOW_D3D12_SWAPCHAIN_POINTER` while the swapchain exists.
+ * This is a borrowed IDXGISwapChain3 pointer for read-only diagnostics such
+ * as GetFrameStatistics(). Query and use it on the window's creating thread
+ * while no other thread is using or changing the swapchain. Do not retain,
+ * release, resize or present it. Reacquire it after any operation that can
+ * recreate the swapchain, including frame acquisition after a resize.
+ * The property is absent after a failed recreation or final release.
+ *
  * \param device a GPU context.
  * \param window an SDL_Window.
  * \returns true on success, or false on failure; call SDL_GetError() for more
@@ -5557,6 +5566,8 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WindowSupportsGPUPresentMode(
 extern SDL_DECLSPEC bool SDLCALL SDL_ClaimWindowForGPUDevice(
     SDL_GPUDevice *device,
     SDL_Window *window);
+
+#define SDL_PROP_GPU_WINDOW_D3D12_SWAPCHAIN_POINTER "SDL.gpu.window.d3d12.swapchain"
 
 /**
  * Unclaims a window, destroying its swapchain structure.

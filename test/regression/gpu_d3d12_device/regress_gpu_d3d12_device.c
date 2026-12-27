@@ -1849,6 +1849,52 @@ static void destroy_device_with_window_claimed_twice(void)
     DestroyDevice(other_device);
 }
 
+static void swapchain_property(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_Window *window = SDL_CreateWindow("", 64, 64, SDL_WINDOW_HIDDEN);
+    SDL_PropertiesID props;
+    D3D12WindowData *data;
+    const char *key = SDL_PROP_GPU_WINDOW_D3D12_SWAPCHAIN_POINTER;
+    HWND hwnd;
+    DXGI_SWAP_CHAIN_DESC1 desc;
+
+    REQUIRE(window != NULL);
+    props = SDL_GetWindowProperties(window);
+    REQUIRE(SDL_ClearProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER));
+    CHECK(!SDL_ClaimWindowForGPUDevice(device, window));
+    CHECK(!SDL_HasProperty(props, key));
+
+    hwnd = CreateWindow(TEXT("STATIC"), TEXT(""), WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    REQUIRE(hwnd != NULL);
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, hwnd));
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    data = D3D12_INTERNAL_FetchWindowData(window);
+    REQUIRE(data && data->swapchain);
+    CHECK(SDL_GetPointerProperty(props, key, NULL) == data->swapchain);
+    CHECK(SUCCEEDED(IDXGISwapChain3_GetDesc1(data->swapchain, &desc)));
+
+    /* A failed replacement must invalidate the old pointer even if DXGI
+       subsequently reuses its address. */
+    REQUIRE(SDL_ClearProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER));
+    CHECK(!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    CHECK(!SDL_HasProperty(props, key));
+    REQUIRE(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, hwnd));
+    REQUIRE(SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE));
+    REQUIRE(data->swapchain != NULL);
+    CHECK(SDL_GetPointerProperty(props, key, NULL) == data->swapchain);
+    CHECK(SUCCEEDED(IDXGISwapChain3_GetDesc1(data->swapchain, &desc)));
+
+    REQUIRE(SDL_ClaimWindowForGPUDevice(device, window));
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK(SDL_GetPointerProperty(props, key, NULL) == data->swapchain);
+    SDL_ReleaseWindowFromGPUDevice(device, window);
+    CHECK(!SDL_HasProperty(props, key));
+    SDL_DestroyWindow(window);
+    DestroyWindow(hwnd);
+    DestroyDevice(device);
+}
+
 /* The name of a swapchain texture is freed when the swapchain is replaced or destroyed. */
 static void swapchain_texture_names(void)
 {
@@ -3280,6 +3326,7 @@ static const RegressionCase cases[] = {
     { "new_descriptor_heap_in_compute_pass", new_descriptor_heap_in_compute_pass },
     { "vertex_buffer_descriptions_in_any_order", vertex_buffer_descriptions_in_any_order },
     { "destroy_device_with_window_claimed_twice", destroy_device_with_window_claimed_twice },
+    { "swapchain_property", swapchain_property },
     { "swapchain_texture_names", swapchain_texture_names },
     { "failed_texture_creation", failed_texture_creation },
     { "serialized_root_signature_released", serialized_root_signature_released },

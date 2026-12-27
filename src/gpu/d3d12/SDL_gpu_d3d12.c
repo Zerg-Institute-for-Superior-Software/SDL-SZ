@@ -9657,6 +9657,7 @@ static void D3D12_INTERNAL_DestroySwapchain(
     D3D12_INTERNAL_ReleaseSwapchainTextures(windowData);
 
     if (windowData->swapchain != NULL) {
+        SDL_ClearProperty(SDL_GetWindowProperties(windowData->window), SDL_PROP_GPU_WINDOW_D3D12_SWAPCHAIN_POINTER);
         IDXGISwapChain_Release(windowData->swapchain);
         windowData->swapchain = NULL;
     }
@@ -9688,6 +9689,9 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     // Get the DXGI handle
 #ifdef _WIN32
     dxgiHandle = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(windowData->window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    if (!dxgiHandle) {
+        return SDL_SetError("D3D12 requires a native window handle");
+    }
 #else
     dxgiHandle = (HWND)windowData->window;
 #endif
@@ -9886,6 +9890,10 @@ static bool D3D12_INTERNAL_CreateSwapchain(
     windowData->present_mode = presentMode;
     windowData->swapchainComposition = swapchainComposition;
     windowData->swapchainColorSpace = SwapchainCompositionToColorSpace[swapchainComposition];
+    if (!SDL_SetPointerProperty(SDL_GetWindowProperties(windowData->window), SDL_PROP_GPU_WINDOW_D3D12_SWAPCHAIN_POINTER, windowData->swapchain)) {
+        D3D12_INTERNAL_DestroySwapchain(renderer, windowData);
+        return false;
+    }
     windowData->needsSwapchainRecreate = false;
     return true;
 }
