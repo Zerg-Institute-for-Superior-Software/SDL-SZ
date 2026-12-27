@@ -23,9 +23,10 @@
 #ifndef SDL_iostream_c_h_
 #define SDL_iostream_c_h_
 
-#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
-SDL_IOStream *SDL_IOFromHandle(HANDLE handle, const char *mode, bool autoclose);
-#else
+#ifdef SDL_PLATFORM_WINDOWS
+SDL_IOStream *SDL_IOFromHandle(void *handle, const char *mode, bool autoclose);
+#endif
+#if !defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_CYGWIN)
 #if defined(HAVE_STDIO_H)
 extern SDL_IOStream *SDL_IOFromFP(FILE *fp, bool autoclose);
 #endif

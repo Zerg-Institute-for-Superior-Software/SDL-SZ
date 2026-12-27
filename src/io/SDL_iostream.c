@@ -20,9 +20,10 @@
 */
 #include "SDL_internal.h"
 
-#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
+#ifdef SDL_PLATFORM_WINDOWS
 #include "../core/windows/SDL_windows.h"
-#else
+#endif
+#if !defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_CYGWIN)
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -76,7 +77,8 @@ struct SDL_IOStream
 #include "../core/openharmony/SDL_openharmony.h"
 #endif
 
-#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
+// Cygwin uses stdio for ordinary files but receives a Win32 handle for delete-on-close files.
+#ifdef SDL_PLATFORM_WINDOWS
 
 typedef struct IOStreamWindowsData
 {
@@ -102,6 +104,7 @@ typedef struct IOStreamWindowsData
 #define WRITEBEHIND_BUFFER_SIZE 1024
 #define MAX_TRANSFER_SIZE       0x40000000  // for one ReadFile() or WriteFile(), which take a 32-bit size.
 
+#ifndef SDL_PLATFORM_CYGWIN
 static HANDLE SDLCALL windows_file_open(const char *filename, const char *mode)
 {
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
@@ -172,6 +175,7 @@ static HANDLE SDLCALL windows_file_open(const char *filename, const char *mode)
     }
     return h;
 }
+#endif
 
 static bool windows_flush_write_buffer(IOStreamWindowsData *iodata,
                                         SDL_IOStatus *status)
@@ -540,9 +544,11 @@ SDL_IOStream *SDL_IOFromHandle(HANDLE handle, const char *mode, bool autoclose)
 
     return iostr;
 }
-#else
+#endif // SDL_PLATFORM_WINDOWS
 
-// Functions to read/write file descriptors. Not used for windows.
+#if !defined(SDL_PLATFORM_WINDOWS) || defined(SDL_PLATFORM_CYGWIN)
+
+// Functions to read/write file descriptors.
 
 typedef struct IOStreamFDData
 {
@@ -758,7 +764,7 @@ SDL_IOStream *SDL_IOFromFD(int fd, bool autoclose)
 
     return iostr;
 }
-#endif // SDL_PLATFORM_WINDOWS && !SDL_PLATFORM_CYGWIN
+#endif // !SDL_PLATFORM_WINDOWS || SDL_PLATFORM_CYGWIN
 
 #if defined(HAVE_STDIO_H) && !(defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN))
 
