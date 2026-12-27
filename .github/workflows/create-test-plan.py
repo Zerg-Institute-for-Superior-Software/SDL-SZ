@@ -824,6 +824,9 @@ def spec_to_job(spec: JobSpec, key: str, trackmem_symbol_names: bool, ctest_args
             job.shell = "msys2 {0}"
             assert spec.msys2_platform
             job.msys2_msystem = spec.msys2_platform.value
+            if spec.msys2_platform in (Msys2Platform.Mingw64, Msys2Platform.Ucrt64):
+                # Leave time for the exhaustive Vulkan allocation sweep and testautomation under ProcDump.
+                job.cmake_arguments.append("-DSDLTEST_TIMEOUT_MULTIPLIER=3")
             job.shared_lib = SharedLibType.WIN32
             job.static_lib = StaticLibType.A
             msys2_env = {
