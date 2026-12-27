@@ -828,6 +828,17 @@ def render_svg(report: dict[str, Any], theme: str) -> str:
     return "\n".join(out)
 
 
+def describe_outcomes(summary: dict[str, Any]) -> str:
+    faster, parity, slower = summary["faster_count"], summary["parity_count"], summary["slower_count"]
+    if not slower:
+        if not parity:
+            return "SDL-SZ ran faster in every benchmark."
+        if not faster:
+            return "All results were within ±5% of upstream."
+        return f"It ran faster in {faster} and stayed within ±5% of upstream in the remaining {parity}."
+    return f"It ran faster in {faster}, stayed within ±5% in {parity}, and ran slower in {slower}."
+
+
 def render_results_markdown(report: dict[str, Any]) -> str:
     meta = report["meta"]
     summary = report["summary"]
@@ -857,8 +868,8 @@ def render_results_markdown(report: dict[str, Any]) -> str:
         "## Full Results",
         "",
         f"SDL-SZ recorded a **{fmt_speedup(summary['geomean_speedup'])}** geometric mean speedup across {summary['total']} benchmarks. "
-        f"It ran faster in {summary['faster_count']}, stayed within ±5% in {summary['parity_count']} and ran slower in {summary['slower_count']}. "
-        f"{summary['zero_alloc_count']} benchmarks made no steady-state allocations on SDL-SZ.",
+        f"{describe_outcomes(summary)} "
+        f"SDL-SZ made no steady-state allocations in {summary['zero_alloc_count']} benchmarks.",
         "",
         "| Benchmark | Category | Upstream p50 | SDL-SZ p50 | Speedup | SDL-SZ MiB/s | Iterations | Allocs (Up / SZ) |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -901,7 +912,7 @@ def render_readme_block(report: dict[str, Any]) -> str:
         "",
         f"> SDL-SZ `{meta['sdl_sz']['sha']}` recorded a **{fmt_speedup(summary['geomean_speedup'])}** geometric mean speedup "
         f"over `{meta['upstream']['ref']}` `{meta['upstream']['sha']}` across {summary['total']} benchmarks. "
-        f"SDL-SZ ran faster in {summary['faster_count']}, stayed within ±5% in {summary['parity_count']} and ran slower in {summary['slower_count']}. "
+        f"{describe_outcomes(summary)} "
         f"The largest gain was **{fmt_speedup(summary['peak_speedup'])}** on `{summary['peak_name']}`. "
         f"These results cover {meta['rounds']} alternating rounds on {meta['platform']} ({meta['compiler']}, `{meta['build_type']}`).",
         "",
