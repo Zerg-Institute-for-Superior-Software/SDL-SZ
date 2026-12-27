@@ -39,6 +39,7 @@ CATEGORY_ORDER = [
     ("surface", "Surface, Blit & YUV"),
     ("memory", "Memory & SIMD"),
     ("audio", "Audio & DSP"),
+    ("io", "I/O Streams"),
     ("events", "Events"),
     ("hashtable", "Hash Table & Properties"),
     ("stdlib", "Stdlib"),
@@ -810,7 +811,7 @@ def render_svg(report: dict[str, Any], theme: str) -> str:
         f'stroke="{p["divider"]}" stroke-width="1"/>'
     )
     left_foot = (
-        f"Log₂ scale (1× = upstream, >1× = SDL-SZ faster; median p50, {meta['rounds']} ABBA rounds) · "
+        f"Log₂ scale (1× = upstream, >1× = SDL-SZ faster) · Median p50 over {meta['rounds']} rounds · "
         f"{meta['generated_utc'][:10]}"
     )
     right_foot = "Reproduce: python test/bench/compare_upstream.py"
@@ -843,17 +844,24 @@ def render_results_markdown(report: dict[str, Any]) -> str:
         "",
         "## Environment & Methodology",
         "",
-        f"- **SDL-SZ**: `{meta['sdl_sz']['sha']}` ({meta['sdl_sz']['date']})",
-        f"- **Upstream SDL3**: `{meta['upstream']['ref']}` @ `{meta['upstream']['sha']}` ({meta['upstream']['date']})",
-        f"- **Host**: {meta['platform']} · {meta['cpu']} ({meta['cpu_cores']} logical cores) · SIMD: {meta['simd_summary']}",
-        f"- **Build**: Identical CMake `{meta['build_type']}` static build (`{meta['compiler']}`), compiling the exact same public-API `test/bench/sdl_bench.c` against both trees.",
-        f"- **Protocol**: {meta['rounds']} ABBA-interleaved rounds (`upstream → sdl-sz → sdl-sz → upstream`), pinned to `{meta.get('pinned_cpu', 'unpinned')}`, reporting median of round p50 latencies with `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`.",
-        f"- **Summary**: **{fmt_speedup(summary['geomean_speedup'])}** geometric mean speedup across {summary['total']} benchmarks (**{fmt_speedup(summary['peak_speedup'])}** peak on `{summary['peak_name']}`; {summary['faster_count']} faster, {summary['parity_count']} parity within ±5%, {summary['slower_count']} slower; {summary['zero_alloc_count']}/{summary['total']} zero steady-state allocations).",
+        f"SDL-SZ `{meta['sdl_sz']['sha']}` ({meta['sdl_sz']['date']}) vs. `{meta['upstream']['ref']}` "
+        f"`{meta['upstream']['sha']}` ({meta['upstream']['date']})",
+        "",
+        f"- **Host** · {meta['platform']} · {meta['cpu']} ({meta['cpu_cores']} logical cores) · {meta['simd_summary']} · {meta.get('pinned_cpu', 'unpinned')}",
+        f"- **Build** · Both static libraries used CMake `{meta['build_type']}` with {meta['compiler']} and the same public-API harness, `test/bench/sdl_bench.c`.",
+        f"- **Timing** · Each of the {meta['rounds']} rounds ran both builds with dummy video and audio drivers. "
+        "The order alternated each round. The table reports the median of each build's per-round p50 times.",
+        "- **Allocations** · Counts include allocation and reallocation calls across all timed iterations in a round. "
+        "The table shows the highest count for each build, excluding setup and warmup.",
         "",
         "## Full Results",
         "",
-        "| Benchmark | Category | Upstream p50 | SDL-SZ p50 | Speedup | SDL-SZ MB/s | Allocs (Up / SZ) |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        f"SDL-SZ recorded a **{fmt_speedup(summary['geomean_speedup'])}** geometric mean speedup across {summary['total']} benchmarks. "
+        f"It ran faster in {summary['faster_count']}, stayed within ±5% in {summary['parity_count']} and ran slower in {summary['slower_count']}. "
+        f"{summary['zero_alloc_count']} benchmarks made no steady-state allocations on SDL-SZ.",
+        "",
+        "| Benchmark | Category | Upstream p50 | SDL-SZ p50 | Speedup | SDL-SZ MiB/s | Iterations | Allocs (Up / SZ) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for e in report["entries"]:
         mbs_str = f"{e['sz_mbs']:,.1f}" if e["sz_mbs"] > 0 else "—"
@@ -861,7 +869,7 @@ def render_results_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| `{e['name']}` | {e['category']} | {fmt_ns(e['upstream_p50_ns'])} | "
             f"{fmt_ns(e['sz_p50_ns'])} | {sp_str} | {mbs_str} | "
-            f"{e['upstream_allocs']} / {e['sz_allocs']} |"
+            f"{e['iterations']} | {e['upstream_allocs']} / {e['sz_allocs']} |"
         )
     lines.extend(
         [
@@ -880,8 +888,6 @@ def render_results_markdown(report: dict[str, Any]) -> str:
 def render_readme_block(report: dict[str, Any]) -> str:
     meta = report["meta"]
     summary = report["summary"]
-    top_wins = [e for e in report["entries"] if e["speedup"] >= 1.10]
-    top_wins.sort(key=lambda e: -e["speedup"])
 
     lines = [
         "<!-- BENCHMARKS:START -->",
@@ -893,29 +899,31 @@ def render_readme_block(report: dict[str, Any]) -> str:
         "  </picture>",
         "</p>",
         "",
-        f"> **Headline (`SDL-SZ {meta['sdl_sz']['sha']}` vs `upstream/main {meta['upstream']['sha']}`):** "
-        f"**{fmt_speedup(summary['geomean_speedup'])}** geometric mean speedup across all {summary['total']} benchmarks "
-        f"(peak **{fmt_speedup(summary['peak_speedup'])}** on `{summary['peak_name']}`, "
-        f"{summary['faster_count']} faster / {summary['parity_count']} parity / {summary['slower_count']} slower, "
-        f"{summary['zero_alloc_count']}/{summary['total']} zero steady-state allocations). "
-        f"Measured on {meta['platform']} ({meta['compiler']}, `{meta['build_type']}`, {meta['rounds']} ABBA-interleaved rounds).",
+        f"> SDL-SZ `{meta['sdl_sz']['sha']}` recorded a **{fmt_speedup(summary['geomean_speedup'])}** geometric mean speedup "
+        f"over `{meta['upstream']['ref']}` `{meta['upstream']['sha']}` across {summary['total']} benchmarks. "
+        f"SDL-SZ ran faster in {summary['faster_count']}, stayed within ±5% in {summary['parity_count']} and ran slower in {summary['slower_count']}. "
+        f"The largest gain was **{fmt_speedup(summary['peak_speedup'])}** on `{summary['peak_name']}`. "
+        f"These results cover {meta['rounds']} alternating rounds on {meta['platform']} ({meta['compiler']}, `{meta['build_type']}`).",
         "",
         "<details>",
         "<summary><strong>View full head-to-head numbers &amp; reproduction command</strong></summary>",
         "",
-        "| Benchmark | Category | Upstream p50 | SDL-SZ p50 | Speedup | Allocs (Up / SZ) |",
-        "| --- | --- | ---: | ---: | ---: | ---: |",
+        f"SDL-SZ made no steady-state allocations in {summary['zero_alloc_count']} of {summary['total']} benchmarks. "
+        "Allocation totals show the highest count in a timed round for each build.",
+        "",
+        "| Benchmark | Category | Upstream p50 | SDL-SZ p50 | Speedup | Iterations | Allocs (Up / SZ) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for e in report["entries"]:
         sp_str = f"**{fmt_speedup(e['speedup'])}**" if e["speedup"] >= 1.05 else fmt_speedup(e["speedup"])
         lines.append(
             f"| `{e['name']}` | {e['category']} | {fmt_ns(e['upstream_p50_ns'])} | "
-            f"{fmt_ns(e['sz_p50_ns'])} | {sp_str} | {e['upstream_allocs']} / {e['sz_allocs']} |"
+            f"{fmt_ns(e['sz_p50_ns'])} | {sp_str} | {e['iterations']} | {e['upstream_allocs']} / {e['sz_allocs']} |"
         )
     lines.extend(
         [
             "",
-            "Full table & JSON receipt: [docs/benchmarks/RESULTS.md](docs/benchmarks/RESULTS.md) · [docs/benchmarks/latest.json](docs/benchmarks/latest.json).",
+            "[Methodology and full results](docs/benchmarks/RESULTS.md) · [Benchmark data (JSON)](docs/benchmarks/latest.json)",
             "",
             "```bash",
             "# Run an apples-to-apples ABBA-interleaved comparison against upstream/main and refresh the charts",

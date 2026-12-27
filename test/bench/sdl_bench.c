@@ -79,6 +79,7 @@ typedef struct BenchContext
     Uint64 bytes_per_iter;
     Uint64 ops_per_iter;
     volatile Uint64 sink;
+    bool failed;
 } BenchContext;
 
 typedef bool (*BenchSetupFn)(BenchContext *ctx);
@@ -316,6 +317,50 @@ static void run_snprintf_256(BenchContext *ctx)
 static void teardown_noop(BenchContext *ctx)
 {
     (void)ctx;
+}
+
+/* Model a producer that can only return a short packet per read. */
+static Sint64 SDLCALL packet_size(void *userdata)
+{
+    (void)userdata;
+    return -1;
+}
+
+static size_t SDLCALL packet_read(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    size_t *remaining = (size_t *)userdata;
+    const size_t count = SDL_min(SDL_min(size, 128u), *remaining);
+    if (count) {
+        SDL_memset(ptr, 0x5a, count);
+        *remaining -= count;
+    } else {
+        *status = SDL_IO_STATUS_EOF;
+    }
+    return count;
+}
+
+static bool setup_load_packets(BenchContext *ctx)
+{
+    ctx->bytes_per_iter = 256u * 1024u;
+    ctx->ops_per_iter = 1;
+    return true;
+}
+
+static void run_load_packets(BenchContext *ctx)
+{
+    SDL_IOStreamInterface iface;
+    size_t remaining = (size_t)ctx->bytes_per_iter, size = 0;
+    SDL_INIT_INTERFACE(&iface);
+    iface.size = packet_size;
+    iface.read = packet_read;
+    SDL_IOStream *stream = SDL_OpenIO(&iface, &remaining);
+    Uint8 *data = stream ? (Uint8 *)SDL_LoadFile_IO(stream, &size, true) : NULL;
+    if (data && size == ctx->bytes_per_iter) {
+        ctx->sink ^= data[size - 1];
+    } else {
+        ctx->failed = true;
+    }
+    SDL_free(data);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -621,13 +666,24 @@ static void run_surface_flip_h_512(BenchContext *ctx)
     ctx->sink ^= ((const Uint8 *)st->dst->pixels)[0];
 }
 
-static void run_surface_rotate_90_512(BenchContext *ctx)
+static bool setup_rotate_rgba64_256(BenchContext *ctx)
+{
+    if (!setup_surface_pair(ctx, SDL_PIXELFORMAT_RGBA64, SDL_PIXELFORMAT_RGBA64, SDL_BLENDMODE_NONE, 256, 256, 256, 256)) {
+        return false;
+    }
+    ctx->bytes_per_iter = ctx->ops_per_iter * 8u;
+    return true;
+}
+
+static void run_surface_rotate_90(BenchContext *ctx)
 {
     SurfaceBenchState *st = (SurfaceBenchState *)ctx->state;
     SDL_Surface *rot = SDL_RotateSurface(st->src, 90.0f);
     if (rot) {
         ctx->sink ^= ((const Uint8 *)rot->pixels)[0];
         SDL_DestroySurface(rot);
+    } else {
+        ctx->failed = true;
     }
 }
 
@@ -1123,7 +1179,9 @@ static const BenchCase g_cases[] = {
     { "surface_blit_colorkey_256", "surface", setup_blit_colorkey_256, run_surface_blit, teardown_surface, 100 },
     { "surface_premultiply_512", "surface", setup_surface_512_pair, run_surface_premultiply_512, teardown_surface, 80 },
     { "surface_flip_h_512", "surface", setup_surface_512_pair, run_surface_flip_h_512, teardown_surface, 100 },
-    { "surface_rotate_90_512", "surface", setup_surface_512_pair, run_surface_rotate_90_512, teardown_surface, 60 },
+    { "surface_rotate_90_512", "surface", setup_surface_512_pair, run_surface_rotate_90, teardown_surface, 60 },
+    { "surface_rotate_rgba64_256", "surface", setup_rotate_rgba64_256, run_surface_rotate_90, teardown_surface, 40 },
+    { "io_load_packets_256k", "io", setup_load_packets, run_load_packets, teardown_noop, 60 },
     { "surface_clear_yuv_720p", "surface", setup_clear_yuv_720p, run_surface_clear, teardown_surface, 80 },
     { "surface_clear_rgba128f_256", "surface", setup_clear_rgba128f_256, run_surface_clear, teardown_surface, 100 },
     { "surface_scale_nearest_256", "surface", setup_scale_nearest, run_surface_scale, teardown_surface, 100 },
@@ -1191,6 +1249,12 @@ static bool execute_bench(const BenchCase *bc, int iters_override, int warmup, b
 
     SDL_SetAtomicInt(&g_counting_active, 0);
     const int allocs = SDL_GetAtomicInt(&g_alloc_calls);
+    if (ctx.failed) {
+        fprintf(stderr, "sdl_bench: run failed for '%s': %s\n", bc->name, SDL_GetError());
+        SDL_free(samples);
+        bc->teardown(&ctx);
+        return false;
+    }
 
     SDL_qsort(samples, (size_t)iters, sizeof(Uint64), cmp_u64);
 
