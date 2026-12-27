@@ -858,12 +858,13 @@ def spec_to_job(spec: JobSpec, key: str, trackmem_symbol_names: bool, ctest_args
             job.shell = "bash --noprofile --norc -eo pipefail -o igncr {0}"
             job.shared_lib = SharedLibType.CYGDLL
             job.static_lib = StaticLibType.A
-            job.cmake_arguments.append("-DSDLTEST_GDB=ON")
+            # GDB can hang resuming Cygwin children. Run the tests directly and
+            # allow for process startup and memory tracking on Windows runners.
+            job.cmake_arguments.append("-DSDLTEST_TIMEOUT_MULTIPLIER=3")
             job.cygwin_packages.extend([
                 "cmake",
                 "gcc-core",
                 "gcc-g++",
-                "gdb",
                 "ninja",
                 "pkg-config",
                 "perl",
