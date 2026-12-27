@@ -1444,6 +1444,13 @@ sdl_glob_sources(
   "${SDL3_SOURCE_DIR}/src/video/yuv2rgb/*.h"
 )
 
+# Integer samples and floats can occupy the same buffer during in-place conversion.
+# Intel oneAPI otherwise reorders stores across reads of the other sample type.
+if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM" AND NOT MSVC)
+  set_property(SOURCE "${SDL3_SOURCE_DIR}/src/audio/SDL_audiotypecvt.c"
+    APPEND PROPERTY COMPILE_OPTIONS "-fno-strict-aliasing")
+endif()
+
 file(GLOB SDL_UCLIBC_SOURCES "${SDL3_SOURCE_DIR}/src/libm/*.c")
 if(TARGET SDL3-shared)
   # Build uclibc as a static library such that non-used symbols don't end up in the SDL3 shared library.
