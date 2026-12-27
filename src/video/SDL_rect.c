@@ -22,6 +22,8 @@
 
 #include "SDL_rect_c.h"
 
+#include <float.h> // FLT_MAX is also available in freestanding builds.
+
 /* There's no float version of this at the moment, because it's not a public API
    and internally we only need the int version. */
 bool SDL_GetSpanEnclosingRect(int width, int height,

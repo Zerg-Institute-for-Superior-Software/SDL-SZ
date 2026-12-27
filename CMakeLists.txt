@@ -2647,7 +2647,13 @@ elseif(WINDOWS OR CYGWIN)
   if(HAVE_GAMEINPUT_H)
     sdl_include_directories(PRIVATE SYSTEM "${SDL3_SOURCE_DIR}/src/core/windows/gameinput")
     sdl_sources("${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp")
-    if(USE_GCC OR USE_CLANG)
+    if(MSVC AND NOT SDL_LIBC AND NOT MSVC_CLANG)
+      # The GameInput loader needs no exceptions. Use the SDK's inline GUID
+      # comparison even in Debug, where memcmp is an external CRT call.
+      set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" APPEND PROPERTY COMPILE_OPTIONS "/EHs-c-")
+      set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" APPEND PROPERTY COMPILE_DEFINITIONS "__INLINE_ISEQUAL_GUID")
+      set_property(SOURCE "${SDL3_SOURCE_DIR}/src/core/windows/gameinput/gameinput.cpp" PROPERTY SKIP_PRECOMPILE_HEADERS 1)
+    elseif(USE_GCC OR USE_CLANG)
       # Avoid a dependency on libstdc++-X.dll for `__gxx_personality_seh0`
       check_c_compiler_flag(-fno-exceptions COMPILER_SUPPORTS_FNO_EXCEPTIONS)
       if(COMPILER_SUPPORTS_FNO_EXCEPTIONS)

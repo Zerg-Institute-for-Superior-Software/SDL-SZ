@@ -110,6 +110,26 @@ jobs:
       - name: 'Set up Ninja (Windows)'
         if: matrix.target.platform == 'windows'
         uses: ./.github/actions/setup-ninja
+      - name: 'Build GameInput without the CRT (MSVC)'
+        if: matrix.target.platform == 'windows'
+        shell: pwsh
+        run: |
+          foreach ($config in 'Debug', 'RelWithDebInfo') {
+            $build = "build-nolibc-$config"
+            cmake -S . -B $build -G Ninja "-DCMAKE_BUILD_TYPE=$config" -DSDL_LIBC=OFF -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_WERROR=ON -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF
+            if ($LASTEXITCODE) { exit 1 }
+            if (!(Select-String -Quiet -Path "$build/include-config-*/build_config/SDL_build_config.h" -Pattern '^#define HAVE_GAMEINPUT_H 1$')) {
+              throw "GameInput is missing from $config"
+            }
+            cmake --build $build --target SDL3-shared --parallel
+            if ($LASTEXITCODE) { exit 1 }
+            $imports = dumpbin /dependents "$build/SDL3.dll"
+            if ($LASTEXITCODE) { exit 1 }
+            $imports
+            if ($imports -match '^\s*(api-ms-win-crt-|ucrtbase|msvcr|msvcp|vcruntime|concrt)') {
+              throw "SDL3.dll imports a C or C++ runtime in $config"
+            }
+          }
       - name: 'Install macOS build dependencies'
         if: matrix.target.platform == 'macos'
         run: |
