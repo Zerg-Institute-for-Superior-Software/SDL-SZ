@@ -876,7 +876,8 @@ size_t SDL_wcslen(const wchar_t *string)
 
 size_t SDL_wcsnlen(const wchar_t *string, size_t maxlen)
 {
-#ifdef HAVE_WCSNLEN
+    // Cygwin wcsnlen can read past maxlen on an unterminated span.
+#if defined(HAVE_WCSNLEN) && !defined(SDL_PLATFORM_CYGWIN)
     return wcsnlen(string, maxlen);
 #else
     size_t len = 0;
