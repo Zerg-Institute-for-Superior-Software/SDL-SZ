@@ -3499,6 +3499,9 @@ bool SDL_GetWindowPosition(SDL_Window *window, int *x, int *y)
         }
     } else {
         const bool use_pending = (window->flags & SDL_WINDOW_HIDDEN) && window->last_position_pending;
+        if (!use_pending && _this->GetWindowPosition && _this->GetWindowPosition(_this, window, x, y)) {
+            return true;
+        }
         if (x) {
             *x = use_pending ? window->pending.x : window->x;
         }

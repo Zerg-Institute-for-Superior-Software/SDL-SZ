@@ -354,6 +354,7 @@ struct SDL_VideoDevice
     bool (*CreateSDLWindow)(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID create_props);
     void (*SetWindowTitle)(SDL_VideoDevice *_this, SDL_Window *window);
     bool (*SetWindowIcon)(SDL_VideoDevice *_this, SDL_Window *window, SDL_Surface *icon);
+    bool (*GetWindowPosition)(SDL_VideoDevice *_this, SDL_Window *window, int *x, int *y);
     bool (*SetWindowPosition)(SDL_VideoDevice *_this, SDL_Window *window);
     void (*SetWindowSize)(SDL_VideoDevice *_this, SDL_Window *window);
     void (*SetWindowMinimumSize)(SDL_VideoDevice *_this, SDL_Window *window);

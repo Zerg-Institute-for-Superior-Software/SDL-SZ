@@ -3038,6 +3038,50 @@ done:
     return result;
 }
 
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+static int SDLCALL video_canvasPosition(void *arg)
+{
+    SDL_Window *window;
+    bool created;
+    int i;
+    MAIN_THREAD_EM_ASM({
+        const canvas = document.createElement('canvas');
+        canvas.id = 'sdl-position-test';
+        canvas.style.position = 'fixed';
+        document.body.appendChild(canvas);
+    });
+    SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, "#sdl-position-test");
+    window = SDL_CreateWindow("Canvas position", 160, 120, 0);
+    SDL_ResetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR);
+    SDLTest_AssertCheck(window != NULL, "Create a window on a positioned canvas");
+    created = window != NULL;
+    if (created) {
+        for (i = 0; i < 2; ++i) {
+            int x = 0, y = 0;
+            float gx, gy;
+            const int left = i ? 43 : 17;
+            const int top = i ? 19 : 31;
+            MAIN_THREAD_EM_ASM({
+                const canvas = document.getElementById('sdl-position-test');
+                canvas.style.left = $0 + 'px';
+                canvas.style.top = $1 + 'px';
+                const event = new MouseEvent('mousemove', { bubbles: true, clientX: $0 + 7, clientY: $1 + 11 });
+                canvas.dispatchEvent(event);
+            }, left, top);
+            SDL_GetGlobalMouseState(&gx, &gy);
+            SDLTest_AssertCheck(SDL_GetWindowPosition(window, &x, &y), "Get the canvas position");
+            SDLTest_AssertCheck(x == left && y == top,
+                                "Canvas origin (%d, %d), expected (%d, %d)", x, y, left, top);
+            SDLTest_AssertCheck(gx - x == 7 && gy - y == 11, "Mouse is at (7, 11) in the canvas");
+            SDLTest_AssertCheck(SDL_GetWindowPosition(window, NULL, &y) && y == top, "Query just the vertical offset");
+        }
+        SDL_DestroyWindow(window);
+    }
+    MAIN_THREAD_EM_ASM({ document.getElementById('sdl-position-test').remove(); });
+    return created ? TEST_COMPLETED : TEST_ABORTED;
+}
+#endif
+
 static void checkFloatbuffersAttribute(bool expected_result, int expected_value)
 {
     int value = 77;
@@ -3372,6 +3416,12 @@ static const SDLTest_TestCaseReference videoTestGetWindowSurfaceWithoutMemory = 
     video_getWindowSurfaceWithoutMemory, "video_getWindowSurfaceWithoutMemory", "Checks that a window surface can be used if an allocation failed", TEST_ENABLED
 };
 
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+static const SDLTest_TestCaseReference videoTestCanvasPosition = {
+    video_canvasPosition, "video_canvasPosition", "Checks the live canvas origin against global mouse coordinates", TEST_ENABLED
+};
+#endif
+
 static const SDLTest_TestCaseReference videoTestGetFloatbuffersAttribute = {
     video_getFloatbuffersAttribute, "video_getFloatbuffersAttribute", "Checks the attribute for floating point framebuffers", TEST_ENABLED
 };
@@ -3415,6 +3465,9 @@ static const SDLTest_TestCaseReference *videoTests[] = {
     &videoTestDestroyWindowWithOpenGLThread,
     &videoTestSkipSRGBHint,
     &videoTestGetWindowSurfaceWithoutMemory,
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    &videoTestCanvasPosition,
+#endif
     &videoTestGetFloatbuffersAttribute,
     &videoTestGetResetNotificationAttribute,
     &videoTestSetWindowSizeWhileFullscreen,

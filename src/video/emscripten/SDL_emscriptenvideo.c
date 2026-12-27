@@ -44,6 +44,7 @@ static void Emscripten_VideoQuit(SDL_VideoDevice *_this);
 static bool Emscripten_GetDisplayUsableBounds(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL_Rect *rect);
 
 static bool Emscripten_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID create_props);
+static bool Emscripten_GetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window, int *x, int *y);
 static void Emscripten_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window);
 static void Emscripten_SetWindowResizable(SDL_VideoDevice *_this, SDL_Window * window, bool resizable);
 static void Emscripten_GetWindowSizeInPixels(SDL_VideoDevice *_this, SDL_Window *window, int *w, int *h);
@@ -320,6 +321,7 @@ static SDL_VideoDevice *Emscripten_CreateDevice(void)
     device->SetWindowTitle = Emscripten_SetWindowTitle;
     device->SetWindowIcon = Emscripten_SetWindowIcon;
     /*device->SetWindowPosition = Emscripten_SetWindowPosition;*/
+    device->GetWindowPosition = Emscripten_GetWindowPosition;
     device->SetWindowSize = Emscripten_SetWindowSize;
     device->SetWindowResizable = Emscripten_SetWindowResizable;
     /*device->ShowWindow = Emscripten_ShowWindow;
@@ -832,6 +834,27 @@ static bool Emscripten_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, 
 static void Emscripten_SetWindowResizable(SDL_VideoDevice *_this, SDL_Window * window, bool resizable)
 {
     // this function just has to exist or the higher level won't let the window change its SDL_WINDOW_RESIZABLE flag.
+}
+
+static bool Emscripten_GetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window, int *x, int *y)
+{
+    SDL_WindowData *data = window->internal;
+    if (!data || !data->canvas_id) {
+        return false;
+    }
+
+    // Page layout and scrolling can move the canvas independently of SDL.
+    // Use the same viewport coordinates as the mouse's clientX and clientY.
+    return MAIN_THREAD_EM_ASM_INT({
+        var canvas = document.querySelector(UTF8ToString($0));
+        if (!canvas) {
+            return 0;
+        }
+        var rect = canvas.getBoundingClientRect();
+        if ($1) HEAP32[$1 >> 2] = Math.round(rect.left); // This should NOT be SDL_round()
+        if ($2) HEAP32[$2 >> 2] = Math.round(rect.top); // This should NOT be SDL_round()
+        return 1;
+    }, data->canvas_id, x, y) != 0;
 }
 
 static void Emscripten_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
