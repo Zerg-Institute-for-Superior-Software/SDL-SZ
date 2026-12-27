@@ -10,6 +10,9 @@ add_sdl_regression_test(hid_nintendo
         reconnect_before_opening
         reconnect_half_of_pair
         reconnect_not_after_timeout
+        switch_calibration
+        switch_calibration_padding
+        switch_calibration_factory
         switch_effect_size
         switch_player_led_hint
         switch_enable_sensors_while_idle

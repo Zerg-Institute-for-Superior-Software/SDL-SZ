@@ -29,6 +29,10 @@ typedef struct FakeSwitch
 {
     FakeHidDevice hid;
     Uint8 type;
+    bool emulate_clone;
+    Uint8 user_calibration[24];
+    Uint8 user_request[5];
+    int factory_reads;
 
     Uint8 unplug_at_subcommand; /* The controller is unplugged when it gets this. 0 for never */
 

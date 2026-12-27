@@ -136,7 +136,7 @@ typedef enum
 #define k_unSPIStickFactoryCalibrationLength      (k_unSPIStickFactoryCalibrationEndOffset - k_unSPIStickFactoryCalibrationStartOffset + 1)
 
 #define k_unSPIStickUserCalibrationStartOffset 0x8010
-#define k_unSPIStickUserCalibrationEndOffset   0x8025
+#define k_unSPIStickUserCalibrationEndOffset   0x8027 // Console reads 24 bytes, including two unused trailing bytes.
 #define k_unSPIStickUserCalibrationLength      (k_unSPIStickUserCalibrationEndOffset - k_unSPIStickUserCalibrationStartOffset + 1)
 
 #define k_unSPIIMUScaleStartOffset 0x6020
@@ -425,14 +425,19 @@ static SwitchSubcommandInputPacket_t *ReadSubcommandReply(SDL_DriverSwitch_Conte
         if (nRead > 0) {
             if (ctx->m_rgucReadBuffer[0] == k_eSwitchInputReportIDs_SubcommandReply) {
                 SwitchSubcommandInputPacket_t *reply = (SwitchSubcommandInputPacket_t *)&ctx->m_rgucReadBuffer[1];
-                if (reply->ucSubcommandID != expectedID || !(reply->ucSubcommandAck & 0x80)) {
+                if ((size_t)nRead < 1 + offsetof(SwitchSubcommandInputPacket_t, rgucSubcommandData) ||
+                    reply->ucSubcommandID != expectedID || !(reply->ucSubcommandAck & 0x80)) {
                     continue;
                 }
                 if (reply->ucSubcommandID == k_eSwitchSubcommandIDs_SPIFlashRead) {
                     SDL_assert(ucLen >= sizeof(SwitchSPIOpData_t));
                     const SwitchSPIOpData_t *request = (const SwitchSPIOpData_t *)pBuf;
-                    if (reply->spiReadData.opData.unAddress != request->unAddress ||
-                        reply->spiReadData.opData.ucLength < request->ucLength) {
+                    const size_t header_size = 1 + offsetof(SwitchSubcommandInputPacket_t, spiReadData.rgucReadData);
+                    if (ucLen < sizeof(*request) || (size_t)nRead < header_size ||
+                        reply->spiReadData.opData.unAddress != request->unAddress ||
+                        reply->spiReadData.opData.ucLength < request->ucLength ||
+                        reply->spiReadData.opData.ucLength > sizeof(reply->spiReadData.rgucReadData) ||
+                        reply->spiReadData.opData.ucLength > (size_t)nRead - header_size) {
                         // This was a reply for another SPI read command
                         continue;
                     }

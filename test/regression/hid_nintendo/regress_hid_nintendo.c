@@ -382,6 +382,52 @@ static void reconnect_not_after_timeout(void)
  * Nintendo Switch
  * ------------------------------------------------------------------------- */
 
+static void CheckCalibration(Uint8 padding, bool right_magic)
+{
+    static FakeSwitch pro;
+    static const Uint8 request[] = { 0x10, 0x80, 0, 0, 24 };
+    SDL_Gamepad *gamepad;
+
+    pro.emulate_clone = true;
+    pro.user_calibration[0] = 0xB2;
+    pro.user_calibration[1] = 0xA1;
+    pro.user_calibration[6] = 0x06; // Left X center 0x600
+    pro.user_calibration[11] = right_magic ? 0xB2 : 0;
+    pro.user_calibration[12] = 0xA1;
+    pro.user_calibration[14] = 0x0A; // Right X center 0xA00
+    pro.user_calibration[22] = pro.user_calibration[23] = padding;
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    CHECK(SDL_memcmp(pro.user_request, request, sizeof(request)) == 0);
+    CHECK_INT(pro.factory_reads, right_magic ? 0 : 1);
+    // Wait for this specific report. A pending LED write can defer the first read.
+    FakeSwitch_SendFullReport(&pro, 0x08, 0, 0);
+    REQUIRE(WaitForButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
+    CHECK(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX) > 0);
+    if (right_magic) {
+        CHECK(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX) < 0);
+    } else {
+        CHECK_INT(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX), 0);
+    }
+    SDL_CloseGamepad(gamepad);
+}
+
+static void switch_calibration(void)
+{
+    CheckCalibration(0, true);
+}
+
+static void switch_calibration_padding(void)
+{
+    CheckCalibration(0xFF, true);
+}
+
+static void switch_calibration_factory(void)
+{
+    CheckCalibration(0xFF, false);
+}
+
 static void switch_effect_size(void)
 {
     static const int too_large[] = { 40, 47, 64, 256 };
@@ -1548,6 +1594,9 @@ static const RegressionCase cases[] = {
     { "reconnect_before_opening", reconnect_before_opening },
     { "reconnect_half_of_pair", reconnect_half_of_pair },
     { "reconnect_not_after_timeout", reconnect_not_after_timeout },
+    { "switch_calibration", switch_calibration },
+    { "switch_calibration_padding", switch_calibration_padding },
+    { "switch_calibration_factory", switch_calibration_factory },
     { "switch_effect_size", switch_effect_size },
     { "switch_player_led_hint", switch_player_led_hint },
     { "switch_enable_sensors_while_idle", switch_enable_sensors_while_idle },
