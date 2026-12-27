@@ -17,6 +17,10 @@ add_sdl_regression_test(render_yuv
         direct3d12
 )
 
+# Compiling the GLES2 YUV shaders with a cold Mesa cache can take over 30 seconds.
+math(EXPR gles2_timeout "90 * ${SDLTEST_TIMEOUT_MULTIPLIER}")
+set_tests_properties("regression/render_yuv/opengles2" PROPERTIES TIMEOUT "${gles2_timeout}")
+
 # The Metal shader of the GPU renderer, compiled as C++ for the host
 if(UNIX AND CMAKE_CXX_COMPILER)
     set(shader_header "${SDL3_SOURCE_DIR}/src/render/gpu/shaders/texture_advanced.frag.msl.h")
