@@ -314,6 +314,8 @@ enum
 
 /* The windows have no title bar */
 @interface NSWindow : NSResponder
+@property(nonatomic) BOOL orderedOut;
+- (void)orderOut:(id)sender;
 /* The position is relative to the screen, or to the main screen if that is nil */
 - (instancetype)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)style backing:(NSUInteger)backing defer:(BOOL)defer screen:(NSScreen *)screen;
 - (NSRect)contentRectForFrameRect:(NSRect)frame;
@@ -367,6 +369,8 @@ typedef enum
 {
     NSMutableArray *buttons;
 }
+@property(nonatomic, strong) NSWindow *window;
++ (NSWindow *)lastAlertWindow;
 + (void)setFakeClickedButton:(NSString *)title; /* The button that the user is going to click */
 @property NSAlertStyle alertStyle;
 @property(copy) NSString *messageText;

@@ -316,6 +316,11 @@ static NSArray<NSScreen *> *fake_screens;
 
 @implementation NSWindow
 
+- (void)orderOut:(id)sender
+{
+    self.orderedOut = YES;
+}
+
 - (instancetype)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)style backing:(NSUInteger)backing defer:(BOOL)defer screen:(NSScreen *)screen
 {
     const NSRect screen_frame = [(screen ? screen : [[NSScreen screens] objectAtIndex:0]) frame];
@@ -338,7 +343,14 @@ static NSArray<NSScreen *> *fake_screens;
 
 static NSString *fake_clicked_button;
 
+static NSWindow *last_alert_window;
+
 @implementation NSAlert
+
++ (NSWindow *)lastAlertWindow
+{
+    return last_alert_window;
+}
 
 + (void)setFakeClickedButton:(NSString *)title
 {
@@ -360,6 +372,8 @@ static NSString *fake_clicked_button;
 - (NSModalResponse)runModal
 {
     NSUInteger i;
+    self.window = [NSWindow new];
+    last_alert_window = self.window;
 
     if (!buttons) {
         [self addButtonWithTitle:@"OK"];

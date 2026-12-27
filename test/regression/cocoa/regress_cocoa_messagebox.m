@@ -21,6 +21,49 @@
 
 #include "../regression.h"
 
+@implementation SDL_CocoaWindowData
+@end
+
+static NSModalResponse modal_response;
+static NSWindow *sheet_parent;
+
+@implementation NSApplication (SheetTest)
+- (NSModalResponse)runModalForWindow:(NSWindow *)window
+{
+    return modal_response;
+}
+- (void)stopModalWithCode:(NSModalResponse)code
+{
+    modal_response = code;
+}
+@end
+
+@implementation NSAlert (SheetTest)
+- (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSModalResponse code))handler
+{
+    sheet_parent = window;
+    handler([self runModal]);
+}
+@end
+
+static void test_sheet(void)
+{
+    SDL_Window parent;
+    SDL_CocoaWindowData *data = [SDL_CocoaWindowData new];
+    data.nswindow = [NSWindow new];
+    SDL_zero(parent);
+    parent.internal = (__bridge SDL_WindowData *)data;
+    [NSApplication sharedApplication];
+    [NSAlert setFakeClickedButton:@"OK"];
+    SDL3MessageBoxPresenter *presenter = [[SDL3MessageBoxPresenter alloc] initWithParentWindow:&parent];
+    NSAlert *alert = [NSAlert new];
+    [presenter showAlert:alert];
+    CHECK(sheet_parent == data.nswindow);
+    CHECK(!data.nswindow.orderedOut);
+    CHECK(alert.window.orderedOut);
+    CHECK_INT(presenter->clicked, NSAlertFirstButtonReturn);
+}
+
 void Cocoa_RegisterApp(void)
 {
 }
@@ -38,6 +81,7 @@ static int show_message_box(SDL_MessageBoxFlags flags, const SDL_MessageBoxButto
     data.buttons = buttons;
     [NSAlert setFakeClickedButton:click];
     CHECK(Cocoa_ShowMessageBox(&data, &button));
+    CHECK([NSAlert lastAlertWindow].orderedOut);
     return button;
 }
 
@@ -62,6 +106,7 @@ static void test_no_buttons(void)
 }
 
 static const RegressionCase cases[] = {
+    { "sheet", test_sheet },
     { "no_buttons", test_no_buttons },
     { NULL, NULL }
 };

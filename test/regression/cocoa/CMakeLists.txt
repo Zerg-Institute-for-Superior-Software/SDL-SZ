@@ -103,6 +103,7 @@ add_cocoa_regression_test(keyboard
 
 add_cocoa_regression_test(messagebox
     CASES
+        sheet
         no_buttons
 )
 

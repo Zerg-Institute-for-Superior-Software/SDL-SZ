@@ -63,6 +63,9 @@
     } else {
         clicked = [alert runModal];
     }
+
+    // An assertion can break into the debugger before the next run loop.
+    [[alert window] orderOut:nil];
 }
 @end
 
