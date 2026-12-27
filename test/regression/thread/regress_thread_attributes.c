@@ -103,6 +103,12 @@ static int fake_pthread_create(pthread_t *thread, const pthread_attr_t *attr, vo
     return pthread_create(thread, &(*attributes)->attributes, function, data);
 }
 
+/* NetBSD implements some pthread calls as macros. Keep them in the wrappers above. */
+#undef pthread_attr_init
+#undef pthread_attr_destroy
+#undef pthread_attr_setdetachstate
+#undef pthread_attr_setstacksize
+#undef pthread_create
 #define pthread_attr_init           fake_pthread_attr_init
 #define pthread_attr_destroy        fake_pthread_attr_destroy
 #define pthread_attr_setdetachstate fake_pthread_attr_setdetachstate

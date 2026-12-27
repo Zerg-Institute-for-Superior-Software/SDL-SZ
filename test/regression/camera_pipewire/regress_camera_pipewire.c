@@ -864,7 +864,9 @@ static void TakePicture(const Job *job)
             }
             buffer->chunk.size = (uint32_t)stream->node->image_size;
             buffer->chunk.stride = stream->node->stride;
+#if PW_CHECK_VERSION(1, 0, 5)
             buffer->buffer.time = SDL_GetTicksNS();
+#endif
             buffer->picture = ++stream->num_pictures;
             spa_hook_list_call(&stream->listeners, struct pw_stream_events, process, 0);
             break;

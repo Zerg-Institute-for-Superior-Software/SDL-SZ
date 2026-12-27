@@ -21,6 +21,9 @@
 #include <xf86drmMode.h>
 #include <gbm.h>
 
+/* The fake provides this optional symbol even with older libdrm headers. */
+extern const char *drmModeGetConnectorTypeName(uint32_t connector_type);
+
 #define FAKEKMS_MAX_DISPLAYS 4
 #define FAKEKMS_MAX_VULKAN_PLANES 4
 

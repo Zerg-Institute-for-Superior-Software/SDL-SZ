@@ -13,7 +13,7 @@ function(add_dos_regression_test NAME)
         ${ARGN}
     )
     # DOS programs are always 32-bit
-    target_compile_options(regress_dos_${NAME} PRIVATE -Wno-pointer-to-int-cast)
+    target_compile_options(regress_dos_${NAME} PRIVATE ${SDL_TEST_NO_POINTER_TO_INT_CAST})
 endfunction()
 
 if(SDL_DUMMYAUDIO)

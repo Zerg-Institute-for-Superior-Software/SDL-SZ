@@ -25,5 +25,5 @@ add_sdl_regression_test(riscos/messagebox
 )
 
 # Pointers have 32 bits on RISC OS, and are passed to the system in integers
-target_compile_options(regress_riscos_framebuffer PRIVATE -Wno-pointer-to-int-cast)
-target_compile_options(regress_riscos_messagebox PRIVATE -Wno-pointer-to-int-cast)
+target_compile_options(regress_riscos_framebuffer PRIVATE ${SDL_TEST_NO_POINTER_TO_INT_CAST})
+target_compile_options(regress_riscos_messagebox PRIVATE ${SDL_TEST_NO_POINTER_TO_INT_CAST})

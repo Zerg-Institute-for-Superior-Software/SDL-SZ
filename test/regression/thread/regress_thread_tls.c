@@ -68,6 +68,10 @@ static void GetFakeOriginalMemoryFunctions(SDL_malloc_func *malloc_func, SDL_cal
 
 #undef SDL_GetOriginalMemoryFunctions
 #define SDL_GetOriginalMemoryFunctions GetFakeOriginalMemoryFunctions
+/* NetBSD implements some pthread calls as macros. Keep them in the wrappers above. */
+#undef pthread_key_create
+#undef pthread_key_delete
+#undef pthread_setspecific
 #define pthread_key_create  fake_pthread_key_create
 #define pthread_key_delete  fake_pthread_key_delete
 #define pthread_setspecific fake_pthread_setspecific

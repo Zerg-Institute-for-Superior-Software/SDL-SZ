@@ -20,6 +20,7 @@
 */
 
 #include "SDL_internal.h"
+#include <math.h>
 #include "video/SDL_surface_c.h"
 #include "regression.h"
 
@@ -343,7 +344,7 @@ static void test_trace_export_json_perfetto_tracy_schema(void)
     /* Stress extreme/non-finite counter values (regression for stack buffer overflow & JSON validity) */
     const double huge_val = 1e250;
     const double nan_val = SDL_sqrt(-1.0);
-    const double inf_val = huge_val * huge_val;
+    const double inf_val = INFINITY;
     SDL_TraceCounter("HugeCounter", huge_val);
     SDL_TraceCounter("NaNCounter", nan_val);
     SDL_TraceCounter("InfCounter", inf_val);

@@ -131,7 +131,7 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
             scale_and_address_modes
     )
     # The renderer casts pointers to unsigned int and back, fakegxm.c gives it memory where that works
-    target_compile_options(regress_vita_render PRIVATE -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast)
+    target_compile_options(regress_vita_render PRIVATE ${SDL_TEST_NO_POINTER_TO_INT_CAST} -Wno-int-to-pointer-cast)
 endif()
 
 add_vita_regression_test(semaphore

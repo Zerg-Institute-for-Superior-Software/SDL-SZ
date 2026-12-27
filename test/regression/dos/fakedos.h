@@ -44,6 +44,9 @@ static void FakeInstruction(const char *code)
         _Exit(1);
     }
 }
+/* Simulate the DOS pause instruction even when the host uses another assembly dialect. */
+#undef SDL_CPUPauseInstruction
+#define SDL_CPUPauseInstruction() FakeInstruction("pause\n")
 #define __asm__
 #define __volatile__(code) FakeInstruction(code)
 

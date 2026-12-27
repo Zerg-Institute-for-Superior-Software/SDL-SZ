@@ -38,7 +38,7 @@ add_ps2_regression_test(thread
         detached_threads
 )
 # The PS2 has 32-bit pointers
-target_compile_options(regress_ps2_thread PRIVATE -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast)
+target_compile_options(regress_ps2_thread PRIVATE ${SDL_TEST_NO_POINTER_TO_INT_CAST} -Wno-int-to-pointer-cast)
 
 if(SDL_RENDER AND SDL_DUMMYVIDEO)
     # The renderer is linked before the static library, so SDL_render.c isn't taken from there

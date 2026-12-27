@@ -15,6 +15,13 @@ add_custom_target(regression-tests)
 
 set(SDL_REGRESSION_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
+# The 32-bit platform mocks pass pointers through native integer registers.
+if(CMAKE_C_COMPILER_ID STREQUAL "Intel")
+    set(SDL_TEST_NO_POINTER_TO_INT_CAST "-diag-disable=810")
+else()
+    set(SDL_TEST_NO_POINTER_TO_INT_CAST "-Wno-pointer-to-int-cast")
+endif()
+
 # Registers a CTest test called "regression/<NAME>/<case>" for every listed case.
 function(sdl_register_regression_cases NAME)
     cmake_parse_arguments(ARC "" "TIMEOUT" "CASES;COMMAND;ENVIRONMENT" ${ARGN})

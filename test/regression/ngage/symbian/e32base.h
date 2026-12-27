@@ -18,6 +18,12 @@
 
 #include <vector>
 
+// Symbian's CBase::operator new zeroes the object before construction.
+// Keep those stores in GCC without passing a GCC-only flag to clang-tidy.
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && __GNUC__ >= 6
+#pragma GCC optimize ("no-lifetime-dse")
+#endif
+
 /* The members of these classes start as zero */
 class CBase
 {
