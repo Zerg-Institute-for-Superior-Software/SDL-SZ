@@ -13508,7 +13508,7 @@ static int SDLCALL surface_testLockedNULLPixels(void *arg)
             CheckSurfaceWithoutPixels(SDL_RotateSurface(surface, 90.0f), 4, 6, formats[i], lock ? "Rotate, locked" : "Rotate");
             CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 1));
             CHECK_FUNC(SDL_ClearSurface, (surface, 0.125f, 0.25f, 0.75f, 1.0f));
-            SDLTest_AssertCheck(!surface->pixels && !!SDL_MUSTLOCK(surface) == lock, "Clear preserves the lock and absent pixels");
+            SDLTest_AssertCheck(!surface->pixels && SDL_MUSTLOCK(surface) == (lock != 0), "Clear preserves the lock and absent pixels");
             SDLTest_AssertCheck(!SDL_SavePNG_IO(surface, SDL_IOFromDynamicMem(), true), "SDL_SavePNG_IO() has to fail without pixels");
             if (lock) {
                 SDL_UnlockSurface(surface);
