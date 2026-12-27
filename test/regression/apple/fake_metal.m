@@ -820,6 +820,15 @@ MTLRenderPassDescriptor *FakeMetal_GetRenderPass(void)
 
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error
 {
+    if (descriptor.vertexDescriptor) {
+        for (int i = 0; i < 2; ++i) {
+            NSUInteger binding = descriptor.vertexDescriptor.attributes[i].bufferIndex;
+            MTLVertexBufferLayoutDescriptor *layout = descriptor.vertexDescriptor.layouts[binding];
+            fake_metal.vertex_step[i] = layout.stepFunction;
+            fake_metal.vertex_rate[i] = layout.stepRate;
+            fake_metal.vertex_stride[i] = layout.stride;
+        }
+    }
     return [FakeMetalObject new];
 }
 

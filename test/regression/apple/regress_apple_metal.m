@@ -714,6 +714,41 @@ static SDL_GPUShader *CreateShader(SDL_GPUDevice *device, SDL_GPUShaderStage sta
     return shader;
 }
 
+static void constant_vertex_pitch(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUVertexBufferDescription buffers[] = {
+        { 0, 0, SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 },
+        { 1, 32, SDL_GPU_VERTEXINPUTRATE_INSTANCE, 0 }
+    };
+    SDL_GPUVertexAttribute attributes[] = {
+        { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE2, 8 },
+        { 1, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 16 },
+        { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, 0 }
+    };
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_zero(info);
+    info.vertex_shader = CreateShader(device, SDL_GPU_SHADERSTAGE_VERTEX);
+    info.vertex_input_state.vertex_buffer_descriptions = buffers;
+    info.vertex_input_state.num_vertex_buffers = SDL_arraysize(buffers);
+    info.vertex_input_state.vertex_attributes = attributes;
+    info.vertex_input_state.num_vertex_attributes = SDL_arraysize(attributes);
+    SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    REQUIRE(pipeline != NULL);
+    CHECK_INT(fake_metal.vertex_step[0], MTLVertexStepFunctionConstant);
+    CHECK_INT(fake_metal.vertex_rate[0], 0);
+    CHECK_INT(fake_metal.vertex_stride[0], 12);
+    CHECK_INT(fake_metal.vertex_step[1], MTLVertexStepFunctionPerInstance);
+    CHECK_INT(fake_metal.vertex_rate[1], 1);
+    CHECK_INT(fake_metal.vertex_stride[1], 32);
+    SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+    attributes[0].offset = SDL_MAX_UINT32 - 2;
+    pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+    CHECK(pipeline == NULL);
+    SDL_ReleaseGPUShader(device, info.vertex_shader);
+    DestroyDevice(device);
+}
+
 /* A pipeline with one uniform buffer for each stage */
 static SDL_GPUGraphicsPipeline *CreateGraphicsPipeline(SDL_GPUDevice *device)
 {
@@ -1793,6 +1828,7 @@ static void transient_texture_memoryless_storage_mode(void)
 }
 
 static const RegressionCase cases[] = {
+    { "constant_vertex_pitch", constant_vertex_pitch },
     { "failed_buffer", failed_buffer },
     { "failed_buffer_cycle", failed_buffer_cycle },
     { "failed_texture_cycle", failed_texture_cycle },

@@ -162,6 +162,7 @@ typedef enum MTLVertexFormat : NSUInteger
 
 typedef enum MTLVertexStepFunction : NSUInteger
 {
+    MTLVertexStepFunctionConstant = 0,
     MTLVertexStepFunctionPerVertex = 1,
     MTLVertexStepFunctionPerInstance = 2
 } MTLVertexStepFunction;

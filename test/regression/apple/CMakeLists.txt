@@ -52,6 +52,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     add_apple_objc_regression_test(metal
         SOURCES regress_apple_metal.m fake_metal.m
         CASES
+            constant_vertex_pitch
             failed_buffer
             failed_buffer_cycle
             failed_texture_cycle

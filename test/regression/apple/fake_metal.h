@@ -33,6 +33,9 @@ typedef struct FakeMetal
     int num_draws;
     int num_dispatches;
     MTLStorageMode last_texture_storage_mode;
+    MTLVertexStepFunction vertex_step[2];
+    NSUInteger vertex_rate[2];
+    NSUInteger vertex_stride[2];
     const uint8_t *compute_buffers[31]; /* what the last dispatch had in the buffer argument table */
 } FakeMetal;
 
