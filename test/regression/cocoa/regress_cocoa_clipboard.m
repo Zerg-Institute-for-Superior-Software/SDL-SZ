@@ -184,6 +184,55 @@ static void test_file_urls(void)
 
 #ifdef SDL_VIDEO_DRIVER_DUMMY
 
+static void test_windowless_mime_types(void)
+{
+    SDL_CocoaVideoData *data = [SDL_CocoaVideoData new];
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [board declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+    [board setString:@"text" forType:NSPasteboardTypeString];
+    REQUIRE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    SDL_VideoDevice *device = SDL_GetVideoDevice();
+    SDL_VideoData *saved = device->internal;
+    device->internal = (__bridge SDL_VideoData *)data;
+    device->RefreshClipboardMimeTypes = Cocoa_RefreshClipboardMimeTypes;
+    SDL_FlushEvent(SDL_EVENT_CLIPBOARD_UPDATE);
+
+    for (int i = 0; i < 2; ++i) {
+        size_t count;
+        char **types = SDL_GetClipboardMimeTypes(&count);
+        CHECK(types && count && SDL_strcmp(types[count - 1], "public.utf8-plain-text") == 0);
+        SDL_free(types);
+    }
+    Cocoa_CheckClipboardUpdate(data);
+    CHECK(!SDL_HasEvent(SDL_EVENT_CLIPBOARD_UPDATE));
+
+    [board clearContents];
+    size_t count;
+    char **types = SDL_GetClipboardMimeTypes(&count);
+    CHECK(types && !types[0] && count == 0);
+    SDL_free(types);
+    Cocoa_CheckClipboardUpdate(data);
+    SDL_Event events[2];
+    CHECK_INT(SDL_PeepEvents(events, 2, SDL_GETEVENT, SDL_EVENT_CLIPBOARD_UPDATE, SDL_EVENT_CLIPBOARD_UPDATE), 1);
+
+    // A fresh observation of an empty pasteboard also starts silently.
+    data.clipboard_initialized = false;
+    types = SDL_GetClipboardMimeTypes(&count);
+    CHECK(types && !types[0] && count == 0);
+    SDL_free(types);
+    [board declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+    [board setString:@"new" forType:NSPasteboardTypeString];
+    Cocoa_CheckClipboardUpdate(data);
+    types = SDL_GetClipboardMimeTypes(&count);
+    CHECK(types && count && SDL_strcmp(types[count - 1], "public.utf8-plain-text") == 0);
+    SDL_free(types);
+    CHECK_INT(SDL_PeepEvents(events, 2, SDL_GETEVENT, SDL_EVENT_CLIPBOARD_UPDATE, SDL_EVENT_CLIPBOARD_UPDATE), 1);
+    device->internal = saved;
+    device->RefreshClipboardMimeTypes = NULL;
+    SDL_Quit();
+}
+
 static int num_cleanups;
 
 static void SDLCALL pump_events(void *userdata)
@@ -231,6 +280,7 @@ static const RegressionCase cases[] = {
     { "uri_list_size", test_uri_list_size },
     { "file_urls", test_file_urls },
 #ifdef SDL_VIDEO_DRIVER_DUMMY
+    { "windowless_mime_types", test_windowless_mime_types },
     { "pump_in_cleanup", test_pump_in_cleanup },
 #endif
     { NULL, NULL }

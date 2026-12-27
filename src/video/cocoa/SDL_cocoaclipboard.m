@@ -23,6 +23,7 @@
 #ifdef SDL_VIDEO_DRIVER_COCOA
 
 #include "SDL_cocoavideo.h"
+#include "../SDL_clipboard_c.h"
 #include "../../events/SDL_events_c.h"
 #include "../../events/SDL_clipboardevents_c.h"
 
@@ -136,7 +137,7 @@ static char **GetMimeTypes(int *pnformats)
     *pnformats = 0;
 
     int nformats = 0;
-    int formatsSz = 0;
+    size_t formatsSz = 0;
     NSDictionary *options = @{NSPasteboardURLReadingFileURLsOnlyKey : @YES};
     const bool has_urls = [pasteboard canReadObjectForClasses:@[ [NSURL class] ] options:options];
     NSArray<NSPasteboardItem *> *items = [pasteboard pasteboardItems];
@@ -171,6 +172,7 @@ static char **GetMimeTypes(int *pnformats)
             ++nformats;
         }
 
+        *pnformats = nformats;
         new_mime_types = SDL_AllocateTemporaryMemory((nformats + 1) * sizeof(char *) + formatsSz);
         if (new_mime_types) {
             int i = 0;
@@ -204,32 +206,49 @@ static char **GetMimeTypes(int *pnformats)
             }
 
             new_mime_types[nformats] = NULL;
-            *pnformats = nformats;
         }
     }
     return new_mime_types;
 }
 
 
-void Cocoa_CheckClipboardUpdate(SDL_CocoaVideoData *data)
+static bool UpdateClipboardMimeTypes(SDL_CocoaVideoData *data, bool query)
 {
     @autoreleasepool {
-        NSPasteboard *pasteboard;
-        NSInteger count;
-
-        pasteboard = [NSPasteboard generalPasteboard];
-        count = [pasteboard changeCount];
-        if (count != data.clipboard_count) {
-            if (count) {
-                int nformats = 0;
-                char **new_mime_types = GetMimeTypes(&nformats);
-                if (new_mime_types) {
-                    SDL_SendClipboardUpdate(false, new_mime_types, nformats);
-                }
+        NSInteger count = [[NSPasteboard generalPasteboard] changeCount];
+        if (!data.clipboard_initialized || count != data.clipboard_count) {
+            int nformats;
+            char **types = GetMimeTypes(&nformats);
+            if (!types && nformats) {
+                return false;
             }
-            data.clipboard_count = count;
+
+            // A query before the first key window should seed the cache quietly.
+            if (query && !data.clipboard_initialized) {
+                if (!SDL_SaveClipboardMimeTypes((const char *const *)types, nformats)) {
+                    return false;
+                }
+                data.clipboard_initialized = true;
+                data.clipboard_count = count;
+            } else {
+                // Cleanup callbacks can query or replace the clipboard again.
+                data.clipboard_initialized = true;
+                data.clipboard_count = count;
+                SDL_SendClipboardUpdate(false, types, nformats);
+            }
         }
+        return true;
     }
+}
+
+bool Cocoa_RefreshClipboardMimeTypes(SDL_VideoDevice *_this)
+{
+    return UpdateClipboardMimeTypes((__bridge SDL_CocoaVideoData *)_this->internal, true);
+}
+
+void Cocoa_CheckClipboardUpdate(SDL_CocoaVideoData *data)
+{
+    UpdateClipboardMimeTypes(data, false);
 }
 
 bool Cocoa_SetClipboardData(SDL_VideoDevice *_this)
@@ -247,6 +266,7 @@ bool Cocoa_SetClipboardData(SDL_VideoDevice *_this)
                 if (string) {
                     [pasteboard declareTypes:@[ NSPasteboardTypeString ] owner:nil];
                     [pasteboard setString:string forType:NSPasteboardTypeString];
+                    data.clipboard_initialized = true;
                     data.clipboard_count = [pasteboard changeCount];
                     return true;
                 }
@@ -293,6 +313,7 @@ bool Cocoa_SetClipboardData(SDL_VideoDevice *_this)
         } else {
             [pasteboard clearContents];
         }
+        data.clipboard_initialized = true;
         data.clipboard_count = [pasteboard changeCount];
     }
     return true;

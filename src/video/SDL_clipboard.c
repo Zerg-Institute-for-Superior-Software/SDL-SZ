@@ -373,6 +373,13 @@ char **SDL_GetClipboardMimeTypes(size_t *num_mime_types)
         return NULL;
     }
 
+    if (_this->RefreshClipboardMimeTypes) {
+        // A clipboard update may run a cleanup callback that shuts down video.
+        if (!_this->RefreshClipboardMimeTypes(_this) || SDL_GetVideoDevice() != _this) {
+            return NULL;
+        }
+    }
+
     if (num_mime_types) {
         *num_mime_types = _this->num_clipboard_mime_types;
     }

@@ -187,6 +187,7 @@ static SDL_VideoDevice *Cocoa_CreateDevice(void)
         device->StopTextInput = Cocoa_StopTextInput;
         device->UpdateTextInputArea = Cocoa_UpdateTextInputArea;
 
+        device->RefreshClipboardMimeTypes = Cocoa_RefreshClipboardMimeTypes;
         device->SetClipboardData = Cocoa_SetClipboardData;
         device->GetClipboardData = Cocoa_GetClipboardData;
         device->HasClipboardData = Cocoa_HasClipboardData;

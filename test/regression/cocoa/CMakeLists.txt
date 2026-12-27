@@ -85,7 +85,7 @@ add_cocoa_regression_test(filesystem
 
 set(clipboard_cases)
 if(SDL_DUMMYVIDEO)
-    set(clipboard_cases pump_in_cleanup)
+    set(clipboard_cases pump_in_cleanup windowless_mime_types)
 endif()
 add_cocoa_regression_test(clipboard
     CASES

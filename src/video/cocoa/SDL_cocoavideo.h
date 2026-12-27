@@ -60,6 +60,7 @@ typedef enum
 @property(nonatomic) void *key_layout;
 @property(nonatomic) SDL3TranslatorResponder *fieldEdit;
 @property(nonatomic) NSInteger clipboard_count;
+@property(nonatomic) bool clipboard_initialized;
 @property(nonatomic) IOPMAssertionID screensaver_assertion;
 @property(nonatomic) SDL_Mutex *swaplock;
 @property(nonatomic) OptionAsAlt option_as_alt;
