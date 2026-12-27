@@ -389,6 +389,7 @@ typedef struct
     wchar_t *filters_str;
     int nfilters;
     char *default_file;
+    wchar_t *default_extension;
     HWND parent_hwnd;
     DWORD flags;
     bool allow_many;
@@ -414,6 +415,7 @@ typedef struct
 void freeWinArgs(winArgs *args)
 {
     SDL_free(args->default_file);
+    SDL_free(args->default_extension);
     SDL_free(args->filters_str);
     SDL_free(args->title);
     SDL_free(args->accept);
@@ -462,7 +464,7 @@ char *clear_filt_names(const char *filt)
 // This function returns NOT success or error, but rather whether the callback
 // was invoked or not (and if it was, no fallback should be attempted to prevent
 // calling the callback twice). See https://github.com/libsdl-org/SDL/issues/15194
-bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const char *default_file, HWND parent_hwnd, bool allow_many, SDL_DialogFileCallback callback, void *userdata, const char *title, const char *accept, const char *cancel, wchar_t *filter_wchar, int nfilters)
+bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const char *default_file, HWND parent_hwnd, bool allow_many, SDL_DialogFileCallback callback, void *userdata, const char *title, const char *accept, const char *cancel, wchar_t *filter_wchar, int nfilters, const wchar_t *default_extension, bool overwrite_prompt)
 {
     bool is_save = dialog_type == SDL_FILEDIALOG_SAVEFILE;
     bool is_folder = dialog_type == SDL_FILEDIALOG_OPENFOLDER;
@@ -593,7 +595,16 @@ bool windows_ShowModernFileFolderDialog(SDL_FileDialogType dialog_type, const ch
 
     pfos |= FOS_NOCHANGEDIR;
     if (allow_many) pfos |= FOS_ALLOWMULTISELECT;
-    if (is_save) pfos |= FOS_OVERWRITEPROMPT;
+    if (is_save) {
+        if (overwrite_prompt) {
+            pfos |= FOS_OVERWRITEPROMPT;
+        } else {
+            pfos &= ~FOS_OVERWRITEPROMPT;
+        }
+        if (default_extension) {
+            CHECK(pFileDialog2->lpVtbl->SetDefaultExtension(pFileDialog2, default_extension));
+        }
+    }
     if (is_folder) pfos |= FOS_PICKFOLDERS;
 
     CHECK(pFileDialog2->lpVtbl->SetOptions(pFileDialog2, pfos));
@@ -778,7 +789,7 @@ void windows_ShowFileDialog(void *ptr)
     wchar_t *filter_wchar = args->filters_str;
     int nfilters = args->nfilters;
 
-    if (windows_ShowModernFileFolderDialog(is_save ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE, default_file, parent_hwnd, allow_many, callback, userdata, title, accept, cancel, filter_wchar, nfilters)) {
+    if (windows_ShowModernFileFolderDialog(is_save ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE, default_file, parent_hwnd, allow_many, callback, userdata, title, accept, cancel, filter_wchar, nfilters, args->default_extension, (flags & OFN_OVERWRITEPROMPT) != 0)) {
         return;
     }
 
@@ -890,7 +901,7 @@ void windows_ShowFileDialog(void *ptr)
     dialog.Flags = flags | OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     dialog.nFileOffset = 0;
     dialog.nFileExtension = 0;
-    dialog.lpstrDefExt = NULL;
+    dialog.lpstrDefExt = args->default_extension;
     dialog.lCustData = 0;
     dialog.lpfnHook = NULL;
     dialog.lpTemplateName = NULL;
@@ -1020,7 +1031,7 @@ void windows_ShowFolderDialog(void *ptr)
     const char *accept = args->accept;
     const char *cancel = args->cancel;
 
-    if (windows_ShowModernFileFolderDialog(SDL_FILEDIALOG_OPENFOLDER, default_folder, parent, allow_many, callback, userdata, title, accept, cancel, NULL, 0)) {
+    if (windows_ShowModernFileFolderDialog(SDL_FILEDIALOG_OPENFOLDER, default_folder, parent, allow_many, callback, userdata, title, accept, cancel, NULL, 0, NULL, false)) {
         return;
     }
 
@@ -1141,7 +1152,26 @@ wchar_t *win_get_filters(const SDL_DialogFileFilter *filters, int nfilters)
     return filter_wchar;
 }
 
-static void ShowFileDialog(SDL_DialogFileCallback callback, void *userdata, SDL_Window *window, const SDL_DialogFileFilter *filters, int nfilters, const char *default_location, bool allow_many, bool is_save, const char *title, const char *accept, const char *cancel)
+static bool SetFileDialogOptions(winArgs *args, SDL_PropertiesID props)
+{
+    args->flags = args->allow_many ? OFN_ALLOWMULTISELECT : 0;
+    args->default_extension = NULL;
+    if (args->is_save) {
+        const char *extension = SDL_GetStringProperty(props, SDL_PROP_FILE_DIALOG_DEFAULT_EXTENSION_STRING, NULL);
+        if (SDL_GetBooleanProperty(props, SDL_PROP_FILE_DIALOG_OVERWRITE_PROMPT_BOOLEAN, true)) {
+            args->flags |= OFN_OVERWRITEPROMPT;
+        }
+        if (extension && *extension) {
+            args->default_extension = WIN_UTF8ToString(extension);
+            if (!args->default_extension) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void ShowFileDialog(SDL_PropertiesID props, SDL_DialogFileCallback callback, void *userdata, SDL_Window *window, const SDL_DialogFileFilter *filters, int nfilters, const char *default_location, bool allow_many, bool is_save, const char *title, const char *accept, const char *cancel)
 {
     winArgs *args;
     SDL_Thread *thread;
@@ -1161,14 +1191,6 @@ static void ShowFileDialog(SDL_DialogFileCallback callback, void *userdata, SDL_
 
     filters_str = win_get_filters(filters, nfilters);
 
-    DWORD flags = 0;
-    if (allow_many) {
-        flags |= OFN_ALLOWMULTISELECT;
-    }
-    if (is_save) {
-        flags |= OFN_OVERWRITEPROMPT;
-    }
-
     if (!filters_str && filters) {
         callback(userdata, NULL, -1);
         SDL_free(args);
@@ -1180,13 +1202,18 @@ static void ShowFileDialog(SDL_DialogFileCallback callback, void *userdata, SDL_
     args->nfilters = nfilters;
     args->default_file = default_location ? SDL_strdup(default_location) : NULL;
     args->parent_hwnd = window ? (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) : NULL;
-    args->flags = flags;
     args->allow_many = allow_many;
     args->callback = callback;
     args->userdata = userdata;
     args->title = title ? SDL_strdup(title) : NULL;
     args->accept = accept ? SDL_strdup(accept) : NULL;
     args->cancel = cancel ? SDL_strdup(cancel) : NULL;
+
+    if (!SetFileDialogOptions(args, props)) {
+        freeWinArgs(args);
+        callback(userdata, NULL, -1);
+        return;
+    }
 
     thread = SDL_CreateThread(windows_file_dialog_thread, "SDL_Windows_ShowFileDialog", (void *) args);
 
@@ -1257,7 +1284,7 @@ void SDL_SYS_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFil
         is_save = true;
         SDL_FALLTHROUGH;
     case SDL_FILEDIALOG_OPENFILE:
-        ShowFileDialog(callback, userdata, window, filters, nfilters, default_location, allow_many, is_save, title, accept, cancel);
+        ShowFileDialog(props, callback, userdata, window, filters, nfilters, default_location, allow_many, is_save, title, accept, cancel);
         break;
 
     case SDL_FILEDIALOG_OPENFOLDER:

@@ -95,17 +95,28 @@ static HRESULT STDMETHODCALLTYPE FakeOpen_GetResults(IFileOpenDialog *This, IShe
     return S_OK;
 }
 
+static DWORD dialog_flags;
+static FILEOPENDIALOGOPTIONS initial_options;
+static WCHAR dialog_extension[32];
+
+static HRESULT STDMETHODCALLTYPE Fake_SetDefaultExtension(IFileDialog2 *This, LPCWSTR extension)
+{
+    (void)This;
+    SDL_wcslcpy(dialog_extension, extension, SDL_arraysize(dialog_extension));
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE Fake_SetOptions(IFileDialog2 *This, FILEOPENDIALOGOPTIONS options)
 {
     (void)This;
-    (void)options;
+    dialog_flags = options;
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE Fake_GetOptions(IFileDialog2 *This, FILEOPENDIALOGOPTIONS *options)
 {
     (void)This;
-    *options = 0;
+    *options = initial_options;
     return S_OK;
 }
 
@@ -143,6 +154,7 @@ static HRESULT WINAPI FakeCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWOR
     fake_vtbl.Release = Fake_Release;
     fake_vtbl.Show = Fake_Show;
     fake_vtbl.SetOptions = Fake_SetOptions;
+    fake_vtbl.SetDefaultExtension = Fake_SetDefaultExtension;
     fake_vtbl.GetOptions = Fake_GetOptions;
     fake_vtbl.SetFolder = Fake_SetFolder;
     fake_vtbl.SetFileName = Fake_SetFileName;
@@ -179,7 +191,7 @@ static void check_location(SDL_FileDialogType type, const WCHAR *folder, const c
 
     dialog_folder[0] = L'\0';
     dialog_file[0] = L'\0';
-    CHECK(windows_ShowModernFileFolderDialog(type, location, NULL, false, dialog_callback, &calls, NULL, NULL, NULL, NULL, 0));
+    CHECK(windows_ShowModernFileFolderDialog(type, location, NULL, false, dialog_callback, &calls, NULL, NULL, NULL, NULL, 0, NULL, false));
     CHECK_INT(calls, 1);
     CHECK(SDL_wcscasecmp(dialog_folder, folder) == 0);
     CHECK(SDL_wcscmp(dialog_file, expected_file) == 0);
@@ -385,6 +397,10 @@ static BOOL WINAPI FakeGetAnyFileNameW(LPOPENFILENAMEW dialog)
 {
     SDL_wcslcpy(dialog_folder, dialog->lpstrInitialDir ? dialog->lpstrInitialDir : L"", SDL_arraysize(dialog_folder));
     SDL_wcslcpy(dialog_file, dialog->lpstrFile, SDL_arraysize(dialog_file));
+    dialog_flags = dialog->Flags;
+    if (dialog->lpstrDefExt) {
+        SDL_wcslcpy(dialog_extension, dialog->lpstrDefExt, SDL_arraysize(dialog_extension));
+    }
 
     if (selected_file_folder) {
         /* A single file has a complete path, more of them are a list with the folder at the start */
@@ -633,6 +649,40 @@ static void result_out_of_memory(void)
     selected_file_folder = NULL;
 }
 
+static void save_options(void)
+{
+    int backend, mode;
+    for (backend = 0; backend < 2; ++backend) {
+        use_old_dialogs = backend != 0;
+        for (mode = 0; mode < 3; ++mode) {
+            SDL_PropertiesID props = SDL_CreateProperties();
+            winArgs args;
+            int calls = 0;
+            SDL_zero(args);
+            args.callback = dialog_callback;
+            args.userdata = &calls;
+            args.is_save = mode != 2;
+            REQUIRE(props != 0);
+            initial_options = mode == 1 ? FOS_OVERWRITEPROMPT : 0;
+            if (mode != 0) {
+                REQUIRE(SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_DEFAULT_EXTENSION_STRING, "txt"));
+                REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_OVERWRITE_PROMPT_BOOLEAN, false));
+            }
+            REQUIRE(SetFileDialogOptions(&args, props));
+            SDL_DestroyProperties(props);
+
+            dialog_extension[0] = 0;
+            dialog_flags = 0;
+            windows_ShowFileDialog(&args);
+            CHECK_INT(calls, 1);
+            CHECK(SDL_wcscmp(dialog_extension, mode == 1 ? L"txt" : L"") == 0);
+            CHECK(((dialog_flags & (use_old_dialogs ? OFN_OVERWRITEPROMPT : FOS_OVERWRITEPROMPT)) != 0) == (mode == 0));
+            SDL_free(args.default_extension);
+        }
+    }
+    use_old_dialogs = false;
+}
+
 static const RegressionCase cases[] = {
     { "filters_out_of_memory", filters_out_of_memory },
     { "forward_slashes", forward_slashes },
@@ -641,6 +691,7 @@ static const RegressionCase cases[] = {
     { "old_file_result", old_file_result },
     { "old_folder_location", old_folder_location },
     { "old_folder_result", old_folder_result },
+    { "save_options", save_options },
     { "result_out_of_memory", result_out_of_memory },
     { NULL, NULL }
 };

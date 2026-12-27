@@ -316,6 +316,12 @@ typedef enum SDL_FileDialogType
  *   otherwise the dialog starts in the folder before the last separator, with
  *   the rest as the default file name. For SDL_FILEDIALOG_OPENFOLDER, the
  *   location is always a folder.
+ * - `SDL_PROP_FILE_DIALOG_DEFAULT_EXTENSION_STRING`: the extension to add
+ *   when saving a file without one, without the leading dot (e.g. "txt").
+ *   Only used by Windows save dialogs. By default no extension is added.
+ * - `SDL_PROP_FILE_DIALOG_OVERWRITE_PROMPT_BOOLEAN`: true to ask before
+ *   replacing an existing file (the default). Only used by Windows save
+ *   dialogs. If false, the application should confirm replacement itself.
  * - `SDL_PROP_FILE_DIALOG_MANY_BOOLEAN`: true to allow the user to select
  *   more than one entry.
  * - `SDL_PROP_FILE_DIALOG_TITLE_STRING`: the title for the dialog.
@@ -353,6 +359,8 @@ extern SDL_DECLSPEC void SDLCALL SDL_ShowFileDialogWithProperties(SDL_FileDialog
 #define SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER     "SDL.filedialog.nfilters"
 #define SDL_PROP_FILE_DIALOG_WINDOW_POINTER      "SDL.filedialog.window"
 #define SDL_PROP_FILE_DIALOG_LOCATION_STRING     "SDL.filedialog.location"
+#define SDL_PROP_FILE_DIALOG_DEFAULT_EXTENSION_STRING "SDL.filedialog.default_extension"
+#define SDL_PROP_FILE_DIALOG_OVERWRITE_PROMPT_BOOLEAN "SDL.filedialog.overwrite_prompt"
 #define SDL_PROP_FILE_DIALOG_MANY_BOOLEAN        "SDL.filedialog.many"
 #define SDL_PROP_FILE_DIALOG_TITLE_STRING        "SDL.filedialog.title"
 #define SDL_PROP_FILE_DIALOG_ACCEPT_STRING       "SDL.filedialog.accept"
