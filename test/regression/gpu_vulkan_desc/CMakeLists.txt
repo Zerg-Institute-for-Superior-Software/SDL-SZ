@@ -40,3 +40,8 @@ add_sdl_regression_test(gpu_vulkan_desc
         transient_texture_usage_and_memory
         gpu_based_validation_instance_feature
 )
+
+# The exhaustive command-buffer allocation sweep can exceed 30 seconds on Windows CI.
+if(WIN32 AND SDLTEST_TIMEOUT_MULTIPLIER LESS 3)
+    set_tests_properties("regression/gpu_vulkan_desc/out_of_memory_command_buffers" PROPERTIES TIMEOUT 90)
+endif()
