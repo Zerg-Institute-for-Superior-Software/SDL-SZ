@@ -1444,11 +1444,16 @@ sdl_glob_sources(
   "${SDL3_SOURCE_DIR}/src/video/yuv2rgb/*.h"
 )
 
-# Integer samples and floats can occupy the same buffer during in-place conversion.
-# Intel oneAPI otherwise reorders stores across reads of the other sample type.
 if(CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM" AND NOT MSVC)
+  # In-place conversion reads integer samples and writes floats in the same buffer.
   set_property(SOURCE "${SDL3_SOURCE_DIR}/src/audio/SDL_audiotypecvt.c"
     APPEND PROPERTY COMPILE_OPTIONS "-fno-strict-aliasing")
+  # Both scalar and SIMD audio kernels must silence NaNs and clip infinities.
+  # Intel's default fast-math PCH is incompatible with this source's math mode.
+  set_source_files_properties("${SDL3_SOURCE_DIR}/src/stdlib/SDL_simd_dispatch.c"
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+  set_property(SOURCE "${SDL3_SOURCE_DIR}/src/stdlib/SDL_simd_dispatch.c"
+    APPEND PROPERTY COMPILE_OPTIONS "-fno-finite-math-only")
 endif()
 
 file(GLOB SDL_UCLIBC_SOURCES "${SDL3_SOURCE_DIR}/src/libm/*.c")
