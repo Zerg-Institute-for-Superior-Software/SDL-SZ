@@ -22,6 +22,7 @@
 
 #include "SDL_internal.h"
 #include "core/SDL_flightrecorder_c.h"
+#include "io/SDL_sysasyncio.h"
 #include "../regression.h"
 
 static const Uint8 *GetDynMem(SDL_IOStream *io, size_t *out_len)
@@ -154,7 +155,7 @@ static void out_of_order_asyncio_replay(void)
     REQUIRE(bytes != NULL && len > 64);
     REQUIRE(SDL_ValidateFlightRecordingIO(SDL_IOFromConstMem(bytes, len), true, NULL));
 
-    /* Replay: submit seq=1 FIRST and wait so OS definitely finishes seq=1 before seq=2 is submitted! */
+    /* Submit the two reads in the opposite order from their recorded completions. */
     REQUIRE(SDL_StartFlightReplayIO(SDL_IOFromConstMem(bytes, len), true, NULL));
     {
         SDL_AsyncIOQueue *q = SDL_CreateAsyncIOQueue();
@@ -170,11 +171,21 @@ static void out_of_order_asyncio_replay(void)
 
         /* Task seq=1 submitted first */
         REQUIRE(SDL_ReadAsyncIO(ioa, bufa, 0, 8, q, (void *)(uintptr_t)101));
-        SDL_Delay(25);
+        const Uint64 deadline = SDL_GetTicks() + 5000;
+        for (;;) {
+            bool stashed;
 
-        /* seq=1 is ready in the OS queue, but replay expects seq=2 first:
-         * SDL_GetAsyncIOResult must stash seq=1 and return false! */
-        CHECK(!SDL_GetAsyncIOResult(q, &out));
+            /* Poll until replay has held back seq=1. A fixed delay can expire before the OS finishes the read. */
+            REQUIRE(!SDL_GetAsyncIOResult(q, &out));
+            SDL_LockSpinlock(&q->flight_stash_lock);
+            stashed = q->flight_stashed_head && q->flight_stashed_head->flight_seq_id == 1;
+            SDL_UnlockSpinlock(&q->flight_stash_lock);
+            if (stashed) {
+                break;
+            }
+            REQUIRE(SDL_GetTicks() < deadline);
+            SDL_Delay(1);
+        }
 
         /* Now submit Task seq=2 */
         REQUIRE(SDL_ReadAsyncIO(iob, bufb, 0, 8, q, (void *)(uintptr_t)202));
