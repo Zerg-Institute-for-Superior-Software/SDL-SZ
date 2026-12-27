@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import json
 import logging
 import os
 import pathlib
@@ -105,8 +106,25 @@ class SDLSeleniumTestDriver:
         with self._selenium_catcher():
             div_terminal = self.driver.find_element(by=By.ID, value="terminal")
             assert div_terminal
-            text = div_terminal.text
-            print(text)
+            # pre.js appends one div per message. Avoid a single WebDriver
+            # GetElementText response for the entire testautomation log.
+            offset = 0
+            while True:
+                batch = self.driver.execute_script("""
+                    const lines = arguments[0].children;
+                    const start = arguments[1];
+                    const output = [];
+                    for (let i = start; i < lines.length && i < start + 256; ++i) {
+                        output.push(lines[i].textContent);
+                    }
+                    return JSON.stringify(output);
+                """, div_terminal, offset)
+                messages = json.loads(batch)
+                if not messages:
+                    break
+                for message in messages:
+                    print(message.encode("utf-8", "backslashreplace").decode("utf-8"))
+                offset += len(messages)
             self.stdout_printed = True
 
     def update_return_code(self):
