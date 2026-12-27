@@ -31,6 +31,10 @@
 #include "../../io/SDL_iostream_c.h"
 #include "../SDL_sysfilesystem.h"
 
+#ifdef SDL_PLATFORM_CYGWIN
+#include <sys/cygwin.h>
+#endif
+
 #ifndef COPY_FILE_NO_BUFFERING
 #define COPY_FILE_NO_BUFFERING 0x00001000
 #endif
@@ -521,6 +525,40 @@ char *SDL_SYS_RealPath(const char *path)
 
 static bool WIN_GetTempDirW(WCHAR **out_dir, DWORD *out_len)
 {
+#ifdef SDL_PLATFORM_CYGWIN
+    // Cygwin keeps its own environment. GetTempPathW can otherwise return the Windows directory.
+    const char *dir = SDL_getenv("TMPDIR");
+    if (!dir || !*dir) {
+        dir = SDL_getenv("TMP");
+    }
+    if (!dir || !*dir) {
+        dir = SDL_getenv("TEMP");
+    }
+    if (!dir || !*dir) {
+        dir = "/tmp";
+    }
+
+    const ssize_t bytes = cygwin_conv_path(CCP_POSIX_TO_WIN_W, dir, NULL, 0);
+    if (bytes <= 0 || bytes > SDL_MAX_UINT32) {
+        return SDL_SetError("Couldn't convert Cygwin temporary directory");
+    }
+    WCHAR *buf = (WCHAR *)SDL_malloc((size_t)bytes + sizeof(WCHAR));
+    if (!buf) {
+        return false;
+    }
+    if (cygwin_conv_path(CCP_POSIX_TO_WIN_W, dir, buf, (size_t)bytes) < 0) {
+        SDL_free(buf);
+        return SDL_SetError("Couldn't convert Cygwin temporary directory");
+    }
+    DWORD len = (DWORD)SDL_wcslen(buf);
+    if (len && buf[len - 1] != L'\\' && buf[len - 1] != L'/') {
+        buf[len++] = L'\\';
+        buf[len] = L'\0';
+    }
+    *out_dir = buf;
+    *out_len = len;
+    return true;
+#else
     typedef DWORD(WINAPI *GetTempPath2W_t)(DWORD, LPWSTR);
     GetTempPath2W_t pGetTempPath2W = NULL;
 #if defined(SDL_PLATFORM_WIN32)
@@ -559,6 +597,7 @@ static bool WIN_GetTempDirW(WCHAR **out_dir, DWORD *out_len)
 
     SDL_free(buf);
     return SDL_SetError("Temporary directory path length kept changing");
+#endif
 }
 
 static void WIN_FillRandomBytes(Uint8 *buf, size_t len)
