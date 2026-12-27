@@ -2518,7 +2518,7 @@ static int SDLCALL render_testGeometrySingleTexel(void *arg)
     CHECK_FUNC(SDL_GetRenderDrawBlendMode, (software, &mode))
     CHECK_FUNC(SDL_GetRenderDrawColor, (software, &r, &g, &b, &a))
     SDLTest_AssertCheck(mode == SDL_BLENDMODE_MOD && r == 0 && g == 128 && b == 0 && a == 255,
-                        "Validate draw blend mode and color, expected: %" SDL_PRIu32 " and 0,128,0,255, got: %" SDL_PRIu32 " and %d,%d,%d,%d", SDL_BLENDMODE_MOD, mode, r, g, b, a);
+                        "Validate draw blend mode and color, expected: %" SDL_PRIu32 " and 0,128,0,255, got: %" SDL_PRIu32 " and %d,%d,%d,%d", (SDL_BlendMode)SDL_BLENDMODE_MOD, mode, r, g, b, a);
 
     SDL_DestroyRenderer(software);
     SDL_DestroySurface(surface);
@@ -7682,6 +7682,11 @@ static int SDLCALL PaletteReferenceThreadFunc(void *userdata)
  */
 static int SDLCALL render_testSharedPaletteReferences(void *arg)
 {
+#if defined(SDL_PLATFORM_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
+    const bool threaded = false;
+#else
+    const bool threaded = true;
+#endif
     const int many_references = 1000000;
     PaletteReferenceThread data;
     SDL_Surface *surface;
@@ -7705,21 +7710,31 @@ static int SDLCALL render_testSharedPaletteReferences(void *arg)
     /* The palette isn't destroyed too early if the count is wrong */
     data.palette->refcount += many_references;
 
-    thread = SDL_CreateThread(PaletteReferenceThreadFunc, "PaletteReference", &data);
-    SDLTest_AssertCheck(thread != NULL, "Verify SDL_CreateThread() result");
-    if (thread) {
-        while (!SDL_GetAtomicInt(&data.running)) {
-            SDL_Delay(0);
+    if (threaded) {
+        thread = SDL_CreateThread(PaletteReferenceThreadFunc, "PaletteReference", &data);
+        SDLTest_AssertCheck(thread != NULL, "Verify SDL_CreateThread() result");
+        if (thread) {
+            while (!SDL_GetAtomicInt(&data.running)) {
+                SDL_Delay(0);
+            }
+            for (i = 0; i < 200000; ++i) {
+                SDL_SetTexturePalette(texture, NULL);
+                SDL_SetTexturePalette(texture, data.palette);
+            }
+            SDL_SetAtomicInt(&data.done, 1);
+            SDL_WaitThread(thread, NULL);
         }
+    } else {
+        // Exercise the same reference transitions in a single-threaded browser.
         for (i = 0; i < 200000; ++i) {
+            SDL_SetSurfacePalette(data.surface, data.palette);
             SDL_SetTexturePalette(texture, NULL);
             SDL_SetTexturePalette(texture, data.palette);
+            SDL_SetSurfacePalette(data.surface, NULL);
         }
-        SDL_SetAtomicInt(&data.done, 1);
-        SDL_WaitThread(thread, NULL);
     }
 
-    SDLTest_AssertCheck(data.palette->refcount == many_references + 3, "Validate the references of the palette after using it on two threads, expected: %d, got: %d",
+    SDLTest_AssertCheck(data.palette->refcount == many_references + 3, "Validate the references of the palette after sharing it, expected: %d, got: %d",
                         many_references + 3, data.palette->refcount);
     data.palette->refcount = 3;
 

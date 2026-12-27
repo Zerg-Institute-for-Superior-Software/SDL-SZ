@@ -11838,7 +11838,9 @@ static int SDLCALL ReleasePaletteThreadFunc(void *userdata)
     ReleasePaletteThread *data = (ReleasePaletteThread *)userdata;
     int i;
 
-    SDL_WaitSemaphore(data->start);
+    if (data->start) {
+        SDL_WaitSemaphore(data->start);
+    }
     for (i = 0; i < SDL_arraysize(data->surfaces); ++i) {
         SDL_SetSurfacePalette(data->surfaces[i], NULL);
     }
@@ -11850,16 +11852,21 @@ static int SDLCALL ReleasePaletteThreadFunc(void *userdata)
  */
 static int SDLCALL surface_testReleaseSharedPalette(void *arg)
 {
+#if defined(SDL_PLATFORM_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
+    const bool threaded = false;
+#else
+    const bool threaded = true;
+#endif
     const int num_threads = 4;
     ReleasePaletteThread *data = (ReleasePaletteThread *)SDL_calloc(num_threads, sizeof(*data));
-    SDL_Semaphore *start = SDL_CreateSemaphore(0);
+    SDL_Semaphore *start = threaded ? SDL_CreateSemaphore(0) : NULL;
     SDL_Palette *palette = SDL_CreatePalette(256);
     SDL_Thread *threads[4];
     int num_references = 0;
     int i, j;
 
-    SDLTest_AssertCheck(data && start && palette, "Create the palette and the thread data");
-    if (!data || !start || !palette) {
+    SDLTest_AssertCheck(data && (!threaded || start) && palette, "Create the palette and the thread data");
+    if (!data || (threaded && !start) || !palette) {
         SDL_free(data);
         SDL_DestroySemaphore(start);
         SDL_DestroyPalette(palette);
@@ -11877,15 +11884,21 @@ static int SDLCALL surface_testReleaseSharedPalette(void *arg)
     }
     SDLTest_AssertCheck(palette->refcount == num_references + 1, "Verify the reference count of the palette, expected: %d, got: %d", num_references + 1, palette->refcount);
 
-    for (i = 0; i < num_threads; ++i) {
-        threads[i] = SDL_CreateThread(ReleasePaletteThreadFunc, "ReleasePalette", &data[i]);
-        SDLTest_AssertCheck(threads[i] != NULL, "SDL_CreateThread()");
+    if (threaded) {
+        for (i = 0; i < num_threads; ++i) {
+            threads[i] = SDL_CreateThread(ReleasePaletteThreadFunc, "ReleasePalette", &data[i]);
+            SDLTest_AssertCheck(threads[i] != NULL, "SDL_CreateThread()");
+        }
+        for (i = 0; i < num_threads; ++i) {
+            SDL_SignalSemaphore(start);
+        }
     }
     for (i = 0; i < num_threads; ++i) {
-        SDL_SignalSemaphore(start);
-    }
-    for (i = 0; i < num_threads; ++i) {
-        SDL_WaitThread(threads[i], NULL);
+        if (threaded) {
+            SDL_WaitThread(threads[i], NULL);
+        } else {
+            ReleasePaletteThreadFunc(&data[i]);
+        }
         for (j = 0; j < SDL_arraysize(data[i].surfaces); ++j) {
             SDL_DestroySurface(data[i].surfaces[j]);
         }

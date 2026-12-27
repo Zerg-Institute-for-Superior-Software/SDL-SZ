@@ -5,6 +5,9 @@
 #include <SDL3/SDL_test.h>
 #include "testautomation_suites.h"
 #include "testautomation_memory.h"
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+#include <emscripten/emscripten.h>
+#endif
 
 /* Private helpers */
 
@@ -2850,6 +2853,19 @@ static int SDLCALL video_destroyWindowWithOpenGLThread(void *arg)
     if (!window) {
         return TEST_SKIPPED;
     }
+#if defined(SDL_PLATFORM_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
+    /* A single-threaded browser can still verify both current-window transitions. */
+    SDL_Window *other = SDL_CreateWindow("Other OpenGL window", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    SDLTest_AssertCheck(other != NULL, "Create another OpenGL window");
+    SDL_DestroyWindow(other);
+    SDLTest_AssertCheck(SDL_GL_GetCurrentWindow() == window, "Preserve the current window");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentContext() == context, "Preserve the current context");
+    SDL_DestroyWindow(window);
+    SDLTest_AssertCheck(SDL_GL_GetCurrentWindow() == NULL, "Clear the destroyed current window");
+    SDLTest_AssertCheck(SDL_GL_GetCurrentContext() == NULL, "Clear its current context");
+    SDL_GL_DestroyContext(context);
+    return TEST_COMPLETED;
+#endif
     SDL_zero(data);
     data.is_current = SDL_CreateSemaphore(0);
     data.release = SDL_CreateSemaphore(0);
@@ -2969,6 +2985,7 @@ static int SDLCALL video_getWindowSurfaceWithoutMemory(void *arg)
     SDL_Surface *surface;
     bool failed;
     int i = 0;
+    int result = TEST_ABORTED;
 
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
     if (!hasNativeWindowSurface()) {
@@ -2977,10 +2994,21 @@ static int SDLCALL video_getWindowSurfaceWithoutMemory(void *arg)
         return TEST_SKIPPED;
     }
 
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    /* A canvas used by an earlier WebGL test cannot switch to a 2D context. */
+    MAIN_THREAD_EM_ASM({
+        const canvas = document.createElement('canvas');
+        canvas.id = 'sdl-surface-test';
+        document.body.appendChild(canvas);
+    });
+    SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, "#sdl-surface-test");
+#endif
     window = createVideoSuiteTestWindow("video_getWindowSurfaceWithoutMemory");
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    SDL_ResetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR);
+#endif
     if (!window) {
-        SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
-        return TEST_ABORTED;
+        goto done;
     }
 
     do {
@@ -3000,9 +3028,14 @@ static int SDLCALL video_getWindowSurfaceWithoutMemory(void *arg)
     SDLTest_AssertCheck(surface != NULL, "Validate that there is a surface if no allocation fails");
 
     destroyVideoSuiteTestWindow(window);
+    result = TEST_COMPLETED;
+done:
+#ifdef SDL_PLATFORM_EMSCRIPTEN
+    MAIN_THREAD_EM_ASM({ document.getElementById('sdl-surface-test').remove(); });
+#endif
     SDL_ResetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
 
-    return TEST_COMPLETED;
+    return result;
 }
 
 static void checkFloatbuffersAttribute(bool expected_result, int expected_value)
