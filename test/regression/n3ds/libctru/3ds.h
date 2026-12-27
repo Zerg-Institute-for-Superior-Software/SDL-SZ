@@ -33,19 +33,12 @@ typedef Sint32 Result;
 
 #define CFG_LANGUAGE_EN 1
 
-typedef struct
-{
-    u8 country;
-    u8 state;
-    u16 reserved;
-} CFG_CountryInfo;
-
 #ifdef FAKE_LIBCTRU_CUSTOM_CFGU
 extern Result cfguInit(void);
 extern void cfguExit(void);
 extern Result CFGU_GetSystemLanguage(u8 *language);
-extern Result CFGU_GetSystemCountryInfo(CFG_CountryInfo *info);
-extern Result CFGU_GetCountryCodeString(u16 code, char *string);
+extern Result CFGU_GetConfigInfoBlk2(u32 size, u32 id, void *data);
+extern Result CFGU_GetCountryCodeString(u16 code, u16 *string);
 #else
 static inline Result cfguInit(void) { return 0; }
 static inline void cfguExit(void) {}
@@ -56,15 +49,15 @@ static inline Result CFGU_GetSystemLanguage(u8 *language)
     return 0;
 }
 
-static inline Result CFGU_GetSystemCountryInfo(CFG_CountryInfo *info)
+static inline Result CFGU_GetConfigInfoBlk2(u32 size, u32 id, void *data)
 {
-    info->country = 0;
-    info->state = 0;
-    info->reserved = 0;
+    (void)size;
+    (void)id;
+    (void)data;
     return -1;
 }
 
-static inline Result CFGU_GetCountryCodeString(u16 code, char *string)
+static inline Result CFGU_GetCountryCodeString(u16 code, u16 *string)
 {
     (void)code;
     (void)string;

@@ -24,16 +24,15 @@
 
 #include <3ds.h>
 
-// Used when the CFGU fails to work.
 bool SDL_SYS_GetPreferredLocales(char *buf, size_t buflen)
 {
     // The 3DS only supports these 12 languages, only one can be active at a time
     static const char AVAILABLE_LOCALES[][6] = { "ja_JP", "en_US", "fr_FR", "de_DE",
                                                  "it_IT", "es_ES", "zh_CN", "ko_KR",
                                                  "nl_NL", "pt_PT", "ru_RU", "zh_TW" };
-    CFG_CountryInfo info;
+    u8 country_info[4];
     char locale[6];
-    char str[3] = { 0, 0, 0 };
+    u16 country_code = 0;
     u8 language = 0;
 
     if (R_FAILED(cfguInit())) {
@@ -46,12 +45,15 @@ bool SDL_SYS_GetPreferredLocales(char *buf, size_t buflen)
 
     SDL_strlcpy(locale, AVAILABLE_LOCALES[language], sizeof(locale));
 
-    // Optionally get more detailed country info if available
-    if (R_SUCCEEDED(CFGU_GetSystemCountryInfo(&info))) {
-        if (R_SUCCEEDED(CFGU_GetCountryCodeString(info.country, str)) &&
-            (str[0] != '\0') && (str[1] != '\0')) {
-            locale[3] = str[0];
-            locale[4] = str[1];
+    // CFG block 0xB0000 holds two reserved bytes, the state and the country ID.
+    if (R_SUCCEEDED(CFGU_GetConfigInfoBlk2(sizeof(country_info), 0xB0000, country_info)) &&
+        R_SUCCEEDED(CFGU_GetCountryCodeString(country_info[3], &country_code))) {
+        // libctru returns the two ASCII characters packed into a little-endian u16.
+        const char first = (char)(country_code & 0xff);
+        const char second = (char)(country_code >> 8);
+        if (first && second) {
+            locale[3] = first;
+            locale[4] = second;
         }
     }
 

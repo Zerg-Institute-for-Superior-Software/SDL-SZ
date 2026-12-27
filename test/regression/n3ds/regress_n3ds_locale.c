@@ -25,7 +25,7 @@ static struct
     Result country_info_result;
     u8 country;
     Result country_str_result;
-    char country_str[3];
+    u8 country_str[2];
     int init_calls;
     int exit_calls;
 } fake_cfgu;
@@ -49,23 +49,22 @@ Result CFGU_GetSystemLanguage(u8 *language)
     return fake_cfgu.lang_result;
 }
 
-Result CFGU_GetSystemCountryInfo(CFG_CountryInfo *info)
+Result CFGU_GetConfigInfoBlk2(u32 size, u32 id, void *data)
 {
-    if (R_SUCCEEDED(fake_cfgu.country_info_result)) {
-        info->country = fake_cfgu.country;
-        info->state = 0;
-        info->reserved = 0;
+    CHECK_INT(size, 4);
+    CHECK_INT(id, 0xB0000);
+    if (size == 4 && R_SUCCEEDED(fake_cfgu.country_info_result)) {
+        const u8 block[4] = { 0, 0, 1, fake_cfgu.country };
+        SDL_memcpy(data, block, sizeof(block));
     }
     return fake_cfgu.country_info_result;
 }
 
-Result CFGU_GetCountryCodeString(u16 code, char *string)
+Result CFGU_GetCountryCodeString(u16 code, u16 *string)
 {
-    (void)code;
+    CHECK_INT(code, fake_cfgu.country);
     if (R_SUCCEEDED(fake_cfgu.country_str_result)) {
-        string[0] = fake_cfgu.country_str[0];
-        string[1] = fake_cfgu.country_str[1];
-        string[2] = fake_cfgu.country_str[2];
+        *string = (u16)(fake_cfgu.country_str[0] | (fake_cfgu.country_str[1] << 8));
     }
     return fake_cfgu.country_str_result;
 }
@@ -77,7 +76,6 @@ static void ResetFakeCFGU(void)
     fake_cfgu.country = 110;
     fake_cfgu.country_str[0] = 'G';
     fake_cfgu.country_str[1] = 'B';
-    fake_cfgu.country_str[2] = '\0';
 }
 
 static void country_override_and_bounds(void)
@@ -101,7 +99,19 @@ static void country_override_and_bounds(void)
     CHECK(SDL_strcmp(buf, "en_US") == 0);
     CHECK_INT(fake_cfgu.exit_calls, 1);
 
-    /* Empty or truncated country code string must not corrupt default country */
+    ResetFakeCFGU();
+    fake_cfgu.country_str_result = -1;
+    CHECK(SDL_SYS_GetPreferredLocales(buf, sizeof(buf)));
+    CHECK(SDL_strcmp(buf, "en_US") == 0);
+    CHECK_INT(fake_cfgu.exit_calls, 1);
+
+    /* A one-byte result must not replace half of the default country. */
+    ResetFakeCFGU();
+    fake_cfgu.country_str[1] = '\0';
+    CHECK(SDL_SYS_GetPreferredLocales(buf, sizeof(buf)));
+    CHECK(SDL_strcmp(buf, "en_US") == 0);
+
+    /* Empty country code */
     ResetFakeCFGU();
     fake_cfgu.country_str[0] = '\0';
     fake_cfgu.country_str[1] = '\0';
