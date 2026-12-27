@@ -26,6 +26,11 @@
 
 #if defined(SDL_PLATFORM_WINDOWS)
 #include "windows/SDL_windows.h"
+#if defined(SDL_PLATFORM_CYGWIN)
+#include <errno.h>
+#include <sys/cygwin.h>
+#include <unistd.h>
+#endif
 #elif defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE) || defined(SDL_PLATFORM_ANDROID)
 #define SDL_SANDBOX_POSIX 1
 #include <errno.h>
@@ -588,6 +593,14 @@ static bool Sandbox_ExecuteSubprocessIPC(
     bool job_ok = true;
     {
         Sint64 pid = SDL_GetNumberProperty(SDL_GetProcessProperties(proc), SDL_PROP_PROCESS_PID_NUMBER, 0);
+#if defined(SDL_PLATFORM_CYGWIN)
+        // SDL's POSIX process backend reports a Cygwin PID. OpenProcess needs the native PID.
+        const DWORD winpid = pid > 0 ? (DWORD)cygwin_internal(CW_CYGWIN_PID_TO_WINPID, (pid_t)pid) : 0;
+        if (!winpid || winpid == (DWORD)-1 || cygwin_winpid_to_pid((int)winpid) != (pid_t)pid) {
+            job_ok = false;
+        }
+        pid = job_ok ? winpid : 0;
+#endif
         if (pid > 0) {
             job = CreateJobObjectW(NULL, NULL);
             if (!job) {
@@ -640,6 +653,9 @@ static bool Sandbox_ExecuteSubprocessIPC(
 
 #if defined(SDL_PLATFORM_WINDOWS)
     if (!job_ok) {
+        if (proc_in) {
+            SDL_CloseIO(proc_in);
+        }
         SDL_KillProcess(proc, true);
         SDL_SetError("Failed to apply Windows Job Object sandbox limits to worker");
         goto cleanup;
@@ -764,6 +780,12 @@ cleanup:
             Uint64 wait_end = SDL_GetTicksNS_Raw() + SDL_MS_TO_NS(250);
             while (!SDL_WaitProcess(proc, false, &exit_code)) {
                 if (SDL_GetTicksNS_Raw() >= wait_end) {
+#if defined(SDL_PLATFORM_CYGWIN)
+                    // Cygwin signals can stay pending while the worker blocks in a Win32 call.
+                    if (job_ok && job) {
+                        TerminateJobObject(job, 1);
+                    }
+#endif
                     SDL_KillProcess(proc, true);
                     (void)SDL_WaitProcess(proc, true, &exit_code);
                     break;
@@ -1053,7 +1075,7 @@ bool SDL_LoadWAVSandboxed_IO(
 
 static bool SandboxWorker_ReadExactStdin(Uint8 *dst, size_t len)
 {
-#if defined(SDL_PLATFORM_WINDOWS)
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
     if (hIn == NULL || hIn == INVALID_HANDLE_VALUE) {
         return false;
@@ -1068,7 +1090,7 @@ static bool SandboxWorker_ReadExactStdin(Uint8 *dst, size_t len)
         got += (size_t)n;
     }
     return true;
-#elif defined(SDL_SANDBOX_POSIX)
+#elif defined(SDL_SANDBOX_POSIX) || defined(SDL_PLATFORM_CYGWIN)
     size_t got = 0;
     while (got < len) {
         ssize_t n = read(STDIN_FILENO, dst + got, len - got);
@@ -1090,7 +1112,7 @@ static bool SandboxWorker_ReadExactStdin(Uint8 *dst, size_t len)
 
 static bool SandboxWorker_WriteExactStdout(const Uint8 *src, size_t len)
 {
-#if defined(SDL_PLATFORM_WINDOWS)
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_CYGWIN)
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     if (hOut == NULL || hOut == INVALID_HANDLE_VALUE) {
         return false;
@@ -1105,7 +1127,7 @@ static bool SandboxWorker_WriteExactStdout(const Uint8 *src, size_t len)
         sent += (size_t)n;
     }
     return true;
-#elif defined(SDL_SANDBOX_POSIX)
+#elif defined(SDL_SANDBOX_POSIX) || defined(SDL_PLATFORM_CYGWIN)
     size_t sent = 0;
     while (sent < len) {
         ssize_t n = write(STDOUT_FILENO, src + sent, len - sent);
