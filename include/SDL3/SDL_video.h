@@ -3142,7 +3142,8 @@ typedef enum SDL_HitTestResult
     SDL_HITTEST_RESIZE_BOTTOMRIGHT, /**< Region is the resizable bottom-right corner border. */
     SDL_HITTEST_RESIZE_BOTTOM,      /**< Region is the resizable bottom border. */
     SDL_HITTEST_RESIZE_BOTTOMLEFT,  /**< Region is the resizable bottom-left corner border. */
-    SDL_HITTEST_RESIZE_LEFT         /**< Region is the resizable left border. */
+    SDL_HITTEST_RESIZE_LEFT,        /**< Region is the resizable left border. */
+    SDL_HITTEST_TRANSPARENT         /**< On Windows, continue hit-testing windows beneath this one on the same thread (HTTRANSPARENT). Other platforms treat this as SDL_HITTEST_NORMAL. */
 } SDL_HitTestResult;
 
 /**

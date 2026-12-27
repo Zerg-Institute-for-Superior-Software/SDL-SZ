@@ -9,6 +9,7 @@ if(WIN32)
             borderless_nccalcsize_maximize
             pointer_pen_and_mouse_handling
             keyboard_focus_resync_nonzero_windowid
+            transparent_hit_region
             borderless_resize_modal_with_text_input
             captured_rbuttonup_outside_client_no_context_menu
     )

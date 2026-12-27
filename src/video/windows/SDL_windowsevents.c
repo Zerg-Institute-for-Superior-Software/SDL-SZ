@@ -3111,6 +3111,8 @@ LRESULT CALLBACK WIN_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 case SDL_HITTEST_RESIZE_LEFT:
                     POST_HIT_TEST(HTLEFT);
 #undef POST_HIT_TEST
+                case SDL_HITTEST_TRANSPARENT:
+                    return HTTRANSPARENT;
                 case SDL_HITTEST_NORMAL:
                     return HTCLIENT;
                 }

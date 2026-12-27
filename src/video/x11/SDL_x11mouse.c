@@ -589,6 +589,7 @@ void X11_InitMouse(SDL_VideoDevice *_this)
         case SDL_HITTEST_RESIZE_BOTTOM: sys_cursors[r] = X11_CreateSystemCursor(SDL_SYSTEM_CURSOR_S_RESIZE); break;
         case SDL_HITTEST_RESIZE_BOTTOMLEFT: sys_cursors[r] = X11_CreateSystemCursor(SDL_SYSTEM_CURSOR_SW_RESIZE); break;
         case SDL_HITTEST_RESIZE_LEFT: sys_cursors[r] = X11_CreateSystemCursor(SDL_SYSTEM_CURSOR_W_RESIZE); break;
+        default: break;
         }
         r++;
     }
@@ -610,7 +611,7 @@ void X11_QuitMouse(SDL_VideoDevice *_this)
 
 void X11_SetHitTestCursor(SDL_HitTestResult rc)
 {
-    if (rc == SDL_HITTEST_NORMAL || rc == SDL_HITTEST_DRAGGABLE) {
+    if (rc < SDL_HITTEST_RESIZE_TOPLEFT || rc > SDL_HITTEST_RESIZE_LEFT) {
         SDL_RedrawCursor();
     } else {
         X11_ShowCursor(sys_cursors[rc]);

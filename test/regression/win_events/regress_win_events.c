@@ -417,6 +417,35 @@ static SDL_HitTestResult SDLCALL BorderlessResizeHitTest(SDL_Window *win, const 
     return SDL_HITTEST_RESIZE_RIGHT;
 }
 
+static SDL_HitTestResult SDLCALL ReturnHitRegion(SDL_Window *window, const SDL_Point *point, void *userdata)
+{
+    return *(const SDL_HitTestResult *)userdata;
+}
+
+static void transparent_hit_region(void)
+{
+    SDL_Window *window;
+    HWND hwnd = CreateHiddenWindow(SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE, &window);
+    SDL_HitTestResult result = SDL_HITTEST_NORMAL;
+    POINT pt = { 10, 10 };
+    LPARAM location;
+
+    REQUIRE(ClientToScreen(hwnd, &pt));
+    location = MAKELPARAM(pt.x, pt.y);
+    REQUIRE(SDL_SetWindowHitTest(window, ReturnHitRegion, &result));
+    CHECK_INT(SendMessage(hwnd, WM_NCHITTEST, 0, location), HTCLIENT);
+    result = SDL_HITTEST_TRANSPARENT;
+    CHECK_INT(SendMessage(hwnd, WM_NCHITTEST, 0, location), HTTRANSPARENT);
+    result = SDL_HITTEST_RESIZE_LEFT;
+    CHECK_INT(SendMessage(hwnd, WM_NCHITTEST, 0, location), HTLEFT);
+    result = SDL_HITTEST_DRAGGABLE;
+    if (!SDL_GetGlobalMouseState(NULL, NULL)) {
+        CHECK_INT(SendMessage(hwnd, WM_NCHITTEST, 0, location), HTCAPTION);
+    }
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 static void borderless_resize_modal_with_text_input(void)
 {
     SDL_Window *window;
@@ -517,6 +546,7 @@ static const RegressionCase cases[] = {
     { "borderless_nccalcsize_maximize", borderless_nccalcsize_maximize },
     { "pointer_pen_and_mouse_handling", pointer_pen_and_mouse_handling },
     { "keyboard_focus_resync_nonzero_windowid", keyboard_focus_resync_nonzero_windowid },
+    { "transparent_hit_region", transparent_hit_region },
     { "borderless_resize_modal_with_text_input", borderless_resize_modal_with_text_input },
     { "captured_rbuttonup_outside_client_no_context_menu", captured_rbuttonup_outside_client_no_context_menu },
     { NULL, NULL }

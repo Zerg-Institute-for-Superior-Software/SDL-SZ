@@ -1484,6 +1484,8 @@ void Wayland_InitMouse(SDL_VideoData *data)
         case SDL_HITTEST_RESIZE_LEFT:
             sys_cursors[r] = Wayland_CreateSystemCursor(SDL_SYSTEM_CURSOR_W_RESIZE);
             break;
+        default:
+            break;
         }
         r++;
     }
@@ -1548,7 +1550,7 @@ void Wayland_UpdatePointerCursor(Wayland_Seat *seat)
             if (!seat->pointer.relative_pointer || !mouse->relative_mode_hide_cursor) {
                 const SDL_HitTestResult rc = pointer_focus->hit_test_result;
 
-                if (seat->pointer.relative_pointer || rc == SDL_HITTEST_NORMAL || rc == SDL_HITTEST_DRAGGABLE) {
+                if (seat->pointer.relative_pointer || rc < SDL_HITTEST_RESIZE_TOPLEFT || rc > SDL_HITTEST_RESIZE_LEFT) {
                     SetCursorState(&seat->pointer.cursor_state, &obj, pointer_focus, seat->pointer.enter_serial, mouse->cur_cursor);
                 } else {
                     SetCursorState(&seat->pointer.cursor_state, &obj, pointer_focus, seat->pointer.enter_serial, sys_cursors[rc]);
