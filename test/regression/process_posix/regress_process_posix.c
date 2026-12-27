@@ -14,6 +14,9 @@
 
 #include <errno.h>
 #include <spawn.h>
+#ifdef SDL_PLATFORM_CYGWIN
+#include <pthread.h>
+#endif
 #ifdef SDL_PLATFORM_LINUX
 #include <sys/prctl.h>
 #endif
@@ -637,7 +640,11 @@ typedef struct SecondProcess
     SDL_Process *process;
 } SecondProcess;
 
+#ifdef SDL_PLATFORM_CYGWIN
+static void *CreateSecondProcess(void *userdata)
+#else
 static int SDLCALL CreateSecondProcess(void *userdata)
+#endif
 {
     const char *args[] = { program, "--child", "sleep", "20000", "0", NULL };
     SecondProcess *second = (SecondProcess *)userdata;
@@ -670,7 +677,11 @@ static void CheckInheritedPipe(bool background)
     SecondProcess second = { background, NULL };
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_Process *first;
+#ifdef SDL_PLATFORM_CYGWIN
+    pthread_t thread;
+#else
     SDL_Thread *thread;
+#endif
 
     REQUIRE(props != 0);
     main_thread = SDL_GetCurrentThreadID();
@@ -680,15 +691,24 @@ static void CheckInheritedPipe(bool background)
     REQUIRE(second_has_descriptors && first_has_pipe && second_is_created);
 
     spawn_hook = WaitForPipeOfFirstProcess;
+#ifdef SDL_PLATFORM_CYGWIN
+    /* Cygwin needs a POSIX thread context to fork the background launcher reliably. */
+    REQUIRE(pthread_create(&thread, NULL, CreateSecondProcess, &second) == 0);
+#else
     thread = SDL_CreateThread(CreateSecondProcess, "second", &second);
     REQUIRE(thread != NULL);
+#endif
     REQUIRE(SDL_WaitSemaphoreTimeout(second_has_descriptors, 5000));
 
     pipe_hook = WaitForSecondProcess;
     SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
     first = SDL_CreateProcessWithProperties(props);
+#ifdef SDL_PLATFORM_CYGWIN
+    REQUIRE(pthread_join(thread, NULL) == 0);
+#else
     SDL_WaitThread(thread, NULL);
+#endif
     pipe_hook = NULL;
     REQUIRE(first && second.process);
 
