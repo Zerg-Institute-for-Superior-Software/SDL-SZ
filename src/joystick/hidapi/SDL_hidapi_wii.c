@@ -1501,8 +1501,9 @@ static void HandleWiiRemoteIRData(SDL_DriverWii_Context *ctx, const WiiButtonDat
         return;
     }
 
-    position_x = 1.0f - (middle_x / (float)WII_IR_X_MAX);
-    position_y = middle_y / (float)WII_IR_Y_MAX;
+    // Keep the midpoint in sensor units. Half-pixels are exact, even with x87 intermediates.
+    position_x = (float)WII_IR_X_MAX - middle_x;
+    position_y = middle_y;
 
     if (!ctx->m_bIRHasLastPosition) {
         ctx->m_fLastPosition[0] = position_x;
@@ -1511,8 +1512,8 @@ static void HandleWiiRemoteIRData(SDL_DriverWii_Context *ctx, const WiiButtonDat
         return;
     }
 
-    const float dx = (position_x - ctx->m_fLastPosition[0]) * (float)WII_IR_X_MAX;
-    const float dy = (position_y - ctx->m_fLastPosition[1]) * (float)WII_IR_Y_MAX;
+    const float dx = position_x - ctx->m_fLastPosition[0];
+    const float dy = position_y - ctx->m_fLastPosition[1];
     ctx->m_fLastPosition[0] = position_x;
     ctx->m_fLastPosition[1] = position_y;
 
