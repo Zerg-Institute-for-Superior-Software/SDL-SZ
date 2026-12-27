@@ -1289,11 +1289,11 @@ static bool FR_ParseAndValidateBuffer(const Uint8 *data, size_t len, bool build_
     }
     const Uint32 version = ReadU32LE(data + 8);
     if (version != SDLREC_VERSION) {
-        return SDL_SetError("Unsupported flight recording format version: %u", version);
+        return SDL_SetError("Unsupported flight recording format version: %" SDL_PRIu32, version);
     }
     const Uint32 header_size = ReadU32LE(data + 12);
     if (header_size != SDLREC_HEADER_SIZE) {
-        return SDL_SetError("Invalid flight recording header size: %u", header_size);
+        return SDL_SetError("Invalid flight recording header size: %" SDL_PRIu32, header_size);
     }
     const Uint32 expected_hdr_crc = ReadU32LE(data + 60);
     const Uint32 actual_hdr_crc = SDL_crc32(0, data, 60);
@@ -1313,7 +1313,7 @@ static bool FR_ParseAndValidateBuffer(const Uint8 *data, size_t len, bool build_
         return SDL_SetError("Invalid flight recording performance frequency (0)");
     }
     if (app_name_len > SDLREC_MAX_APP_NAME_LEN) {
-        return SDL_SetError("Invalid flight recording app_name_len (%u)", app_name_len);
+        return SDL_SetError("Invalid flight recording app_name_len (%" SDL_PRIu32 ")", app_name_len);
     }
     if ((size_t)header_size + (size_t)app_name_len > len) {
         return SDL_SetError("Flight recording truncated inside app name");
@@ -1409,7 +1409,7 @@ static bool FR_ParseAndValidateBuffer(const Uint8 *data, size_t len, bool build_
             pos += 4u;
             if (ev_type == SDL_EVENT_POLL_SENTINEL || ev_type > SDL_EVENT_LAST) {
                 FR_DestroyReplayPlan(plan);
-                return SDL_SetError("Invalid event type (0x%x) in flight recording", ev_type);
+                return SDL_SetError("Invalid event type (0x%" SDL_PRIx32 ") in flight recording", ev_type);
             }
             Uint64 ev_ts = 0;
             Uint64 raw_len64 = 0;

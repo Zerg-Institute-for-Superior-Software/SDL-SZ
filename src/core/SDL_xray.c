@@ -1220,7 +1220,7 @@ static void PbWriteBytes(ProtoBufWriter *w, Uint32 field_num, const void *bytes,
 {
     PbWriteTag(w, field_num, 2u);
     PbWriteVarint(w, (Uint64)len);
-    if (w->len + len <= w->cap) {
+    if (w->len <= w->cap && len <= w->cap - w->len) {
         if (len > 0) {
             SDL_memcpy(w->data + w->len, bytes, len);
             w->len += len;
@@ -1245,7 +1245,7 @@ static void PbWriteDouble(ProtoBufWriter *w, Uint32 field_num, double val)
     for (int i = 0; i < 8; ++i) {
         le[i] = (Uint8)((bits >> (i * 8)) & 0xFFu);
     }
-    if (w->len + 8 <= w->cap) {
+    if (w->len <= w->cap && sizeof(le) <= w->cap - w->len) {
         SDL_memcpy(w->data + w->len, le, 8);
         w->len += 8;
     } else {

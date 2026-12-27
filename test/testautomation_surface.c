@@ -12968,7 +12968,7 @@ static int SDLCALL surface_testDuplicateIdentical(void *arg)
                     }
                     SDL_GetSurfaceBlendMode(copy, &blend_mode);
                     if (blend_mode != settings[j].blend_mode) {
-                        SDLTest_AssertCheck(false, "%s: blend mode, expected: 0x%x, got: 0x%x", name, settings[j].blend_mode, blend_mode);
+                        SDLTest_AssertCheck(false, "%s: blend mode, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32, name, settings[j].blend_mode, blend_mode);
                     }
                     SDL_GetSurfaceColorMod(copy, &r, &g, &b);
                     SDL_GetSurfaceAlphaMod(copy, &a);
