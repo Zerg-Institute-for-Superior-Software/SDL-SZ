@@ -555,6 +555,8 @@ def spec_to_job(spec: JobSpec, key: str, trackmem_symbol_names: bool, ctest_args
                     "libunwind-dev",  # For SDL_test memory tracking
                 ))
                 if spec.dawn_webgpu:
+                    # Give Dawn a working Vulkan adapter for upload and readback tests on headless runners.
+                    job.apt_packages.append("mesa-vulkan-drivers")
                     job.cmake_arguments.append("-DDawn_DIR=${Dawn_DIR}")
                     job.setup_dawn = True
                     job.cmake_arguments.append("-DSDL_WEBGPU=ON")
