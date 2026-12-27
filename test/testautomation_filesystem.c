@@ -6,13 +6,14 @@
 #include "testautomation_suites.h"
 #include "testautomation_memory.h"
 
-#if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
-#define HAVE_LINKS
-#include <sys/stat.h>
-#include <unistd.h>
-#elif defined(SDL_PLATFORM_WIN32)
+// Cygwin defines both platform macros, but SDL uses its Win32 filesystem backend.
+#if defined(SDL_PLATFORM_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
+#define HAVE_POSIX_FILESYSTEM
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #define FILESYSTEM_TEST_ROOT "testautomation_filesystem"
@@ -79,7 +80,7 @@ static bool CreateWindowsSymbolicLink(const char *target, const char *path)
 /* Creates another name for a file or directory, or returns false if that isn't possible here */
 static bool CreateLink(const char *target, const char *path, bool symbolic)
 {
-#ifdef HAVE_LINKS
+#ifdef HAVE_POSIX_FILESYSTEM
     if ((symbolic ? symlink(target, path) : link(target, path)) == 0) {
         return true;
     }
@@ -648,7 +649,7 @@ static int SDLCALL filesystem_testCreateTempDirectory(void *arg)
     SDLTest_AssertCheck(SDL_GetPathInfo(dir1, &info), "Verify SDL_GetPathInfo() succeeds on temp directory");
     SDLTest_AssertCheck(info.type == SDL_PATHTYPE_DIRECTORY, "Verify created temp path is a directory");
 
-#if defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE)
+#ifdef HAVE_POSIX_FILESYSTEM
     {
         struct stat st;
         SDLTest_AssertCheck(stat(dir1, &st) == 0, "Verify stat() succeeds on temp directory");
