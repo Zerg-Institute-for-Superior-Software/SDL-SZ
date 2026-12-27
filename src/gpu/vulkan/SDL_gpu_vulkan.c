@@ -7638,6 +7638,12 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     inputAssemblyStateCreateInfo.pNext = NULL;
     inputAssemblyStateCreateInfo.flags = 0;
     inputAssemblyStateCreateInfo.primitiveRestartEnable = VK_FALSE;
+    if (createinfo->props &&
+        (createinfo->primitive_type == SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP ||
+         createinfo->primitive_type == SDL_GPU_PRIMITIVETYPE_LINESTRIP) &&
+        SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VULKAN_PRIMITIVE_RESTART_BOOLEAN, false)) {
+        inputAssemblyStateCreateInfo.primitiveRestartEnable = VK_TRUE;
+    }
     inputAssemblyStateCreateInfo.topology = SDLToVK_PrimitiveType[createinfo->primitive_type];
 
     graphicsPipeline->primitiveType = createinfo->primitive_type;

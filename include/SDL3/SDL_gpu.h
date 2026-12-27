@@ -3226,6 +3226,10 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUComputePipeline * SDLCALL SDL_CreateGPU
  * - `SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER`: an
  *   SDL_GPUPipelineCache pointer to load from and store compiled pipeline
  *   state into.
+ * - `SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VULKAN_PRIMITIVE_RESTART_BOOLEAN`:
+ *   on Vulkan, use 0xffff for 16-bit indices or 0xffffffff for 32-bit indices
+ *   to start a new triangle or line strip. Defaults to false, so these values
+ *   remain ordinary indices. This property has no effect on list primitives.
  *
  * \param device a GPU Context.
  * \param createinfo a struct describing the state of the graphics pipeline to
@@ -3246,6 +3250,7 @@ SDL_NODISCARD extern SDL_DECLSPEC SDL_GPUGraphicsPipeline * SDLCALL SDL_CreateGP
 
 #define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING "SDL.gpu.graphicspipeline.create.name"
 #define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_PIPELINE_CACHE_POINTER "SDL.gpu.graphicspipeline.create.pipeline_cache"
+#define SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VULKAN_PRIMITIVE_RESTART_BOOLEAN "SDL.gpu.graphicspipeline.create.vulkan.primitive_restart"
 
 /**
  * Creates a pipeline cache object for persisting compiled pipeline state.

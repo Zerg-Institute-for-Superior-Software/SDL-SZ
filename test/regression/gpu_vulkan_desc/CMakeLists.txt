@@ -38,6 +38,7 @@ add_sdl_regression_test(gpu_vulkan_desc
         command_pool_and_buffer_debug_names
         pipeline_cache_roundtrip
         transient_texture_usage_and_memory
+        strip_restart
         gpu_based_validation_instance_feature
 )
 

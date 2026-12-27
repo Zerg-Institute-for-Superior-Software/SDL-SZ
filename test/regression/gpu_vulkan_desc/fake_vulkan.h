@@ -100,6 +100,7 @@ static struct
     int num_named_command_buffers;
     char last_command_pool_name[256];
     char last_command_buffer_name[256];
+    VkBool32 primitive_restart;
     VkPipelineCache last_graphics_pipeline_cache;
     VkPipelineCache last_compute_pipeline_cache;
     size_t last_pipeline_cache_initial_size;
@@ -356,6 +357,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateGraphicsPipelines(VkDevice de
     if (cache != VK_NULL_HANDLE) {
         FakeFind(VK_OBJECT_TYPE_PIPELINE_CACHE, FAKE_HANDLE(cache));
     }
+    fake.primitive_restart = infos->pInputAssemblyState->primitiveRestartEnable;
     fake.last_graphics_pipeline_cache = cache;
     return FakeCreatePipeline("vkCreateGraphicsPipelines", infos->layout, pipelines);
 }

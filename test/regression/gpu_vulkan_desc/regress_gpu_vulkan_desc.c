@@ -2699,6 +2699,51 @@ static void transient_texture_usage_and_memory(void)
 }
 
 /* Opt-in GPU-based validation chains VkValidationFeaturesEXT with GPU_ASSISTED_EXT (#12028). */
+static void strip_restart(void)
+{
+    SDL_GPUDevice *device = CreateDevice();
+    SDL_GPUShaderCreateInfo2 shader;
+    SDL_GPUColorTargetDescription target;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    int mode, primitive;
+
+    REQUIRE(props != 0);
+    SDL_zero(info);
+    SDL_zero(shader);
+    shader.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+    info.vertex_shader = CreateShader(device, &shader);
+    shader.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    info.fragment_shader = CreateShader(device, &shader);
+    REQUIRE(info.vertex_shader && info.fragment_shader);
+    SDL_zero(target);
+    target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.target_info.color_target_descriptions = &target;
+    info.target_info.num_color_targets = 1;
+
+    for (mode = 0; mode < 3; ++mode) {
+        if (mode) {
+            info.props = props;
+            REQUIRE(SDL_SetBooleanProperty(props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_VULKAN_PRIMITIVE_RESTART_BOOLEAN, mode == 1));
+        }
+        for (primitive = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST; primitive <= SDL_GPU_PRIMITIVETYPE_POINTLIST; ++primitive) {
+            SDL_GPUGraphicsPipeline *pipeline;
+            const bool strip = primitive == SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP || primitive == SDL_GPU_PRIMITIVETYPE_LINESTRIP;
+            info.primitive_type = (SDL_GPUPrimitiveType)primitive;
+            pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+            REQUIRE(pipeline != NULL);
+            CHECK_INT(fake.primitive_restart, (mode == 1 && strip) ? VK_TRUE : VK_FALSE);
+            SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+        }
+    }
+    SDL_DestroyProperties(props);
+    SDL_ReleaseGPUShader(device, info.vertex_shader);
+    SDL_ReleaseGPUShader(device, info.fragment_shader);
+    SDL_DestroyGPUDevice(device);
+    CHECK_INT(fake.num_errors, 0);
+    SDL_Quit();
+}
+
 static void gpu_based_validation_instance_feature(void)
 {
     SDL_PropertiesID props;
@@ -2787,6 +2832,7 @@ static const RegressionCase cases[] = {
     { "command_pool_and_buffer_debug_names", command_pool_and_buffer_debug_names },
     { "pipeline_cache_roundtrip", pipeline_cache_roundtrip },
     { "transient_texture_usage_and_memory", transient_texture_usage_and_memory },
+    { "strip_restart", strip_restart },
     { "gpu_based_validation_instance_feature", gpu_based_validation_instance_feature },
     { NULL, NULL }
 };
