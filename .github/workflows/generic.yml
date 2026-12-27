@@ -99,6 +99,23 @@ jobs:
         with:
           arch: ${{ matrix.platform.msvc-vcvars-arch }}
           sdk: ${{ matrix.platform.msvc-vcvars-sdk }}
+      - name: 'Set up clang-cl for the Visual Studio 2026 standard library'
+        if: ${{ startsWith(matrix.platform.key, 'msvc-clang-') }}
+        shell: pwsh
+        run: |
+          if ((clang-cl --version | Select-Object -First 1) -match 'clang version (\d+)' -and [int]$Matches[1] -ge 22) {
+            exit 0
+          }
+          $dir = Join-Path $env:RUNNER_TEMP "llvm22"
+          $archive = Join-Path $env:RUNNER_TEMP "LLVM-22.1.8-win64.exe"
+          curl.exe --fail --location --silent --show-error --retry 2 "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe" -o $archive
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne "16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c") {
+            throw "LLVM archive checksum mismatch"
+          }
+          7z x -y "-o$dir" $archive 'bin\*' 'lib\clang\*'
+          if ($LASTEXITCODE) { exit 1 }
+          "$dir\bin" >> $env:GITHUB_PATH
       - name: 'Set up Google Dawn SDK'
         uses: ./.github/actions/setup-dawn
         if: ${{ matrix.platform.setup-dawn }}
