@@ -31,7 +31,7 @@
     (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && \
     ((defined(_MSC_VER) && !defined(__clang__) && (_MSC_VER >= 1920)) || \
      (defined(__clang__) && (__clang_major__ >= 7) && (defined(SDL_HAS_TARGET_ATTRIBS) || defined(__VPCLMULQDQ__))) || \
-     (defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 8) && (defined(SDL_HAS_TARGET_ATTRIBS) || defined(__VPCLMULQDQ__))))
+     (defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER) && (__GNUC__ >= 8) && (defined(SDL_HAS_TARGET_ATTRIBS) || defined(__VPCLMULQDQ__))))
 #define SDL_SIMD_DISPATCH_HAS_VPCLMULQDQ 1
 #endif
 
@@ -1154,6 +1154,9 @@ static void SDL_TARGETING("avx512f") simd_audio_f32_to_s16_avx512f(Sint16 *dst, 
     }
 }
 
+// Intel Classic supports the AVX-512F target but rejects BW and VL attributes.
+#ifndef __INTEL_COMPILER
+#define SDL_SIMD_DISPATCH_HAS_AVX512BW_VL 1
 static void SDL_TARGETING("avx512f,avx512bw,avx512vl") simd_swizzle_rgba32_avx512bw(Uint8 *dst, const Uint8 *src, size_t num_pixels, const Uint8 map[4])
 {
     size_t i = 0;
@@ -1255,6 +1258,7 @@ static void SDL_TARGETING("avx512f,avx512bw,avx512vl,avx2") simd_yuv420_to_rgba3
 #endif
 }
 
+#endif /* !__INTEL_COMPILER */
 #endif /* SDL_AVX512F_INTRINSICS */
 
 /* ========================================================================= */
@@ -1595,12 +1599,14 @@ static void simd_select_dispatch_table(SDL_SIMDDispatchTable *tbl)
         tbl->fn_colorkey_copy32 = simd_colorkey_copy32_avx512f;
         tbl->fn_audio_f32_to_s16 = simd_audio_f32_to_s16_avx512f;
         tbl->fn_stream_copy = simd_stream_copy_avx512f;
+#ifdef SDL_SIMD_DISPATCH_HAS_AVX512BW_VL
         if (SDL_HasAVX512BW() && SDL_HasAVX512VL()) {
             tbl->fn_swizzle_rgba32 = simd_swizzle_rgba32_avx512bw;
             if (SDL_HasAVX2()) {
                 tbl->fn_yuv420_to_rgba32_row = simd_yuv420_to_rgba32_avx512bw;
             }
         }
+#endif
     }
 #endif
 

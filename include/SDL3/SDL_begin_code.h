@@ -382,6 +382,16 @@
 #  endif
 #endif
 
+// The N-Gage C++ toolchain preprocesses with Clang but compiles with GCC 2.
+#if defined(__NGAGE__) && defined(__cplusplus)
+#ifndef SDL_HAS_BUILTIN
+#define SDL_HAS_BUILTIN(x) 0
+#endif
+#ifndef SDL_HAS_EXTENSION
+#define SDL_HAS_EXTENSION(x) 0
+#endif
+#endif
+
 #ifndef SDL_HAS_BUILTIN
 #ifdef __has_builtin
 #define SDL_HAS_BUILTIN(x) __has_builtin(x)
@@ -409,7 +419,9 @@
 #endif
 
 #ifndef SDL_ENUM_DEPRECATED
-#  if (defined(__cplusplus) && __cplusplus >= 201402L) || \
+#  if defined(__NGAGE__) && defined(__cplusplus)
+#    define SDL_ENUM_DEPRECATED(value) value
+#  elif (defined(__cplusplus) && __cplusplus >= 201402L) || \
        (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #    define SDL_ENUM_DEPRECATED(value) value [[deprecated]]
 #  elif SDL_HAS_EXTENSION(enumerator_attributes) || (defined(__GNUC__) && (__GNUC__ >= 6))

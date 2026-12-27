@@ -26,12 +26,15 @@
 #if defined(SDL_PLATFORM_WINDOWS)
 #include "../core/windows/SDL_windows.h"
 #elif defined(SDL_PLATFORM_UNIX) || defined(SDL_PLATFORM_APPLE) || defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_EMSCRIPTEN)
-#define SDL_JAILED_STORAGE_POSIX 1
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+// Some Unix-like targets lack the descriptor-relative operations needed for confinement.
+#if defined(O_DIRECTORY) && defined(O_NOFOLLOW) && defined(O_CLOEXEC) && defined(AT_SYMLINK_NOFOLLOW) && defined(AT_REMOVEDIR)
+#define SDL_JAILED_STORAGE_POSIX 1
+#endif
 #if defined(SDL_PLATFORM_LINUX)
 #include <sys/syscall.h>
 #endif
@@ -69,6 +72,7 @@ typedef struct JailedStorageData
  * Strict Path Sanitization & Escape Detection (Cross-Platform)
  * ============================================================================ */
 
+#if defined(SDL_PLATFORM_WINDOWS) || defined(SDL_JAILED_STORAGE_POSIX)
 static bool Jailed_IsWindowsReservedName(const char *comp, size_t len)
 {
     /* Strip optional trailing extension (e.g. "CON.txt", "nul.dat", "CON .txt") */
@@ -217,6 +221,8 @@ static bool Jailed_ParsePath(
 
     return true;
 }
+
+#endif // SDL_PLATFORM_WINDOWS || SDL_JAILED_STORAGE_POSIX
 
 static bool Jailed_RequireCap(JailedStorageData *jail, SDL_StorageCapabilityFlags required)
 {

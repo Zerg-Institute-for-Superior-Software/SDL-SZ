@@ -246,7 +246,7 @@
 #include <SDL3/SDL_intrin.h>
 
 /* Unaligned x86 SIMD pointer types for strict-alignment/UBSan-clean unaligned loads & stores */
-#if (defined(__GNUC__) && (__GNUC__ >= 7)) || (defined(__clang__) && (__clang_major__ >= 8))
+#if (defined(__GNUC__) && (__GNUC__ >= 7) && !defined(__INTEL_COMPILER)) || (defined(__clang__) && (__clang_major__ >= 8))
 #ifdef SDL_SSE2_INTRINSICS
 typedef __m128i_u SDL_m128i_u;
 #endif
@@ -342,9 +342,13 @@ extern bool SDLCALL SDL_WaitConditionTimeoutNS(SDL_Condition *cond, SDL_Mutex *m
 extern bool SDLCALL SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS);
 
 // Fast header-inline atomic loads for hot read-mostly internal flags
+#if defined(__ATOMIC_RELAXED) && defined(__ATOMIC_ACQUIRE) && !(defined(SDL_PLATFORM_NGAGE) && defined(__cplusplus))
+#define SDL_HAVE_ATOMIC_LOAD_N
+#endif
+
 SDL_FORCE_INLINE int SDL_AtomicLoadIntRelaxed(const SDL_AtomicInt *a)
 {
-#if defined(__GNUC__) || defined(__clang__)
+#ifdef SDL_HAVE_ATOMIC_LOAD_N
     return __atomic_load_n(&a->value, __ATOMIC_RELAXED);
 #elif defined(_MSC_VER)
     return *(const volatile int *)&a->value;
@@ -355,7 +359,7 @@ SDL_FORCE_INLINE int SDL_AtomicLoadIntRelaxed(const SDL_AtomicInt *a)
 
 SDL_FORCE_INLINE int SDL_AtomicLoadIntAcquire(const SDL_AtomicInt *a)
 {
-#if defined(__GNUC__) || defined(__clang__)
+#ifdef SDL_HAVE_ATOMIC_LOAD_N
     return __atomic_load_n(&a->value, __ATOMIC_ACQUIRE);
 #elif defined(_MSC_VER)
     int val = *(const volatile int *)&a->value;
@@ -368,7 +372,7 @@ SDL_FORCE_INLINE int SDL_AtomicLoadIntAcquire(const SDL_AtomicInt *a)
 
 SDL_FORCE_INLINE Uint32 SDL_AtomicLoadU32Relaxed(const SDL_AtomicU32 *a)
 {
-#if defined(__GNUC__) || defined(__clang__)
+#ifdef SDL_HAVE_ATOMIC_LOAD_N
     return __atomic_load_n(&a->value, __ATOMIC_RELAXED);
 #elif defined(_MSC_VER)
     return *(const volatile Uint32 *)&a->value;
@@ -379,7 +383,7 @@ SDL_FORCE_INLINE Uint32 SDL_AtomicLoadU32Relaxed(const SDL_AtomicU32 *a)
 
 SDL_FORCE_INLINE void *SDL_AtomicLoadPtrRelaxed(void *const *a)
 {
-#if defined(__GNUC__) || defined(__clang__)
+#ifdef SDL_HAVE_ATOMIC_LOAD_N
     return __atomic_load_n(a, __ATOMIC_RELAXED);
 #elif defined(_MSC_VER)
     return *(void *const volatile *)a;
@@ -390,7 +394,7 @@ SDL_FORCE_INLINE void *SDL_AtomicLoadPtrRelaxed(void *const *a)
 
 SDL_FORCE_INLINE void *SDL_AtomicLoadPtrAcquire(void *const *a)
 {
-#if defined(__GNUC__) || defined(__clang__)
+#ifdef SDL_HAVE_ATOMIC_LOAD_N
     return __atomic_load_n(a, __ATOMIC_ACQUIRE);
 #elif defined(_MSC_VER)
     void *val = *(void *const volatile *)a;
