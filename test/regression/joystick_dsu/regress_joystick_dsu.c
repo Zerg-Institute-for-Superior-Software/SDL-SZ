@@ -315,8 +315,14 @@ static void handshake_input_and_spoof_rejection(void)
 
     {
         struct sockaddr_in sub_from;
-        n = recv_udp_timeout(server_sock, rx, (int)sizeof(rx), &sub_from, 2000);
-        CHECK(n == DSU_DATA_REQ_SIZE);
+        /* Slow initialization can leave a periodic PORTS_INFO request ahead of the subscription. */
+        deadline = SDL_GetTicks() + 2000;
+        do {
+            const Uint64 now = SDL_GetTicks();
+            REQUIRE(now < deadline);
+            n = recv_udp_timeout(server_sock, rx, (int)sizeof(rx), &sub_from, (int)(deadline - now));
+        } while (n == DSU_PORTS_INFO_REQ_SIZE && read_u32_le(rx + 16) == DSU_MSG_PORTS_INFO);
+        REQUIRE(n == DSU_DATA_REQ_SIZE);
         CHECK(read_u32_le(rx + 16) == DSU_MSG_DATA);
         CHECK(rx[20] == 1 && rx[21] == 0);
     }

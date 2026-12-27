@@ -2773,8 +2773,12 @@ elseif(WINDOWS OR CYGWIN)
   )
   set(HAVE_SDL_STORAGE 1)
 
-  # Libraries for Win32 native and MinGW
-  sdl_link_dependency(base LIBS kernel32 user32 gdi32 winmm imm32 ole32 oleaut32 version uuid advapi32 setupapi shell32 hid mincore)
+  # Resolve POSIX socket functions before mincore can bind them to Winsock.
+  set(SDL_WINDOWS_LIBS kernel32 user32 gdi32 winmm imm32 ole32 oleaut32 version uuid advapi32 setupapi shell32 hid)
+  if(CYGWIN)
+    list(APPEND SDL_WINDOWS_LIBS cygwin)
+  endif()
+  sdl_link_dependency(base LIBS ${SDL_WINDOWS_LIBS} mincore)
 
   set(SDL_TIME_WINDOWS 1)
   sdl_glob_sources("${SDL3_SOURCE_DIR}/src/time/windows/*.c")
