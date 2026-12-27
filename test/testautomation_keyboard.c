@@ -163,7 +163,7 @@ static int SDLCALL keyboard_scancodeToKeycode(void *arg)
     int left;
 
     result = SDL_SCANCODE_TO_KEYCODE(SDL_SCANCODE_F1);
-    SDLTest_AssertCheck(result == SDLK_F1, "Verify result for SDL_SCANCODE_F1, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32, SDLK_F1, result);
+    SDLTest_AssertCheck(result == SDLK_F1, "Verify result for SDL_SCANCODE_F1, expected: 0x%" SDL_PRIx32 ", got: 0x%" SDL_PRIx32, (SDL_Keycode)SDLK_F1, result);
 
     for (left = 0; left <= 1; ++left) {
         const SDL_Keycode expected = left ? SDLK_LCTRL : SDLK_RCTRL;
@@ -668,7 +668,7 @@ static int SDLCALL keyboard_applicationLauncherKeys(void *arg)
 
         SDLTest_AssertCheck(SDL_SCANCODE_TO_KEYCODE(sc) == kc,
                             "Verify SDL_SCANCODE_TO_KEYCODE(%d) == 0x%" SDL_PRIx32 ", got 0x%" SDL_PRIx32,
-                            (int)sc, kc, SDL_SCANCODE_TO_KEYCODE(sc));
+                            (int)sc, kc, (SDL_Keycode)SDL_SCANCODE_TO_KEYCODE(sc));
         SDLTest_AssertCheck(mapped_key == kc,
                             "Verify SDL_GetKeyFromScancode(%d) == 0x%" SDL_PRIx32 ", got 0x%" SDL_PRIx32,
                             (int)sc, kc, mapped_key);

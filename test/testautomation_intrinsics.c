@@ -548,7 +548,7 @@ static int SDLCALL intrinsics_testSSE4_2(void *arg)
 
             for (i = 0; i < SDL_arraysize(references); ++i) {
                 Uint32 actual = calculate_crc32c_sse4_2(references[i].input);
-                SDLTest_AssertCheck(actual == references[i].crc32c, "CRC32-C(\"%s\")=0x%08x, got 0x%08x",
+                SDLTest_AssertCheck(actual == references[i].crc32c, "CRC32-C(\"%s\")=0x%08" SDL_PRIx32 ", got 0x%08" SDL_PRIx32,
                                     references[i].input, references[i].crc32c, actual);
             }
 

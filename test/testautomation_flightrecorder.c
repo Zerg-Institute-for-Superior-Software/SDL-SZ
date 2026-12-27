@@ -73,7 +73,7 @@ static int SDLCALL flightrecorder_testEventRecordReplay(void *arg)
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     user_type = SDL_RegisterEvents(1);
-    SDLTest_AssertCheck(user_type >= SDL_EVENT_USER, "Registered user event type: 0x%x", user_type);
+    SDLTest_AssertCheck(user_type >= SDL_EVENT_USER, "Registered user event type: 0x%" SDL_PRIx32, user_type);
 
     rec_io = SDL_IOFromDynamicMem();
     SDLTest_AssertCheck(rec_io != NULL, "Created dynamic memory IOStream for recording");
