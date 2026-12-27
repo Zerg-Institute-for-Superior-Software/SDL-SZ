@@ -25,6 +25,7 @@ add_sdl_regression_test(kmsdrm
         mode_blobs_are_destroyed
         hidden_cursor
         vulkan_displays
+        vulkan_modes
         vulkan_planes
         vulkan_planes_in_use
         windows_of_different_sizes

@@ -1858,6 +1858,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetDisplayModePropertiesKHR(VkPhysi
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateDisplayModeKHR(VkPhysicalDevice device, VkDisplayKHR display, const VkDisplayModeCreateInfoKHR *info, const VkAllocationCallbacks *allocator, VkDisplayModeKHR *mode)
 {
+    ++fakekms.custom_mode_attempts;
+    if (fakekms.allow_custom_mode) {
+        *mode = VULKAN_MODE(3);
+        return VK_SUCCESS;
+    }
     return VK_ERROR_INITIALIZATION_FAILED;
 }
 
@@ -1880,6 +1885,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetDisplayPlaneSupportedDisplaysKHR
 static VKAPI_ATTR VkResult VKAPI_CALL fake_vkGetDisplayPlaneCapabilitiesKHR(VkPhysicalDevice device, VkDisplayModeKHR mode, uint32_t plane, VkDisplayPlaneCapabilitiesKHR *caps)
 {
     SDL_zerop(caps);
+    caps->maxSrcExtent.width = fakekms.max_plane_width ? fakekms.max_plane_width : 4096;
+    caps->maxSrcExtent.height = 4096;
+    caps->maxDstExtent = caps->maxSrcExtent;
     caps->supportedAlpha = fakekms.vulkan_planes[plane].supported_alpha;
     return VK_SUCCESS;
 }
@@ -1890,6 +1898,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_vkCreateDisplayPlaneSurfaceKHR(VkInst
         ReportError("a Vulkan surface with an alpha mode that its plane doesn't support");
     }
     fakekms.vulkan_surface_plane = (int)info->planeIndex;
+    fakekms.vulkan_surface_mode = (int)((uintptr_t)info->displayMode - (uintptr_t)VULKAN_MODE(0));
     fakekms.vulkan_surface_w = (int)info->imageExtent.width;
     fakekms.vulkan_surface_h = (int)info->imageExtent.height;
     ++fakekms.num_vulkan_surfaces;

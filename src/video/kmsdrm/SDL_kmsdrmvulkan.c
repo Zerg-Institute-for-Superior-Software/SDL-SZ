@@ -203,19 +203,17 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     VkExtent2D image_size;
     VkDisplayKHR display;
     VkDisplayModeKHR display_mode = (VkDisplayModeKHR)0;
-    VkDisplayModePropertiesKHR display_mode_props = { 0 };
-    VkDisplayModeParametersKHR new_mode_parameters = { { 0, 0 }, 0 };
     // Prefer a plane that supports per-pixel alpha.
     VkDisplayPlaneAlphaFlagBitsKHR alpha_mode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
 
     VkResult result;
     bool ret = false;
     bool valid_gpu = false;
-    bool mode_found = false;
     bool plane_supports_display = false;
 
     // Get the display index from the display being used by the window.
-    int display_index = SDL_GetDisplayIndex(SDL_GetDisplayForWindow(window));
+    const SDL_DisplayID display_id = SDL_GetDisplayForWindow(window);
+    int display_index = SDL_GetDisplayIndex(display_id);
     int i, j;
 
     // Get the function pointers for the functions we will use.
@@ -373,54 +371,52 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     /* Sort the modes so that larger refresh rates come first. */
     SDL_qsort(mode_props, mode_count, sizeof(*mode_props), display_mode_comparator);
 
-    /* Get a video mode equal to the window size among the predefined ones,
-       if possible.
-       REMEMBER: We have to get a small enough videomode for the window size,
-       because videomode determines how big the scanout region is and we can't
-       scanout a region bigger than the window (we would be reading past the
-       buffer, and Vulkan would give us a confusing VK_ERROR_SURFACE_LOST_KHR). */
-    for (i = 0; i < mode_count; i++) {
-        if (mode_props[i].parameters.visibleRegion.width == window->w &&
-            mode_props[i].parameters.visibleRegion.height == window->h) {
-            display_mode_props = mode_props[i];
-            mode_found = true;
+    // Prefer an exact predefined mode, then try a custom mode for the requested size.
+    if (window->w <= 0 || window->h <= 0) {
+        SDL_SetError("Invalid Vulkan display size");
+        goto clean;
+    }
+    image_size.width = window->w;
+    image_size.height = window->h;
+    for (i = 0; i < mode_count; ++i) {
+        const VkExtent2D region = mode_props[i].parameters.visibleRegion;
+        if (region.width == image_size.width && region.height == image_size.height) {
+            display_mode = mode_props[i].displayMode;
             break;
         }
     }
 
-    if (mode_found &&
-        display_mode_props.parameters.visibleRegion.width > 0 &&
-        display_mode_props.parameters.visibleRegion.height > 0) {
-        // Found a suitable mode among the predefined ones. Use that.
-        display_mode = display_mode_props.displayMode;
-    } else {
-
-        /* Couldn't find a suitable mode among the predefined ones, so try to create our own.
-           This won't work for some video chips atm (like Pi's VideoCore) so these are limited
-           to supported resolutions. Don't try to use "closest" resolutions either, because
-           those are often bigger than the window size, thus causing out-of-bunds scanout. */
-        new_mode_parameters.visibleRegion.width = window->w;
-        new_mode_parameters.visibleRegion.height = window->h;
-        /* SDL (and DRM, if we look at drmModeModeInfo vrefresh) uses plain integer Hz for
-           display mode refresh rate, but Vulkan expects higher precision. */
-        new_mode_parameters.refreshRate = (uint32_t)(window->current_fullscreen_mode.refresh_rate * 1000);
+    if (!display_mode) {
+        SDL_VideoDisplay *video_display = SDL_GetVideoDisplay(display_id);
+        if (!video_display || !video_display->internal) {
+            SDL_SetError("Vulkan display is no longer available");
+            goto clean;
+        }
+        const SDL_DisplayData *data = video_display->internal;
+        const drmModeModeInfo *current = data->mode.hdisplay ? &data->mode : &data->original_mode;
 
         SDL_zero(display_mode_create_info);
         display_mode_create_info.sType = VK_STRUCTURE_TYPE_DISPLAY_MODE_CREATE_INFO_KHR;
-        display_mode_create_info.parameters = new_mode_parameters;
-        result = vkCreateDisplayModeKHR(gpu,
-                                        display,
-                                        &display_mode_create_info,
-                                        NULL, &display_mode);
-        if (result != VK_SUCCESS) {
-            SDL_SetError("Vulkan couldn't find a predefined mode for that window size and couldn't create a suitable mode.");
-            goto clean;
+        display_mode_create_info.parameters.visibleRegion = image_size;
+        display_mode_create_info.parameters.refreshRate = window->current_fullscreen_mode.refresh_rate > 0 ?
+            (uint32_t)(window->current_fullscreen_mode.refresh_rate * 1000) : current->vrefresh * 1000;
+        result = vkCreateDisplayModeKHR(gpu, display, &display_mode_create_info, NULL, &display_mode);
+        if (result != VK_SUCCESS || !display_mode) {
+            // Fixed-mode panels may reject custom modes. The image must cover the entire scanout.
+            display_mode = VK_NULL_HANDLE;
+            for (i = 0; i < mode_count; ++i) {
+                const VkDisplayModeParametersKHR *mode = &mode_props[i].parameters;
+                if (mode->visibleRegion.width == current->hdisplay && mode->visibleRegion.height == current->vdisplay &&
+                    (!current->vrefresh || ((Uint64)mode->refreshRate + 500) / 1000 == current->vrefresh)) {
+                    display_mode = mode_props[i].displayMode;
+                    image_size = mode->visibleRegion;
+                    break;
+                }
+            }
         }
     }
-
-    // Just in case we get here without a display_mode.
-    if (!display_mode) {
-        SDL_SetError("Vulkan couldn't get a display mode.");
+    if (!display_mode || !image_size.width || !image_size.height) {
+        SDL_SetError("Vulkan couldn't create the requested mode or find the active display mode");
         goto clean;
     }
 
@@ -487,8 +483,12 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
 
         // Want a plane that supports the alpha mode we have chosen.
         SDL_zero(plane_caps);
-        vkGetDisplayPlaneCapabilitiesKHR(gpu, display_mode, i, &plane_caps);
-        if (plane_caps.supportedAlpha & alpha_mode) {
+        result = vkGetDisplayPlaneCapabilitiesKHR(gpu, display_mode, i, &plane_caps);
+        if (result == VK_SUCCESS && (plane_caps.supportedAlpha & alpha_mode) &&
+            image_size.width >= plane_caps.minSrcExtent.width && image_size.width <= plane_caps.maxSrcExtent.width &&
+            image_size.height >= plane_caps.minSrcExtent.height && image_size.height <= plane_caps.maxSrcExtent.height &&
+            image_size.width >= plane_caps.minDstExtent.width && image_size.width <= plane_caps.maxDstExtent.width &&
+            image_size.height >= plane_caps.minDstExtent.height && image_size.height <= plane_caps.maxDstExtent.height) {
             // Yep, this plane is alright.
             _plane = i;
             break;
@@ -504,9 +504,6 @@ bool KMSDRM_Vulkan_CreateSurface(SDL_VideoDevice *_this,
     /********************************************/
     // Let's finally create the Vulkan surface!
     /********************************************/
-
-    image_size.width = window->w;
-    image_size.height = window->h;
 
     SDL_zero(display_plane_surface_create_info);
     display_plane_surface_create_info.sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR;

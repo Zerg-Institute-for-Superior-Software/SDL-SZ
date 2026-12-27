@@ -85,6 +85,10 @@ typedef struct FakeKMS
     int num_vulkan_displays;
     int num_vulkan_planes;
     FakeKMSVulkanPlane vulkan_planes[FAKEKMS_MAX_VULKAN_PLANES];
+    bool allow_custom_mode;
+    int custom_mode_attempts;
+    int vulkan_surface_mode;
+    Uint32 max_plane_width;
     int num_vulkan_surfaces;
     int vulkan_surface_plane; /* the plane of the newest surface */
     int vulkan_surface_w;     /* its size, which can't change */

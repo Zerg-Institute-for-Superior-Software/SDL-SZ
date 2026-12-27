@@ -991,6 +991,44 @@ static void vulkan_displays(void)
     CHECK_INT(num_overflows, 0);
 }
 
+static void vulkan_modes(void)
+{
+    Init(SWAP_DOUBLE_BUFFERED);
+    SDL_Window *window = CreateWindow(SDL_WINDOW_VULKAN);
+    REQUIRE(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.vulkan_surface_mode, 2);
+    CHECK_INT(fakekms.vulkan_surface_w, 640);
+    CHECK_INT(fakekms.vulkan_surface_h, 480);
+    CHECK_INT(fakekms.custom_mode_attempts, 0);
+    SDL_DestroyWindow(window);
+
+    window = CreateWindow(SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN);
+    REQUIRE(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.vulkan_surface_w, window->w);
+    CHECK_INT(fakekms.vulkan_surface_h, window->h);
+    CHECK_INT(fakekms.custom_mode_attempts, 0);
+    SDL_DestroyWindow(window);
+
+    window = SDL_CreateWindow("", 800, 600, SDL_WINDOW_VULKAN);
+    REQUIRE(window != NULL);
+    fakekms.allow_custom_mode = true;
+    REQUIRE(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.custom_mode_attempts, 1);
+    CHECK_INT(fakekms.vulkan_surface_mode, 3);
+    CHECK_INT(fakekms.vulkan_surface_w, 800);
+    CHECK_INT(fakekms.vulkan_surface_h, 600);
+
+    fakekms.allow_custom_mode = false;
+    REQUIRE(CreateVulkanSurface(window));
+    CHECK_INT(fakekms.vulkan_surface_mode, 0);
+    CHECK_INT(fakekms.vulkan_surface_w, FAKEKMS_CONSOLE_W);
+    CHECK_INT(fakekms.vulkan_surface_h, FAKEKMS_CONSOLE_H);
+    fakekms.max_plane_width = 800;
+    CHECK(!CreateVulkanSurface(window));
+    SDL_DestroyWindow(window);
+    Quit();
+}
+
 /* A plane is good if it supports opaque surfaces, no matter what else it supports. */
 static void vulkan_planes(void)
 {
@@ -1656,6 +1694,7 @@ int main(int argc, char *argv[])
         { "mode_blobs_are_destroyed", mode_blobs_are_destroyed },
         { "hidden_cursor", hidden_cursor },
         { "vulkan_displays", vulkan_displays },
+        { "vulkan_modes", vulkan_modes },
         { "vulkan_planes", vulkan_planes },
         { "vulkan_planes_in_use", vulkan_planes_in_use },
         { "windows_of_different_sizes", windows_of_different_sizes },
