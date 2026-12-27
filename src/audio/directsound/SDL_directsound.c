@@ -152,7 +152,7 @@ static bool SetDSerror(const char *function, HRESULT code)
         break;
     }
 
-    return SDL_SetError("%s: %s (0x%lx)", function, error, (ULONG)code);
+    return SDL_SetError("%s: %s (0x%" SDL_PRIx32 ")", function, error, (Uint32)code);
 }
 
 static void DSOUND_FreeDeviceHandle(SDL_AudioDevice *device)

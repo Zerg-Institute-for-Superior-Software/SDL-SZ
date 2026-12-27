@@ -1479,7 +1479,7 @@ static bool GPUIO_ValidateTextureRegionAndSize(
         return SDL_SetError("GPU I/O texture uploads do not support multisample textures");
     }
     if (r->mip_level >= ti->num_levels || r->mip_level >= 32u) {
-        return SDL_SetError("Texture mip_level (%u) out of bounds (num_levels=%u)",
+        return SDL_SetError("Texture mip_level (%" SDL_PRIu32 ") out of bounds (num_levels=%" SDL_PRIu32 ")",
                             r->mip_level, ti->num_levels);
     }
 
@@ -1549,7 +1549,7 @@ static bool GPUIO_ValidateTextureRegionAndSize(
     }
 
     if (info->uncompressed_size != 0 && (Uint64)info->uncompressed_size != total_bytes) {
-        return SDL_SetError("Texture uncompressed_size (%u) does not match region byte size (%" SDL_PRIu64 ")",
+        return SDL_SetError("Texture uncompressed_size (%" SDL_PRIu32 ") does not match region byte size (%" SDL_PRIu64 ")",
                             info->uncompressed_size, total_bytes);
     }
 
@@ -3122,7 +3122,7 @@ bool SDL_LoadFileToGPUBufferAsync(
 
     const BufferCommonHeader *buf_hdr = (const BufferCommonHeader *)info->dst_buffer;
     if ((Uint64)info->dst_offset + (Uint64)info->uncompressed_size > (Uint64)buf_hdr->size) {
-        return SDL_SetError("Buffer upload range (offset=%u, size=%u) exceeds destination buffer size (%u)",
+        return SDL_SetError("Buffer upload range (offset=%" SDL_PRIu32 ", size=%" SDL_PRIu32 ") exceeds destination buffer size (%" SDL_PRIu32 ")",
                             info->dst_offset, info->uncompressed_size, buf_hdr->size);
     }
 
@@ -3168,7 +3168,7 @@ bool SDL_LoadFileToGPUBufferAsync(
         SDL_UnlockMutex(queue->lock);
         SDL_free(req->file_path);
         SDL_free(req);
-        return SDL_SetError("GPU I/O queue max_inflight_requests capacity (%u) exceeded",
+        return SDL_SetError("GPU I/O queue max_inflight_requests capacity (%" SDL_PRIu32 ") exceeded",
                             queue->max_inflight_requests);
     }
 
@@ -3244,7 +3244,7 @@ bool SDL_LoadFileToGPUTextureAsync(
         SDL_UnlockMutex(queue->lock);
         SDL_free(req->file_path);
         SDL_free(req);
-        return SDL_SetError("GPU I/O queue max_inflight_requests capacity (%u) exceeded",
+        return SDL_SetError("GPU I/O queue max_inflight_requests capacity (%" SDL_PRIu32 ") exceeded",
                             queue->max_inflight_requests);
     }
 

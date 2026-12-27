@@ -261,6 +261,7 @@ SDL_FORCE_INLINE Uint32 tri_div255_wide(Uint32 v)
     return (Uint32)(((Uint64)v * 0x80808081ULL) >> 39);
 }
 
+// Solid spans need no interpolation weights, and texture-only spans use just w0 and w1.
 #define TRIANGLE_BEGIN_LOOP                                                                            \
     {                                                                                                  \
         int y;                                                                                         \
@@ -270,9 +271,9 @@ SDL_FORCE_INLINE Uint32 tri_div255_wide(Uint32 v)
                                       w1_row + bias_w1, d0d2_y,                                        \
                                       w2_row + bias_w2, d1d0_y,                                        \
                                       dstrect.w, &x_start, &x_end)) {                                  \
-                Sint64 w0 = w0_row + (Sint64)x_start * d2d1_y;                                         \
-                Sint64 w1 = w1_row + (Sint64)x_start * d0d2_y;                                         \
-                Sint64 w2 = w2_row + (Sint64)x_start * d1d0_y;                                         \
+                Sint64 w0 SDL_UNUSED = w0_row + (Sint64)x_start * d2d1_y;                              \
+                Sint64 w1 SDL_UNUSED = w1_row + (Sint64)x_start * d0d2_y;                              \
+                Sint64 w2 SDL_UNUSED = w2_row + (Sint64)x_start * d1d0_y;                              \
                 Uint8 *dptr = (Uint8 *)dst_ptr + (ptrdiff_t)x_start * dstbpp;                          \
                 for (int x = x_start; x <= x_end;                                                      \
                      ++x, w0 += d2d1_y, w1 += d0d2_y, w2 += d1d0_y, dptr += dstbpp) {                  \
