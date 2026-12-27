@@ -27,7 +27,9 @@
 #include "SDL_dsujoystick_c.h"
 #include "../SDL_joystick_c.h"
 
-#ifdef SDL_PLATFORM_WINDOWS
+// Cygwin supplies POSIX sockets, whose fd_set and select conflict with Winsock.
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(__CYGWIN__)
+#define SDL_DSU_USE_WINSOCK 1
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN 1
 #endif
@@ -56,7 +58,7 @@ typedef int dsu_socket_t;
 #define DSU_TOUCHPAD_WIDTH          1920.0f
 #define DSU_TOUCHPAD_HEIGHT         943.0f
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET 0x9800000Cu
 #endif
@@ -129,7 +131,7 @@ static Sint16 DSU_ScaleTrigger(Uint8 value)
     return (Sint16)(((int)value * 257) - 32768);
 }
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
 typedef int (WSAAPI *PFN_WSAStartup)(WORD, LPWSADATA);
 typedef int (WSAAPI *PFN_WSACleanup)(void);
 typedef int (WSAAPI *PFN_WSAGetLastError)(void);
@@ -227,7 +229,7 @@ typedef struct DSU_Context
     int server_count;
     Uint16 client_port;
     SDL_Mutex *slots_mutex;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     DSU_WinsockAPI ws;
 #endif
 } DSU_Context;
@@ -256,7 +258,7 @@ static void DSU_JoystickQuit(void);
 
 static bool DSU_InitSockets(DSU_Context *ctx)
 {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     WSADATA wsa_data;
     ctx->ws.dll = SDL_LoadObject("ws2_32.dll");
     if (!ctx->ws.dll) {
@@ -305,7 +307,7 @@ static bool DSU_InitSockets(DSU_Context *ctx)
 
 static void DSU_CleanupSockets(DSU_Context *ctx)
 {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     if (ctx->ws.initialized && ctx->ws.WSACleanup) {
         ctx->ws.WSACleanup();
         ctx->ws.initialized = false;
@@ -324,7 +326,7 @@ static void DSU_CloseSocket(DSU_Context *ctx, dsu_socket_t sock)
     if (sock == DSU_INVALID_SOCKET) {
         return;
     }
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     if (ctx && ctx->ws.closesocket) {
         ctx->ws.closesocket(sock);
     }
@@ -352,7 +354,7 @@ static bool DSU_ResolveServerAddress(DSU_Context *ctx, const char *host, Uint16 
 
     (void)SDL_snprintf(port_str, sizeof(port_str), "%u", (unsigned int)port);
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     rc = ctx->ws.getaddrinfo(host, port_str, &hints, &res);
 #else
     (void)ctx;
@@ -360,7 +362,7 @@ static bool DSU_ResolveServerAddress(DSU_Context *ctx, const char *host, Uint16 
 #endif
     if (rc != 0 || !res || res->ai_addrlen < sizeof(struct sockaddr_in)) {
         if (res) {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
             ctx->ws.freeaddrinfo(res);
 #else
             freeaddrinfo(res);
@@ -371,7 +373,7 @@ static bool DSU_ResolveServerAddress(DSU_Context *ctx, const char *host, Uint16 
 
     SDL_memcpy(out_addr, res->ai_addr, sizeof(struct sockaddr_in));
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     ctx->ws.freeaddrinfo(res);
 #else
     freeaddrinfo(res);
@@ -385,7 +387,7 @@ static dsu_socket_t DSU_CreateSocket(DSU_Context *ctx, Uint16 client_port, bool 
     dsu_socket_t sock;
     struct sockaddr_in addr;
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     u_long mode = 1;
     sock = ctx->ws.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == DSU_INVALID_SOCKET) {
@@ -428,7 +430,7 @@ static dsu_socket_t DSU_CreateSocket(DSU_Context *ctx, Uint16 client_port, bool 
     if (client_port != 0 || bind_loopback) {
         if (client_port != 0) {
             int reuse = 1;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
             (void)ctx->ws.setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, (int)sizeof(reuse));
 #else
             (void)setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, (socklen_t)sizeof(reuse));
@@ -440,7 +442,7 @@ static dsu_socket_t DSU_CreateSocket(DSU_Context *ctx, Uint16 client_port, bool 
         addr.sin_port = SDL_Swap16BE(client_port);
         addr.sin_addr.s_addr = bind_loopback ? SDL_Swap32BE(0x7F000001u) : 0u;
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
         if (ctx->ws.bind(sock, (const struct sockaddr *)&addr, (int)sizeof(addr)) != 0) {
 #else
         if (bind(sock, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
@@ -457,7 +459,7 @@ static bool DSU_SendRawPacket(DSU_Context *ctx, dsu_socket_t sock, const struct 
                               Uint32 client_id, Uint32 msg_type, Uint8 *packet, size_t total_size)
 {
     Uint32 crc;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     int sent;
 #else
     ssize_t sent;
@@ -477,7 +479,7 @@ static bool DSU_SendRawPacket(DSU_Context *ctx, dsu_socket_t sock, const struct 
     crc = SDL_crc32(0, packet, total_size);
     DSU_WriteU32LE(packet + 8, crc);
 
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     sent = ctx->ws.sendto(sock, (const char *)packet, (int)total_size, 0,
                           (const struct sockaddr *)dest, (int)sizeof(*dest));
 #else
@@ -711,7 +713,7 @@ static int SDLCALL DSU_ReceiverThread(void *data)
 
     while (SDL_GetAtomicInt(&conn->running) != 0) {
         int poll_rc;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
         WSAPOLLFD pfd;
         pfd.fd = conn->sock;
         pfd.events = POLLRDNORM;
@@ -726,7 +728,7 @@ static int SDLCALL DSU_ReceiverThread(void *data)
 #endif
 
         if (poll_rc < 0) {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
             int err = ctx->ws.WSAGetLastError();
             if (err == WSAENOTSOCK || err == WSAEBADF) {
                 break;
@@ -749,7 +751,7 @@ static int SDLCALL DSU_ReceiverThread(void *data)
             if (pfd.revents & POLLNVAL) {
                 break;
             }
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
             if (!(pfd.revents & POLLRDNORM)) {
                 if (pfd.revents & (POLLERR | POLLHUP)) {
                     SDL_Delay(DSU_POLL_TIMEOUT_MS);
@@ -770,7 +772,7 @@ static int SDLCALL DSU_ReceiverThread(void *data)
             for (int pkt_idx = 0; pkt_idx < DSU_MAX_PACKETS_PER_POLL && SDL_GetAtomicInt(&conn->running) != 0; ++pkt_idx) {
                 struct sockaddr_in sender;
                 int received;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
                 int sender_len = (int)sizeof(sender);
                 received = ctx->ws.recvfrom(conn->sock, (char *)buffer, (int)sizeof(buffer), 0,
                                             (struct sockaddr *)&sender, &sender_len);

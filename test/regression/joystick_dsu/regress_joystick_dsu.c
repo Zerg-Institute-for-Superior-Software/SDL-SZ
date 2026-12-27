@@ -23,7 +23,9 @@
 
 #include "joystick/dsu/SDL_dsuprotocol.h"
 
-#ifdef SDL_PLATFORM_WINDOWS
+// Cygwin supplies POSIX sockets, whose fd_set and select conflict with Winsock.
+#if defined(SDL_PLATFORM_WINDOWS) && !defined(__CYGWIN__)
+#define SDL_DSU_USE_WINSOCK 1
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN 1
 #endif
@@ -88,7 +90,7 @@ static test_socket_t bind_loopback_udp(Uint16 *out_port)
 {
     test_socket_t sock;
     struct sockaddr_in addr;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     int addr_len = (int)sizeof(addr);
 #else
     socklen_t addr_len = (socklen_t)sizeof(addr);
@@ -113,7 +115,7 @@ static int recv_udp_timeout(test_socket_t sock, Uint8 *buf, int buf_len,
                             struct sockaddr_in *from, int timeout_ms)
 {
     int rc;
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     WSAPOLLFD pfd;
     int from_len = (int)sizeof(*from);
     pfd.fd = sock;
@@ -153,7 +155,7 @@ static void sign_server_packet(Uint8 *buf, size_t total_len, Uint16 version, Uin
 
 static void send_udp(test_socket_t sock, const struct sockaddr_in *dest, const Uint8 *buf, size_t len)
 {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     int sent = sendto(sock, (const char *)buf, (int)len, 0,
                       (const struct sockaddr *)dest, (int)sizeof(*dest));
 #else
@@ -250,7 +252,7 @@ static void disabled_by_default(void)
 
 static void handshake_input_and_spoof_rejection(void)
 {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     WSADATA wsa_data;
     CHECK(WSAStartup(MAKEWORD(2, 2), &wsa_data) == 0);
 #endif
@@ -501,7 +503,7 @@ static void handshake_input_and_spoof_rejection(void)
 
     test_closesocket(spoof_sock);
     test_closesocket(server_sock);
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     WSACleanup();
 #endif
 }
@@ -519,7 +521,7 @@ static int SDLCALL dsu_udp_flood_thread(void *userdata)
     Uint8 junk[DSU_HEADER_SIZE];
     SDL_memset(junk, 0x55, sizeof(junk));
     while (SDL_GetAtomicInt(&args->stop) == 0) {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
         (void)sendto(args->sock, (const char *)junk, (int)sizeof(junk), 0,
                      (const struct sockaddr *)&args->dest, (int)sizeof(args->dest));
 #else
@@ -532,7 +534,7 @@ static int SDLCALL dsu_udp_flood_thread(void *userdata)
 
 static void reconnect_digital_triggers_multiserver_and_flood(void)
 {
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     WSADATA wsa_data;
     CHECK(WSAStartup(MAKEWORD(2, 2), &wsa_data) == 0);
 #endif
@@ -700,7 +702,7 @@ static void reconnect_digital_triggers_multiserver_and_flood(void)
     test_closesocket(unused_sock);
     test_closesocket(server2_sock);
     test_closesocket(server1_sock);
-#ifdef SDL_PLATFORM_WINDOWS
+#ifdef SDL_DSU_USE_WINSOCK
     WSACleanup();
 #endif
 }
