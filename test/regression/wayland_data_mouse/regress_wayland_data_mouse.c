@@ -891,7 +891,11 @@ static void create_theme(const char *name, const ThemeImage *images, int count)
         snprintf(directory, sizeof(directory), "themes-%d", (int)getpid());
         atexit(remove_created_paths);
         create_directory(directory);
-        setenv("XCURSOR_PATH", directory, 1);
+        // Older libwayland-cursor treats relative search paths as rooted at /.
+        char *absolute = realpath(directory, NULL);
+        REQUIRE(absolute != NULL);
+        REQUIRE(setenv("XCURSOR_PATH", absolute, 1) == 0);
+        free(absolute);
     }
     snprintf(path, sizeof(path), "%s/%s", directory, name);
     create_directory(path);

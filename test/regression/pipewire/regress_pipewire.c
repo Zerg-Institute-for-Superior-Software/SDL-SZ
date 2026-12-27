@@ -532,6 +532,7 @@ static void playback_quantum_pacing(void)
     }
     CHECK(SDL_PutAudioStreamData(stream, input, sizeof(input)));
 
+#if PW_CHECK_VERSION(0, 3, 49)
     /* Smaller graph quantum than sample_frames (e.g. 117 frames): must queue exact 117 * stride bytes */
     SDL_zeroa(output);
     queued = FakePipeWire_Play(117, 0, false, output, sizeof(output));
@@ -546,6 +547,16 @@ static void playback_quantum_pacing(void)
     CHECK_INT(queued, big_frames * stride);
     CHECK_INT(output[0], input[117 * 2]);
     CHECK_INT(output[big_frames * 2 - 1], input[(117 + big_frames) * 2 - 1]);
+
+#else
+    /* Older PipeWire buffers have no requested field. Use the device quantum. */
+    REQUIRE(sample_frames <= (int)(sizeof(output) / stride));
+    SDL_zeroa(output);
+    queued = FakePipeWire_Play(117, 0, false, output, sizeof(output));
+    CHECK_INT(queued, sample_frames * stride);
+    CHECK_INT(output[0], input[0]);
+    CHECK_INT(output[sample_frames * 2 - 1], input[sample_frames * 2 - 1]);
+#endif
 
     /* Buffer maxsize smaller than requested must clamp cleanly without overflow */
     queued = FakePipeWire_Play(512, (uint32_t)(64 * stride), false, output, sizeof(output));
