@@ -1841,8 +1841,9 @@ SDL_AudioHapticsBinding *SDL_BindAudioStreamToHaptic(SDL_AudioStream *stream, SD
     }
     b->resolved_target = (b->config.target == SDL_AUDIO_HAPTICS_TARGET_AUTO) ? SDL_AUDIO_HAPTICS_TARGET_COREHAPTICS : b->config.target;
     b->config.target = b->resolved_target;
-    if (SDL_HapticRumbleSupported(haptic)) {
-        (void)SDL_InitHapticRumble(haptic);
+    if (SDL_HapticRumbleSupported(haptic) && !SDL_InitHapticRumble(haptic)) {
+        SDL_free(b);
+        return NULL;
     }
     return b;
 }
