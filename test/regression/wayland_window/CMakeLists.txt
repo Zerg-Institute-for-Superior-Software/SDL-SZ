@@ -42,6 +42,8 @@ add_sdl_regression_test(wayland_window
         surface_of_huge_window
         surface_without_fallocate
         output_without_size
+        fullscreen_output_switch
+        emulated_fullscreen_mode
         buffer_scale_after_fullscreen
         tearing_hint_of_second_window
         disconnect_before_swap

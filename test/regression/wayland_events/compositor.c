@@ -71,6 +71,7 @@ static CompositorGlobal *globals;
 static CompositorGlobal *first_output;
 static Object *objects;
 static RequestHook request_hook;
+static bool skip_fullscreen_configure;
 static bool no_constraints;
 static uint32_t last_serial;
 static int icc_fd = -1;
@@ -108,6 +109,11 @@ uint32_t CompositorTime(void)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint32_t)((uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+void SkipNextFullscreenConfigure(void)
+{
+    skip_fullscreen_configure = true;
 }
 
 void SetRequestHook(RequestHook hook)
@@ -369,6 +375,8 @@ static int HandleRequest(const void *implementation, void *target, uint32_t opco
         surface->xdg_toplevel = created->resource;
     } else if (strcmp(request, "get_toplevel_decoration") == 0) {
         SendEvent(created->resource, "configure", 2u); /* The compositor draws them */
+    } else if (skip_fullscreen_configure && (strcmp(request, "set_fullscreen") == 0 || strcmp(request, "unset_fullscreen") == 0)) {
+        skip_fullscreen_configure = false;
     } else if (strcmp(request, "set_fullscreen") == 0) {
         output = GetOutput(&args[0]);
         ConfigureToplevel(surface, output->width / output->scale, output->height / output->scale, true);
@@ -583,5 +591,6 @@ void StopCompositor(void)
     }
     display = NULL;
     request_hook = NULL;
+    skip_fullscreen_configure = false;
     pthread_mutex_destroy(&mutex);
 }

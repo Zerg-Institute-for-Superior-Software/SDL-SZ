@@ -869,6 +869,127 @@ static void output_without_size(void)
     stop_video();
 }
 
+static int fullscreen_requests[4];
+static int num_fullscreen_requests;
+
+static void record_fullscreen(struct wl_resource *resource, const char *interface, const char *request, const union wl_argument *args)
+{
+    if (strcmp(interface, "xdg_toplevel") == 0 && num_fullscreen_requests < 4) {
+        if (strcmp(request, "unset_fullscreen") == 0) {
+            fullscreen_requests[num_fullscreen_requests++] = -1;
+        } else if (strcmp(request, "set_fullscreen") == 0) {
+            fullscreen_requests[num_fullscreen_requests++] = (struct wl_resource *)args[0].o == FindObject("wl_output", 1) ? 2 : 1;
+        }
+    }
+}
+
+static void fullscreen_output_switch(void)
+{
+    AddGlobal(&wp_viewporter_interface, 1);
+    AddOutput("TEST-2", OUTPUT_WIDTH, 0, 1280, 720, 1);
+    SetRequestHook(record_fullscreen);
+    start_video();
+    SDL_Window *window = create_window(320, 240);
+    SDL_DisplayID second = get_second_display();
+    int count, w, h;
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &count);
+    REQUIRE(modes && count > 2);
+    LockCompositor();
+    SendEvent(get_surface(window), "enter", FindObject("wl_output", 0));
+    UnlockCompositor();
+    settle();
+    REQUIRE(SDL_SetWindowFullscreenMode(window, modes[count - 1]));
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(SDL_SyncWindow(window));
+    settle();
+    LockCompositor();
+    num_fullscreen_requests = 0;
+    UnlockCompositor();
+
+    REQUIRE(SDL_SetWindowFullscreenMode(window, modes[count - 2]));
+    settle();
+    REQUIRE(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, modes[count - 2]->w);
+    CHECK_INT(h, modes[count - 2]->h);
+    LockCompositor();
+    CHECK_INT(num_fullscreen_requests, 0);
+    SkipNextFullscreenConfigure(); // Coalesce unset/set into the final configure.
+    UnlockCompositor();
+
+    REQUIRE(SDL_SetWindowFullscreenMode(window, SDL_GetDesktopDisplayMode(second)));
+    REQUIRE(SDL_SyncWindow(window));
+    settle();
+    LockCompositor();
+    CHECK_INT(num_fullscreen_requests, 2);
+    CHECK_INT(fullscreen_requests[0], -1);
+    CHECK_INT(fullscreen_requests[1], 2);
+    SendEvent(get_surface(window), "leave", FindObject("wl_output", 0));
+    SendEvent(get_surface(window), "enter", FindObject("wl_output", 1));
+    UnlockCompositor();
+    settle();
+    CHECK_INT(SDL_GetDisplayForWindow(window), second);
+    CHECK(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+    SDL_free(modes);
+    SDL_DestroyWindow(window);
+    stop_video();
+}
+
+static void emulated_fullscreen_mode(void)
+{
+    int count;
+    AddGlobal(&wp_viewporter_interface, 1);
+    start_video();
+    SDL_DisplayID id = SDL_GetPrimaryDisplay();
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(id, &count);
+    REQUIRE(modes && count > 1);
+    const SDL_DisplayMode *small = modes[count - 1];
+    SDL_Window *window = create_window(320, 240);
+
+    REQUIRE(SDL_SetWindowFullscreenMode(window, small));
+    CHECK_INT(SDL_GetCurrentDisplayMode(id)->w, OUTPUT_WIDTH);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    REQUIRE(SDL_SetWindowFullscreen(window, true));
+    REQUIRE(SDL_SyncWindow(window));
+    settle();
+    CHECK_INT(SDL_GetCurrentDisplayMode(id)->w, small->w);
+    CHECK_INT(SDL_GetDesktopDisplayMode(id)->w, OUTPUT_WIDTH);
+    CHECK_INT(take_events(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED), 1);
+    // No wl_surface.enter yet. The compositor already considers this window fullscreen.
+    LockCompositor();
+    SkipNextFullscreenConfigure();
+    UnlockCompositor();
+    small = modes[count - 2];
+    REQUIRE(SDL_SetWindowFullscreenMode(window, small));
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED), 1);
+    CHECK_INT(SDL_GetCurrentDisplayMode(id)->w, small->w);
+    REQUIRE(SDL_SetWindowFullscreenMode(window, small));
+    settle();
+    CHECK_INT(take_events(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED), 0);
+    int w, h;
+    REQUIRE(SDL_GetWindowSize(window, &w, &h));
+    CHECK_INT(w, small->w);
+    CHECK_INT(h, small->h);
+
+    REQUIRE(SDL_HideWindow(window));
+    settle();
+    CHECK_INT(SDL_GetCurrentDisplayMode(id)->w, OUTPUT_WIDTH);
+    CHECK_INT(take_events(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED), 1);
+    REQUIRE(SDL_ShowWindow(window));
+    REQUIRE(SDL_SyncWindow(window));
+    settle();
+    CHECK_INT(SDL_GetCurrentDisplayMode(id)->w, small->w);
+    CHECK_INT(take_events(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED), 1);
+    REQUIRE(SDL_SetWindowFullscreen(window, false));
+    REQUIRE(SDL_SyncWindow(window));
+    settle();
+    CHECK_INT(SDL_GetCurrentDisplayMode(id)->w, OUTPUT_WIDTH);
+    CHECK_INT(take_events(SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED), 1);
+    SDL_DestroyWindow(window);
+    SDL_free(modes);
+    stop_video();
+}
+
 static int buffer_scale = 1;
 static int buffer_scale_changes;
 
@@ -1317,6 +1438,8 @@ static const RegressionCase cases[] = {
     { "surface_of_huge_window", surface_of_huge_window },
     { "surface_without_fallocate", surface_without_fallocate },
     { "output_without_size", output_without_size },
+    { "fullscreen_output_switch", fullscreen_output_switch },
+    { "emulated_fullscreen_mode", emulated_fullscreen_mode },
     { "buffer_scale_after_fullscreen", buffer_scale_after_fullscreen },
     { "tearing_hint_of_second_window", tearing_hint_of_second_window },
     { "disconnect_before_swap", disconnect_before_swap },
