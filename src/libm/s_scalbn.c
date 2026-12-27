@@ -26,6 +26,14 @@ twom54 = 5.55111512312578270212e-17, /* 0x3C900000, 0x00000000 */
 huge   = 1.0e+300,
 tiny   = 1.0e-300;
 
+/* x87 can return an extended-precision product outside the binary64 range.
+ * Round the overflow and subnormal paths before returning to the caller. */
+static double scalbln_product(double a, double b)
+{
+	volatile double result = a * b;
+	return result;
+}
+
 double scalbln(double x, long n)
 {
 	int32_t k, hx, lx;
@@ -42,21 +50,21 @@ double scalbln(double x, long n)
 	if (k == 0x7ff)
 		return x + x; /* NaN or Inf */
 	if (n > 50000) /* in case integer overflow in n+k */
-		return huge * copysign(huge, x); /* overflow */
+		return scalbln_product(huge, copysign(huge, x)); /* overflow */
 	if (n < -50000)
-		return tiny * copysign(tiny, x); /* underflow */
+		return scalbln_product(tiny, copysign(tiny, x)); /* underflow */
 	k = (int32_t)(k + n);
 	if (k > 0x7fe)
-		return huge * copysign(huge, x); /* overflow */
+		return scalbln_product(huge, copysign(huge, x)); /* overflow */
 	if (k > 0) { /* normal result */
 		SET_HIGH_WORD(x, (hx & 0x800fffff) | (k << 20));
 		return x;
 	}
 	if (k <= -54)
-		return tiny * copysign(tiny, x); /* underflow */
+		return scalbln_product(tiny, copysign(tiny, x)); /* underflow */
 	k += 54; /* subnormal result */
 	SET_HIGH_WORD(x, (hx & 0x800fffff) | (k << 20));
-	return x * twom54;
+	return scalbln_product(x, twom54);
 }
 libm_hidden_def(scalbln)
 
