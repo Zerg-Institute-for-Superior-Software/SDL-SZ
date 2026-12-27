@@ -2392,6 +2392,15 @@ struct WGPUSurfaceImpl
     uint32_t height;
 };
 
+/* The platform backends also reference this entry point in a Dawn build.
+ * Tests supply their own surfaces, so the fake cannot create a native one. */
+WGPUSurface wgpuInstanceCreateSurface(WGPUInstance instance, const WGPUSurfaceDescriptor *descriptor)
+{
+    (void)instance;
+    (void)descriptor;
+    return NULL;
+}
+
 void wgpuSurfaceConfigure(WGPUSurface surface, const WGPUSurfaceConfiguration *config)
 {
     (void)surface;
