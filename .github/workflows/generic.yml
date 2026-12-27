@@ -423,7 +423,8 @@ jobs:
         # the unmodified openharmony-project tries to compile "myapp.c" and expects the root of the SDL source tree to be located at "SDL" inside that project tree. Add symlinks to make this work out, then build with our helper script, which runs hvigorw.
         run: |
           ln -sf ../../../../.. openharmony-project/entry/src/main/cpp/SDL
-          ln -sf SDL/test/testdynaudioreopen.c openharmony-project/entry/src/main/cpp/myapp.c
+          # Keep the sample and its resource helper together in the template's single source file.
+          printf '%s\n' '#include "SDL/test/testdynaudioreopen.c"' '#include "SDL/test/testutils.c"' > openharmony-project/entry/src/main/cpp/myapp.c
           ./build-scripts/harmonyos-tool.sh openharmony-project --clean --build
       - name: 'Build (xcode)'
         if: ${{ matrix.platform.xcode-sdk != '' }}
