@@ -123,6 +123,63 @@ static void *ConvertDIB(HANDLE hMem, size_t *size)
     return bmp;
 }
 
+static void clipboard_html(void)
+{
+    static const char doc[] = "<html><head>\xc3\xa9</head><body>abc</body></html>";
+    static const char wrapped[] = "<html><body><!--StartFragment-->abc<!--EndFragment--></body></html>";
+    static const char *const invalid[] = {
+        "StartHTML:0\nEndHTML:3\nabc",
+        "StartHTML:56\nEndHTML:59\nStartFragment:58\nEndFragment:57\nabc",
+        "StartHTML:56\nEndHTML:58\nStartFragment:56\nEndFragment:59\nabc",
+        "StartHTML:-1\nEndHTML:59\nStartFragment:56\nEndFragment:59\nabc",
+        "StartFragment:-2\nEndFragment:32\nabc",
+        "StartFragment:18446744073709551616\nEndFragment:60\nabc",
+        "StartHTML:0000000054\nEndHTML:0000000099\nabc",
+        "StartFragment:34\nEndFragment:33\nabc",
+        "StartFragment:32\nEndFragment:35\nab",
+        "StartFragment:32\nEndFragment:3x\nabc"
+    };
+    static const char fragment[] = "StartHTML:-1\nEndHTML:-1\nStartFragment:56\nEndFragment:59\nabc";
+    size_t size, start, end;
+    HANDLE mem;
+    char *out;
+
+    for (int i = 0; i < 2; ++i) {
+        const char *input = i ? "abc" : doc;
+        const char *expected = i ? wrapped : doc;
+        mem = WIN_ConvertHTMLToCFHTML(input, SDL_strlen(input));
+        REQUIRE(mem != NULL);
+        const char *raw = (const char *)GlobalLock(mem);
+        REQUIRE(raw != NULL);
+        const char *abc = SDL_strstr(raw, "abc");
+        REQUIRE(abc != NULL);
+        char field[64];
+        SDL_snprintf(field, sizeof(field), "StartFragment:%010d", (int)(abc - raw));
+        CHECK(SDL_strstr(raw, field) != NULL);
+        SDL_snprintf(field, sizeof(field), "EndFragment:%010d", (int)(abc - raw) + 3);
+        CHECK(SDL_strstr(raw, field) != NULL);
+        GlobalUnlock(mem);
+        out = (char *)WIN_ConvertCFHTMLToHTML(mem, &size);
+        REQUIRE(out != NULL);
+        CHECK_INT(size, SDL_strlen(expected));
+        CHECK(SDL_strcmp(out, expected) == 0);
+        SDL_free(out);
+        GlobalFree(mem);
+    }
+    REQUIRE(WIN_GetHTMLRange(fragment, sizeof(fragment) - 1, &start, &end));
+    CHECK_INT(start, sizeof(fragment) - 4);
+    CHECK_INT(end, sizeof(fragment) - 1);
+    for (size_t i = 0; i < SDL_arraysize(invalid); ++i) {
+        CHECK(!WIN_GetHTMLRange(invalid[i], SDL_strlen(invalid[i]), &start, &end));
+    }
+    CHECK(WIN_ConvertHTMLToCFHTML("abc", SDL_SIZE_MAX) == NULL);
+    char type[64];
+    CHECK_INT(GetClipboardFormatMimeType(GetClipboardFormatHTML(), type), SDL_strlen("text/html") + 1);
+    CHECK(SDL_strcmp(type, "text/html") == 0);
+    CHECK_INT(GetClipboardFormatMimeType(CF_UNICODETEXT, NULL), SDL_strlen("text/plain;charset=utf-8") + 1);
+    CHECK_INT(GetClipboardFormatMimeType(CF_HDROP, NULL), SDL_strlen("text/uri-list") + 1);
+}
+
 static void dibv5_color_masks(void)
 {
     static const struct
@@ -549,6 +606,7 @@ static void bmp_layouts_invalid(void)
 }
 
 static const RegressionCase cases[] = {
+    { "clipboard_html", clipboard_html },
     { "dibv5_color_masks", dibv5_color_masks },
     { "bmp_truncated_header", bmp_truncated_header },
     { "bmp_layouts", bmp_layouts },

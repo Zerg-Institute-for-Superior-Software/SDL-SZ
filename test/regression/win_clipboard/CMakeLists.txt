@@ -2,7 +2,8 @@ if(WIN32)
     add_sdl_regression_test(win_clipboard
         SOURCES regress_win_clipboard.c
         CASES
-            dibv5_color_masks
+            clipboard_html
+        dibv5_color_masks
             bmp_truncated_header
             bmp_layouts
             bmp_layouts_invalid

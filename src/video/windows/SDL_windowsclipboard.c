@@ -53,6 +53,16 @@ static UINT GetClipboardFormatPNG(void)
     return format;
 }
 
+static UINT GetClipboardFormatHTML(void)
+{
+    static UINT format;
+
+    if (!format) {
+        format = RegisterClipboardFormat(TEXT("HTML Format"));
+    }
+    return format;
+}
+
 static BOOL WIN_OpenClipboard(SDL_VideoDevice *_this)
 {
     // Retry to open the clipboard in case another application has it open
@@ -239,6 +249,211 @@ static void *WIN_ConvertDIBtoBMP(HANDLE hMem, size_t *size)
         SDL_SetError("Invalid BMP data");
     }
     return bmp;
+}
+
+// CF_HTML offsets are byte indices in the entire memory block, including the header.
+// https://learn.microsoft.com/en-us/windows/win32/dataxchg/html-clipboard-format
+static bool WIN_GetHTMLRange(const char *data, size_t size, size_t *start, size_t *end)
+{
+    static const char *const keys[] = { "StartHTML:", "EndHTML:", "StartFragment:", "EndFragment:" };
+    enum { START_HTML, END_HTML, START_FRAGMENT, END_FRAGMENT };
+    const unsigned int context = (1u << START_HTML) | (1u << END_HTML);
+    const unsigned int fragment = (1u << START_FRAGMENT) | (1u << END_FRAGMENT);
+    size_t offsets[SDL_arraysize(keys)] = { 0 };
+    unsigned int seen = 0, absent = 0;
+    size_t pos = 0, limit = size;
+
+    while (pos < limit && data[pos] != '<') {
+        const size_t line = pos;
+        while (pos < limit && data[pos] != '\r' && data[pos] != '\n') {
+            ++pos;
+        }
+        if (pos == limit) {
+            return false;
+        }
+        const size_t eol = pos++;
+        if (data[eol] == '\r' && pos < limit && data[pos] == '\n') {
+            ++pos;
+        }
+        for (unsigned int i = 0; i < SDL_arraysize(keys); ++i) {
+            const size_t len = SDL_strlen(keys[i]);
+            if (eol - line < len || SDL_memcmp(data + line, keys[i], len) != 0) {
+                continue;
+            }
+            if (seen & (1u << i)) {
+                return false;
+            }
+            seen |= 1u << i;
+            size_t p = line + len;
+            while (p < eol && (data[p] == ' ' || data[p] == '\t')) {
+                ++p;
+            }
+            if (i <= END_HTML && eol - p == 2 && data[p] == '-' && data[p + 1] == '1') {
+                absent |= 1u << i;
+                break;
+            }
+            if (p == eol) {
+                return false;
+            }
+            for (; p < eol; ++p) {
+                const unsigned int digit = (unsigned int)(data[p] - '0');
+                if (digit > 9 || offsets[i] > size / 10 || (offsets[i] == size / 10 && digit > size % 10)) {
+                    return false;
+                }
+                offsets[i] = offsets[i] * 10 + digit;
+            }
+            limit = SDL_min(limit, offsets[i]);
+            break;
+        }
+    }
+
+    // Both context offsets can be absent or explicitly marked -1.
+    if ((seen & context) == 0 || absent == context) {
+        if ((seen & fragment) != fragment) {
+            return false;
+        }
+        *start = offsets[START_FRAGMENT];
+        *end = offsets[END_FRAGMENT];
+    } else {
+        if ((seen & context) != context || absent) {
+            return false;
+        }
+        *start = offsets[START_HTML];
+        *end = offsets[END_HTML];
+        if ((seen & fragment) && ((seen & fragment) != fragment || offsets[START_FRAGMENT] < *start ||
+                                  offsets[END_FRAGMENT] < offsets[START_FRAGMENT] || offsets[END_FRAGMENT] > *end)) {
+            return false;
+        }
+    }
+    return pos <= *start && *start <= *end;
+}
+
+static void *WIN_ConvertCFHTMLToHTML(HANDLE hMem, size_t *size)
+{
+    const size_t len = GlobalSize(hMem);
+    const char *mem = (const char *)GlobalLock(hMem);
+    size_t start, end;
+    char *html = NULL;
+    *size = 0;
+    if (!mem) {
+        WIN_SetError("GlobalLock()");
+        return NULL;
+    }
+
+    if (!WIN_GetHTMLRange(mem, SDL_strnlen(mem, len), &start, &end)) {
+        SDL_SetError("Invalid HTML clipboard data");
+    } else {
+        html = (char *)SDL_malloc(end - start + 1);
+        if (html) {
+            SDL_memcpy(html, mem + start, end - start);
+            *size = end - start;
+            html[*size] = '\0';
+        }
+    }
+    GlobalUnlock(hMem);
+    return html;
+}
+
+static HANDLE WIN_ConvertHTMLToCFHTML(const char *clipboard_data, size_t clipboard_data_size)
+{
+    static const char header_format[] =
+        "Version:0.9\r\n"
+        "StartHTML:%010d\r\n"
+        "EndHTML:%010d\r\n"
+        "StartFragment:%010d\r\n"
+        "EndFragment:%010d\r\n";
+    static const char start_marker[] = "<!--StartFragment-->";
+    static const char end_marker[] = "<!--EndFragment-->";
+    const char *prefix = "";
+    const char *suffix = "";
+    if (clipboard_data_size > SDL_MAX_SINT32) {
+        SDL_SetError("HTML clipboard data too large");
+        return NULL;
+    }
+
+    // Make a null terminated copy so we can search it
+    char *html = (char *)SDL_malloc(clipboard_data_size + 1);
+    if (!html) {
+        return NULL;
+    }
+    SDL_memcpy(html, clipboard_data, clipboard_data_size);
+    html[clipboard_data_size] = '\0';
+    size_t html_len = SDL_strlen(html);
+
+    // Figure out where the fragment is, wrapping it in a document if needed
+    size_t fragment_start, fragment_end;
+    const char *marker = SDL_strstr(html, start_marker);
+    const char *marker_end = marker ? SDL_strstr(marker, end_marker) : NULL;
+    const char *body = SDL_strcasestr(html, "<body");
+    const char *body_start = body ? SDL_strchr(body, '>') : NULL;
+    const char *body_end = body_start ? SDL_strcasestr(body_start, "</body") : NULL;
+    if (marker && marker_end) {
+        fragment_start = (marker + SDL_strlen(start_marker) - html);
+        fragment_end = (marker_end - html);
+    } else if (body_start && body_end) {
+        fragment_start = (body_start + 1 - html);
+        fragment_end = (body_end - html);
+    } else {
+        prefix = "<html><body><!--StartFragment-->";
+        suffix = "<!--EndFragment--></body></html>";
+        fragment_start = SDL_strlen(prefix);
+        fragment_end = fragment_start + html_len;
+    }
+
+    int header_len = SDL_snprintf(NULL, 0, header_format, 0, 0, 0, 0);
+    size_t prefix_len = SDL_strlen(prefix);
+    size_t suffix_len = SDL_strlen(suffix);
+    size_t total_len = header_len + prefix_len + html_len + suffix_len;
+    if (header_len <= 0 || total_len > SDL_MAX_SINT32) {
+        SDL_free(html);
+        SDL_SetError("HTML clipboard data too large");
+        return NULL;
+    }
+
+    HANDLE hMem = GlobalAlloc(GMEM_MOVEABLE, total_len + 1);
+    if (hMem) {
+        char *dst = (char *)GlobalLock(hMem);
+        if (dst) {
+            SDL_snprintf(dst, header_len + 1, header_format,
+                         header_len, (int)total_len,
+                         (int)(header_len + fragment_start), (int)(header_len + fragment_end));
+            dst += header_len;
+            SDL_memcpy(dst, prefix, prefix_len);
+            dst += prefix_len;
+            SDL_memcpy(dst, html, html_len);
+            dst += html_len;
+            SDL_memcpy(dst, suffix, suffix_len);
+            dst += suffix_len;
+            *dst = '\0';
+            GlobalUnlock(hMem);
+        } else {
+            WIN_SetError("GlobalLock()");
+            GlobalFree(hMem);
+            hMem = NULL;
+        }
+    } else {
+        SDL_OutOfMemory();
+    }
+    SDL_free(html);
+    return hMem;
+}
+
+static bool WIN_SetClipboardHTML(SDL_VideoDevice *_this)
+{
+    size_t size = 0;
+    const char *html = (const char *)_this->clipboard_callback(_this->clipboard_userdata, "text/html", &size);
+    if (!html || !size) {
+        return true;
+    }
+    HANDLE hMem = WIN_ConvertHTMLToCFHTML(html, size);
+    if (!hMem) {
+        return false;
+    }
+    if (!SetClipboardData(GetClipboardFormatHTML(), hMem)) {
+        GlobalFree(hMem);
+        return WIN_SetError("Couldn't set clipboard data");
+    }
+    return true;
 }
 
 static void *WIN_ConvertHDropToURI(const DROPFILES *files, size_t hdrop_size, size_t *size)
@@ -611,6 +826,11 @@ bool WIN_SetClipboardData(SDL_VideoDevice *_this)
         // Set the clipboard text
         for (i = 0; i < _this->num_clipboard_mime_types; ++i) {
             const char *mime_type = _this->clipboard_mime_types[i];
+            if (SDL_strcmp(mime_type, "text/html") == 0) {
+                // This is set separately below
+                continue;
+            }
+
             bool is_uri_file_list = SDL_strcmp(mime_type, "text/uri-list") == 0;
 
             /* If a list of URLs is present, try to set CF_HDROP from them.
@@ -624,6 +844,16 @@ bool WIN_SetClipboardData(SDL_VideoDevice *_this)
                     result = false;
                 }
                 // Only set the first clipboard text
+                break;
+            }
+        }
+
+        // Set the clipboard HTML
+        for (i = 0; i < _this->num_clipboard_mime_types; ++i) {
+            if (SDL_strcmp(_this->clipboard_mime_types[i], "text/html") == 0) {
+                if (!WIN_SetClipboardHTML(_this)) {
+                    result = false;
+                }
                 break;
             }
         }
@@ -664,6 +894,20 @@ void *WIN_GetClipboardData(SDL_VideoDevice *_this, const char *mime_type, size_t
                         data = WIN_ConvertHDropToURI((const DROPFILES *)data, hdrop_size, size);
                         GlobalUnlock(hMem);
                     }
+                } else {
+                    WIN_SetError("Couldn't get clipboard data");
+                }
+                WIN_CloseClipboard();
+            } else {
+                WIN_SetError("Couldn't open clipboard");
+            }
+        }
+    } else if (SDL_strcmp(mime_type, "text/html") == 0) {
+        if (IsClipboardFormatAvailable(GetClipboardFormatHTML())) {
+            if (WIN_OpenClipboard(_this)) {
+                HANDLE hMem = GetClipboardData(GetClipboardFormatHTML());
+                if (hMem) {
+                    data = WIN_ConvertCFHTMLToHTML(hMem, size);
                 } else {
                     WIN_SetError("Couldn't get clipboard data");
                 }
@@ -784,12 +1028,16 @@ void *WIN_GetClipboardData(SDL_VideoDevice *_this, const char *mime_type, size_t
 
 bool WIN_HasClipboardData(SDL_VideoDevice *_this, const char *mime_type)
 {
-    if (SDL_IsTextMimeType(mime_type)) {
-        if (IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT)) {
+    if (SDL_strcmp(mime_type, "text/html") == 0) {
+        if (IsClipboardFormatAvailable(GetClipboardFormatHTML())) {
             return true;
         }
-    }  else if (SDL_strcmp(mime_type, "text/uri-list") == 0) {
+    } else if (SDL_strcmp(mime_type, "text/uri-list") == 0) {
         if (IsClipboardFormatAvailable(CF_HDROP)) {
+            return true;
+        }
+    } else if (SDL_IsTextMimeType(mime_type)) {
+        if (IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT)) {
             return true;
         }
     } else if (SDL_strcmp(mime_type, "image/bmp") == 0) {
@@ -825,6 +1073,8 @@ static int GetClipboardFormatMimeType(UINT format, char *name)
     default:
         if (format == GetClipboardFormatPNG()) {
             mime_type = "image/png";
+        } else if (format == GetClipboardFormatHTML()) {
+            mime_type = "text/html";
         }
         break;
     }
