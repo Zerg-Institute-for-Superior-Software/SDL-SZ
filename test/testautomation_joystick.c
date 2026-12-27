@@ -1970,6 +1970,18 @@ static int SDLCALL joystick_testInvalidControlIndex(void *arg)
     return TEST_COMPLETED;
 }
 
+static int SDLCALL joystick_testGUIDFields(void *arg)
+{
+    const SDL_GUID guid = { { 0x03, 0x00, 0xcd, 0xab, 0x34, 0x12, 0, 0,
+                              0x78, 0x56, 0, 0, 0xbc, 0x9a, 'h', 1 } };
+    Uint16 vendor, product, version, crc;
+
+    SDL_GetJoystickGUIDInfo(guid, &vendor, &product, &version, &crc);
+    SDLTest_AssertCheck(vendor == 0x1234 && product == 0x5678, "Read little-endian vendor and product IDs");
+    SDLTest_AssertCheck(version == 0x9abc && crc == 0xabcd, "Read the version and CRC independently of the driver bytes");
+    return TEST_COMPLETED;
+}
+
 /**
  * Check that the name in a GUID isn't taken for a vendor ID.
  *
@@ -2112,6 +2124,10 @@ static const SDLTest_TestCaseReference joystickTestPlayerIndexForInvalidID = {
 static const SDLTest_TestCaseReference joystickTestInvalidControlIndex = {
     joystick_testInvalidControlIndex, "joystick_testInvalidControlIndex", "Test reading joystick controls that do not exist", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTestGUIDFields = {
+    joystick_testGUIDFields, "joystick_testGUIDFields", "Read the packed fields of a joystick GUID", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference joystickTestVendorOfShortName = {
     joystick_testVendorOfShortName, "joystick_testVendorOfShortName", "Test the vendor ID of joysticks with a short name", TEST_ENABLED
 };
@@ -2148,6 +2164,7 @@ static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTestPlayerIndexAfterRemoval,
     &joystickTestPlayerIndexForInvalidID,
     &joystickTestInvalidControlIndex,
+    &joystickTestGUIDFields,
     &joystickTestVendorOfShortName,
     NULL
 };

@@ -4048,12 +4048,23 @@ bool SDL_JoystickEventsEnabled(void)
     return enabled;
 }
 
+// GUIDs store little-endian words in a byte array with no alignment guarantee.
+static SDL_INLINE Uint16 SDL_ReadJoystickGUID16(const SDL_GUID *guid, int offset)
+{
+    return (Uint16)(guid->data[offset] | ((Uint16)guid->data[offset + 1] << 8));
+}
+
+static SDL_INLINE void SDL_WriteJoystickGUID16(SDL_GUID *guid, int offset, Uint16 value)
+{
+    guid->data[offset] = (Uint8)value;
+    guid->data[offset + 1] = (Uint8)(value >> 8);
+}
+
 Uint16 SDL_GetJoystickGUIDBus(SDL_GUID guid)
 {
-    Uint16 *guid16 = (Uint16 *)guid.data;
-    Uint16 bus = SDL_Swap16LE(guid16[0]);
+    Uint16 bus = SDL_ReadJoystickGUID16(&guid, 0);
 
-    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && guid16[3] == 0x0000 && guid16[5] == 0x0000) {
+    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && SDL_ReadJoystickGUID16(&guid, 6) == 0x0000 && SDL_ReadJoystickGUID16(&guid, 10) == 0x0000) {
         // This GUID fits the standard form
         return bus;
     }
@@ -4063,20 +4074,19 @@ Uint16 SDL_GetJoystickGUIDBus(SDL_GUID guid)
 // A name with one or two characters looks like a vendor ID, but then the CRC is the CRC of just these characters
 static bool SDL_JoystickGUIDHasShortName(SDL_GUID guid)
 {
-    Uint16 *guid16 = (Uint16 *)guid.data;
-    const char *name = (const char *)&guid16[2];
+    const char *name = (const char *)&guid.data[4];
     size_t length = SDL_strnlen(name, 2);
 
-    return length > 0 && guid16[3] == 0x0000 && guid16[4] == 0x0000 && guid16[5] == 0x0000 && guid16[6] == 0x0000 &&
-           SDL_Swap16LE(guid16[1]) == SDL_crc16(0, name, length);
+    return length > 0 && SDL_ReadJoystickGUID16(&guid, 6) == 0x0000 && SDL_ReadJoystickGUID16(&guid, 8) == 0x0000 &&
+           SDL_ReadJoystickGUID16(&guid, 10) == 0x0000 && SDL_ReadJoystickGUID16(&guid, 12) == 0x0000 &&
+           SDL_ReadJoystickGUID16(&guid, 2) == SDL_crc16(0, name, length);
 }
 
 void SDL_GetJoystickGUIDInfo(SDL_GUID guid, Uint16 *vendor, Uint16 *product, Uint16 *version, Uint16 *crc16)
 {
-    Uint16 *guid16 = (Uint16 *)guid.data;
-    Uint16 bus = SDL_Swap16LE(guid16[0]);
+    Uint16 bus = SDL_ReadJoystickGUID16(&guid, 0);
 
-    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && guid16[3] == 0x0000 && guid16[5] == 0x0000 &&
+    if ((bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) && SDL_ReadJoystickGUID16(&guid, 6) == 0x0000 && SDL_ReadJoystickGUID16(&guid, 10) == 0x0000 &&
         !SDL_JoystickGUIDHasShortName(guid)) {
         /* This GUID fits the standard form:
          * 16-bit bus
@@ -4090,16 +4100,16 @@ void SDL_GetJoystickGUIDInfo(SDL_GUID guid, Uint16 *vendor, Uint16 *product, Uin
          * 8-bit driver-dependent type info
          */
         if (vendor) {
-            *vendor = SDL_Swap16LE(guid16[2]);
+            *vendor = SDL_ReadJoystickGUID16(&guid, 4);
         }
         if (product) {
-            *product = SDL_Swap16LE(guid16[4]);
+            *product = SDL_ReadJoystickGUID16(&guid, 8);
         }
         if (version) {
-            *version = SDL_Swap16LE(guid16[6]);
+            *version = SDL_ReadJoystickGUID16(&guid, 12);
         }
         if (crc16) {
-            *crc16 = SDL_Swap16LE(guid16[1]);
+            *crc16 = SDL_ReadJoystickGUID16(&guid, 2);
         }
     } else if (bus < ' ' || bus == SDL_HARDWARE_BUS_VIRTUAL) {
         /* This GUID fits the unknown VID/PID form:
@@ -4117,7 +4127,7 @@ void SDL_GetJoystickGUIDInfo(SDL_GUID guid, Uint16 *vendor, Uint16 *product, Uin
             *version = 0;
         }
         if (crc16) {
-            *crc16 = SDL_Swap16LE(guid16[1]);
+            *crc16 = SDL_ReadJoystickGUID16(&guid, 2);
         }
     } else {
         if (vendor) {
@@ -4148,7 +4158,6 @@ char *SDL_CreateJoystickName(Uint16 vendor, Uint16 product, const char *vendor_n
 SDL_GUID SDL_CreateJoystickGUID(Uint16 bus, Uint16 vendor, Uint16 product, Uint16 version, const char *vendor_name, const char *product_name, Uint8 driver_signature, Uint8 driver_data)
 {
     SDL_GUID guid;
-    Uint16 *guid16 = (Uint16 *)guid.data;
     Uint16 crc = 0;
 
     SDL_zero(guid);
@@ -4162,16 +4171,14 @@ SDL_GUID SDL_CreateJoystickGUID(Uint16 bus, Uint16 vendor, Uint16 product, Uint1
     }
 
     // We only need 16 bits for each of these; space them out to fill 128.
-    // Byteswap so devices get same GUID on little/big endian platforms.
-    *guid16++ = SDL_Swap16LE(bus);
-    *guid16++ = SDL_Swap16LE(crc);
+    // The padding words were zeroed with the rest of the GUID.
+    SDL_WriteJoystickGUID16(&guid, 0, bus);
+    SDL_WriteJoystickGUID16(&guid, 2, crc);
 
     if (vendor) {
-        *guid16++ = SDL_Swap16LE(vendor);
-        *guid16++ = 0;
-        *guid16++ = SDL_Swap16LE(product);
-        *guid16++ = 0;
-        *guid16++ = SDL_Swap16LE(version);
+        SDL_WriteJoystickGUID16(&guid, 4, vendor);
+        SDL_WriteJoystickGUID16(&guid, 8, product);
+        SDL_WriteJoystickGUID16(&guid, 12, version);
         guid.data[14] = driver_signature;
         guid.data[15] = driver_data;
     } else {
@@ -4183,7 +4190,7 @@ SDL_GUID SDL_CreateJoystickGUID(Uint16 bus, Uint16 vendor, Uint16 product, Uint1
             guid.data[15] = driver_data;
         }
         if (product_name) {
-            SDL_strlcpy((char *)guid16, product_name, available_space);
+            SDL_strlcpy((char *)&guid.data[4], product_name, available_space);
         }
     }
     return guid;
@@ -4196,37 +4203,27 @@ SDL_GUID SDL_CreateJoystickGUIDForName(const char *name)
 
 void SDL_SetJoystickGUIDBus(SDL_GUID *guid, Uint16 bus)
 {
-    Uint16 *guid16 = (Uint16 *)guid->data;
-
-    guid16[0] = SDL_Swap16LE(bus);
+    SDL_WriteJoystickGUID16(guid, 0, bus);
 }
 
 void SDL_SetJoystickGUIDVendor(SDL_GUID *guid, Uint16 vendor)
 {
-    Uint16 *guid16 = (Uint16 *)guid->data;
-
-    guid16[2] = SDL_Swap16LE(vendor);
+    SDL_WriteJoystickGUID16(guid, 4, vendor);
 }
 
 void SDL_SetJoystickGUIDProduct(SDL_GUID *guid, Uint16 product)
 {
-    Uint16 *guid16 = (Uint16 *)guid->data;
-
-    guid16[4] = SDL_Swap16LE(product);
+    SDL_WriteJoystickGUID16(guid, 8, product);
 }
 
 void SDL_SetJoystickGUIDVersion(SDL_GUID *guid, Uint16 version)
 {
-    Uint16 *guid16 = (Uint16 *)guid->data;
-
-    guid16[6] = SDL_Swap16LE(version);
+    SDL_WriteJoystickGUID16(guid, 12, version);
 }
 
 void SDL_SetJoystickGUIDCRC(SDL_GUID *guid, Uint16 crc)
 {
-    Uint16 *guid16 = (Uint16 *)guid->data;
-
-    guid16[1] = SDL_Swap16LE(crc);
+    SDL_WriteJoystickGUID16(guid, 2, crc);
 }
 
 SDL_GamepadType SDL_GetGamepadTypeFromVIDPID(Uint16 vendor, Uint16 product, const char *name, bool forUI)
