@@ -128,10 +128,13 @@ add_cocoa_regression_test(tray
 extract_functions(cocoawindow_functions.h src/video/cocoa/SDL_cocoawindow.m
     SqDistanceToRect,ScreenForPoint,ScreenForRect,ConvertNSRect,GetWindowWindowedStyle,GetWindowStyle,Cocoa_CreateWindow
 )
+extract_functions(cocoawindow_keydown.h src/video/cocoa/SDL_cocoawindow.m "SDL3Window.keyDown:")
 add_cocoa_regression_test(window
     SOURCES
         cocoawindow_functions.h
+        cocoawindow_keydown.h
     CASES
+        window_key_down
         popup_position
         nearest_screen
 )

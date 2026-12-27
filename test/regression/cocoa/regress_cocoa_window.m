@@ -29,11 +29,28 @@
 @end
 
 @interface SDL3Window : NSWindow
+- (void)keyDown:(NSEvent *)event;
 @end
 
 @implementation SDL3Window
-
+#include "cocoawindow_keydown.h"
 @end
+
+static int fallback_count;
+
+@implementation NSWindow (KeyFallback)
+- (void)keyDown:(NSEvent *)event
+{
+    ++fallback_count;
+}
+@end
+
+static void test_window_key_down(void)
+{
+    SDL3Window *window = [SDL3Window new];
+    [window keyDown:nil];
+    CHECK_INT(fallback_count, 0);
+}
 
 @interface SDL3View : NSView
 - (void)setSDLWindow:(SDL_Window *)window;
@@ -183,6 +200,7 @@ static void test_nearest_screen(void)
 }
 
 static const RegressionCase cases[] = {
+    { "window_key_down", test_window_key_down },
     { "popup_position", test_popup_position },
     { "nearest_screen", test_nearest_screen },
     { NULL, NULL }
