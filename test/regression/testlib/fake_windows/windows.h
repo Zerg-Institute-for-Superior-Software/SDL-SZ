@@ -17,7 +17,9 @@
 #include <SDL3/SDL_stdinc.h>
 
 #define WINAPI
+#ifndef __declspec
 #define __declspec(attribute)
+#endif
 #define TRUE  1
 #define FALSE 0
 
