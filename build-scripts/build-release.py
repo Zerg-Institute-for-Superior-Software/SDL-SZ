@@ -549,6 +549,17 @@ class AndroidApiVersion:
         self.name = name
         self.ints = ints
 
+    @classmethod
+    def parse(cls, value: str) -> "AndroidApiVersion":
+        ints = tuple(int(v) for v in value.split("."))
+        if len(ints) == 1:
+            name = f"android-{ints[0]}"
+        elif len(ints) == 2:
+            name = f"android-{ints[0]}-ext-{ints[1]}"
+        else:
+            raise ValueError("Android API version must be X or X.Y")
+        return cls(name=name, ints=ints)
+
     def __repr__(self) -> str:
         return f"<{self.name} ({'.'.join(str(v) for v in self.ints)})>"
 
@@ -955,17 +966,9 @@ class Releaser:
     @property
     def _android_api_minimum(self) -> AndroidApiVersion:
         value = self.release_info["android"]["api-minimum"]
-        if isinstance(value, int):
-            ints = (value, )
-        elif isinstance(value, str):
-            ints = tuple(split("."))
-        else:
+        if not isinstance(value, (int, str)):
             raise ValueError("Invalid android.api-minimum: must be X or X.Y")
-        match len(ints):
-            case 1: name = f"android-{ints[0]}"
-            case 2: name = f"android-{ints[0]}-ext-{ints[1]}"
-            case _: raise ValueError("Invalid android.api-minimum: must be X or X.Y")
-        return AndroidApiVersion(name=name, ints=ints)
+        return AndroidApiVersion.parse(str(value))
 
     @property
     def _android_api_target(self):
@@ -1567,14 +1570,9 @@ def main(argv=None) -> int:
                 args.android_api = releaser._detect_android_api(android_home=args.android_home)
         else:
             try:
-                android_api_ints = tuple(int(v) for v in args.android_api.split("."))
-                match len(android_api_ints):
-                    case 1: android_api_name = f"android-{android_api_ints[0]}"
-                    case 2: android_api_name = f"android-{android_api_ints[0]}-ext-{android_api_ints[1]}"
-                    case _: raise ValueError
+                args.android_api = AndroidApiVersion.parse(args.android_api)
             except ValueError:
-                logger.error("Invalid --android-api, must be a 'X' or 'X.Y' version")
-            args.android_api = AndroidApiVersion(ints=android_api_ints, name=android_api_name)
+                parser.error("Invalid --android-api, must be an 'X' or 'X.Y' version")
         if args.android_api is None:
             parser.error("Invalid --android-api, and/or could not be detected")
         android_api_path = Path(args.android_home) / f"platforms/{args.android_api.name}"

@@ -103,6 +103,21 @@ def gdk_requested_ref(tmp: pathlib.Path) -> None:
         check_equal("list of extracted archives", extracted, [other_url, default_url])
 
 
+def release_android_api(tmp: pathlib.Path) -> None:
+    """Both a platform number and an extension level must select the right Android SDK."""
+    parse = load_build_script("build-release.py").AndroidApiVersion.parse
+    for value, name, levels in (("34", "android-34", (34,)), ("34.2", "android-34-ext-2", (34, 2))):
+        api = parse(value)
+        check_equal("SDK directory", api.name, name)
+        check_equal("numeric API levels", api.ints, levels)
+    for value in ("", "34.", "34.x", "34.2.1"):
+        try:
+            parse(value)
+        except ValueError:
+            continue
+        raise AssertionError(f"Accepted invalid Android API {value!r}")
+
+
 def release_library_paths(tmp: pathlib.Path) -> None:
     """build-release.py must add the library directories of the dependencies to LIB for MSBuild."""
     build_release = load_build_script("build-release.py")
@@ -200,6 +215,7 @@ def djgpp_dxe_linker_wrapper(tmp: pathlib.Path) -> None:
 CASES = {
     "djgpp_dxe_linker_wrapper": djgpp_dxe_linker_wrapper,
     "gdk_requested_ref": gdk_requested_ref,
+    "release_android_api": release_android_api,
     "release_library_paths": release_library_paths,
     "stdlib_usage_in_any_path": stdlib_usage_in_any_path,
 }
