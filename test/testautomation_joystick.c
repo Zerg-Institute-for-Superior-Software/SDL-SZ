@@ -1599,6 +1599,13 @@ static int SDLCALL joystick_testMappingLabelHintPosition(void *arg)
     return TEST_COMPLETED;
 }
 
+static size_t SDLCALL FailMappingRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    *status = SDL_IO_STATUS_ERROR;
+    SDL_SetError("Mapping stream read failed");
+    return 0;
+}
+
 /**
  * The platform can be the last element of a mapping in a file, with or without a comma.
  *
@@ -1608,6 +1615,8 @@ static int SDLCALL joystick_testMappingFilePlatform(void *arg)
 {
     static const char *endings[] = { ",\n", ",\r\n", ",", "\n", "\r\n", "", ",type:standard\n" };
     const char *no_platform = "03000000341200000040000011010000,File,a:b0,platform:\r\n";
+    SDL_IOStreamInterface iface;
+    SDL_IOStream *stream;
     int i, result;
 
     for (i = 0; i < (int)SDL_arraysize(endings); ++i) {
@@ -1631,6 +1640,17 @@ static int SDLCALL joystick_testMappingFilePlatform(void *arg)
 
     result = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(no_platform, SDL_strlen(no_platform)), true);
     SDLTest_AssertCheck(result == 0, "SDL_AddGamepadMappingsFromIO() without the name of the platform -> %d (expected 0)", result);
+
+    SDL_INIT_INTERFACE(&iface);
+    iface.read = FailMappingRead;
+    stream = SDL_OpenIO(&iface, NULL);
+    SDLTest_AssertCheck(stream != NULL, "Open a mapping stream that fails on read");
+    if (!stream) {
+        return TEST_ABORTED;
+    }
+    result = SDL_AddGamepadMappingsFromIO(stream, true);
+    SDLTest_AssertCheck(SDL_strcmp(SDL_GetError(), "Mapping stream read failed") == 0, "Preserve the mapping stream's read error");
+    SDLTest_AssertCheck(result == -1, "Report a failed mapping load, got %d", result);
 
     return TEST_COMPLETED;
 }

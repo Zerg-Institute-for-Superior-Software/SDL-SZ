@@ -2730,7 +2730,6 @@ int SDL_AddGamepadMappingsFromIO(SDL_IOStream *src, bool closeio)
 
     buf = (char *)SDL_LoadFile_IO(src, &db_size, closeio);
     if (!buf) {
-        SDL_SetError("Could not allocate space to read DB into memory");
         return -1;
     }
     line = buf;

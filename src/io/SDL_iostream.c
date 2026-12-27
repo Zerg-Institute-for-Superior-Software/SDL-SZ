@@ -1585,11 +1585,10 @@ bool SDL_CloseIO(SDL_IOStream *iostr)
 // Load all the data from an SDL data stream
 void *SDL_LoadFile_IO(SDL_IOStream *src, size_t *datasize, bool closeio)
 {
-    const int FILE_CHUNK_SIZE = 1024;
-    Sint64 size, size_total = 0;
-    size_t size_read;
-    char *data = NULL, *newdata;
-    bool loading_chunks = false;
+    const size_t max_capacity = (size_t)SDL_min((Uint64)SDL_MAX_SINT64, (Uint64)SDL_SIZE_MAX) - 1;
+    Sint64 size;
+    size_t capacity, size_total = 0;
+    char *data = NULL;
 
     CHECK_PARAM(!src) {
         SDL_InvalidParamError("src");
@@ -1598,64 +1597,72 @@ void *SDL_LoadFile_IO(SDL_IOStream *src, size_t *datasize, bool closeio)
 
     // Files whose content is generated on demand, like those in /proc on Linux, report a size of 0
     size = SDL_GetIOSize(src);
-    if (size <= 0) {
-        size = FILE_CHUNK_SIZE;
-        loading_chunks = true;
-    }
-    if ((Uint64)size >= SDL_SIZE_MAX - 1) {
+    if (size > 0 && (Uint64)size > max_capacity) {
         SDL_OutOfMemory();
         goto done;
     }
-    data = (char *)SDL_malloc((size_t)(size + 1));
+    capacity = size > 0 ? (size_t)size : 1024;
+    data = (char *)SDL_malloc(capacity + 1);
     if (!data) {
         goto done;
     }
 
-    size_total = 0;
     for (;;) {
-        if (loading_chunks) {
-            if (size_total > size - FILE_CHUNK_SIZE) {
-                if ((Uint64)size_total >= SDL_SIZE_MAX - 1 - FILE_CHUNK_SIZE) {
-                    SDL_OutOfMemory();
-                    newdata = NULL;
-                } else {
-                    size = (size_total + FILE_CHUNK_SIZE);
-                    newdata = (char *)SDL_realloc(data, (size_t)(size + 1));
-                }
-                if (!newdata) {
-                    SDL_free(data);
-                    data = NULL;
-                    size_total = 0;
-                    goto done;
-                }
-                data = newdata;
+        const size_t size_read = SDL_ReadIO(src, data + size_total, capacity - size_total);
+        size_total += size_read;
+
+        // A short read can return bytes and report an error or EOF at the same time.
+        if (src->status == SDL_IO_STATUS_EOF) {
+            break;
+        } else if (src->status == SDL_IO_STATUS_NOT_READY) {
+            if (!size_read) {
+                SDL_Delay(1);
             }
-        } else if (size_total >= size) {
+        } else if (src->status != SDL_IO_STATUS_READY) {
+            goto failed;
+        } else if (!size_read) {
             break;
         }
 
-        size_read = SDL_ReadIO(src, data + size_total, (size_t)(size - size_total));
-        if (size_read > 0) {
-            size_total += size_read;
-            continue;
-        } else if (SDL_GetIOStatus(src) == SDL_IO_STATUS_NOT_READY) {
-            // Wait for the stream to be ready
-            SDL_Delay(1);
-            continue;
+        if (size_total == capacity) {
+            char *newdata;
+            if (size > 0) {
+                break;
+            }
+            // Grow unknown-length streams geometrically, only after filling the buffer.
+            if (capacity == max_capacity) {
+                SDL_OutOfMemory();
+                goto failed;
+            }
+            capacity += SDL_min(capacity / 2, max_capacity - capacity);
+            newdata = (char *)SDL_realloc(data, capacity + 1);
+            if (!newdata) {
+                goto failed;
+            }
+            data = newdata;
         }
-
-        // The stream status will remain set for the caller to check
-        break;
     }
 
     data[size_total] = '\0';
+    goto done;
 
+failed:
+    SDL_free(data);
+    data = NULL;
+    size_total = 0;
 done:
     if (datasize) {
-        *datasize = (size_t)size_total;
+        *datasize = size_total;
     }
     if (closeio && src) {
-        SDL_CloseIO(src);
+        if (!data && src->iface.close) {
+            // A close callback can clear or replace the error that stopped the load.
+            SDL_PushError();
+            SDL_CloseIO(src);
+            SDL_PopError();
+        } else {
+            SDL_CloseIO(src);
+        }
     }
     return data;
 }
@@ -1723,6 +1730,11 @@ done:
 
 bool SDL_SaveFile(const char *file, const void *data, size_t datasize)
 {
+    // Validate before opening the destination, which truncates an existing file.
+    CHECK_PARAM (!data && datasize > 0) {
+        return SDL_InvalidParamError("data");
+    }
+
     SDL_IOStream *stream = SDL_IOFromFile(file, "wb");
     if (!stream) {
         return false;
@@ -1800,14 +1812,14 @@ size_t SDL_ReadIO(SDL_IOStream *context, void *ptr, size_t size)
         return 0;
     }
 
+    if (size == 0) {
+        return 0; // context->status doesn't change for this.
+    }
+
     if (!context->iface.read) {
         context->status = SDL_IO_STATUS_WRITEONLY;
         SDL_Unsupported();
         return 0;
-    }
-
-    if (size == 0) {
-        return 0;  // context->status doesn't change for this.
     }
 
     context->status = SDL_IO_STATUS_READY;
@@ -1823,14 +1835,14 @@ size_t SDL_WriteIO(SDL_IOStream *context, const void *ptr, size_t size)
         return 0;
     }
 
+    if (size == 0) {
+        return 0; // context->status doesn't change for this.
+    }
+
     if (!context->iface.write) {
         context->status = SDL_IO_STATUS_READONLY;
         SDL_Unsupported();
         return 0;
-    }
-
-    if (size == 0) {
-        return 0;  // context->status doesn't change for this.
     }
 
     context->status = SDL_IO_STATUS_READY;

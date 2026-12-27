@@ -666,6 +666,12 @@ static int SDLCALL iostrm_testAllocFree(void *arg)
         return TEST_ABORTED;
     }
 
+    /* Zero-byte requests must leave the status alone even without callbacks. */
+    SDLTest_AssertCheck(SDL_ReadIO(rw, NULL, 0) == 0 && SDL_GetIOStatus(rw) == SDL_IO_STATUS_READY,
+                        "An empty read leaves a stream without a read callback ready");
+    SDLTest_AssertCheck(SDL_WriteIO(rw, NULL, 0) == 0 && SDL_GetIOStatus(rw) == SDL_IO_STATUS_READY,
+                        "An empty write leaves a stream without a write callback ready");
+
     /* Free context again */
     SDL_CloseIO(rw);
     SDLTest_AssertPass("Call to SDL_CloseIO() succeeded");
@@ -1031,6 +1037,8 @@ static int SDLCALL iostrm_testSaveFileInvalidParam(void *arg)
 {
     TestSink sink;
     SDL_IOStream *stream;
+    char *contents;
+    size_t size;
     bool result;
 
     SDL_ClearError();
@@ -1064,6 +1072,13 @@ static int SDLCALL iostrm_testSaveFileInvalidParam(void *arg)
     SDLTest_AssertCheck(result == false, "Verify result from SDL_SaveFile_IO(stream, NULL, 5, true), expected false, got %s", result ? "true" : "false");
     SDLTest_AssertCheck(sink.num_closes == 1, "Verify number of times that the stream was closed, expected 1, got %d", sink.num_closes);
     SDLTest_AssertCheck(sink.size == 0, "Verify number of saved bytes, expected 0, got %d", (int)sink.size);
+
+    SDLTest_AssertCheck(!SDL_SaveFile(IOStreamReadTestFilename, NULL, 5), "Reject missing data before opening the file for writing");
+    contents = (char *)SDL_LoadFile(IOStreamReadTestFilename, &size);
+    SDLTest_AssertCheck(contents && size == sizeof(IOStreamHelloWorldTestString) - 1 &&
+                            SDL_memcmp(contents, IOStreamHelloWorldTestString, size) == 0,
+                        "An invalid save leaves the original file intact");
+    SDL_free(contents);
 
     return TEST_COMPLETED;
 }
@@ -1145,6 +1160,7 @@ typedef struct
     Sint64 reported_size;
     size_t size;
     size_t pos;
+    size_t max_read;
 } TestSource;
 
 static Sint64 SDLCALL TestSourceSize(void *userdata)
@@ -1159,12 +1175,15 @@ static size_t SDLCALL TestSourceRead(void *userdata, void *ptr, size_t size, SDL
     size_t bytes = SDL_min(size, source->size - source->pos);
     size_t i;
 
+    if (source->max_read) {
+        bytes = SDL_min(bytes, source->max_read);
+    }
     for (i = 0; i < bytes; i++) {
         dst[i] = (Uint8)((source->pos + i) % 251);
     }
     source->pos += bytes;
     if (bytes < size) {
-        *status = SDL_IO_STATUS_EOF;
+        *status = (source->pos == source->size) ? SDL_IO_STATUS_EOF : SDL_IO_STATUS_NOT_READY;
     }
     return bytes;
 }
@@ -1178,13 +1197,15 @@ static size_t SDLCALL TestSourceRead(void *userdata, void *ptr, size_t size, SDL
 static int SDLCALL iostrm_testLoadFileUnknownSize(void *arg)
 {
     static const TestSource tests[] = {
-        { 3000, 3000, 0 },
-        { -1, 3000, 0 },
-        { -1, 0, 0 },
-        { 0, 3000, 0 },
-        { 0, 1024, 0 },
-        { 0, 1, 0 },
-        { 0, 0, 0 }
+        { 3000, 3000, 0, 0 },
+        { 3000, 3000, 0, 37 },
+        { -1, 3000, 0, 0 },
+        { -1, 65537, 0, 37 },
+        { -1, 0, 0, 0 },
+        { 0, 3000, 0, 0 },
+        { 0, 1024, 0, 0 },
+        { 0, 1, 0, 0 },
+        { 0, 0, 0, 0 }
     };
     FILE *fp;
     int i;
@@ -1205,7 +1226,7 @@ static int SDLCALL iostrm_testLoadFileUnknownSize(void *arg)
             return TEST_ABORTED;
         }
 
-        SDLTest_AssertPass("Loading %d bytes from a stream that reports a size of %d", (int)source.size, (int)source.reported_size);
+        SDLTest_AssertPass("Loading %d bytes from a stream reporting %d bytes, read limit %d", (int)source.size, (int)source.reported_size, (int)source.max_read);
         data = (Uint8 *)SDL_LoadFile_IO(stream, &size, true);
         SDLTest_AssertCheck(data != NULL, "Verify that SDL_LoadFile_IO() does not return NULL");
         SDLTest_AssertCheck(size == source.size, "Verify number of loaded bytes, expected %d, got %d", (int)source.size, (int)size);
@@ -1235,6 +1256,91 @@ static int SDLCALL iostrm_testLoadFileUnknownSize(void *arg)
         }
     }
 
+    return TEST_COMPLETED;
+}
+
+typedef struct
+{
+    SDL_IOStatus final_status;
+    size_t final_bytes;
+    int num_reads;
+    int num_closes;
+} TestReadResult;
+
+static size_t SDLCALL TestResultRead(void *userdata, void *ptr, size_t size, SDL_IOStatus *status)
+{
+    TestReadResult *result = (TestReadResult *)userdata;
+    size_t bytes;
+
+    ++result->num_reads;
+    if (result->num_reads == 1) {
+        *status = SDL_IO_STATUS_NOT_READY;
+        return 0;
+    } else if (result->num_reads == 2) {
+        *status = SDL_IO_STATUS_NOT_READY;
+        bytes = SDL_min(size, 3);
+        SDL_memcpy(ptr, "abc", bytes);
+        return bytes;
+    } else if (result->num_reads == 3) {
+        *status = result->final_status;
+        if (*status == SDL_IO_STATUS_ERROR) {
+            SDL_SetError("Read failed midway");
+        }
+        bytes = SDL_min(size, result->final_bytes);
+        SDL_memcpy(ptr, "de", bytes);
+        return bytes;
+    }
+    *status = SDL_IO_STATUS_EOF;
+    return 0;
+}
+
+static bool SDLCALL TestResultClose(void *userdata)
+{
+    ++((TestReadResult *)userdata)->num_closes;
+    SDL_ClearError();
+    return true;
+}
+
+/* A partial read can signal EOF or an error before the next read. */
+static int SDLCALL iostrm_testLoadFileReadStatus(void *arg)
+{
+    static const TestReadResult tests[] = {
+        { SDL_IO_STATUS_EOF, 2, 0, 0 },
+        { SDL_IO_STATUS_ERROR, 0, 0, 0 },
+        { SDL_IO_STATUS_ERROR, 2, 0, 0 }
+    };
+    SDL_IOStreamInterface iface;
+    int i;
+
+    SDL_INIT_INTERFACE(&iface);
+    iface.read = TestResultRead;
+    iface.close = TestResultClose;
+    for (i = 0; i < (int)SDL_arraysize(tests); ++i) {
+        TestReadResult result = tests[i];
+        SDL_IOStream *stream = SDL_OpenIO(&iface, &result);
+        const bool closeio = (result.final_bytes != 0);
+        char *data;
+        size_t size = 12345;
+        SDLTest_AssertCheck(stream != NULL, "Open a stream with a scripted read result");
+        if (!stream) {
+            return TEST_ABORTED;
+        }
+
+        data = (char *)SDL_LoadFile_IO(stream, &size, closeio);
+        if (result.final_status == SDL_IO_STATUS_ERROR) {
+            SDLTest_AssertCheck(SDL_strcmp(SDL_GetError(), "Read failed midway") == 0, "Preserve the stream's read error");
+            SDLTest_AssertCheck(!data && size == 0, "Discard incomplete data when the final read returns %d bytes and an error", (int)result.final_bytes);
+        } else {
+            SDLTest_AssertCheck(data && size == 5 && SDL_memcmp(data, "abcde", 6) == 0, "Keep all bytes through EOF and append a terminator");
+        }
+        SDL_free(data);
+        SDLTest_AssertCheck(result.num_reads == 3, "Retry while waiting for data and stop at the first error or EOF");
+        SDLTest_AssertCheck(result.num_closes == (closeio ? 1 : 0), "Honor closeio=%d after the last read", closeio);
+        if (!closeio) {
+            SDLTest_AssertCheck(SDL_GetIOStatus(stream) == result.final_status, "Leave the final read status available");
+            SDL_CloseIO(stream);
+        }
+    }
     return TEST_COMPLETED;
 }
 
@@ -1709,6 +1815,10 @@ static const SDLTest_TestCaseReference iostrmTestLoadFileUnknownSize = {
     iostrm_testLoadFileUnknownSize, "iostrm_testLoadFileUnknownSize", "Tests loading from streams that don't know their size", TEST_ENABLED
 };
 
+static const SDLTest_TestCaseReference iostrmTestLoadFileReadStatus = {
+    iostrm_testLoadFileReadStatus, "iostrm_testLoadFileReadStatus", "Tests loading across short reads, EOF and read errors", TEST_ENABLED
+};
+
 static const SDLTest_TestCaseReference iostrmTestFlushDevice = {
     iostrm_testFlushDevice, "iostrm_testFlushDevice", "Tests flushing a device that can't be synced", TEST_ENABLED
 };
@@ -1746,7 +1856,7 @@ static const SDLTest_TestCaseReference *iostrmTests[] = {
     &iostrmTest1, &iostrmTest2, &iostrmTest3, &iostrmTest4, &iostrmTest5, &iostrmTest6,
     &iostrmTest7, &iostrmTest8, &iostrmTest9, &iostrmTest10, &iostrmTest11, &iostrmTest12,
     &iostrmTestSaveFilePartialWrites, &iostrmTestSaveFileCloseFailure, &iostrmTestSaveFileInvalidParam,
-    &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestFlushDevice,
+    &iostrmTestMemSeekLargeOffset, &iostrmTestLoadFileUnknownSize, &iostrmTestLoadFileReadStatus, &iostrmTestFlushDevice,
     &iostrmTestWriteDiskFull, &iostrmTestSaveFilePartialWriteError, &iostrmTestMemNull,
     &iostrmTestFileReadAtEnd, &iostrmTestFileSeekFailure, &iostrmTestFileSizeAfterWrite,
     &iostrmTestFilePositionAfterSeekFailure,
