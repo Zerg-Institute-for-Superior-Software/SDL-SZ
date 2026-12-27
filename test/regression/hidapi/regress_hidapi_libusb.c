@@ -803,7 +803,35 @@ static void report_descriptor_out_of_memory(void)
     }
 }
 
+static void extra_libusb_devices_hint(void)
+{
+    const char *hint = SDL_HINT_HIDAPI_LIBUSB_WHITELIST_DEVICES;
+    SDL_hid_device_info *devices;
+
+    REQUIRE(SDL_SetHint(hint, "0x1209/0x0001,0xabcd/0x0002"));
+    CHECK(!RequiresLibUSB(0x1209, 1, false));
+    InitHIDAPI();
+    use_libusb_whitelist = true;
+    CHECK(RequiresLibUSB(0x1209, 1, false));
+    CHECK(RequiresLibUSB(0xabcd, 2, false));
+    CHECK(!RequiresLibUSB(0x1209, 2, false));
+    CHECK(RequiresLibUSB(USB_VENDOR_NINTENDO, USB_PRODUCT_NINTENDO_GAMECUBE_ADAPTER, false));
+    devices = SDL_hid_enumerate(0x1209, 1);
+    REQUIRE(devices != NULL);
+    SDL_hid_free_enumeration(devices);
+    SDL_SetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES, "0x1209/0x0001");
+    CHECK(SDL_HIDAPI_ShouldIgnoreDevice(HID_API_BUS_USB, 0x1209, 1, 1, 5, true, false));
+    SDL_ResetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES);
+    SDL_ResetHint(hint);
+    CHECK(!RequiresLibUSB(0x1209, 1, false));
+    SDL_SetHint(hint, "0x1209/0x0001");
+    QuitHIDAPI();
+    CHECK(!RequiresLibUSB(0x1209, 1, false));
+    SDL_ResetHint(hint);
+}
+
 static const RegressionCase cases[] = {
+    { "extra_libusb_devices_hint", extra_libusb_devices_hint },
     { "unplug_while_reading", unplug_while_reading },
     { "unplug_between_transfers", unplug_between_transfers },
     { "read_data", read_data },

@@ -1278,6 +1278,21 @@ extern "C" {
 #define SDL_HINT_HIDAPI_LIBUSB_WHITELIST "SDL_HIDAPI_LIBUSB_WHITELIST"
 
 /**
+ * Additional USB devices to access through libusb instead of native HID.
+ *
+ * Set this before initializing HIDAPI to a comma-separated list of vendor
+ * and product ID pairs, such as "0x1209/0x0001,0x1209/0x0002". This adds
+ * to the built-in device list when libusb is active. It does not enable
+ * libusb or override SDL_HINT_HIDAPI_IGNORE_DEVICES.
+ *
+ * Only list devices that require direct USB access. Claiming an interface
+ * can make the device unavailable to the operating system.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_HIDAPI_LIBUSB_WHITELIST_DEVICES "SDL_HIDAPI_LIBUSB_WHITELIST_DEVICES"
+
+/**
  * A variable to control whether HIDAPI uses udev for device detection.
  *
  * The variable can be set to the following values:

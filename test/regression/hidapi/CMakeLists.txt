@@ -24,6 +24,7 @@ if(HAVE_LIBUSB)
     add_sdl_regression_test(hidapi/libusb
         SOURCES regress_hidapi_libusb.c
         CASES
+            extra_libusb_devices_hint
             unplug_while_reading
             unplug_between_transfers
             read_data

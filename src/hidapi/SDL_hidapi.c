@@ -874,6 +874,12 @@ static const struct {
     { USB_VENDOR_MICROSOFT, USB_PRODUCT_XBOX360_BIGBUTTON_RECEIVER },
 };
 
+#ifdef HAVE_LIBUSB
+static SDL_vidpid_list extra_libusb_devices = {
+    .included_hint_name = SDL_HINT_HIDAPI_LIBUSB_WHITELIST_DEVICES
+};
+#endif
+
 static bool RequiresLibUSB(Uint16 vendor, Uint16 product, bool libusb_xbox)
 {
     for (int i = 0; i < SDL_arraysize(SDL_libusb_required); ++i) {
@@ -893,7 +899,11 @@ static bool RequiresLibUSB(Uint16 vendor, Uint16 product, bool libusb_xbox)
     }
 #endif // SDL_PLATFORM_MACOS
 
+#ifdef HAVE_LIBUSB
+    return SDL_VIDPIDInList(vendor, product, &extra_libusb_devices);
+#else
     return false;
+#endif
 }
 
 #if defined(HAVE_PLATFORM_BACKEND) || defined(HAVE_DRIVER_BACKEND)
@@ -1271,6 +1281,7 @@ int SDL_hid_init(void)
             SDL_QuitLibUSB();
             libusb_ctx = NULL;
         } else {
+            SDL_LoadVIDPIDList(&extra_libusb_devices);
             ++success;
         }
     }
@@ -1335,6 +1346,7 @@ int SDL_hid_exit(void)
 
 #ifdef HAVE_LIBUSB
     if (libusb_ctx) {
+        SDL_FreeVIDPIDList(&extra_libusb_devices);
         result |= LIBUSB_hid_exit();
         SDL_QuitLibUSB();
         libusb_ctx = NULL;
