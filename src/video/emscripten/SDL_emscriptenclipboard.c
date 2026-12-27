@@ -145,10 +145,10 @@ void Emscripten_InitClipboard(SDL_VideoDevice *device)
 
 const char *const *Emscripten_GetTextMimeTypes(SDL_VideoDevice *device, size_t *num_mime_types)
 {
-    static const char *const text_plain = "text/plain";
+    static const char *const text_plain[] = { "text/plain", "text/plain;charset=utf-8" };
     (void)device;
-    *num_mime_types = 1;
-    return &text_plain;
+    *num_mime_types = SDL_arraysize(text_plain);
+    return text_plain;
 }
 
 bool Emscripten_SetClipboardData(SDL_VideoDevice *device)

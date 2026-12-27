@@ -30,7 +30,7 @@ bool SDL_GetPowerInfo_Emscripten(SDL_PowerState *state, int *seconds, int *perce
     EmscriptenBatteryEvent batteryState;
     int haveBattery = 0;
 
-    if (emscripten_get_battery_status(&batteryState) == EMSCRIPTEN_RESULT_NOT_SUPPORTED) {
+    if (emscripten_get_battery_status(&batteryState) != EMSCRIPTEN_RESULT_SUCCESS) {
         return false;
     }
 
