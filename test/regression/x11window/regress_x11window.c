@@ -425,6 +425,60 @@ static void workarea_non_intersecting_preserves_display_bounds(void)
     QuitPeer();
 }
 
+static void CheckIcon(const Uint32 *expected, unsigned long length)
+{
+    unsigned char *data = NULL;
+    Atom type;
+    int format;
+    unsigned long count, left;
+
+    X11_XSync(window->internal->videodata->display, False);
+    REQUIRE(X11_XGetWindowProperty(peer, xwindow, PeerAtom("_NET_WM_ICON"), 0, 64, False, XA_CARDINAL,
+                                  &type, &format, &count, &left, &data) == Success);
+    CHECK_INT(type, length ? XA_CARDINAL : None);
+    CHECK_INT(format, length ? 32 : 0);
+    CHECK_INT(left, 0);
+    REQUIRE(count == length);
+    for (unsigned long i = 0; i < count; ++i) {
+        CHECK((Uint32)((unsigned long *)data)[i] == expected[i]);
+    }
+    X11_XFree(data);
+}
+
+static void window_icon(void)
+{
+    Uint32 pixels[] = { 0xff000011, 0, 0xff223344, 0 };
+    const Uint32 expected[] = { 1, 2, 0xff000011, 0xff223344, 2, 1, 0xff00ff00, 0xff00ff00 };
+    StartPeer();
+    REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+    CreateWindow(320, 240, 0);
+    SDL_Surface *icon = SDL_CreateSurfaceFrom(1, 2, SDL_PIXELFORMAT_ARGB8888, pixels, 8);
+    SDL_Surface *alt = SDL_CreateSurface(2, 1, SDL_PIXELFORMAT_ARGB8888);
+    REQUIRE(icon && alt);
+    REQUIRE(SDL_FillSurfaceRect(alt, NULL, 0xff00ff00));
+    SDL_VideoDevice *video = SDL_GetVideoDevice();
+    REQUIRE(video->SetWindowIcon(video, window, icon)); // Preserve the padded pitch.
+    CheckIcon(expected, 4);
+    REQUIRE(SDL_AddSurfaceAlternateImage(icon, alt));
+    REQUIRE(SDL_SetWindowIcon(window, icon));
+    CheckIcon(expected, SDL_arraysize(expected));
+
+    // Reject both an oversized image and an overflow of the combined property.
+    alt->w = SDL_MAX_SINT32;
+    alt->h = 2;
+    CHECK(!video->SetWindowIcon(video, window, icon));
+    alt->w = SDL_MAX_SINT32 - 2;
+    alt->h = 1;
+    CHECK(!video->SetWindowIcon(video, window, icon));
+    alt->w = 2;
+    CheckIcon(expected, SDL_arraysize(expected));
+    REQUIRE(SDL_SetWindowIcon(window, NULL));
+    CheckIcon(NULL, 0);
+    SDL_DestroySurface(alt);
+    SDL_DestroySurface(icon);
+    QuitPeer();
+}
+
 /* Any client can set the state of a window, and it can choose the size of the items */
 static void net_wm_state_format(void)
 {
@@ -2232,6 +2286,7 @@ static const RegressionCase cases[] = {
     { "framebuffer_memory_functions", framebuffer_memory_functions },
     { "workarea_format", workarea_format },
     { "workarea_non_intersecting_preserves_display_bounds", workarea_non_intersecting_preserves_display_bounds },
+    { "window_icon", window_icon },
     { "net_wm_state_format", net_wm_state_format },
     { "destroy_confined_window", destroy_confined_window },
     { "mouse_rect_without_xfixes", mouse_rect_without_xfixes },

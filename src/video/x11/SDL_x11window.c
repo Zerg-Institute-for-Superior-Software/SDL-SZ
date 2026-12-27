@@ -1116,38 +1116,50 @@ bool X11_SetWindowIcon(SDL_VideoDevice *_this, SDL_Window *window, SDL_Surface *
     bool result = true;
 
     if (icon) {
-        int x, y;
-        int propsize;
-        long *propdata;
-        Uint32 *src;
-        long *dst;
-
-        // Set the _NET_WM_ICON property
-        SDL_assert(icon->format == SDL_PIXELFORMAT_ARGB8888);
-        propsize = 2 + (icon->w * icon->h);
-        propdata = SDL_malloc(propsize * sizeof(long));
-
-        if (!propdata) {
+        // Xlib takes one native long per 32-bit CARDINAL, and an int element count.
+        const size_t max_items = SDL_min((size_t)SDL_MAX_SINT32, SDL_SIZE_MAX / sizeof(unsigned long));
+        size_t count = 0;
+        int num_images;
+        SDL_Surface **images = SDL_GetSurfaceImages(icon, &num_images);
+        if (!images) {
             return false;
         }
+        for (int i = 0; i < num_images; ++i) {
+            const SDL_Surface *image = images[i];
+            if (image->w <= 0 || image->h <= 0 || count > max_items - 2 ||
+                (size_t)image->h > (max_items - count - 2) / (size_t)image->w) {
+                SDL_free(images);
+                return SDL_SetError("Invalid X11 window icon size");
+            }
+            count += 2 + (size_t)image->w * image->h;
+        }
+
+        unsigned long *propdata = SDL_malloc(count * sizeof(*propdata));
+        if (!propdata) {
+            SDL_free(images);
+            return false;
+        }
+        unsigned long *dst = propdata;
+        for (int i = 0; i < num_images; ++i) {
+            const SDL_Surface *image = images[i];
+            // SDL_SetWindowIcon converts the primary and alternate images.
+            SDL_assert(image->format == SDL_PIXELFORMAT_ARGB8888);
+            *dst++ = image->w;
+            *dst++ = image->h;
+            for (int y = 0; y < image->h; ++y) {
+                const Uint32 *src = (const Uint32 *)((const Uint8 *)image->pixels + (size_t)y * image->pitch);
+                for (int x = 0; x < image->w; ++x) {
+                    *dst++ = src[x];
+                }
+            }
+        }
+        SDL_free(images);
 
         X11_XSync(display, False);
         prevHandler = X11_XSetErrorHandler(X11_CatchAnyError);
-
-        propdata[0] = icon->w;
-        propdata[1] = icon->h;
-        dst = &propdata[2];
-
-        for (y = 0; y < icon->h; ++y) {
-            src = (Uint32 *)((Uint8 *)icon->pixels + y * icon->pitch);
-            for (x = 0; x < icon->w; ++x) {
-                *dst++ = *src++;
-            }
-        }
-
         X11_XChangeProperty(display, data->xwindow, _NET_WM_ICON, XA_CARDINAL,
-                            32, PropModeReplace, (unsigned char *)propdata,
-                            propsize);
+                            32, PropModeReplace, (unsigned char *)propdata, (int)count);
+        X11_XSync(display, False);
         SDL_free(propdata);
 
         if (caught_x11_error) {
