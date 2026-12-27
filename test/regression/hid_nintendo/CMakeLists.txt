@@ -10,6 +10,11 @@ add_sdl_regression_test(hid_nintendo
         reconnect_before_opening
         reconnect_half_of_pair
         reconnect_not_after_timeout
+        switch_colors
+        switch_colors_absent
+        switch_colors_short
+        switch_colors_wrong_address
+        pair_colors
         switch_calibration
         switch_calibration_padding
         switch_calibration_factory

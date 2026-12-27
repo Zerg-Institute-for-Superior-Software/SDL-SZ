@@ -413,6 +413,39 @@ static void CheckCalibration(Uint8 padding, bool right_magic)
     SDL_CloseGamepad(gamepad);
 }
 
+static void CheckSwitchColors(bool supported, bool short_reply, bool wrong_address)
+{
+    static FakeSwitch pro;
+    const Uint8 colors[] = { 0, 0, 0, 255, 255, 255, 1, 2, 3, 0xFA, 0xCE, 0x10 };
+    SDL_Gamepad *gamepad;
+    SDL_PropertiesID props;
+
+    pro.has_colors = supported;
+    pro.short_colors = short_reply;
+    pro.wrong_address = wrong_address;
+    SDL_memcpy(pro.colors, colors, sizeof(colors));
+    FakeSwitch_Plug(&pro, FAKESWITCH_PRO, false);
+    InitJoysticks();
+    gamepad = OpenGamepad(&pro.hid);
+    props = SDL_GetGamepadProperties(gamepad);
+    CHECK((pro.color_reads > 0) == supported);
+    if (supported && !short_reply && !wrong_address) {
+        CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_BODY_NUMBER, -1), 0);
+        CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_BUTTONS_NUMBER, -1), 0xffffff);
+        CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_LEFT_GRIP_NUMBER, -1), 0x010203);
+        CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_RIGHT_GRIP_NUMBER, -1), 0xface10);
+    } else {
+        CHECK(!SDL_HasProperty(props, SDL_PROP_JOYSTICK_COLOR_BODY_NUMBER));
+        CHECK(!SDL_HasProperty(props, SDL_PROP_JOYSTICK_COLOR_RIGHT_GRIP_NUMBER));
+    }
+    SDL_CloseGamepad(gamepad);
+}
+
+static void switch_colors(void) { CheckSwitchColors(true, false, false); }
+static void switch_colors_absent(void) { CheckSwitchColors(false, false, false); }
+static void switch_colors_short(void) { CheckSwitchColors(true, true, false); }
+static void switch_colors_wrong_address(void) { CheckSwitchColors(true, false, true); }
+
 static void switch_calibration(void)
 {
     CheckCalibration(0, true);
@@ -717,6 +750,25 @@ static void pair_player_leds(void)
         CHECK(WaitForValue(&left.player_lights, lights[i]));
         CHECK(WaitForValue(&right.player_lights, lights[i]));
     }
+    SDL_CloseGamepad(gamepad);
+}
+
+static void pair_colors(void)
+{
+    static FakeSwitch left, right;
+    SDL_Gamepad *gamepad;
+    SDL_PropertiesID props;
+    left.has_colors = right.has_colors = true;
+    left.colors[0] = 1;
+    left.colors[3] = 2;
+    right.colors[1] = 3;
+    right.colors[5] = 4;
+    gamepad = OpenPair(&left, &right);
+    props = SDL_GetGamepadProperties(gamepad);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_LEFT_BODY_NUMBER, -1), 0x010000);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_LEFT_BUTTONS_NUMBER, -1), 0x020000);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_RIGHT_BODY_NUMBER, -1), 0x0300);
+    CHECK_INT(SDL_GetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_RIGHT_BUTTONS_NUMBER, -1), 4);
     SDL_CloseGamepad(gamepad);
 }
 
@@ -1594,6 +1646,11 @@ static const RegressionCase cases[] = {
     { "reconnect_before_opening", reconnect_before_opening },
     { "reconnect_half_of_pair", reconnect_half_of_pair },
     { "reconnect_not_after_timeout", reconnect_not_after_timeout },
+    { "switch_colors", switch_colors },
+    { "switch_colors_absent", switch_colors_absent },
+    { "switch_colors_short", switch_colors_short },
+    { "switch_colors_wrong_address", switch_colors_wrong_address },
+    { "pair_colors", pair_colors },
     { "switch_calibration", switch_calibration },
     { "switch_calibration_padding", switch_calibration_padding },
     { "switch_calibration_factory", switch_calibration_factory },

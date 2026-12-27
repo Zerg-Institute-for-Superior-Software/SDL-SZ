@@ -30,6 +30,11 @@ typedef struct FakeSwitch
     FakeHidDevice hid;
     Uint8 type;
     bool emulate_clone;
+    Uint8 colors[12];
+    bool has_colors;
+    int color_reads;
+    bool short_colors;
+    bool wrong_address;
     Uint8 user_calibration[24];
     Uint8 user_request[5];
     int factory_reads;

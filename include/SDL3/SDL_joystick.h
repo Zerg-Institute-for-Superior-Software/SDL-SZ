@@ -780,6 +780,22 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SendJoystickVirtualSensorData(SDL_Joystick 
  *   Bar on Windows or launch Apple Games on macOS. While the system uses it,
  *   SDL doesn't report guide button presses. (since SDL 3.6.0)
  *
+ * Nintendo Switch controllers may also report physical colors as 0xRRGGBB
+ * numbers. Use SDL_HasProperty() or a default of -1 for unavailable colors.
+ * Both black (0) and white (0xffffff) are valid.
+ *
+ * - Pro Controller: `SDL_PROP_JOYSTICK_COLOR_BODY_NUMBER`,
+ *   `SDL_PROP_JOYSTICK_COLOR_BUTTONS_NUMBER`,
+ *   `SDL_PROP_JOYSTICK_COLOR_LEFT_GRIP_NUMBER` and
+ *   `SDL_PROP_JOYSTICK_COLOR_RIGHT_GRIP_NUMBER`.
+ * - Left Joy-Con: `SDL_PROP_JOYSTICK_COLOR_LEFT_BODY_NUMBER` and
+ *   `SDL_PROP_JOYSTICK_COLOR_LEFT_BUTTONS_NUMBER`.
+ * - Right Joy-Con: `SDL_PROP_JOYSTICK_COLOR_RIGHT_BODY_NUMBER` and
+ *   `SDL_PROP_JOYSTICK_COLOR_RIGHT_BUTTONS_NUMBER`.
+ *
+ * A pair of Joy-Cons reports both sides on the same joystick. Each side
+ * uses the same properties when connected individually.
+ *
  * \param joystick the SDL_Joystick obtained from SDL_OpenJoystick().
  * \returns a valid property ID on success or 0 on failure; call
  *          SDL_GetError() for more information.
@@ -797,6 +813,14 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetJoystickProperties(SDL_Joyst
 #define SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN            "SDL.joystick.cap.rumble"
 #define SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN    "SDL.joystick.cap.trigger_rumble"
 #define SDL_PROP_JOYSTICK_SYSTEM_GUIDE_BUTTON_BOOLEAN   "SDL.joystick.system_guide_button"
+#define SDL_PROP_JOYSTICK_COLOR_BODY_NUMBER            "SDL.joystick.color.body"
+#define SDL_PROP_JOYSTICK_COLOR_BUTTONS_NUMBER         "SDL.joystick.color.buttons"
+#define SDL_PROP_JOYSTICK_COLOR_LEFT_GRIP_NUMBER       "SDL.joystick.color.left_grip"
+#define SDL_PROP_JOYSTICK_COLOR_RIGHT_GRIP_NUMBER      "SDL.joystick.color.right_grip"
+#define SDL_PROP_JOYSTICK_COLOR_LEFT_BODY_NUMBER       "SDL.joystick.color.left_body"
+#define SDL_PROP_JOYSTICK_COLOR_LEFT_BUTTONS_NUMBER    "SDL.joystick.color.left_buttons"
+#define SDL_PROP_JOYSTICK_COLOR_RIGHT_BODY_NUMBER      "SDL.joystick.color.right_body"
+#define SDL_PROP_JOYSTICK_COLOR_RIGHT_BUTTONS_NUMBER   "SDL.joystick.color.right_buttons"
 
 /**
  * Get the implementation dependent name of a joystick.

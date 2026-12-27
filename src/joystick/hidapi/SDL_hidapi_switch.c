@@ -300,6 +300,7 @@ typedef struct
     SDL_Joystick *joystick;
     bool m_bInputOnly;
     bool m_bSwitch2;
+    bool m_bHasSPIColors;
     bool m_bUseButtonLabels;
     bool m_bPlayerLights;
     SDL_AtomicInt m_PlayerLightsHint;
@@ -428,6 +429,13 @@ static SwitchSubcommandInputPacket_t *ReadSubcommandReply(SDL_DriverSwitch_Conte
                 if ((size_t)nRead < 1 + offsetof(SwitchSubcommandInputPacket_t, rgucSubcommandData) ||
                     reply->ucSubcommandID != expectedID || !(reply->ucSubcommandAck & 0x80)) {
                     continue;
+                }
+                if (expectedID == k_eSwitchSubcommandIDs_RequestDeviceInfo) {
+                    if ((size_t)nRead < 1 + offsetof(SwitchSubcommandInputPacket_t, deviceInfo.ucFiller2)) {
+                        continue;
+                    }
+                    ctx->m_bHasSPIColors = (size_t)nRead > 1 + offsetof(SwitchSubcommandInputPacket_t, deviceInfo.ucColorLocation) &&
+                                           reply->deviceInfo.ucColorLocation == 1;
                 }
                 if (reply->ucSubcommandID == k_eSwitchSubcommandIDs_SPIFlashRead) {
                     SDL_assert(ucLen >= sizeof(SwitchSPIOpData_t));
@@ -1048,6 +1056,50 @@ static bool SetIMUEnabled(SDL_DriverSwitch_Context *ctx, bool enabled)
 {
     Uint8 imu_data = enabled ? 1 : 0;
     return WriteSubcommand(ctx, k_eSwitchSubcommandIDs_EnableIMU, &imu_data, sizeof(imu_data), NULL);
+}
+
+static Sint64 SwitchColorRGB(const Uint8 *rgb)
+{
+    return (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+}
+
+static void LoadControllerColors(SDL_DriverSwitch_Context *ctx)
+{
+    const bool left = ctx->m_eControllerType == k_eSwitchDeviceInfoControllerType_JoyConLeft;
+    const bool right = ctx->m_eControllerType == k_eSwitchDeviceInfoControllerType_JoyConRight;
+    SwitchSPIOpData_t request;
+    SwitchSubcommandInputPacket_t *reply;
+    const Uint8 *colors;
+    SDL_PropertiesID props;
+
+    if (ctx->m_bSwitch2 || (!left && !right && ctx->m_eControllerType != k_eSwitchDeviceInfoControllerType_ProController)) {
+        return;
+    }
+
+    // USB status supplies the type and MAC address, but only device info
+    // tells us whether the controller stores its colors in SPI flash.
+    if (!ctx->device->is_bluetooth && !WriteSubcommand(ctx, k_eSwitchSubcommandIDs_RequestDeviceInfo, NULL, 0, NULL)) {
+        return;
+    }
+    request.unAddress = 0x6050;
+    request.ucLength = 12;
+    if (!ctx->m_bHasSPIColors ||
+        !WriteSubcommand(ctx, k_eSwitchSubcommandIDs_SPIFlashRead, (Uint8 *)&request, sizeof(request), &reply) ||
+        reply->spiReadData.opData.ucLength != request.ucLength) {
+        return;
+    }
+
+    colors = reply->spiReadData.rgucReadData;
+    props = SDL_GetJoystickProperties(ctx->joystick);
+    if (left || right) {
+        SDL_SetNumberProperty(props, left ? SDL_PROP_JOYSTICK_COLOR_LEFT_BODY_NUMBER : SDL_PROP_JOYSTICK_COLOR_RIGHT_BODY_NUMBER, SwitchColorRGB(colors));
+        SDL_SetNumberProperty(props, left ? SDL_PROP_JOYSTICK_COLOR_LEFT_BUTTONS_NUMBER : SDL_PROP_JOYSTICK_COLOR_RIGHT_BUTTONS_NUMBER, SwitchColorRGB(colors + 3));
+    } else {
+        SDL_SetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_BODY_NUMBER, SwitchColorRGB(colors));
+        SDL_SetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_BUTTONS_NUMBER, SwitchColorRGB(colors + 3));
+        SDL_SetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_LEFT_GRIP_NUMBER, SwitchColorRGB(colors + 6));
+        SDL_SetNumberProperty(props, SDL_PROP_JOYSTICK_COLOR_RIGHT_GRIP_NUMBER, SwitchColorRGB(colors + 9));
+    }
 }
 
 static void LoadStickCalibration(SDL_DriverSwitch_Context *ctx)
@@ -1731,6 +1783,7 @@ static bool HIDAPI_DriverSwitch_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joys
         }
 
         LoadStickCalibration(ctx);
+        LoadControllerColors(ctx);
 
         if (ctx->m_eControllerType != k_eSwitchDeviceInfoControllerType_HVCLeft &&
             ctx->m_eControllerType != k_eSwitchDeviceInfoControllerType_HVCRight &&

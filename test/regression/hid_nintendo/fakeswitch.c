@@ -61,12 +61,23 @@ static void HandleSubcommand(FakeSwitch *controller, Uint8 subcommand, const Uin
         reply[22] = 0x04;
         reply[23] = 0x05;
         reply[24] = controller->type;
+        reply[26] = controller->has_colors ? 1 : 0;
         break;
     case FAKESWITCH_READ_SPI_FLASH:
         /* The address and size, and then the contents of erased memory. SDL uses its default calibration for that. */
         SDL_memcpy(&reply[15], data, 5);
         SDL_memset(&reply[20], 0xFF, 29);
-        if (controller->emulate_clone && data[0] == 0x10 && data[1] == 0x80) {
+        if (data[0] == 0x50 && data[1] == 0x60) {
+            ++controller->color_reads;
+            SDL_memcpy(&reply[20], controller->colors, sizeof(controller->colors));
+            if (controller->wrong_address) {
+                ++reply[15];
+            }
+            if (controller->short_colors) {
+                FakeHid_QueuePacket(&controller->hid, reply, 31);
+                return;
+            }
+        } else if (controller->emulate_clone && data[0] == 0x10 && data[1] == 0x80) {
             SDL_memcpy(controller->user_request, data, sizeof(controller->user_request));
             if (data[4] != sizeof(controller->user_calibration)) {
                 return;
