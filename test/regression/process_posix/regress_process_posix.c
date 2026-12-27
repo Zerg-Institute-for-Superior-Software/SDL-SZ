@@ -150,10 +150,20 @@ static const struct
     { SIGUSR2, "SIGUSR2" },
 };
 
+static void ChildDelay(Uint32 ms)
+{
+#ifdef SDL_PLATFORM_CYGWIN
+    /* Cygwin delivers POSIX signals during usleep(), but not during a native Windows wait. */
+    usleep(ms * 1000);
+#else
+    SDL_Delay(ms);
+#endif
+}
+
 static int RunChild(char *argv[])
 {
     if (SDL_strcmp(argv[0], "sleep") == 0) { /* milliseconds, exit code */
-        SDL_Delay((Uint32)SDL_atoi(argv[1]));
+        ChildDelay((Uint32)SDL_atoi(argv[1]));
         return SDL_atoi(argv[2]);
     }
     if (SDL_strcmp(argv[0], "print") == 0) { /* milliseconds, text */
@@ -193,7 +203,7 @@ static int RunChild(char *argv[])
     if (SDL_strcmp(argv[0], "spawn_grandchild") == 0) {
         pid_t gpid = fork();
         if (gpid == 0) {
-            SDL_Delay(20000);
+            ChildDelay(20000);
             _exit(0);
         }
         if (gpid < 0) {
@@ -201,7 +211,7 @@ static int RunChild(char *argv[])
         }
         printf("grandchild=%lld\n", (long long)gpid);
         fflush(stdout);
-        SDL_Delay(20000);
+        ChildDelay(20000);
         return 0;
     }
     return 99;
@@ -301,9 +311,18 @@ static SDL_Process *CreateBackgroundProcess(const char * const *args)
 /* A child that has exited, but that nobody waited for, counts as well. */
 static bool HasChildren(void)
 {
+#ifdef SDL_PLATFORM_CYGWIN
+    /* Cygwin has no waitid(). All callers expect no children, so reaping one is already a test failure. */
+    pid_t result;
+    do {
+        result = waitpid(-1, NULL, WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    return result >= 0 || errno != ECHILD;
+#else
     siginfo_t info;
 
     return waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0;
+#endif
 }
 
 static void background_launch_failure(void)
@@ -528,6 +547,15 @@ static int SDLCALL CheckSignalMaskThread(void *userdata)
     return 0;
 }
 
+static int SDLCALL CheckBlockedSignalThread(void *userdata)
+{
+#ifdef SDL_PLATFORM_CYGWIN
+    /* SDL uses native Windows threads here. They don't inherit the creating thread's POSIX signal mask. */
+    BlockSignals(SIGUSR1, 0);
+#endif
+    return CheckSignalMaskThread(userdata);
+}
+
 static void child_signal_mask(void)
 {
     SDL_Thread *thread;
@@ -541,7 +569,7 @@ static void child_signal_mask(void)
     /* If the application blocks a signal, new processes inherit that */
     BlockSignals(SIGUSR1, 0);
     CheckSignalMaskThread("SIGUSR1 ");
-    thread = SDL_CreateThread(CheckSignalMaskThread, "signals", "SIGUSR1 ");
+    thread = SDL_CreateThread(CheckBlockedSignalThread, "signals", "SIGUSR1 ");
     REQUIRE(thread != NULL);
     SDL_WaitThread(thread, NULL);
 
@@ -854,9 +882,37 @@ static void pipe_failure(void)
 /* Waits until a child has exited, but leaves it to others to clean up after it. They may have done that already. */
 static void WaitForChildExit(pid_t pid)
 {
+#ifdef SDL_PLATFORM_CYGWIN
+    /* Observe the zombie without reaping it, so SDL still has to perform the cleanup. */
+    const Uint64 deadline = SDL_GetTicks() + 10000;
+    char path[64];
+
+    SDL_snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    do {
+        char buf[512];
+        const char *state;
+        ssize_t size;
+        const int fd = open(path, O_RDONLY);
+        if (fd < 0 && (errno == ENOENT || errno == ESRCH)) {
+            return; /* Already reaped */
+        }
+        REQUIRE(fd >= 0);
+        size = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        REQUIRE(size > 0);
+        buf[size] = '\0';
+        state = SDL_strrchr(buf, ')');
+        if (state && SDL_strncmp(state, ") Z ", 4) == 0) {
+            return;
+        }
+        SDL_Delay(1);
+    } while (SDL_GetTicks() < deadline);
+    REQUIRE(!"Timed out waiting for child exit");
+#else
     siginfo_t info;
 
     REQUIRE(waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) == 0 || errno == ECHILD);
+#endif
 }
 
 static void destroy_running_process(void)
@@ -878,6 +934,10 @@ static void destroy_running_process(void)
     CHECK(SDL_KillProcess(process, true));
     CHECK(SDL_WaitProcess(process, true, NULL));
     SDL_DestroyProcess(process);
+#ifdef SDL_PLATFORM_CYGWIN
+    /* Initialize the clock used by WaitForChildExit before counting allocations. */
+    (void)SDL_GetTicks();
+#endif
     allocations = GetNumCheckedBlocks();
 
     /* These are running until SDL_DestroyProcess() closes their input */

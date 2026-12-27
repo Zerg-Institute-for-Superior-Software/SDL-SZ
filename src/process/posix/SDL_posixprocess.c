@@ -790,8 +790,8 @@ char *SDL_SYS_GetCurrentProcessName(void)
         return NULL;
     }
     return SDL_strdup(name);
-#elif defined(SDL_PLATFORM_LINUX)
-    // Prefer /proc/self/exe (portable across glibc, musl, and Android) and strip to basename.
+#elif defined(SDL_PLATFORM_LINUX) || defined(SDL_PLATFORM_CYGWIN)
+    // Prefer /proc/self/exe and strip to basename.
     size_t buflen = 256;
     char *buf = NULL;
 
