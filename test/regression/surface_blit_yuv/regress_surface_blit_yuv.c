@@ -467,6 +467,58 @@ static void surface_scale_9grid_tiled_rotate(void)
         SDL_DestroySurface(s);
     }
 
+    /* Quarter turns only rearrange pixels. Even low channel bits and duplicate
+       palette indices must survive, including on padded, unaligned rows. */
+    {
+        static const SDL_PixelFormat formats[] = {
+            SDL_PIXELFORMAT_INDEX8, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGB24,
+            SDL_PIXELFORMAT_ARGB2101010, SDL_PIXELFORMAT_RGB48, SDL_PIXELFORMAT_RGBA64,
+            SDL_PIXELFORMAT_RGB96_FLOAT, SDL_PIXELFORMAT_RGBA128_FLOAT
+        };
+        static const float angles[] = { 360.0f, 450.0f, -180.0f, -90.0f };
+        enum
+        {
+            W = 19,
+            H = 7
+        };
+        Uint8 storage[1 + H * (W * 16 + 3)];
+
+        for (size_t i = 0; i < SDL_arraysize(formats); ++i) {
+            const int bpp = SDL_BYTESPERPIXEL(formats[i]);
+            const int pitch = W * bpp + 3;
+            SDL_Surface *src = SDL_CreateSurfaceFrom(W, H, formats[i], storage + 1, pitch);
+            REQUIRE(src != NULL);
+            if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
+                REQUIRE(SDL_CreateSurfacePalette(src) != NULL);
+            }
+            for (size_t n = 0; n < sizeof(storage); ++n) {
+                storage[n] = (Uint8)((n * 37u + 5u) % 127u);
+            }
+            REQUIRE(SDL_SetFloatProperty(SDL_GetSurfaceProperties(src), SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT, 4.0f));
+            for (size_t j = 0; j < SDL_arraysize(angles); ++j) {
+                SDL_Surface *dst = SDL_RotateSurface(src, angles[j]);
+                REQUIRE(dst && dst->format == src->format);
+                REQUIRE(dst->w == ((j & 1) ? H : W) && dst->h == ((j & 1) ? W : H));
+                CHECK(SDL_GetSurfacePalette(dst) == SDL_GetSurfacePalette(src));
+                CHECK(SDL_GetSurfaceColorspace(dst) == SDL_GetSurfaceColorspace(src));
+                CHECK(SDL_GetFloatProperty(SDL_GetSurfaceProperties(dst), SDL_PROP_SURFACE_HDR_HEADROOM_FLOAT, 0.0f) == 4.0f);
+                bool exact = true;
+                for (int y = 0; y < H; ++y) {
+                    for (int x = 0; x < W; ++x) {
+                        const int dx[] = { x, H - 1 - y, W - 1 - x, y };
+                        const int dy[] = { y, x, H - 1 - y, W - 1 - x };
+                        const Uint8 *expected = storage + 1 + y * pitch + x * bpp;
+                        const Uint8 *actual = (const Uint8 *)dst->pixels + dy[j] * dst->pitch + dx[j] * bpp;
+                        exact = exact && SDL_memcmp(expected, actual, bpp) == 0;
+                    }
+                }
+                CHECK(exact);
+                SDL_DestroySurface(dst);
+            }
+            SDL_DestroySurface(src);
+        }
+    }
+
     /* Wide > 2048px linear scale exercises AVX2 dynamic buffer allocation path */
     {
         SDL_Surface *s = SDL_CreateSurface(2200, 4, SDL_PIXELFORMAT_ARGB8888);

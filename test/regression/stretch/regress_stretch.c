@@ -252,6 +252,16 @@ static void premultiply_and_unpremultiply_exact(void)
         }
     }
 
+    /* A caller's lock doesn't provide missing pixel storage. */
+    SDL_Surface *empty = SDL_CreateSurfaceFrom(4, 2, SDL_PIXELFORMAT_ARGB8888, NULL, 0);
+    REQUIRE(empty != NULL);
+    REQUIRE(SDL_LockSurface(empty));
+    CHECK(!SDL_UnPremultiplySurfaceAlpha(empty));
+    CHECK(SDL_MUSTLOCK(empty));
+    SDL_UnlockSurface(empty);
+    CHECK(!SDL_MUSTLOCK(empty));
+    SDL_DestroySurface(empty);
+
     /* Check SDL_UnPremultiplySurfaceAlpha bit-exactness against division for all (a, c) */
     SDL_Surface *surf = SDL_CreateSurface(256, 256, SDL_PIXELFORMAT_ARGB8888);
     REQUIRE(surf != NULL);

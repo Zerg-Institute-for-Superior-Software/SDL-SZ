@@ -3146,6 +3146,75 @@ SDL_Surface *SDL_ConvertSurfaceAndColorspace(SDL_Surface *surface, SDL_PixelForm
     return SDL_ConvertSurfaceRectAndColorspace(surface, NULL, format, palette, colorspace, props);
 }
 
+// Locking restores RLE pixels, but a placeholder surface can still have none.
+static bool SDL_LockSurfacePixels(SDL_Surface *surface)
+{
+    if (!SDL_LockSurface(surface)) {
+        return false;
+    }
+    if (!surface->pixels) {
+        SDL_UnlockSurface(surface);
+        return SDL_InvalidParamError("surface");
+    }
+    return true;
+}
+
+// Exact quarter turns need no interpolation or background. Copy the original
+// samples so palette indices and wide channels never pass through RGBA8888.
+static SDL_Surface *SDL_RotateSurfaceQuarterTurns(SDL_Surface *surface, int turns)
+{
+    const int w = surface->w;
+    const int h = surface->h;
+    const size_t bpp = SDL_BYTESPERPIXEL(surface->format);
+    const bool swap_axes = (turns & 1) != 0;
+    SDL_Surface *dst = SDL_CreateSurfaceUninitialized(swap_axes ? h : w, swap_axes ? w : h, surface->format);
+    if (!dst) {
+        return NULL;
+    }
+
+    if (w && h) {
+        if (!SDL_LockSurfacePixels(surface)) {
+            SDL_DestroySurface(dst);
+            return NULL;
+        }
+        const size_t pitch = (size_t)surface->pitch;
+        const size_t step = swap_axes ? pitch : bpp;
+        const size_t row_step = swap_axes ? bpp : pitch;
+        const bool reverse = turns == 1 || turns == 2;
+        for (int y = 0; y < dst->h; ++y) {
+            const int row = turns >= 2 ? dst->h - 1 - y : y;
+            const Uint8 *src = (const Uint8 *)surface->pixels + row * row_step;
+            Uint8 *out = (Uint8 *)dst->pixels + (size_t)y * dst->pitch;
+            if (turns == 0) {
+                SDL_memcpy(out, src, w * bpp);
+            } else {
+                for (int x = 0; x < dst->w; ++x) {
+                    const int col = reverse ? dst->w - 1 - x : x;
+                    SDL_memcpy(out + x * bpp, src + col * step, bpp);
+                }
+            }
+        }
+        SDL_UnlockSurface(surface);
+    }
+
+    SDL_BlendMode blend_mode = SDL_BLENDMODE_NONE;
+    const bool keyed = SDL_SurfaceHasColorKey(surface);
+    SDL_GetSurfaceBlendMode(surface, &blend_mode);
+    // Match the default blend mode of the converted, unkeyed alpha surface.
+    if (!keyed && blend_mode == SDL_BLENDMODE_NONE && SDL_ISPIXELFORMAT_ALPHA(surface->format)) {
+        blend_mode = SDL_BLENDMODE_BLEND;
+    }
+    if (!SDL_SetSurfaceBlendMode(dst, blend_mode) ||
+        !SDL_SetSurfacePalette(dst, surface->palette) ||
+        !SDL_SetSurfaceColorspace(dst, surface->colorspace) ||
+        (keyed && !SDL_SetSurfaceColorKey(dst, true, surface->map.info.colorkey)) ||
+        (surface->props && !SDL_CopyColorPropertiesToSurface(surface->props, dst))) {
+        SDL_DestroySurface(dst);
+        return NULL;
+    }
+    return dst;
+}
+
 // Rotates the pixel values, so that the ones with the colorkey stay the same and no other pixel gets this value
 static SDL_Surface *SDL_RotateSurfaceWithColorKey(SDL_Surface *surface, float angle, const SDL_Rect *rect_dest, double cangle, double sangle, const SDL_FPoint *center)
 {
@@ -3244,6 +3313,10 @@ SDL_Surface *SDL_RotateSurface(SDL_Surface *surface, float angle)
         if (rotated && surface->props) {
             SDL_CopyColorPropertiesToSurface(surface->props, rotated);
         }
+    } else if (!SDL_ISPIXELFORMAT_FOURCC(surface->format) && SDL_BITSPERPIXEL(surface->format) >= 8 &&
+               SDL_fmodf(angle, 90.0f) == 0.0f) {
+        const int turns = (int)(SDL_fmodf(angle, 360.0f) / 90.0f);
+        rotated = SDL_RotateSurfaceQuarterTurns(surface, (turns + 4) % 4);
     } else if (SDL_SurfaceHasColorKey(surface) && !SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
                SDL_BYTESPERPIXEL(surface->format) >= 1 && SDL_BYTESPERPIXEL(surface->format) <= 4) {
         rotated = SDL_RotateSurfaceWithColorKey(surface, angle, &rect_dest, cangle, sangle, &center);
@@ -4388,20 +4461,18 @@ bool SDL_UnPremultiplySurfaceAlpha(SDL_Surface *surface)
         return true;
     }
 
-    if (!SDL_LockSurface(surface)) {
+    if (!SDL_LockSurfacePixels(surface)) {
         return false;
     }
 
     // Exact 31-bit Barrett reciprocals: ((n * inv) >> 31) == (n / a) for all n <= 65152, a in [1..254].
-    static SDL_AtomicInt inv_table_ready;
+    static SDL_InitState inv_table_init;
     static Uint32 inv_table[256];
-    if (!SDL_GetAtomicInt(&inv_table_ready)) {
-        inv_table[0] = 0;
+    if (SDL_ShouldInit(&inv_table_init)) {
         for (Uint32 a = 1; a < 255; ++a) {
             inv_table[a] = (Uint32)((0x80000000ULL + (Uint64)a - 1ULL) / (Uint64)a);
         }
-        inv_table[255] = 0;
-        SDL_SetAtomicInt(&inv_table_ready, 1);
+        SDL_SetInitialized(&inv_table_init, true);
     }
 
     const Uint32 Amask = surface->fmt->Amask;
@@ -4604,21 +4675,69 @@ static bool SDL_ClearYUVSurfaceFast(SDL_Surface *surface, Uint8 r8, Uint8 g8, Ui
     return true;
 }
 
+static bool SDL_ClearWideSurface(SDL_Surface *surface, float r, float g, float b, float a)
+{
+    // A 192-byte block holds whole pixels for every wide format (2, 4, 6, 8, 12 or 16 bytes).
+    SDL_ALIGNED(16)
+    Uint8 pattern[192];
+    const float rgba[4] = { r, g, b, a };
+    const size_t bpp = SDL_BYTESPERPIXEL(surface->format);
+    size_t row_bytes = (size_t)surface->w * bpp;
+    size_t rows = (size_t)surface->h;
+
+    if (!bpp || bpp > sizeof(rgba) || sizeof(pattern) % bpp != 0) {
+        return SDL_Unsupported();
+    }
+    if (surface->format == SDL_PIXELFORMAT_RGBA128_FLOAT) {
+        SDL_memcpy(pattern, rgba, sizeof(rgba));
+    } else if (!SDL_ConvertPixelsAndColorspace(1, 1, SDL_PIXELFORMAT_RGBA128_FLOAT, surface->colorspace, 0, rgba, sizeof(rgba),
+                                               surface->format, surface->colorspace, surface->props, pattern, (int)bpp)) {
+        return false;
+    }
+
+    if (row_bytes == (size_t)surface->pitch) {
+        row_bytes *= rows;
+        rows = 1;
+    }
+
+    // Double the initialized prefix until we have a full block or a whole short row.
+    const size_t block_bytes = SDL_min(row_bytes, sizeof(pattern));
+    for (size_t filled = bpp; filled < block_bytes; filled *= 2) {
+        SDL_memcpy(pattern + filled, pattern, SDL_min(filled, block_bytes - filled));
+    }
+    for (size_t y = 0; y < rows; ++y) {
+        Uint8 *dst = (Uint8 *)surface->pixels + y * (size_t)surface->pitch;
+        size_t remaining = row_bytes;
+        while (remaining >= sizeof(pattern)) {
+            SDL_memcpy(dst, pattern, sizeof(pattern));
+            dst += sizeof(pattern);
+            remaining -= sizeof(pattern);
+        }
+        if (remaining) {
+            SDL_memcpy(dst, pattern, remaining);
+        }
+    }
+    return true;
+}
+
 bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
 {
-    SDL_Rect clip_rect;
+    bool must_lock;
     bool result = false;
 
     CHECK_PARAM(!SDL_SurfaceValid(surface)) {
         return SDL_InvalidParamError("surface");
     }
 
-    if (surface->w <= 0 || surface->h <= 0 || (!surface->pixels && !SDL_MUSTLOCK(surface))) {
+    if (surface->w <= 0 || surface->h <= 0 || (!surface->pixels && !(surface->internal_flags & SDL_INTERNAL_SURFACE_RLEACCEL))) {
         return true;
     }
 
-    SDL_GetSurfaceClipRect(surface, &clip_rect);
-    SDL_SetSurfaceClipRect(surface, NULL);
+    // An RLE-encoded surface gets its pixels back when locked.
+    must_lock = SDL_MUSTLOCK(surface);
+    if (must_lock && !SDL_LockSurfacePixels(surface)) {
+        return false;
+    }
 
     if (!SDL_ISPIXELFORMAT_FOURCC(surface->format) &&
         !SDL_ISPIXELFORMAT_ARRAY_WIDE(surface->format)) {
@@ -4632,7 +4751,10 @@ bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
         if (SDL_BITSPERPIXEL(surface->format) < 8) {
             result = SDL_ClearBitmapSurface(surface, color);
         } else {
+            const SDL_Rect clip_rect = surface->clip_rect;
+            SDL_SetSurfaceClipRect(surface, NULL);
             result = SDL_FillSurfaceRect(surface, NULL, color);
+            surface->clip_rect = clip_rect;
         }
     } else if (SDL_ISPIXELFORMAT_FOURCC(surface->format)) {
         const Uint8 r8 = SDL_ClampFloat01ToU8(r);
@@ -4653,60 +4775,13 @@ bool SDL_ClearSurface(SDL_Surface *surface, float r, float g, float b, float a)
             SDL_DestroySurface(tmp);
         }
     } else {
-        // Zero-allocation wide-format fill: convert a single pixel once and tile across all rows
-        const size_t bpp = (size_t)SDL_BYTESPERPIXEL(surface->format);
-        const float rgba[4] = { r, g, b, a };
-        Uint8 pixel_bytes[16];
-        bool ok = false;
-
-        if (bpp > 0 && bpp <= sizeof(pixel_bytes)) {
-            if (surface->format == SDL_PIXELFORMAT_RGBA128_FLOAT) {
-                SDL_memcpy(pixel_bytes, rgba, sizeof(rgba));
-                ok = true;
-            } else {
-                ok = SDL_ConvertPixelsAndColorspace(1, 1, SDL_PIXELFORMAT_RGBA128_FLOAT, surface->colorspace, 0, rgba, sizeof(rgba), surface->format, surface->colorspace, surface->props, pixel_bytes, (int)bpp);
-            }
-        }
-        if (ok) {
-            if (SDL_MUSTLOCK(surface) && !SDL_LockSurface(surface)) {
-                goto done;
-            }
-            Uint8 pat[256];
-            const size_t pat_pixels = sizeof(pat) / bpp;
-            const size_t pat_bytes = pat_pixels * bpp;
-            for (size_t k = 0; k < pat_pixels; ++k) {
-                SDL_memcpy(pat + k * bpp, pixel_bytes, bpp);
-            }
-            size_t total_rows = (size_t)surface->h;
-            size_t row_bytes = (size_t)surface->w * bpp;
-            Uint8 *dst = (Uint8 *)surface->pixels;
-            if (row_bytes == (size_t)surface->pitch) {
-                row_bytes *= total_rows;
-                total_rows = 1;
-            }
-            for (size_t y = 0; y < total_rows; ++y) {
-                Uint8 *p = dst;
-                size_t rem = row_bytes;
-                while (rem >= pat_bytes) {
-                    SDL_memcpy(p, pat, pat_bytes);
-                    p += pat_bytes;
-                    rem -= pat_bytes;
-                }
-                if (rem > 0) {
-                    SDL_memcpy(p, pat, rem);
-                }
-                dst += surface->pitch;
-            }
-            if (SDL_MUSTLOCK(surface)) {
-                SDL_UnlockSurface(surface);
-            }
-            result = true;
-        }
+        result = SDL_ClearWideSurface(surface, r, g, b, a);
     }
 
 done:
-    SDL_SetSurfaceClipRect(surface, &clip_rect);
-
+    if (must_lock) {
+        SDL_UnlockSurface(surface);
+    }
     return result;
 }
 

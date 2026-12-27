@@ -11068,6 +11068,62 @@ static int SDLCALL surface_testPalettization(void *arg)
     return TEST_COMPLETED;
 }
 
+static void CheckWideSurfaceClear(void)
+{
+    const SDL_PixelFormat formats[] = {
+        SDL_PIXELFORMAT_R16, SDL_PIXELFORMAT_RF32, SDL_PIXELFORMAT_RGB48,
+        SDL_PIXELFORMAT_RGBA64_FLOAT, SDL_PIXELFORMAT_BGR96_FLOAT, SDL_PIXELFORMAT_RGBA128_FLOAT
+    };
+    const SDL_Rect clip = { 1, 1, 2, 1 };
+    enum
+    {
+        width = 97,
+        height = 3,
+        padding = 5
+    };
+    Uint8 pixels[1 + height * (width * 16 + padding)];
+    Uint8 expected[sizeof(pixels)];
+
+    for (int i = 0; i < SDL_arraysize(formats); ++i) {
+        const SDL_PixelFormat format = formats[i];
+        const char *name = SDL_GetPixelFormatName(format);
+        const int bpp = SDL_BYTESPERPIXEL(format);
+        const float blue = SDL_ISPIXELFORMAT_FLOAT(format) ? 1.75f : 0.75f;
+        SDL_Surface *pixel = SDL_CreateSurface(1, 1, format);
+        SDLTest_AssertCheck(pixel != NULL, "Create a reference pixel for %s", name);
+        if (!pixel) {
+            continue;
+        }
+        CHECK_FUNC(SDL_WriteSurfacePixelFloat, (pixel, 0, 0, 0.125f, 0.25f, blue, 0.5f));
+
+        /* Check contiguous and padded rows at an unaligned address. */
+        for (int extra = 0; extra <= padding; extra += padding) {
+            const int pitch = width * bpp + extra;
+            SDL_Surface *surface = SDL_CreateSurfaceFrom(width, height, format, pixels + 1, pitch);
+            SDL_Rect actual;
+            SDLTest_AssertCheck(surface != NULL, "Create %s with pitch %d", name, pitch);
+            if (!surface) {
+                continue;
+            }
+            SDL_memset(pixels, 0xa5, sizeof(pixels));
+            SDL_memset(expected, 0xa5, sizeof(expected));
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    SDL_memcpy(expected + 1 + y * pitch + x * bpp, pixel->pixels, bpp);
+                }
+            }
+            CHECK_FUNC(SDL_SetSurfaceClipRect, (surface, &clip));
+            CHECK_FUNC(SDL_ClearSurface, (surface, 0.125f, 0.25f, blue, 0.5f));
+            CHECK_FUNC(SDL_GetSurfaceClipRect, (surface, &actual));
+            SDLTest_AssertCheck(SDL_RectsEqual(&actual, &clip), "Clear preserves the %s clip rectangle", name);
+            SDLTest_AssertCheck(SDL_memcmp(pixels, expected, sizeof(pixels)) == 0,
+                                "Clear all %s pixels and preserve padding with pitch %d", name, pitch);
+            SDL_DestroySurface(surface);
+        }
+        SDL_DestroySurface(pixel);
+    }
+}
+
 static int SDLCALL surface_testClearSurface(void *arg)
 {
     SDL_PixelFormat formats[] = {
@@ -11117,6 +11173,7 @@ static int SDLCALL surface_testClearSurface(void *arg)
         SDL_DestroySurface(surface);
     }
 
+    CheckWideSurfaceClear();
     return TEST_COMPLETED;
 }
 
@@ -12061,7 +12118,7 @@ static int SDLCALL surface_testRotateLargePitch(void *arg)
         if (formats[i] == SDL_PIXELFORMAT_INDEX8) {
             DitherPalette(SDL_CreateSurfacePalette(small));
             CHECK_FUNC(SDL_SetSurfacePalette, (large, SDL_GetSurfacePalette(small)));
-            /* Only INDEX8 surfaces with a colorkey are rotated without a conversion */
+            /* At arbitrary angles, INDEX8 needs a colorkey to avoid conversion. */
             CHECK_FUNC(SDL_SetSurfaceColorKey, (small, true, 0));
             CHECK_FUNC(SDL_SetSurfaceColorKey, (large, true, 0));
         }
@@ -13450,6 +13507,8 @@ static int SDLCALL surface_testLockedNULLPixels(void *arg)
             }
             CheckSurfaceWithoutPixels(SDL_RotateSurface(surface, 90.0f), 4, 6, formats[i], lock ? "Rotate, locked" : "Rotate");
             CHECK_FUNC(SDL_FillSurfaceRect, (surface, NULL, 1));
+            CHECK_FUNC(SDL_ClearSurface, (surface, 0.125f, 0.25f, 0.75f, 1.0f));
+            SDLTest_AssertCheck(!surface->pixels && !!SDL_MUSTLOCK(surface) == lock, "Clear preserves the lock and absent pixels");
             SDLTest_AssertCheck(!SDL_SavePNG_IO(surface, SDL_IOFromDynamicMem(), true), "SDL_SavePNG_IO() has to fail without pixels");
             if (lock) {
                 SDL_UnlockSurface(surface);
@@ -13460,7 +13519,7 @@ static int SDLCALL surface_testLockedNULLPixels(void *arg)
     }
 
     /* The pixels of an RLE encoded surface aren't available, but they exist */
-    for (i = 0; i < 4; ++i) {
+    for (i = 0; i < 5; ++i) {
         surface = SDL_CreateSurface(6, 6, SDL_PIXELFORMAT_XRGB8888);
         other = SDL_CreateSurface(6, 6, SDL_PIXELFORMAT_XRGB8888);
         SDLTest_AssertCheck(surface != NULL && other != NULL, "Create XRGB8888 surfaces");
@@ -13486,6 +13545,12 @@ static int SDLCALL surface_testLockedNULLPixels(void *arg)
         case 2:
             converted = SDL_RotateSurface(surface, 90.0f);
             break;
+        case 3:
+            CHECK_FUNC(SDL_ClearSurface, (surface, 1.0f, 0.0f, 0.5f, 1.0f));
+            CHECK_FUNC(SDL_BlitSurface, (surface, NULL, other, NULL));
+            converted = other;
+            other = NULL;
+            break;
         default:
             converted = SDL_CreateSurface(12, 12, SDL_PIXELFORMAT_XRGB8888);
             CHECK_FUNC(SDL_StretchSurface, (surface, NULL, converted, NULL, SDL_SCALEMODE_NEAREST));
@@ -13495,7 +13560,11 @@ static int SDLCALL surface_testLockedNULLPixels(void *arg)
         if (converted) {
             Uint8 r = 0, g = 0, b = 0;
             CHECK_FUNC(SDL_ReadSurfacePixel, (converted, 3, 2, &r, &g, &b, NULL));
-            SDLTest_AssertCheck(r == 0x20 && g == 0x40 && b == 0x60, "Pixel, expected: 0x20,0x40,0x60, got: 0x%.2x,0x%.2x,0x%.2x", r, g, b);
+            if (i == 3) {
+                SDLTest_AssertCheck(r == 255 && g == 0 && b == 128, "Blit after clearing an RLE surface, got %u,%u,%u", r, g, b);
+            } else {
+                SDLTest_AssertCheck(r == 0x20 && g == 0x40 && b == 0x60, "Pixel, expected: 0x20,0x40,0x60, got: 0x%.2x,0x%.2x,0x%.2x", r, g, b);
+            }
             SDL_DestroySurface(converted);
         }
         SDL_DestroySurface(surface);
