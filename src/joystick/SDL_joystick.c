@@ -546,6 +546,10 @@ static SDL_vidpid_list gamecube_devices = {
     false
 };
 
+static SDL_vidpid_list sinput_devices = {
+    .included_hint_name = SDL_HINT_JOYSTICK_HIDAPI_SINPUT_DEVICES
+};
+
 static Uint32 initial_rog_gamepad_mice[] = {
     MAKE_VIDPID(0x0b05, 0x18e3), // ROG Chakram (wired) Mouse
     MAKE_VIDPID(0x0b05, 0x18e5), // ROG Chakram (wireless) Mouse
@@ -1868,6 +1872,7 @@ bool SDL_InitJoysticks(void)
     SDL_LoadVIDPIDList(&gamecube_devices);
     SDL_LoadVIDPIDList(&guitar_devices);
     SDL_LoadVIDPIDList(&rog_gamepad_mice);
+    SDL_LoadVIDPIDList(&sinput_devices);
     SDL_LoadVIDPIDList(&throttle_devices);
     SDL_LoadVIDPIDList(&wheel_devices);
     SDL_LoadVIDPIDList(&zero_centered_devices);
@@ -3545,6 +3550,7 @@ void SDL_QuitJoysticks(void)
     SDL_FreeVIDPIDList(&gamecube_devices);
     SDL_FreeVIDPIDList(&guitar_devices);
     SDL_FreeVIDPIDList(&rog_gamepad_mice);
+    SDL_FreeVIDPIDList(&sinput_devices);
     SDL_FreeVIDPIDList(&throttle_devices);
     SDL_FreeVIDPIDList(&wheel_devices);
     SDL_FreeVIDPIDList(&zero_centered_devices);
@@ -4589,7 +4595,7 @@ bool SDL_IsJoystickSInputController(Uint16 vendor_id, Uint16 product_id)
             return true;
         }
     }
-    return false;
+    return SDL_VIDPIDInList(vendor_id, product_id, &sinput_devices);
 }
 
 bool SDL_IsJoystickFlydigiController(Uint16 vendor_id, Uint16 product_id)

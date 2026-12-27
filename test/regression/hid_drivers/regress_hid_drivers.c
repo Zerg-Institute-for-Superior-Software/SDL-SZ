@@ -16,6 +16,7 @@
 #include "regression.h"
 
 #include "fakehid.h"
+#include "joystick/SDL_joystick_c.h"
 
 static SDL_JoystickID FindJoystick(void)
 {
@@ -528,6 +529,27 @@ static void AnswerSInput(const Uint8 *data, int size)
         answer[4] = sinput_features;
         FakeHid_QueuePacket(answer, sizeof(answer));
     }
+}
+
+static void sinput_extra_devices(void)
+{
+    const char *hint = SDL_HINT_JOYSTICK_HIDAPI_SINPUT_DEVICES;
+    SDL_Joystick *joystick;
+
+    FakeHid_Plug(0x1209, 0x7102, 0, 0, 0);
+    FakeHid_SetWriteHook(AnswerSInput);
+    sinput_features = 0xf0;
+    REQUIRE(SDL_SetHint(hint, "0x1209/0x7101,0x1209/0x7102"));
+    InitJoysticks();
+    CHECK(SDL_IsJoystickSInputController(0x2e8a, 0x10c6));
+    CHECK(!SDL_IsJoystickSInputController(0x1209, 0x7103));
+    joystick = OpenJoystick();
+    CHECK_INT(SDL_GetNumJoystickAxes(joystick), 6);
+    SDL_CloseJoystick(joystick);
+    SDL_ResetHint(hint);
+    CHECK(!SDL_IsJoystickSInputController(0x1209, 0x7102));
+    CHECK(SDL_IsJoystickSInputController(0x2e8a, 0x10c6));
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
 static void sinput_single_analog_trigger(void)
@@ -1173,6 +1195,7 @@ static const RegressionCase cases[] = {
     { "gamesir_first_report", gamesir_first_report },
     { "ps4_empty_calibration", ps4_empty_calibration },
     { "ps5_empty_gyro_calibration", ps5_empty_gyro_calibration },
+    { "sinput_extra_devices", sinput_extra_devices },
     { "sinput_single_analog_trigger", sinput_single_analog_trigger },
     { "ultimate3_trigger_rumble_property", ultimate3_trigger_rumble_property },
     { "8bitdo_short_reports", short_reports_8bitdo },

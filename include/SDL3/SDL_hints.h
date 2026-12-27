@@ -2131,6 +2131,18 @@ extern "C" {
 #define SDL_HINT_JOYSTICK_HIDAPI_SINPUT "SDL_JOYSTICK_HIDAPI_SINPUT"
 
 /**
+ * Additional vendor and product IDs for the SInput HIDAPI driver.
+ *
+ * Set this to comma-separated hexadecimal pairs, for example
+ * "0x1209/0x0001,0x1209/0x0002", before initializing joysticks.
+ * Only list devices that speak SInput. The built-in IDs still work and
+ * SDL_HINT_JOYSTICK_HIDAPI_SINPUT still controls whether the driver runs.
+ *
+ * \since This hint is available since SDL 3.6.0.
+ */
+#define SDL_HINT_JOYSTICK_HIDAPI_SINPUT_DEVICES "SDL_JOYSTICK_HIDAPI_SINPUT_DEVICES"
+
+/**
  * A variable controlling whether the HIDAPI driver for Santroller controllers
  * should be used.
  *

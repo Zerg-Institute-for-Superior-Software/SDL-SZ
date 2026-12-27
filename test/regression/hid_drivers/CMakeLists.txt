@@ -17,6 +17,7 @@ add_sdl_regression_test(hid_drivers
         gamesir_first_report
         ps4_empty_calibration
         ps5_empty_gyro_calibration
+        sinput_extra_devices
         sinput_single_analog_trigger
         ultimate3_trigger_rumble_property
         8bitdo_short_reports
