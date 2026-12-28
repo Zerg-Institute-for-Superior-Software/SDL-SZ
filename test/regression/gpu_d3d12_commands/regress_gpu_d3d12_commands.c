@@ -2971,6 +2971,28 @@ static void cycling_out_of_memory(void)
 
     CheckFreedMemory();
     device = CreateDevice();
+
+    /* Three uploads and a readback can still be in flight when the idle
+       wait needs its own fence. Acquire all four command buffers and retain
+       their fences through the wait to size both pools before counting blocks. */
+    {
+        SDL_GPUCommandBuffer *commands[4];
+        SDL_GPUFence *fences[SDL_arraysize(commands)];
+        for (int j = 0; j < SDL_arraysize(commands); ++j) {
+            commands[j] = AcquireCommandBuffer(device);
+        }
+        for (int j = 0; j < SDL_arraysize(commands); ++j) {
+            fences[j] = SDL_SubmitGPUCommandBufferAndAcquireFence(commands[j]);
+            REQUIRE(fences[j] != NULL);
+        }
+        REQUIRE(SDL_WaitForGPUIdle(device));
+        for (int j = 0; j < SDL_arraysize(fences); ++j) {
+            SDL_ReleaseGPUFence(device, fences[j]);
+        }
+        CHECK_INT(test_renderer->availableCommandBufferCount, SDL_arraysize(commands));
+        CHECK_INT(test_renderer->availableFenceCount, SDL_arraysize(fences) + 1);
+    }
+
     do {
         SDL_GPUBuffer *buffer = CreateBuffer(device, SDL_GPU_BUFFERUSAGE_VERTEX, TEXTURE_BYTES);
         SDL_GPUTexture *texture = CreateTexture(device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, TEXTURE_SIZE, 1);
