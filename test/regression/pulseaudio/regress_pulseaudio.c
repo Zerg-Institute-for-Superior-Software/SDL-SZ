@@ -304,9 +304,9 @@ static void SetDefaultSink(const char *name)
 }
 
 static SDL_Semaphore *default_found;
-static SDL_Semaphore *device_unplugged;
+static SDL_Semaphore *resume_change;
 
-static void WaitUntilUnplugged(const SDL_AudioDevice *device)
+static void PauseHeadsetChange(const SDL_AudioDevice *device)
 {
     const SDL_AudioDeviceID devid = device->instance_id;
 
@@ -314,8 +314,35 @@ static void WaitUntilUnplugged(const SDL_AudioDevice *device)
         return; /* the first default device */
     }
     SDL_SignalSemaphore(default_found);
-    SDL_WaitSemaphore(device_unplugged);
+    SDL_WaitSemaphore(resume_change);
     REQUIRE(device->instance_id == devid); /* the driver is about to use it, so it mustn't be freed yet */
+}
+
+static void PauseDefaultSwitch(SDL_AudioDeviceID *speakers, SDL_AudioDeviceID *headset)
+{
+    SetupServer();
+    AddFakeDevice(fakepulse.sinks, "sink.usb", "Headset", 1);
+    InitAudio();
+    *speakers = FindDevice(false, "Speakers");
+    *headset = FindDevice(false, "Headset");
+    REQUIRE(*speakers != 0 && *headset != 0);
+    default_found = SDL_CreateSemaphore(0);
+    resume_change = SDL_CreateSemaphore(0);
+    REQUIRE(default_found && resume_change);
+
+    WAIT_FOR(FakePulse_GetNumWaitingThreads() == 1); /* wait until the hotplug thread has subscribed */
+    REQUIRE(FakePulse_GetNumWaitingThreads() == 1);
+    before_default_change = PauseHeadsetChange;
+    SetDefaultSink("sink.usb");
+    REQUIRE(SDL_WaitSemaphoreTimeout(default_found, 5000));
+}
+
+static void FinishDefaultSwitch(void)
+{
+    SDL_Quit();
+    before_default_change = NULL;
+    SDL_DestroySemaphore(default_found);
+    SDL_DestroySemaphore(resume_change);
 }
 
 /* A new default device is unplugged again, and the main thread is faster than the thread that changes the default. */
@@ -323,25 +350,11 @@ static void unplugged_device_becomes_default(void)
 {
     SDL_AudioDeviceID speakers, headset;
 
-    SetupServer();
-    AddFakeDevice(fakepulse.sinks, "sink.usb", "Headset", 1);
-    InitAudio();
-    speakers = FindDevice(false, "Speakers");
-    headset = FindDevice(false, "Headset");
-    REQUIRE(speakers != 0 && headset != 0);
-    default_found = SDL_CreateSemaphore(0);
-    device_unplugged = SDL_CreateSemaphore(0);
-    REQUIRE(default_found && device_unplugged);
-
-    WAIT_FOR(FakePulse_GetNumWaitingThreads() == 1); /* wait until the hotplug thread has subscribed */
-    REQUIRE(FakePulse_GetNumWaitingThreads() == 1);
-    before_default_change = WaitUntilUnplugged;
-    SetDefaultSink("sink.usb");
-    REQUIRE(SDL_WaitSemaphoreTimeout(default_found, 5000));
+    PauseDefaultSwitch(&speakers, &headset);
     FakePulse_SendEvent(PA_SUBSCRIPTION_EVENT_SINK | PA_SUBSCRIPTION_EVENT_REMOVE, 1);
     WAIT_FOR(!SDL_GetAudioDeviceName(headset));
     REQUIRE(!SDL_GetAudioDeviceName(headset));
-    SDL_SignalSemaphore(device_unplugged);
+    SDL_SignalSemaphore(resume_change);
     WAIT_FOR(FakePulse_GetNumWaitingThreads() == 1); /* the hotplug thread is done with it */
     REQUIRE(FakePulse_GetNumWaitingThreads() == 1);
 
@@ -349,10 +362,32 @@ static void unplugged_device_becomes_default(void)
     CHECK(DefaultDeviceIs(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, "Speakers"));
     OpenDefaultDevice();
 
-    SDL_Quit();
-    before_default_change = NULL;
-    SDL_DestroySemaphore(default_found);
-    SDL_DestroySemaphore(device_unplugged);
+    FinishDefaultSwitch();
+}
+
+static bool PendingSpeakerChange(void)
+{
+    bool pending;
+    FakePulse_Lock();
+    pending = default_sink_changed && default_sink_path && SDL_strcmp(default_sink_path, "sink.builtin") == 0;
+    FakePulse_Unlock();
+    return pending;
+}
+
+/* The second notification arrives while the hotplug thread is applying the first one. */
+static void overlapping_default_changes(void)
+{
+    SDL_AudioDeviceID speakers, headset;
+
+    PauseDefaultSwitch(&speakers, &headset);
+    SetDefaultSink("sink.builtin");
+    WAIT_FOR(PendingSpeakerChange());
+    REQUIRE(PendingSpeakerChange());
+    SDL_SignalSemaphore(resume_change);
+    WAIT_FOR(FakePulse_GetNumWaitingThreads() == 1);
+    REQUIRE(FakePulse_GetNumWaitingThreads() == 1);
+    CHECK_INT(current_audio.default_playback_device_id, speakers);
+    FinishDefaultSwitch();
 }
 
 static void server_without_defaults(void)
@@ -568,6 +603,7 @@ static const RegressionCase cases[] = {
     { "close_suspended_source", close_suspended_source },
     { "replugged_device_becomes_default", replugged_device_becomes_default },
     { "unplugged_device_becomes_default", unplugged_device_becomes_default },
+    { "overlapping_default_changes", overlapping_default_changes },
     { "server_without_defaults", server_without_defaults },
     { "server_info_error", server_info_error },
     { "stream_fails_with_larger_buffer", stream_fails_with_larger_buffer },

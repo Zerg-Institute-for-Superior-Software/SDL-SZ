@@ -64,6 +64,7 @@ static char *default_sink_path = NULL;
 static char *default_source_path = NULL;
 static bool default_sink_changed = false;
 static bool default_source_changed = false;
+static bool hotplug_pending = false; // Protected by the PulseAudio mainloop lock.
 
 
 static const char *(*PULSEAUDIO_pa_get_library_version)(void);
@@ -991,6 +992,7 @@ static void AddPulseAudioDevice(const bool recording, const char *description, c
 static void SinkInfoCallback(pa_context *c, const pa_sink_info *i, int is_last, void *data)
 {
     if (i) {
+        hotplug_pending = true;
         AddPulseAudioDevice(false, i->description, i->name, i->index, &i->sample_spec, i->proplist);
     }
     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
@@ -1001,6 +1003,7 @@ static void SourceInfoCallback(pa_context *c, const pa_source_info *i, int is_la
 {
     // Maybe skip "monitor" sources. These are just output from other sinks.
     if (i && (include_monitors || (i->monitor_of_sink == PA_INVALID_INDEX))) {
+        hotplug_pending = true;
         AddPulseAudioDevice(true, i->description, i->name, i->index, &i->sample_spec, i->proplist);
     }
     PULSEAUDIO_pa_threaded_mainloop_signal(pulseaudio_threaded_mainloop, 0);
@@ -1026,6 +1029,7 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
             SDL_free(default_sink_path);
             default_sink_path = str;
             default_sink_changed = true;
+            hotplug_pending = true;
         }
     }
 
@@ -1039,6 +1043,7 @@ static void ServerInfoCallback(pa_context *c, const pa_server_info *i, void *dat
             SDL_free(default_source_path);
             default_source_path = str;
             default_source_changed = true;
+            hotplug_pending = true;
         }
     }
 
@@ -1137,10 +1142,16 @@ static int SDLCALL HotplugThread(void *data)
     // don't WaitForPulseOperation on the subscription; when it's done we'll be able to get hotplug events, but waiting doesn't changing anything.
     op = PULSEAUDIO_pa_context_subscribe(pulseaudio_context, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL);
 
+    hotplug_pending = false;
     SDL_SignalSemaphore((SDL_Semaphore *) data);
 
     while (SDL_GetAtomicInt(&pulseaudio_hotplug_thread_active)) {
-        PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
+        // A default change or device arrival can signal us while we're unlocked below.
+        // Consume it before waiting again, but don't spin if a device is still missing.
+        if (!hotplug_pending) {
+            PULSEAUDIO_pa_threaded_mainloop_wait(pulseaudio_threaded_mainloop);
+        }
+        hotplug_pending = false;
         if (op && PULSEAUDIO_pa_operation_get_state(op) != PA_OPERATION_RUNNING) {
             PULSEAUDIO_pa_operation_unref(op);
             op = NULL;
