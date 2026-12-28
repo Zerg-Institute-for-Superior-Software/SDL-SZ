@@ -47,3 +47,17 @@ if(SDL_RENDER AND SDL_DUMMYVIDEO)
     # size_t is an int on the PSP
     target_compile_options(regress_psp_render PRIVATE -Wno-format)
 endif()
+
+# The fake SDK maps PSP video memory at 0x04000000. A non-PIE Linux
+# executable can start its heap below that range, where the PSP renderer
+# treats ordinary allocations as video memory. Keep the host tests above it.
+if(TARGET regress_psp_video)
+    include(CheckPIESupported)
+    check_pie_supported(LANGUAGES C)
+    if(CMAKE_C_LINK_PIE_SUPPORTED)
+        set_property(TARGET regress_psp_video PROPERTY POSITION_INDEPENDENT_CODE ON)
+        if(TARGET regress_psp_render)
+            set_property(TARGET regress_psp_render PROPERTY POSITION_INDEPENDENT_CODE ON)
+        endif()
+    endif()
+endif()
